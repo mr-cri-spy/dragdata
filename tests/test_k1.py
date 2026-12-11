@@ -103,10 +103,7 @@ def test_charitable_k1_item_requires_each_partner_level_evidence_gate():
     )
     assert result.status == "ready_for_rule_evaluation"
 
-def test_unmodelled_required_gate_fails_closed():
-    # A required gate with no evidence field must never be treated as verified.
-    from dragdata.k1 import K1RoutingAssessment
-
+def test_all_rental_limitation_gates_must_be_verified():
     result = assess_k1_item(
         item(K1ItemKind.RENTAL_REAL_ESTATE, "-1000"),
         K1Facts(
