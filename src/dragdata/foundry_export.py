@@ -6,15 +6,24 @@ docs/FOUNDRY_ARCHITECTURE.md). Only synthetic and IRS-public data is exported.
 
     python -m dragdata.foundry_export --out foundry/datasets
 
-Outputs one CSV per backing dataset plus ontology.json. Primary keys are
-deterministic, so re-running the export is idempotent and versions append
-rather than overwrite (bitemporal: valid_* and system_* columns).
+Each run is a full **rebuild**: every CSV is rewritten from the in-memory catalog,
+so it holds exactly the version history the catalog has at export time (valid_*
+and system_* columns). It does not merge history from earlier exports; a version
+missing from the current catalog disappears from the rerun output. Primary keys
+are deterministic, so rebuilding an unchanged catalog gives identical rows
+(the run datasets also record the `as_of` instant of the export).
+
+Datasets produced: one ``objects_<Type>.csv`` per object type that has catalog
+rows, ``objects_Dependency.csv`` (reified arcs), ``links.csv`` (endpoints
+resolved to object version keys), ``objects_CalculationRun.csv`` and the raw
+``calculation_runs_synthetic.csv``, plus ``ontology.json``.
 """
 from __future__ import annotations
 
 import argparse
 import csv
 import json
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +58,19 @@ def _iso(v: Any) -> str:
     return "" if v is None else (v.isoformat() if hasattr(v, "isoformat") else str(v))
 
 
+def object_type(n) -> str:
+    """Foundry object type for a node version; parameter-bearing rules are RuleParameter."""
+    if n.kind == "TaxRule" and n.properties.get("parameter_value") is not None:
+        return "RuleParameter"
+    return OBJECT_TYPES.get(n.kind, n.kind)
+
+
+def _scalar_props(props: dict[str, Any]) -> dict[str, Any]:
+    """Typed property columns (printed_line, form, formula, parameter_value, ...)."""
+    return {k: v for k, v in props.items()
+            if k not in COMMON and isinstance(v, (str, int, float, bool)) and not k.endswith("_json")}
+
+
 def node_rows(kg) -> dict[str, list[dict[str, Any]]]:
     out: dict[str, list[dict[str, Any]]] = {}
     for n in kg.nodes:
@@ -61,38 +83,99 @@ def node_rows(kg) -> dict[str, list[dict[str, Any]]]:
             "source_title": n.provenance.source_title,
             "source_publication_date": _iso(n.provenance.source_publication_date),
             "confidence": n.provenance.confidence, "verification_status": n.provenance.verification_status,
+            **_scalar_props(n.properties),
             "properties_json": json.dumps(n.properties, sort_keys=True, default=str),
         }
-        out.setdefault(OBJECT_TYPES.get(n.kind, n.kind), []).append(row)
+        out.setdefault(object_type(n), []).append(row)
     return out
 
 
+def _overlaps(a, b) -> bool:
+    a_end, b_end = a.valid_to or date.max, b.valid_to or date.max
+    return a.valid_from <= b_end and b.valid_from <= a_end
+
+
+def _endpoint_versions(kg, logical_id: str, edge) -> list:
+    """Node versions an arc version joins to: same logical id, overlapping valid time,
+    and known when the arc was recorded (or recorded later and never superseded)."""
+    found = [n for n in kg.nodes if n.node_id == logical_id and _overlaps(n.temporal, edge.temporal)
+             and (n.temporal.superseded_at is None or n.temporal.superseded_at > edge.temporal.system_recorded_at)]
+    if not found:
+        raise ValueError(f"Arc {edge.version_id}: no version of {logical_id} covers its valid time")
+    return found
+
+
 def edge_rows(kg) -> list[dict[str, Any]]:
+    """One join-table row per (arc version, source version, target version) whose valid times overlap."""
     rows = []
     for e in kg.edges:
-        rows.append({
-            "link_version_id": e.version_id, "link_logical_id": e.edge_id,
-            "link_type": LINK_TYPES.get(e.relationship, e.relationship),
-            "source_logical_id": e.source, "target_logical_id": e.target, "tax_year": e.tax_year or "",
-            "rule_version": e.rule_version or "", "conditional": e.conditional, "condition": e.condition,
-            "valid_from": _iso(e.temporal.valid_from), "valid_to": _iso(e.temporal.valid_to),
-            "system_recorded_at": _iso(e.temporal.system_recorded_at),
-            "superseded_at": _iso(e.temporal.superseded_at),
-            "source_reference": e.provenance.source_reference,
-            "verification_status": e.provenance.verification_status,
-            "properties_json": json.dumps(e.properties, sort_keys=True, default=str),
-        })
+        for sv in _endpoint_versions(kg, e.source, e):
+            for tv in _endpoint_versions(kg, e.target, e):
+                if not _overlaps(sv.temporal, tv.temporal):
+                    continue
+                rows.append({
+                    "link_row_id": f"{e.version_id}|{sv.version_id}|{tv.version_id}",
+                    "link_version_id": e.version_id, "link_logical_id": e.edge_id,
+                    "link_type": LINK_TYPES.get(e.relationship, e.relationship),
+                    "source_version_id": sv.version_id, "target_version_id": tv.version_id,
+                    "source_logical_id": e.source, "target_logical_id": e.target, "tax_year": e.tax_year or "",
+                    "rule_version": e.rule_version or "", "conditional": e.conditional, "condition": e.condition,
+                    "valid_from": _iso(e.temporal.valid_from), "valid_to": _iso(e.temporal.valid_to),
+                    "system_recorded_at": _iso(e.temporal.system_recorded_at),
+                    "superseded_at": _iso(e.temporal.superseded_at),
+                    "source_reference": e.provenance.source_reference,
+                    "source_publication_date": _iso(e.provenance.source_publication_date),
+                    "jurisdiction": e.provenance.jurisdiction, "confidence": e.provenance.confidence,
+                    "verification_status": e.provenance.verification_status,
+                    "properties_json": json.dumps(e.properties, sort_keys=True, default=str),
+                })
     return rows
 
 
-def calculation_run_rows() -> list[dict[str, Any]]:
+def dependency_rows(kg) -> list[dict[str, Any]]:
+    """Backing dataset for the reified ``Dependency`` object type (one row per arc version)."""
+    return [{
+        "version_id": e.version_id, "logical_id": e.edge_id,
+        "label": f"{e.source} {e.relationship} {e.target}", "tax_year": e.tax_year or "",
+        "valid_from": _iso(e.temporal.valid_from), "valid_to": _iso(e.temporal.valid_to),
+        "system_recorded_at": _iso(e.temporal.system_recorded_at), "superseded_at": _iso(e.temporal.superseded_at),
+        "jurisdiction": e.provenance.jurisdiction, "source_reference": e.provenance.source_reference,
+        "source_title": e.provenance.source_title,
+        "source_publication_date": _iso(e.provenance.source_publication_date),
+        "confidence": e.provenance.confidence, "verification_status": e.provenance.verification_status,
+        "relationship": e.relationship, "source_logical_id": e.source, "target_logical_id": e.target,
+        "rule_version": e.rule_version or "", "conditional": e.conditional, "condition": e.condition,
+    } for e in kg.edges]
+
+
+def calculation_run_rows(as_of: datetime | None = None) -> list[dict[str, Any]]:
+    """Raw execution records. One sampled instant is used for every year, so all
+    runs come from the same catalog state."""
+    instant = as_of or datetime.now(UTC)
     rows = []
     for year in (2024, 2025):
-        res = run_case(synthetic_case(year))
+        res = run_case(synthetic_case(year), as_of=instant)
+        if not res["runs"]:
+            raise RuntimeError(f"No calculation runs for {year} at {instant.isoformat()}; refusing to export")
         for r in res["runs"]:
-            rows.append({"case_id": f"SYNTHETIC-MFJ-{year}", "reproducibility_hash": res["reproducibility_hash"],
+            rows.append({"case_id": f"SYNTHETIC-MFJ-{year}", "as_of": instant.isoformat(),
+                         "reproducibility_hash": res["reproducibility_hash"],
                          **{k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in r.items()}})
     return rows
+
+
+def calculation_run_objects(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ontology-compatible ``CalculationRun`` projection (primary key ``version_id``, title ``label``)."""
+    out = []
+    for r in runs:
+        out.append({
+            "version_id": f"{r['case_id']}|{r['calc_id']}|{r['reproducibility_hash'][:16]}",
+            "logical_id": f"{r['case_id']}|{r['calc_id']}",
+            "label": f"{r['calc_id']} ({r['case_id']})", "tax_year": r.get("tax_year", ""),
+            "system_recorded_at": r["as_of"], "verification_status": "illustrative",
+            **{k: v for k, v in r.items() if k not in ("tax_year",)},
+        })
+    return out
 
 
 def ontology_spec() -> dict[str, Any]:
@@ -111,15 +194,23 @@ def _write(path: Path, rows: list[dict[str, Any]]) -> None:
 def export(out_dir: Path) -> dict[str, int]:
     kg, _ = build_catalog()
     counts: dict[str, int] = {}
+    for stale in out_dir.glob("objects_*.csv") if out_dir.exists() else []:
+        stale.unlink()  # full rebuild: no dataset from an earlier export survives
     for obj, rows in node_rows(kg).items():
         _write(out_dir / f"objects_{obj}.csv", rows)
         counts[f"objects_{obj}"] = len(rows)
     links = edge_rows(kg)
     _write(out_dir / "links.csv", links)
     counts["links"] = len(links)
+    deps = dependency_rows(kg)
+    _write(out_dir / "objects_Dependency.csv", deps)
+    counts["objects_Dependency"] = len(deps)
     runs = calculation_run_rows()
     _write(out_dir / "calculation_runs_synthetic.csv", runs)
     counts["calculation_runs_synthetic"] = len(runs)
+    run_objs = calculation_run_objects(runs)
+    _write(out_dir / "objects_CalculationRun.csv", run_objs)
+    counts["objects_CalculationRun"] = len(run_objs)
     (out_dir / "ontology.json").write_text(json.dumps(ontology_spec(), indent=2), encoding="utf-8")
     return counts
 

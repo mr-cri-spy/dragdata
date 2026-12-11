@@ -2,6 +2,8 @@
   "check_set_id": "package-checks-2025-v1",
   "tax_year": 2025,
   "tolerance_dollars": 1,
+  "blank_line_policy": "zero",
+  "blank_line_policy_note": "A located output form whose line is blank is read as 0, because IRS forms leave zero lines blank (Form 1040 instructions). A form on which no line amounts can be located at all is NOT_EVALUATED, never zero.",
   "notes": "Operands reference printed IRS line labels (template-independent). 'src' operands read information returns; 'out' operands read the completed return. Missing operands default to zero only when 'blank_is_zero' is true, matching IRS practice of leaving zero lines blank.",
   "checks": [
     {"id": "S01", "kind": "source_to_output", "left": {"sum": [{"src": "W-2", "field_suffix": "f2_09[0]"}]}, "right": {"out": "1040", "line": "1a"}, "rule": "W-2 box 1 wages total to Form 1040 line 1a", "irs": "https://www.irs.gov/instructions/i1040gi"},

@@ -42,3 +42,13 @@ def test_reproducible_hash_is_stable():
     a = run_case(synthetic_case(2025))["reproducibility_hash"]
     b = run_case(synthetic_case(2025))["reproducibility_hash"]
     assert a == b
+
+
+def test_empty_evidence_list_is_missing_not_zero():
+    case = synthetic_case(2025)
+    case["sources"]["src:evidence:state-local-taxes"] = []
+    res = run_case(case)
+    reg = {e["node"]: e for e in res["evidence_register"]}
+    assert reg["src:evidence:state-local-taxes"]["status"] == "MISSING_EVIDENCE"
+    assert reg["src:evidence:state-local-taxes"]["document_count"] == 0
+    assert res["outputs"]["out:scha:salt"]["status"] == "BLOCKED"

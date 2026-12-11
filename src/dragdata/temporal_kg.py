@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any, Iterable
 
@@ -34,6 +34,36 @@ class VerificationStatus:
     ILLUSTRATIVE = "illustrative"                           # demo only, not tax law
 
     TRUSTED = {VERIFIED_IRS_FORM, VERIFIED_IRS_INSTRUCTIONS, PRIVATE_RECONCILED}
+
+
+class FrozenDict(dict):
+    """A dict that cannot be changed after construction (nested values frozen too)."""
+
+    def _blocked(self, *args: Any, **kwargs: Any) -> None:
+        raise TypeError("Version properties are immutable; record a correction with supersede()")
+
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = _blocked  # type: ignore[assignment]
+    __ior__ = _blocked  # type: ignore[assignment]
+
+    def __hash__(self) -> int:  # type: ignore[override]
+        return hash(tuple(sorted(self.items(), key=lambda kv: kv[0])))
+
+    def __deepcopy__(self, memo: dict) -> "FrozenDict":
+        return self
+
+    def __reduce__(self):  # pickling / copy rebuild from items, not item assignment
+        return (FrozenDict, (dict(self),))
+
+
+def freeze(value: Any) -> Any:
+    """Deep, defensive copy into immutable containers."""
+    if isinstance(value, dict):
+        return FrozenDict({k: freeze(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(freeze(v) for v in value)
+    if isinstance(value, set):
+        return frozenset(freeze(v) for v in value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -75,6 +105,9 @@ class NodeVersion:
     provenance: Provenance
     properties: dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "properties", freeze(self.properties))
+
 
 @dataclass(frozen=True)
 class EdgeVersion:
@@ -90,6 +123,9 @@ class EdgeVersion:
     conditional: bool = False
     condition: str = ""
     properties: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "properties", freeze(self.properties))
 
 
 def _flat(obj: Any) -> dict[str, Any]:
@@ -125,16 +161,32 @@ class TemporalKnowledgeGraph:
         self.edges.append(edge)
 
     def supersede(self, version_id: str, at: datetime, replacement: NodeVersion | EdgeVersion) -> None:
-        """Record a correction: close the old version in system time, append the new one."""
-        for collection in (self.nodes, self.edges):
-            for i, item in enumerate(collection):
-                if item.version_id == version_id:
-                    closed = Temporal(item.temporal.valid_from, item.temporal.valid_to,
-                                      item.temporal.system_recorded_at, at)
-                    collection[i] = type(item)(**{**item.__dict__, "temporal": closed})
-                    (self.add_node if isinstance(replacement, NodeVersion) else self.add_edge)(replacement)
-                    return
-        raise KeyError(version_id)
+        """Record a correction: close the old version in system time, append the new one.
+
+        The target must be the currently active version; the replacement is recorded at
+        exactly ``at`` so there is no instant where both, or neither, are known. The two
+        writes are validated first and then applied together.
+        """
+        is_node = isinstance(replacement, NodeVersion)
+        collection = self.nodes if is_node else self.edges
+        idx = next((i for i, item in enumerate(collection) if item.version_id == version_id), None)
+        if idx is None:
+            other = self.edges if is_node else self.nodes
+            if any(item.version_id == version_id for item in other):
+                raise TypeError(f"{version_id} and its replacement must both be nodes or both be edges")
+            raise KeyError(version_id)
+        item = collection[idx]
+        if item.temporal.superseded_at is not None:
+            raise ValueError(f"{version_id} was already superseded at "
+                             f"{item.temporal.superseded_at.isoformat()}; correct the active version instead")
+        if at < item.temporal.system_recorded_at:
+            raise ValueError("A correction cannot predate the version it corrects")
+        if any(x.version_id == replacement.version_id for x in collection):
+            raise ValueError(f"Duplicate {'node' if is_node else 'edge'} version {replacement.version_id}")
+        closed = replace(item.temporal, superseded_at=at)
+        new_temporal = replace(replacement.temporal, system_recorded_at=at, superseded_at=None)
+        collection[idx] = replace(item, temporal=closed)
+        collection.append(replace(replacement, temporal=new_temporal))
 
     # ---- reads ----------------------------------------------------------
     def snapshot(self, tax_year: int, as_of: datetime | None = None) -> nx.MultiDiGraph:
@@ -239,28 +291,30 @@ def compare_years(kg: TemporalKnowledgeGraph, start: str, years: Iterable[int],
             continue
         res = lineage(g, start, direction, relationships=relationships)
         per_year[y] = {"present": True, "terminals": res["terminals"], "path_count": res["path_count"]}
-        arc_sets[y] = {f'{h["from"]}->{h["to"]}': h for p in res["paths"] for h in p["arcs"]}
+        # keyed by endpoints AND relationship so parallel arcs never overwrite each other
+        arc_sets[y] = {f'{h["from"]}->{h["to"]}|{h["relationship"]}': h for p in res["paths"] for h in p["arcs"]}
         node_sets[y] = {n["id"]: n for n in res["nodes"]}
     ys = sorted(per_year)
     changes = []
     if len(ys) >= 2:
         a, b = ys[0], ys[-1]
-        for key in sorted(set(arc_sets[a]) | set(arc_sets[b])):
-            ea, eb = arc_sets[a].get(key), arc_sets[b].get(key)
+        for full_key in sorted(set(arc_sets[a]) | set(arc_sets[b])):
+            ea, eb = arc_sets[a].get(full_key), arc_sets[b].get(full_key)
+            key, rel = full_key.split("|", 1)
             if ea and not eb:
-                changes.append({"type": "arc_removed", "arc": key, "rule_version": ea.get("rule_version")})
+                changes.append({"relationship": rel, "type": "arc_removed", "arc": key, "rule_version": ea.get("rule_version")})
             elif eb and not ea:
-                changes.append({"type": "arc_added", "arc": key, "rule_version": eb.get("rule_version"),
+                changes.append({"relationship": rel, "type": "arc_added", "arc": key, "rule_version": eb.get("rule_version"),
                                 "source": eb.get("source_reference")})
             elif _semantic(ea) != _semantic(eb) and _semantic(ea, layout_free=True) == _semantic(eb, layout_free=True):
-                changes.append({"type": "layout_changed", "arc": key, "from": ea.get("rule_version"),
+                changes.append({"relationship": rel, "type": "layout_changed", "arc": key, "from": ea.get("rule_version"),
                                 "to": eb.get("rule_version"), "source": eb.get("source_reference"),
                                 "note": "Same computation; only printed line references were renumbered"})
             elif _semantic(ea) != _semantic(eb):
-                changes.append({"type": "rule_changed", "arc": key, "from": ea.get("rule_version"),
+                changes.append({"relationship": rel, "type": "rule_changed", "arc": key, "from": ea.get("rule_version"),
                                 "to": eb.get("rule_version"), "source": eb.get("source_reference")})
             else:
-                changes.append({"type": "unchanged", "arc": key, "rule_version": eb.get("rule_version")})
+                changes.append({"relationship": rel, "type": "unchanged", "arc": key, "rule_version": eb.get("rule_version")})
         for nid in sorted(set(node_sets[a]) & set(node_sets[b])):
             pa, pb = node_sets[a][nid], node_sets[b][nid]
             for prop in ("printed_line", "parameter_value", "formula"):

@@ -67,6 +67,19 @@ def line_values(path: Path) -> dict[str, list[Decimal]]:
     return found
 
 
+_BOX_NUMBER = re.compile(r"^\d{1,2}[a-z]?$")
+_YEAR = re.compile(r"^(19|20)\d{2}$")
+
+
+def _is_whole_dollar_amount(token: str) -> bool:
+    """A cents-less amount, excluding box numbers ("1", "12") and tax-year labels ("2025")."""
+    bare = token.replace("$", "").replace("*", "")
+    if "," in bare or token.startswith("$"):
+        return True
+    digits = bare.strip("()-")
+    return digits.isdigit() and not _BOX_NUMBER.match(digits) and not _YEAR.match(digits)
+
+
 def box_value(path: Path, label_patterns: list[str]) -> Decimal | None:
     """Locate the amount printed in an information-return box (1099/1098 style).
 
@@ -78,15 +91,27 @@ def box_value(path: Path, label_patterns: list[str]) -> Decimal | None:
         words = page.get_text("words")
         for pattern in label_patterns:
             for hit in page.search_for(pattern):
-                candidates = []
+                cents: list[tuple[float, str]] = []
+                whole: list[tuple[float, str]] = []
                 for x0, y0, _x1, _y1, token, *_ in words:
-                    if not MONEY.match(token) or "." not in token:
+                    if not MONEY.match(token):
                         continue
-                    if y0 >= hit.y0 - 2 and y0 - hit.y1 < 40 and hit.x0 - 15 <= x0 < hit.x0 + 170:
-                        candidates.append(((y0 - hit.y1) ** 2 + (x0 - hit.x0) ** 2, token))
-                if candidates:
-                    return to_decimal(min(candidates)[1])
+                    if not (y0 >= hit.y0 - 2 and y0 - hit.y1 < 40 and hit.x0 - 15 <= x0 < hit.x0 + 170):
+                        continue
+                    dist = (y0 - hit.y1) ** 2 + (x0 - hit.x0) ** 2
+                    if "." in token:
+                        cents.append((dist, token))
+                    elif _is_whole_dollar_amount(token):
+                        whole.append((dist, token))
+                # Amounts printed with cents are preferred; whole-dollar amounts are the fallback.
+                for candidates in (cents, whole):
+                    if candidates:
+                        return to_decimal(min(candidates)[1])
     return None
+
+
+class ConflictingSourceValues(ValueError):
+    """Repeated copies of the same source field carry different amounts."""
 
 
 def acroform_value(path: Path, field_suffix: str) -> Decimal | None:
@@ -100,5 +125,5 @@ def acroform_value(path: Path, field_suffix: str) -> Decimal | None:
                     if value is not None:
                         values.add(value)
     if len(values) > 1:
-        raise ValueError("Repeated copies of a source field conflict")
+        raise ConflictingSourceValues("Repeated copies of a source field conflict")
     return next(iter(values), None)

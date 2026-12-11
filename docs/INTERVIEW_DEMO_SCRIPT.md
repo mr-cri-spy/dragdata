@@ -19,7 +19,8 @@ Then `direction=upstream` from `out:1040:taxable-income` and point out SALT evid
 ## Demo 2 — Same question, another year (2 min)
 `GET /v2/compare/src:evidence:state-local-taxes?years=2024&years=2025`
 - `rule_changed`: SALT, $10k → $40k with phase-down (cited).
-- `layout_changed`: taxable income (line 11 → 11b), the same math.
+- `layout_changed`: the taxable-income calculation now reads AGI from line 11b instead of line 11 (2025 splits AGI into 11a/11b). Same math; taxable income itself stays on line 15.
+- `node_property_changed`: the deduction output moves from line 12 to 12e.
 - `unchanged` arcs are listed explicitly; nothing is manufactured.
 - `GET /v2/resolve-line?form=1040&line=13a&tax_year=2025` vs `2026`: the same printed line has two different meanings.
 
@@ -31,12 +32,12 @@ Then `direction=upstream` from `out:1040:taxable-income` and point out SALT evid
 Run locally and privately; no values leave the machine. 39 checks covering source→output, cross-form and arithmetic: **39 PASS.** The locator reads printed line labels, not template field names. Be clear about what it is: a consistency proof for the modelled relationships, not a full preparer.
 
 ## Slide 5 — Foundry (1 min)
-Ontology spec (16 object types, 9 links, actions, 12 Workshop views) plus exported datasets with bitemporal columns. The arc becomes a `Dependency` object. **Not deployed:** no tenant; AIP Now request pending.
+Ontology spec (16 object types, 10 links, actions, 12 Workshop views) plus exported datasets with bitemporal columns. The arc becomes a `Dependency` object. **Not deployed:** no tenant; AIP Now request pending.
 
 ## Slide 6 — Limits & next steps (1 min)
 Not computed yet: tax tables, credits, SE tax, 8582 passive limits, K-1 allocation, other filing statuses. Next: deploy to Foundry once access is granted; LLM-drafted `candidate` rules with human approval; 2026 rules.
 
 ## Likely questions
 - *Why not just a relational DB?* You could store it there, but the questions asked are path questions with time filters on every hop. The graph makes the hop the first-class thing that carries time and provenance.
-- *How do you know the rules are right?* Every arc cites an IRS page; statuses distinguish verified, candidate and conditional; SHACL enforces it; the real return reconciles 39/39.
+- *How do you know the rules are right?* I don't claim they are proven. Every arc cites an IRS page, and statuses separate verified, candidate and conditional. SHACL checks **structure only**: every arc has times, a rule version and a source, and output fields have a printed line. It cannot tell whether a formula gives the right amount. The 39 local checks show the modelled relationships agree with **one** supplied, already-prepared package. That is consistency evidence, not proof of rule correctness. A qualified tax reviewer still has to sign off.
 - *Where does an LLM help?* Extraction into typed predicates and drafting candidate rules. Never deciding a number.

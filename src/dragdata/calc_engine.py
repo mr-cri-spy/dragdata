@@ -115,7 +115,8 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
         if supplied == "not_applicable":
             values[nid] = D("0")
             state = "NOT_APPLICABLE"
-        elif supplied is None:
+        elif supplied is None or supplied == []:
+            # An empty document list is absence of evidence, not a provided zero.
             values[nid] = None
             state = "MISSING_EVIDENCE"
         else:

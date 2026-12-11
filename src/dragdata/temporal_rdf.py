@@ -7,6 +7,7 @@ cannot do. (RDF-star would also work; plain reification keeps tooling simple.)
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import quote
 
 from rdflib import RDF, XSD, Graph, Literal, Namespace, URIRef
 
@@ -18,7 +19,8 @@ SHAPES = Path(__file__).parent / "ontology" / "temporal-shapes.ttl"
 
 
 def _uri(text: str) -> URIRef:
-    return RES[text.replace(":", "/").replace("|", "--").replace("@", "_at_").replace(" ", "_")]
+    """Injective IRI for a version id: percent-encode everything outside unreserved chars."""
+    return RES[quote(text, safe="")]
 
 
 def _date(g: Graph, s: URIRef, p: URIRef, v) -> None:
@@ -37,7 +39,7 @@ def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
         g.add((s, DD.logicalId, Literal(n.node_id)))
         g.add((s, DD.label, Literal(n.label)))
         _common(g, s, n.temporal, n.provenance)
-        if "printed_line" in n.properties:
+        if n.properties.get("printed_line") is not None:
             g.add((s, DD.printedLine, Literal(str(n.properties["printed_line"]))))
     for e in kg.edges:
         s = _uri(e.version_id)

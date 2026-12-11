@@ -289,9 +289,14 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
 FLOW_RELATIONSHIPS = {"INPUT_TO", "PRODUCES", "MAPS_TO"}
 
 
-def resolve_printed_line(kg: TemporalKnowledgeGraph, form: str, line: str, year: int) -> list[str]:
-    """Which logical field does printed line ``line`` on ``form`` mean in ``year``?"""
+def resolve_printed_line(kg: TemporalKnowledgeGraph, form: str, line: str, year: int,
+                         as_of: datetime | None = None) -> list[str]:
+    """Which logical field does printed line ``line`` on ``form`` mean in ``year``, as known at ``as_of``?
+
+    Resolved against the bitemporal snapshot, so superseded (retracted) versions never answer.
+    """
     form = f"Form {form}" if form[:1].isdigit() else form
-    return sorted({n.node_id for n in kg.nodes
-                   if n.kind == "OutputField" and n.tax_year == year
-                   and n.properties.get("form") == form and n.properties.get("printed_line") == line})
+    g = kg.snapshot(year, as_of)
+    return sorted(nid for nid, d in g.nodes(data=True)
+                  if d.get("kind") == "OutputField" and d.get("form") == form
+                  and d.get("printed_line") == line)

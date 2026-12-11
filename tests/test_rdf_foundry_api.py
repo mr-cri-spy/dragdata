@@ -58,3 +58,32 @@ def test_api_v2_endpoints():
     assert client.get("/v2/compare/src:w2:box1").json()["changes"]
     assert client.get("/v2/history/param:std-deduction-mfj").status_code == 200
     assert client.get("/v2/foundry/ontology").json()["ontologyApiName"] == "dragdata-tax"
+
+
+def test_rdf_iris_are_injective():
+    from dragdata.temporal_rdf import _uri
+    assert _uri("rule:a@2025") != _uri("rule/a@2025")
+
+
+def test_foundry_links_resolve_to_object_version_keys(tmp_path):
+    export(tmp_path)
+    keys = set()
+    for f in tmp_path.glob("objects_*.csv"):
+        if f.name in ("objects_Dependency.csv", "objects_CalculationRun.csv"):
+            continue
+        keys |= {r["version_id"] for r in csv.DictReader(f.open())}
+    links = list(csv.DictReader((tmp_path / "links.csv").open()))
+    assert links and all(r["source_version_id"] in keys and r["target_version_id"] in keys for r in links)
+    params = list(csv.DictReader((tmp_path / "objects_RuleParameter.csv").open()))
+    assert any(r["logical_id"] == "param:salt-limit" for r in params)
+    out = list(csv.DictReader((tmp_path / "objects_OutputField.csv").open()))
+    assert any(r["logical_id"] == "out:1040:agi" and r["printed_line"] == "11a" for r in out)
+    runs = list(csv.DictReader((tmp_path / "objects_CalculationRun.csv").open()))
+    assert len({r["version_id"] for r in runs}) == len(runs) and all(r["label"] for r in runs)
+    assert (tmp_path / "objects_Dependency.csv").exists()
+
+
+def test_api_rejects_naive_as_of():
+    c = TestClient(app)
+    assert c.get("/v2/lineage/src:w2:box1", params={"as_of": "2026-12-12T00:00:00"}).status_code == 422
+    assert c.get("/v2/calculate/synthetic", params={"as_of": "2026-12-12T00:00:00"}).status_code == 422

@@ -26,7 +26,7 @@ Last updated: 2026-12-11
 
 - `temporal_kg.py`: append-only store with time on **nodes and arcs** (valid time + system time), `supersede()`, `snapshot(tax_year, as_of)`, lineage traversal (downstream/upstream), and year comparison. Comparison reports `unchanged`, `layout_changed`, `rule_changed`, `arc_added` and `arc_removed`.
 - `tax_catalog.py`: 2024 and 2025 graph with IRS citations. It has 133 node versions and 255 arc versions, covering 1040, Schedule A and Schedule B, the SALT 2025 worksheet, standard deduction and Schedule 1-A. It also records 2026 printed-line identities for lines 13a and 13b.
-- `calc_engine.py`: a deterministic engine with explicit `MISSING_EVIDENCE` / `BLOCKED` root causes and a reproducibility hash over the knowledge state.
+- `calc_engine.py`: a deterministic engine with explicit `MISSING_EVIDENCE` / `BLOCKED` root causes and a reproducibility hash over the case, the runs, and the version IDs of all graph nodes and arcs. Provenance or property changes that keep the same version ID are not covered by the hash.
 - `temporal_rdf.py` + `ontology/temporal-shapes.ttl`: RDF export with reified arcs, validated by SHACL that includes SPARQL constraints.
 - `foundry_export.py` + `foundry/ontology.json`: Foundry ontology spec and dataset export. This is **not deployed**; there is no tenant.
 - `pdf_locator.py` + `reconcile_package.py` + `mappings/2025/package_checks.json`: private whole-package reconciliation with 39 checks. **Result on the supplied package: 39 PASS.** Only statuses are reported.

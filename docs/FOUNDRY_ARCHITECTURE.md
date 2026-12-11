@@ -16,38 +16,56 @@ No subscription has been purchased. That needs approval.
 
 | Artifact | Location | Produced by |
 |---|---|---|
-| Ontology spec: 16 object types, 9 link types, 5 actions, 3 functions, 12 Workshop views | `src/dragdata/foundry/ontology.json` (`GET /v2/foundry/ontology`) | hand-authored, tested |
-| Backing datasets: one CSV per object type, plus `links.csv` and `calculation_runs_synthetic.csv` | `foundry/datasets/` | `python -m dragdata.foundry_export --out foundry/datasets` |
+| Ontology spec: 16 object types, 10 link types, 5 actions, 3 functions, 12 Workshop views | `src/dragdata/foundry/ontology.json` (`GET /v2/foundry/ontology`) | hand-authored, tested |
+| Backing datasets (generated): `objects_TaxYear`, `objects_TaxField`, `objects_Evidence`, `objects_RuleParameter`, `objects_OutputField`, `objects_Calculation`, `objects_RuleVersion`, `objects_Dependency`, `objects_CalculationRun`, `links.csv`, plus the raw `calculation_runs_synthetic.csv` | `foundry/datasets/` | `python -m dragdata.foundry_export --out foundry/datasets` (full rebuild each run) |
+| Object types with **no** generated dataset: `TaxCase`, `TaxForm`, `TaxDocumentType`, `SourceDocument`, `TaxConcept`, `ReconciliationResult`, `TaxRule` (every catalog `TaxRule` node carries a parameter, so it is exported as `RuleParameter`; rule text lives in `RuleVersion`) | needs a separate synthetic dataset, or stays unconfigured | the synthetic run's `case_id` is a label, not a `TaxCase` row |
 
 All exported rows are **synthetic or IRS-public**. Real-package reconciliation stays local; at most its `ReconciliationResult` statuses (check id + PASS/REVIEW) could be imported.
 
 ## Data model mapping
 
 ```
-SourceDocument ─CONTAINS_FIELD─▶ TaxField ─DEPENDS_ON─▶ Calculation ─CALCULATED_BY─▶ OutputField
+TaxDocumentType ─CONTAINS_FIELD─▶ TaxField ─DEPENDS_ON─▶ Calculation ─CALCULATED_BY─▶ OutputField
                                     │                       │                          │
                                  MAPS_TO               GOVERNED_BY                  MAPS_TO
                                     ▼                       ▼                          ▼
                                 OutputField          TaxRule / RuleVersion        OutputField
 Evidence ─DEPENDS_ON─▶ Calculation        everything ─VALID_FOR─▶ TaxYear
-CalculationRun ─DERIVED_FROM─▶ SourceDocument;  ─SUPPORTED_BY─▶ Evidence
+CalculationRun ─DERIVED_FROM─▶ SourceDocument;  ─SUPPORTED_BY─▶ Evidence ─EVIDENCED_BY─▶ SourceDocument
+(document instances relate to fields only through Evidence; CONTAINS_FIELD is a form-type relationship)
 ReconciliationResult ─RECONCILED_AGAINST─▶ OutputField
 ```
 
-Bitemporal columns on every object and link dataset: `valid_from`, `valid_to`, `tax_year`, `system_recorded_at`, `superseded_at`, plus `rule_version`, `source_reference`, `source_publication_date`, `jurisdiction`, `confidence`, `verification_status`.
+Columns actually exported:
 
-Primary key = `version_id` (for example `param:salt-limit@2025`). It is immutable. The logical id is a separate property, and the Workshop views filter by `tax_year` and `system_recorded_at <= as_of < coalesce(superseded_at, ∞)`. This gives append-only history inside Foundry without needing time-travel on the dataset itself.
+- **Object datasets** (`objects_*.csv` from the catalog, and `objects_Dependency.csv`): `version_id`, `logical_id`, `label`, `tax_year`, `valid_from`, `valid_to`, `system_recorded_at`, `superseded_at`, `jurisdiction`, `source_reference`, `source_title`, `source_publication_date`, `confidence`, `verification_status`, the declared typed properties as their own columns (for example `printed_line`, `form`, `formula`, `parameter_value`), and `properties_json` for anything else.
+- **`links.csv`**: `link_row_id` (key), `link_version_id`, `link_logical_id`, `link_type`, `source_version_id` and `target_version_id` (object primary keys, resolved by valid-time overlap and system time), `source_logical_id` and `target_logical_id` (kept for lineage), `tax_year`, `rule_version`, `conditional`, `condition`, `valid_from`, `valid_to`, `system_recorded_at`, `superseded_at`, `source_reference`, `source_publication_date`, `jurisdiction`, `confidence`, `verification_status`, `properties_json`.
+- **`objects_CalculationRun.csv`**: `version_id` (`case|calc|hash`), `logical_id`, `label`, `tax_year`, `system_recorded_at` (the single `as_of` instant of the export), the run fields (`calc_id`, `formula`, `inputs`, `value`, `status`, `blocked_by`, ...) and `reproducibility_hash`. It has **no valid-time interval**; a deployment transform must derive `valid_from`/`valid_to` from `tax_year` if a view needs them.
+- **`calculation_runs_synthetic.csv`**: the raw run records with `case_id` and `as_of`.
 
-Foundry links do not carry properties. The Foundry convention for an edge with properties is an intermediary object. So `links.csv` is the backing dataset for a **`Dependency` object type** that carries the arc's time and provenance, and the simple link types are derived from it by filter. This is the Foundry equivalent of the RDF arc reification.
+Casting types does not create missing columns: anything listed in the ontology but absent above must be derived by a transform or left null.
+
+Primary key = `version_id` (for example `param:salt-limit@2025`). It is immutable. The logical id is a separate property.
+
+**Year views select by valid-time coverage, not by the `tax_year` column.** Shared rows (for example a W-2 box 1 field valid from 2024 with no end) have an empty `tax_year`, so a `tax_year = Y` filter would drop them. Every Workshop view, for objects and links alike, uses:
+
+```
+valid_from <= date(Y,1,1) AND (valid_to IS NULL OR valid_to >= date(Y,12,31))
+AND system_recorded_at <= as_of AND (superseded_at IS NULL OR as_of < superseded_at)
+```
+
+This is the same rule as `TemporalKnowledgeGraph.snapshot()`, and gives append-only history inside Foundry without needing time-travel on the dataset itself.
+
+Foundry links do not carry properties. The Foundry convention for an edge with properties is an intermediary object. So the exporter writes `objects_Dependency.csv` (one row per arc version, keyed on `version_id`) as the backing dataset for a **`Dependency` object type** that carries the arc's time and provenance, and `links.csv` (endpoints already resolved to object version keys) backs the simple link types, filtered by `link_type`. This is the Foundry equivalent of the RDF arc reification.
 
 ## Pipeline
 
 1. **Raw.** Upload `foundry/datasets/*.csv` (synthetic) to a Project folder `dragdata/raw`.
-2. **Clean** (Pipeline Builder or a Python transform). Cast types; check `valid_to >= valid_from`; reject rows whose `verification_status` is not in the allowed set. These are the same constraints as the SHACL shapes.
+2. **Clean** (Pipeline Builder or a Python transform). Cast the exported columns listed above; derive any ontology property that is not exported; check `valid_to >= valid_from`; reject rows whose `verification_status` is not in the allowed set. These are the same constraints as the SHACL shapes.
 3. **Ontology.** Back each object type with its clean dataset, key it on `version_id`, and create the link types from `Dependency`.
 4. **Functions.** These can be TypeScript Functions on Objects or an external service via OSDK.
    - `lineage(logicalId, taxYear, direction, asOf)`.
-   - `compareYears(logicalId, years)`.
+   - `compareYears(logicalId, years)`: returns `arc_added`, `arc_removed`, `rule_changed`, `layout_changed`, `unchanged` and `node_property_changed`.
    - `resolvePrintedLine(form, line, year)`.
    - The reference implementation is `temporal_kg.lineage` / `compare_years`.
 5. **Actions.**

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .ingest import inspect_pdf
-from .pdf_locator import acroform_value, box_value, line_values
+from .pdf_locator import ConflictingSourceValues, acroform_value, box_value, line_values
 
 CHECKS = Path(__file__).parent / "mappings" / "2025" / "package_checks.json"
 OPERAND = re.compile(r"(1040|Schedule [A-Z0-9]+|[0-9]{4})\.([0-9]{1,2}[a-z]?)")
@@ -40,7 +40,11 @@ def _round(x: Decimal) -> Decimal:
 
 
 class Package:
-    def __init__(self, from_dir: Path, to_dir: Path) -> None:
+    def __init__(self, from_dir: Path, to_dir: Path, blank_line_policy: str = "missing") -> None:
+        for label, d in (("--from-dir", from_dir), ("--to-dir", to_dir)):
+            if not Path(d).is_dir():
+                raise NotADirectoryError(f"{label} is not an existing directory")
+        self.blank_line_policy = blank_line_policy
         self.sources: dict[str, list[Path]] = {}
         self.outputs: dict[str, Path] = {}
         for p in sorted(from_dir.glob("*.pdf")):
@@ -57,9 +61,14 @@ class Package:
             raise MissingOperand(f"form {form} not in TO_Account")
         if form not in self._lines:
             self._lines[form] = line_values(self.outputs[form])
+        if not self._lines[form]:
+            # Nothing located at all (e.g. flattened or scanned): never read that as zeros.
+            raise MissingOperand(f"no line amounts could be located on {form}")
         vals = self._lines[form].get(line)
         if not vals:
-            return Decimal("0")  # IRS convention: zero lines are left blank
+            if self.blank_line_policy == "zero":
+                return Decimal("0")  # policy in package_checks.json: IRS leaves zero lines blank
+            raise MissingOperand(f"{form} line {line} not located")
         if len(set(vals)) > 1:
             raise MissingOperand(f"{form} line {line} has conflicting values")
         return vals[0]
@@ -70,7 +79,10 @@ class Package:
             raise MissingOperand(f"no {spec['src']} in FROM_Account")
         total = Decimal("0")
         for d in docs:
-            v = acroform_value(d, spec["field_suffix"]) if "field_suffix" in spec else box_value(d, spec["box"])
+            try:
+                v = acroform_value(d, spec["field_suffix"]) if "field_suffix" in spec else box_value(d, spec["box"])
+            except ConflictingSourceValues as exc:
+                raise MissingOperand(f"{spec['src']}: {exc}") from exc
             if v is None:
                 raise MissingOperand(f"{spec['src']} value not located")
             total += v
@@ -101,7 +113,7 @@ class Package:
 
 def reconcile(from_dir: Path, to_dir: Path) -> dict[str, Any]:
     spec = json.loads(CHECKS.read_text(encoding="utf-8"))
-    pkg = Package(from_dir, to_dir)
+    pkg = Package(from_dir, to_dir, spec.get("blank_line_policy", "missing"))
     results = []
     for c in spec["checks"]:
         row = {"id": c["id"], "kind": c["kind"], "rule": c["rule"], "irs_source": c["irs"],
@@ -133,7 +145,10 @@ def main() -> None:
     ap.add_argument("--from-dir", type=Path, required=True)
     ap.add_argument("--to-dir", type=Path, required=True)
     args = ap.parse_args()
-    report = reconcile(args.from_dir, args.to_dir)
+    try:
+        report = reconcile(args.from_dir, args.to_dir)
+    except NotADirectoryError as exc:
+        ap.error(str(exc))  # exits with status 2
     print(json.dumps(report, indent=2))
     if report["summary"].get("REVIEW_REQUIRED"):
         raise SystemExit(2)

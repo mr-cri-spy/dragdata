@@ -144,7 +144,13 @@ def _catalog():
     return build_catalog()
 
 
+def _require_aware(as_of: datetime | None) -> None:
+    if as_of is not None and as_of.tzinfo is None:
+        raise HTTPException(status_code=422, detail="as_of must include a timezone, e.g. 2026-12-11T12:00:00Z")
+
+
 def _snapshot(tax_year: int, as_of: datetime | None):
+    _require_aware(as_of)
     kg, _ = _catalog()
     return kg, kg.snapshot(tax_year, as_of)
 
@@ -191,6 +197,7 @@ def v2_history(node_id: str) -> dict:
 def v2_calculate(tax_year: int = Query(default=2025, ge=2024, le=2025), drop: list[str] = Query(default=[]),
                  as_of: datetime | None = None) -> dict:
     """Run the deterministic engine on the matched synthetic MFJ case. `drop` removes evidence to show blocking."""
+    _require_aware(as_of)
     return run_case(synthetic_case(tax_year, tuple(drop)), as_of=as_of)
 
 

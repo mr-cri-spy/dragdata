@@ -1420,7 +1420,8 @@
       "cardinality": "ONE_TO_MANY",
       "backingDataset": "links",
       "filter": "link_type = 'CONTAINS_FIELD'",
-      "description": "Form contains field"
+      "description": "Form contains field",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
     },
     {
       "apiName": "MAPS_TO",
@@ -1429,7 +1430,8 @@
       "cardinality": "MANY_TO_MANY",
       "backingDataset": "links",
       "filter": "link_type = 'MAPS_TO'",
-      "description": "Value carries over unchanged (e.g. Schedule B 4 -> 1040 2b)"
+      "description": "Value carries over unchanged (e.g. Schedule B 4 -> 1040 2b)",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
     },
     {
       "apiName": "DEPENDS_ON",
@@ -1438,7 +1440,8 @@
       "cardinality": "MANY_TO_MANY",
       "backingDataset": "links",
       "filter": "link_type = 'DEPENDS_ON'",
-      "description": "Input to a calculation (graph: INPUT_TO)"
+      "description": "Input to a calculation (graph: INPUT_TO)",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
     },
     {
       "apiName": "CALCULATED_BY",
@@ -1447,7 +1450,8 @@
       "cardinality": "MANY_TO_ONE",
       "backingDataset": "links",
       "filter": "link_type = 'CALCULATED_BY'",
-      "description": "Calculation produces output (graph: PRODUCES)"
+      "description": "Calculation produces output (graph: PRODUCES)",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
     },
     {
       "apiName": "GOVERNED_BY",
@@ -1456,7 +1460,8 @@
       "cardinality": "MANY_TO_ONE",
       "backingDataset": "links",
       "filter": "link_type = 'GOVERNED_BY'",
-      "description": "IRS authority for the calculation"
+      "description": "IRS authority for the calculation",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
     },
     {
       "apiName": "VALID_FOR",
@@ -1465,7 +1470,8 @@
       "cardinality": "MANY_TO_MANY",
       "backingDataset": "links",
       "filter": "link_type = 'VALID_FOR'",
-      "description": "Version applies to tax year"
+      "description": "Version applies to tax year",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
     },
     {
       "apiName": "DERIVED_FROM",
@@ -1474,7 +1480,8 @@
       "cardinality": "MANY_TO_MANY",
       "backingDataset": "links",
       "filter": "link_type = 'DERIVED_FROM'",
-      "description": "Run lineage to documents"
+      "description": "Run lineage to documents",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
     },
     {
       "apiName": "SUPPORTED_BY",
@@ -1483,7 +1490,18 @@
       "cardinality": "MANY_TO_MANY",
       "backingDataset": "links",
       "filter": "link_type = 'SUPPORTED_BY'",
-      "description": "Evidence backing"
+      "description": "Evidence backing",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
+    },
+    {
+      "apiName": "EVIDENCED_BY",
+      "from": "Evidence",
+      "to": "SourceDocument",
+      "cardinality": "MANY_TO_MANY",
+      "backingDataset": "links",
+      "filter": "link_type = 'EVIDENCED_BY'",
+      "description": "Evidence item backed by a document instance",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
     },
     {
       "apiName": "RECONCILED_AGAINST",
@@ -1492,7 +1510,8 @@
       "cardinality": "MANY_TO_MANY",
       "backingDataset": "links",
       "filter": "link_type = 'RECONCILED_AGAINST'",
-      "description": "Check target"
+      "description": "Check target",
+      "endpointKeys": "source_version_id -> target_version_id (object primary keys); source_logical_id/target_logical_id kept for lineage"
     }
   ],
   "actionTypes": [
@@ -1514,7 +1533,7 @@
     },
     {
       "apiName": "attachEvidence",
-      "description": "Attach a (synthetic) SourceDocument as SUPPORTED_BY evidence."
+      "description": "Attach a (synthetic) SourceDocument: create or select an Evidence object, link it to the document with EVIDENCED_BY (Evidence -> SourceDocument), then link the OutputField or CalculationRun to that Evidence with SUPPORTED_BY."
     },
     {
       "apiName": "approveCandidateMapping",
@@ -1533,11 +1552,11 @@
     },
     {
       "apiName": "compareYears",
-      "signature": "(logicalId: string, years: int[]) -> ArcDiff[]  // arc_added | arc_removed | rule_changed | unchanged"
+      "signature": "(logicalId: string, years: int[], asOf?: timestamp) -> ArcDiff[]  // arc_added | arc_removed | rule_changed | layout_changed | unchanged; plus NodeDiff[] node_property_changed"
     },
     {
       "apiName": "resolvePrintedLine",
-      "signature": "(form: string, line: string, taxYear: int) -> OutputField[]"
+      "signature": "(form: string, line: string, taxYear: int, asOf?: timestamp) -> OutputField[]  // superseded versions never resolve"
     }
   ],
   "workshopApp": {

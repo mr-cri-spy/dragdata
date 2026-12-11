@@ -99,3 +99,57 @@ def test_line_renumbering_is_layout_not_rule_change(kg):
     assert by_arc["calc:salt->out:scha:salt"] == "rule_changed"
     assert by_arc["calc:taxable-income->out:1040:taxable-income"] == "layout_changed"
     assert by_arc["calc:total-deductions->out:1040:total-deductions"] == "rule_changed"  # 2025 adds line 13b
+
+
+def _mini():
+    t0 = datetime(2025, 1, 1, tzinfo=UTC)
+    g = TemporalKnowledgeGraph()
+    prov = Provenance("https://www.irs.gov/x", "x", None, "US-FED", 1.0, "illustrative")
+    props = {"printed_line": "1", "form": "Form 1040", "nested": {"k": [1, 2]}}
+    g.add_node(NodeVersion("a", "a@1", "OutputField", "A", 2025, Temporal(t0.date(), None, t0), prov, props))
+    return g, t0, prov, props
+
+
+def test_version_properties_are_deeply_immutable():
+    g, t0, _, props = _mini()
+    props["printed_line"] = "1a"  # caller mutates its own dict afterwards
+    assert g.snapshot(2025, t0).nodes["a"]["printed_line"] == "1"
+    with pytest.raises(TypeError):
+        g.nodes[0].properties["printed_line"] = "1a"
+    with pytest.raises(TypeError):
+        g.nodes[0].properties["nested"]["k"] = 0
+    assert isinstance(g.nodes[0].properties["nested"]["k"], tuple)
+
+
+def test_supersede_is_atomic_and_rejects_stale_targets():
+    g, t0, prov, _ = _mini()
+    t1, t2 = datetime(2025, 6, 1, tzinfo=UTC), datetime(2025, 9, 1, tzinfo=UTC)
+    dup = NodeVersion("a", "a@1", "OutputField", "A", 2025, Temporal(t0.date(), None, t1), prov, {"printed_line": "1b"})
+    with pytest.raises(ValueError):
+        g.supersede("a@1", t1, dup)  # duplicate replacement id
+    assert g.nodes[0].temporal.superseded_at is None  # original untouched
+    # replacement recorded "too early" is pinned to the correction time: no ambiguous interval
+    early = NodeVersion("a", "a@2", "OutputField", "A", 2025, Temporal(t0.date(), None, t0), prov, {"printed_line": "1a"})
+    g.supersede("a@1", t1, early)
+    assert g.snapshot(2025, datetime(2025, 3, 1, tzinfo=UTC)).nodes["a"]["printed_line"] == "1"
+    assert g.snapshot(2025, t1).nodes["a"]["printed_line"] == "1a"
+    again = NodeVersion("a", "a@3", "OutputField", "A", 2025, Temporal(t0.date(), None, t2), prov, {"printed_line": "1c"})
+    with pytest.raises(ValueError):
+        g.supersede("a@1", t2, again)  # must correct the active version a@2
+    g.supersede("a@2", t2, again)
+    assert g.snapshot(2025, datetime(2025, 7, 1, tzinfo=UTC)).nodes["a"]["printed_line"] == "1a"
+
+
+def test_resolve_printed_line_ignores_superseded_versions():
+    g, t0, prov, _ = _mini()
+    t1 = datetime(2025, 6, 1, tzinfo=UTC)
+    g.supersede("a@1", t1, NodeVersion("a", "a@2", "OutputField", "A", 2025, Temporal(t0.date(), None, t1), prov,
+                                       {"printed_line": "1a", "form": "Form 1040"}))
+    assert resolve_printed_line(g, "1040", "1", 2025) == []
+    assert resolve_printed_line(g, "1040", "1a", 2025) == ["a"]
+    assert resolve_printed_line(g, "1040", "1", 2025, as_of=datetime(2025, 3, 1, tzinfo=UTC)) == ["a"]
+
+
+def test_compare_keeps_parallel_arcs_with_different_relationships(kg):
+    d = compare_years(kg, "src:w2:box1", [2024, 2025], relationships=FLOW_RELATIONSHIPS)
+    assert all("relationship" in c for c in d["changes"] if "arc" in c)
