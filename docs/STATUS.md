@@ -22,7 +22,7 @@ Last updated: 2026-12-11
 
 ## Verification
 
-The latest application-code CI run passed the test suite and focused static checks. Subsequent commits added documentation and the private W-2 reconciliation slice; the current workflow result should be checked before claiming the latest main commit is green.
+GitHub Actions run #23 for the private W-2 reconciliation implementation passed the full test suite and focused static checks. The public main branch is green at that code revision.
 
 ## Not yet implemented
 
