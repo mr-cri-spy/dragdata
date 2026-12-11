@@ -11,7 +11,7 @@ Last updated: 2026-12-11
 - Field-level lineage examples for Form 1040 line 7a, HSA reporting, QBI deduction and Additional Medicare Tax/withholding.
 - In-memory directed graph with separate source, rule, formula, calculation-run, concept, output-form and field-version nodes.
 - Valid-time and system-recorded-time metadata with an as-of rule selector.
-- Bitemporal graph snapshot query that independently filters nodes and relationships by valid date and system-recorded timestamp; tests added, CI verification pending.
+- Bitemporal graph snapshot query that independently filters nodes and relationships by valid date and system-recorded timestamp; latest main CI verification passed.
 - Deterministic capital-gains calculation component for normalized 1099-B transactions: holding-period classification, Form 8949 A/B/D/E routing, category totals, Schedule D lines and Form 1040 line 7a. Synthetic unit tests added.
 - Starter RDF/OWL vocabulary and SHACL shapes.
 - Local metadata-only PDF inventory CLI with AcroForm structure counts; no extracted text or taxpayer values are written to the manifest.
@@ -22,7 +22,7 @@ Last updated: 2026-12-11
 - Unit/API tests and GitHub Actions quality workflow.
 - Architecture, ontology, temporal model, research, rule governance, privacy, development, demo, field map and reconciliation documentation.
 
-## Added in v0.2 — bitemporal knowledge graph (branch feature/temporal-kg-foundry)
+## Added in v0.2 — bitemporal knowledge graph (merged into main)
 
 - `temporal_kg.py`: append-only store with time on **nodes and arcs** (valid time + system time), `supersede()`, `snapshot(tax_year, as_of)`, lineage traversal (downstream/upstream), and year comparison. Comparison reports `unchanged`, `layout_changed`, `rule_changed`, `arc_added` and `arc_removed`.
 - `tax_catalog.py`: 2024 and 2025 graph with IRS citations. It has 133 node versions and 255 arc versions, covering 1040, Schedule A and Schedule B, the SALT 2025 worksheet, standard deduction and Schedule 1-A. It also records 2026 printed-line identities for lines 13a and 13b.
@@ -32,11 +32,11 @@ Last updated: 2026-12-11
 - `pdf_locator.py` + `reconcile_package.py` + `mappings/2025/package_checks.json`: private whole-package reconciliation with 39 checks. **Result on the supplied package: 39 PASS.** Only statuses are reported.
 - API v2: `/v2/lineage`, `/v2/compare`, `/v2/resolve-line`, `/v2/history`, `/v2/calculate/synthetic`, `/v2/foundry/ontology`.
 - The ingest classifier now picks the earliest form title rather than the first pattern. All 18 TO documents and all 17 FROM documents are now classified.
-- 49 tests.
+- Automated coverage has since expanded beyond the original v0.2 test count; see the current GitHub Actions run for the authoritative result.
 
 ## Verification
 
-GitHub Actions run #23 for the private W-2 reconciliation implementation passed the full test suite and focused static checks. The public main branch is green at that code revision.
+GitHub Actions run [#48847733277](https://github.com/mr-cri-spy/dragdata/actions/runs/48847733277) on main commit `dc50065e51c2f41a7e4351f5db9ecff31b9d1467` completed successfully. The test and static-check steps both passed. Earlier run #48847417235 failed on the temporary K-1 test-file syntax issue; the subsequent `dc50065` correction is green. PR #1 is merged. PR #2 was closed as superseded after verifying its substantiation change and test are already on main.
 
 ## Not yet implemented
 
@@ -49,7 +49,7 @@ GitHub Actions run #23 for the private W-2 reconciliation implementation passed 
 - Computation (not just consistency checks) of tax tables, credits, SE tax, passive-activity limits and K-1 allocations. The 39-check private package reconciliation verifies consistency only.
 - OCR/page-region extraction for 12 source PDFs without AcroForm fields; five source PDFs have AcroForm fields. Seventeen output PDFs have AcroForm fields; Form 1040-V does not. (The position-based line locator reads printed values on the output forms.)
 - Resolution of the date mismatch between one 1099-B statement and its Form 8949 transcription.
-- Palantir Foundry deployment (blocked: no tenant; AIP Now request pending).
+- Palantir Foundry deployment (not deployed; no authorized Foundry tenant was available to verify during this execution. The export/specification is not a live Foundry ontology or Workshop app).
 - Production authentication, tenant isolation, encrypted document storage and cloud deployment.
 
 ## Important distinction
@@ -77,3 +77,14 @@ The current synthetic wage aggregation is an engineering demonstration only. The
 - Added synthetic tests for Schedule SE arithmetic, QBI review gates, charitable contribution routing and Section 179 limitations.
 - The implementation does not decide partner status, outside basis, at-risk amounts, passive-loss allowance, Section 179 eligibility, or the final QBI deduction. Supporting K-1 statements are still missing.
 - GitHub Actions quality runs were observed queued for the latest commits; no passing result is claimed until completed.
+
+
+## Current verification and operational notes — 2026-12-11
+
+- Current main head at verification: `dc50065e51c2f41a7e4351f5db9ecff31b9d1467`.
+- Latest GitHub Actions run completed successfully: test and static-check steps passed.
+- K-1 routing now models substantiation and the additional limitation/evidence gates; gates without verified or explicitly not-applicable evidence remain unresolved.
+- PR #2 was closed as superseded; its branch was retained. No branch deletion or history rewrite was performed.
+- The private 39-check reconciliation result is a previously reported local result. It has not been rerun in this execution, and this document does not publish taxpayer values.
+- Historical Git history still requires a separate, complete review for previously committed sample-derived values. The current sanitized files do not by themselves remove older commits from public history. No partial history rewrite was attempted.
+- Foundry remains a specification/export only until a tenant and suitable project/ontology permissions are available.
