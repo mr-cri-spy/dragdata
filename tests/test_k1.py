@@ -70,3 +70,21 @@ def test_rejects_missing_evidence_identity():
         K1Item("", "", K1ItemKind.ORDINARY_BUSINESS, Decimal("1"), 2025, "1")
     with pytest.raises(ValueError, match="activity_id"):
         K1Item("k1-doc-1", "", K1ItemKind.ORDINARY_BUSINESS, Decimal("1"), 2025, "1")
+
+
+def test_charitable_k1_item_routes_to_schedule_a_with_substantiation_gates():
+    result = assess_k1_item(
+        item(K1ItemKind.CHARITABLE_CONTRIBUTION, "100"),
+        K1Facts(),
+    )
+    assert "Schedule A itemized deduction analysis" in result.candidate_routes
+    assert "substantiation" in result.required_gates
+    assert result.status == "review_required"
+
+
+def test_section_179_keeps_basis_at_risk_and_business_limits():
+    result = assess_k1_item(item(K1ItemKind.SECTION_179, "100"), K1Facts())
+    assert "Form 4562 / Schedule E analysis" in result.candidate_routes
+    assert "outside_basis" in result.required_gates
+    assert "at_risk_amount" in result.required_gates
+    assert "taxable_income_and_business_income_limits" in result.required_gates
