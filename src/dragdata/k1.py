@@ -78,6 +78,15 @@ class K1Facts:
     partner_level_limitation: EvidenceState = EvidenceState.UNKNOWN
     business_use_and_section_179_limits: EvidenceState = EvidenceState.UNKNOWN
     taxable_income_and_business_income_limits: EvidenceState = EvidenceState.UNKNOWN
+    passive_activity_limitation: EvidenceState = EvidenceState.UNKNOWN
+    rental_activity_classification: EvidenceState = EvidenceState.UNKNOWN
+    modified_adjusted_gross_income: EvidenceState = EvidenceState.UNKNOWN
+    self_employment_tax_character: EvidenceState = EvidenceState.UNKNOWN
+    self_employment_earnings_reconciliation: EvidenceState = EvidenceState.UNKNOWN
+    section_199a_taxpayer_level_limitations: EvidenceState = EvidenceState.UNKNOWN
+    outside_basis_and_liability_allocation: EvidenceState = EvidenceState.UNKNOWN
+    tax_exempt_income_character_and_basis: EvidenceState = EvidenceState.UNKNOWN
+    box_code_specific_tax_treatment: EvidenceState = EvidenceState.UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -163,10 +172,21 @@ def assess_k1_item(item: K1Item, facts: K1Facts) -> K1RoutingAssessment:
         "partner_level_limitation": facts.partner_level_limitation,
         "business_use_and_section_179_limits": facts.business_use_and_section_179_limits,
         "taxable_income_and_business_income_limits": facts.taxable_income_and_business_income_limits,
+        "passive_activity_limitation": facts.passive_activity_limitation,
+        "rental_activity_classification": facts.rental_activity_classification,
+        "modified_adjusted_gross_income": facts.modified_adjusted_gross_income,
+        "self_employment_tax_character": facts.self_employment_tax_character,
+        "self_employment_earnings_reconciliation": facts.self_employment_earnings_reconciliation,
+        "section_199a_taxpayer_level_limitations": facts.section_199a_taxpayer_level_limitations,
+        "outside_basis_and_liability_allocation": facts.outside_basis_and_liability_allocation,
+        "tax_exempt_income_character_and_basis": facts.tax_exempt_income_character_and_basis,
+        "box_code_specific_tax_treatment": facts.box_code_specific_tax_treatment,
     }
+    # Fail closed: every required gate must have an explicit verified fact.
+    # A newly added gate with no model field is unresolved by default.
     unresolved = tuple(
         gate for gate in gates
-        if gate in fact_by_gate and fact_by_gate[gate] != EvidenceState.VERIFIED
+        if fact_by_gate.get(gate, EvidenceState.UNKNOWN) != EvidenceState.VERIFIED
     )
     status = "review_required" if unresolved else "ready_for_rule_evaluation"
     return K1RoutingAssessment(tuple(routes), tuple(gates), status)
