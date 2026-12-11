@@ -1,0 +1,16 @@
+{
+  "case_id": "SYNTHETIC-MFJ-DEMO-001",
+  "privacy": "synthetic_only",
+  "tax_year": 2025,
+  "filing_status": "married_filing_jointly",
+  "inputs": [
+    {"document_id": "SYNTHETIC-W2-A", "form": "W-2", "field": "box_1", "concept": "W2Box1", "amount": 120000.00, "currency": "USD"},
+    {"document_id": "SYNTHETIC-W2-B", "form": "W-2", "field": "box_1", "concept": "W2Box1", "amount": 80000.00, "currency": "USD"}
+  ],
+  "expected_demo_output": {
+    "concept": "WageIncome",
+    "amount": 200000.00,
+    "currency": "USD",
+    "note": "Illustrative aggregation only; not a complete tax calculation or a tax return."
+  }
+}

@@ -1,0 +1,21 @@
+id: demo:wage-aggregation
+version: 2025-demo-v1
+tax_year: 2025
+status: approved_for_demo_only
+authority_level: illustrative_mapping_only
+valid_time:
+  from: 2025-01-01
+  to: 2025-12-31
+system_time:
+  recorded_at: 2026-12-11T00:00:00Z
+source:
+  title: About Form W-2
+  uri: https://www.irs.gov/forms-pubs/about-form-w-2
+operation: sum
+inputs:
+  - concept: W2Box1
+output:
+  concept: WageIncome
+description: >
+  Synthetic demonstration only. This is a simple aggregation used to illustrate
+  graph lineage. It is not a complete legal wage computation or a tax return rule.
