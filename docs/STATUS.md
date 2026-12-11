@@ -11,6 +11,7 @@ Last updated: 2026-12-11
 - Field-level lineage examples for Form 1040 line 7a, HSA reporting, QBI deduction and Additional Medicare Tax/withholding.
 - In-memory directed graph with separate source, rule, formula, calculation-run, concept, output-form and field-version nodes.
 - Valid-time and system-recorded-time metadata with an as-of rule selector.
+- Bitemporal graph snapshot query that independently filters nodes and relationships by valid date and system-recorded timestamp; tests added, CI verification pending.
 - Starter RDF/OWL vocabulary and SHACL shapes.
 - Local metadata-only PDF inventory CLI with AcroForm structure counts; no extracted text or taxpayer values are written to the manifest.
 - Template-specific 2025 W-2 and Form 1040 AcroForm mappings.
@@ -33,6 +34,7 @@ GitHub Actions run #23 for the private W-2 reconciliation implementation passed 
 - Full bitemporal persistence and historical correction workflow.
 - Durable graph database storage.
 - Reconciliation of all supported schedules and forms against the private expected return package.
+- OCR/page-region extraction for 12 source PDFs without AcroForm fields; five source PDFs have AcroForm fields. Seventeen output PDFs have AcroForm fields; Form 1040-V does not.
 - Production authentication, tenant isolation, encrypted document storage and cloud deployment.
 
 ## Important distinction
