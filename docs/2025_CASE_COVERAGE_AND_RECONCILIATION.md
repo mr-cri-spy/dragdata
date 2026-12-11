@@ -124,3 +124,31 @@ A separate QBI assessment helper computes only a candidate amount after caller-s
 K-1 routing now keeps charitable contributions, Section 179 deductions, distributions, nondeductible expenses, tax-exempt income, guaranteed payments and Box 14 self-employment earnings as distinct item classes. It routes charitable items to Schedule A review, Section 179 to Form 4562/Schedule E review, and basis-affecting items to outside-basis review. No tax allowance is inferred.
 
 The supplied sample's Schedule SE and Form 8995 were inspected privately. Arithmetic relationships were checked locally; only aggregate status is retained here. The supplied K-1 activity statements remain absent, so QBI eligibility and activity-specific supporting details remain review-required. These primitives are not a complete partnership tax engine and are not tax-reviewed.
+
+
+## Independent private-package rerun — 2026-12-12
+
+The original email ZIP was processed in a private local working directory. The 39 check definitions from the current main-branch `src/dragdata/mappings/2025/package_checks.json` and the corresponding locator/formula logic in `reconcile_package.py` and `pdf_locator.py` were independently reproduced against the original PDFs. This was an independent local reproduction of the published check set, not an invocation of the repository CLI.
+
+**Result: 39/39 PASS**
+- 8 source-to-output checks: 8 PASS.
+- 16 cross-form checks: 16 PASS.
+- 15 arithmetic checks: 15 PASS.
+- 0 REVIEW_REQUIRED and 0 NOT_EVALUATED results.
+
+Only aggregate status is retained here. No amounts, dates, taxpayer names, identifiers, source filenames or PDF content are published.
+
+### Text and form-field extraction recheck
+
+Using the same PDF text-extraction and AcroForm inventory approach as the repository's ingest module:
+
+- 17/17 source PDFs had extractable text; 5 contained AcroForm fields and 12 did not.
+- 18/18 output PDFs had extractable text; 17 contained AcroForm fields and Form 1040-V did not.
+- No PDF in this supplied archive was flagged as OCR-required by text extraction.
+- The absence of AcroForm fields is not the same as a scanned document. The remaining work is field-level mapping and source-page/region provenance, not OCR of this particular archive. OCR support remains relevant for future scanned/flattened inputs.
+
+### Separate Form 8949 review exception
+
+A private comparison of the two source 1099-B records with the completed Form 8949 found one-calendar-day date differences for both transaction records. This is not covered by the 39 arithmetic/consistency checks and remains unresolved pending source review. Public tracking issue: [#5 — Review source-to-Form 8949 transaction date discrepancies](https://github.com/mr-cri-spy/dragdata/issues/5).
+
+The 39/39 PASS result therefore confirms the defined arithmetic and cross-form consistency checks only. It does not resolve the transaction-date exception, missing K-1 supporting statements, all tax eligibility conditions, or qualified tax review.
