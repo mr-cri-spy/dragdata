@@ -64,3 +64,38 @@ Source: https://www.irs.gov/instructions/i1040sca
 ## Not yet reconciled
 
 The exact 2025 input values, output values, line-by-line dependency map and any differences between the generated and supplied outputs remain private validation work. No taxpayer-specific values are included in this public repository.
+
+
+## Implemented capital-gains calculation slice (review required)
+
+The repository now includes `src/dragdata/capital_gains.py`, a deterministic calculation component that accepts normalized transaction evidence rather than reading private PDFs. It:
+- derives short-term/long-term classification from acquisition and disposition dates;
+- routes ordinary 1099-B transactions to Form 8949 categories A/B or D/E based on holding period and whether basis was reported;
+- computes proceeds, basis, adjustment and gain totals by category;
+- carries Form 8949 totals to Schedule D lines 1b/2/8b/9, calculates net short-term and long-term totals, includes explicitly supplied capital-gain distributions on line 13, and calculates line 16 / Form 1040 line 7a;
+- rejects unsupported direct-to-Schedule-D routing instead of silently guessing.
+
+The function intentionally does not handle wash-sale/basis corrections, loss carryovers, special-rate worksheets, QOF adjustments, partnership gain character or tax liability. Those require additional rules and explicit evidence.
+
+### IRS basis for this path
+
+The 2025 Form 8949 instructions require proceeds from Form 1099-B to be reported in column (d), and when basis is reported to the IRS, the reported basis to be used in column (e); corrections go in column (g). They also state that Form 8949 is completed before the relevant Schedule D lines. The 2025 Schedule D instructions explain that Schedule D aggregates Form 8949 transactions and carries the net gain/loss to the return.
+
+Sources:
+- https://www.irs.gov/instructions/i8949
+- https://www.irs.gov/instructions/i1040sd
+
+### Private sample validation result
+
+A local-only calculation using the supplied source statements and return forms matched the arithmetic totals across Form 8949, Schedule D and Form 1040 line 7a. The public repository contains only independent synthetic test fixtures; no taxpayer amounts or identifiers are stored in the working source files.
+
+A separate review exception remains: the long-term acquisition/disposition dates shown on the broker statement do not exactly match the dates transcribed on the completed Form 8949. The reported proceeds, basis and gain arithmetic reconcile, but the date discrepancy must be resolved against original evidence before this path can be marked fully reconciled. No date or financial value is copied into this public document.
+
+### Evidence status
+
+- Calculation implementation: committed.
+- Synthetic tests: committed.
+- Private arithmetic comparison: passed.
+- Date/transaction identity review: open.
+- CI on latest commits: pending verification.
+- Tax-domain approval: not obtained.

@@ -23,6 +23,66 @@ class TaxKnowledgeGraph:
     def add_edge(self, source: str, target: str, relationship: str, **attributes: Any) -> None:
         self._graph.add_edge(source, target, relationship=relationship, **attributes)
 
+    @staticmethod
+    def _active_at(
+        attributes: dict[str, Any],
+        valid_on: Any,
+        known_at: datetime,
+    ) -> bool:
+        """Return whether a temporally-scoped assertion is active for both clocks.
+
+        Missing temporal fields mean the assertion is timeless in this in-memory
+        prototype. ISO-8601 strings are used in graph payloads so they remain
+        JSON serializable.
+        """
+        valid_from = attributes.get("valid_from")
+        valid_to = attributes.get("valid_to")
+        recorded_at = attributes.get("recorded_at")
+        superseded_at = attributes.get("superseded_at")
+
+        if valid_from and valid_on < datetime.fromisoformat(valid_from).date():
+            return False
+        if valid_to and valid_on > datetime.fromisoformat(valid_to).date():
+            return False
+        if recorded_at:
+            recorded = datetime.fromisoformat(recorded_at)
+            if recorded.tzinfo is None:
+                raise ValueError("recorded_at must include a timezone")
+            if recorded > known_at:
+                return False
+        if superseded_at:
+            superseded = datetime.fromisoformat(superseded_at)
+            if superseded.tzinfo is None:
+                raise ValueError("superseded_at must include a timezone")
+            if known_at >= superseded:
+                return False
+        return True
+
+    def temporal_snapshot(self, valid_on: Any, known_at: datetime) -> "TaxKnowledgeGraph":
+        """Return a copy containing assertions valid on a domain date and known
+        to the system at a specified, timezone-aware instant.
+
+        Nodes and relationships are filtered independently. This is essential
+        for reconstructing historical knowledge without treating ingestion time
+        as tax-law validity time.
+        """
+        if known_at.tzinfo is None:
+            raise ValueError("known_at must be timezone-aware")
+        snapshot = TaxKnowledgeGraph()
+        for node_id, attributes in self._graph.nodes(data=True):
+            if self._active_at(attributes, valid_on, known_at):
+                snapshot.add_node(node_id, **dict(attributes))
+        for source, target, attributes in self._graph.edges(data=True):
+            if (
+                source in snapshot.graph
+                and target in snapshot.graph
+                and self._active_at(attributes, valid_on, known_at)
+            ):
+                snapshot.add_edge(source, target, attributes["relationship"],
+                                  **{k: v for k, v in attributes.items()
+                                     if k != "relationship"})
+        return snapshot
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "nodes": [{"id": n, **a} for n, a in self._graph.nodes(data=True)],

@@ -11,6 +11,8 @@ Last updated: 2026-12-11
 - Field-level lineage examples for Form 1040 line 7a, HSA reporting, QBI deduction and Additional Medicare Tax/withholding.
 - In-memory directed graph with separate source, rule, formula, calculation-run, concept, output-form and field-version nodes.
 - Valid-time and system-recorded-time metadata with an as-of rule selector.
+- Bitemporal graph snapshot query that independently filters nodes and relationships by valid date and system-recorded timestamp; tests added, CI verification pending.
+- Deterministic capital-gains calculation component for normalized 1099-B transactions: holding-period classification, Form 8949 A/B/D/E routing, category totals, Schedule D lines and Form 1040 line 7a. Synthetic unit tests added.
 - Starter RDF/OWL vocabulary and SHACL shapes.
 - Local metadata-only PDF inventory CLI with AcroForm structure counts; no extracted text or taxpayer values are written to the manifest.
 - Template-specific 2025 W-2 and Form 1040 AcroForm mappings.
@@ -41,10 +43,12 @@ GitHub Actions run #23 for the private W-2 reconciliation implementation passed 
 - OCR and field-level source coordinates for scanned or flattened documents.
 - Complete mapping of all 17 input documents and 18 output documents.
 - Complete dependency graph and field-version inventory for every output field.
-- Tax-reviewed IRS rule inventory and executable formulas beyond the narrow demonstration.
-- Durable bitemporal persistence (the model is implemented in memory).
+- Tax-reviewed IRS rule inventory and executable formulas beyond the narrow demonstration. The capital-gains component is a limited calculation slice, not a complete tax-reviewed ruleset.
+- Durable bitemporal persistence and historical correction workflow (the model and `supersede()` are implemented in memory).
 - Durable graph database storage.
-- Computation (not just consistency checks) of tax tables, credits, SE tax, passive-activity limits and K-1 allocations.
+- Computation (not just consistency checks) of tax tables, credits, SE tax, passive-activity limits and K-1 allocations. The 39-check private package reconciliation verifies consistency only.
+- OCR/page-region extraction for 12 source PDFs without AcroForm fields; five source PDFs have AcroForm fields. Seventeen output PDFs have AcroForm fields; Form 1040-V does not. (The position-based line locator reads printed values on the output forms.)
+- Resolution of the date mismatch between one 1099-B statement and its Form 8949 transcription.
 - Palantir Foundry deployment (blocked: no tenant; AIP Now request pending).
 - Production authentication, tenant isolation, encrypted document storage and cloud deployment.
 
