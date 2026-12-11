@@ -12,6 +12,7 @@ Last updated: 2026-12-11
 - In-memory directed graph with separate source, rule, formula, calculation-run, concept, output-form and field-version nodes.
 - Valid-time and system-recorded-time metadata with an as-of rule selector.
 - Bitemporal graph snapshot query that independently filters nodes and relationships by valid date and system-recorded timestamp; tests added, CI verification pending.
+- Deterministic capital-gains calculation component for normalized 1099-B transactions: holding-period classification, Form 8949 A/B/D/E routing, category totals, Schedule D lines and Form 1040 line 7a. Synthetic unit tests added.
 - Starter RDF/OWL vocabulary and SHACL shapes.
 - Local metadata-only PDF inventory CLI with AcroForm structure counts; no extracted text or taxpayer values are written to the manifest.
 - Template-specific 2025 W-2 and Form 1040 AcroForm mappings.
@@ -30,10 +31,12 @@ GitHub Actions run #23 for the private W-2 reconciliation implementation passed 
 - OCR and field-level source coordinates for scanned or flattened documents.
 - Complete mapping of all 17 input documents and 18 output documents.
 - Complete dependency graph and field-version inventory for every output field.
-- Tax-reviewed IRS rule inventory and executable formulas beyond the narrow demonstration.
+- Tax-reviewed IRS rule inventory and executable formulas beyond the narrow demonstration. The capital-gains component is a limited calculation slice, not a complete tax-reviewed ruleset.
 - Full bitemporal persistence and historical correction workflow.
 - Durable graph database storage.
 - Reconciliation of all supported schedules and forms against the private expected return package.
+- OCR/page-region extraction for scanned or flattened source documents.
+- Resolution of the date mismatch between one 1099-B statement and its Form 8949 transcription.
 - OCR/page-region extraction for 12 source PDFs without AcroForm fields; five source PDFs have AcroForm fields. Seventeen output PDFs have AcroForm fields; Form 1040-V does not.
 - Production authentication, tenant isolation, encrypted document storage and cloud deployment.
 
