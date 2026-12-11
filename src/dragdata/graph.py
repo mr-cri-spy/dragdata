@@ -183,6 +183,7 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
         ("concept:wage-income", "Wage income"),
         ("concept:federal-withholding", "Federal income tax withheld"),
         ("concept:medicare-wages", "Medicare wages and tips"),
+        ("concept:additional-medicare-withholding", "Additional Medicare Tax withholding"),
         ("concept:taxable-interest", "Taxable interest"),
         ("concept:ordinary-dividends", "Ordinary dividends"),
         ("concept:qualified-dividends", "Qualified dividends"),
@@ -211,6 +212,7 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
         edge(doc, "concept:wage-income", "SUPPORTS_CONCEPT", "candidate", "W-2 box 1 mapping to be reconciled.")
         edge(doc, "concept:federal-withholding", "SUPPORTS_CONCEPT", "candidate", "W-2 box 2 federal withholding.")
         edge(doc, "concept:medicare-wages", "SUPPORTS_CONCEPT", "candidate", "Use Medicare wages, not box 1 wages, for Form 8959.")
+        edge(doc, "concept:additional-medicare-withholding", "SUPPORTS_CONCEPT", "candidate", "W-2 box 6 is reconciled on Form 8959 Part V.")
     for doc in ("input:1099b:1", "input:1099b:2"):
         edge(doc, "concept:capital-gain-loss", "SUPPORTS_CONCEPT", "irs_instructions_reviewed", "Transaction-level holding period, basis and adjustment review is required.")
     edge("input:1099int:1", "concept:taxable-interest", "SUPPORTS_CONCEPT", "irs_instructions_reviewed")
@@ -240,6 +242,7 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
     edge("concept:partnership-items", output_ids["Form 8582"], "MAY_REQUIRE_LIMITATION", "conditional", "Passive losses and prior-year carryforwards require activity-level analysis.")
     edge("concept:partnership-items", output_ids["Schedule SE"], "MAY_REPORT_ON", "conditional", "Only applicable K-1 self-employment earnings and facts.")
     edge("concept:qbi", output_ids["Form 8995"], "MAY_REPORT_ON", "conditional", "QBI items are not automatically eligible; taxpayer-level determinations apply.")
+    edge(output_ids["Form 8582"], output_ids["Schedule E"], "ALLOWABLE_PASSIVE_AMOUNT_FEEDS", "conditional", "Only the allowed passive amount flows through.")
     edge(output_ids["Schedule E"], output_ids["Schedule 1"], "MAY_FLOW_TO", "candidate")
     edge(output_ids["Schedule SE"], output_ids["Schedule 2"], "MAY_FLOW_TO", "candidate")
     edge(output_ids["Schedule SE"], output_ids["Schedule 1"], "MAY_FLOW_TO", "candidate", "Potential deductible half of self-employment tax.")
@@ -354,7 +357,11 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
     f("8889_13", "Form 8889", "form8889", "13", "HSA deduction", "concept:hsa-items")
     f("8889_16", "Form 8889", "form8889", "16", "Taxable HSA distributions")
     f("8889_17b", "Form 8889", "form8889", "17b", "Additional 20 percent tax")
-    f("8959_24", "Form 8959", "form8959", "24", "Additional Medicare Tax withheld")
+    f("8959_1", "Form 8959", "form8959", "1", "Medicare wages and tips from W-2 box 5", "concept:medicare-wages")
+    f("8959_7", "Form 8959", "form8959", "7", "Additional Medicare Tax on Medicare wages")
+    f("8959_8", "Form 8959", "form8959", "8", "Self-employment income from Schedule SE")
+    f("8959_18", "Form 8959", "form8959", "18", "Total Additional Medicare Tax")
+    f("8959_24", "Form 8959", "form8959", "24", "Total Additional Medicare Tax withheld", "concept:additional-medicare-withholding")
     f("8960_17", "Form 8960", "form8960", "17", "Net investment income tax")
     f("8995_15", "Form 8995", "form8995", "15", "Qualified business income deduction", "concept:qbi")
 
@@ -371,8 +378,17 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
     edge(fields["s1_13"], fields["s1_26"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
     edge(fields["s1_15"], fields["s1_26"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
     edge(fields["s1_8f"], fields["s1_10"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["8959_1"], fields["8959_7"], "INPUT_TO_CALCULATION", "irs_instructions_reviewed")
+    edge(fields["8959_7"], fields["8959_18"], "CONTRIBUTES_TO_TOTAL", "irs_instructions_reviewed")
+    edge(fields["8959_8"], fields["8959_18"], "CONTRIBUTES_TO_TOTAL", "conditional")
+    edge(fields["8959_18"], fields["s2_11"], "FEEDS_FIELD", "irs_instructions_reviewed")
     edge(fields["8959_24"], fields["1040_25c"], "FEEDS_FIELD", "irs_instructions_reviewed")
-    edge(fields["8959_24"], fields["s2_11"], "WITHHOLDING_RECONCILIATION", "irs_instructions_reviewed")
+    edge(output_ids["Schedule SE"], fields["s1_15"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(output_ids["Schedule SE"], fields["s2_4"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(output_ids["Schedule SE"], fields["8959_8"], "FEEDS_FIELD", "conditional")
+    edge(output_ids["Schedule E"], fields["s1_5"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(output_ids["Schedule 8812"], fields["1040_19"], "FEEDS_FIELD", "conditional")
+    edge(output_ids["Schedule 8812"], fields["1040_28"], "FEEDS_FIELD", "conditional")
     edge(fields["8960_17"], fields["s2_12"], "FEEDS_FIELD", "irs_instructions_reviewed")
     edge(fields["s2_4"], fields["s2_21"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
     edge(fields["s2_11"], fields["s2_21"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
@@ -398,7 +414,7 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
     edge(fields["1040_11b"], fields["a_2"], "FEEDS_FIELD", "irs_form_field_reviewed")
     edge(fields["1040_19"], fields["1040_24"], "CONTRIBUTES_TO_TOTAL_TAX", "candidate")
     edge(fields["1040_23"], fields["1040_24"], "CONTRIBUTES_TO_TOTAL_TAX", "irs_form_field_reviewed")
-    edge(fields["1040_25a"], fields["1040_1a"], "SAME_SOURCE_DOCUMENT_DIFFERENT_FIELD", "candidate")
+    # W-2 wages and withholding are separate source fields and separate concepts.
 
     # Official IRS source references reviewed during the initial research pass.
     references = [
