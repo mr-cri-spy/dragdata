@@ -60,6 +60,8 @@ def test_verified_required_facts_allow_rule_evaluation_not_tax_approval():
             at_risk_amount=EvidenceState.VERIFIED,
             rental_active_participation=EvidenceState.VERIFIED,
             prior_year_suspended_losses=EvidenceState.VERIFIED,
+            rental_activity_classification=EvidenceState.VERIFIED,
+            modified_adjusted_gross_income=EvidenceState.VERIFIED,
         ),
     )
     assert result.status == "ready_for_rule_evaluation"
@@ -97,6 +99,23 @@ def test_charitable_k1_item_requires_each_partner_level_evidence_gate():
             substantiation=EvidenceState.VERIFIED,
             basis_and_percentage_limits=EvidenceState.VERIFIED,
             partner_level_limitation=EvidenceState.VERIFIED,
+        ),
+    )
+    assert result.status == "ready_for_rule_evaluation"
+
+def test_unmodelled_required_gate_fails_closed():
+    # A required gate with no evidence field must never be treated as verified.
+    from dragdata.k1 import K1RoutingAssessment
+
+    result = assess_k1_item(
+        item(K1ItemKind.RENTAL_REAL_ESTATE, "-1000"),
+        K1Facts(
+            outside_basis=EvidenceState.VERIFIED,
+            at_risk_amount=EvidenceState.VERIFIED,
+            rental_active_participation=EvidenceState.VERIFIED,
+            prior_year_suspended_losses=EvidenceState.VERIFIED,
+            rental_activity_classification=EvidenceState.VERIFIED,
+            modified_adjusted_gross_income=EvidenceState.VERIFIED,
         ),
     )
     assert result.status == "ready_for_rule_evaluation"
