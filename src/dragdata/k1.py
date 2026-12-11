@@ -152,9 +152,12 @@ def assess_k1_item(item: K1Item, facts: K1Facts) -> K1RoutingAssessment:
         "activity_statement": facts.activity_statement,
         "qbi_statement": facts.qbi_statement,
     }
+    # Any gate without an explicit evidence field remains unresolved.
+    # This is deliberately fail-closed: adding a new tax limitation must never
+    # silently turn an unverified item into a rule-ready item.
     unresolved = tuple(
         gate for gate in gates
-        if gate in fact_by_gate and fact_by_gate[gate] != EvidenceState.VERIFIED
+        if fact_by_gate.get(gate, EvidenceState.UNKNOWN) != EvidenceState.VERIFIED
     )
     status = "review_required" if unresolved else "ready_for_rule_evaluation"
     return K1RoutingAssessment(tuple(routes), tuple(gates), status)
