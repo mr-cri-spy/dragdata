@@ -110,3 +110,11 @@ The current synthetic wage aggregation is an engineering demonstration only. The
 - Foundry exporter preflight gap tracked in [issue #4](https://github.com/mr-cri-spy/dragdata/issues/4): seven ontology-declared object backing datasets are absent from the current generated dataset set, and CalculationRun valid-time semantics need a tested transform.
 - Acceptance checklist was merged through [PR #3](https://github.com/mr-cri-spy/dragdata/pull/3), merge commit `34700fd873dcbfa2680465e6174d737665f1733e`. PR-head CI run [#48855338177](https://github.com/mr-cri-spy/dragdata/actions/runs/48855338177) passed; the merge-commit CI run is being checked separately.
 - Palantir mailbox review found only AIP Now/contact acknowledgements and a learning-platform signup email; no Foundry tenant access was provided. No signup, paid subscription or deployment was performed.
+
+
+## Foundry preflight and latest CI — 2026-12-12
+
+- Added and merged `src/dragdata/foundry_preflight.py` with tests in `tests/test_foundry_preflight.py`, documented in `docs/FOUNDRY_ARCHITECTURE.md`. It is a fail-closed gate that checks ontology backing datasets, primary/title and temporal columns, duplicate keys, temporal intervals, link schema/types and endpoint resolution. It reports structural metadata only.
+- PR #7 merged as `d4a58b499af286cf4ae1b10349b33e5407b2ee32`. PR-head CI run [#48856599798](https://github.com/mr-cri-spy/dragdata/actions/runs/48856599798) passed. Main merge CI run [#48856727047](https://github.com/mr-cri-spy/dragdata/actions/runs/48856727047) passed: **81 tests passed**, static checks passed.
+- The preflight intentionally returns BLOCKED for the current export: seven ontology-declared object datasets are absent and CalculationRun lacks valid-time interval columns. This is a protective deployment gate; the missing datasets/temporal projection remain open in [issue #4](https://github.com/mr-cri-spy/dragdata/issues/4).
+- The private 39-check rerun remains 39/39 PASS, with the separate Form 8949 one-day date discrepancies still unresolved in [issue #5](https://github.com/mr-cri-spy/dragdata/issues/5). See the sanitized case worklog for scope and verification boundaries.
