@@ -7,7 +7,9 @@ Last updated: 2026-12-11
 - Public project overview and shareable documentation.
 - Python package and FastAPI demonstrator.
 - Interactive browser graph explorer with 2024/2025 selector, node inspection and upstream lineage.
-- In-memory directed graph with separate source, rule, formula, calculation-run, concept and output nodes.
+- In-memory directed graph with separate source, rule, formula, calculation-run, concept, output-form and year-specific field-version nodes.
+- Sanitised 2025 package map representing 17 input-document categories, 18 output forms, selected field versions, conditional branches and missing-evidence nodes.
+- Field-level lineage examples for Form 1040 line 7a, HSA reporting and Additional Medicare Tax/withholding.
 - Valid-time and system-recorded-time metadata with an as-of rule selector.
 - Starter RDF/OWL vocabulary and SHACL shapes.
 - Synthetic wage aggregation example for 2024 and 2025 only.
@@ -26,7 +28,7 @@ A CI run on the current code before the latest documentation-only status update 
 
 - OCR and field-level source coordinates.
 - Complete mapping of all 17 input documents and 18 output documents.
-- Complete dependency graph for every output field.
+- Complete dependency graph and field-version inventory for every output field.
 - Tax-reviewed IRS rule inventory and executable formulas.
 - Full bitemporal persistence and historical correction workflow.
 - Durable graph database storage.
