@@ -17,6 +17,7 @@ The current example is deliberately small and synthetic: two fictional W-2 box 1
 - **Graph:** separate source, rule, formula, calculation-run, tax-concept and output nodes.
 - **API and demo UI:** FastAPI endpoints and a browser-based graph explorer.
 - **Local PDF inventory:** a privacy-conscious CLI that classifies PDF form types without putting extracted text or taxpayer values into its manifest.
+- **Deployment preparation:** Docker, Docker Compose and a manual Google Cloud Run workflow. Deployment has not been run.
 - **Research and design:** project brief, architecture, 2025 dependency-map research, IRS source register, rule governance, demo guide and privacy notes.
 - **Tests and CI:** automated tests and GitHub Actions checks.
 
@@ -70,6 +71,7 @@ The manifest contains document hashes, page counts, candidate form types and ext
 - [Rule governance](docs/RULE_GOVERNANCE.md)
 - [Research notes](docs/RESEARCH.md)
 - [Demo guide](docs/DEMO_GUIDE.md)
+- [Deployment plan](docs/DEPLOYMENT.md)
 - [Security and privacy](docs/SECURITY_PRIVACY.md)
 - [Implementation status](docs/STATUS.md)
 

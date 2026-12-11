@@ -13,13 +13,14 @@ Last updated: 2026-12-11
 - Synthetic wage aggregation example for 2024 and 2025 only.
 - Local metadata-only PDF inventory CLI with coarse form classification; no extracted text or taxpayer values are written to the manifest.
 - Dockerfile and local Docker Compose setup.
-- Unit/API tests and GitHub Actions workflow.
+- Manual Google Cloud Run deployment workflow prepared; it has not been triggered and no cloud resources have been created.
+- Unit/API tests and GitHub Actions quality workflow.
 - Architecture, ontology, temporal model, research, rule governance, privacy, development and demo documentation.
 - Sanitised inventory of the supplied 2025 document package and an initial 2025 dependency-map research note.
 
 ## Verification
 
-The first CI run passed all 10 tests but failed the broad Ruff style check. A later run passed tests but failed on line-length-only findings. The lint command has since been narrowed to syntax, pyflakes and selected correctness checks. The latest workflow result must be checked before claiming the current main branch is fully green.
+A CI run on the current code before the latest documentation-only status update passed the test suite and focused static checks. The latest main-branch workflow should be checked before describing the exact current commit as fully green.
 
 ## Not yet implemented
 
