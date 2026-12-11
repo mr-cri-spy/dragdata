@@ -1,0 +1,6 @@
+version_id,logical_id,label,tax_year,valid_from,valid_to,system_recorded_at,superseded_at,jurisdiction,source_reference,source_title,source_publication_date,confidence,verification_status,properties_json
+doctype:W-2,doctype:W-2,Wage and Tax Statement,,2024-01-01,,2026-12-12T00:00:00Z,,US-federal,https://www.irs.gov/forms-instructions,IRS Forms and Instructions,,1.0,verified_irs_public,{}
+doctype:1099-INT,doctype:1099-INT,Interest Income Statement,,2024-01-01,,2026-12-12T00:00:00Z,,US-federal,https://www.irs.gov/forms-instructions,IRS Forms and Instructions,,1.0,verified_irs_public,{}
+doctype:1099-DIV,doctype:1099-DIV,Dividends and Distributions,,2024-01-01,,2026-12-12T00:00:00Z,,US-federal,https://www.irs.gov/forms-instructions,IRS Forms and Instructions,,1.0,verified_irs_public,{}
+doctype:1098,doctype:1098,Mortgage Interest Statement,,2024-01-01,,2026-12-12T00:00:00Z,,US-federal,https://www.irs.gov/forms-instructions,IRS Forms and Instructions,,1.0,verified_irs_public,{}
+doctype:IRS_FORM,doctype:IRS_FORM,IRS tax form or instructions,,2024-01-01,,2026-12-12T00:00:00Z,,US-federal,https://www.irs.gov/forms-instructions,IRS Forms and Instructions,,1.0,verified_irs_public,{}
