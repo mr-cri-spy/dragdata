@@ -183,7 +183,7 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
         ("concept:wage-income", "Wage income"),
         ("concept:federal-withholding", "Federal income tax withheld"),
         ("concept:medicare-wages", "Medicare wages and tips"),
-        ("concept:additional-medicare-withholding", "Additional Medicare Tax withholding"),
+        ("concept:medicare-tax-withheld", "Medicare tax withheld from W-2 box 6"),
         ("concept:taxable-interest", "Taxable interest"),
         ("concept:ordinary-dividends", "Ordinary dividends"),
         ("concept:qualified-dividends", "Qualified dividends"),
@@ -212,7 +212,7 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
         edge(doc, "concept:wage-income", "SUPPORTS_CONCEPT", "candidate", "W-2 box 1 mapping to be reconciled.")
         edge(doc, "concept:federal-withholding", "SUPPORTS_CONCEPT", "candidate", "W-2 box 2 federal withholding.")
         edge(doc, "concept:medicare-wages", "SUPPORTS_CONCEPT", "candidate", "Use Medicare wages, not box 1 wages, for Form 8959.")
-        edge(doc, "concept:additional-medicare-withholding", "SUPPORTS_CONCEPT", "candidate", "W-2 box 6 is reconciled on Form 8959 Part V.")
+        edge(doc, "concept:medicare-tax-withheld", "SUPPORTS_CONCEPT", "candidate", "W-2 box 6 is reconciled on Form 8959 Part V.")
     for doc in ("input:1099b:1", "input:1099b:2"):
         edge(doc, "concept:capital-gain-loss", "SUPPORTS_CONCEPT", "irs_instructions_reviewed", "Transaction-level holding period, basis and adjustment review is required.")
     edge("input:1099int:1", "concept:taxable-interest", "SUPPORTS_CONCEPT", "irs_instructions_reviewed")
@@ -363,7 +363,7 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
     f("8959_13", "Form 8959", "form8959", "13", "Additional Medicare Tax on self-employment income")
     f("8959_17", "Form 8959", "form8959", "17", "Additional Medicare Tax on RRTA compensation")
     f("8959_18", "Form 8959", "form8959", "18", "Total Additional Medicare Tax")
-    f("8959_19", "Form 8959", "form8959", "19", "Medicare tax withheld from W-2 box 6", "concept:additional-medicare-withholding")
+    f("8959_19", "Form 8959", "form8959", "19", "Medicare tax withheld from W-2 box 6", "concept:medicare-tax-withheld")
     f("8959_20", "Form 8959", "form8959", "20", "Medicare wages from line 1")
     f("8959_21", "Form 8959", "form8959", "21", "Regular Medicare tax withholding")
     f("8959_22", "Form 8959", "form8959", "22", "Additional Medicare Tax withholding on wages")
