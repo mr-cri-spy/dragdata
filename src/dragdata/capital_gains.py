@@ -7,6 +7,7 @@ private evidence locator. It is a calculation component, not tax software.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from calendar import monthrange
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Iterable
@@ -53,7 +54,11 @@ class CapitalTransaction:
     @property
     def term(self) -> str:
         # A sale after the one-year anniversary is generally long-term.
-        anniversary = self.acquired.replace(year=self.acquired.year + 1)
+        anniversary = date(
+            self.acquired.year + 1,
+            self.acquired.month,
+            min(self.acquired.day, monthrange(self.acquired.year + 1, self.acquired.month)[1]),
+        )
         return "long_term" if self.disposed > anniversary else "short_term"
 
     @property
@@ -144,7 +149,7 @@ def calculate_capital_gains(
         "line_2_short_term_form_8949": category_total(("B",), "gain"),
         "line_7_net_short_term": line_7,
         "line_8b_long_term_form_8949": category_total(("D",), "gain"),
-        "line_9_long_term_form_8949": category_total(("E",), "gain),
+        "line_9_long_term_form_8949": category_total(("E",), "gain"),
         "line_13_capital_gain_distributions": distributions,
         "line_15_net_long_term": line_15,
         "line_16_net_capital_gain_or_loss": line_16,
