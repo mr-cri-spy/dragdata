@@ -1,20 +1,25 @@
 """FastAPI surface for the public, synthetic-data demonstrator."""
+from datetime import datetime
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
-from .engine import aggregate_wages, demo_rule_catalog
+from .engine import aggregate_wages, demo_rule_catalog, select_rule
 from .graph import build_demo_graph
 
 app = FastAPI(title="DragData Tax Knowledge Graph", version="0.1.0",
               description="Time-aware, explainable tax graph demonstrator using synthetic data only.")
 
+
 class WageDemoRequest(BaseModel):
     tax_year: int = Field(ge=2024, le=2025)
     amounts: list[float] = Field(min_length=1, max_length=20)
     document_ids: list[str] = Field(default_factory=list)
+    as_of: datetime | None = None
+
 
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok", "project": "dragdata", "mode": "synthetic_demo"}
+
 
 @app.get("/rules/versions")
 def rule_versions(tax_year: int | None = Query(default=None, ge=2024, le=2025)) -> dict:
@@ -29,33 +34,66 @@ def rule_versions(tax_year: int | None = Query(default=None, ge=2024, le=2025)) 
         "authority_level": r.authority_level, "source_uri": r.source_uri
     } for r in rules]}
 
+
+@app.get("/rules/select")
+def select_rule_endpoint(
+    tax_year: int = Query(ge=2024, le=2025),
+    as_of: datetime | None = None
+) -> dict:
+    try:
+        rule = select_rule(tax_year, as_of)
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "rule_id": rule.rule_id, "version_id": rule.version_id,
+        "tax_year": rule.tax_year, "valid_from": rule.temporal.valid_from.isoformat(),
+        "valid_to": rule.temporal.valid_to.isoformat() if rule.temporal.valid_to else None,
+        "recorded_at": rule.temporal.recorded_at.isoformat(),
+        "as_of": (as_of or datetime.now().astimezone()).isoformat(),
+        "status": rule.status.value, "source_uri": rule.source_uri
+    }
+
+
 @app.post("/demo/wage-aggregation")
 def wage_aggregation(request: WageDemoRequest) -> dict:
     try:
-        result = aggregate_wages(request.tax_year, request.amounts)
+        rule = select_rule(request.tax_year, request.as_of)
+        result = aggregate_wages(request.tax_year, request.amounts, request.as_of)
     except (ValueError, LookupError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    docs = request.document_ids or [f"SYNTHETIC-W2-{i}" for i in range(1, len(request.amounts)+1)]
-    inputs = [{"amount": amount, "document_id": docs[i] if i < len(docs) else f"SYNTHETIC-W2-{i+1}"}
-              for i, amount in enumerate(request.amounts)]
-    graph = build_demo_graph(request.tax_year, result["rule_version"], inputs, result["result"])
+    docs = request.document_ids or [
+        f"SYNTHETIC-W2-{i}" for i in range(1, len(request.amounts) + 1)
+    ]
+    inputs = [
+        {"amount": amount, "document_id": docs[i] if i < len(docs) else f"SYNTHETIC-W2-{i+1}"}
+        for i, amount in enumerate(request.amounts)
+    ]
+    graph = build_demo_graph(request.tax_year, rule, inputs, result["result"], request.as_of)
     result["graph"] = graph.as_dict()
     result["lineage"] = graph.explain(f"output:1040-line-1a:{request.tax_year}")
     return result
 
+
 @app.get("/graph/demo")
 def demo_graph(tax_year: int = Query(default=2025, ge=2024, le=2025)) -> dict:
     result = aggregate_wages(tax_year, [120000, 80000])
-    inputs = [{"amount": 120000, "document_id": "SYNTHETIC-W2-A"},
-              {"amount": 80000, "document_id": "SYNTHETIC-W2-B"}]
-    return build_demo_graph(tax_year, result["rule_version"], inputs, result["result"]).as_dict()
+    rule = select_rule(tax_year)
+    inputs = [
+        {"amount": 120000, "document_id": "SYNTHETIC-W2-A"},
+        {"amount": 80000, "document_id": "SYNTHETIC-W2-B"}
+    ]
+    return build_demo_graph(tax_year, rule, inputs, result["result"]).as_dict()
+
 
 @app.get("/graph/trace/{node_id:path}")
 def trace(node_id: str, tax_year: int = Query(default=2025, ge=2024, le=2025)) -> dict:
     result = aggregate_wages(tax_year, [120000, 80000])
-    inputs = [{"amount": 120000, "document_id": "SYNTHETIC-W2-A"},
-              {"amount": 80000, "document_id": "SYNTHETIC-W2-B"}]
-    graph = build_demo_graph(tax_year, result["rule_version"], inputs, result["result"])
+    rule = select_rule(tax_year)
+    inputs = [
+        {"amount": 120000, "document_id": "SYNTHETIC-W2-A"},
+        {"amount": 80000, "document_id": "SYNTHETIC-W2-B"}
+    ]
+    graph = build_demo_graph(tax_year, rule, inputs, result["result"])
     try:
         return graph.explain(node_id)
     except KeyError as exc:

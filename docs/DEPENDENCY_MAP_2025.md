@@ -1,0 +1,66 @@
+# 2025 tax dependency map — research baseline
+
+This document turns the supplied package inventory into an initial map of candidate paths. It is deliberately conservative: a document type does not prove that a particular amount is taxable, deductible or eligible. Every path must be checked against the exact field, taxpayer facts, 2025 IRS instructions and expected output.
+
+## Candidate source-to-output paths
+
+| Source evidence | Intermediate concept / rule gate | Candidate output path | Evidence status |
+|---|---|---|---|
+| W-2 box 1 | Wage income; household aggregation | Form 1040 line 1a | IRS form/instructions path; exact sample reconciliation still pending |
+| W-2 box 2 | Federal income tax withheld | Form 1040 withholding line | Candidate; reconcile each W-2 |
+| 1099-INT | Taxable interest classification and adjustments | Form 1040 line 2b; Schedule B when required | IRS 2025 Form 1040 / Schedule B instructions |
+| 1099-DIV | Ordinary dividends, qualified dividends, capital-gain distributions | Form 1040 lines 3a/3b and applicable capital-gain path | Must preserve distinct dividend concepts |
+| 1099-B transactions | Holding period, basis reporting, adjustments, category | Form 8949 -> Schedule D -> Form 1040 line 7a | Explicitly supported by 2025 Form 8949 and Schedule D instructions |
+| Partnership K-1 | Box/code-specific items; basis, at-risk and passive limitations; material participation | Schedule E and, when applicable, Form 8582; separate QBI path may feed Form 8995 | Conditional; do not treat every K-1 amount alike |
+| Form 1098 | Mortgage interest and possible points | Schedule A, subject to qualified debt and itemization rules | Candidate; review 2025 Schedule A instructions |
+| Property tax statement | State/local real property tax | Schedule A, subject to applicable limits and eligibility | Candidate; review 2025 Schedule A instructions |
+| Medical/dental/pharmacy/vision receipts | Qualified unreimbursed expense classification; HSA reimbursement exclusion; AGI floor | Schedule A medical expenses | Conditional; only eligible unreimbursed amounts above 7.5% of AGI are potentially deductible |
+| Form 5498-SA and W-2 box 12 code W | HSA contribution information and employer contributions | Form 8889 -> Schedule 1 deduction or other required reporting | Form 5498-SA alone is not enough to determine all HSA tax treatment |
+| W-2 Medicare wages and withholding; relevant self-employment income | Filing-status threshold and additional Medicare tax calculation | Form 8959 -> Schedule 2 tax; withholding reconciliation to Form 1040 | Conditional; use Medicare wages, not just box 1 wages |
+| Interest, dividends, relevant passive/rental income and capital gains | Net investment income and MAGI threshold | Form 8960 -> Form 1040 tax | Conditional; not every investment-related amount is included |
+| K-1 qualified business income information | QBI eligibility and taxpayer-level adjustments | Form 8995 or 8995-A, as applicable | Conditional; K-1 QBI statements are not automatically deductible |
+| Child/dependent-care facts | Qualifying person, work-related expense and provider eligibility | Form 2441 | Conditional; supporting evidence must be established |
+| Dependent facts | Qualifying child/dependent tests and credit limits | Schedule 8812 | Conditional; package presence alone does not establish eligibility |
+| Preparer due-diligence information | Applicable credit due-diligence requirements | Form 8867 | Compliance/review artefact, not a simple customer-input calculation |
+
+## IRS-supported examples
+
+### Capital transactions
+
+The 2025 Instructions for Form 8949 state that Form 8949 is used to report sales and exchanges of capital assets and reconcile information reported on Forms 1099-B and other statements with the amounts reported on the return. They instruct taxpayers to complete Form 8949 before specified Schedule D lines, subject to exceptions. Schedule D then computes the overall gain or loss and receives applicable totals.
+
+Source: https://www.irs.gov/instructions/i8949  
+Source: https://www.irs.gov/instructions/i1040sd
+
+### Partnership items
+
+The 2025 Partner's Instructions for Schedule K-1 (Form 1065) explain that box 1 ordinary business income/loss reporting depends on material participation and passive-activity treatment, after basis and at-risk limitations. Passive losses may require Form 8582 before the allowable amount is reported on Schedule E. K-1 information must be mapped box-by-box and code-by-code.
+
+Source: https://www.irs.gov/instructions/i1065sk1  
+Source: https://www.irs.gov/instructions/i8582
+
+### HSA items
+
+Form 8889 is used to report HSA contributions, figure the HSA deduction, report distributions and determine amounts included in income or subject to additional tax. The 2025 instructions also warn that amounts used for qualified HSA medical expenses cannot also be deducted on Schedule A.
+
+Source: https://www.irs.gov/instructions/i8889
+
+### Medical and dental expenses
+
+The 2025 Schedule A instructions limit the deduction to qualified medical and dental expenses exceeding 7.5% of Form 1040 AGI. Expenses reimbursed by insurance or paid from tax-free HSA distributions must not be double-counted.
+
+Source: https://www.irs.gov/instructions/i1040sca
+
+## Graph modelling rules
+
+1. Keep each source document and extracted field as its own evidence node.
+2. Normalize a field to a stable tax concept only after its meaning and year are confirmed.
+3. Use a calculation node for every multi-input or conditional computation.
+4. Link each calculation to the exact rule version, source section and reviewer status.
+5. Preserve disallowed, suspended, carried-forward and reimbursed amounts as distinct states; do not silently drop them.
+6. Use output field versions that include form identifier and tax year.
+7. A path in this document is a research hypothesis until the relevant source fields and sample output are reconciled.
+
+## Not yet reconciled
+
+The exact 2025 input values, output values, line-by-line dependency map and any differences between the generated and supplied outputs remain private validation work. No taxpayer-specific values are included in this public repository.
