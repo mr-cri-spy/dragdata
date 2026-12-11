@@ -186,7 +186,8 @@ def assess_k1_item(item: K1Item, facts: K1Facts) -> K1RoutingAssessment:
     # A newly added gate with no model field is unresolved by default.
     unresolved = tuple(
         gate for gate in gates
-        if fact_by_gate.get(gate, EvidenceState.UNKNOWN) != EvidenceState.VERIFIED
+        if fact_by_gate.get(gate, EvidenceState.UNKNOWN)
+        not in (EvidenceState.VERIFIED, EvidenceState.NOT_APPLICABLE)
     )
     status = "review_required" if unresolved else "ready_for_rule_evaluation"
     return K1RoutingAssessment(tuple(routes), tuple(gates), status)
