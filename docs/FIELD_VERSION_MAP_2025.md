@@ -29,6 +29,8 @@ The 2025 package map now includes selected year-specific FieldVersion nodes in a
 | Schedule B (2025) | 4 / 6 | Total taxable interest / ordinary dividends | 1099-INT / 1099-DIV |
 | Schedule D (2025) | 16 | Net capital gain or loss | Form 8949 and other applicable Schedule D lines |
 | Form 8889 (2025) | 13 / 16 / 17b | HSA deduction / taxable distributions / additional 20% tax | Contributions, distributions and eligibility evidence |
+| Form 8959 (2025) | 18 | Total Additional Medicare Tax | Medicare wages, self-employment income and applicable RRTA compensation |
+| Form 8959 (2025) | 19–24 | Medicare withholding reconciliation and total Additional Medicare Tax withheld | W-2 box 6, regular Medicare withholding calculation and applicable RRTA withholding |
 | Form 8995 (2025) | 15 | Qualified business income deduction | Eligible QBI inputs and taxpayer-level limits |
 
 ## Important calculation details
@@ -36,7 +38,7 @@ The 2025 package map now includes selected year-specific FieldVersion nodes in a
 - Schedule A line 4 is not the sum of receipts. It subtracts 7.5% of Form 1040 AGI from qualified medical and dental expenses on line 1, with a floor of zero.
 - Schedule A must exclude expenses reimbursed or paid by others. Amounts used for qualified HSA medical expenses cannot also be deducted on Schedule A.
 - Form 8889 line 13 feeds Schedule 1 line 13. Form 8889 line 16 feeds Schedule 1 line 8f. Form 8889 line 17b feeds Schedule 2 line 17c.
-- Form 8959 line 24 is relevant to Form 1040 withholding line 25c. Additional Medicare Tax itself feeds Schedule 2 line 11.
+- Form 8959 line 18 is the total Additional Medicare Tax and feeds Schedule 2 line 11. Form 8959 line 24 is the total Additional Medicare Tax withheld and feeds Form 1040 line 25c. Do not confuse the tax liability with the withholding reconciliation.
 - Form 8960 tax feeds Schedule 2 line 12.
 - Form 8995 line 15 feeds Form 1040 line 13a.
 - Schedule 2 line 21 feeds Form 1040 line 23.
