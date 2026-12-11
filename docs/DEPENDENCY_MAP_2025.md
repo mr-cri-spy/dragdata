@@ -99,3 +99,36 @@ A separate review exception remains: the long-term acquisition/disposition dates
 - Date/transaction identity review: open.
 - CI on latest commits: pending verification.
 - Tax-domain approval: not obtained.
+
+
+## K-1 evidence review and conservative routing slice (2025)
+
+The private package contains two distinct partnership activities: an operating/business partnership and a rental-real-estate partnership. The completed Schedule E separates the nonpassive partnership income path from the rental loss path; the supplied Form 8582 carries the rental loss through the passive-rental analysis. This is a structural reconciliation only; taxpayer-specific amounts and identifiers remain private.
+
+The two supplied K-1 PDFs are single-page documents. Each references an attached statement, but no separate activity statement is present in the supplied archive. Consequently, activity-level allocation and partner-level limitation evidence cannot be assumed complete.
+
+### Required gates before calculating an allowable loss
+
+- Partner outside basis (do not substitute the K-1 tax-basis capital account for outside basis).
+- At-risk amount and any Form 6198 requirement.
+- Activity-level income, deductions, liabilities and allocations.
+- Material participation for operating-business items; rental classification and active-participation facts for rental real estate.
+- Prior-year suspended passive losses and any activity-specific carryovers.
+- QBI statement and taxpayer-level Section 199A limitations.
+- Separate treatment for guaranteed payments, self-employment earnings, distributions, Section 179, charitable contributions and other box/code items.
+
+The K-1 box/code path must not collapse into a single income node. Guaranteed payments for services and the K-1 self-employment earnings item require separate lineage and reconciliation; QBI statements are not a standalone deduction.
+
+### Implemented engineering slice
+
+src/dragdata/k1.py adds typed K-1 item normalization and a conservative routing assessment. It preserves item kind and activity identity, proposes candidate reporting paths, and emits review gates when required facts are unknown. It does not calculate basis, at-risk, passive-loss, self-employment or QBI amounts and does not approve a tax treatment.
+
+Synthetic tests cover rental-loss review gates, separate guaranteed-payment/self-employment routing, QBI evidence requirements and identity validation. No private tax amounts or identifiers are used in tests.
+
+### Current sample review exceptions
+
+- Referenced K-1 activity statements are absent from the supplied archive.
+- The K-1 documents alone do not establish adjusted outside basis or complete at-risk amounts.
+- The rental activity line on the supplied Form 8582 does not identify the activity in its activity table; retain this as a documentation/review exception.
+- The K-1 QBI code requires its supporting statement and partner-level Section 199A analysis; do not derive a Form 8995 amount from the summary K-1 code alone.
+- No K-1 calculation has been marked reconciled or tax-approved.
