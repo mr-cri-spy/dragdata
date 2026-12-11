@@ -48,7 +48,7 @@ def test_temporal_snapshot_filters_nodes_and_edges_on_both_clocks():
     graph.add_edge(
         "source", "concept", "SUPPORTS",
         valid_from="2025-03-01", valid_to="2025-10-31",
-        recorded_at="2025-02-15T00:00:00+00:00",
+        recorded_at="2025-03-15T00:00:00+00:00",
     )
 
     before_recording = graph.temporal_snapshot(

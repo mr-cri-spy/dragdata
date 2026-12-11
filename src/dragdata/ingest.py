@@ -23,6 +23,9 @@ FORM_PATTERNS = [
     (r"SCHEDULE K-1|FORM 1065", "Schedule K-1 (1065)"),
     (r"FORM\s+1098|MORTGAGE INTEREST STATEMENT", "1098"),
     (r"FORM\s+5498-SA|HSA, ARCHER MSA", "5498-SA"),
+    (r"FORM\s+1040-\s?V|PAYMENT VOUCHER|USE THIS VOUCHER", "1040-V"),
+    (r"SCHEDULE 1(?![-0-9A-Z])", "Schedule 1"),
+    (r"SCHEDULE 2(?![-0-9A-Z])", "Schedule 2"),
     (r"FORM\s+1040|U\.S\. INDIVIDUAL INCOME TAX RETURN", "1040"),
     (r"SCHEDULE A|ITEMIZED DEDUCTIONS", "Schedule A"),
     (r"SCHEDULE B|INTEREST AND ORDINARY DIVIDENDS", "Schedule B"),
@@ -38,15 +41,27 @@ FORM_PATTERNS = [
     (r"FORM\s+2441|CHILD AND DEPENDENT CARE", "2441"),
     (r"FORM\s+8867|PAID PREPARER'S DUE DILIGENCE", "8867"),
     (r"SCHEDULE 8812|CREDITS FOR QUALIFYING CHILDREN", "Schedule 8812"),
+    # Supporting evidence (not IRS forms). Matched last on ties.
+    (r"PROPERTY TAX STATEMENT", "Property tax statement"),
+    (r"CONTRIBUTION STATEMENT|DONATION RECEIPT|THANK YOU FOR YOUR (GENEROUS )?(GIFT|DONATION|CONTRIBUTION)|GENEROUS CONTRIBUTION", "Charitable contribution evidence"),
+    (r"EXPLANATION OF BENEFITS|PRESCRIPTION|PHARMACY|COPAY|EYEGLASSES|OPTICAL|VISION", "Medical expense evidence"),
 ]
 
 
 def classify_document(text: str) -> str:
+    """Classify by the *earliest* form title in the document.
+
+    Completed returns cross-reference other forms ("from Form(s) W-2", "attach
+    Schedule B"), so first-pattern-wins mislabels them. The form's own title is
+    printed at the top, so the earliest match is the document's identity.
+    """
     normalized = re.sub(r"\s+", " ", text.upper())
-    for pattern, label in FORM_PATTERNS:
-        if re.search(pattern, normalized):
-            return label
-    return "unclassified"
+    best: tuple[int, int, str] | None = None
+    for priority, (pattern, label) in enumerate(FORM_PATTERNS):
+        match = re.search(pattern, normalized)
+        if match and (best is None or (match.start(), priority) < best[:2]):
+            best = (match.start(), priority, label)
+    return best[2] if best else "unclassified"
 
 
 def inspect_pdf(path: Path, role: str) -> dict[str, Any]:

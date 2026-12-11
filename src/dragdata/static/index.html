@@ -124,5 +124,40 @@ document.querySelector("#trace-output").addEventListener("click",()=>selectNode(
 window.addEventListener("resize",()=>{if(currentNodes.length)draw()});
 loadGraph();
 </script>
+<section class="panel" id="v2">
+  <div class="panel-head"><h2>Time-aware lineage (v2)</h2></div>
+  <p>Pick a starting field and two tax years. The trace lists each hop with its rule version and IRS source; the comparison labels each arc unchanged, layout_changed, rule_changed, arc_added or arc_removed.</p>
+  <label>Start <select id="v2-start">
+    <option>src:w2:box1</option><option>src:evidence:state-local-taxes</option><option>src:evidence:medical</option>
+    <option>src:1099div:box1a</option><option>src:1098:box1</option></select></label>
+  <label>Year <select id="v2-year"><option>2025</option><option>2024</option></select></label>
+  <button id="v2-trace">Trace downstream</button> <button id="v2-compare">Compare 2024 vs 2025</button>
+  <button id="v2-calc">Run synthetic calculation</button> <label><input type="checkbox" id="v2-drop"> drop SALT evidence</label>
+  <pre id="v2-out" style="max-height:420px;overflow:auto;white-space:pre-wrap"></pre>
+</section>
+<script>
+(() => {
+  const out = document.getElementById('v2-out'), $ = id => document.getElementById(id);
+  const show = t => { out.textContent = t; };
+  $('v2-trace').onclick = async () => {
+    const r = await (await fetch(`/v2/lineage/${$('v2-start').value}?tax_year=${$('v2-year').value}`)).json();
+    if (!r.paths) return show(JSON.stringify(r, null, 2));
+    const p = r.paths.reduce((a, b) => (b.arcs.length > a.arcs.length ? b : a));
+    show(`Terminals: ${r.terminals.join(', ')}  (${r.path_count} paths)\n\nLongest path:\n` +
+      p.arcs.map(a => `${a.from}  --${a.relationship}-->  ${a.to}\n    rule ${a.rule_version || '-'} | ${a.verification_status}${a.conditional ? ' | CONDITIONAL: ' + a.condition : ''}\n    ${a.source_reference}`).join('\n'));
+  };
+  $('v2-compare').onclick = async () => {
+    const r = await (await fetch(`/v2/compare/${$('v2-start').value}?years=2024&years=2025`)).json();
+    show(r.changes.map(c => `${c.type.padEnd(22)} ${c.arc || c.node}${c.property ? ' ' + c.property + ': ' + c.from + ' -> ' + c.to : ''}${c.type === 'rule_changed' ? '  [' + c.source + ']' : ''}`).join('\n'));
+  };
+  $('v2-calc').onclick = async () => {
+    const drop = $('v2-drop').checked ? '&drop=src:evidence:state-local-taxes' : '';
+    const r = await (await fetch(`/v2/calculate/synthetic?tax_year=${$('v2-year').value}${drop}`)).json();
+    show(`SYNTHETIC case ${r.case_id}\n\n` + r.runs.filter(x => !x.calc_id.startsWith('map:')).map(x =>
+      `${(x.printed_line || '').padEnd(4)} ${x.output_field.padEnd(34)} ${String(x.value ?? '—').padStart(8)}  ${x.status}${x.blocked_by && x.blocked_by.length ? ' <- ' + x.blocked_by.join(', ') : ''}`).join('\n') +
+      `\n\nreproducibility_hash ${r.reproducibility_hash}`);
+  };
+})();
+</script>
 </body>
 </html>

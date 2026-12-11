@@ -66,5 +66,7 @@ def test_verified_required_facts_allow_rule_evaluation_not_tax_approval():
 
 
 def test_rejects_missing_evidence_identity():
-    with pytest.raises(ValueError, match="activity_id"):
+    with pytest.raises(ValueError, match="evidence_id"):
         K1Item("", "", K1ItemKind.ORDINARY_BUSINESS, Decimal("1"), 2025, "1")
+    with pytest.raises(ValueError, match="activity_id"):
+        K1Item("k1-doc-1", "", K1ItemKind.ORDINARY_BUSINESS, Decimal("1"), 2025, "1")

@@ -1,0 +1,108 @@
+# Palantir Foundry Architecture
+
+## Status: specification + export artifacts. **Not deployed.**
+
+No Foundry tenant is available to this project. The only Palantir item in the project mailbox is an *AIP Now* access request confirmation (26 Nov 2026), and it is still pending. Nothing here was run in Foundry, and no local graph is presented as a deployed Foundry ontology.
+
+**What is needed to deploy:** a Foundry enrollment, either AIP Now or a developer tier, with:
+1. permission to create a Project and upload datasets (Editor on a Project),
+2. Ontology Manager access to create object types, link types and action types in an ontology,
+3. Workshop access,
+4. optionally, a Developer Console application for an OSDK client (third-party app token, OAuth client credentials).
+
+No subscription has been purchased. That needs approval.
+
+## What is ready
+
+| Artifact | Location | Produced by |
+|---|---|---|
+| Ontology spec: 16 object types, 10 link types, 5 actions, 3 functions, 12 Workshop views | `src/dragdata/foundry/ontology.json` (`GET /v2/foundry/ontology`) | hand-authored, tested |
+| Backing datasets (generated): `objects_TaxYear`, `objects_TaxField`, `objects_Evidence`, `objects_RuleParameter`, `objects_OutputField`, `objects_Calculation`, `objects_RuleVersion`, `objects_Dependency`, `objects_CalculationRun`, `links.csv`, plus the raw `calculation_runs_synthetic.csv` | `foundry/datasets/` | `python -m dragdata.foundry_export --out foundry/datasets` (full rebuild each run) |
+| Object types with **no** generated dataset: `TaxCase`, `TaxForm`, `TaxDocumentType`, `SourceDocument`, `TaxConcept`, `ReconciliationResult`, `TaxRule` (every catalog `TaxRule` node carries a parameter, so it is exported as `RuleParameter`; rule text lives in `RuleVersion`) | needs a separate synthetic dataset, or stays unconfigured | the synthetic run's `case_id` is a label, not a `TaxCase` row |
+
+All exported rows are **synthetic or IRS-public**. Real-package reconciliation stays local; at most its `ReconciliationResult` statuses (check id + PASS/REVIEW) could be imported.
+
+## Data model mapping
+
+```
+TaxDocumentType ─CONTAINS_FIELD─▶ TaxField ─DEPENDS_ON─▶ Calculation ─CALCULATED_BY─▶ OutputField
+                                    │                       │                          │
+                                 MAPS_TO               GOVERNED_BY                  MAPS_TO
+                                    ▼                       ▼                          ▼
+                                OutputField          TaxRule / RuleVersion        OutputField
+Evidence ─DEPENDS_ON─▶ Calculation        everything ─VALID_FOR─▶ TaxYear
+CalculationRun ─DERIVED_FROM─▶ SourceDocument;  ─SUPPORTED_BY─▶ Evidence ─EVIDENCED_BY─▶ SourceDocument
+(document instances relate to fields only through Evidence; CONTAINS_FIELD is a form-type relationship)
+ReconciliationResult ─RECONCILED_AGAINST─▶ OutputField
+```
+
+Columns actually exported:
+
+- **Object datasets** (`objects_*.csv` from the catalog, and `objects_Dependency.csv`): `version_id`, `logical_id`, `label`, `tax_year`, `valid_from`, `valid_to`, `system_recorded_at`, `superseded_at`, `jurisdiction`, `source_reference`, `source_title`, `source_publication_date`, `confidence`, `verification_status`, the declared typed properties as their own columns (for example `printed_line`, `form`, `formula`, `parameter_value`), and `properties_json` for anything else.
+- **`links.csv`**: `link_row_id` (key), `link_version_id`, `link_logical_id`, `link_type`, `source_version_id` and `target_version_id` (object primary keys, resolved by valid-time overlap and system time), `source_logical_id` and `target_logical_id` (kept for lineage), `tax_year`, `rule_version`, `conditional`, `condition`, `valid_from`, `valid_to`, `system_recorded_at`, `superseded_at`, `source_reference`, `source_publication_date`, `jurisdiction`, `confidence`, `verification_status`, `properties_json`.
+- **`objects_CalculationRun.csv`**: `version_id` (`case|calc|hash`), `logical_id`, `label`, `tax_year`, `system_recorded_at` (the single `as_of` instant of the export), the run fields (`calc_id`, `formula`, `inputs`, `value`, `status`, `blocked_by`, ...) and `reproducibility_hash`. It has **no valid-time interval**; a deployment transform must derive `valid_from`/`valid_to` from `tax_year` if a view needs them.
+- **`calculation_runs_synthetic.csv`**: the raw run records with `case_id` and `as_of`.
+
+Casting types does not create missing columns: anything listed in the ontology but absent above must be derived by a transform or left null.
+
+Primary key = `version_id` (for example `param:salt-limit@2025`). It is immutable. The logical id is a separate property.
+
+**Year views select by valid-time coverage, not by the `tax_year` column.** Shared rows (for example a W-2 box 1 field valid from 2024 with no end) have an empty `tax_year`, so a `tax_year = Y` filter would drop them. Every Workshop view, for objects and links alike, uses:
+
+```
+valid_from <= date(Y,1,1) AND (valid_to IS NULL OR valid_to >= date(Y,12,31))
+AND system_recorded_at <= as_of AND (superseded_at IS NULL OR as_of < superseded_at)
+```
+
+This is the same rule as `TemporalKnowledgeGraph.snapshot()`, and gives append-only history inside Foundry without needing time-travel on the dataset itself.
+
+Foundry links do not carry properties. The Foundry convention for an edge with properties is an intermediary object. So the exporter writes `objects_Dependency.csv` (one row per arc version, keyed on `version_id`) as the backing dataset for a **`Dependency` object type** that carries the arc's time and provenance, and `links.csv` (endpoints already resolved to object version keys) backs the simple link types, filtered by `link_type`. This is the Foundry equivalent of the RDF arc reification.
+
+## Pipeline
+
+1. **Raw.** Upload `foundry/datasets/*.csv` (synthetic) to a Project folder `dragdata/raw`.
+2. **Clean** (Pipeline Builder or a Python transform). Cast the exported columns listed above; derive any ontology property that is not exported; check `valid_to >= valid_from`; reject rows whose `verification_status` is not in the allowed set. These are the same constraints as the SHACL shapes.
+3. **Ontology.** Back each object type with its clean dataset, key it on `version_id`, and create the link types from `Dependency`.
+4. **Functions.** These can be TypeScript Functions on Objects or an external service via OSDK.
+   - `lineage(logicalId, taxYear, direction, asOf)`.
+   - `compareYears(logicalId, years)`: returns `arc_added`, `arc_removed`, `rule_changed`, `layout_changed`, `unchanged` and `node_property_changed`.
+   - `resolvePrintedLine(form, line, year)`.
+   - The reference implementation is `temporal_kg.lineage` / `compare_years`.
+5. **Actions.**
+   - `recordRuleVersion` appends a version and closes the old one.
+   - `markEvidenceMissing` / `attachEvidence` change evidence status.
+   - `approveCandidateMapping` promotes a candidate mapping; reviewer group only.
+   - `runCalculations` is function-backed and calls `calc_engine.run_case` through OSDK.
+6. **Workshop app "DragData Tax Graph Explorer", 12 views:**
+   1. Case overview
+   2. Document inventory
+   3. Field lineage (Vertex graph)
+   4. Upstream/downstream trace
+   5. Year-over-year compare
+   6. Rule register
+   7. Calculation runs + blocked chain
+   8. Missing-evidence queue
+   9. Reconciliation results
+   10. Printed-line resolver
+   11. Provenance panel
+   12. As-of time travel
+
+## Integration boundary (OSDK)
+
+The calculation engine stays in this repository and is exposed as a service. Foundry calls it through a function-backed action with the case's object set, and writes back `CalculationRun` objects. This keeps the tested Python engine as the single implementation, rather than porting tax logic into Foundry Functions.
+
+## Security
+
+- Marking `SYNTHETIC_ONLY` on the Project.
+- No real taxpayer documents, values, names, SSNs, addresses or accounts are allowed in Foundry. Uploading any of them needs explicit approval.
+- Private reconciliation runs locally. Only check ids and statuses may cross the boundary.
+
+## Deploy steps (once a tenant exists)
+
+```
+pip install -e .
+python -m dragdata.foundry_export --out foundry/datasets
+# In Foundry: create Project "DragData" → upload foundry/datasets/*.csv → build clean datasets
+# Ontology Manager: create object/link/action types exactly as in ontology.json
+# Workshop: build the 12 views listed in ontology.json["workshopApp"]
+```
