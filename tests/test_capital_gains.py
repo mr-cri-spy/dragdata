@@ -35,13 +35,13 @@ def test_calculates_short_and_long_term_form_8949_and_schedule_d_totals():
 
     assert result.form_8949["A"]["gain"] == 234
     assert result.form_8949["D"]["gain"] == 1456
-    assert result.schedule_d["line_1b_short_term_form_8949"] == 800
-    assert result.schedule_d["line_8b_long_term_form_8949"] == 4200
+    assert result.schedule_d["line_1b_short_term_form_8949"] == 234
+    assert result.schedule_d["line_8b_long_term_form_8949"] == 1456
     assert result.schedule_d["line_13_capital_gain_distributions"] == 321
-    assert result.schedule_d["line_7_net_short_term"] == 800
+    assert result.schedule_d["line_7_net_short_term"] == 234
     assert result.schedule_d["line_15_net_long_term"] == 1777
     assert result.schedule_d["line_16_net_capital_gain_or_loss"] == 2011
-    assert result.form_1040_line_7a == 5500
+    assert result.form_1040_line_7a == 2011
     assert result.status == "calculated_unreviewed"
 
 
