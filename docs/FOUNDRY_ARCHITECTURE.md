@@ -106,3 +106,17 @@ python -m dragdata.foundry_export --out foundry/datasets
 # Ontology Manager: create object/link/action types exactly as in ontology.json
 # Workshop: build the 12 views listed in ontology.json["workshopApp"]
 ```
+
+
+## Export preflight gate
+
+Before any dataset is uploaded, regenerate the synthetic export and run the fail-closed validator:
+
+```bash
+python -m dragdata.foundry_export --out foundry/datasets
+python -m dragdata.foundry_preflight --dir foundry/datasets
+```
+
+The validator compares every ontology-declared object type with its backing CSV, checks primary/title and temporal columns, duplicate object keys, temporal intervals, link schema, link-type declarations and endpoint resolution. Its report contains only error codes, object/dataset names, row positions and aggregate counts; it does not echo row values.
+
+The current export is expected to return `BLOCKED`: seven ontology-declared backing datasets are not yet generated, and the CalculationRun projection lacks `valid_from`, `valid_to` and `superseded_at`. This is an intentional deployment guard, not a successful deployment claim. The gap is tracked in [GitHub issue #4](https://github.com/mr-cri-spy/dragdata/issues/4). The preflight becomes `READY_FOR_REVIEW` only when all blocking errors are resolved; human review and a real Foundry tenant are still required.
