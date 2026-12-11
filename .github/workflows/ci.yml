@@ -21,3 +21,5 @@ jobs:
           pip install -e ".[dev]"
       - name: Test
         run: pytest -q
+      - name: Static checks
+        run: ruff check --select E,F src tests
