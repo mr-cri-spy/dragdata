@@ -26,7 +26,7 @@ The supplied archive contains 35 PDFs:
 | Form 5498-SA | 1 | HSA contribution evidence; not sufficient alone to determine distributions |
 | Property-tax evidence | 1 | Candidate Schedule A state/local real-estate-tax input |
 | Charitable-contribution evidence | 2 | Candidate Schedule A contribution inputs; substantiation and category review required |
-| Medical/dental/vision/pharmacy evidence | 6 | Candidate qualified medical expenses; qualification, reimbursement and HSA double-counting checks required |
+| Medical/dental/vision/pharmacy evidence | 4 | Candidate qualified medical expenses; qualification, reimbursement and HSA double-counting checks required |
 
 ### Output forms present
 
