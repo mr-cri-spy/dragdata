@@ -4,19 +4,50 @@ DragData explores a practical question: **can we explain every value on a tax re
 
 The project models tax information as a versioned knowledge graph. It keeps tax concepts separate from the fields printed on a particular year's forms, and treats calculation rules as versioned, effective-dated knowledge rather than hard-coded assumptions.
 
-## What we're building
+## The experience
 
-- A tax ontology for people, documents, tax concepts, form versions, field versions, IRS rule versions and calculation runs.
-- A temporal model that preserves when a rule applies and when the system learned or recorded it.
-- Source-to-output lineage: every computed value should be explainable from its inputs and rule.
-- A deterministic calculation layer. An LLM may help read documents or suggest mappings, but it does not invent or silently execute tax law.
-- Validation, reconciliation and a human review path before any return is treated as ready.
+The interactive demo lets a reviewer select a tax year, explore the graph and click an output field to trace its upstream source fields, rule version, formula and calculation run.
 
-## Current scope
+The current example is deliberately small and synthetic: two fictional W-2 box 1 values feed a demonstration aggregation. It proves graph traversal and temporal rule selection; it is not a complete tax calculation or a tax return.
 
-The first worked example is a 2025 Married Filing Jointly document package supplied for this project. The source PDFs contain private taxpayer information and are **not included in this public repository**. Public examples and automated tests use synthetic data only.
+## What is in the repository
 
-The initial implementation is an engineering demonstrator, not tax-preparation software and not a substitute for a qualified tax professional. It does not file returns, transmit taxpayer data to the IRS, or claim that all IRS rules have been implemented.
+- **Ontology:** starter RDF/OWL vocabulary and SHACL shapes.
+- **Temporal model:** valid time, system-recorded time and an as-of rule selector.
+- **Graph:** separate source, rule, formula, calculation-run, tax-concept and output nodes.
+- **API and demo UI:** FastAPI endpoints and a browser-based graph explorer.
+- **Local PDF inventory:** a privacy-conscious CLI that classifies PDF form types without putting extracted text or taxpayer values into its manifest.
+- **Research and design:** project brief, architecture, 2025 dependency-map research, IRS source register, rule governance, demo guide and privacy notes.
+- **Tests and CI:** automated tests and GitHub Actions checks.
+
+## The first real-world case
+
+The supplied private sample is a 2025 Married Filing Jointly package with 17 input documents and 18 output documents. A sanitised inventory is documented in the repository. The original PDFs, taxpayer identities, account details and actual tax-return values are deliberately excluded from this public project.
+
+## Start the demo locally
+
+Python 3.11+ is required.
+
+    python -m venv .venv
+    source .venv/bin/activate
+    pip install -e ".[dev]"
+    pytest
+    uvicorn dragdata.api:app --reload
+
+Open http://localhost:8000 for the graph explorer and http://localhost:8000/docs for the API.
+
+Or use Docker:
+
+    docker compose up --build
+
+## Private PDF inventory
+
+The local CLI can inspect the two folders without copying extracted text or tax values into a manifest:
+
+    python -m dragdata.ingest /private/path/FROM_Account --role from_account --output /private/path/from_manifest.json
+    python -m dragdata.ingest /private/path/TO_Account --role to_account --output /private/path/to_manifest.json
+
+The manifest contains document hashes, page counts, candidate form types and extraction status only. Keep it private. Scanned PDFs are flagged for OCR; OCR is not implemented yet.
 
 ## Design principles
 
@@ -28,40 +59,22 @@ The initial implementation is an engineering demonstrator, not tax-preparation s
 6. **LLMs assist; deterministic rules decide.** Any tax computation must be reproducible and reviewable.
 7. **Privacy is part of the architecture.** Never commit real tax returns, identity data, account numbers, credentials or private source documents.
 
-## Repository map
-
-- docs/ — product brief, research, architecture, ontology, temporal model, rule governance, validation and demo guide.
-- ontology/ — RDF/OWL vocabulary and SHACL validation shapes.
-- rules/ — versioned, source-linked example rules (synthetic/demo scope).
-- src/dragdata/ — domain model, graph service, rule selection and API.
-- tests/ — synthetic fixtures and automated checks.
-- examples/ — safe, fictional walkthroughs.
-
-## Start here
+## Start reading
 
 - [Project brief](docs/PROJECT_BRIEF.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Ontology](docs/ONTOLOGY.md)
 - [Temporal model](docs/TEMPORAL_MODEL.md)
+- [2025 case inventory](docs/CASE_INVENTORY_2025.md)
+- [2025 dependency map](docs/DEPENDENCY_MAP_2025.md)
 - [Rule governance](docs/RULE_GOVERNANCE.md)
 - [Research notes](docs/RESEARCH.md)
 - [Demo guide](docs/DEMO_GUIDE.md)
 - [Security and privacy](docs/SECURITY_PRIVACY.md)
+- [Implementation status](docs/STATUS.md)
 
-## Development
+## What this is not
 
-The project targets Python 3.11+. Create a virtual environment, install the project with its development dependencies, run the test suite, and start the local API with Uvicorn. The exact commands and configuration are documented in docs/DEVELOPMENT.md.
+This is an engineering demonstrator, not production tax-preparation software. It does not file returns, transmit taxpayer data to the IRS, provide taxpayer-specific tax advice or claim complete IRS rule coverage. Real tax computations require source-by-source validation, tax-domain review, secure infrastructure and human approval.
 
-The API is a local demonstrator. Do not use real taxpayer documents with an unreviewed deployment.
-
-## Status
-
-The repository is being built in stages. Features are labelled as implemented, experimental, proposed or not yet implemented. A design document is not evidence that a production control or IRS rule is already operational.
-
-## Sources
-
-The project uses official IRS forms and instructions as the authority for tax-year-specific rules, alongside W3C standards for graph representation and validation. See docs/RESEARCH.md for the source register.
-
----
-
-Built as an explainable engineering system: **from evidence, through rules, to a traceable result.**
+**The standard we are working toward:** every output value should have an explainable, reproducible path back to its evidence and the rule version that applied.
