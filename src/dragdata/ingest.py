@@ -57,12 +57,20 @@ def inspect_pdf(path: Path, role: str) -> dict[str, Any]:
         page_text = [page.extract_text() or "" for page in reader.pages]
         combined = "\n".join(page_text)
         pages = len(reader.pages)
+        acro_fields = reader.get_fields() or {}
+        acroform_field_count = len(acro_fields)
+        populated_acroform_field_count = sum(
+            1 for field in acro_fields.values()
+            if isinstance(field, dict) and field.get("/V") not in (None, "", "/Off")
+        )
         status = "text_extracted" if combined.strip() else "ocr_required"
         form_type = classify_document(combined)
         if status == "ocr_required":
             form_type = "unclassified"
     except Exception:
         pages = None
+        acroform_field_count = 0
+        populated_acroform_field_count = 0
         status = "read_error"
         form_type = "unclassified"
         combined = ""
@@ -71,6 +79,8 @@ def inspect_pdf(path: Path, role: str) -> dict[str, Any]:
         "role": role,
         "sha256": digest,
         "page_count": pages,
+        "acroform_field_count": acroform_field_count,
+        "populated_acroform_field_count": populated_acroform_field_count,
         "form_type_candidate": form_type,
         "text_character_count": len(combined),
         "extraction_status": status,
