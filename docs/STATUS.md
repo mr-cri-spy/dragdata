@@ -66,3 +66,14 @@ The current synthetic wage aggregation is an engineering demonstration only. The
 - The completed Form 8582 activity row lacks a visible activity name; retain as a review exception.
 - No K-1 tax calculation or tax approval is claimed.
 - GitHub returned no push-triggered workflow run for the latest K-1 test commit; CI remains unverified.
+
+
+## Partnership follow-on — 2026-12-11
+
+- Added `src/dragdata/partnership_calculations.py` with a limited 2025 Schedule SE Part I calculator and a review-gated QBI candidate assessment.
+- Schedule SE helper consumes Box 14 code A once; it does not separately add guaranteed payments already reflected in that figure.
+- QBI assessment keeps complete Section 199A statement, taxable-income inclusion, activity/SSTB classification, and suspended/disallowed-item checks as explicit gates.
+- Expanded K-1 item classes and candidate routes for charitable contributions, Section 179, nondeductible expenses and tax-exempt income, while retaining distribution, guaranteed-payment and Box 14 paths separately.
+- Added synthetic tests for Schedule SE arithmetic, QBI review gates, charitable contribution routing and Section 179 limitations.
+- The implementation does not decide partner status, outside basis, at-risk amounts, passive-loss allowance, Section 179 eligibility, or the final QBI deduction. Supporting K-1 statements are still missing.
+- GitHub Actions quality runs were observed queued for the latest commits; no passing result is claimed until completed.
