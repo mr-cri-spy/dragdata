@@ -34,6 +34,19 @@ def test_hsa_field_trace_reaches_schedule_1_and_form_8889():
     assert "input:5498sa:1" in ids
 
 
+def test_form_8959_tax_and_withholding_are_separate_paths():
+    graph = build_2025_package_map()
+    tax_trace = graph.explain("field:form1040:2025:23")
+    tax_ids = {node["id"] for node in tax_trace["nodes"]}
+    assert "field:form8959:2025:18" in tax_ids
+    assert "field:schedule2:2025:11" in tax_ids
+    withholding_trace = graph.explain("field:form1040:2025:25c")
+    withholding_ids = {node["id"] for node in withholding_trace["nodes"]}
+    assert "field:form8959:2025:24" in withholding_ids
+    assert "field:form8959:2025:19" in withholding_ids
+    assert "input:w2:1" in withholding_ids
+
+
 def test_package_map_marks_missing_evidence_and_conditional_paths():
     graph = build_2025_package_map()
     nodes = graph.as_dict()["nodes"]
