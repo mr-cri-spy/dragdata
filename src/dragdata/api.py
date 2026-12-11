@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .engine import aggregate_wages, demo_rule_catalog, select_rule
-from .graph import build_demo_graph
+from .graph import build_2025_package_map, build_demo_graph
 
 app = FastAPI(
     title="DragData Tax Knowledge Graph",
@@ -111,3 +111,17 @@ def trace(node_id: str, tax_year: int = Query(default=2025, ge=2024, le=2025)) -
         return graph.explain(node_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Node not found in synthetic demo graph") from exc
+
+
+@app.get("/graph/package-map")
+def package_map(tax_year: int = Query(default=2025, ge=2025, le=2025)) -> dict:
+    return build_2025_package_map().as_dict()
+
+
+@app.get("/graph/package-map/trace/{node_id:path}")
+def package_map_trace(node_id: str) -> dict:
+    graph = build_2025_package_map()
+    try:
+        return graph.explain(node_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Node not found in package map") from exc

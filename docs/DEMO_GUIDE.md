@@ -2,30 +2,35 @@
 
 ## What this demo proves
 
-The current demo proves a narrow engineering slice: a tax-year-specific rule version can be selected; multiple synthetic source fields can feed one calculation run; the run points to its formula and selected rule version; the resulting tax concept maps to a year-specific output field; and a reviewer can traverse backwards from that output.
+The browser UI has two views:
 
-It does not prove full tax preparation or full IRS rule coverage.
+1. **2025 package map:** a sanitised graph of the 17 input-document categories and 18 output forms, plus tax concepts, IRS source references and missing-evidence nodes. Edges are marked as candidate, conditional or source-reviewed. It is a research map, not a completed tax return.
+2. **Calculation demo:** a small synthetic example showing year-specific rule selection and the lineage from two fictional W-2 fields through a rule and calculation run to a Form 1040 output field.
 
 ## Run locally
 
-Install the project using DEVELOPMENT.md and start Uvicorn. Open the root page in a browser for the interactive graph explorer. The API documentation is available at /docs.
+Install the project using DEVELOPMENT.md and start Uvicorn. Open the root page for the interactive graph explorer. The API documentation is available at /docs.
 
 ## Suggested walkthrough
 
-1. Select 2025 and load the graph.
-2. Point out the two synthetic source fields, rule version, calculation definition, calculation run, tax concept and Form 1040 output field.
-3. Click the output node or use Trace output to see the upstream lineage.
-4. Select the rule node and explain its source, valid-time interval, system-recorded time and demo-only status.
-5. Switch to 2024. The graph selects a different rule version identifier while preserving the same synthetic demonstration operation.
-6. Open /rules/select with a historical as-of timestamp before the rule was recorded. The API should stop rather than silently use knowledge the system did not yet have.
+1. Open the 2025 package map and point out that the sample inventory is represented without exposing taxpayer values.
+2. Trace Form 1040 backwards and show the source forms, schedules, conditional branches and IRS references that may contribute.
+3. Select the 1099-B / Form 8949 / Schedule D path and explain the IRS source basis.
+4. Select a K-1 path and explain why box/code, basis, at-risk and passive-activity checks must happen before reporting.
+5. Show the evidence-needed nodes for care expenses, dependents and preparer due diligence.
+6. Switch to the calculation demo, select 2024 and 2025, and show that a different rule-version identifier is selected.
+7. Inspect the rule's valid time and system-recorded time. Show that an as-of timestamp before the rule was recorded is rejected.
 
-## Synthetic example
+## What the package map does not claim
+
+- It does not state that every input document contributes a deductible or taxable amount.
+- It does not encode every IRS exception, limitation, carryforward or election.
+- It does not claim that every candidate path has been reconciled to the sample's actual TO_Account.
+- It does not replace a tax preparer's judgment or review.
+
+## Synthetic calculation example
 
 Two fictional W-2 box 1 values, 120000 and 80000 USD, are aggregated to 200000 USD. This is arithmetic over fictional values, not a tax liability calculation.
-
-## What to say in the review
-
-"The first implementation deliberately proves the graph model, year-version selection and source-to-output lineage with synthetic data. I have not represented the entire IRS tax code as executable rules. The next milestone is to inventory the supplied forms and build a reviewed dependency map, beginning with 1099-B to Form 8949 to Schedule D to Form 1040."
 
 ## Next demo milestones
 

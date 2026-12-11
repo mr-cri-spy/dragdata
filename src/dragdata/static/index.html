@@ -14,38 +14,41 @@
     main{padding:24px clamp(18px,4vw,52px);display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,.8fr);gap:18px}
     .panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}
     .panel-head{padding:16px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-    .panel-head h2{font-size:16px;margin:0}.controls{display:flex;gap:8px;align-items:center}
+    .panel-head h2{font-size:16px;margin:0}.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
     select,button{border:1px solid #3b4d66;border-radius:9px;padding:9px 12px;background:#17263b;color:var(--text);font:inherit}
     button{cursor:pointer}button.primary{background:#1b5790;border-color:#2e79bb}button:hover{filter:brightness(1.15)}
-    #graph{width:100%;height:590px;display:block}.edge{stroke:#52657d;stroke-width:1.5;opacity:.85}.edge-label{fill:#9aabc2;font-size:10px}
-    .node circle{stroke-width:2.2}.node text{fill:var(--text);font-size:11px;pointer-events:none}.node{cursor:pointer}
+    #graph{width:100%;height:650px;display:block}.edge{stroke:#52657d;stroke-width:1.5;opacity:.85}.edge-label{fill:#9aabc2;font-size:9px}
+    .node circle{stroke-width:2.2}.node text{fill:var(--text);font-size:10px;pointer-events:none}.node{cursor:pointer}
     .node.selected circle{stroke:#fff;stroke-width:4}.detail{padding:18px}.detail h3{margin:0 0 8px;font-size:17px}.detail pre{white-space:pre-wrap;word-break:break-word;color:#cbd8e8;background:#0a1423;padding:12px;border-radius:10px;font-size:12px;max-height:330px;overflow:auto}
     .legend{display:flex;gap:12px;flex-wrap:wrap;padding:12px 18px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
     .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
-    .notice{margin:0 0 18px;padding:12px 15px;border:1px solid #76572c;background:#2c2113;color:#f3d5a7;border-radius:12px;font-size:13px}
     .stat{display:flex;gap:16px;flex-wrap:wrap}.stat strong{font-size:19px;color:var(--text)}.stat span{display:block;color:var(--muted);font-size:11px}
     footer{padding:0 clamp(18px,4vw,52px) 28px;color:var(--muted);font-size:12px}
-    @media(max-width:900px){main{grid-template-columns:1fr}#graph{height:500px}}
+    @media(max-width:900px){main{grid-template-columns:1fr}#graph{height:560px}}
   </style>
 </head>
 <body>
 <header>
   <div><div class="eyebrow">Explainable tax intelligence</div><h1>DragData Knowledge Graph</h1><p>Follow the evidence, the rule version and the calculation behind an output field.</p></div>
-  <div class="controls"><label for="year">Tax year</label><select id="year"><option value="2025">2025</option><option value="2024">2024</option></select><button class="primary" id="reload">Load graph</button></div>
+  <div class="controls">
+    <label for="view">View</label><select id="view"><option value="package">2025 package map</option><option value="calculation">Calculation demo</option></select>
+    <label for="year">Tax year</label><select id="year"><option value="2025">2025</option><option value="2024">2024</option></select>
+    <button class="primary" id="reload">Load graph</button>
+  </div>
 </header>
 <main>
   <section class="panel">
-    <div class="panel-head"><h2>Source-to-output dependency graph</h2><div class="stat"><div><strong id="node-count">—</strong><span>nodes</span></div><div><strong id="edge-count">—</strong><span>relationships</span></div></div></div>
+    <div class="panel-head"><h2 id="graph-title">2025 source-to-output dependency map</h2><div class="stat"><div><strong id="node-count">—</strong><span>nodes</span></div><div><strong id="edge-count">—</strong><span>relationships</span></div></div></div>
     <svg id="graph" role="img" aria-label="Interactive tax knowledge graph"></svg>
     <div class="legend">
-      <span><i class="dot" style="background:var(--blue)"></i>Source field</span>
-      <span><i class="dot" style="background:var(--purple)"></i>Rule / formula</span>
-      <span><i class="dot" style="background:var(--amber)"></i>Calculation run</span>
-      <span><i class="dot" style="background:var(--green)"></i>Concept / output</span>
+      <span><i class="dot" style="background:var(--blue)"></i>Source field/document</span>
+      <span><i class="dot" style="background:var(--purple)"></i>IRS rule / formula</span>
+      <span><i class="dot" style="background:var(--amber)"></i>Calculation / evidence needed</span>
+      <span><i class="dot" style="background:var(--green)"></i>Concept / output form</span>
     </div>
   </section>
   <aside class="panel">
-    <div class="panel-head"><h2>Explain a node</h2><button id="trace-output">Trace output</button></div>
+    <div class="panel-head"><h2>Explain a node</h2><button id="trace-output">Trace Form 1040</button></div>
     <div class="detail">
       <h3 id="selected-title">Select a node</h3>
       <p id="selected-subtitle">Choose a circle in the graph to inspect its type and properties.</p>
@@ -57,43 +60,46 @@
   </aside>
 </main>
 <footer>
-  Synthetic demonstration only. The example values and wage aggregation are fictional and are not an IRS-approved tax calculation. This is not tax-preparation software.
+  The package map contains candidate and conditional relationships, not a completed tax return. The calculation demo uses fictional values only. This is not tax-preparation software.
 </footer>
 <script>
-const colors={SourceField:"#62a7ff",RuleVersion:"#c19aff",Calculation:"#c19aff",CalculationRun:"#ffc46b",TaxConcept:"#55d6a2",OutputField:"#55d6a2"};
+const colors={SourceField:"#62a7ff",SourceDocument:"#62a7ff",RuleVersion:"#c19aff",RuleReference:"#c19aff",Calculation:"#c19aff",CalculationRun:"#ffc46b",EvidenceNeeded:"#ffc46b",TaxConcept:"#55d6a2",OutputField:"#55d6a2",OutputForm:"#55d6a2",Package:"#91a2b8"};
 let simulation=null,currentNodes=[],currentEdges=[],selectedId=null;
 const svg=d3.select("#graph"),g=svg.append("g"),linkLayer=g.append("g"),labelLayer=g.append("g"),nodeLayer=g.append("g");
-function label(n){return (n.label||n.id).replace(" — demonstration","")}
+function label(n){return n.label||n.id}
 function color(n){return colors[n.kind]||"#91a2b8"}
 function resize(){const r=svg.node().getBoundingClientRect();svg.attr("viewBox",[0,0,r.width,r.height]);return {width:r.width,height:r.height}}
 async function loadGraph(){
- const year=document.querySelector("#year").value;
+ const mode=document.querySelector("#view").value,year=document.querySelector("#year").value;
  document.querySelector("#lineage").textContent="Loading graph…";
- const response=await fetch("/graph/demo?tax_year="+year);
+ if(mode==="package"&&year!=="2025"){document.querySelector("#year").value="2025";}
+ const response=await fetch(mode==="package"?"/graph/package-map":"/graph/demo?tax_year="+year);
  if(!response.ok){document.querySelector("#lineage").textContent="Could not load graph.";return}
  const data=await response.json();currentNodes=data.nodes;currentEdges=data.edges;
  document.querySelector("#node-count").textContent=currentNodes.length;
  document.querySelector("#edge-count").textContent=currentEdges.length;
- draw();selectNode("output:1040-line-1a:"+year);
+ document.querySelector("#graph-title").textContent=mode==="package"?"2025 source-to-output dependency map":"Synthetic calculation lineage";
+ draw();
+ selectNode(mode==="package"?"output:form1040:2025":"output:1040-line-1a:"+year);
 }
 function draw(){
- const {width,height}=resize();g.attr("transform","translate(0,0)");
+ const {width,height}=resize();
  const nodes=currentNodes.map(d=>({...d})),edges=currentEdges.map(d=>({...d}));
  linkLayer.selectAll("*").remove();labelLayer.selectAll("*").remove();nodeLayer.selectAll("*").remove();
  const links=linkLayer.selectAll("line").data(edges).join("line").attr("class","edge");
  const linkText=labelLayer.selectAll("text").data(edges).join("text").attr("class","edge-label").text(d=>d.relationship.replaceAll("_"," "));
  const node=nodeLayer.selectAll("g").data(nodes).join("g").attr("class","node").on("click",(event,d)=>selectNode(d.id));
- node.append("circle").attr("r",d=>d.kind==="OutputField"?17:14).attr("fill",d=>color(d)).attr("fill-opacity",.2).attr("stroke",d=>color(d));
- node.append("text").attr("x",18).attr("y",4).text(d=>label(d).length>27?label(d).slice(0,25)+"…":label(d));
- node.call(d3.drag().on("start",(event,d)=>{if(!event.active)simulation.alphaTarget(.3).restart();d.fx=d.x;d.fy=d.y})
+ node.append("circle").attr("r",d=>d.kind==="OutputForm"||d.kind==="OutputField"?17:12).attr("fill",d=>color(d)).attr("fill-opacity",.2).attr("stroke",d=>color(d));
+ node.append("text").attr("x",15).attr("y",4).text(d=>label(d).length>31?label(d).slice(0,29)+"…":label(d));
+ node.call(d3.drag().on("start",(event,d)=>{if(!event.active)simulation.alphaTarget(.25).restart();d.fx=d.x;d.fy=d.y})
    .on("drag",(event,d)=>{d.fx=event.x;d.fy=event.y})
    .on("end",(event,d)=>{if(!event.active)simulation.alphaTarget(0);d.fx=null;d.fy=null}));
  if(simulation)simulation.stop();
- simulation=d3.forceSimulation(nodes).force("link",d3.forceLink(edges).id(d=>d.id).distance(125))
-   .force("charge",d3.forceManyBody().strength(-520)).force("center",d3.forceCenter(width/2,height/2))
-   .force("collide",d3.forceCollide(36)).on("tick",()=>{
+ simulation=d3.forceSimulation(nodes).force("link",d3.forceLink(edges).id(d=>d.id).distance(95))
+   .force("charge",d3.forceManyBody().strength(-330)).force("center",d3.forceCenter(width/2,height/2))
+   .force("collide",d3.forceCollide(27)).on("tick",()=>{
      links.attr("x1",d=>d.source.x).attr("y1",d=>d.source.y).attr("x2",d=>d.target.x).attr("y2",d=>d.target.y);
-     linkText.attr("x",d=>(d.source.x+d.target.x)/2).attr("y",d=>(d.source.y+d.target.y)/2-5);
+     linkText.attr("x",d=>(d.source.x+d.target.x)/2).attr("y",d=>(d.source.y+d.target.y)/2-4);
      node.attr("transform",d=>"translate("+d.x+","+d.y+")");
    });
 }
@@ -105,14 +111,16 @@ async function selectNode(id){
  document.querySelector("#selected-subtitle").textContent=n.kind+" · "+(n.tax_year||"");
  const props={...n};delete props.id;delete props.label;delete props.kind;
  document.querySelector("#selected-properties").innerHTML="<pre>"+escapeHtml(JSON.stringify(props,null,2))+"</pre>";
- const year=document.querySelector("#year").value;
- const response=await fetch("/graph/trace/"+encodeURIComponent(id)+"?tax_year="+year);
+ const mode=document.querySelector("#view").value,year=document.querySelector("#year").value;
+ const path=mode==="package"?"/graph/package-map/trace/":"/graph/trace/";
+ const response=await fetch(path+encodeURIComponent(id)+(mode==="package"?"":"?tax_year="+year));
  document.querySelector("#lineage").textContent=response.ok?JSON.stringify(await response.json(),null,2):"No upstream trace is available.";
 }
 function escapeHtml(s){return s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 document.querySelector("#reload").addEventListener("click",loadGraph);
+document.querySelector("#view").addEventListener("change",loadGraph);
 document.querySelector("#year").addEventListener("change",loadGraph);
-document.querySelector("#trace-output").addEventListener("click",()=>selectNode("output:1040-line-1a:"+document.querySelector("#year").value));
+document.querySelector("#trace-output").addEventListener("click",()=>selectNode(document.querySelector("#view").value==="package"?"output:form1040:2025":"output:1040-line-1a:"+document.querySelector("#year").value));
 window.addEventListener("resize",()=>{if(currentNodes.length)draw()});
 loadGraph();
 </script>

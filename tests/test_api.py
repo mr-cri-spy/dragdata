@@ -41,3 +41,9 @@ def test_unsupported_year_is_rejected():
         json={"tax_year": 2026, "amounts": [100]}
     )
     assert response.status_code == 422
+
+
+def test_2025_package_map_endpoint():
+    response = client.get("/graph/package-map")
+    assert response.status_code == 200
+    assert len([n for n in response.json()["nodes"] if n["kind"] == "SourceDocument"]) == 17
