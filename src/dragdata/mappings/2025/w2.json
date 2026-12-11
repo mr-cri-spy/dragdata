@@ -1,0 +1,19 @@
+{
+  "mapping_id": "irs-w2-fillable-2025-v1",
+  "form": "W-2",
+  "tax_year": 2025,
+  "template_scope": "The supplied IRS fillable PDF template; third-party payroll PDFs may use different field names.",
+  "copy_policy": "The W-2 PDF repeats fields for multiple recipient copies. Read all non-empty copies and require exactly one unique value.",
+  "fields": {
+    "box_1": {
+      "field_name_suffix": "f2_09[0]",
+      "concept": "WageIncome",
+      "printed_label": "Wages, tips, other compensation"
+    },
+    "box_2": {
+      "field_name_suffix": "f2_10[0]",
+      "concept": "FederalIncomeTaxWithheld",
+      "printed_label": "Federal income tax withheld"
+    }
+  }
+}

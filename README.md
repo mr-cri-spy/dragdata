@@ -6,24 +6,25 @@ The project models tax information as a versioned knowledge graph. It keeps tax 
 
 ## The experience
 
-The interactive demo lets a reviewer select a tax year, explore the graph and click an output field to trace its upstream source fields, rule version, formula and calculation run.
+The interactive demo has two views: a sanitised 2025 package map with input documents, output forms, selected field versions and conditional paths; and a small synthetic calculation demo showing year-specific rule selection and calculation lineage.
 
-The current example is deliberately small and synthetic: two fictional W-2 box 1 values feed a demonstration aggregation. It proves graph traversal and temporal rule selection; it is not a complete tax calculation or a tax return.
+The first private reconciliation slice also checks two real source-to-output paths from the supplied sample: W-2 box 1 totals to Form 1040 line 1a, and W-2 box 2 withholding totals to Form 1040 line 25a. Both checks reconciled. No taxpayer values or source PDFs are included in the repository.
 
 ## What is in the repository
 
 - **Ontology:** starter RDF/OWL vocabulary and SHACL shapes.
 - **Temporal model:** valid time, system-recorded time and an as-of rule selector.
-- **Graph:** separate source, rule, formula, calculation-run, tax-concept and output nodes.
+- **Graph:** source documents, rule references, tax concepts, form versions, selected field versions and calculation runs.
 - **API and demo UI:** FastAPI endpoints and a browser-based graph explorer.
-- **Local PDF inventory:** a privacy-conscious CLI that classifies PDF form types without putting extracted text or taxpayer values into its manifest.
+- **Local PDF inventory:** a privacy-conscious CLI that classifies PDF form types and reports AcroForm structure without putting extracted text or taxpayer values into its manifest.
+- **Private reconciliation tool:** template-specific W-2 and Form 1040 field mapping; it prints PASS/REVIEW_REQUIRED only.
 - **Deployment preparation:** Docker, Docker Compose and a manual Google Cloud Run workflow. Deployment has not been run.
-- **Research and design:** project brief, architecture, 2025 dependency-map research, IRS source register, rule governance, demo guide and privacy notes.
+- **Research and design:** architecture, 2025 dependency-map research, IRS source register, rule governance, demo guide and privacy notes.
 - **Tests and CI:** automated tests and GitHub Actions checks.
 
 ## The first real-world case
 
-The supplied private sample is a 2025 Married Filing Jointly package with 17 input documents and 18 output documents. A sanitised inventory is documented in the repository. The original PDFs, taxpayer identities, account details and actual tax-return values are deliberately excluded from this public project.
+The supplied private sample is a 2025 package with 17 input documents and 18 output documents. A sanitised inventory is documented in the repository. The original PDFs, taxpayer identities, account details and actual tax-return values are deliberately excluded from this public project.
 
 ## Start the demo locally
 
@@ -41,14 +42,20 @@ Or use Docker:
 
     docker compose up --build
 
-## Private PDF inventory
+## Private PDF inventory and reconciliation
 
 The local CLI can inspect the two folders without copying extracted text or tax values into a manifest:
 
     python -m dragdata.ingest /private/path/FROM_Account --role from_account --output /private/path/from_manifest.json
     python -m dragdata.ingest /private/path/TO_Account --role to_account --output /private/path/to_manifest.json
 
-The manifest contains document hashes, page counts, candidate form types and extraction status only. Keep it private. Scanned PDFs are flagged for OCR; OCR is not implemented yet.
+The manifest contains document hashes, page counts, candidate form types, AcroForm field counts and extraction status only. Keep it private.
+
+The first reconciliation command checks W-2 box 1 and box 2 totals against Form 1040 lines 1a and 25a:
+
+    python -m dragdata.reconcile_wages --w2 /private/path/w2-one.pdf --w2 /private/path/w2-two.pdf --form1040 /private/path/completed-1040.pdf
+
+It prints only PASS or REVIEW_REQUIRED. The field mappings are specific to the supplied 2025 IRS fillable PDF template.
 
 ## Design principles
 
@@ -69,6 +76,7 @@ The manifest contains document hashes, page counts, candidate form types and ext
 - [2025 case inventory](docs/CASE_INVENTORY_2025.md)
 - [2025 dependency map](docs/DEPENDENCY_MAP_2025.md)
 - [2025 field-version map](docs/FIELD_VERSION_MAP_2025.md)
+- [Private reconciliation notes](docs/RECONCILIATION.md)
 - [Rule governance](docs/RULE_GOVERNANCE.md)
 - [Research notes](docs/RESEARCH.md)
 - [Demo guide](docs/DEMO_GUIDE.md)

@@ -17,7 +17,7 @@ dev = ["pytest>=8,<9", "httpx>=0.27,<1", "ruff>=0.6,<1", "pyshacl>=0.25,<1"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-dragdata = ["static/*.html"]
+dragdata = ["static/*.html", "mappings/2025/*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

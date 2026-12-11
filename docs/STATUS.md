@@ -6,35 +6,35 @@ Last updated: 2026-12-11
 
 - Public project overview and shareable documentation.
 - Python package and FastAPI demonstrator.
-- Interactive browser graph explorer with 2024/2025 selector, node inspection and upstream lineage.
-- In-memory directed graph with separate source, rule, formula, calculation-run, concept, output-form and year-specific field-version nodes.
+- Interactive browser graph explorer with 2025 package map and 2024/2025 synthetic calculation view.
 - Sanitised 2025 package map representing 17 input-document categories, 18 output forms, selected field versions, conditional branches and missing-evidence nodes.
-- Field-level lineage examples for Form 1040 line 7a, HSA reporting and Additional Medicare Tax/withholding.
+- Field-level lineage examples for Form 1040 line 7a, HSA reporting, QBI deduction and Additional Medicare Tax/withholding.
+- In-memory directed graph with separate source, rule, formula, calculation-run, concept, output-form and field-version nodes.
 - Valid-time and system-recorded-time metadata with an as-of rule selector.
 - Starter RDF/OWL vocabulary and SHACL shapes.
-- Synthetic wage aggregation example for 2024 and 2025 only.
-- Local metadata-only PDF inventory CLI with coarse form classification; no extracted text or taxpayer values are written to the manifest.
+- Local metadata-only PDF inventory CLI with AcroForm structure counts; no extracted text or taxpayer values are written to the manifest.
+- Template-specific 2025 W-2 and Form 1040 AcroForm mappings.
+- Private reconciliation tool for W-2 box 1 -> Form 1040 line 1a and W-2 box 2 -> Form 1040 line 25a. Both checks reconciled against the supplied sample; no values are published.
 - Dockerfile and local Docker Compose setup.
 - Manual Google Cloud Run deployment workflow prepared; it has not been triggered and no cloud resources have been created.
 - Unit/API tests and GitHub Actions quality workflow.
-- Architecture, ontology, temporal model, research, rule governance, privacy, development and demo documentation.
-- Sanitised inventory of the supplied 2025 document package and an initial 2025 dependency-map research note.
+- Architecture, ontology, temporal model, research, rule governance, privacy, development, demo, field map and reconciliation documentation.
 
 ## Verification
 
-A CI run on the current code before the latest documentation-only status update passed the test suite and focused static checks. The latest main-branch workflow should be checked before describing the exact current commit as fully green.
+The latest application-code CI run passed the test suite and focused static checks. Subsequent commits added documentation and the private W-2 reconciliation slice; the current workflow result should be checked before claiming the latest main commit is green.
 
 ## Not yet implemented
 
-- OCR and field-level source coordinates.
+- OCR and field-level source coordinates for scanned or flattened documents.
 - Complete mapping of all 17 input documents and 18 output documents.
 - Complete dependency graph and field-version inventory for every output field.
-- Tax-reviewed IRS rule inventory and executable formulas.
+- Tax-reviewed IRS rule inventory and executable formulas beyond the narrow demonstration.
 - Full bitemporal persistence and historical correction workflow.
 - Durable graph database storage.
-- Reconciliation against the private expected return package.
+- Reconciliation of all supported schedules and forms against the private expected return package.
 - Production authentication, tenant isolation, encrypted document storage and cloud deployment.
 
 ## Important distinction
 
-The current synthetic wage aggregation is an engineering demonstration only. It is not an IRS-approved rule and must not be used to prepare a tax return.
+The current synthetic wage aggregation is an engineering demonstration only. The two W-2 reconciliation checks are narrow arithmetic validations, not proof that the full return is correct. No tax return should be treated as ready to file without qualified tax-domain review.

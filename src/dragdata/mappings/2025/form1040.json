@@ -1,0 +1,18 @@
+{
+  "mapping_id": "irs-form1040-fillable-2025-v1",
+  "form": "Form 1040",
+  "tax_year": 2025,
+  "template_scope": "The supplied IRS fillable PDF template; field paths are template-specific.",
+  "fields": {
+    "line_1a": {
+      "field_name": "topmostSubform[0].Page1[0].f1_47[0]",
+      "concept": "WageIncome",
+      "printed_label": "W-2 wages"
+    },
+    "line_25a": {
+      "field_name": "topmostSubform[0].Page2[0].f2_17[0]",
+      "concept": "FederalIncomeTaxWithheld",
+      "printed_label": "Federal income tax withheld from Forms W-2"
+    }
+  }
+}

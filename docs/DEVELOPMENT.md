@@ -29,7 +29,15 @@ The local metadata-only inventory tool can inspect PDF folders without writing e
     python -m dragdata.ingest /private/path/FROM_Account --role from_account --output /private/path/from_manifest.json
     python -m dragdata.ingest /private/path/TO_Account --role to_account --output /private/path/to_manifest.json
 
-The manifest contains document hashes, page counts, candidate form types and extraction status. It deliberately excludes filenames, extracted text, names, addresses, account numbers and amounts. Keep manifests private. Scanned documents are flagged as OCR required; OCR is not implemented yet.
+The manifest contains document hashes, page counts, candidate form types, AcroForm field counts and extraction status. It deliberately excludes filenames, extracted text, names, addresses, account numbers and reported amounts. Keep manifests private. Scanned documents are flagged for OCR; OCR is not implemented yet.
+
+## First private reconciliation
+
+The template-specific W-2 and Form 1040 mappings can be used to check two paths without printing values:
+
+    python -m dragdata.reconcile_wages --w2 /private/path/w2-one.pdf --w2 /private/path/w2-two.pdf --form1040 /private/path/completed-1040.pdf
+
+The command checks W-2 box 1 totals against Form 1040 line 1a and W-2 box 2 totals against Form 1040 line 25a. It prints only PASS or REVIEW_REQUIRED. The mapping is specific to the supplied 2025 IRS fillable PDF template.
 
 ## API
 
@@ -39,6 +47,8 @@ The manifest contains document hashes, page counts, candidate form types and ext
 - GET /rules/select?tax_year=2025
 - GET /graph/demo?tax_year=2025
 - GET /graph/trace/{node_id}?tax_year=2025
+- GET /graph/package-map
+- GET /graph/package-map/trace/{node_id}
 - POST /demo/wage-aggregation
 
 The API currently uses synthetic values and in-memory graph construction. Persistence, authentication, production document upload and cloud deployment are not implemented yet.

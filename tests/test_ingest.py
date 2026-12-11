@@ -1,4 +1,5 @@
-from dragdata.ingest import classify_document
+from pypdf import PdfWriter
+from dragdata.ingest import classify_document, inspect_pdf
 
 
 def test_classifies_common_source_forms():
@@ -15,3 +16,17 @@ def test_classifies_common_output_forms():
 
 def test_unknown_text_is_not_guessed():
     assert classify_document("Some unrelated scanned receipt") == "unclassified"
+
+
+def test_pdf_inventory_reports_structure_without_values(tmp_path):
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    path = tmp_path / "synthetic.pdf"
+    with path.open("wb") as stream:
+        writer.write(stream)
+    result = inspect_pdf(path, "from_account")
+    assert result["page_count"] == 1
+    assert result["acroform_field_count"] == 0
+    assert result["populated_acroform_field_count"] == 0
+    assert "filename" not in result
+    assert "text" not in result
