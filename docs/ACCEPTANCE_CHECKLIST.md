@@ -1,0 +1,104 @@
+# DragData acceptance checklist
+
+This checklist defines the evidence required before DragData can be described as production-ready. A checked box means the evidence has been produced and reviewed; it must not be inferred from the presence of code or a passing unit-test suite.
+
+## 1. Repository and release integrity
+
+- [ ] Review every reachable branch, tag, pull-request ref and commit for taxpayer data, credentials, private manifests, source-document content and sample-derived values.
+- [ ] Record the exact findings and affected object IDs without copying sensitive values into the report.
+- [ ] If sensitive content is found, prepare a complete history-remediation plan covering all refs and GitHub cached/fork exposure; verify the rewritten repository before declaring the incident remediated.
+- [ ] Confirm no private PDFs, extracted taxpayer values, manifests, credentials or production connection strings are present in the release tree.
+- [ ] Run the full CI workflow on the exact release commit and preserve the run URL and commit SHA.
+- [ ] Review dependency and container-image vulnerabilities; record accepted exceptions and remediation owners.
+- [ ] Confirm release tag, changelog, rollback point and repository access policy.
+
+## 2. Private document ingestion and evidence
+
+- [ ] Process the authorized source package only in an approved private environment.
+- [ ] Inventory all source and output documents; record file hashes, page counts, candidate form types and extraction status without publishing taxpayer content.
+- [ ] Identify scanned/flattened pages and complete OCR with page-region coordinates where needed.
+- [ ] Review OCR confidence and manually resolve low-confidence or ambiguous fields.
+- [ ] Map every source field to its document, page/region, field identity, tax year and evidence status.
+- [ ] Preserve the distinction between verified, estimated, conflicting, missing and explicitly not-applicable evidence.
+- [ ] Confirm that private artifacts and logs are excluded from GitHub, public Confluence content, telemetry and demo exports.
+
+## 3. Source-to-output lineage
+
+For every supported output field:
+
+- [ ] Identify the output form, tax year, form revision and printed line/box.
+- [ ] Trace the field upstream to source document evidence and intermediate fields.
+- [ ] Show every calculation dependency and the exact calculation run.
+- [ ] Show the IRS rule/version, citation, effective dates and review status used.
+- [ ] Show unresolved dependencies and why the output is blocked.
+- [ ] Demonstrate that changing a source field changes only the expected downstream nodes and outputs.
+- [ ] Demonstrate that a missing source value is not silently treated as zero.
+- [ ] Demonstrate that a reviewer can navigate both upstream and downstream.
+
+## 4. Temporal and reproducibility requirements
+
+- [ ] Every versioned node and relationship has valid-time and system-recorded-time metadata.
+- [ ] Historical snapshots filter both nodes and relationships consistently for the selected tax year and as-of timestamp.
+- [ ] Superseding a rule or relationship appends a new version and preserves the old version.
+- [ ] Year comparison distinguishes unchanged, rule-changed, layout-changed, node-property-changed, arc-added and arc-removed cases.
+- [ ] Re-running the same case with the same evidence and rule-version set produces the same reproducibility hash.
+- [ ] A historical case still reproduces its original result after a later-year rule update.
+- [ ] Hash inputs cover all result-affecting properties and provenance; any exclusions are documented and tested.
+
+## 5. Tax calculations and professional review
+
+- [ ] Maintain a tax-year-specific rule register with primary IRS source links, publication/form revision, effective dates, formula, dependencies and reviewer status.
+- [ ] Independently validate every executable formula against official IRS instructions and authoritative examples.
+- [ ] Add positive, negative, boundary, missing-evidence and conflicting-evidence tests for each supported calculation.
+- [ ] Validate rounding, carryovers, phase-outs, limitations, filing-status conditions and spouse/activity attribution where applicable.
+- [ ] Reconcile every supported source-to-form and inter-form path using the private package.
+- [ ] Record discrepancies as review exceptions; do not tune logic merely to force agreement with a completed return.
+- [ ] Obtain qualified tax-domain review and documented approval for the supported calculation scope.
+- [ ] Clearly label unsupported calculations and prevent them from being represented as final tax conclusions.
+
+## 6. Foundry deployment acceptance
+
+- [ ] Obtain an authorized Foundry tenant and approved project; confirm required permissions before deployment.
+- [ ] Confirm that only synthetic or public IRS data is uploaded.
+- [ ] Regenerate the Foundry export from the release commit and validate its schema and row counts.
+- [ ] Create clean datasets with typed columns and validation for temporal intervals, keys, references and allowed statuses.
+- [ ] Instantiate every configured object and link type from the reviewed ontology specification.
+- [ ] Resolve every declared object type to a backing dataset or explicitly mark it intentionally unconfigured.
+- [ ] Confirm link endpoints resolve to the intended immutable object-version keys.
+- [ ] Implement and test lineage, year comparison, printed-line resolution and as-of selection.
+- [ ] Implement reviewer-gated actions for evidence changes, rule versioning and candidate mapping approval.
+- [ ] Build the Workshop views and verify permissions and navigation.
+- [ ] Demonstrate the complete source → evidence → calculation → rule version → output journey.
+- [ ] Record deployment IDs, dataset versions, ontology version, test evidence and rollback procedure.
+
+## 7. Production security and operations
+
+- [ ] Complete threat modelling and privacy/legal review for the intended jurisdiction and data categories.
+- [ ] Implement authentication, tenant isolation, least-privilege roles and reviewer separation of duties.
+- [ ] Encrypt data in transit and at rest; use managed secrets and key rotation.
+- [ ] Define secure document storage, retention, deletion and subject-rights workflows.
+- [ ] Ensure logs, metrics, traces and error reports do not expose taxpayer data.
+- [ ] Add audit trails for access, evidence changes, rule approvals, calculations and exports.
+- [ ] Test backup/restore, incident response, monitoring, rate limits and abuse controls.
+- [ ] Establish budget alerts and explicit approval for cloud resources and external services.
+
+## 8. Final release gate
+
+A release may be called production-ready only when:
+
+1. Repository privacy review is complete and any exposure is remediated.
+2. The documented supported scope has complete evidence-backed lineage.
+3. All supported calculations and tax-year rules have passed automated and qualified human review.
+4. Historical results are reproducible.
+5. The live Foundry deployment passes the reviewer acceptance journey.
+6. Security, operational, privacy and rollback controls are approved.
+7. Known limitations, owners and residual risks are accepted in writing.
+
+## Current known status at checklist creation
+
+- GitHub main CI was verified green on commit `215c0715c5b4cf6bb93c40f63aa5d50a7701856f`; see [workflow run 48848045714](https://github.com/mr-cri-spy/dragdata/actions/runs/48848045714).
+- The Foundry architecture is a specification/export only; no live tenant or deployment was verified.
+- The earlier 39-check private reconciliation result is a previously reported result and has not been independently rerun in this handoff.
+- OCR and complete source/output field coverage remain incomplete.
+- The commit previously flagged for inspection, `47d5902b6e59f5276c0a4c938128086749eab54e`, was inspected: it adds synthetic capital-gains unit tests. That commit alone is not evidence of a taxpayer-data exposure. A complete all-refs privacy audit remains outstanding.
+- The repository currently has the branches `main`, `feature/temporal-kg-foundry` and `fix/k1-charitable-gate`; all must be included in the all-refs review.

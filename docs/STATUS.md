@@ -88,3 +88,14 @@ The current synthetic wage aggregation is an engineering demonstration only. The
 - The private 39-check reconciliation result is a previously reported local result. It has not been rerun in this execution, and this document does not publish taxpayer values.
 - Historical Git history still requires a separate, complete review for previously committed sample-derived values. The current sanitized files do not by themselves remove older commits from public history. No partial history rewrite was attempted.
 - Foundry remains a specification/export only until a tenant and suitable project/ontology permissions are available.
+
+
+## Acceptance-readiness handoff — 2026-12-12
+
+- Added `docs/ACCEPTANCE_CHECKLIST.md` on branch `docs/acceptance-readiness-2026-12` and opened draft PR #3 for review.
+- Current main head at this check: `215c0715c5b4cf6bb93c40f63aa5d50a7701856f`. CI run [#48848045714](https://github.com/mr-cri-spy/dragdata/actions/runs/48848045714) completed successfully; Install, Test and Static checks passed.
+- Current branches observed: `main`, `feature/temporal-kg-foundry`, `fix/k1-charitable-gate`, and the new documentation branch. The feature branch is 20 commits behind main with no unique commits; the K-1 branch is 11 commits behind and 1 commit ahead. Its unique changes require review before any branch cleanup.
+- Corrected a prior privacy-review lead: commit `47d5902b6e59f5276c0a4c938128086749eab54e` adds synthetic capital-gains unit tests. Inspection of that commit does not show taxpayer values. It should not be cited as proof of an exposure. A complete all-refs privacy audit remains outstanding.
+- The Foundry architecture document was inspected. It explicitly describes specification/export artifacts only, identifies object types without generated datasets, and notes that no tenant is available. Dataset-to-ontology completeness and deployment transforms still require validation in a real authorized workspace.
+- The Foundry export documentation describes 16 object types, 10 link types, 5 actions, 3 functions and 12 Workshop views. These counts differ from an earlier handoff summary; use the repository's current `docs/FOUNDRY_ARCHITECTURE.md` as the authoritative specification.
+- No live Foundry deployment, paid cloud resource, private document upload, branch deletion, force-push or history rewrite was performed.
