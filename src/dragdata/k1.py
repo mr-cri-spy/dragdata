@@ -20,7 +20,11 @@ class K1ItemKind(StrEnum):
     SHORT_TERM_CAPITAL_GAIN = "short_term_capital_gain"
     LONG_TERM_CAPITAL_GAIN = "long_term_capital_gain"
     SECTION_179 = "section_179_deduction"
+    CHARITABLE_CONTRIBUTION = "charitable_contribution"
+    SECTION_179 = "section_179_deduction"
     OTHER_DEDUCTION = "other_deduction"
+    NONDEDUCTIBLE_EXPENSE = "nondeductible_expense"
+    TAX_EXEMPT_INCOME = "tax_exempt_income"
     SELF_EMPLOYMENT_EARNINGS = "self_employment_earnings"
     DISTRIBUTION = "distribution"
     QBI_STATEMENT = "qbi_statement_item"
@@ -123,7 +127,16 @@ def assess_k1_item(item: K1Item, facts: K1Facts) -> K1RoutingAssessment:
         gates.append("outside_basis")
     elif item.kind == K1ItemKind.SECTION_179:
         routes.append("Form 4562 / Schedule E analysis")
-        gates.extend(("outside_basis", "at_risk_amount", "business_use_and_section_179_limits"))
+        gates.extend(("outside_basis", "at_risk_amount", "business_use_and_section_179_limits", "taxable_income_and_business_income_limits"))
+    elif item.kind == K1ItemKind.CHARITABLE_CONTRIBUTION:
+        routes.append("Schedule A itemized deduction analysis")
+        gates.extend(("charity_type_and_property_character", "substantiation", "basis_and_percentage_limits", "partner_level_limitation"))
+    elif item.kind == K1ItemKind.NONDEDUCTIBLE_EXPENSE:
+        routes.append("outside-basis reduction analysis")
+        gates.append("outside_basis_and_liability_allocation")
+    elif item.kind == K1ItemKind.TAX_EXEMPT_INCOME:
+        routes.append("outside-basis increase analysis")
+        gates.append("tax_exempt_income_character_and_basis")
     elif item.kind == K1ItemKind.OTHER_DEDUCTION:
         routes.append("box/code-specific deduction analysis")
         gates.append("box_code_specific_tax_treatment")
