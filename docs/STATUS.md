@@ -4,33 +4,33 @@ Last updated: 2026-12-11
 
 ## Implemented in the public repository
 
-- Public project overview and clear scope boundaries.
-- Python package and FastAPI demonstrator with an interactive graph explorer.
-- In-memory directed graph with upstream explanation traversal.
-- Separate RuleVersion, Calculation, CalculationRun, TaxConcept, SourceField and OutputField nodes.
-- Bitemporal metadata for valid time and system-recorded time, plus an as-of rule selector.
-- Starter RDF/OWL ontology and SHACL shapes.
+- Public project overview and shareable documentation.
+- Python package and FastAPI demonstrator.
+- Interactive browser graph explorer with 2024/2025 selector, node inspection and upstream lineage.
+- In-memory directed graph with separate source, rule, formula, calculation-run, concept and output nodes.
+- Valid-time and system-recorded-time metadata with an as-of rule selector.
+- Starter RDF/OWL vocabulary and SHACL shapes.
 - Synthetic wage aggregation example for 2024 and 2025 only.
-- Unit and API tests.
-- GitHub Actions quality workflow.
+- Local metadata-only PDF inventory CLI with coarse form classification; no extracted text or taxpayer values are written to the manifest.
+- Dockerfile and local Docker Compose setup.
+- Unit/API tests and GitHub Actions workflow.
 - Architecture, ontology, temporal model, research, rule governance, privacy, development and demo documentation.
-- Sanitised inventory of the supplied 2025 document package.
-- Initial 2025 dependency-map research, with conditional paths and official IRS sources.
+- Sanitised inventory of the supplied 2025 document package and an initial 2025 dependency-map research note.
 
 ## Verification
 
-The first CI run passed all 10 tests but failed the broader Ruff style check. The next run passed the test suite but failed a line-length-only check. The lint policy was adjusted to ignore E501 while retaining correctness checks. The expanded bitemporal and interactive-demo changes are awaiting the current CI result.
+The first CI run passed all 10 tests but failed the broad Ruff style check. A later run passed tests but failed on line-length-only findings. The lint command has since been narrowed to syntax, pyflakes and selected correctness checks. The latest workflow result must be checked before claiming the current main branch is fully green.
 
 ## Not yet implemented
 
-- PDF/OCR extraction and field-level source coordinates.
-- Complete mapping of all 17 input documents.
-- Complete dependency graph for all 18 output documents.
+- OCR and field-level source coordinates.
+- Complete mapping of all 17 input documents and 18 output documents.
+- Complete dependency graph for every output field.
 - Tax-reviewed IRS rule inventory and executable formulas.
 - Full bitemporal persistence and historical correction workflow.
-- Graph database persistence.
+- Durable graph database storage.
 - Reconciliation against the private expected return package.
-- Authentication, tenant isolation, encrypted document storage and production deployment.
+- Production authentication, tenant isolation, encrypted document storage and cloud deployment.
 
 ## Important distinction
 
