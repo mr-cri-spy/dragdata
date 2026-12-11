@@ -98,3 +98,18 @@ This remains an in-memory prototype. Durable bitemporal storage, parallel assert
 ## Completion standard
 
 A path is not complete merely because a graph edge exists. It is complete only when the source field is identified, the tax concept and applicable IRS authority are verified, conditions are represented, the calculation is deterministic and tested, the output field is mapped, the private sample reconciles, and a qualified tax-domain reviewer has approved the rule. This worklog is an engineering record, not tax advice or authorization to file a return.
+
+
+## K-1 / Schedule E / Form 8582 focused review
+
+The two partnership documents were inspected locally and compared structurally with the supplied Schedule E and Form 8582. The package represents two different partnership activity types: operating/business income and rental real-estate loss. The completed Schedule E separates the nonpassive partnership-income route from the rental-loss route; Form 8582 includes the rental-loss limitation calculation. No taxpayer-specific values or identifiers are retained here.
+
+Evidence gaps and review exceptions:
+- Both K-1 PDFs reference attached activity statements, but no separate statements were included in the supplied archive.
+- The K-1 summaries do not establish the partner's adjusted outside basis or complete activity-level at-risk amount.
+- Activity-level allocations and material/active participation facts require supporting evidence.
+- The Form 8582 activity table does not identify the rental activity by name.
+- The K-1 QBI code requires supporting detail and a partner-level Section 199A analysis.
+- Guaranteed payments, self-employment earnings, distributions, Section 179, charitable items and other codes must remain distinct and be reconciled separately.
+
+The repository now contains a conservative K-1 normalization/routing model. It records candidate destinations and review gates only; it does not calculate an allowable loss or claim tax correctness. Synthetic tests were added. CI for the latest K-1 commit has not yet run or been verified.

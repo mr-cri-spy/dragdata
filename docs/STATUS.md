@@ -55,3 +55,14 @@ GitHub Actions run #23 for the private W-2 reconciliation implementation passed 
 ## Important distinction
 
 The current synthetic wage aggregation is an engineering demonstration only. The two W-2 reconciliation checks are narrow arithmetic validations, not proof that the full return is correct. No tax return should be treated as ready to file without qualified tax-domain review.
+
+
+## K-1 milestone — 2026-12-11
+
+- Added src/dragdata/k1.py: typed K-1 item kinds, activity identity, evidence-state model and conservative candidate routing/review gates.
+- Added synthetic tests in tests/test_k1.py for rental loss limitations, guaranteed payment/self-employment separation, QBI statement requirements and input validation.
+- Reviewed the two private K-1 documents against the supplied Schedule E and Form 8582. The sample includes distinct operating-business and rental-real-estate paths; no private values or identifiers are retained in this repository.
+- Supporting activity statements referenced by the K-1 PDFs were not present in the supplied archive. Outside basis, at-risk details, activity allocations, and QBI supporting detail remain evidence gaps.
+- The completed Form 8582 activity row lacks a visible activity name; retain as a review exception.
+- No K-1 tax calculation or tax approval is claimed.
+- GitHub returned no push-triggered workflow run for the latest K-1 test commit; CI remains unverified.
