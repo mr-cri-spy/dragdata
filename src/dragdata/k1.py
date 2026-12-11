@@ -21,7 +21,6 @@ class K1ItemKind(StrEnum):
     LONG_TERM_CAPITAL_GAIN = "long_term_capital_gain"
     SECTION_179 = "section_179_deduction"
     CHARITABLE_CONTRIBUTION = "charitable_contribution"
-    SECTION_179 = "section_179_deduction"
     OTHER_DEDUCTION = "other_deduction"
     NONDEDUCTIBLE_EXPENSE = "nondeductible_expense"
     TAX_EXEMPT_INCOME = "tax_exempt_income"
