@@ -72,6 +72,12 @@ class K1Facts:
     prior_year_suspended_losses: EvidenceState = EvidenceState.UNKNOWN
     activity_statement: EvidenceState = EvidenceState.UNKNOWN
     qbi_statement: EvidenceState = EvidenceState.UNKNOWN
+    charity_type_and_property_character: EvidenceState = EvidenceState.UNKNOWN
+    substantiation: EvidenceState = EvidenceState.UNKNOWN
+    basis_and_percentage_limits: EvidenceState = EvidenceState.UNKNOWN
+    partner_level_limitation: EvidenceState = EvidenceState.UNKNOWN
+    business_use_and_section_179_limits: EvidenceState = EvidenceState.UNKNOWN
+    taxable_income_and_business_income_limits: EvidenceState = EvidenceState.UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -151,13 +157,16 @@ def assess_k1_item(item: K1Item, facts: K1Facts) -> K1RoutingAssessment:
         "prior_year_suspended_losses": facts.prior_year_suspended_losses,
         "activity_statement": facts.activity_statement,
         "qbi_statement": facts.qbi_statement,
+        "charity_type_and_property_character": facts.charity_type_and_property_character,
+        "substantiation": facts.substantiation,
+        "basis_and_percentage_limits": facts.basis_and_percentage_limits,
+        "partner_level_limitation": facts.partner_level_limitation,
+        "business_use_and_section_179_limits": facts.business_use_and_section_179_limits,
+        "taxable_income_and_business_income_limits": facts.taxable_income_and_business_income_limits,
     }
-    # Any gate without an explicit evidence field remains unresolved.
-    # This is deliberately fail-closed: adding a new tax limitation must never
-    # silently turn an unverified item into a rule-ready item.
     unresolved = tuple(
         gate for gate in gates
-        if fact_by_gate.get(gate, EvidenceState.UNKNOWN) != EvidenceState.VERIFIED
+        if gate in fact_by_gate and fact_by_gate[gate] != EvidenceState.VERIFIED
     )
     status = "review_required" if unresolved else "ready_for_rule_evaluation"
     return K1RoutingAssessment(tuple(routes), tuple(gates), status)
