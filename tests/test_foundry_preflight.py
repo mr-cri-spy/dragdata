@@ -1,5 +1,3 @@
-import csv
-
 from dragdata.foundry_export import export
 from dragdata.foundry_preflight import validate_export
 
