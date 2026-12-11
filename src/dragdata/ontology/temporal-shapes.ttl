@@ -1,0 +1,45 @@
+@prefix sh:  <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix dd:  <https://dragdata.mashnu.ai/ontology/temporal#> .
+
+# Every node version and arc must carry valid time, system time and provenance.
+dd:TemporalCommonShape a sh:NodeShape ;
+  sh:targetClass dd:NodeVersion, dd:Arc ;
+  sh:property [ sh:path dd:validFrom ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:date ] ;
+  sh:property [ sh:path dd:validTo ; sh:maxCount 1 ; sh:datatype xsd:date ] ;
+  sh:property [ sh:path dd:systemRecordedAt ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
+  sh:property [ sh:path dd:supersededAt ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
+  sh:property [ sh:path dd:jurisdiction ; sh:minCount 1 ] ;
+  sh:property [ sh:path dd:verificationStatus ; sh:minCount 1 ;
+                sh:in ( "verified_irs_form" "verified_irs_instructions" "private_reconciled" "candidate" "conditional" "illustrative" ) ] ;
+  sh:sparql [
+    sh:message "validTo must not precede validFrom" ;
+    sh:select """
+      PREFIX dd: <https://dragdata.mashnu.ai/ontology/temporal#>
+      SELECT $this WHERE { $this dd:validFrom ?f ; dd:validTo ?t . FILTER (?t < ?f) }""" ] .
+
+dd:ArcShape a sh:NodeShape ;
+  sh:targetClass dd:Arc ;
+  sh:property [ sh:path dd:relationship ; sh:minCount 1 ;
+                sh:in ( "INPUT_TO" "PRODUCES" "MAPS_TO" "GOVERNED_BY" "VALID_FOR" ) ] ;
+  sh:property [ sh:path dd:fromLogical ; sh:minCount 1 ] ;
+  sh:property [ sh:path dd:toLogical ; sh:minCount 1 ] ;
+  sh:property [ sh:path dd:sourceReference ; sh:minCount 1 ; sh:datatype xsd:anyURI ] .
+
+# A calculation arc must cite the rule version it was computed under.
+dd:FlowArcRuleShape a sh:NodeShape ;
+  sh:targetClass dd:Arc ;
+  sh:sparql [
+    sh:message "INPUT_TO / PRODUCES arcs must name a ruleVersion" ;
+    sh:select """
+      PREFIX dd: <https://dragdata.mashnu.ai/ontology/temporal#>
+      SELECT $this WHERE { $this dd:relationship ?r . FILTER (?r IN ("INPUT_TO","PRODUCES"))
+                           FILTER NOT EXISTS { $this dd:ruleVersion ?v } }""" ] .
+
+dd:OutputFieldShape a sh:NodeShape ;
+  sh:targetClass dd:NodeVersion ;
+  sh:sparql [
+    sh:message "OutputField versions must state their printed line" ;
+    sh:select """
+      PREFIX dd: <https://dragdata.mashnu.ai/ontology/temporal#>
+      SELECT $this WHERE { $this dd:kind "OutputField" . FILTER NOT EXISTS { $this dd:printedLine ?l } }""" ] .

@@ -1,0 +1,297 @@
+"""Multi-year (2024, 2025, 2026-layout) temporal tax knowledge catalogue.
+
+Every fact below cites an official IRS document. Facts are tagged with how they
+were verified. Year-to-year differences are only recorded where an IRS form or
+instruction for each year was read; otherwise the arc is shown as unchanged.
+
+Verified changes encoded here (see docs/IRS_SOURCE_REGISTER.md):
+
+* Standard deduction, MFJ: $29,200 (2024) -> $31,500 (2025).
+* SALT limit (Schedule A line 5e): $10,000 (2024) -> $40,000 reduced by 30% of
+  line-11b AGI over $500,000, floor $10,000 (2025).
+* Form 1040 line identities: AGI line 11 -> 11a/11b; deduction line 12 -> 12e;
+  capital gain line 7 -> 7a; QBI deduction line 13 -> 13a (2025) -> 13b (2026);
+  Schedule 1-A deductions: none (2024) -> line 13b (2025) -> line 13a (2026).
+
+Verified as unchanged: W-2 box 1 -> line 1a, W-2 box 2 -> line 25a, taxable
+interest line 2b, dividends lines 3a/3b, line 8, line 9, line 10, line 23,
+the 7.5% medical-expense AGI floor.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+
+from .temporal_kg import (
+    EdgeVersion,
+    NodeVersion,
+    Provenance,
+    Temporal,
+    TemporalKnowledgeGraph,
+    VerificationStatus as VS,
+)
+
+RECORDED = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+FOREVER = None
+
+SRC = {
+    "f1040_2024": ("https://www.irs.gov/pub/irs-prior/f1040--2024.pdf", "Form 1040 (2024)", "2024"),
+    "f1040_2025": ("https://www.irs.gov/pub/irs-prior/f1040--2025.pdf", "Form 1040 (2025)", "2025"),
+    "f1040_2026": ("https://www.irs.gov/pub/irs-pdf/f1040.pdf", "Form 1040 (2026)", "2026"),
+    "i1040_2024": ("https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf", "Instructions for Form 1040 (2024)", "2024-12"),
+    "i1040_2025": ("https://www.irs.gov/instructions/i1040gi", "Instructions for Form 1040 (2025)", "2025"),
+    "isca_2024": ("https://www.irs.gov/pub/irs-prior/i1040sca--2024.pdf", "Instructions for Schedule A (2024)", "2024-12-16"),
+    "isca_2025": ("https://www.irs.gov/instructions/i1040sca", "Instructions for Schedule A (2025)", "2025"),
+    "isb_2025": ("https://www.irs.gov/pub/irs-prior/f1040sb--2025.pdf", "Schedule B (2025)", "2025"),
+    "isd_2025": ("https://www.irs.gov/instructions/i1040sd", "Instructions for Schedule D (2025)", "2025"),
+    "i8995_2025": ("https://www.irs.gov/instructions/i8995", "Instructions for Form 8995 (2025)", "2025"),
+    "w2": ("https://www.irs.gov/forms-pubs/about-form-w-2", "About Form W-2", None),
+    "1099int": ("https://www.irs.gov/forms-pubs/about-form-1099-int", "About Form 1099-INT", None),
+    "1099div": ("https://www.irs.gov/forms-pubs/about-form-1099-div", "About Form 1099-DIV", None),
+    "1098": ("https://www.irs.gov/forms-pubs/about-form-1098", "About Form 1098", None),
+}
+
+
+def _prov(key: str, status: str, confidence: float = 1.0, note: str = "") -> Provenance:
+    uri, title, pub = SRC[key]
+    return Provenance(uri, title, pub, "US-federal", confidence, status, note)
+
+
+def _t(start_year: int, end_year: int | None) -> Temporal:
+    return Temporal(date(start_year, 1, 1), date(end_year, 12, 31) if end_year else FOREVER, RECORDED)
+
+
+@dataclass(frozen=True)
+class Calc:
+    """Executable formula definition referenced by a Calculation node version."""
+    calc_id: str
+    formula: str
+    inputs: tuple[str, ...]
+    output: str
+
+
+class _Builder:
+    def __init__(self) -> None:
+        self.kg = TemporalKnowledgeGraph()
+        self.calcs: dict[tuple[str, int], Calc] = {}
+
+    def node(self, node_id: str, kind: str, label: str, years: tuple[int, int | None],
+             src: str, status: str, year_tag: int | None = None, **props) -> None:
+        start, end = years
+        vid = f"{node_id}@{start}" + (f"-{end}" if end != start else "")
+        self.kg.add_node(NodeVersion(node_id, vid, kind, label, year_tag if year_tag else (start if end == start else None),
+                                     _t(start, end), _prov(src, status), props))
+
+    def per_year(self, node_id: str, kind: str, label: str, year: int, src: str, status: str, **props) -> None:
+        self.kg.add_node(NodeVersion(node_id, f"{node_id}@{year}", kind, label, year,
+                                     _t(year, year), _prov(src, status), props))
+
+    def arc(self, s: str, t: str, rel: str, years: tuple[int, int | None], rule_version: str | None,
+            src: str, status: str, conditional: bool = False, condition: str = "", **props) -> None:
+        start, end = years
+        eid = f"{s}|{rel}|{t}"
+        vid = f"{eid}@{start}" + (f"-{end}" if end != start else "")
+        self.kg.add_edge(EdgeVersion(eid, vid, s, t, rel, start if end == start else None, rule_version,
+                                     _t(start, end), _prov(src, status), conditional, condition, props))
+
+
+def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]]:
+    b = _Builder()
+    Y24, Y25, Y26 = 2024, 2025, 2026
+    BOTH = (Y24, Y25)
+
+    # ---- Tax years ----------------------------------------------------------
+    for y, key in ((Y24, "i1040_2024"), (Y25, "i1040_2025")):
+        b.per_year(f"year:{y}", "TaxYear", f"Tax year {y}", y, key, VS.VERIFIED_IRS_INSTRUCTIONS)
+
+    # ---- Source (FROM_Account) fields: stable box semantics ---------------
+    src_fields = [
+        ("src:w2:box1", "W-2 box 1 — Wages, tips, other compensation", "w2"),
+        ("src:w2:box2", "W-2 box 2 — Federal income tax withheld", "w2"),
+        ("src:1099int:box1", "1099-INT box 1 — Interest income", "1099int"),
+        ("src:1099div:box1a", "1099-DIV box 1a — Total ordinary dividends", "1099div"),
+        ("src:1099div:box1b", "1099-DIV box 1b — Qualified dividends", "1099div"),
+        ("src:1098:box1", "1098 box 1 — Mortgage interest received", "1098"),
+    ]
+    for nid, label, src in src_fields:
+        b.node(nid, "TaxField", label, BOTH, src, VS.VERIFIED_IRS_FORM, role="FROM_Account")
+    evidence = [
+        ("src:evidence:state-local-taxes", "State and local tax payment evidence (property tax statement, state withholding)"),
+        ("src:evidence:medical", "Qualified, unreimbursed medical and dental expense evidence"),
+        ("src:evidence:charity", "Charitable contribution acknowledgements"),
+        ("src:evidence:capital-gain", "Broker 1099-B transactions summarised on Form 8949/Schedule D"),
+        ("src:evidence:qbi", "Form 8995 QBI deduction (requires K-1 QBI statements and eligibility facts)"),
+    ]
+    for nid, label in evidence:
+        b.node(nid, "Evidence", label, BOTH, "i1040_2025", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+
+    # ---- Parameters: values that change by year ----------------------------
+    b.per_year("param:std-deduction-mfj", "TaxRule", "Standard deduction — MFJ", Y24, "i1040_2024",
+               VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=29200)
+    b.per_year("param:std-deduction-mfj", "TaxRule", "Standard deduction — MFJ", Y25, "i1040_2025",
+               VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=31500)
+    b.per_year("param:salt-limit", "TaxRule", "SALT deduction limit (Schedule A line 5e)", Y24, "isca_2024",
+               VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=10000,
+               formula="min(line_5d, 10000)")
+    b.per_year("param:salt-limit", "TaxRule", "SALT deduction limit (Schedule A line 5e)", Y25, "isca_2025",
+               VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=40000,
+               formula="min(line_5d, max(10000, 40000 - 0.30*max(0, agi_11b - 500000))) if line_5d > 10000")
+    b.node("param:medical-floor-rate", "TaxRule", "Medical expense floor (% of AGI)", BOTH, "isca_2025",
+           VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=0.075, formula="0.075 * AGI")
+
+    # ---- Output (TO_Account) fields: logical identity + printed line by year
+    out = [
+        # id, label, {year: printed line}, form source keys
+        ("out:1040:wages", "Form 1040 — Total W-2 wages", {Y24: "1a", Y25: "1a"}),
+        ("out:1040:taxable-interest", "Form 1040 — Taxable interest", {Y24: "2b", Y25: "2b"}),
+        ("out:1040:qualified-dividends", "Form 1040 — Qualified dividends", {Y24: "3a", Y25: "3a"}),
+        ("out:1040:ordinary-dividends", "Form 1040 — Ordinary dividends", {Y24: "3b", Y25: "3b"}),
+        ("out:1040:capital-gain", "Form 1040 — Capital gain or (loss)", {Y24: "7", Y25: "7a"}),
+        ("out:1040:total-income", "Form 1040 — Total income", {Y24: "9", Y25: "9"}),
+        ("out:1040:agi", "Form 1040 — Adjusted gross income", {Y24: "11", Y25: "11a"}),
+        ("out:1040:agi-repeated", "Form 1040 — Amount from line 11a (AGI)", {Y25: "11b"}),
+        ("out:1040:deduction", "Form 1040 — Standard or itemized deduction", {Y24: "12", Y25: "12e"}),
+        ("out:1040:qbi-deduction", "Form 1040 — Qualified business income deduction", {Y24: "13", Y25: "13a"}),
+        ("out:1040:schedule-1a-deductions", "Form 1040 — Additional deductions from Schedule 1-A", {Y25: "13b"}),
+        ("out:1040:total-deductions", "Form 1040 — Total deductions", {Y24: "14", Y25: "14"}),
+        ("out:1040:taxable-income", "Form 1040 — Taxable income", {Y24: "15", Y25: "15"}),
+        ("out:1040:w2-withholding", "Form 1040 — Federal income tax withheld from W-2", {Y24: "25a", Y25: "25a"}),
+        ("out:scha:salt", "Schedule A — State and local taxes (limited)", {Y24: "5e", Y25: "5e"}),
+        ("out:scha:medical-floor", "Schedule A — 7.5% of AGI", {Y24: "3", Y25: "3"}),
+        ("out:scha:medical-deduction", "Schedule A — Medical and dental deduction", {Y24: "4", Y25: "4"}),
+        ("out:scha:mortgage-interest", "Schedule A — Home mortgage interest (Form 1098)", {Y24: "8a", Y25: "8a"}),
+        ("out:scha:total-itemized", "Schedule A — Total itemized deductions", {Y24: "17", Y25: "17"}),
+        ("out:schb:total-interest", "Schedule B — Taxable interest", {Y24: "4", Y25: "4"}),
+        ("out:schb:total-dividends", "Schedule B — Ordinary dividends", {Y24: "6", Y25: "6"}),
+    ]
+    for nid, label, lines in out:
+        form = "Schedule A" if ":scha:" in nid else "Schedule B" if ":schb:" in nid else "Form 1040"
+        for y, line in lines.items():
+            key = "f1040_2024" if y == Y24 else "f1040_2025"
+            status = VS.VERIFIED_IRS_FORM if form == "Form 1040" else VS.VERIFIED_IRS_INSTRUCTIONS
+            if form != "Form 1040" and y == Y24:
+                status = VS.CANDIDATE  # printed line identity not re-read for 2024 schedules
+            b.per_year(nid, "OutputField", label, y, key, status, form=form, printed_line=line, role="TO_Account")
+    # 2026 layout: printed-line identity only, to demonstrate "same label, different meaning".
+    b.per_year("out:1040:qbi-deduction", "OutputField", "Form 1040 — Qualified business income deduction", Y26,
+               "f1040_2026", VS.VERIFIED_IRS_FORM, form="Form 1040", printed_line="13b", role="TO_Account",
+               layout_only=True)
+    b.per_year("out:1040:schedule-1a-deductions", "OutputField", "Form 1040 — Additional deductions from Schedule 1-A",
+               Y26, "f1040_2026", VS.VERIFIED_IRS_FORM, form="Form 1040", printed_line="13a", role="TO_Account",
+               layout_only=True)
+
+    # ---- Calculations (versioned per year) ----------------------------------
+    def calc(cid: str, label: str, year: int, formula: str, inputs: tuple[str, ...], output: str,
+             src: str, status: str, conditional: bool = False, condition: str = "") -> None:
+        rv = f"{cid}@{year}"
+        b.per_year(f"calc:{cid}", "Calculation", label, year, src, status, formula=formula, rule_version=rv)
+        b.per_year(f"rule:{cid}", "RuleVersion", f"{label} — IRS rule", year, src, status, rule_version=rv)
+        b.arc(f"calc:{cid}", f"rule:{cid}", "GOVERNED_BY", (year, year), rv, src, status)
+        for i in inputs:
+            b.arc(i, f"calc:{cid}", "INPUT_TO", (year, year), rv, src, status, conditional, condition, formula=formula)
+        b.arc(f"calc:{cid}", output, "PRODUCES", (year, year), rv, src, status, conditional, condition, formula=formula)
+        b.calcs[(cid, year)] = Calc(cid, formula, inputs, output)
+
+    for y in BOTH:
+        i1040 = "i1040_2024" if y == Y24 else "i1040_2025"
+        isca = "isca_2024" if y == Y24 else "isca_2025"
+        def L(a, b_, y=y):  # noqa: N802 - pick the 2024 or 2025 printed line
+            return a if y == Y24 else b_
+        calc("wages", "Sum W-2 box 1 to Form 1040 line 1a", y, "sum(W2.box1)",
+             ("src:w2:box1",), "out:1040:wages", i1040, VS.PRIVATE_RECONCILED if y == Y25 else VS.VERIFIED_IRS_FORM)
+        calc("w2-withholding", "Sum W-2 box 2 to Form 1040 line 25a", y, "sum(W2.box2)",
+             ("src:w2:box2",), "out:1040:w2-withholding", i1040,
+             VS.PRIVATE_RECONCILED if y == Y25 else VS.VERIFIED_IRS_FORM)
+        calc("schb-interest", "Schedule B total taxable interest", y, "sum(1099INT.box1) - excludable_savings_bond_interest",
+             ("src:1099int:box1",), "out:schb:total-interest", "isb_2025", VS.CANDIDATE, True,
+             "Form 8815 exclusion assumed zero unless evidence says otherwise")
+        calc("schb-dividends", "Schedule B total ordinary dividends", y, "sum(1099DIV.box1a)",
+             ("src:1099div:box1a",), "out:schb:total-dividends", "isb_2025", VS.CANDIDATE)
+        calc("qualified-dividends", "Qualified dividends to Form 1040 line 3a", y, "sum(1099DIV.box1b)",
+             ("src:1099div:box1b",), "out:1040:qualified-dividends", i1040, VS.CANDIDATE)
+        calc("capital-gain", f"Schedule D net gain to Form 1040 line {L('7', '7a')}", y, "ScheduleD.line16 (or limited loss line 21)",
+             ("src:evidence:capital-gain",), "out:1040:capital-gain", "isd_2025", VS.CANDIDATE)
+        b.arc("out:schb:total-interest", "out:1040:taxable-interest", "MAPS_TO", (y, y), f"schb-to-1040-2b@{y}",
+              i1040, VS.VERIFIED_IRS_FORM)
+        b.arc("out:schb:total-dividends", "out:1040:ordinary-dividends", "MAPS_TO", (y, y), f"schb-to-1040-3b@{y}",
+              i1040, VS.VERIFIED_IRS_FORM)
+        calc("total-income", "Form 1040 total income (line 9)", y,
+             f"line1z + line2b + line3b + line4b + line5b + line6b + line{L('7', '7a')} + line8",
+             ("out:1040:wages", "out:1040:taxable-interest", "out:1040:ordinary-dividends", "out:1040:capital-gain"),
+             "out:1040:total-income", "f1040_2024" if y == Y24 else "f1040_2025", VS.VERIFIED_IRS_FORM)
+        calc("agi", f"Adjusted gross income (line {L('11', '11a')})", y, "line9 - line10",
+             ("out:1040:total-income",), "out:1040:agi", "f1040_2024" if y == Y24 else "f1040_2025",
+             VS.VERIFIED_IRS_FORM)
+        agi_ref = "out:1040:agi"
+        if y == Y25:
+            calc("agi-repeated", "AGI repeated on line 11b", y, "line11a", ("out:1040:agi",),
+                 "out:1040:agi-repeated", "f1040_2025", VS.VERIFIED_IRS_FORM)
+            agi_ref = "out:1040:agi-repeated"
+        calc("medical-floor", "Schedule A line 3 — 7.5% of AGI", y,
+             f"0.075 * Form1040.line{L('11', '11b')}", (agi_ref, "param:medical-floor-rate"),
+             "out:scha:medical-floor", isca, VS.VERIFIED_IRS_INSTRUCTIONS)
+        calc("medical-deduction", "Schedule A line 4 — medical deduction", y, "max(0, line1 - line3)",
+             ("src:evidence:medical", "out:scha:medical-floor"), "out:scha:medical-deduction", isca,
+             VS.VERIFIED_IRS_INSTRUCTIONS, True, "Only qualified, unreimbursed expenses; exclude HSA-paid amounts")
+        calc("salt", "Schedule A line 5e — SALT limited", y,
+             "min(line5d, 10000)" if y == Y24 else
+             "min(line5d, max(10000, 40000 - 0.30*max(0, Form1040.line11b - 500000)))",
+             ("src:evidence:state-local-taxes", "param:salt-limit") + ((agi_ref,) if y == Y25 else ()),
+             "out:scha:salt", isca, VS.VERIFIED_IRS_INSTRUCTIONS)
+        calc("mortgage-interest", "Schedule A line 8a — mortgage interest from Form 1098", y, "sum(1098.box1)",
+             ("src:1098:box1",), "out:scha:mortgage-interest", isca, VS.CANDIDATE, True,
+             "Acquisition-debt limits and qualified-residence rules must be checked")
+        calc("itemized-total", "Schedule A line 17 — total itemized deductions", y,
+             "line4 + line7 + line10 + line14 + line15 + line16",
+             ("out:scha:medical-deduction", "out:scha:salt", "out:scha:mortgage-interest", "src:evidence:charity"),
+             "out:scha:total-itemized", isca, VS.VERIFIED_IRS_INSTRUCTIONS)
+        calc("deduction", f"Deduction (line {L('12', '12e')}) — larger of standard or itemized", y,
+             "max(standard_deduction, ScheduleA.line17)",
+             ("out:scha:total-itemized", "param:std-deduction-mfj"), "out:1040:deduction", i1040,
+             VS.VERIFIED_IRS_INSTRUCTIONS, True, "Taxpayer may elect to itemize; larger amount is the default policy")
+        calc("qbi-deduction", f"QBI deduction to line {L('13', '13a')}", y, "Form8995.line15",
+             ("src:evidence:qbi",), "out:1040:qbi-deduction", "i8995_2025", VS.CONDITIONAL, True,
+             "Requires K-1 QBI statements and taxpayer-level eligibility")
+        tdi = ("out:1040:deduction", "out:1040:qbi-deduction") + (("out:1040:schedule-1a-deductions",) if y == Y25 else ())
+        calc("total-deductions", "Total deductions (line 14)", y,
+             "line12 + line13" if y == Y24 else "line12e + line13a + line13b", tdi, "out:1040:total-deductions",
+             "f1040_2024" if y == Y24 else "f1040_2025", VS.VERIFIED_IRS_FORM)
+        calc("taxable-income", "Taxable income (line 15)", y,
+             f"max(0, line{L('11', '11b')} - line14)", (agi_ref, "out:1040:total-deductions"),
+             "out:1040:taxable-income", "f1040_2024" if y == Y24 else "f1040_2025", VS.VERIFIED_IRS_FORM)
+
+    # ---- 2025-only: Schedule 1-A evidence -----------------------------------
+    b.per_year("src:evidence:schedule-1a", "Evidence", "Schedule 1-A facts (tips, overtime, car-loan interest, seniors)",
+               Y25, "i1040_2025", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+    b.per_year("calc:schedule-1a", "Calculation", "Schedule 1-A total to line 13b", Y25, "i1040_2025",
+               VS.VERIFIED_IRS_FORM, formula="Schedule1A.line38", rule_version="schedule-1a@2025")
+    b.per_year("rule:schedule-1a", "RuleVersion", "Schedule 1-A — IRS rule (new for 2025)", Y25, "i1040_2025",
+               VS.VERIFIED_IRS_INSTRUCTIONS, rule_version="schedule-1a@2025")
+    b.arc("calc:schedule-1a", "rule:schedule-1a", "GOVERNED_BY", (Y25, Y25), "schedule-1a@2025", "i1040_2025",
+          VS.VERIFIED_IRS_INSTRUCTIONS)
+    b.arc("src:evidence:schedule-1a", "calc:schedule-1a", "INPUT_TO", (Y25, Y25), "schedule-1a@2025", "i1040_2025",
+          VS.VERIFIED_IRS_INSTRUCTIONS, True, "Only if the taxpayer qualifies for a Schedule 1-A deduction",
+          formula="Schedule1A.line38")
+    b.arc("calc:schedule-1a", "out:1040:schedule-1a-deductions", "PRODUCES", (Y25, Y25), "schedule-1a@2025",
+          "f1040_2025", VS.VERIFIED_IRS_FORM, True, "Only if the taxpayer qualifies", formula="Schedule1A.line38")
+    b.calcs[("schedule-1a", Y25)] = Calc("schedule-1a", "Schedule1A.line38", ("src:evidence:schedule-1a",),
+                                         "out:1040:schedule-1a-deductions")
+
+    # ---- VALID_FOR: every year-specific version belongs to its TaxYear -----
+    for n in list(b.kg.nodes):
+        if n.tax_year in (Y24, Y25) and n.kind != "TaxYear":
+            b.kg.add_edge(EdgeVersion(f"{n.version_id}|VALID_FOR", f"{n.version_id}|VALID_FOR@{n.tax_year}",
+                                      n.node_id, f"year:{n.tax_year}", "VALID_FOR", n.tax_year, None,
+                                      _t(n.tax_year, n.tax_year), n.provenance))
+    return b.kg, b.calcs
+
+
+FLOW_RELATIONSHIPS = {"INPUT_TO", "PRODUCES", "MAPS_TO"}
+
+
+def resolve_printed_line(kg: TemporalKnowledgeGraph, form: str, line: str, year: int) -> list[str]:
+    """Which logical field does printed line ``line`` on ``form`` mean in ``year``?"""
+    form = f"Form {form}" if form[:1].isdigit() else form
+    return sorted({n.node_id for n in kg.nodes
+                   if n.kind == "OutputField" and n.tax_year == year
+                   and n.properties.get("form") == form and n.properties.get("printed_line") == line})

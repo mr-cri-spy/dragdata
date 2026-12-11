@@ -30,3 +30,11 @@ def test_pdf_inventory_reports_structure_without_values(tmp_path):
     assert result["populated_acroform_field_count"] == 0
     assert "filename" not in result
     assert "text" not in result
+
+
+def test_classifier_uses_form_title_not_cross_references():
+    from dragdata.ingest import classify_document
+
+    assert classify_document("SCHEDULE A Itemized Deductions ... see Form W-2 box 1") == "Schedule A"
+    assert classify_document("Form 1040 U.S. Individual Income Tax Return attach Schedule B") == "1040"
+    assert classify_document("Property tax statement for parcel") == "Property tax statement"

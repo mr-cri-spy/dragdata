@@ -1,0 +1,70 @@
+"""RDF serialisation of the temporal graph + SHACL validation.
+
+Edges are reified as `dd:Arc` resources so each arc can carry its own valid
+time, system time, rule version and provenance — something a plain RDF triple
+cannot do. (RDF-star would also work; plain reification keeps tooling simple.)
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from rdflib import RDF, XSD, Graph, Literal, Namespace, URIRef
+
+from .temporal_kg import TemporalKnowledgeGraph
+
+DD = Namespace("https://dragdata.mashnu.ai/ontology/temporal#")
+RES = Namespace("https://dragdata.mashnu.ai/resource/")
+SHAPES = Path(__file__).parent / "ontology" / "temporal-shapes.ttl"
+
+
+def _uri(text: str) -> URIRef:
+    return RES[text.replace(":", "/").replace("|", "--").replace("@", "_at_").replace(" ", "_")]
+
+
+def _date(g: Graph, s: URIRef, p: URIRef, v) -> None:
+    if v is not None:
+        g.add((s, p, Literal(v.isoformat(), datatype=XSD.date if len(v.isoformat()) == 10 else XSD.dateTime)))
+
+
+def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
+    g = Graph()
+    g.bind("dd", DD)
+    g.bind("res", RES)
+    for n in kg.nodes:
+        s = _uri(n.version_id)
+        g.add((s, RDF.type, DD.NodeVersion))
+        g.add((s, DD.kind, Literal(n.kind)))
+        g.add((s, DD.logicalId, Literal(n.node_id)))
+        g.add((s, DD.label, Literal(n.label)))
+        _common(g, s, n.temporal, n.provenance)
+        if "printed_line" in n.properties:
+            g.add((s, DD.printedLine, Literal(str(n.properties["printed_line"]))))
+    for e in kg.edges:
+        s = _uri(e.version_id)
+        g.add((s, RDF.type, DD.Arc))
+        g.add((s, DD.relationship, Literal(e.relationship)))
+        g.add((s, DD.fromLogical, Literal(e.source)))
+        g.add((s, DD.toLogical, Literal(e.target)))
+        if e.rule_version:
+            g.add((s, DD.ruleVersion, Literal(e.rule_version)))
+        g.add((s, DD.conditional, Literal(bool(e.conditional))))
+        _common(g, s, e.temporal, e.provenance)
+    return g
+
+
+def _common(g: Graph, s: URIRef, t, p) -> None:
+    _date(g, s, DD.validFrom, t.valid_from)
+    _date(g, s, DD.validTo, t.valid_to)
+    _date(g, s, DD.systemRecordedAt, t.system_recorded_at)
+    _date(g, s, DD.supersededAt, t.superseded_at)
+    g.add((s, DD.jurisdiction, Literal(p.jurisdiction)))
+    g.add((s, DD.verificationStatus, Literal(p.verification_status)))
+    if p.source_reference:
+        g.add((s, DD.sourceReference, Literal(p.source_reference, datatype=XSD.anyURI)))
+
+
+def validate(g: Graph) -> tuple[bool, str]:
+    from pyshacl import validate as shacl
+
+    conforms, _, text = shacl(g, shacl_graph=Graph().parse(SHAPES), inference="none")
+    return bool(conforms), text

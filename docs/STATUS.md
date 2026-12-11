@@ -20,6 +20,18 @@ Last updated: 2026-12-11
 - Unit/API tests and GitHub Actions quality workflow.
 - Architecture, ontology, temporal model, research, rule governance, privacy, development, demo, field map and reconciliation documentation.
 
+## Added in v0.2 — bitemporal knowledge graph (branch feature/temporal-kg-foundry)
+
+- `temporal_kg.py`: append-only store with time on **nodes and arcs** (valid time + system time), `supersede()`, `snapshot(tax_year, as_of)`, lineage traversal (downstream/upstream), and year comparison. Comparison reports `unchanged`, `layout_changed`, `rule_changed`, `arc_added` and `arc_removed`.
+- `tax_catalog.py`: 2024 and 2025 graph with IRS citations. It has 133 node versions and 255 arc versions, covering 1040, Schedule A and Schedule B, the SALT 2025 worksheet, standard deduction and Schedule 1-A. It also records 2026 printed-line identities for lines 13a and 13b.
+- `calc_engine.py`: a deterministic engine with explicit `MISSING_EVIDENCE` / `BLOCKED` root causes and a reproducibility hash over the knowledge state.
+- `temporal_rdf.py` + `ontology/temporal-shapes.ttl`: RDF export with reified arcs, validated by SHACL that includes SPARQL constraints.
+- `foundry_export.py` + `foundry/ontology.json`: Foundry ontology spec and dataset export. This is **not deployed**; there is no tenant.
+- `pdf_locator.py` + `reconcile_package.py` + `mappings/2025/package_checks.json`: private whole-package reconciliation with 39 checks. **Result on the supplied package: 39 PASS.** Only statuses are reported.
+- API v2: `/v2/lineage`, `/v2/compare`, `/v2/resolve-line`, `/v2/history`, `/v2/calculate/synthetic`, `/v2/foundry/ontology`.
+- The ingest classifier now picks the earliest form title rather than the first pattern. All 18 TO documents and all 17 FROM documents are now classified.
+- 49 tests.
+
 ## Verification
 
 GitHub Actions run #23 for the private W-2 reconciliation implementation passed the full test suite and focused static checks. The public main branch is green at that code revision.
@@ -30,9 +42,10 @@ GitHub Actions run #23 for the private W-2 reconciliation implementation passed 
 - Complete mapping of all 17 input documents and 18 output documents.
 - Complete dependency graph and field-version inventory for every output field.
 - Tax-reviewed IRS rule inventory and executable formulas beyond the narrow demonstration.
-- Full bitemporal persistence and historical correction workflow.
+- Durable bitemporal persistence (the model is implemented in memory).
 - Durable graph database storage.
-- Reconciliation of all supported schedules and forms against the private expected return package.
+- Computation (not just consistency checks) of tax tables, credits, SE tax, passive-activity limits and K-1 allocations.
+- Palantir Foundry deployment (blocked: no tenant; AIP Now request pending).
 - Production authentication, tenant isolation, encrypted document storage and cloud deployment.
 
 ## Important distinction

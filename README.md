@@ -10,6 +10,22 @@ The interactive demo has two views: a sanitised 2025 package map with input docu
 
 The first private reconciliation slice also checks two real source-to-output paths from the supplied sample: W-2 box 1 totals to Form 1040 line 1a, and W-2 box 2 withholding totals to Form 1040 line 25a. Both checks reconciled. No taxpayer values or source PDFs are included in the repository.
 
+## v0.2 highlights
+
+- **Time on nodes and arcs.** Every node version and every relationship version carries valid time, system time, rule version and an IRS citation. This makes it possible to ask *"which outputs depend on W-2 box 1 in 2025, through which calculations, under which rules?"* and to get the 2024 answer and the diff. See [docs/KG_STRATEGY.md](docs/KG_STRATEGY.md) and [docs/TAX_YEAR_COMPARISON.md](docs/TAX_YEAR_COMPARISON.md).
+- **Unknown is not zero.** Missing evidence blocks downstream lines and names the root cause.
+- **Real package, private.** 39 consistency checks across 18 return forms all pass locally; no values are published.
+- **Foundry-ready, not Foundry-deployed.** See [docs/FOUNDRY_ARCHITECTURE.md](docs/FOUNDRY_ARCHITECTURE.md).
+
+Try:
+
+    uvicorn dragdata.api:app
+    curl 'localhost:8000/v2/lineage/src:w2:box1?tax_year=2025'
+    curl 'localhost:8000/v2/compare/src:evidence:state-local-taxes?years=2024&years=2025'
+    curl 'localhost:8000/v2/calculate/synthetic?tax_year=2025&drop=src:evidence:state-local-taxes'
+    python -m dragdata.reconcile_package --from-dir /private/FROM --to-dir /private/TO   # local only
+    python -m dragdata.foundry_export --out foundry/datasets
+
 ## What is in the repository
 
 - **Ontology:** starter RDF/OWL vocabulary and SHACL shapes.

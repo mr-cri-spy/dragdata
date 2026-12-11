@@ -1,0 +1,243 @@
+"""Deterministic, traceable calculation engine over the temporal catalogue.
+
+Rules:
+* the rule version is chosen by (tax_year, as_of) from the bitemporal graph;
+* every execution records inputs, output, formula, rule version, IRS source,
+  verification status and a validation result;
+* unknown is not zero: an input with no evidence yields MISSING_EVIDENCE, and
+  every calculation that depends on it is BLOCKED with the reason chain;
+* evidence explicitly marked ``not_applicable`` counts as zero, because the
+  taxpayer has affirmed that the item does not exist (e.g. no QBI activity).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, Callable
+
+import networkx as nx
+
+from .tax_catalog import Calc, build_catalog
+
+D = Decimal
+
+
+def _whole(x: Decimal) -> Decimal:
+    return x.quantize(D("1"), rounding=ROUND_HALF_UP)
+
+
+def _sum(*vals: Decimal) -> Decimal:
+    return sum(vals, D("0"))
+
+
+# Implementations keyed by (calc_id, year). The formula *text* lives in the graph;
+# these functions are its executable twin and are tested against it.
+def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
+    agi_key = "out:1040:agi-repeated" if year == 2025 else "out:1040:agi"
+
+    def salt(v: dict[str, Decimal]) -> Decimal:
+        line5d = v["src:evidence:state-local-taxes"]
+        if year == 2024:
+            return min(line5d, v["param:salt-limit"])
+        if line5d <= D("10000"):
+            return line5d
+        excess = max(D("0"), v[agi_key] - D("500000"))
+        limit = max(D("10000"), v["param:salt-limit"] - _whole(excess * D("0.30")))
+        return min(line5d, limit)
+
+    return {
+        "wages": lambda v: v["src:w2:box1"],
+        "w2-withholding": lambda v: v["src:w2:box2"],
+        "schb-interest": lambda v: v["src:1099int:box1"],
+        "schb-dividends": lambda v: v["src:1099div:box1a"],
+        "qualified-dividends": lambda v: v["src:1099div:box1b"],
+        "capital-gain": lambda v: v["src:evidence:capital-gain"],
+        "total-income": lambda v: _sum(v["out:1040:wages"], v["out:1040:taxable-interest"],
+                                       v["out:1040:ordinary-dividends"], v["out:1040:capital-gain"]),
+        "agi": lambda v: v["out:1040:total-income"],  # Schedule 1 adjustments not in the synthetic case
+        "agi-repeated": lambda v: v["out:1040:agi"],
+        "medical-floor": lambda v: _whole(v[agi_key] * v["param:medical-floor-rate"]),
+        "medical-deduction": lambda v: max(D("0"), v["src:evidence:medical"] - v["out:scha:medical-floor"]),
+        "salt": salt,
+        "mortgage-interest": lambda v: v["src:1098:box1"],
+        "itemized-total": lambda v: _sum(v["out:scha:medical-deduction"], v["out:scha:salt"],
+                                         v["out:scha:mortgage-interest"], v["src:evidence:charity"]),
+        "deduction": lambda v: max(v["param:std-deduction-mfj"], v["out:scha:total-itemized"]),
+        "qbi-deduction": lambda v: v["src:evidence:qbi"],
+        "schedule-1a": lambda v: v["src:evidence:schedule-1a"],
+        "total-deductions": lambda v: _sum(*(v[k] for k in v)),
+        "taxable-income": lambda v: max(D("0"), v[agi_key] - v["out:1040:total-deductions"]),
+    }
+
+
+@dataclass
+class CalculationRun:
+    calc_id: str
+    rule_version: str
+    tax_year: int
+    formula: str
+    inputs: dict[str, str | None]
+    output_field: str
+    printed_line: str | None
+    value: str | None
+    status: str                       # COMPUTED | BLOCKED
+    source_reference: str
+    verification_status: str
+    conditional: bool
+    condition: str
+    blocked_by: list[str] = field(default_factory=list)
+    validation: str = "not_validated"
+
+
+def run_case(case: dict[str, Any], as_of: datetime | None = None,
+             expected: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Execute every calculation valid for ``case['tax_year']`` in dependency order."""
+    year = int(case["tax_year"])
+    if case.get("filing_status", "MFJ") != "MFJ":
+        raise ValueError("The synthetic engine encodes MFJ parameters only")
+    instant = as_of or datetime.now(UTC)
+    kg, calcs = build_catalog()
+    g = kg.snapshot(year, instant)
+    impls = _impls(year)
+
+    values: dict[str, Decimal | None] = {}
+    evidence_register: list[dict[str, Any]] = []
+    for nid, data in g.nodes(data=True):
+        if data["kind"] == "TaxRule" and data.get("parameter_value") is not None:
+            values[nid] = D(str(data["parameter_value"]))
+    for nid, data in g.nodes(data=True):
+        if data["kind"] not in ("TaxField", "Evidence"):
+            continue
+        supplied = case.get("sources", {}).get(nid)
+        if supplied == "not_applicable":
+            values[nid] = D("0")
+            state = "NOT_APPLICABLE"
+        elif supplied is None:
+            values[nid] = None
+            state = "MISSING_EVIDENCE"
+        else:
+            amounts = supplied if isinstance(supplied, list) else [supplied]
+            values[nid] = _sum(*(D(str(a)) for a in amounts))
+            state = "PROVIDED"
+        evidence_register.append({"node": nid, "label": data["label"], "status": state,
+                                  "document_count": len(supplied) if isinstance(supplied, list) else int(state == "PROVIDED")})
+
+    # Dependency order over the flow graph: calc nodes after all their inputs.
+    order = list(nx.topological_sort(_calc_dag(g)))
+    runs: list[CalculationRun] = []
+    for calc_node in order:
+        maps = [(s, d) for s, _, d in g.in_edges(calc_node, data=True) if d["relationship"] == "MAPS_TO"]
+        if maps:
+            src_node, d = maps[0]
+            v = values.get(src_node)
+            values[calc_node] = v
+            runs.append(CalculationRun(
+                calc_id=f"map:{src_node}->{calc_node}", rule_version=d["rule_version"], tax_year=year,
+                formula=f"copy({src_node})", inputs={src_node: str(v) if v is not None else None},
+                output_field=calc_node, printed_line=g.nodes[calc_node].get("printed_line"),
+                value=str(v) if v is not None else None, status="COMPUTED" if v is not None else "BLOCKED",
+                source_reference=d["source_reference"], verification_status=d["verification_status"],
+                conditional=bool(d.get("conditional")), condition=d.get("condition", ""),
+                blocked_by=_root_causes([src_node] if v is None else [], runs)))
+            continue
+        if not calc_node.startswith("calc:"):
+            continue
+        cid = calc_node.removeprefix("calc:")
+        spec: Calc = calcs[(cid, year)]
+        node = g.nodes[calc_node]
+        out_edge = next(d for _, t, d in g.out_edges(calc_node, data=True) if d["relationship"] == "PRODUCES")
+        in_vals = {i: values.get(i) for i in spec.inputs if i in g}
+        missing = [i for i, v in in_vals.items() if v is None]
+        if missing:
+            values[spec.output] = None
+            status, value = "BLOCKED", None
+        else:
+            value = impls[cid](in_vals)  # type: ignore[arg-type]
+            values[spec.output] = value
+            status = "COMPUTED"
+        runs.append(CalculationRun(
+            calc_id=cid, rule_version=node["rule_version"], tax_year=year, formula=node["formula"],
+            inputs={k: (str(v) if v is not None else None) for k, v in in_vals.items()},
+            output_field=spec.output, printed_line=g.nodes[spec.output].get("printed_line"),
+            value=str(value) if value is not None else None, status=status,
+            source_reference=node["source_reference"], verification_status=node["verification_status"],
+            conditional=bool(out_edge.get("conditional")), condition=out_edge.get("condition", ""),
+            blocked_by=_root_causes(missing, runs)))
+
+    for name, val in (case.get("direct_outputs") or {}).items():
+        values.setdefault(name, D(str(val)))
+
+    reconciliation = []
+    for field_id, exp in (expected or {}).items():
+        actual = values.get(field_id)
+        ok = actual is not None and abs(actual - D(str(exp))) <= D("1")
+        reconciliation.append({"field": field_id, "status": "PASS" if ok else "REVIEW_REQUIRED",
+                               "expected": str(exp), "actual": str(actual) if actual is not None else None})
+        for r in runs:
+            if r.output_field == field_id:
+                r.validation = "reconciled" if ok else "mismatch"
+
+    payload = {
+        "case_id": case.get("case_id", "synthetic"), "tax_year": year, "as_of": instant.isoformat(),
+        "privacy": "synthetic", "runs": [r.__dict__ for r in runs],
+        "outputs": {r.output_field: {"printed_line": r.printed_line, "value": r.value, "status": r.status}
+                    for r in runs},
+        "evidence_register": evidence_register,
+        "missing_evidence": [e for e in evidence_register if e["status"] == "MISSING_EVIDENCE"],
+        "reconciliation": reconciliation,
+    }
+    # Fingerprint the *knowledge state* (which rule/field versions were in force and known),
+    # not the wall clock: two runs over the same knowledge produce the same hash.
+    knowledge = sorted([d["version_id"] for _, d in g.nodes(data=True)]
+                       + [d["version_id"] for _, _, d in g.edges(data=True)])
+    payload["knowledge_fingerprint"] = hashlib.sha256("\n".join(knowledge).encode()).hexdigest()
+    payload["reproducibility_hash"] = hashlib.sha256(
+        json.dumps({"case": case, "knowledge": payload["knowledge_fingerprint"], "runs": payload["runs"]},
+                   sort_keys=True, default=str).encode()).hexdigest()
+    return payload
+
+
+def _calc_dag(g: nx.MultiDiGraph) -> nx.DiGraph:
+    dag = nx.DiGraph()
+    dag.add_nodes_from(g.nodes)
+    dag.add_edges_from((s, t) for s, t, d in g.edges(data=True)
+                       if d["relationship"] in ("INPUT_TO", "PRODUCES", "MAPS_TO"))
+    return dag
+
+
+def _root_causes(missing: list[str], prior: list[CalculationRun]) -> list[str]:
+    roots: list[str] = []
+    by_output = {r.output_field: r for r in prior}
+    for m in missing:
+        upstream = by_output.get(m)
+        if upstream and upstream.blocked_by:
+            roots.extend(x for x in upstream.blocked_by if x not in roots)
+        elif m not in roots:
+            roots.append(m)
+    return roots
+
+
+def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Identical synthetic facts for 2024 and 2025 so only the rules differ."""
+    sources: dict[str, Any] = {
+        "src:w2:box1": [120000, 80000],
+        "src:w2:box2": [18000, 9000],
+        "src:1099int:box1": [1200],
+        "src:1099div:box1a": [3000],
+        "src:1099div:box1b": [2000],
+        "src:1098:box1": [14000],
+        "src:evidence:state-local-taxes": [9000, 14000],
+        "src:evidence:medical": [20000],
+        "src:evidence:charity": [5000],
+        "src:evidence:capital-gain": [4000],
+        "src:evidence:qbi": "not_applicable",
+    }
+    if tax_year == 2025:
+        sources["src:evidence:schedule-1a"] = "not_applicable"
+    for d in drop:
+        sources.pop(d, None)
+    return {"case_id": f"SYNTHETIC-MFJ-{tax_year}", "tax_year": tax_year, "filing_status": "MFJ",
+            "sources": sources}

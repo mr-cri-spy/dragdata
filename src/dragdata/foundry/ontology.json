@@ -1,0 +1,1566 @@
+{
+  "ontologyApiName": "dragdata-tax",
+  "status": "SPECIFICATION \u2014 not deployed. No Foundry tenant is available to this project.",
+  "objectTypes": [
+    {
+      "apiName": "TaxCase",
+      "description": "A filing case (synthetic only in Foundry).",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_TaxCase",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        },
+        {
+          "apiName": "filing_status",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "data_classification",
+          "type": "string",
+          "description": "SYNTHETIC only"
+        }
+      ]
+    },
+    {
+      "apiName": "TaxYear",
+      "description": "Tax year node; anchor for VALID_FOR.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_TaxYear",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        }
+      ]
+    },
+    {
+      "apiName": "SourceDocument",
+      "description": "An information return or evidence document instance (synthetic only).",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_SourceDocument",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        },
+        {
+          "apiName": "document_type",
+          "type": "string",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "apiName": "TaxDocumentType",
+      "description": "W-2, 1099-INT, 1098, ... (IRS-public).",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_TaxDocumentType",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        }
+      ]
+    },
+    {
+      "apiName": "TaxForm",
+      "description": "Form 1040, Schedule A, ... per year (IRS-public).",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_TaxForm",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        }
+      ]
+    },
+    {
+      "apiName": "TaxField",
+      "description": "A logical source field, e.g. W-2 box 1.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_TaxField",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        }
+      ]
+    },
+    {
+      "apiName": "TaxConcept",
+      "description": "Semantic concept (wages, AGI, SALT) independent of form layout.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_TaxConcept",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        }
+      ]
+    },
+    {
+      "apiName": "TaxRule",
+      "description": "IRS rule node (instruction or worksheet).",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_TaxRule",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        }
+      ]
+    },
+    {
+      "apiName": "RuleVersion",
+      "description": "A dated version of a TaxRule; formula + parameters.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_RuleVersion",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        },
+        {
+          "apiName": "formula",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "rule_version",
+          "type": "string",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "apiName": "RuleParameter",
+      "description": "Year-specific parameter, e.g. standard deduction, SALT cap.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_RuleParameter",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        },
+        {
+          "apiName": "parameter_value",
+          "type": "decimal",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "apiName": "Calculation",
+      "description": "A calculation node: inputs -> output under a RuleVersion.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_Calculation",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        }
+      ]
+    },
+    {
+      "apiName": "Dependency",
+      "description": "Reified dependency for audit queries (optional; links normally suffice).",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_Dependency",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        }
+      ]
+    },
+    {
+      "apiName": "Evidence",
+      "description": "Evidence requirement/item (property-tax bill, receipts). Absent = MISSING_EVIDENCE, never 0.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_Evidence",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        }
+      ]
+    },
+    {
+      "apiName": "OutputField",
+      "description": "A logical return field with a year-specific printed_line.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_OutputField",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        },
+        {
+          "apiName": "printed_line",
+          "type": "string",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "apiName": "ReconciliationResult",
+      "description": "Check outcome: PASS / REVIEW_REQUIRED / NOT_EVALUATED. No taxpayer values.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_ReconciliationResult",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        },
+        {
+          "apiName": "check_id",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "status",
+          "type": "string",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "apiName": "CalculationRun",
+      "description": "Execution record of a Calculation for a case.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_CalculationRun",
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per version."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity across versions/years (e.g. out:1040:agi)."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": ""
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start (IRS effective period)."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end, null = open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time: when DragData learned this."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time: when replaced; never deleted."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "US-FED"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "IRS URL"
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "date",
+          "description": ""
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": ""
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Type-specific properties (printed_line, formula, parameter_value, ...)"
+        },
+        {
+          "apiName": "case_id",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "status",
+          "type": "string",
+          "description": "COMPUTED | BLOCKED | MISSING_EVIDENCE"
+        },
+        {
+          "apiName": "blocked_by",
+          "type": "string",
+          "description": ""
+        },
+        {
+          "apiName": "reproducibility_hash",
+          "type": "string",
+          "description": ""
+        }
+      ]
+    }
+  ],
+  "linkTypes": [
+    {
+      "apiName": "CONTAINS_FIELD",
+      "from": "TaxForm|TaxDocumentType",
+      "to": "TaxField|OutputField",
+      "cardinality": "ONE_TO_MANY",
+      "backingDataset": "links",
+      "filter": "link_type = 'CONTAINS_FIELD'",
+      "description": "Form contains field"
+    },
+    {
+      "apiName": "MAPS_TO",
+      "from": "TaxField|OutputField",
+      "to": "OutputField",
+      "cardinality": "MANY_TO_MANY",
+      "backingDataset": "links",
+      "filter": "link_type = 'MAPS_TO'",
+      "description": "Value carries over unchanged (e.g. Schedule B 4 -> 1040 2b)"
+    },
+    {
+      "apiName": "DEPENDS_ON",
+      "from": "TaxField|OutputField|Evidence|RuleParameter",
+      "to": "Calculation",
+      "cardinality": "MANY_TO_MANY",
+      "backingDataset": "links",
+      "filter": "link_type = 'DEPENDS_ON'",
+      "description": "Input to a calculation (graph: INPUT_TO)"
+    },
+    {
+      "apiName": "CALCULATED_BY",
+      "from": "Calculation",
+      "to": "OutputField",
+      "cardinality": "MANY_TO_ONE",
+      "backingDataset": "links",
+      "filter": "link_type = 'CALCULATED_BY'",
+      "description": "Calculation produces output (graph: PRODUCES)"
+    },
+    {
+      "apiName": "GOVERNED_BY",
+      "from": "Calculation",
+      "to": "TaxRule|RuleVersion",
+      "cardinality": "MANY_TO_ONE",
+      "backingDataset": "links",
+      "filter": "link_type = 'GOVERNED_BY'",
+      "description": "IRS authority for the calculation"
+    },
+    {
+      "apiName": "VALID_FOR",
+      "from": "*",
+      "to": "TaxYear",
+      "cardinality": "MANY_TO_MANY",
+      "backingDataset": "links",
+      "filter": "link_type = 'VALID_FOR'",
+      "description": "Version applies to tax year"
+    },
+    {
+      "apiName": "DERIVED_FROM",
+      "from": "CalculationRun",
+      "to": "SourceDocument",
+      "cardinality": "MANY_TO_MANY",
+      "backingDataset": "links",
+      "filter": "link_type = 'DERIVED_FROM'",
+      "description": "Run lineage to documents"
+    },
+    {
+      "apiName": "SUPPORTED_BY",
+      "from": "OutputField|CalculationRun",
+      "to": "Evidence",
+      "cardinality": "MANY_TO_MANY",
+      "backingDataset": "links",
+      "filter": "link_type = 'SUPPORTED_BY'",
+      "description": "Evidence backing"
+    },
+    {
+      "apiName": "RECONCILED_AGAINST",
+      "from": "ReconciliationResult",
+      "to": "OutputField",
+      "cardinality": "MANY_TO_MANY",
+      "backingDataset": "links",
+      "filter": "link_type = 'RECONCILED_AGAINST'",
+      "description": "Check target"
+    }
+  ],
+  "actionTypes": [
+    {
+      "apiName": "recordRuleVersion",
+      "description": "Append a new RuleVersion; sets superseded_at on the prior version (no edits, no deletes).",
+      "parameters": [
+        "logical_id",
+        "valid_from",
+        "valid_to",
+        "formula",
+        "source_reference",
+        "verification_status"
+      ]
+    },
+    {
+      "apiName": "markEvidenceMissing",
+      "description": "Mark an Evidence item MISSING_EVIDENCE for a TaxCase; downstream runs re-evaluate to BLOCKED."
+    },
+    {
+      "apiName": "attachEvidence",
+      "description": "Attach a (synthetic) SourceDocument as SUPPORTED_BY evidence."
+    },
+    {
+      "apiName": "approveCandidateMapping",
+      "description": "Human review: promote candidate -> verified_irs_instructions with reviewer + citation.",
+      "submissionCriteria": "reviewer in group tax-reviewers"
+    },
+    {
+      "apiName": "runCalculations",
+      "description": "Function-backed action calling the calc engine (Foundry Function or external OSDK service) for a case + as_of."
+    }
+  ],
+  "functions": [
+    {
+      "apiName": "lineage",
+      "signature": "(logicalId: string, taxYear: int, direction: 'downstream'|'upstream', asOf?: timestamp) -> Path[]"
+    },
+    {
+      "apiName": "compareYears",
+      "signature": "(logicalId: string, years: int[]) -> ArcDiff[]  // arc_added | arc_removed | rule_changed | unchanged"
+    },
+    {
+      "apiName": "resolvePrintedLine",
+      "signature": "(form: string, line: string, taxYear: int) -> OutputField[]"
+    }
+  ],
+  "workshopApp": {
+    "name": "DragData Tax Graph Explorer",
+    "views": [
+      "1 Case overview (synthetic)",
+      "2 Document inventory",
+      "3 Field lineage graph (Vertex)",
+      "4 Upstream/downstream trace",
+      "5 Year-over-year compare",
+      "6 Rule & RuleVersion register",
+      "7 Calculation runs + blocked chain",
+      "8 Missing-evidence queue",
+      "9 Reconciliation results",
+      "10 Printed-line resolver",
+      "11 Provenance / IRS source panel",
+      "12 As-of (system time) time travel"
+    ]
+  },
+  "security": {
+    "markings": [
+      "SYNTHETIC_ONLY"
+    ],
+    "rule": "No real taxpayer data may enter this ontology. Private reconciliation runs locally and only ReconciliationResult statuses may be imported."
+  }
+}
