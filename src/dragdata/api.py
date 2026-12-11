@@ -1,12 +1,20 @@
 """FastAPI surface for the public, synthetic-data demonstrator."""
 from datetime import datetime
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+
 from .engine import aggregate_wages, demo_rule_catalog, select_rule
 from .graph import build_demo_graph
 
-app = FastAPI(title="DragData Tax Knowledge Graph", version="0.1.0",
-              description="Time-aware, explainable tax graph demonstrator using synthetic data only.")
+app = FastAPI(
+    title="DragData Tax Knowledge Graph",
+    version="0.1.0",
+    description="Time-aware, explainable tax graph demonstrator using synthetic data only.",
+)
+STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
 
 class WageDemoRequest(BaseModel):
@@ -14,6 +22,11 @@ class WageDemoRequest(BaseModel):
     amounts: list[float] = Field(min_length=1, max_length=20)
     document_ids: list[str] = Field(default_factory=list)
     as_of: datetime | None = None
+
+
+@app.get("/", include_in_schema=False)
+def home() -> FileResponse:
+    return FileResponse(STATIC_INDEX)
 
 
 @app.get("/health")

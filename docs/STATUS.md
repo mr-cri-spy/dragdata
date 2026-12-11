@@ -5,7 +5,7 @@ Last updated: 2026-12-11
 ## Implemented in the public repository
 
 - Public project overview and clear scope boundaries.
-- Python package and FastAPI demonstrator.
+- Python package and FastAPI demonstrator with an interactive graph explorer.
 - In-memory directed graph with upstream explanation traversal.
 - Separate RuleVersion, Calculation, CalculationRun, TaxConcept, SourceField and OutputField nodes.
 - Bitemporal metadata for valid time and system-recorded time, plus an as-of rule selector.
@@ -19,7 +19,7 @@ Last updated: 2026-12-11
 
 ## Verification
 
-The first CI run executed 10 tests successfully. Its separate Ruff style step failed on import-order and style-only findings. The workflow was then adjusted to retain tests and focused correctness lint checks. The latest workflow run should be checked before describing the branch as fully green.
+The first CI run passed all 10 tests but failed the broader Ruff style check. The next run passed the test suite but failed a line-length-only check. The lint policy was adjusted to ignore E501 while retaining correctness checks. The expanded bitemporal and interactive-demo changes are awaiting the current CI result.
 
 ## Not yet implemented
 
@@ -29,7 +29,6 @@ The first CI run executed 10 tests successfully. Its separate Ruff style step fa
 - Tax-reviewed IRS rule inventory and executable formulas.
 - Full bitemporal persistence and historical correction workflow.
 - Graph database persistence.
-- UI for visual graph traversal and tax-year comparison.
 - Reconciliation against the private expected return package.
 - Authentication, tenant isolation, encrypted document storage and production deployment.
 
