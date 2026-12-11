@@ -113,3 +113,14 @@ Evidence gaps and review exceptions:
 - Guaranteed payments, self-employment earnings, distributions, Section 179, charitable items and other codes must remain distinct and be reconciled separately.
 
 The repository now contains a conservative K-1 normalization/routing model. It records candidate destinations and review gates only; it does not calculate an allowable loss or claim tax correctness. Synthetic tests were added. CI for the latest K-1 commit has not yet run or been verified.
+
+
+## Partnership follow-on — Schedule SE, QBI and item-specific routing
+
+The public implementation now includes limited deterministic Schedule SE Part I arithmetic for a single partner/spouse using the 2025 wage base, with the K-1 Box 14 code A amount treated as the controlling partnership SE-earnings input. Guaranteed payments remain a separately traceable K-1 item and must not be added a second time when already reflected in Box 14 code A. The helper explicitly excludes optional methods, church-employee income, and partner-status determinations; those require separate evidence and rule paths.
+
+A separate QBI assessment helper computes only a candidate amount after caller-supplied allocable deductions. It does not determine whether K-1 items qualify, whether they are included in taxable income, whether they are suspended/disallowed, or whether an activity is an SSTB. Those are mandatory evidence gates before Section 199A rule evaluation. The QBI statement, W-2 wage and UBIA details must be complete at the activity level.
+
+K-1 routing now keeps charitable contributions, Section 179 deductions, distributions, nondeductible expenses, tax-exempt income, guaranteed payments and Box 14 self-employment earnings as distinct item classes. It routes charitable items to Schedule A review, Section 179 to Form 4562/Schedule E review, and basis-affecting items to outside-basis review. No tax allowance is inferred.
+
+The supplied sample's Schedule SE and Form 8995 were inspected privately. Arithmetic relationships were checked locally; only aggregate status is retained here. The supplied K-1 activity statements remain absent, so QBI eligibility and activity-specific supporting details remain review-required. These primitives are not a complete partnership tax engine and are not tax-reviewed.
