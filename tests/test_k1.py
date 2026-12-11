@@ -117,3 +117,14 @@ def test_all_rental_limitation_gates_must_be_verified():
     )
     assert result.status == "ready_for_rule_evaluation"
 
+def test_explicitly_not_applicable_gate_is_resolved():
+    result = assess_k1_item(
+        item(K1ItemKind.RENTAL_REAL_ESTATE, "1000"),
+        K1Facts(
+            outside_basis=EvidenceState.VERIFIED,
+            at_risk_amount=EvidenceState.VERIFIED,
+            rental_activity_classification=EvidenceState.NOT_APPLICABLE,
+        ),
+    )
+    assert result.status == "ready_for_rule_evaluation"
+\n
