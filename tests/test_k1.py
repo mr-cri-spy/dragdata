@@ -88,3 +88,11 @@ def test_section_179_keeps_basis_at_risk_and_business_limits():
     assert "outside_basis" in result.required_gates
     assert "at_risk_amount" in result.required_gates
     assert "taxable_income_and_business_income_limits" in result.required_gates
+
+
+def test_verified_substantiation_clears_that_charitable_gate():
+    result = assess_k1_item(
+        item(K1ItemKind.CHARITABLE_CONTRIBUTION, "100"),
+        K1Facts(substantiation=EvidenceState.VERIFIED),
+    )
+    assert result.status == "ready_for_rule_evaluation"

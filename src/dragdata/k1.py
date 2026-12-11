@@ -72,6 +72,7 @@ class K1Facts:
     prior_year_suspended_losses: EvidenceState = EvidenceState.UNKNOWN
     activity_statement: EvidenceState = EvidenceState.UNKNOWN
     qbi_statement: EvidenceState = EvidenceState.UNKNOWN
+    substantiation: EvidenceState = EvidenceState.UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -151,6 +152,7 @@ def assess_k1_item(item: K1Item, facts: K1Facts) -> K1RoutingAssessment:
         "prior_year_suspended_losses": facts.prior_year_suspended_losses,
         "activity_statement": facts.activity_statement,
         "qbi_statement": facts.qbi_statement,
+        "substantiation": facts.substantiation,
     }
     unresolved = tuple(
         gate for gate in gates
