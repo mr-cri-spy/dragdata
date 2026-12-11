@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+venv
+__pycache__
+.pytest_cache
+.ruff_cache
+.env
+.env.*
+FROM_Account
+TO_Account
+data/private
+data/raw
+*.pdf
+*.sqlite3
+*.db

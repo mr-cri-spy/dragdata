@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "A time-aware, explainable tax knowledge graph demonstrator"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "pydantic>=2.8,<3", "networkx>=3.3,<4", "rdflib>=7,<8"]
+dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "pydantic>=2.8,<3", "networkx>=3.3,<4", "rdflib>=7,<8", "pypdf>=5,<7"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "httpx>=0.27,<1", "ruff>=0.6,<1", "pyshacl>=0.25,<1"]
