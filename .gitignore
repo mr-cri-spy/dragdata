@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+.env
+.env.*
+!.env.example
+*.sqlite3
+*.db
+data/private/
+data/raw/
+FROM_Account/
+TO_Account/
+*.pdf
+*.pem
+*.key

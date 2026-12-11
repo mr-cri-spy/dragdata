@@ -1,0 +1,47 @@
+@prefix tax: <https://dragdata.dev/ontology/tax#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://dragdata.dev/ontology/tax> a owl:Ontology ;
+  rdfs:label "DragData Tax Core Ontology" ;
+  rdfs:comment "Starter vocabulary for versioned tax documents, fields, concepts, rules and calculations. Not an IRS-published ontology." .
+
+tax:Taxpayer a owl:Class .
+tax:TaxHousehold a owl:Class .
+tax:SourceDocument a owl:Class .
+tax:Form a owl:Class .
+tax:FormVersion a owl:Class .
+tax:FieldConcept a owl:Class .
+tax:FieldVersion a owl:Class .
+tax:TaxConcept a owl:Class .
+tax:TaxRule a owl:Class .
+tax:TaxRuleVersion a owl:Class .
+tax:Calculation a owl:Class .
+tax:CalculationRun a owl:Class .
+tax:TaxReturn a owl:Class .
+tax:EvidenceAssertion a owl:Class .
+tax:ValidationFinding a owl:Class .
+
+tax:containsField a owl:ObjectProperty ; rdfs:domain tax:FormVersion ; rdfs:range tax:FieldVersion .
+tax:representsConcept a owl:ObjectProperty ; rdfs:domain tax:FieldVersion ; rdfs:range tax:TaxConcept .
+tax:derivedFrom a owl:ObjectProperty ; rdfs:domain tax:FieldVersion ; rdfs:range tax:FieldVersion .
+tax:usesRuleVersion a owl:ObjectProperty ; rdfs:domain tax:Calculation ; rdfs:range tax:TaxRuleVersion .
+tax:consumes a owl:ObjectProperty ; rdfs:domain tax:Calculation ; rdfs:range tax:FieldVersion .
+tax:produces a owl:ObjectProperty ; rdfs:domain tax:Calculation ; rdfs:range tax:FieldVersion .
+tax:supportedBy a owl:ObjectProperty ; rdfs:domain tax:EvidenceAssertion ; rdfs:range tax:SourceDocument .
+tax:supersedes a owl:ObjectProperty .
+tax:hasTaxYear a owl:DatatypeProperty ; rdfs:range xsd:gYear .
+tax:formIdentifier a owl:DatatypeProperty ; rdfs:range xsd:string .
+tax:fieldIdentifier a owl:DatatypeProperty ; rdfs:range xsd:string .
+tax:printedLabel a owl:DatatypeProperty ; rdfs:range xsd:string .
+tax:validFrom a owl:DatatypeProperty ; rdfs:range xsd:date .
+tax:validTo a owl:DatatypeProperty ; rdfs:range xsd:date .
+tax:recordedAt a owl:DatatypeProperty ; rdfs:range xsd:dateTime .
+tax:supersededAt a owl:DatatypeProperty ; rdfs:range xsd:dateTime .
+tax:sourceUri a owl:DatatypeProperty ; rdfs:range xsd:anyURI .
+tax:reviewStatus a owl:DatatypeProperty ; rdfs:range xsd:string .
+tax:formulaExpression a owl:DatatypeProperty ; rdfs:range xsd:string .
+tax:currency a owl:DatatypeProperty ; rdfs:range xsd:string .
+tax:reportedValue a owl:DatatypeProperty .
+tax:confidence a owl:DatatypeProperty ; rdfs:range xsd:decimal .

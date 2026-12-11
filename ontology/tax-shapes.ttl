@@ -1,0 +1,20 @@
+@prefix tax: <https://dragdata.dev/ontology/tax#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+tax:RuleVersionShape a sh:NodeShape ;
+  sh:targetClass tax:TaxRuleVersion ;
+  sh:property [ sh:path tax:hasTaxYear ; sh:datatype xsd:gYear ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path tax:validFrom ; sh:datatype xsd:date ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path tax:sourceUri ; sh:datatype xsd:anyURI ; sh:minCount 1 ] ;
+  sh:property [ sh:path tax:reviewStatus ; sh:datatype xsd:string ; sh:minCount 1 ] .
+
+tax:FormVersionShape a sh:NodeShape ;
+  sh:targetClass tax:FormVersion ;
+  sh:property [ sh:path tax:hasTaxYear ; sh:datatype xsd:gYear ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path tax:formIdentifier ; sh:datatype xsd:string ; sh:minCount 1 ] .
+
+tax:FieldVersionShape a sh:NodeShape ;
+  sh:targetClass tax:FieldVersion ;
+  sh:property [ sh:path tax:fieldIdentifier ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path tax:printedLabel ; sh:datatype xsd:string ; sh:minCount 1 ] .
