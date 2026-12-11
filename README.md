@@ -68,6 +68,7 @@ The manifest contains document hashes, page counts, candidate form types and ext
 - [Temporal model](docs/TEMPORAL_MODEL.md)
 - [2025 case inventory](docs/CASE_INVENTORY_2025.md)
 - [2025 dependency map](docs/DEPENDENCY_MAP_2025.md)
+- [2025 field-version map](docs/FIELD_VERSION_MAP_2025.md)
 - [Rule governance](docs/RULE_GOVERNANCE.md)
 - [Research notes](docs/RESEARCH.md)
 - [Demo guide](docs/DEMO_GUIDE.md)
