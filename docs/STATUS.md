@@ -47,7 +47,7 @@ GitHub Actions run [#48847733277](https://github.com/mr-cri-spy/dragdata/actions
 - Durable bitemporal persistence and historical correction workflow (the model and `supersede()` are implemented in memory).
 - Durable graph database storage.
 - Computation (not just consistency checks) of tax tables, credits, SE tax, passive-activity limits and K-1 allocations. The 39-check private package reconciliation verifies consistency only.
-- OCR/page-region extraction for 12 source PDFs without AcroForm fields; five source PDFs have AcroForm fields. Seventeen output PDFs have AcroForm fields; Form 1040-V does not. (The position-based line locator reads printed values on the output forms.)
+- Field-level source coordinates and page/region provenance for non-AcroForm source PDFs. The supplied 2025 archive was rechecked: all 17 source PDFs and all 18 output PDFs had extractable text, so OCR was not required for this archive. OCR remains a future-input capability for scanned/flattened documents; five source PDFs have AcroForm fields, 17 output PDFs have AcroForm fields, and Form 1040-V does not.
 - Resolution of the date mismatch between one 1099-B statement and its Form 8949 transcription.
 - Palantir Foundry deployment (not deployed; no authorized Foundry tenant was available to verify during this execution. The export/specification is not a live Foundry ontology or Workshop app).
 - Production authentication, tenant isolation, encrypted document storage and cloud deployment.
@@ -99,3 +99,14 @@ The current synthetic wage aggregation is an engineering demonstration only. The
 - The Foundry architecture document was inspected. It explicitly describes specification/export artifacts only, identifies object types without generated datasets, and notes that no tenant is available. Dataset-to-ontology completeness and deployment transforms still require validation in a real authorized workspace.
 - The Foundry export documentation describes 16 object types, 10 link types, 5 actions, 3 functions and 12 Workshop views. These counts differ from an earlier handoff summary; use the repository's current `docs/FOUNDRY_ARCHITECTURE.md` as the authoritative specification.
 - No live Foundry deployment, paid cloud resource, private document upload, branch deletion, force-push or history rewrite was performed.
+
+
+## Private package verification update — 2026-12-12
+
+- Independently reproduced the 39 check definitions from the current main-branch package check specification against the original email ZIP in a private local working directory. Result: **39/39 PASS** (8 source-to-output, 16 cross-form, 15 arithmetic); zero REVIEW_REQUIRED and zero NOT_EVALUATED.
+- This was an independent local reproduction of the current published check definitions and locator/formula logic, not a direct invocation of the repository CLI. No private values, names, identifiers, filenames or PDF content were published or retained in this status note.
+- Rechecked PDF extraction using the repository's pypdf-based inventory approach: 17/17 source PDFs and 18/18 output PDFs had extractable text. Five source PDFs and 17 output PDFs contain AcroForm fields; Form 1040-V does not. No PDF in this supplied archive was OCR-required by text extraction. Source-field mapping and page/region provenance remain incomplete.
+- A separate private source-to-Form 8949 review found one-calendar-day date differences for both transaction records. The 39 checks do not test this condition. Tracking issue: [#5](https://github.com/mr-cri-spy/dragdata/issues/5). Keep this as an unresolved review exception.
+- Foundry exporter preflight gap tracked in [issue #4](https://github.com/mr-cri-spy/dragdata/issues/4): seven ontology-declared object backing datasets are absent from the current generated dataset set, and CalculationRun valid-time semantics need a tested transform.
+- Acceptance checklist was merged through [PR #3](https://github.com/mr-cri-spy/dragdata/pull/3), merge commit `34700fd873dcbfa2680465e6174d737665f1733e`. PR-head CI run [#48855338177](https://github.com/mr-cri-spy/dragdata/actions/runs/48855338177) passed; the merge-commit CI run is being checked separately.
+- Palantir mailbox review found only AIP Now/contact acknowledgements and a learning-platform signup email; no Foundry tenant access was provided. No signup, paid subscription or deployment was performed.
