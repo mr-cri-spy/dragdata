@@ -127,4 +127,4 @@ def test_explicitly_not_applicable_gate_is_resolved():
         ),
     )
     assert result.status == "ready_for_rule_evaluation"
-\n
+
