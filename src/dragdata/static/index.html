@@ -44,11 +44,11 @@
       <span><i class="dot" style="background:var(--blue)"></i>Source field/document</span>
       <span><i class="dot" style="background:var(--purple)"></i>IRS rule / formula</span>
       <span><i class="dot" style="background:var(--amber)"></i>Calculation / evidence needed</span>
-      <span><i class="dot" style="background:var(--green)"></i>Concept / output form</span>
+      <span><i class="dot" style="background:var(--green)"></i>Concept / output form / field</span>
     </div>
   </section>
   <aside class="panel">
-    <div class="panel-head"><h2>Explain a node</h2><button id="trace-output">Trace Form 1040</button></div>
+    <div class="panel-head"><h2>Explain a node</h2><button id="trace-output">Trace Form1040 line 7a</button></div>
     <div class="detail">
       <h3 id="selected-title">Select a node</h3>
       <p id="selected-subtitle">Choose a circle in the graph to inspect its type and properties.</p>
@@ -63,7 +63,7 @@
   The package map contains candidate and conditional relationships, not a completed tax return. The calculation demo uses fictional values only. This is not tax-preparation software.
 </footer>
 <script>
-const colors={SourceField:"#62a7ff",SourceDocument:"#62a7ff",RuleVersion:"#c19aff",RuleReference:"#c19aff",Calculation:"#c19aff",CalculationRun:"#ffc46b",EvidenceNeeded:"#ffc46b",TaxConcept:"#55d6a2",OutputField:"#55d6a2",OutputForm:"#55d6a2",Package:"#91a2b8"};
+const colors={SourceField:"#62a7ff",SourceDocument:"#62a7ff",RuleVersion:"#c19aff",RuleReference:"#c19aff",Calculation:"#c19aff",CalculationRun:"#ffc46b",EvidenceNeeded:"#ffc46b",TaxConcept:"#55d6a2",OutputField:"#55d6a2",OutputForm:"#55d6a2",FieldVersion:"#55d6a2",Package:"#91a2b8"};
 let simulation=null,currentNodes=[],currentEdges=[],selectedId=null;
 const svg=d3.select("#graph"),g=svg.append("g"),linkLayer=g.append("g"),labelLayer=g.append("g"),nodeLayer=g.append("g");
 function label(n){return n.label||n.id}
@@ -80,7 +80,7 @@ async function loadGraph(){
  document.querySelector("#edge-count").textContent=currentEdges.length;
  document.querySelector("#graph-title").textContent=mode==="package"?"2025 source-to-output dependency map":"Synthetic calculation lineage";
  draw();
- selectNode(mode==="package"?"output:form1040:2025":"output:1040-line-1a:"+year);
+ selectNode(mode==="package"?"field:form1040:2025:7a":"output:1040-line-1a:"+year);
 }
 function draw(){
  const {width,height}=resize();
@@ -89,15 +89,15 @@ function draw(){
  const links=linkLayer.selectAll("line").data(edges).join("line").attr("class","edge");
  const linkText=labelLayer.selectAll("text").data(edges).join("text").attr("class","edge-label").text(d=>d.relationship.replaceAll("_"," "));
  const node=nodeLayer.selectAll("g").data(nodes).join("g").attr("class","node").on("click",(event,d)=>selectNode(d.id));
- node.append("circle").attr("r",d=>d.kind==="OutputForm"||d.kind==="OutputField"?17:12).attr("fill",d=>color(d)).attr("fill-opacity",.2).attr("stroke",d=>color(d));
- node.append("text").attr("x",15).attr("y",4).text(d=>label(d).length>31?label(d).slice(0,29)+"…":label(d));
+ node.append("circle").attr("r",d=>["OutputForm","OutputField","FieldVersion"].includes(d.kind)?15:11).attr("fill",d=>color(d)).attr("fill-opacity",.2).attr("stroke",d=>color(d));
+ node.append("text").attr("x",14).attr("y",4).text(d=>label(d).length>31?label(d).slice(0,29)+"…":label(d));
  node.call(d3.drag().on("start",(event,d)=>{if(!event.active)simulation.alphaTarget(.25).restart();d.fx=d.x;d.fy=d.y})
    .on("drag",(event,d)=>{d.fx=event.x;d.fy=event.y})
    .on("end",(event,d)=>{if(!event.active)simulation.alphaTarget(0);d.fx=null;d.fy=null}));
  if(simulation)simulation.stop();
- simulation=d3.forceSimulation(nodes).force("link",d3.forceLink(edges).id(d=>d.id).distance(95))
-   .force("charge",d3.forceManyBody().strength(-330)).force("center",d3.forceCenter(width/2,height/2))
-   .force("collide",d3.forceCollide(27)).on("tick",()=>{
+ simulation=d3.forceSimulation(nodes).force("link",d3.forceLink(edges).id(d=>d.id).distance(85))
+   .force("charge",d3.forceManyBody().strength(-300)).force("center",d3.forceCenter(width/2,height/2))
+   .force("collide",d3.forceCollide(24)).on("tick",()=>{
      links.attr("x1",d=>d.source.x).attr("y1",d=>d.source.y).attr("x2",d=>d.target.x).attr("y2",d=>d.target.y);
      linkText.attr("x",d=>(d.source.x+d.target.x)/2).attr("y",d=>(d.source.y+d.target.y)/2-4);
      node.attr("transform",d=>"translate("+d.x+","+d.y+")");
@@ -120,7 +120,7 @@ function escapeHtml(s){return s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;","
 document.querySelector("#reload").addEventListener("click",loadGraph);
 document.querySelector("#view").addEventListener("change",loadGraph);
 document.querySelector("#year").addEventListener("change",loadGraph);
-document.querySelector("#trace-output").addEventListener("click",()=>selectNode(document.querySelector("#view").value==="package"?"output:form1040:2025":"output:1040-line-1a:"+document.querySelector("#year").value));
+document.querySelector("#trace-output").addEventListener("click",()=>selectNode(document.querySelector("#view").value==="package"?"field:form1040:2025:7a":"output:1040-line-1a:"+document.querySelector("#year").value));
 window.addEventListener("resize",()=>{if(currentNodes.length)draw()});
 loadGraph();
 </script>

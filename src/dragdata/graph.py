@@ -111,10 +111,10 @@ def build_demo_graph(
 
 
 def build_2025_package_map() -> TaxKnowledgeGraph:
-    """Build a sanitised, candidate dependency map for the supplied 2025 package.
+    """Build a sanitised candidate dependency map for the supplied 2025 package.
 
-    The map records document categories and research paths, not taxpayer values.
-    Edges are labelled candidate/conditional until reconciled field by field.
+    The map records document categories and year-specific field identities, not
+    taxpayer values. Edges are candidate/conditional until reconciled field by field.
     """
     year = 2025
     graph = TaxKnowledgeGraph()
@@ -209,7 +209,7 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
     # Source documents to stable tax concepts.
     for doc in ("input:w2:1", "input:w2:2"):
         edge(doc, "concept:wage-income", "SUPPORTS_CONCEPT", "candidate", "W-2 box 1 mapping to be reconciled.")
-        edge(doc, "concept:federal-withholding", "SUPPORTS_CONCEPT", "candidate", "W-2 federal withholding field.")
+        edge(doc, "concept:federal-withholding", "SUPPORTS_CONCEPT", "candidate", "W-2 box 2 federal withholding.")
         edge(doc, "concept:medicare-wages", "SUPPORTS_CONCEPT", "candidate", "Use Medicare wages, not box 1 wages, for Form 8959.")
     for doc in ("input:1099b:1", "input:1099b:2"):
         edge(doc, "concept:capital-gain-loss", "SUPPORTS_CONCEPT", "irs_instructions_reviewed", "Transaction-level holding period, basis and adjustment review is required.")
@@ -225,7 +225,7 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
     for doc in ("input:medical:1", "input:medical:2", "input:medical:3", "input:medical:4"):
         edge(doc, "concept:medical-expenses", "MAY_SUPPORT_CONCEPT", "conditional", "Verify qualified expense, reimbursement and HSA use.")
 
-    # Form and schedule paths.
+    # Output form dependencies.
     edge("concept:capital-gain-loss", output_ids["Form 8949"], "REPORTED_THROUGH", "irs_instructions_reviewed")
     edge(output_ids["Form 8949"], output_ids["Schedule D"], "TOTALS_FLOW_TO", "irs_instructions_reviewed")
     edge(output_ids["Schedule D"], output_ids["Form 1040"], "REPORTS_ON", "irs_instructions_reviewed")
@@ -261,11 +261,12 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
     edge(output_ids["Form 8960"], output_ids["Schedule 2"], "TAX_FLOWS_TO", "irs_instructions_reviewed")
     edge(output_ids["Form 1040"], output_ids["Form 1040-V"], "MAY_REQUIRE_PAYMENT_VOUCHER", "conditional", "Only when a balance due and payment by voucher apply.")
 
-    # Required facts not represented by the listed source documents.
+    # Evidence not represented by the listed source documents.
     evidence = [
         ("evidence:care-facts", "Care expenses and qualifying-person facts"),
         ("evidence:dependent-facts", "Dependent eligibility and residency facts"),
         ("evidence:preparer-review", "Paid preparer due-diligence record"),
+        ("evidence:hsa-distribution", "HSA distribution statement (Form 1099-SA), if distributions occurred"),
     ]
     for node_id, label in evidence:
         graph.add_node(node_id, kind="EvidenceNeeded", label=label, tax_year=year, status="not_in_inventory")
@@ -275,14 +276,138 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
     edge("evidence:dependent-facts", output_ids["Schedule 8812"], "MAY_SUPPORT_FORM", "conditional")
     edge("concept:preparer-due-diligence", "evidence:preparer-review", "REQUIRES_EVIDENCE", "missing_from_inventory")
     edge("evidence:preparer-review", output_ids["Form 8867"], "SUPPORTS_COMPLIANCE_FORM", "conditional")
+    edge("evidence:hsa-distribution", output_ids["Form 8889"], "MAY_SUPPORT_FORM", "conditional")
     edge(output_ids["Form 2441"], output_ids["Form 1040"], "CREDIT_REPORTING_PATH", "candidate")
     edge(output_ids["Schedule 8812"], output_ids["Form 1040"], "CREDIT_REPORTING_PATH", "candidate")
 
-    # Official source references reviewed during the initial research pass.
+    # Year-specific field versions. These identities are separate from the
+    # stable tax concepts and are grounded in the 2025 printed forms.
+    def add_field(
+        form_label: str,
+        form_slug: str,
+        line: str,
+        printed_label: str,
+        concept_id: str | None = None,
+        status: str = "irs_form_field_reviewed",
+    ) -> str:
+        field_id = f"field:{form_slug}:2025:{line.lower()}"
+        form_id = output_ids[form_label]
+        graph.add_node(
+            field_id, kind="FieldVersion",
+            label=f"{form_label} line {line}: {printed_label}",
+            form_id=form_id, form_version_id=f"{form_slug}-2025",
+            field_identifier=line, printed_label=printed_label,
+            tax_year=year, mapping_status=status,
+            valid_from="2025-01-01", valid_to="2025-12-31"
+        )
+        graph.add_edge(form_id, field_id, "CONTAINS_FIELD")
+        if concept_id:
+            edge(concept_id, field_id, "POPULATES_FIELD", "candidate")
+        return field_id
+
+    fields: dict[str, str] = {}
+    def f(key: str, form: str, slug: str, line: str, label: str, concept: str | None = None) -> str:
+        fields[key] = add_field(form, slug, line, label, concept)
+        return fields[key]
+
+    f("1040_1a", "Form 1040", "form1040", "1a", "W-2 wages", "concept:wage-income")
+    f("1040_2b", "Form 1040", "form1040", "2b", "Taxable interest", "concept:taxable-interest")
+    f("1040_3a", "Form 1040", "form1040", "3a", "Qualified dividends", "concept:qualified-dividends")
+    f("1040_3b", "Form 1040", "form1040", "3b", "Ordinary dividends", "concept:ordinary-dividends")
+    f("1040_7a", "Form 1040", "form1040", "7a", "Capital gain or loss", "concept:capital-gain-loss")
+    f("1040_8", "Form 1040", "form1040", "8", "Additional income from Schedule 1")
+    f("1040_9", "Form 1040", "form1040", "9", "Total income")
+    f("1040_10", "Form 1040", "form1040", "10", "Adjustments to income from Schedule 1")
+    f("1040_11a", "Form 1040", "form1040", "11a", "Adjusted gross income")
+    f("1040_11b", "Form 1040", "form1040", "11b", "Amount from line 11a")
+    f("1040_12e", "Form 1040", "form1040", "12e", "Standard or itemized deductions")
+    f("1040_13a", "Form 1040", "form1040", "13a", "Qualified business income deduction", "concept:qbi")
+    f("1040_19", "Form 1040", "form1040", "19", "Child tax credit or credit for other dependents")
+    f("1040_23", "Form 1040", "form1040", "23", "Other taxes from Schedule 2")
+    f("1040_24", "Form 1040", "form1040", "24", "Total tax")
+    f("1040_25a", "Form 1040", "form1040", "25a", "Federal income tax withheld from W-2", "concept:federal-withholding")
+    f("1040_25c", "Form 1040", "form1040", "25c", "Federal income tax withheld from other forms")
+    f("1040_28", "Form 1040", "form1040", "28", "Additional child tax credit")
+    f("s1_5", "Schedule 1", "schedule1", "5", "Rents, royalties, partnerships, S corporations, trusts, etc.", "concept:partnership-items")
+    f("s1_8f", "Schedule 1", "schedule1", "8f", "Income from Form 8889")
+    f("s1_10", "Schedule 1", "schedule1", "10", "Additional income")
+    f("s1_13", "Schedule 1", "schedule1", "13", "Health savings account deduction", "concept:hsa-items")
+    f("s1_15", "Schedule 1", "schedule1", "15", "Deductible part of self-employment tax")
+    f("s1_26", "Schedule 1", "schedule1", "26", "Total adjustments to income")
+    f("s2_4", "Schedule 2", "schedule2", "4", "Self-employment tax")
+    f("s2_11", "Schedule 2", "schedule2", "11", "Additional Medicare Tax")
+    f("s2_12", "Schedule 2", "schedule2", "12", "Net investment income tax")
+    f("s2_17c", "Schedule 2", "schedule2", "17c", "Additional tax on HSA distributions")
+    f("s2_21", "Schedule 2", "schedule2", "21", "Total other taxes")
+    f("a_1", "Schedule A", "schedulea", "1", "Medical and dental expenses", "concept:medical-expenses")
+    f("a_2", "Schedule A", "schedulea", "2", "Adjusted gross income from Form 1040 line 11b")
+    f("a_3", "Schedule A", "schedulea", "3", "7.5 percent of adjusted gross income")
+    f("a_4", "Schedule A", "schedulea", "4", "Medical and dental expense deduction")
+    f("a_5b", "Schedule A", "schedulea", "5b", "State and local real estate taxes", "concept:itemized-expenses")
+    f("a_8a", "Schedule A", "schedulea", "8a", "Home mortgage interest reported on Form 1098", "concept:itemized-expenses")
+    f("a_11", "Schedule A", "schedulea", "11", "Gifts by cash or check", "concept:itemized-expenses")
+    f("a_12", "Schedule A", "schedulea", "12", "Gifts other than cash or check", "concept:itemized-expenses")
+    f("a_17", "Schedule A", "schedulea", "17", "Total itemized deductions")
+    f("b_4", "Schedule B", "scheduleb", "4", "Total taxable interest", "concept:taxable-interest")
+    f("b_6", "Schedule B", "scheduleb", "6", "Total ordinary dividends", "concept:ordinary-dividends")
+    f("d_16", "Schedule D", "scheduled", "16", "Net capital gain or loss", "concept:capital-gain-loss")
+    f("8889_13", "Form 8889", "form8889", "13", "HSA deduction", "concept:hsa-items")
+    f("8889_16", "Form 8889", "form8889", "16", "Taxable HSA distributions")
+    f("8889_17b", "Form 8889", "form8889", "17b", "Additional 20 percent tax")
+    f("8959_24", "Form 8959", "form8959", "24", "Additional Medicare Tax withheld")
+    f("8960_17", "Form 8960", "form8960", "17", "Net investment income tax")
+    f("8995_15", "Form 8995", "form8995", "15", "Qualified business income deduction", "concept:qbi")
+
+    # Field-to-field calculation and form-transfer relationships.
+    edge(fields["b_4"], fields["1040_2b"], "FEEDS_FIELD", "irs_form_field_reviewed")
+    edge(fields["b_6"], fields["1040_3b"], "FEEDS_FIELD", "irs_form_field_reviewed")
+    edge(fields["d_16"], fields["1040_7a"], "FEEDS_FIELD", "irs_form_field_reviewed")
+    edge(fields["s1_10"], fields["1040_8"], "FEEDS_FIELD", "irs_form_field_reviewed")
+    edge(fields["s1_26"], fields["1040_10"], "FEEDS_FIELD", "irs_form_field_reviewed")
+    edge(fields["s1_5"], fields["s1_10"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["8889_13"], fields["s1_13"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(fields["8889_16"], fields["s1_8f"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(fields["8889_17b"], fields["s2_17c"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(fields["s1_13"], fields["s1_26"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["s1_15"], fields["s1_26"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["s1_8f"], fields["s1_10"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["8959_24"], fields["1040_25c"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(fields["8959_24"], fields["s2_11"], "WITHHOLDING_RECONCILIATION", "irs_instructions_reviewed")
+    edge(fields["8960_17"], fields["s2_12"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(fields["s2_4"], fields["s2_21"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["s2_11"], fields["s2_21"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["s2_12"], fields["s2_21"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["s2_17c"], fields["s2_21"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["s2_21"], fields["1040_23"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(fields["8995_15"], fields["1040_13a"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(fields["a_1"], fields["a_4"], "CONTRIBUTES_TO_DEDUCTION", "irs_instructions_reviewed")
+    edge(fields["a_2"], fields["a_3"], "MULTIPLIED_BY_7_5_PERCENT", "irs_instructions_reviewed")
+    edge(fields["a_3"], fields["a_4"], "SUBTRACTED_FROM", "irs_instructions_reviewed")
+    edge(fields["a_4"], fields["a_17"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    for key in ("a_5b", "a_8a", "a_11", "a_12"):
+        edge(fields[key], fields["a_17"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["a_17"], fields["1040_12e"], "FEEDS_FIELD", "irs_instructions_reviewed")
+    edge(fields["1040_1a"], fields["1040_9"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["1040_2b"], fields["1040_9"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["1040_3b"], fields["1040_9"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["1040_7a"], fields["1040_9"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["1040_8"], fields["1040_9"], "CONTRIBUTES_TO_TOTAL", "irs_form_field_reviewed")
+    edge(fields["1040_9"], fields["1040_11a"], "CONTRIBUTES_TO_AGI", "irs_form_field_reviewed")
+    edge(fields["1040_10"], fields["1040_11a"], "SUBTRACTED_FROM", "irs_form_field_reviewed")
+    edge(fields["1040_11a"], fields["1040_11b"], "COPIED_TO", "irs_form_field_reviewed")
+    edge(fields["1040_11b"], fields["a_2"], "FEEDS_FIELD", "irs_form_field_reviewed")
+    edge(fields["1040_19"], fields["1040_24"], "CONTRIBUTES_TO_TOTAL_TAX", "candidate")
+    edge(fields["1040_23"], fields["1040_24"], "CONTRIBUTES_TO_TOTAL_TAX", "irs_form_field_reviewed")
+    edge(fields["1040_25a"], fields["1040_1a"], "SAME_SOURCE_DOCUMENT_DIFFERENT_FIELD", "candidate")
+
+    # Official IRS source references reviewed during the initial research pass.
     references = [
         ("rule:1040-instructions-2025", "2025 Instructions for Form 1040", "https://www.irs.gov/instructions/i1040gi"),
+        ("rule:1040-form-2025", "2025 Form 1040", "https://www.irs.gov/pub/irs-pdf/f1040.pdf"),
         ("rule:8949-instructions-2025", "2025 Instructions for Form 8949", "https://www.irs.gov/instructions/i8949"),
         ("rule:schedule-d-instructions-2025", "2025 Instructions for Schedule D", "https://www.irs.gov/instructions/i1040sd"),
+        ("rule:schedule-1-form-2025", "2025 Schedule 1", "https://www.irs.gov/pub/irs-pdf/f1040s1.pdf"),
+        ("rule:schedule-2-form-2025", "2025 Schedule 2", "https://www.irs.gov/pub/irs-pdf/f1040s2.pdf"),
         ("rule:k1-partner-instructions-2025", "2025 Partner's Instructions for Schedule K-1", "https://www.irs.gov/instructions/i1065sk1"),
         ("rule:8582-instructions-2025", "2025 Instructions for Form 8582", "https://www.irs.gov/instructions/i8582"),
         ("rule:8889-instructions-2025", "2025 Instructions for Form 8889", "https://www.irs.gov/instructions/i8889"),
@@ -290,7 +415,8 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
         ("rule:8959-instructions-2025", "2025 Instructions for Form 8959", "https://www.irs.gov/instructions/i8959"),
         ("rule:8960-instructions-2025", "2025 Instructions for Form 8960", "https://www.irs.gov/instructions/i8960"),
         ("rule:8995-instructions-2025", "2025 Instructions for Form 8995", "https://www.irs.gov/instructions/i8995"),
-        ("rule:schedule-b-instructions-2025", "2025 Instructions for Schedule B", "https://www.irs.gov/pub/irs-prior/i1040sb--2025.pdf"),
+        ("rule:schedule-b-form-2025", "2025 Schedule B", "https://www.irs.gov/pub/irs-prior/f1040sb--2025.pdf"),
+        ("rule:schedule-a-form-2025", "2025 Schedule A", "https://www.irs.gov/pub/irs-pdf/f1040sa.pdf"),
     ]
     for node_id, label, uri in references:
         graph.add_node(
@@ -299,8 +425,11 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
         )
     for rule_id, target in [
         ("rule:1040-instructions-2025", output_ids["Form 1040"]),
+        ("rule:1040-form-2025", output_ids["Form 1040"]),
         ("rule:8949-instructions-2025", output_ids["Form 8949"]),
         ("rule:schedule-d-instructions-2025", output_ids["Schedule D"]),
+        ("rule:schedule-1-form-2025", output_ids["Schedule 1"]),
+        ("rule:schedule-2-form-2025", output_ids["Schedule 2"]),
         ("rule:k1-partner-instructions-2025", output_ids["Schedule E"]),
         ("rule:8582-instructions-2025", output_ids["Form 8582"]),
         ("rule:8889-instructions-2025", output_ids["Form 8889"]),
@@ -308,7 +437,8 @@ def build_2025_package_map() -> TaxKnowledgeGraph:
         ("rule:8959-instructions-2025", output_ids["Form 8959"]),
         ("rule:8960-instructions-2025", output_ids["Form 8960"]),
         ("rule:8995-instructions-2025", output_ids["Form 8995"]),
-        ("rule:schedule-b-instructions-2025", output_ids["Schedule B"]),
+        ("rule:schedule-b-form-2025", output_ids["Schedule B"]),
+        ("rule:schedule-a-form-2025", output_ids["Schedule A"]),
     ]:
         edge(rule_id, target, "INSTRUCTION_FOR", "official_irs_source_reviewed")
 

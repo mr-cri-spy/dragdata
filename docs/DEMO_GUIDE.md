@@ -4,8 +4,8 @@
 
 The browser UI has two views:
 
-1. **2025 package map:** a sanitised graph of the 17 input-document categories and 18 output forms, plus tax concepts, IRS source references and missing-evidence nodes. Edges are marked as candidate, conditional or source-reviewed. It is a research map, not a completed tax return.
-2. **Calculation demo:** a small synthetic example showing year-specific rule selection and the lineage from two fictional W-2 fields through a rule and calculation run to a Form 1040 output field.
+1. **2025 package map:** a sanitised graph of the 17 input-document categories and 18 output forms, plus tax concepts, selected 2025 field versions, IRS source references and missing-evidence nodes. Edges are marked as candidate, conditional or source-reviewed. It is a research map, not a completed tax return.
+2. **Calculation demo:** a small synthetic example showing year-specific rule selection and lineage from two fictional W-2 fields through a rule and calculation run to a Form 1040 output field.
 
 ## Run locally
 
@@ -14,12 +14,15 @@ Install the project using DEVELOPMENT.md and start Uvicorn. Open the root page f
 ## Suggested walkthrough
 
 1. Open the 2025 package map and point out that the sample inventory is represented without exposing taxpayer values.
-2. Trace Form 1040 backwards and show the source forms, schedules, conditional branches and IRS references that may contribute.
-3. Select the 1099-B / Form 8949 / Schedule D path and explain the IRS source basis.
-4. Select a K-1 path and explain why box/code, basis, at-risk and passive-activity checks must happen before reporting.
-5. Show the evidence-needed nodes for care expenses, dependents and preparer due diligence.
-6. Switch to the calculation demo, select 2024 and 2025, and show that a different rule-version identifier is selected.
-7. Inspect the rule's valid time and system-recorded time. Show that an as-of timestamp before the rule was recorded is rejected.
+2. Select Form 1040 line 7a and trace backwards through Schedule D and Form 8949 to the 1099-B source documents and IRS instruction references.
+3. Select Form 1040 line 2b or 3b to show the interest and dividend paths.
+4. Select Schedule 1 line 13 to show the Form 8889 HSA deduction path.
+5. Select Form 1040 line 13a to show the Form 8995 QBI path.
+6. Select Form 1040 line 23 to show the Schedule 2 additional-tax paths.
+7. Select a K-1 path and explain why box/code, basis, at-risk and passive-activity checks must happen before reporting.
+8. Show evidence-needed nodes for care expenses, dependents, preparer due diligence and HSA distributions.
+9. Switch to the calculation demo, select 2024 and 2025, and show that a different rule-version identifier is selected.
+10. Inspect the rule's valid time and system-recorded time. An as-of timestamp before the rule was recorded is rejected.
 
 ## What the package map does not claim
 
@@ -34,7 +37,7 @@ Two fictional W-2 box 1 values, 120000 and 80000 USD, are aggregated to 200000 U
 
 ## Next demo milestones
 
-- Add form and field versions from official year-specific PDFs.
+- Add every field version from the official year-specific PDFs.
 - Add rule source citations at section/page granularity.
 - Add multi-input conditional rules with tests.
 - Add full bitemporal persistence and historical correction workflow.
