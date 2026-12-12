@@ -199,10 +199,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         def L(a, b_, y=y):  # noqa: N802 - pick the 2024 or 2025 printed line
             return a if y == Y24 else b_
         calc("wages", "Sum W-2 box 1 to Form 1040 line 1a", y, "sum(W2.box1)",
-             ("src:w2:box1",), "out:1040:wages", i1040, VS.PRIVATE_RECONCILED if y == Y25 else VS.VERIFIED_IRS_FORM)
+             ("src:w2:box1",), "out:1040:wages", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("w2-withholding", "Sum W-2 box 2 to Form 1040 line 25a", y, "sum(W2.box2)",
              ("src:w2:box2",), "out:1040:w2-withholding", i1040,
-             VS.PRIVATE_RECONCILED if y == Y25 else VS.VERIFIED_IRS_FORM)
+             VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("schb-interest", "Schedule B total taxable interest", y, "sum(1099INT.box1) - excludable_savings_bond_interest",
              ("src:1099int:box1",), "out:schb:total-interest", "isb_2025", VS.CANDIDATE, True,
              "Form 8815 exclusion assumed zero unless evidence says otherwise")
