@@ -78,7 +78,7 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
         present += 1
         headers, rows = _read_csv(path)
         row_counts[api_name] = len(rows)
-        required = {obj.get("primaryKey", ""), obj.get("titleProperty", "")} | TEMPORAL_COLUMNS
+        required = {obj.get("primaryKey", ""), obj.get("titleProperty", ""), "verification_status"} | TEMPORAL_COLUMNS
         required.discard("")
         missing = sorted(required - set(headers))
         if missing:
@@ -118,6 +118,9 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
             for value in status_property.get("description", "").split("|")
             if value.strip()
         }
+        if not allowed_statuses:
+            errors.append({"code": "missing_verification_status_vocabulary", "object_type": api_name,
+                           "dataset": path.name})
         for row_number, row in enumerate(rows, start=2):
             if not row.get(primary_key, "").strip():
                 errors.append({"code": "missing_primary_key", "object_type": api_name,
@@ -131,7 +134,7 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
                     errors.append({"code": "missing_temporal_value", "object_type": api_name,
                                    "dataset": path.name, "column": column, "row": row_number})
             status = row.get("verification_status", "").strip()
-            if not status or (allowed_statuses and status not in allowed_statuses):
+            if not status or not allowed_statuses or status not in allowed_statuses:
                 errors.append({"code": "invalid_verification_status", "object_type": api_name,
                                "dataset": path.name, "row": row_number})
             start, end = row.get("valid_from", ""), row.get("valid_to", "")
