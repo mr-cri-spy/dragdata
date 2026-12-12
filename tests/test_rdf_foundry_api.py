@@ -60,6 +60,37 @@ def test_api_v2_endpoints():
     assert client.get("/v2/foundry/ontology").json()["ontologyApiName"] == "dragdata-tax"
 
 
+def test_reviewer_journey_w2_source_to_rule_version_and_output():
+    trace = client.get(
+        "/v2/lineage/src:w2:box1",
+        params={"tax_year": 2025, "direction": "downstream"},
+    )
+    assert trace.status_code == 200
+    body = trace.json()
+    assert body["terminals"] == ["out:1040:taxable-income"]
+
+    wage_path = next(
+        path for path in body["paths"]
+        if any(arc["rule_version"] == "wages@2025" for arc in path["arcs"])
+    )
+    assert wage_path["nodes"][0]["id"] == "src:w2:box1"
+    assert "calc:wages" in {node["id"] for node in wage_path["nodes"]}
+    assert "out:1040:wages" in {node["id"] for node in wage_path["nodes"]}
+    wage_arc = next(arc for arc in wage_path["arcs"] if arc["rule_version"] == "wages@2025")
+    assert wage_arc["source_reference"].startswith("https://www.irs.gov/")
+
+    result = client.get("/v2/calculate/synthetic", params={"tax_year": 2025})
+    assert result.status_code == 200
+    calculated = result.json()
+    evidence = next(item for item in calculated["evidence_register"] if item["node"] == "src:w2:box1")
+    assert evidence["status"] == "PROVIDED"
+    wage_output = calculated["outputs"]["out:1040:wages"]
+    assert wage_output == {"printed_line": "1a", "value": "200000", "status": "COMPUTED"}
+    wage_run = next(run for run in calculated["runs"] if run["calc_id"] == "wages")
+    assert wage_run["rule_version"] == "wages@2025"
+    assert wage_run["source_reference"].startswith("https://www.irs.gov/")
+
+
 def test_rdf_iris_are_injective():
     from dragdata.temporal_rdf import _uri
     assert _uri("rule:a@2025") != _uri("rule/a@2025")
