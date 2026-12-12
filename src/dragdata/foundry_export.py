@@ -230,6 +230,10 @@ def supplemental_object_rows() -> dict[str, list[dict[str, Any]]]:
                 ("f1040-2025", "Form 1040 (2025)", 2025, "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf", "1040"),
                 ("i1040-2024", "Instructions for Form 1040 (2024)", 2024, "https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf", "1040-INSTRUCTIONS"),
                 ("i1040-2025", "Instructions for Form 1040 (2025)", 2025, instructions, "1040-INSTRUCTIONS"),
+                ("isca-2024", "Instructions for Schedule A (2024)", 2024, "https://www.irs.gov/pub/irs-prior/i1040sca--2024.pdf", "SCHEDULE-A-INSTRUCTIONS"),
+                ("isca-2025", "Instructions for Schedule A (2025)", 2025, "https://www.irs.gov/instructions/i1040sca", "SCHEDULE-A-INSTRUCTIONS"),
+                ("isd-2025", "Instructions for Schedule D (2025)", 2025, "https://www.irs.gov/instructions/i1040sd", "SCHEDULE-D-INSTRUCTIONS"),
+                ("i8995-2025", "Instructions for Form 8995 (2025)", 2025, "https://www.irs.gov/instructions/i8995", "8995-INSTRUCTIONS"),
             ]
         ],
         "TaxDocumentType": [
