@@ -162,3 +162,36 @@ def test_preflight_blocks_missing_status_vocabulary(tmp_path):
         e["code"] == "invalid_verification_status" and e["object_type"] == "TaxCase"
         for e in report["errors"]
     )
+
+
+def test_checked_in_generated_object_datasets_match_exporter(tmp_path):
+    """Catch stale checked-in CSVs by comparing exporter output, not just row counts."""
+    import difflib
+
+    export(tmp_path)
+    checked_in = Path(__file__).parents[1] / "foundry" / "datasets"
+    generated_names = sorted(p.name for p in tmp_path.glob("objects_*.csv"))
+    checked_in_names = sorted(p.name for p in checked_in.glob("objects_*.csv"))
+
+    assert generated_names == checked_in_names, (
+        f"Generated/checked-in object dataset inventory differs: "
+        f"generated_only={sorted(set(generated_names) - set(checked_in_names))}, "
+        f"checked_in_only={sorted(set(checked_in_names) - set(generated_names))}"
+    )
+
+    mismatches = []
+    for name in generated_names:
+        # CalculationRun contains a fresh system-time execution instant on each export.
+        if name == "objects_CalculationRun.csv":
+            continue
+        expected = (tmp_path / name).read_text(encoding="utf-8").splitlines()
+        actual = (checked_in / name).read_text(encoding="utf-8").splitlines()
+        if expected != actual:
+            diff = list(difflib.unified_diff(
+                actual, expected, fromfile=f"checked-in/{name}", tofile=f"exported/{name}",
+                lineterm="", n=1,
+            ))
+            mismatches.append("\\n".join(diff[:45]))
+
+    assert not mismatches, "Checked-in object datasets are stale:\\n" + "\\n...\\n".join(mismatches)
+
