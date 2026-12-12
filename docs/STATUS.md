@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-11
+Last updated: 2026-12-13
 
 ## Implemented in the public repository
 
@@ -118,3 +118,19 @@ The current synthetic wage aggregation is an engineering demonstration only. The
 - PR #7 merged as `d4a58b499af286cf4ae1b10349b33e5407b2ee32`. PR-head CI run [#48856599798](https://github.com/mr-cri-spy/dragdata/actions/runs/48856599798) passed. Main merge CI run [#48856727047](https://github.com/mr-cri-spy/dragdata/actions/runs/48856727047) passed: **81 tests passed**, static checks passed.
 - The preflight intentionally returns BLOCKED for the current export: seven ontology-declared object datasets are absent and CalculationRun lacks valid-time interval columns. This is a protective deployment gate; the missing datasets/temporal projection remain open in [issue #4](https://github.com/mr-cri-spy/dragdata/issues/4).
 - The private 39-check rerun remains 39/39 PASS, with the separate Form 8949 one-day date discrepancies still unresolved in [issue #5](https://github.com/mr-cri-spy/dragdata/issues/5). See the sanitized case worklog for scope and verification boundaries.
+
+
+## Post-merge verification — 2026-12-13
+
+This section supersedes earlier status statements where they describe the pre-PR #8 Foundry export. Earlier dated entries below are retained as historical execution notes, not the current repository state.
+
+- Current `main` HEAD at verification: `876ee09954c3a0d7817d4020f6b5b42be1407e0e`.
+- PR #8 merged the supplemental synthetic/public backing datasets, CalculationRun valid-time projection, stronger preflight checks, and generated-dataset parity regression test.
+- The push-triggered GitHub Actions workflow on the merge commit completed successfully: [run #49011818149](https://github.com/mr-cri-spy/dragdata/actions/runs/49011818149). This verifies the configured repository checks, not a live Foundry deployment or tax correctness.
+- All 16 ontology-declared object backing datasets are now present in the repository export. The exporter generates the CalculationRun valid-time bounds from the tax year. The preflight is configured to fail closed on missing datasets, schema, keys, titles, temporal values, status vocabulary, invalid intervals, unknown link types and unresolved endpoints.
+- PR #8 is merged and closed. GitHub's PR timeline records the merge event under account `mr-cri-spy`; no submitted review records were present. The audit trail does not establish who was operating the account.
+- GitHub issues #4 and #5 are currently closed. Issue #5's closure does not itself establish that the two previously observed transaction-date differences were resolved in the private case. Preserve the discrepancy as a review exception unless the private reviewer record documents an explicit resolution. Do not publish taxpayer details.
+- Foundry remains a specification and export only. No authorized tenant, live dataset import, ontology deployment, Functions/Actions, Workshop app, or reviewer acceptance journey has been verified.
+- The 39-check private reconciliation result remains a separately reported local result. It does not establish complete tax-return correctness; the previously observed date mismatch was outside those 39 checks.
+- Remaining release gates are listed in `docs/ACCEPTANCE_CHECKLIST.md`: complete all-refs privacy/history review, dependency and container vulnerability review, full field-level source-to-output lineage, tax-domain review, durable bitemporal persistence, production security and operational controls, and documented rollback/reviewer acceptance.
+- No private PDFs, taxpayer values, manifests, credentials, paid resources, or Foundry uploads were used for this documentation update.
