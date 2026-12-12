@@ -168,6 +168,6 @@ Draft [PR #12](https://github.com/mr-cri-spy/dragdata/pull/12) separates the cla
 - Public synthetic graph datasets contain no `private_reconciled` status.
 - Regression coverage checks generated and checked-in synthetic execution provenance.
 
-CI run [#99](https://github.com/mr-cri-spy/dragdata/actions/runs/49040384111) reported 117 passed and one generated-dataset parity failure; the failure was traced to the initial patch changing the 2024 status as well. That was corrected. Run [#102](https://github.com/mr-cri-spy/dragdata/actions/runs/49040542350) is in progress for the corrected branch. Do not treat PR #12 as verified until the run completes successfully.
+CI run [#99](https://github.com/mr-cri-spy/dragdata/actions/runs/49040384111) reported 117 passed and one generated-dataset parity failure; the failure was traced to the initial patch changing the 2024 status as well. The correction now preserves 2024 provenance and marks every checked-in synthetic calculation-run row as illustrative. Quality run [#104](https://github.com/mr-cri-spy/dragdata/actions/runs/49040619588) completed successfully: **118 tests passed**, Foundry export regeneration completed, preflight returned READY_FOR_REVIEW, and static checks passed. One Starlette/httpx deprecation warning remains; it did not fail CI.
 
 No private taxpayer data was added. PR #12 is not merged. Main remains unchanged by this correction.
