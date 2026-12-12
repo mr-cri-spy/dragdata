@@ -25,3 +25,25 @@ A real deployment will require encryption in transit and at rest; tenant isolati
 ## Human review
 
 A generated return must not be treated as ready to file until the required tax professional or authorised reviewer has approved the calculations, exceptions and supporting evidence.
+
+## Review of 2026-12-13
+
+**Done**
+
+- Pattern scan of all fetched branches and pull-request refs (124 commits) for cloud/API keys, private keys, SSN and EIN shapes: no matches. No PDF, `.env`, key, spreadsheet or archive path ever committed. E-mail addresses found are commit identities.
+- `pip-audit` on the development environment: one finding (pytest 8.4.2, PYSEC-2026-1845), fixed by requiring `pytest>=9.0.3`.
+- Invalid-input handling tightened; validation errors no longer echo submitted values.
+- Container now runs as a non-root user (**image not built or tested**: no Docker daemon was available).
+
+**Not covered**
+
+- A pattern scan cannot detect names or amounts derived from a private sample. That needs the owner to compare history against the private values locally.
+- No container image scan, penetration test or threat model. Forks and GitHub caches were not inspected.
+- No authentication or rate limiting. `deploy-cloudrun.yml` deploys with `--allow-unauthenticated`; do not run it without accepting that. Its actions are pinned to major tags, not commit SHAs.
+- The browser page loads D3 from a CDN without an integrity hash.
+- The server writes standard access logs (paths and query strings, not request bodies).
+
+**Licensing (owner decision)**
+
+- The repository is public with no license file.
+- `pymupdf` is AGPL-3.0 or commercial. It is used by the local PDF locator. Decide before any client or hosted use: buy a license, accept AGPL, or replace it.

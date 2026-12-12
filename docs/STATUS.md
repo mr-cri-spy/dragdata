@@ -25,7 +25,7 @@ Last updated: 2026-12-13
 ## Added in v0.2 — bitemporal knowledge graph (merged into main)
 
 - `temporal_kg.py`: append-only store with time on **nodes and arcs** (valid time + system time), `supersede()`, `snapshot(tax_year, as_of)`, lineage traversal (downstream/upstream), and year comparison. Comparison reports `unchanged`, `layout_changed`, `rule_changed`, `arc_added` and `arc_removed`.
-- `tax_catalog.py`: 2024 and 2025 graph with IRS citations. It has 133 node versions and 255 arc versions, covering 1040, Schedule A and Schedule B, the SALT 2025 worksheet, standard deduction and Schedule 1-A. It also records 2026 printed-line identities for lines 13a and 13b.
+- `tax_catalog.py`: 2024 and 2025 graph with IRS citations. It has 134 node versions and 257 arc versions, covering 1040, Schedule A and Schedule B, the SALT 2025 worksheet, standard deduction and Schedule 1-A. It also records 2026 printed-line identities for lines 13a and 13b.
 - `calc_engine.py`: a deterministic engine with explicit `MISSING_EVIDENCE` / `BLOCKED` root causes and a reproducibility hash over the case, the runs, and the version IDs of all graph nodes and arcs. Provenance or property changes that keep the same version ID are not covered by the hash.
 - `temporal_rdf.py` + `ontology/temporal-shapes.ttl`: RDF export with reified arcs, validated by SHACL that includes SPARQL constraints.
 - `foundry_export.py` + `foundry/ontology.json`: Foundry ontology spec and dataset export. This is **not deployed**; there is no tenant.
@@ -134,3 +134,25 @@ This section supersedes earlier status statements where they describe the pre-PR
 - The 39-check private reconciliation result remains a separately reported local result. It does not establish complete tax-return correctness; the previously observed date mismatch was outside those 39 checks.
 - Remaining release gates are listed in `docs/ACCEPTANCE_CHECKLIST.md`: complete all-refs privacy/history review, dependency and container vulnerability review, full field-level source-to-output lineage, tax-domain review, durable bitemporal persistence, production security and operational controls, and documented rollback/reviewer acceptance.
 - No private PDFs, taxpayer values, manifests, credentials, paid resources, or Foundry uploads were used for this documentation update.
+
+## Reviewer-readiness audit — 2026-12-13 (branch `fix/reviewer-readiness-2026-12-13`)
+
+Baseline on `main` at `247f3f9`: 93 tests and static checks passed; PRs #8, #9 and #10 merged.
+
+**Defects found and fixed**
+
+1. Committed Foundry folder failed its own preflight (39 errors).
+2. An `as_of` before any recorded knowledge returned an empty, successful calculation.
+3. A mistyped `drop` id was silently ignored.
+4. NaN/Infinity amounts returned `null` results with HTTP 200.
+5. `/v2/compare` accepted unknown ids and years, and reported 2025 arcs as removed in 2026, where no rules are catalogued.
+6. `supersede()` allowed a correction to change the logical id.
+7. The 2024 medical floor cited the 2025 instructions.
+8. The knowledge fingerprint covered version ids but not their content.
+9. A historical result could not be demonstrated after a correction, because the engine always rebuilt the catalogue.
+
+**Added:** `POST /v2/calculate/evidence`, `GET /v2/demo/correction-replay`, `scripts/reviewer_demo.py`, `docs/API.md`, `docs/DEMO_TRANSCRIPT.md`, regression tests.
+
+**Implemented and tested:** items above; 117 tests locally.
+**Demonstrated:** 11-step scripted run against a live local server; v2 browser panel (D3 served locally).
+**Not verified:** Docker image, Cloud Run, live Foundry, tax-domain review, the private 39-check result (not rerun; no private files were used).

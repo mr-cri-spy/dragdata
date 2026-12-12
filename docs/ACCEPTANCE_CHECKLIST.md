@@ -102,3 +102,19 @@ A release may be called production-ready only when:
 - OCR and complete source/output field coverage remain incomplete.
 - The commit previously flagged for inspection, `47d5902b6e59f5276c0a4c938128086749eab54e`, was inspected: it adds synthetic capital-gains unit tests. That commit alone is not evidence of a taxpayer-data exposure. A complete all-refs privacy audit remains outstanding.
 - The repository currently has the branches `main`, `feature/temporal-kg-foundry` and `fix/k1-charitable-gate`; all must be included in the all-refs review.
+
+## Reviewer-demonstration gate — 2026-12-13
+
+This is narrower than the production gates above, which remain open.
+
+- [x] Fresh checkout installs and runs — fresh clone of the branch, new virtual environment
+- [x] Test suite and CI static checks pass — 117 tests; `ruff check --select E4,E7,E9,F src tests`
+- [x] Synthetic export regenerates and passes preflight — fresh and committed folders
+- [x] API starts; synthetic evidence traces to outputs — `scripts/reviewer_demo.py`
+- [x] Rule versions and IRS sources identifiable — script steps 5-8
+- [x] Year comparison, missing evidence, reproducibility — steps 10-12 and tests
+- [x] Documentation matches implementation for the sections touched on this date
+- [x] No private taxpayer data used; pattern scan clean (limits in SECURITY_PRIVACY.md)
+- [x] Remaining security limitations documented
+- [ ] Qualified tax-domain review
+- [ ] Reviewer has reproduced the demo themselves

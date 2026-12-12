@@ -96,3 +96,36 @@ Two fictional W-2 box 1 values, 120000 and 80000 USD, are aggregated to 200000 U
 ## Acceptance boundary
 
 A passing local test suite and a successful synthetic preflight demonstrate only the configured repository checks. They do not establish complete IRS rule coverage, production tax correctness, qualified tax review, a live Foundry deployment, durable persistence, production security, or approval to process private taxpayer data.
+
+## Scripted reviewer run (recommended)
+
+With the server running, `python scripts/reviewer_demo.py` performs and checks every step, including synthetic W-2 registration, the correction replay and two negative cases. It exits non-zero if any expectation fails. [DEMO_TRANSCRIPT.md](DEMO_TRANSCRIPT.md) is a recorded run.
+
+## Presenting to the technical reviewer (about 15 minutes)
+
+1. Open with scope: a lineage and temporal-knowledge prototype on synthetic and IRS-public data. Not tax software, not deployed to Foundry.
+2. Run the script, pausing at steps 2-3 (evidence), 5-6 (lineage), 10 (year comparison), 11 (missing evidence) and 12 (correction).
+3. For step 12, say plainly that the two values are published IRS figures and the two record times are simulated.
+4. In the browser, lead with the "Time-aware lineage (v2)" panel at the bottom. The package map above it is dense and is a research map.
+5. Close with the limitations below and the open items in the acceptance checklist.
+
+## Known limitations
+
+- In-memory catalogue: no durable store and no calculation run history. A result is reproduced by rerunning the same case with the same `as_of`.
+- Rule formulas are Python functions beside formula text in the graph. A superseded *parameter* changes results; a superseded *formula text* would not.
+- Valid time is whole tax years; mid-year effective dates are not supported.
+- MFJ only. The SALT phase-out uses AGI where the IRS uses modified AGI (equal for the synthetic case).
+- 2026 holds printed-line identities only, so it has no calculations.
+- `private_reconciled` statuses come from a local check that a reviewer cannot reproduce from this repository.
+- The browser page loads D3 from `cdn.jsdelivr.net`, so the graph needs internet access. The API and script do not.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `requires a different Python` | Use Python 3.11 or newer |
+| `Cannot reach http://127.0.0.1:8000` | Start the server, or pass `--base` |
+| Port already in use | `uvicorn ... --port 8765` and `--base http://127.0.0.1:8765` |
+| 422 "No calculation rules ... recorded as of" | `as_of` predates `2026-12-11T12:00:00Z` |
+| Graph area blank | D3 CDN blocked; use the v2 panel or the API |
+| Preflight `BLOCKED` | Re-run the exporter into an empty folder |
