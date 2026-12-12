@@ -75,7 +75,7 @@ def test_supplemental_datasets_rebuild_deterministically(tmp_path):
 def test_preflight_blocks_empty_backing_dataset(tmp_path):
     export(tmp_path)
     (tmp_path / "objects_TaxCase.csv").write_text(
-        "version_id,logical_id,label,tax_year,valid_from,valid_to,system_recorded_at,superseded_at,verification_status\\n",
+        "version_id,logical_id,label,tax_year,valid_from,valid_to,system_recorded_at,superseded_at,verification_status\n",
         encoding="utf-8",
     )
     report = validate_export(tmp_path)
