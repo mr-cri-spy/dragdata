@@ -15,12 +15,13 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Callable
 
 import networkx as nx
 
 from .tax_catalog import Calc, build_catalog
+from .temporal_kg import TemporalKnowledgeGraph
 
 D = Decimal
 
@@ -92,15 +93,42 @@ class CalculationRun:
     validation: str = "not_validated"
 
 
+class KnowledgeUnavailable(LookupError):
+    """No calculation rules were recorded for the tax year at the requested instant."""
+
+
+def _amount(node_id: str, raw: Any) -> Decimal:
+    try:
+        value = D(str(raw))
+    except InvalidOperation:
+        raise ValueError(f"{node_id}: amount is not a number") from None
+    if not value.is_finite():
+        raise ValueError(f"{node_id}: amount must be finite")
+    return value
+
+
 def run_case(case: dict[str, Any], as_of: datetime | None = None,
-             expected: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Execute every calculation valid for ``case['tax_year']`` in dependency order."""
+             expected: dict[str, Any] | None = None,
+             kg: TemporalKnowledgeGraph | None = None) -> dict[str, Any]:
+    """Execute every calculation valid for ``case['tax_year']`` in dependency order.
+
+    ``kg`` lets a caller evaluate a corrected (superseded) knowledge state; by default the
+    published catalogue is used.
+    """
     year = int(case["tax_year"])
     if case.get("filing_status", "MFJ") != "MFJ":
         raise ValueError("The synthetic engine encodes MFJ parameters only")
     instant = as_of or datetime.now(UTC)
-    kg, calcs = build_catalog()
+    catalog_kg, calcs = build_catalog()
+    kg = kg or catalog_kg
     g = kg.snapshot(year, instant)
+    if not any(d["kind"] == "Calculation" for _, d in g.nodes(data=True)):
+        raise KnowledgeUnavailable(
+            f"No calculation rules for tax year {year} were recorded as of {instant.isoformat()}")
+    unknown = sorted(n for n in case.get("sources", {})
+                     if n not in g or g.nodes[n]["kind"] not in ("TaxField", "Evidence"))
+    if unknown:
+        raise ValueError(f"Unknown evidence ids for tax year {year}: {', '.join(unknown)}")
     impls = _impls(year)
 
     values: dict[str, Decimal | None] = {}
@@ -121,10 +149,11 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
             state = "MISSING_EVIDENCE"
         else:
             amounts = supplied if isinstance(supplied, list) else [supplied]
-            values[nid] = _sum(*(D(str(a)) for a in amounts))
+            values[nid] = _sum(*(_amount(nid, a) for a in amounts))
             state = "PROVIDED"
         evidence_register.append({"node": nid, "label": data["label"], "status": state,
-                                  "document_count": len(supplied) if isinstance(supplied, list) else int(state == "PROVIDED")})
+                                  "document_count": len(supplied) if isinstance(supplied, list) else int(state == "PROVIDED"),
+                                  "document_ids": list(case.get("documents", {}).get(nid, []))})
 
     # Dependency order over the flow graph: calc nodes after all their inputs.
     order = list(nx.topological_sort(_calc_dag(g)))
@@ -192,8 +221,12 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
     }
     # Fingerprint the *knowledge state* (which rule/field versions were in force and known),
     # not the wall clock: two runs over the same knowledge produce the same hash.
-    knowledge = sorted([d["version_id"] for _, d in g.nodes(data=True)]
-                       + [d["version_id"] for _, _, d in g.edges(data=True)])
+    # Hash each version's full content (values, formula, provenance, record time), not just its
+    # id, so an in-place edit of a catalogue entry cannot go unnoticed. ``superseded_at`` is
+    # excluded: closing a version later must not change what was known at this instant.
+    knowledge = sorted(
+        json.dumps({k: v for k, v in d.items() if k != "superseded_at"}, sort_keys=True, default=str)
+        for d in [d for _, d in g.nodes(data=True)] + [d for _, _, d in g.edges(data=True)])
     payload["knowledge_fingerprint"] = hashlib.sha256("\n".join(knowledge).encode()).hexdigest()
     payload["reproducibility_hash"] = hashlib.sha256(
         json.dumps({"case": case, "knowledge": payload["knowledge_fingerprint"], "runs": payload["runs"]},
@@ -238,6 +271,9 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
     }
     if tax_year == 2025:
         sources["src:evidence:schedule-1a"] = "not_applicable"
+    unknown = sorted(set(drop) - set(sources))
+    if unknown:
+        raise ValueError(f"Cannot drop unknown evidence for tax year {tax_year}: {', '.join(unknown)}")
     for d in drop:
         sources.pop(d, None)
     return {"case_id": f"SYNTHETIC-MFJ-{tax_year}", "tax_year": tax_year, "filing_status": "MFJ",

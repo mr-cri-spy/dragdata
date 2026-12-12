@@ -136,8 +136,9 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
     b.per_year("param:salt-limit", "TaxRule", "SALT deduction limit (Schedule A line 5e)", Y25, "isca_2025",
                VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=40000,
                formula="min(line_5d, max(10000, 40000 - 0.30*max(0, agi_11b - 500000))) if line_5d > 10000")
-    b.node("param:medical-floor-rate", "TaxRule", "Medical expense floor (% of AGI)", BOTH, "isca_2025",
-           VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=0.075, formula="0.075 * AGI")
+    for y, key in ((Y24, "isca_2024"), (Y25, "isca_2025")):  # each year cites its own instructions
+        b.per_year("param:medical-floor-rate", "TaxRule", "Medical expense floor (% of AGI)", y, key,
+                   VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=0.075, formula="0.075 * AGI")
 
     # ---- Output (TO_Account) fields: logical identity + printed line by year
     out = [
