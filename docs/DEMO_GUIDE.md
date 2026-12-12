@@ -5,41 +5,94 @@
 The browser UI has two views:
 
 1. **2025 package map:** a sanitised graph of the 17 input-document categories and 18 output forms, plus tax concepts, selected 2025 field versions, IRS source references and missing-evidence nodes. Edges are marked as candidate, conditional or source-reviewed. It is a research map, not a completed tax return.
-2. **Calculation demo:** a small synthetic example showing year-specific rule selection and lineage from two fictional W-2 fields through a rule and calculation run to a Form 1040 output field.
+2. **Time-aware calculation demo:** a synthetic example with versioned source fields, evidence states, calculation runs, rule versions, IRS source references and output fields. The calculation is deterministic for a fixed case and knowledge state; it is not a tax-liability engine or a filing-ready return.
 
-## Run locally
+## Run locally from a clean checkout
 
-Install the project using DEVELOPMENT.md and start Uvicorn. Open the root page for the interactive graph explorer. The API documentation is available at /docs.
+Python 3.11+ is required.
 
-## Suggested walkthrough
+```bash
+git clone https://github.com/mr-cri-spy/dragdata.git
+cd dragdata
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
+pytest -q
+python -m dragdata.foundry_export --out /tmp/dragdata-foundry-export
+python -m dragdata.foundry_preflight --dir /tmp/dragdata-foundry-export
+uvicorn dragdata.api:app --host 127.0.0.1 --port 8000
+```
+
+Open http://127.0.0.1:8000 for the interactive graph explorer and http://127.0.0.1:8000/docs for the API. The export and preflight use synthetic/IRS-public data only. Do not point the public demo at private taxpayer documents.
+
+## Reviewer journey: source → evidence → calculation → rule version → output
+
+Use the synthetic W-2 box 1 source. These calls exercise the same path exposed by the API and covered by the reviewer-journey integration test.
+
+1. **Trace the source downstream**:
+
+   ```bash
+   curl -fsS "http://127.0.0.1:8000/v2/lineage/src:w2:box1?tax_year=2025&direction=downstream"
+   ```
+
+   Confirm the trace starts at `src:w2:box1`, passes through `calc:wages`, identifies rule version `wages@2025`, includes an IRS source URL, and reaches the downstream Form 1040 taxable-income field. The graph trace reports the lineage and rule metadata; it does not expose any private taxpayer values.
+
+2. **Inspect evidence and the calculation run**:
+
+   ```bash
+   curl -fsS "http://127.0.0.1:8000/v2/calculate/synthetic?tax_year=2025"
+   ```
+
+   In the response, find `evidence_register` for `src:w2:box1` (expected status: `PROVIDED`), the `wages` calculation run (rule version `wages@2025`), and output `out:1040:wages` (synthetic result: `200000`, printed line `1a`). This is a sum of two fictional W-2 values, not a tax liability calculation.
+
+3. **Demonstrate missing-evidence behavior**:
+
+   ```bash
+   curl -fsS "http://127.0.0.1:8000/v2/calculate/synthetic?tax_year=2025&drop=src:evidence:state-local-taxes"
+   ```
+
+   Confirm the SALT evidence is listed as missing and dependent calculations are blocked rather than treating the missing amount as zero. Unrelated branches may still compute.
+
+4. **Compare tax-year lineage**:
+
+   ```bash
+   curl -fsS "http://127.0.0.1:8000/v2/compare/src:evidence:state-local-taxes?years=2024&years=2025"
+   ```
+
+   Inspect rule and parameter changes between the two years. The comparison is limited to the catalogue's encoded scope.
+
+5. **Check temporal history and printed-line identity**:
+
+   ```bash
+   curl -fsS "http://127.0.0.1:8000/v2/history/param:std-deduction-mfj"
+   curl -fsS "http://127.0.0.1:8000/v2/resolve-line?form=1040&line=13a&tax_year=2025"
+   ```
+
+   The history endpoint lists recorded versions. The resolver identifies the logical field represented by a printed line in the selected tax year.
+
+## Package-map walkthrough
 
 1. Open the 2025 package map and point out that the sample inventory is represented without exposing taxpayer values.
-2. Select Form 1040 line 7a and trace backwards through Schedule D and Form 8949 to the 1099-B source documents and IRS instruction references.
+2. Select Form 1040 line 7a and trace backwards through Schedule D and Form 8949 to the 1099-B source-document category and IRS instruction references.
 3. Select Form 1040 line 2b or 3b to show the interest and dividend paths.
 4. Select Schedule 1 line 13 to show the Form 8889 HSA deduction path.
 5. Select Form 1040 line 13a to show the Form 8995 QBI path.
 6. Select Form 1040 line 23 to show the Schedule 2 additional-tax paths.
 7. Select a K-1 path and explain why box/code, basis, at-risk and passive-activity checks must happen before reporting.
 8. Show evidence-needed nodes for care expenses, dependents, preparer due diligence and HSA distributions.
-9. Switch to the calculation demo, select 2024 and 2025, and show that a different rule-version identifier is selected.
-10. Inspect the rule's valid time and system-recorded time. An as-of timestamp before the rule was recorded is rejected.
 
 ## What the package map does not claim
 
 - It does not state that every input document contributes a deductible or taxable amount.
 - It does not encode every IRS exception, limitation, carryforward or election.
-- It does not claim that every candidate path has been reconciled to the sample's actual TO_Account.
+- It does not claim that every candidate path has been reconciled to the sample's actual output package.
 - It does not replace a tax preparer's judgment or review.
 
 ## Synthetic calculation example
 
 Two fictional W-2 box 1 values, 120000 and 80000 USD, are aggregated to 200000 USD. This is arithmetic over fictional values, not a tax liability calculation.
 
-## Next demo milestones
+## Acceptance boundary
 
-- Add every field version from the official year-specific PDFs.
-- Add rule source citations at section/page granularity.
-- Add multi-input conditional rules with tests.
-- Add full bitemporal persistence and historical correction workflow.
-- Add discrepancy and human-review screens.
-- Reconcile every supported output field against the private expected output package.
+A passing local test suite and a successful synthetic preflight demonstrate only the configured repository checks. They do not establish complete IRS rule coverage, production tax correctness, qualified tax review, a live Foundry deployment, durable persistence, production security, or approval to process private taxpayer data.
