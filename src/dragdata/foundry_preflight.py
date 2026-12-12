@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 TEMPORAL_COLUMNS = {"valid_from", "valid_to", "system_recorded_at", "superseded_at"}
+REQUIRED_TEMPORAL_VALUES = {"valid_from", "system_recorded_at"}
 LINK_COLUMNS = {
     "link_row_id", "link_version_id", "link_logical_id", "link_type",
     "source_version_id", "target_version_id", "valid_from", "valid_to",
@@ -101,13 +102,38 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
             })
         object_keys[api_name] = set(nonempty)
         if not rows:
-            warnings.append({
+            errors.append({
                 "code": "empty_backing_dataset",
                 "object_type": api_name,
                 "dataset": path.name,
             })
 
+        status_property = next(
+            (item for item in obj.get("properties", [])
+             if item.get("apiName") == "verification_status"),
+            {},
+        )
+        allowed_statuses = {
+            value.strip()
+            for value in status_property.get("description", "").split("|")
+            if value.strip()
+        }
         for row_number, row in enumerate(rows, start=2):
+            if not row.get(primary_key, "").strip():
+                errors.append({"code": "missing_primary_key", "object_type": api_name,
+                               "dataset": path.name, "row": row_number})
+            title_property = obj.get("titleProperty", "")
+            if title_property and not row.get(title_property, "").strip():
+                errors.append({"code": "missing_title", "object_type": api_name,
+                               "dataset": path.name, "row": row_number})
+            for column in REQUIRED_TEMPORAL_VALUES:
+                if not row.get(column, "").strip():
+                    errors.append({"code": "missing_temporal_value", "object_type": api_name,
+                                   "dataset": path.name, "column": column, "row": row_number})
+            status = row.get("verification_status", "").strip()
+            if not status or (allowed_statuses and status not in allowed_statuses):
+                errors.append({"code": "invalid_verification_status", "object_type": api_name,
+                               "dataset": path.name, "row": row_number})
             start, end = row.get("valid_from", ""), row.get("valid_to", "")
             try:
                 start_date, end_date = _date(start), _date(end)

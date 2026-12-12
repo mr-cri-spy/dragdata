@@ -172,10 +172,127 @@ def calculation_run_objects(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "version_id": f"{r['case_id']}|{r['calc_id']}|{r['reproducibility_hash'][:16]}",
             "logical_id": f"{r['case_id']}|{r['calc_id']}",
             "label": f"{r['calc_id']} ({r['case_id']})", "tax_year": r.get("tax_year", ""),
-            "system_recorded_at": r["as_of"], "verification_status": "illustrative",
+            "valid_from": f"{int(r['tax_year'])}-01-01",
+            "valid_to": f"{int(r['tax_year'])}-12-31",
+            "system_recorded_at": r["as_of"], "superseded_at": "",
+            "jurisdiction": "US-federal", "source_reference": "",
+            "source_title": "", "source_publication_date": "", "confidence": 1.0,
+            "verification_status": "illustrative_synthetic",
             **{k: v for k, v in r.items() if k not in ("tax_year",)},
         })
     return out
+
+
+def supplemental_object_rows() -> dict[str, list[dict[str, Any]]]:
+    """Synthetic/public seed rows for ontology types not emitted by the base catalog.
+
+    These rows deliberately contain no private tax-package values. They provide
+    stable ontology backing keys and examples for Foundry schema validation.
+    """
+    recorded = "2026-12-12T00:00:00+00:00"
+    base = {
+        "valid_to": "", "superseded_at": "", "system_recorded_at": recorded,
+        "jurisdiction": "US-federal", "source_publication_date": "",
+        "confidence": 1.0, "verification_status": "illustrative_synthetic",
+    }
+
+    def make(kind: str, logical: str, label: str, year: int | None,
+             url: str, title: str, **extra: Any) -> dict[str, Any]:
+        return {
+            **base, "version_id": f"{kind}:{logical}@{year or 'all'}",
+            "logical_id": f"{kind}:{logical}", "label": label,
+            "tax_year": year or "", "valid_from": f"{year or 2024}-01-01",
+            "source_reference": url, "source_title": title,
+            "properties_json": json.dumps(extra, sort_keys=True),
+            **extra,
+        }
+
+    irs_forms_url = "https://www.irs.gov/forms-instructions"
+    form1040 = "https://www.irs.gov/forms-pubs/about-form-1040"
+    instructions = "https://www.irs.gov/instructions/i1040gi"
+    return {
+        "TaxCase": [
+            make("case", f"synthetic-mfj-{year}", f"Synthetic MFJ case — {year}",
+                 year, form1040, "About Form 1040",
+                 filing_status="MFJ", data_classification="SYNTHETIC_ONLY")
+            for year in (2024, 2025)
+        ],
+        "SourceDocument": [
+            make("doc", ident, label, year, url, label,
+                 document_type=document_type,
+                 external_public_source=True, contains_taxpayer_data=False)
+            for ident, label, year, url, document_type in [
+                ("w2", "About Form W-2", None, "https://www.irs.gov/forms-pubs/about-form-w-2", "W-2"),
+                ("1099-int", "About Form 1099-INT", None, "https://www.irs.gov/forms-pubs/about-form-1099-int", "1099-INT"),
+                ("1099-div", "About Form 1099-DIV", None, "https://www.irs.gov/forms-pubs/about-form-1099-div", "1099-DIV"),
+                ("1098", "About Form 1098", None, "https://www.irs.gov/forms-pubs/about-form-1098", "1098"),
+                ("f1040-2024", "Form 1040 (2024)", 2024, "https://www.irs.gov/pub/irs-prior/f1040--2024.pdf", "1040"),
+                ("f1040-2025", "Form 1040 (2025)", 2025, "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf", "1040"),
+                ("i1040-2024", "Instructions for Form 1040 (2024)", 2024, "https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf", "1040-INSTRUCTIONS"),
+                ("i1040-2025", "Instructions for Form 1040 (2025)", 2025, instructions, "1040-INSTRUCTIONS"),
+                ("isca-2024", "Instructions for Schedule A (2024)", 2024, "https://www.irs.gov/pub/irs-prior/i1040sca--2024.pdf", "SCHEDULE-A-INSTRUCTIONS"),
+                ("isca-2025", "Instructions for Schedule A (2025)", 2025, "https://www.irs.gov/instructions/i1040sca", "SCHEDULE-A-INSTRUCTIONS"),
+                ("isd-2025", "Instructions for Schedule D (2025)", 2025, "https://www.irs.gov/instructions/i1040sd", "SCHEDULE-D-INSTRUCTIONS"),
+                ("i8995-2025", "Instructions for Form 8995 (2025)", 2025, "https://www.irs.gov/instructions/i8995", "8995-INSTRUCTIONS"),
+            ]
+        ],
+        "TaxDocumentType": [
+            make("doctype", ident, label, None, irs_forms_url, "IRS Forms and Instructions",
+                 document_type=ident)
+            for ident, label in [
+                ("W-2", "Wage and Tax Statement"),
+                ("1099-INT", "Interest Income Statement"),
+                ("1099-DIV", "Dividends and Distributions"),
+                ("1098", "Mortgage Interest Statement"),
+                ("IRS_FORM", "IRS tax form or instructions"),
+            ]
+        ],
+        "TaxForm": [
+            make("form", ident, f"{label} ({year})", year, irs_forms_url,
+                 "IRS Forms and Instructions", form=ident)
+            for ident, label in [
+                ("1040", "Form 1040"), ("ScheduleA", "Schedule A"),
+                ("ScheduleB", "Schedule B"), ("ScheduleD", "Schedule D"),
+            ]
+            for year in (2024, 2025)
+        ],
+        "TaxConcept": [
+            make("concept", ident, label, None, irs_forms_url,
+                 "IRS forms and instructions — candidate concept mapping",
+                 mapping_status="candidate")
+            for ident, label in [
+                ("wages", "Wages"),
+                ("federal-withholding", "Federal income tax withheld"),
+                ("taxable-interest", "Taxable interest"),
+                ("ordinary-dividends", "Ordinary dividends"),
+                ("adjusted-gross-income", "Adjusted gross income"),
+                ("itemized-deductions", "Itemized deductions"),
+                ("taxable-income", "Taxable income"),
+            ]
+        ],
+        "TaxRule": [
+            make("rule", ident, label, year, url, label,
+                 rule_version=f"{ident}@{year}", definition_location="RuleVersion")
+            for ident, label, year, url in [
+                ("standard-deduction-mfj", "Standard deduction — Married Filing Jointly",
+                 2024, "https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf"),
+                ("standard-deduction-mfj", "Standard deduction — Married Filing Jointly",
+                 2025, instructions),
+                ("salt-limit", "State and local tax deduction limitation",
+                 2025, "https://www.irs.gov/instructions/i1040sca"),
+            ]
+        ],
+        "ReconciliationResult": [
+            make("recon", ident, label, 2025, instructions,
+                 "Instructions for Form 1040 (2025)", check_id=ident,
+                 status="NOT_RUN", verification_status="not_evaluated",
+                 scope="synthetic demonstration; no private package results")
+            for ident, label in [
+                ("synthetic-w2-wages", "W-2 box 1 to Form 1040 line 1a"),
+                ("synthetic-w2-withholding", "W-2 box 2 to Form 1040 line 25a"),
+            ]
+        ],
+    }
 
 
 def ontology_spec() -> dict[str, Any]:
@@ -197,6 +314,9 @@ def export(out_dir: Path) -> dict[str, int]:
     for stale in out_dir.glob("objects_*.csv") if out_dir.exists() else []:
         stale.unlink()  # full rebuild: no dataset from an earlier export survives
     for obj, rows in node_rows(kg).items():
+        _write(out_dir / f"objects_{obj}.csv", rows)
+        counts[f"objects_{obj}"] = len(rows)
+    for obj, rows in supplemental_object_rows().items():
         _write(out_dir / f"objects_{obj}.csv", rows)
         counts[f"objects_{obj}"] = len(rows)
     links = edge_rows(kg)
