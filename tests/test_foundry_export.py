@@ -206,6 +206,10 @@ def test_synthetic_exports_never_claim_private_reconciliation(tmp_path):
     assert raw_runs
     assert all(row["verification_status"] == "illustrative_synthetic" for row in raw_runs)
 
+    checked_in_runs = read_rows(Path(__file__).parents[1] / "foundry" / "datasets" / "calculation_runs_synthetic.csv")
+    assert checked_in_runs
+    assert all(row["verification_status"] == "illustrative_synthetic" for row in checked_in_runs)
+
     for path in [*tmp_path.glob("objects_*.csv"), tmp_path / "links.csv"]:
         content = path.read_text(encoding="utf-8")
         assert "private_reconciled" not in content, path.name
