@@ -195,3 +195,20 @@ def test_checked_in_generated_object_datasets_match_exporter(tmp_path):
 
     assert not mismatches, "Checked-in object datasets are stale:\\n" + "\\n...\\n".join(mismatches)
 
+
+
+
+def test_synthetic_exports_never_claim_private_reconciliation(tmp_path):
+    """Synthetic demo runs must not inherit private-sample trust labels."""
+    export(tmp_path)
+
+    raw_runs = read_rows(tmp_path / "calculation_runs_synthetic.csv")
+    assert raw_runs
+    assert all(row["verification_status"] == "illustrative_synthetic" for row in raw_runs)
+
+    for path in [*tmp_path.glob("objects_*.csv"), tmp_path / "links.csv"]:
+        content = path.read_text(encoding="utf-8")
+        assert "private_reconciled" not in content, path.name
+
+    report = validate_export(tmp_path)
+    assert report["status"] == "READY_FOR_REVIEW"
