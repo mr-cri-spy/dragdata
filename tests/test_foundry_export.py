@@ -7,7 +7,7 @@ from dragdata.foundry_preflight import validate_export
 
 EXPECTED_SUPPLEMENTAL = {
     "TaxCase": 2,
-    "SourceDocument": 8,
+    "SourceDocument": 12,
     "TaxDocumentType": 5,
     "TaxForm": 8,
     "TaxConcept": 7,
@@ -58,6 +58,7 @@ def test_supplemental_seed_rows_are_synthetic_or_public(tmp_path):
     assert all(row["status"] == "NOT_RUN" for row in recon_rows)
     assert all(row["verification_status"] == "not_evaluated" for row in recon_rows)
     assert all(row["contains_taxpayer_data"] == "False" for row in source_rows)
+    assert len(source_rows) == 12
 
 
 def test_supplemental_datasets_rebuild_deterministically(tmp_path):
