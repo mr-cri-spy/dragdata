@@ -69,3 +69,57 @@ def test_supplemental_datasets_rebuild_deterministically(tmp_path):
     after = {path.name: path.read_text(encoding="utf-8") for path in paths}
 
     assert before == after
+
+
+def test_preflight_blocks_empty_backing_dataset(tmp_path):
+    export(tmp_path)
+    (tmp_path / "objects_TaxCase.csv").write_text(
+        "version_id,logical_id,label,tax_year,valid_from,valid_to,system_recorded_at,superseded_at,verification_status\\n",
+        encoding="utf-8",
+    )
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(e["code"] == "empty_backing_dataset" for e in report["errors"])
+
+
+def test_preflight_blocks_duplicate_primary_keys(tmp_path):
+    export(tmp_path)
+    path = tmp_path / "objects_TaxCase.csv"
+    rows = read_rows(path)
+    rows.append(dict(rows[0]))
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(e["code"] == "duplicate_primary_key" for e in report["errors"])
+
+
+def test_preflight_blocks_invalid_verification_status(tmp_path):
+    export(tmp_path)
+    path = tmp_path / "objects_TaxCase.csv"
+    rows = read_rows(path)
+    rows[0]["verification_status"] = "approved_without_evidence"
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(e["code"] == "invalid_verification_status" for e in report["errors"])
+
+
+def test_preflight_blocks_dangling_link_endpoint(tmp_path):
+    export(tmp_path)
+    path = tmp_path / "links.csv"
+    rows = read_rows(path)
+    assert rows
+    rows[0]["source_version_id"] = "missing-object-version"
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(e["code"] == "dangling_source_endpoint" for e in report["errors"])
