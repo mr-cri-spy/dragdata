@@ -28,7 +28,7 @@ import networkx as nx
 class VerificationStatus:
     VERIFIED_IRS_FORM = "verified_irs_form"                 # read from the official form PDF
     VERIFIED_IRS_INSTRUCTIONS = "verified_irs_instructions" # read from official instructions
-    PRIVATE_RECONCILED = "private_reconciled"               # checked against the supplied return
+    PRIVATE_RECONCILED = "private_reconciled"               # private-sample validation only; never synthetic-export provenance
     CANDIDATE = "candidate"                                 # plausible, not yet verified
     CONDITIONAL = "conditional"                             # applies only if eligibility facts hold
     ILLUSTRATIVE = "illustrative"                           # demo only, not tax law
