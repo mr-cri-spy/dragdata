@@ -47,3 +47,16 @@ A generated return must not be treated as ready to file until the required tax p
 
 - The repository is public with no license file.
 - `pymupdf` is AGPL-3.0 or commercial. It is used by the local PDF locator. Decide before any client or hosted use: buy a license, accept AGPL, or replace it.
+
+
+## Provenance separation — 2026-12-13
+
+A read-only audit found that the 2025 W-2 wages and withholding calculation catalogue entries used the status `private_reconciled`, which is defined as checked against a supplied return. That status propagated into the public synthetic Foundry graph and synthetic calculation-run rows. This was a provenance-labeling defect; it did not establish that private taxpayer values or documents were exported.
+
+The correction separates three claims:
+
+- **IRS source/rule provenance:** the W-2-to-Form-1040 mapping is labelled `verified_irs_instructions` because its rule source is the official 2025 Form 1040 instructions.
+- **Synthetic execution provenance:** rows in `calculation_runs_synthetic.csv` are labelled `illustrative_synthetic`; their synthetic inputs and outputs are not private-return evidence.
+- **Private sample reconciliation:** any result from the supplied private sample remains a separate, access-controlled validation record. It must not be inferred from IRS citations or copied into public synthetic datasets.
+
+The public Foundry export must contain no `private_reconciled` status. Keep private taxpayer values, identifiers, PDFs and manifests outside this repository and broadly shared documentation.
