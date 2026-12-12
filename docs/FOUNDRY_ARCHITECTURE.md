@@ -12,6 +12,8 @@ No Foundry tenant is available to this project. The only Palantir item in the pr
 
 No subscription has been purchased. That needs approval.
 
+> **2026-12-13 correction:** the committed `foundry/datasets/ontology.json` had fallen behind the source specification, so preflight on the committed folder returned `BLOCKED` (39 `invalid_verification_status` errors) while CI, which validates a fresh export, stayed green. The folder is regenerated and a test now checks it.
+
 ## What is ready
 
 | Artifact | Location | Produced by |

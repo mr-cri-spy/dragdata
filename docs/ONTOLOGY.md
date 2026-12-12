@@ -50,3 +50,15 @@ CalculationRun -> PRODUCED -> OutputFieldAssertion
 A calculation node is preferable to a simple input-to-output edge when there are multiple inputs, conditions, formulas, rounding rules and a need to preserve an execution record.
 
 The ontology files are an initial project vocabulary, not an IRS-endorsed standard. They need review against the complete form inventory and tax-domain feedback.
+
+## Vocabulary used by the running temporal graph
+
+| Node kind | Meaning |
+|---|---|
+| TaxYear | One tax year |
+| TaxField / Evidence | Source document box, or an evidence requirement |
+| TaxRule | Year-specific parameter (exported as `RuleParameter`) |
+| Calculation / RuleVersion | Year-specific formula and its IRS authority |
+| OutputField | Logical return field with a printed line per year |
+
+Arcs: `INPUT_TO` (exported `DEPENDS_ON`), `PRODUCES` (`CALCULATED_BY`), `MAPS_TO`, `GOVERNED_BY`, `VALID_FOR`. The Foundry specification declares 16 object types and 10 link types; some have only synthetic seed rows. The wider class list above is design intent.

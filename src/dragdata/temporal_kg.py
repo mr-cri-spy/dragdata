@@ -179,6 +179,10 @@ class TemporalKnowledgeGraph:
         if item.temporal.superseded_at is not None:
             raise ValueError(f"{version_id} was already superseded at "
                              f"{item.temporal.superseded_at.isoformat()}; correct the active version instead")
+        identity = ("node_id",) if is_node else ("edge_id", "source", "target", "relationship")
+        changed = [a for a in identity if getattr(item, a) != getattr(replacement, a)]
+        if changed:
+            raise ValueError(f"A correction cannot change identity: {', '.join(changed)}")
         if at < item.temporal.system_recorded_at:
             raise ValueError("A correction cannot predate the version it corrects")
         if any(x.version_id == replacement.version_id for x in collection):
@@ -295,9 +299,18 @@ def compare_years(kg: TemporalKnowledgeGraph, start: str, years: Iterable[int],
         arc_sets[y] = {f'{h["from"]}->{h["to"]}|{h["relationship"]}': h for p in res["paths"] for h in p["arcs"]}
         node_sets[y] = {n["id"]: n for n in res["nodes"]}
     ys = sorted(per_year)
-    changes = []
+    changes: list[dict[str, Any]] = []
     if len(ys) >= 2:
         a, b = ys[0], ys[-1]
+        # A year with no calculation rules (2026 carries printed-line identity only) cannot
+        # show that an arc was removed: absence there means "not modelled", not "repealed".
+        unmodelled = [y for y in (a, b) if not _has_calculations(kg, y, as_of)]
+        if unmodelled:
+            for y in unmodelled:
+                changes.append({"type": "rules_not_modelled", "year": y,
+                                "note": "No calculation rules are catalogued for this year; "
+                                        "arcs are not compared"})
+            arc_sets[a], arc_sets[b] = {}, {}
         for full_key in sorted(set(arc_sets[a]) | set(arc_sets[b])):
             ea, eb = arc_sets[a].get(full_key), arc_sets[b].get(full_key)
             key, rel = full_key.split("|", 1)
@@ -323,6 +336,10 @@ def compare_years(kg: TemporalKnowledgeGraph, start: str, years: Iterable[int],
                                     "from": pa.get(prop), "to": pb.get(prop),
                                     "source": pb.get("source_reference")})
     return {"start": start, "years": per_year, "changes": changes}
+
+
+def _has_calculations(kg: TemporalKnowledgeGraph, year: int, as_of: datetime | None) -> bool:
+    return any(d["kind"] == "Calculation" for _, d in kg.snapshot(year, as_of).nodes(data=True))
 
 
 _LINE_REF = re.compile(r"line(\d+)[a-z]?")

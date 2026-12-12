@@ -1,9 +1,13 @@
 """FastAPI surface for the public, synthetic-data demonstrator."""
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from .engine import aggregate_wages, demo_rule_catalog, select_rule
@@ -16,11 +20,21 @@ app = FastAPI(
 )
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
+# Finite and bounded: NaN/Infinity would otherwise surface as `null` results.
+Amount = Annotated[float, Field(ge=0, le=1e12, allow_inf_nan=False)]
+
+
+@app.exception_handler(RequestValidationError)
+def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """422 without echoing submitted values back (they could be sensitive, or NaN)."""
+    errors = [{k: v for k, v in e.items() if k in ("type", "loc", "msg")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
 
 class WageDemoRequest(BaseModel):
     tax_year: int = Field(ge=2024, le=2025)
-    amounts: list[float] = Field(min_length=1, max_length=20)
-    document_ids: list[str] = Field(default_factory=list)
+    amounts: list[Amount] = Field(min_length=1, max_length=20)
+    document_ids: list[str] = Field(default_factory=list, max_length=20)
     as_of: datetime | None = None
 
 
@@ -74,11 +88,13 @@ def wage_aggregation(request: WageDemoRequest) -> dict:
         result = aggregate_wages(request.tax_year, request.amounts, request.as_of)
     except (ValueError, LookupError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if request.document_ids and len(request.document_ids) != len(request.amounts):
+        raise HTTPException(status_code=422, detail="document_ids must match amounts one to one")
     docs = request.document_ids or [
         f"SYNTHETIC-W2-{i}" for i in range(1, len(request.amounts) + 1)
     ]
     inputs = [
-        {"amount": amount, "document_id": docs[i] if i < len(docs) else f"SYNTHETIC-W2-{i+1}"}
+        {"amount": amount, "document_id": docs[i]}
         for i, amount in enumerate(request.amounts)
     ]
     graph = build_demo_graph(request.tax_year, rule, inputs, result["result"], request.as_of)
@@ -132,7 +148,8 @@ def package_map_trace(node_id: str) -> dict:
 # ---------------------------------------------------------------------------
 from functools import lru_cache  # noqa: E402
 
-from .calc_engine import run_case, synthetic_case  # noqa: E402
+from .calc_engine import KnowledgeUnavailable, run_case, synthetic_case  # noqa: E402
+from .scenarios import correction_replay  # noqa: E402
 from .tax_catalog import FLOW_RELATIONSHIPS, build_catalog, resolve_printed_line  # noqa: E402
 from .temporal_kg import compare_years, lineage  # noqa: E402
 
@@ -152,7 +169,11 @@ def _require_aware(as_of: datetime | None) -> None:
 def _snapshot(tax_year: int, as_of: datetime | None):
     _require_aware(as_of)
     kg, _ = _catalog()
-    return kg, kg.snapshot(tax_year, as_of)
+    g = kg.snapshot(tax_year, as_of)
+    if as_of is not None and not g:
+        raise HTTPException(status_code=422,
+                            detail=f"Nothing was recorded for tax year {tax_year} as of {as_of.isoformat()}")
+    return kg, g
 
 
 @app.get("/v2/years")
@@ -175,7 +196,11 @@ def v2_lineage(node_id: str, tax_year: int = YEARS, direction: str = Query("down
 def v2_compare(node_id: str, years: list[int] = Query(default=[2024, 2025]),
                direction: str = Query("downstream", pattern="^(downstream|upstream)$")) -> dict:
     kg, _ = _catalog()
-    return compare_years(kg, node_id, years, direction, relationships=FLOW_RELATIONSHIPS)
+    if len(set(years)) != 2 or not set(years) <= set(kg.years()):
+        raise HTTPException(status_code=422, detail=f"years must be two different values from {kg.years()}")
+    if not kg.node_history(node_id):
+        raise HTTPException(status_code=404, detail="Unknown logical id")
+    return compare_years(kg, node_id, sorted(years), direction, relationships=FLOW_RELATIONSHIPS)
 
 
 @app.get("/v2/resolve-line")
@@ -198,7 +223,63 @@ def v2_calculate(tax_year: int = Query(default=2025, ge=2024, le=2025), drop: li
                  as_of: datetime | None = None) -> dict:
     """Run the deterministic engine on the matched synthetic MFJ case. `drop` removes evidence to show blocking."""
     _require_aware(as_of)
-    return run_case(synthetic_case(tax_year, tuple(drop)), as_of=as_of)
+    try:
+        return run_case(synthetic_case(tax_year, tuple(drop)), as_of=as_of)
+    except (KnowledgeUnavailable, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class SyntheticDocument(BaseModel):
+    # The prefix is a deliberate speed bump against pasting real document identifiers.
+    document_id: str = Field(pattern=r"^SYNTHETIC-[A-Za-z0-9-]{1,40}$")
+    field: str = Field(max_length=80, examples=["src:w2:box1"])
+    amount: Decimal = Field(ge=0, le=10**12, allow_inf_nan=False, decimal_places=2)
+
+
+class EvidenceCase(BaseModel):
+    data_classification: Literal["SYNTHETIC"]
+    tax_year: int = Field(ge=2024, le=2025)
+    documents: list[SyntheticDocument] = Field(min_length=1, max_length=50)
+    not_applicable: list[str] = Field(default_factory=list, max_length=20)
+    as_of: datetime | None = None
+
+
+@app.post("/v2/calculate/evidence")
+def v2_calculate_evidence(request: EvidenceCase) -> dict:
+    """Register synthetic documents for one request and calculate from them.
+
+    Stateless: nothing is stored or logged by the application. Fields with no document and
+    not listed in `not_applicable` are reported as MISSING_EVIDENCE.
+    """
+    _require_aware(request.as_of)
+    ids = [d.document_id for d in request.documents]
+    keys = [(d.document_id, d.field) for d in request.documents]
+    if len(set(keys)) != len(keys):
+        raise HTTPException(status_code=422, detail="The same document field was registered twice")
+    sources: dict = {}
+    documents: dict[str, list[str]] = {}
+    for doc in request.documents:
+        sources.setdefault(doc.field, []).append(str(doc.amount))
+        documents.setdefault(doc.field, []).append(doc.document_id)
+    both = sorted(set(sources) & set(request.not_applicable))
+    if both:
+        raise HTTPException(status_code=422,
+                            detail=f"Fields cannot have documents and be not_applicable: {', '.join(both)}")
+    sources.update({name: "not_applicable" for name in request.not_applicable})
+    case = {"case_id": "SYNTHETIC-REQUEST", "tax_year": request.tax_year, "filing_status": "MFJ",
+            "sources": sources, "documents": documents}
+    try:
+        result = run_case(case, as_of=request.as_of)
+    except (KnowledgeUnavailable, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result["registered_documents"] = sorted(set(ids))
+    return result
+
+
+@app.get("/v2/demo/correction-replay")
+def v2_correction_replay() -> dict:
+    """Same facts, same tax year, two knowledge times: history is preserved, not overwritten."""
+    return correction_replay()
 
 
 @app.get("/v2/foundry/ontology")

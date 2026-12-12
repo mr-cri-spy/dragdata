@@ -37,3 +37,21 @@ Neo4j is a candidate, not a decision already made. The choice should follow a pr
 ## Trust boundaries
 
 The LLM is an assistant for document classification, extraction suggestions and source summarization. It cannot approve tax rules, decide legal applicability without review, or directly produce a filing-ready result. Uncertain extraction is routed to a human.
+
+## What is actually implemented
+
+The layers above describe the target. The running demonstrator is:
+
+```mermaid
+flowchart LR
+  E[Synthetic evidence<br/>request or built-in case] --> ENG[calc_engine.run_case]
+  CAT[tax_catalog.py<br/>IRS-cited versions] --> KG[temporal_kg<br/>valid + system time]
+  KG -- "snapshot(year, as_of)" --> ENG
+  KG --> LIN[lineage / compare_years]
+  KG --> EXP[foundry_export] --> PRE[foundry_preflight] --> CSV[(CSV + ontology.json)]
+  ENG --> API[FastAPI]
+  LIN --> API
+  CSV -. "not deployed" .-> F[Palantir Foundry]
+```
+
+No database, document store, extraction service or LLM is in this path.

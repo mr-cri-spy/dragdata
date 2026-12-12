@@ -8,7 +8,10 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-RUN python -m pip install --no-cache-dir .
+RUN python -m pip install --no-cache-dir . \
+    && useradd --system --uid 10001 --no-create-home dragdata
+
+USER dragdata
 
 EXPOSE 8000
 
