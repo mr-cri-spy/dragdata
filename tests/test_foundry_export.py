@@ -124,3 +124,41 @@ def test_preflight_blocks_dangling_link_endpoint(tmp_path):
     report = validate_export(tmp_path)
     assert report["status"] == "BLOCKED"
     assert any(e["code"] == "dangling_source_endpoint" for e in report["errors"])
+
+ 
+def test_preflight_blocks_missing_verification_status_column(tmp_path):
+    export(tmp_path)
+    path = tmp_path / "objects_TaxCase.csv"
+    rows = read_rows(path)
+    headers = [header for header in rows[0] if header != "verification_status"]
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=headers)
+        writer.writeheader()
+        writer.writerows([{key: value for key, value in row.items() if key in headers} for row in rows])
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(
+        e["code"] == "missing_required_columns" and "verification_status" in e["columns"]
+        for e in report["errors"]
+    )
+
+
+def test_preflight_blocks_missing_status_vocabulary(tmp_path):
+    import json
+    export(tmp_path)
+    ontology_path = tmp_path / "ontology.json"
+    ontology = json.loads(ontology_path.read_text(encoding="utf-8"))
+    tax_case = next(obj for obj in ontology["objectTypes"] if obj["apiName"] == "TaxCase")
+    status = next(prop for prop in tax_case["properties"] if prop["apiName"] == "verification_status")
+    status["description"] = ""
+    ontology_path.write_text(json.dumps(ontology), encoding="utf-8")
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(
+        e["code"] == "missing_verification_status_vocabulary" and e["object_type"] == "TaxCase"
+        for e in report["errors"]
+    )
+    assert any(
+        e["code"] == "invalid_verification_status" and e["object_type"] == "TaxCase"
+        for e in report["errors"]
+    )
