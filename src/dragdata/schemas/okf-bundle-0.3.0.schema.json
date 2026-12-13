@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dragdata.dev/schemas/okf-bundle-0.3.0.schema.json",
+  "title": "DragData OKF Portable Knowledge Bundle 0.3.0",
+  "description": "Structural contract for metadata-only DragData temporal knowledge bundles. Semantic graph and digest checks remain mandatory in the application validator.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "manifest",
+    "nodes",
+    "edges",
+    "integrity"
+  ],
+  "properties": {
+    "format": {
+      "const": "org.dragdata.okf-bundle"
+    },
+    "version": {
+      "const": "0.3.0"
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bundle_id",
+        "created_at",
+        "jurisdiction",
+        "tax_years",
+        "record_counts",
+        "source_documents_included",
+        "description"
+      ],
+      "properties": {
+        "bundle_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "jurisdiction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tax_years": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "uniqueItems": true
+        },
+        "record_counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "nodes",
+            "edges"
+          ],
+          "properties": {
+            "nodes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "edges": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "source_documents_included": {
+          "const": false
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/node"
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/edge"
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "content_sha256"
+      ],
+      "properties": {
+        "algorithm": {
+          "const": "sha256"
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "temporal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "valid_from",
+        "valid_to",
+        "system_recorded_at",
+        "superseded_at"
+      ],
+      "properties": {
+        "valid_from": {
+          "type": "string",
+          "format": "date"
+        },
+        "valid_to": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "system_recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "superseded_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_reference",
+        "source_title",
+        "source_publication_date",
+        "jurisdiction",
+        "confidence",
+        "verification_status",
+        "note"
+      ],
+      "properties": {
+        "source_reference": {
+          "type": "string"
+        },
+        "source_title": {
+          "type": "string"
+        },
+        "source_publication_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jurisdiction": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "verification_status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node_id",
+        "version_id",
+        "kind",
+        "label",
+        "tax_year",
+        "temporal",
+        "provenance",
+        "properties"
+      ],
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tax_year": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "temporal": {
+          "$ref": "#/$defs/temporal"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
+        "properties": {
+          "type": "object"
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "edge_id",
+        "version_id",
+        "source",
+        "target",
+        "relationship",
+        "tax_year",
+        "rule_version",
+        "temporal",
+        "provenance",
+        "conditional",
+        "condition",
+        "properties"
+      ],
+      "properties": {
+        "edge_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relationship": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tax_year": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rule_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "temporal": {
+          "$ref": "#/$defs/temporal"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
+        "conditional": {
+          "type": "boolean"
+        },
+        "condition": {
+          "type": "string"
+        },
+        "properties": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
