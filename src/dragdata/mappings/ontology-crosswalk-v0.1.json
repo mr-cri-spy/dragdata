@@ -37,10 +37,10 @@
       "runtime_kind": "TaxYear",
       "okf_kind": "TaxYear",
       "foundry_object_type": "TaxYear",
-      "owl_class": "TaxYear",
+      "owl_class": null,
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
-      "notes": "The RDF temporal serializer currently uses a generic NodeVersion class and preserves the domain kind as dd:kind."
+      "notes": "The RDF temporal serializer currently uses a generic NodeVersion class and preserves the domain kind as dd:kind. The starter OWL vocabulary does not yet declare a TaxYear class; the year is represented as a runtime node and temporal/data property."
     },
     {
       "runtime_kind": "SourceField",
@@ -142,7 +142,9 @@
       "foundry_link_type": "DEPENDS_ON",
       "owl_property": "consumes",
       "rdf_representation": "dd:Arc with dd:relationship=INPUT_TO",
-      "status": "implemented_runtime"
+      "status": "implemented_runtime",
+      "owl_direction": "inverse",
+      "notes": "Runtime edge direction is source field/evidence/parameter to calculation; the OWL consumes property is declared Calculation to FieldVersion, so projection must invert subject/object."
     },
     {
       "runtime_relationship": "PRODUCES",
@@ -158,7 +160,8 @@
       "foundry_link_type": "MAPS_TO",
       "owl_property": "derivedFrom",
       "rdf_representation": "dd:Arc with dd:relationship=MAPS_TO",
-      "status": "implemented_runtime"
+      "status": "implemented_runtime",
+      "notes": "OWL derivedFrom is only a related starter-vocabulary predicate; verify direction and semantics before asserting equivalence in a production projection."
     },
     {
       "runtime_relationship": "GOVERNED_BY",
@@ -172,9 +175,11 @@
       "runtime_relationship": "VALID_FOR",
       "okf_relationship": "VALID_FOR",
       "foundry_link_type": "VALID_FOR",
-      "owl_property": "hasTaxYear",
+      "owl_property": null,
       "rdf_representation": "dd:Arc with dd:relationship=VALID_FOR",
-      "status": "implemented_runtime"
+      "status": "implemented_runtime",
+      "owl_datatype_property": "hasTaxYear",
+      "notes": "The OWL vocabulary declares hasTaxYear as a datatype property, not an object property; this relationship has no direct OWL object-property equivalent yet."
     },
     {
       "runtime_relationship": null,
