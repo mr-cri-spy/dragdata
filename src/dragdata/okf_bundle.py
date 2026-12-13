@@ -188,6 +188,10 @@ def validate_bundle(bundle: dict[str, Any]) -> None:
         edge_version_ids.add(item["version_id"])
         if item["source"] not in logical_ids or item["target"] not in logical_ids:
             raise BundleValidationError(f"Edge {item['version_id']} has an unresolved endpoint")
+        if item.get("tax_year") is not None and (
+            isinstance(item["tax_year"], bool) or not isinstance(item["tax_year"], int)
+        ):
+            raise BundleValidationError("Edge tax_year must be an integer or null")
         if not isinstance(item.get("conditional", False), bool):
             raise BundleValidationError("Edge conditional must be boolean")
         if not isinstance(item.get("properties", {}), dict):
@@ -211,14 +215,22 @@ def _validate_common(item: dict[str, Any], label: str) -> None:
     if not isinstance(temporal, dict) or not isinstance(provenance, dict):
         raise BundleValidationError(f"{label} temporal and provenance objects are required")
     try:
-        date.fromisoformat(temporal["valid_from"])
-        if temporal.get("valid_to") is not None:
-            date.fromisoformat(temporal["valid_to"])
-        datetime.fromisoformat(temporal["system_recorded_at"].replace("Z", "+00:00"))
-        if temporal.get("superseded_at") is not None:
+        valid_from = date.fromisoformat(temporal["valid_from"])
+        valid_to = date.fromisoformat(temporal["valid_to"]) if temporal.get("valid_to") else None
+        recorded_at = datetime.fromisoformat(temporal["system_recorded_at"].replace("Z", "+00:00"))
+        superseded_at = (
             datetime.fromisoformat(temporal["superseded_at"].replace("Z", "+00:00"))
+            if temporal.get("superseded_at") else None
+        )
     except (KeyError, AttributeError, TypeError, ValueError) as exc:
         raise BundleValidationError(f"{label} has invalid temporal values") from exc
+    if valid_to is not None and valid_to < valid_from:
+        raise BundleValidationError(f"{label} valid_to predates valid_from")
+    if superseded_at is not None:
+        if recorded_at.tzinfo is None or superseded_at.tzinfo is None:
+            raise BundleValidationError(f"{label} system timestamps must include a timezone")
+        if superseded_at < recorded_at:
+            raise BundleValidationError(f"{label} superseded_at predates system_recorded_at")
     if not isinstance(provenance.get("source_reference"), str) or not isinstance(
         provenance.get("verification_status"), str
     ):
