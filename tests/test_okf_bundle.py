@@ -69,3 +69,20 @@ def test_okf_rejects_unsupported_versions_and_invalid_json():
     bundle["version"] = "99.0"
     with pytest.raises(BundleValidationError, match="Unsupported bundle version"):
         validate_bundle(bundle)
+
+
+
+def test_okf_rejects_invalid_temporal_ordering():
+    kg, _ = build_catalog()
+    bundle = build_bundle(kg, "temporal-order-test", datetime(2026, 12, 14, tzinfo=UTC))
+    bundle["nodes"][0]["temporal"]["valid_to"] = "1900-01-01"
+    import hashlib
+    from dragdata.okf_bundle import _canonical
+
+    bundle.pop("integrity")
+    bundle["integrity"] = {
+        "algorithm": "sha256",
+        "content_sha256": hashlib.sha256(_canonical(bundle)).hexdigest(),
+    }
+    with pytest.raises(BundleValidationError, match="valid_to predates"):
+        validate_bundle(bundle)
