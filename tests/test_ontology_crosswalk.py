@@ -2,10 +2,9 @@ import json
 from pathlib import Path
 
 from dragdata.foundry_export import LINK_TYPES, OBJECT_TYPES
-from dragdata.foundry.ontology import load_ontology
 
 
-CROSSWALK_PATH = (
+ONTOLOGY_PATH = (\n    Path(__file__).resolve().parents[1]\n    / "src"\n    / "dragdata"\n    / "foundry"\n    / "ontology.json"\n)\n\nCROSSWALK_PATH = (
     Path(__file__).resolve().parents[1]
     / "src"
     / "dragdata"
@@ -36,7 +35,7 @@ def test_every_runtime_relationship_has_explicit_crosswalk_entry():
 
 def test_foundry_object_and_link_identifiers_exist_in_ontology_spec():
     crosswalk = _crosswalk()
-    spec = load_ontology()
+    spec = json.loads(ONTOLOGY_PATH.read_text(encoding="utf-8"))
     object_names = {item["apiName"] for item in spec["objectTypes"]}
     link_names = {item["apiName"] for item in spec["linkTypes"]}
     mapped_objects = {
