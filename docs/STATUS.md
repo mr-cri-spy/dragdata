@@ -193,3 +193,15 @@ No private taxpayer data was added. PR #12 was subsequently merged into `main`.
 - Scope is metadata-only. No IRS source bytes, taxpayer documents, private case values, credentials or external uploads are included.
 - This is a portable interchange implementation, not a replacement for RDF/OWL, hybrid RAG, source authorities or deterministic tax calculations. The SHA-256 digest is an integrity check, not a digital signature.
 - PR #14 is open as a draft. CI verification is pending; no merge or deployment has occurred.
+
+
+
+## OKF v0.3 schema contract — 2026-12-14
+
+- Published the Draft 2020-12 JSON Schema at `src/dragdata/schemas/okf-bundle-0.3.0.schema.json`.
+- Added schema-level tests for a generated synthetic bundle, unknown envelope fields, boolean tax years and the source-document exclusion invariant.
+- Added `jsonschema` as a development-only dependency and included the schema in package data.
+- Tightened runtime validation to reject boolean node tax years (Python booleans otherwise pass integer type checks).
+- Documented compatibility and validation boundaries: schema validation is structural; application validation still enforces graph semantics and SHA-256 integrity.
+- No production dependency, taxpayer data, source-document bytes, external upload, paid service or deployment was added.
+- This work is in a separate feature branch and requires CI before review/merge.
