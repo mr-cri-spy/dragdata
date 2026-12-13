@@ -170,7 +170,9 @@ def validate_bundle(bundle: dict[str, Any]) -> None:
             raise BundleValidationError(f"Duplicate version id: {item['version_id']}")
         version_ids.add(item["version_id"])
         logical_ids.add(item["node_id"])
-        if item.get("tax_year") is not None and not isinstance(item["tax_year"], int):
+        if item.get("tax_year") is not None and (
+            isinstance(item["tax_year"], bool) or not isinstance(item["tax_year"], int)
+        ):
             raise BundleValidationError("Node tax_year must be an integer or null")
         if not isinstance(item.get("properties", {}), dict):
             raise BundleValidationError("Node properties must be an object")

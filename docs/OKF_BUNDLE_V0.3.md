@@ -88,6 +88,27 @@ The current validator checks the envelope and graph-level integrity. It does not
 A valid bundle is therefore structurally portable, not automatically tax-approved or
 production-ready. Importers must retain the source provenance and verification status.
 
+## Published JSON Schema
+
+The machine-readable structural contract is packaged at
+`src/dragdata/schemas/okf-bundle-0.3.0.schema.json` and uses JSON Schema Draft 2020-12.
+It constrains the envelope, manifest, temporal fields, provenance, node/edge records and
+integrity block. Dynamic graph properties remain open objects by design.
+
+The schema is a structural contract, not a replacement for `validate_bundle()`: application
+validation additionally checks the digest, record counts, logical edge endpoints, unique
+version IDs and temporal ordering. Consumers should run both checks. The schema is included
+in built distributions as package data.
+
+Compatibility policy for v0.3:
+- Consumers must reject unknown major/minor format versions they do not support.
+- The 0.3.0 schema is strict about envelope and record fields; additive envelope changes
+  require a versioned schema update.
+- Dynamic `properties` payloads are extension points and must remain JSON objects.
+- A future incompatible structural change requires a new bundle version and schema ID.
+- Never treat schema validity or a matching digest as evidence that tax content is legally
+  correct or that a publisher is authenticated.
+
 ## Tests
 
 `tests/test_okf_bundle.py` covers:

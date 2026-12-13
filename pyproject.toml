@@ -11,13 +11,13 @@ requires-python = ">=3.11"
 dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "pydantic>=2.8,<3", "networkx>=3.3,<4", "rdflib>=7,<8", "pypdf>=5,<7", "pymupdf>=1.24.3"]
 
 [project.optional-dependencies]
-dev = ["pytest>=9.0.3,<10", "httpx>=0.27,<1", "ruff>=0.6,<1", "pyshacl>=0.25,<1"]
+dev = ["pytest>=9.0.3,<10", "httpx>=0.27,<1", "ruff>=0.6,<1", "pyshacl>=0.25,<1", "jsonschema>=4.22,<5"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-dragdata = ["static/*.html", "mappings/2025/*.json", "foundry/*.json", "ontology/*.ttl"]
+dragdata = ["static/*.html", "mappings/2025/*.json", "foundry/*.json", "ontology/*.ttl", "schemas/*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

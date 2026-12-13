@@ -86,3 +86,20 @@ def test_okf_rejects_invalid_temporal_ordering():
     }
     with pytest.raises(BundleValidationError, match="valid_to predates"):
         validate_bundle(bundle)
+
+
+
+def test_okf_rejects_boolean_node_tax_year():
+    kg, _ = build_catalog()
+    bundle = build_bundle(kg, "boolean-year-test", datetime(2026, 12, 14, tzinfo=UTC))
+    bundle["nodes"][0]["tax_year"] = True
+    import hashlib
+    from dragdata.okf_bundle import _canonical
+
+    bundle.pop("integrity")
+    bundle["integrity"] = {
+        "algorithm": "sha256",
+        "content_sha256": hashlib.sha256(_canonical(bundle)).hexdigest(),
+    }
+    with pytest.raises(BundleValidationError, match="Node tax_year"):
+        validate_bundle(bundle)
