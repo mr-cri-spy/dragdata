@@ -167,7 +167,7 @@ def test_calculation_catalogue_documentation_matches_temporal_catalogue_provenan
         if not line.startswith("| ") or line.startswith("|---"):
             continue
         columns = [column.strip() for column in line.strip("|").split("|")]
-        if len(columns) < 10 or columns[0] == "Calc":
+        if len(columns) < 9 or columns[0] == "Calc":
             continue
         calc_id, year, status = columns[0], int(columns[1]), columns[6]
         documented[(calc_id, year)] = status
