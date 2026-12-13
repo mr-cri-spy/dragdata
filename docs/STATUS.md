@@ -170,4 +170,13 @@ Draft [PR #12](https://github.com/mr-cri-spy/dragdata/pull/12) separates the cla
 
 CI run [#99](https://github.com/mr-cri-spy/dragdata/actions/runs/49040384111) reported 117 passed and one generated-dataset parity failure; the failure was traced to the initial patch changing the 2024 status as well. The correction now preserves 2024 provenance and marks every checked-in synthetic calculation-run row as illustrative. Quality run [#104](https://github.com/mr-cri-spy/dragdata/actions/runs/49040619588) completed successfully: **118 tests passed**, Foundry export regeneration completed, preflight returned READY_FOR_REVIEW, and static checks passed. One Starlette/httpx deprecation warning remains; it did not fail CI.
 
-No private taxpayer data was added. PR #12 is not merged. Main remains unchanged by this correction.
+No private taxpayer data was added. PR #12 was subsequently merged into `main`.
+
+
+## Post-merge verification — 2026-12-14
+
+- PR [#12](https://github.com/mr-cri-spy/dragdata/pull/12) is merged and closed.
+- Merge commit: [`0c627834b28622e2f8bdac6c2758e5d272963a4b`](https://github.com/mr-cri-spy/dragdata/commit/0c627834b28622e2f8bdac6c2758e5d272963a4b).
+- The push-triggered quality workflow for the merge commit completed successfully: [run #108](https://github.com/mr-cri-spy/dragdata/actions/runs/49156289992).
+- The PR #12 changes are now part of `main`; this resolves the earlier draft/pre-merge wording above. The dated audit history is retained for traceability.
+- Branch protection was not changed as part of this documentation correction. It remains a separate repository-settings action and must be configured with an appropriate required-check policy.
