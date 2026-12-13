@@ -151,3 +151,25 @@ def test_committed_foundry_datasets_pass_preflight_and_match_the_ontology():
     datasets = Path(__file__).parents[1] / "foundry" / "datasets"
     assert json.loads((datasets / "ontology.json").read_text(encoding="utf-8")) == ontology_spec()
     assert validate_export(datasets)["status"] == "READY_FOR_REVIEW"
+
+def test_calculation_catalogue_documentation_matches_temporal_catalogue_provenance():
+    """The human-readable catalogue must not drift from the executable source of truth."""
+    catalogue = Path(__file__).parents[1] / "docs" / "CALCULATION_CATALOGUE.md"
+    kg, _ = build_catalog()
+    expected = {
+        (node.node_id.removeprefix("calc:"), node.tax_year): node.provenance.verification_status
+        for node in kg.nodes
+        if node.kind == "Calculation" and node.tax_year is not None
+    }
+
+    documented = {}
+    for line in catalogue.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("| ") or line.startswith("|---"):
+            continue
+        columns = [column.strip() for column in line.strip("|").split("|")]
+        if len(columns) < 9 or columns[0] == "Calc":
+            continue
+        calc_id, year, status = columns[0], int(columns[1]), columns[6]
+        documented[(calc_id, year)] = status
+
+    assert documented == expected

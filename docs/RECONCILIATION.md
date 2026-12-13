@@ -32,3 +32,8 @@ The command prints only check names and PASS/REVIEW_REQUIRED. It does not print 
 ## Limits
 
 This validates only the two listed arithmetic reconciliations. It does not prove that the underlying W-2s are authentic, that every tax treatment is correct, or that the entire return is complete. The other source-to-output paths still require field-level mapping, IRS rule review and reconciliation.
+
+
+## Provenance boundary
+
+The private W-2 reconciliation described above is a separate local validation activity. Its outcome must not be used as the verification status of the general 2025 W-2 mapping or of synthetic calculation runs. Public IRS-source provenance and private sample reconciliation are distinct claims. Public synthetic exports use `illustrative_synthetic` for execution records and must not contain `private_reconciled`. No private values or identifiers are recorded here.

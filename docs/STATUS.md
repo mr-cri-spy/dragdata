@@ -156,3 +156,18 @@ Baseline on `main` at `247f3f9`: 93 tests and static checks passed; PRs #8, #9 a
 **Implemented and tested:** items above; 117 tests locally.
 **Demonstrated:** 11-step scripted run against a live local server; v2 browser panel (D3 served locally).
 **Not verified:** Docker image, Cloud Run, live Foundry, tax-domain review, the private 39-check result (not rerun; no private files were used).
+
+
+## Provenance separation — 2026-12-13 (PR #12)
+
+A follow-up audit found that 2025 W-2 calculation entries used `private_reconciled`, a status defined as checked against a supplied return. That status propagated into the public synthetic graph and synthetic calculation-run export. This is a provenance-labeling defect; the audit did not establish that private taxpayer values or documents were exported.
+
+Draft [PR #12](https://github.com/mr-cri-spy/dragdata/pull/12) separates the claims:
+- 2025 W-2 mapping/rule provenance uses `verified_irs_instructions`; 2024 retains `verified_irs_form`.
+- Every synthetic calculation-run row uses `illustrative_synthetic`, while source references and rule versions remain separate.
+- Public synthetic graph datasets contain no `private_reconciled` status.
+- Regression coverage checks generated and checked-in synthetic execution provenance.
+
+CI run [#99](https://github.com/mr-cri-spy/dragdata/actions/runs/49040384111) reported 117 passed and one generated-dataset parity failure; the failure was traced to the initial patch changing the 2024 status as well. The correction now preserves 2024 provenance and marks every checked-in synthetic calculation-run row as illustrative. Quality run [#104](https://github.com/mr-cri-spy/dragdata/actions/runs/49040619588) completed successfully: **118 tests passed**, Foundry export regeneration completed, preflight returned READY_FOR_REVIEW, and static checks passed. One Starlette/httpx deprecation warning remains; it did not fail CI.
+
+No private taxpayer data was added. PR #12 is not merged. Main remains unchanged by this correction.

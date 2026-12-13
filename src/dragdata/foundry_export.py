@@ -160,7 +160,8 @@ def calculation_run_rows(as_of: datetime | None = None) -> list[dict[str, Any]]:
         for r in res["runs"]:
             rows.append({"case_id": f"SYNTHETIC-MFJ-{year}", "as_of": instant.isoformat(),
                          "reproducibility_hash": res["reproducibility_hash"],
-                         **{k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in r.items()}})
+                         **{k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in r.items()},
+                         "verification_status": "illustrative_synthetic"})
     return rows
 
 
