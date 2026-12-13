@@ -1,0 +1,321 @@
+{
+  "crosswalk_version": "0.1.0",
+  "purpose": "Explicit, reviewable mapping between DragData runtime temporal graph semantics, the OKF bundle, RDF/Turtle, the OWL tax vocabulary and the Foundry export specification. A mapping records representation equivalence, not proof that every target platform artifact is deployed.",
+  "status_vocabulary": [
+    "implemented_runtime",
+    "implemented_vocabulary",
+    "foundry_specification_only",
+    "design_intent"
+  ],
+  "representations": {
+    "runtime_graph": {
+      "format": "DragData TemporalKnowledgeGraph",
+      "source": "src/dragdata/temporal_kg.py"
+    },
+    "okf_bundle": {
+      "format": "org.dragdata.okf-bundle",
+      "version": "0.3.0",
+      "source": "src/dragdata/okf_bundle.py"
+    },
+    "rdf": {
+      "format": "RDF graph with reified temporal arcs",
+      "namespace": "https://dragdata.mashnu.ai/ontology/temporal#",
+      "source": "src/dragdata/temporal_rdf.py"
+    },
+    "owl_vocabulary": {
+      "format": "OWL/Turtle",
+      "namespace": "https://dragdata.dev/ontology/tax#",
+      "source": "ontology/tax-core.ttl"
+    },
+    "foundry": {
+      "format": "Foundry ontology/export specification",
+      "source": "src/dragdata/foundry/ontology.json"
+    }
+  },
+  "node_kinds": [
+    {
+      "runtime_kind": "TaxYear",
+      "okf_kind": "TaxYear",
+      "foundry_object_type": "TaxYear",
+      "owl_class": "TaxYear",
+      "rdf_class": "dd:NodeVersion",
+      "status": "implemented_runtime",
+      "notes": "The RDF temporal serializer currently uses a generic NodeVersion class and preserves the domain kind as dd:kind."
+    },
+    {
+      "runtime_kind": "SourceField",
+      "okf_kind": "SourceField",
+      "foundry_object_type": "TaxField",
+      "owl_class": "FieldVersion",
+      "rdf_class": "dd:NodeVersion",
+      "status": "implemented_runtime",
+      "notes": "Foundry uses TaxField as the API object name; do not confuse it with the stable semantic FieldConcept."
+    },
+    {
+      "runtime_kind": "EvidenceItem",
+      "okf_kind": "EvidenceItem",
+      "foundry_object_type": "Evidence",
+      "owl_class": "EvidenceAssertion",
+      "rdf_class": "dd:NodeVersion",
+      "status": "implemented_runtime",
+      "notes": "EvidenceItem is the runtime evidence requirement/item; an actual extracted assertion needs source-document and page/field provenance."
+    },
+    {
+      "runtime_kind": "Parameter",
+      "okf_kind": "Parameter",
+      "foundry_object_type": "RuleParameter",
+      "owl_class": "TaxRuleVersion",
+      "rdf_class": "dd:NodeVersion",
+      "status": "implemented_runtime",
+      "notes": "Foundry export currently represents parameter-bearing TaxRule nodes as RuleParameter based on parameter_value."
+    },
+    {
+      "runtime_kind": "TaxRule",
+      "okf_kind": "TaxRule",
+      "foundry_object_type": "TaxRule",
+      "owl_class": "TaxRule",
+      "rdf_class": "dd:NodeVersion",
+      "status": "implemented_runtime",
+      "notes": "A TaxRule node with parameter_value is exported as RuleParameter; otherwise it remains TaxRule."
+    },
+    {
+      "runtime_kind": "Calculation",
+      "okf_kind": "Calculation",
+      "foundry_object_type": "Calculation",
+      "owl_class": "Calculation",
+      "rdf_class": "dd:NodeVersion",
+      "status": "implemented_runtime",
+      "notes": "CalculationRun is a separate execution record and is exported separately."
+    },
+    {
+      "runtime_kind": "OutputField",
+      "okf_kind": "OutputField",
+      "foundry_object_type": "OutputField",
+      "owl_class": "FieldVersion",
+      "rdf_class": "dd:NodeVersion",
+      "status": "implemented_runtime",
+      "notes": "The OWL starter vocabulary does not yet distinguish source and output FieldVersion subclasses; use role metadata until the vocabulary is refined."
+    }
+  ],
+  "foundry_specification_objects": [
+    {
+      "foundry_object_type": "TaxCase",
+      "owl_class": "TaxReturn",
+      "status": "foundry_specification_only"
+    },
+    {
+      "foundry_object_type": "TaxDocumentType",
+      "owl_class": "Form",
+      "status": "foundry_specification_only"
+    },
+    {
+      "foundry_object_type": "TaxForm",
+      "owl_class": "FormVersion",
+      "status": "foundry_specification_only"
+    },
+    {
+      "foundry_object_type": "TaxConcept",
+      "owl_class": "TaxConcept",
+      "status": "implemented_vocabulary"
+    },
+    {
+      "foundry_object_type": "RuleVersion",
+      "owl_class": "TaxRuleVersion",
+      "status": "implemented_vocabulary"
+    },
+    {
+      "foundry_object_type": "Dependency",
+      "owl_class": null,
+      "status": "foundry_specification_only",
+      "notes": "Reified edge-version object required because Foundry links cannot carry arbitrary edge properties."
+    },
+    {
+      "foundry_object_type": "ReconciliationResult",
+      "owl_class": "ValidationFinding",
+      "status": "foundry_specification_only"
+    }
+  ],
+  "relationships": [
+    {
+      "runtime_relationship": "INPUT_TO",
+      "okf_relationship": "INPUT_TO",
+      "foundry_link_type": "DEPENDS_ON",
+      "owl_property": "consumes",
+      "rdf_representation": "dd:Arc with dd:relationship=INPUT_TO",
+      "status": "implemented_runtime"
+    },
+    {
+      "runtime_relationship": "PRODUCES",
+      "okf_relationship": "PRODUCES",
+      "foundry_link_type": "CALCULATED_BY",
+      "owl_property": "produces",
+      "rdf_representation": "dd:Arc with dd:relationship=PRODUCES",
+      "status": "implemented_runtime"
+    },
+    {
+      "runtime_relationship": "MAPS_TO",
+      "okf_relationship": "MAPS_TO",
+      "foundry_link_type": "MAPS_TO",
+      "owl_property": "derivedFrom",
+      "rdf_representation": "dd:Arc with dd:relationship=MAPS_TO",
+      "status": "implemented_runtime"
+    },
+    {
+      "runtime_relationship": "GOVERNED_BY",
+      "okf_relationship": "GOVERNED_BY",
+      "foundry_link_type": "GOVERNED_BY",
+      "owl_property": "usesRuleVersion",
+      "rdf_representation": "dd:Arc with dd:relationship=GOVERNED_BY",
+      "status": "implemented_runtime"
+    },
+    {
+      "runtime_relationship": "VALID_FOR",
+      "okf_relationship": "VALID_FOR",
+      "foundry_link_type": "VALID_FOR",
+      "owl_property": "hasTaxYear",
+      "rdf_representation": "dd:Arc with dd:relationship=VALID_FOR",
+      "status": "implemented_runtime"
+    },
+    {
+      "runtime_relationship": null,
+      "okf_relationship": null,
+      "foundry_link_type": "CONTAINS_FIELD",
+      "owl_property": "containsField",
+      "rdf_representation": "not yet emitted by temporal_rdf serializer",
+      "status": "foundry_specification_only"
+    },
+    {
+      "runtime_relationship": null,
+      "okf_relationship": null,
+      "foundry_link_type": "DERIVED_FROM",
+      "owl_property": "derivedFrom",
+      "rdf_representation": "not yet emitted by temporal_rdf serializer",
+      "status": "foundry_specification_only"
+    },
+    {
+      "runtime_relationship": null,
+      "okf_relationship": null,
+      "foundry_link_type": "SUPPORTED_BY",
+      "owl_property": "supportedBy",
+      "rdf_representation": "not yet emitted by temporal_rdf serializer",
+      "status": "foundry_specification_only"
+    },
+    {
+      "runtime_relationship": null,
+      "okf_relationship": null,
+      "foundry_link_type": "EVIDENCED_BY",
+      "owl_property": "supportedBy",
+      "rdf_representation": "not yet emitted by temporal_rdf serializer",
+      "status": "foundry_specification_only"
+    },
+    {
+      "runtime_relationship": null,
+      "okf_relationship": null,
+      "foundry_link_type": "RECONCILED_AGAINST",
+      "owl_property": null,
+      "rdf_representation": "not yet emitted by temporal_rdf serializer",
+      "status": "foundry_specification_only"
+    }
+  ],
+  "temporal_fields": [
+    {
+      "semantic_field": "valid_from",
+      "runtime": "temporal.valid_from",
+      "okf": "temporal.valid_from",
+      "rdf": "dd:validFrom",
+      "foundry": "valid_from",
+      "owl": "tax:validFrom"
+    },
+    {
+      "semantic_field": "valid_to",
+      "runtime": "temporal.valid_to",
+      "okf": "temporal.valid_to",
+      "rdf": "dd:validTo",
+      "foundry": "valid_to",
+      "owl": "tax:validTo"
+    },
+    {
+      "semantic_field": "system_recorded_at",
+      "runtime": "temporal.system_recorded_at",
+      "okf": "temporal.system_recorded_at",
+      "rdf": "dd:systemRecordedAt",
+      "foundry": "system_recorded_at",
+      "owl": "tax:recordedAt"
+    },
+    {
+      "semantic_field": "superseded_at",
+      "runtime": "temporal.superseded_at",
+      "okf": "temporal.superseded_at",
+      "rdf": "dd:supersededAt",
+      "foundry": "superseded_at",
+      "owl": "tax:supersededAt"
+    }
+  ],
+  "provenance_fields": [
+    {
+      "semantic_field": "source_reference",
+      "runtime": "provenance.source_reference",
+      "okf": "provenance.source_reference",
+      "rdf": "dd:sourceReference",
+      "foundry": "source_reference",
+      "owl": "tax:sourceUri"
+    },
+    {
+      "semantic_field": "source_title",
+      "runtime": "provenance.source_title",
+      "okf": "provenance.source_title",
+      "rdf": "not currently serialized",
+      "foundry": "source_title",
+      "owl": null
+    },
+    {
+      "semantic_field": "source_publication_date",
+      "runtime": "provenance.source_publication_date",
+      "okf": "provenance.source_publication_date",
+      "rdf": "not currently serialized",
+      "foundry": "source_publication_date",
+      "owl": null
+    },
+    {
+      "semantic_field": "jurisdiction",
+      "runtime": "provenance.jurisdiction",
+      "okf": "provenance.jurisdiction",
+      "rdf": "dd:jurisdiction",
+      "foundry": "jurisdiction",
+      "owl": null
+    },
+    {
+      "semantic_field": "confidence",
+      "runtime": "provenance.confidence",
+      "okf": "provenance.confidence",
+      "rdf": "not currently serialized",
+      "foundry": "confidence",
+      "owl": "tax:confidence"
+    },
+    {
+      "semantic_field": "verification_status",
+      "runtime": "provenance.verification_status",
+      "okf": "provenance.verification_status",
+      "rdf": "dd:verificationStatus",
+      "foundry": "verification_status",
+      "owl": "tax:reviewStatus"
+    },
+    {
+      "semantic_field": "note",
+      "runtime": "provenance.note",
+      "okf": "provenance.note",
+      "rdf": "not currently serialized",
+      "foundry": "properties_json or typed properties",
+      "owl": null
+    }
+  ],
+  "invariants": [
+    "The runtime TemporalKnowledgeGraph is the source of truth for the currently implemented calculation graph.",
+    "OKF serializes runtime node kinds and relationship names; it does not create new tax-domain semantics.",
+    "RDF temporal serialization uses generic NodeVersion and Arc resources; the OWL tax vocabulary is a separate starter vocabulary and is not yet a one-to-one projection.",
+    "Foundry ontology JSON is a deployment specification/export contract only. No live Foundry tenant or deployed ontology is asserted.",
+    "Foundry object and link names are API identifiers; crosswalk mappings must be explicit and must not be inferred from display labels.",
+    "A missing mapping is a blocked interoperability condition, not permission to silently drop a node, edge, temporal field or provenance value.",
+    "No private taxpayer values or source-document bytes may be added to cross-platform interoperability fixtures."
+  ]
+}
