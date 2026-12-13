@@ -34,7 +34,7 @@ def test_okf_v03_schema_rejects_unknown_top_level_fields():
     bundle = build_bundle(kg, bundle_id="schema-extra-field-test")
     bundle["unexpected"] = "not part of the contract"
     errors = list(_schema().iter_errors(bundle))
-    assert any(list(error.path) == ["unexpected"] for error in errors)
+    assert any(error.validator == "additionalProperties" and "unexpected" in error.message for error in errors)
 
 
 def test_okf_v03_schema_rejects_boolean_tax_year():
@@ -42,7 +42,7 @@ def test_okf_v03_schema_rejects_boolean_tax_year():
     bundle = build_bundle(kg, bundle_id="schema-bool-year-test")
     bundle["nodes"][0]["tax_year"] = True
     errors = list(_schema().iter_errors(bundle))
-    assert any("tax_year" in error.message for error in errors)
+    assert any(error.validator == "type" and list(error.path)[-1:] == ["tax_year"] for error in errors)
 
 
 def test_okf_v03_schema_rejects_included_source_documents():
