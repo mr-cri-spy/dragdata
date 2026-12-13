@@ -180,3 +180,16 @@ No private taxpayer data was added. PR #12 was subsequently merged into `main`.
 - The push-triggered quality workflow for the merge commit completed successfully: [run #108](https://github.com/mr-cri-spy/dragdata/actions/runs/49156289992).
 - The PR #12 changes are now part of `main`; this resolves the earlier draft/pre-merge wording above. The dated audit history is retained for traceability.
 - Branch protection was not changed as part of this documentation correction. It remains a separate repository-settings action and must be configured with an appropriate required-check policy.
+
+
+
+## OKF v0.3 portable bundle — 2026-12-14 (PR #14)
+
+- Added `src/dragdata/okf_bundle.py`: versioned JSON envelope for temporal node/edge metadata, tax years, provenance, rule references, conditions and graph properties.
+- Added canonical UTF-8 JSON serialization, SHA-256 content-integrity validation, verified loading and round-trip import into the existing in-memory temporal graph.
+- Validation rejects unsupported versions, count mismatches, malformed temporal values, invalid temporal ordering, unresolved edge endpoints, duplicate version IDs, invalid provenance confidence and content tampering.
+- Added synthetic-only tests for 2024/2025 round-trip, node history preservation, deterministic serialization, tamper detection, endpoint validation, unsupported versions and invalid temporal intervals.
+- Added `docs/OKF_BUNDLE_V0.3.md` and README capability summary.
+- Scope is metadata-only. No IRS source bytes, taxpayer documents, private case values, credentials or external uploads are included.
+- This is a portable interchange implementation, not a replacement for RDF/OWL, hybrid RAG, source authorities or deterministic tax calculations. The SHA-256 digest is an integrity check, not a digital signature.
+- PR #14 is open as a draft. CI verification is pending; no merge or deployment has occurred.

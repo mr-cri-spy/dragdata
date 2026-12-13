@@ -10,7 +10,7 @@ The interactive demo has two views: a sanitised 2025 package map with input docu
 
 The first private reconciliation slice also checks two real source-to-output paths from the supplied sample: W-2 box 1 totals to Form 1040 line 1a, and W-2 box 2 withholding totals to Form 1040 line 25a. Both checks reconciled. No taxpayer values or source PDFs are included in the repository.
 
-## v0.2 highlights
+## v0.3 highlights\n\n- **Portable OKF knowledge bundle.** The versioned JSON interchange layer preserves temporal node/edge versions, provenance, rule references and graph properties with canonical serialization, SHA-256 integrity validation and round-trip import. It carries metadata only; no source-document bytes or taxpayer documents. See [OKF bundle v0.3](docs/OKF_BUNDLE_V0.3.md).\n\n## v0.2 highlights
 
 - **Time on nodes and arcs.** Every node version and every relationship version carries valid time, system time, rule version and an IRS citation. This makes it possible to ask *"which outputs depend on W-2 box 1 in 2025, through which calculations, under which rules?"* and to get the 2024 answer and the diff. See [docs/KG_STRATEGY.md](docs/KG_STRATEGY.md) and [docs/TAX_YEAR_COMPARISON.md](docs/TAX_YEAR_COMPARISON.md).
 - **Unknown is not zero.** Missing evidence blocks downstream lines and names the root cause.
