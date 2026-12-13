@@ -205,3 +205,15 @@ No private taxpayer data was added. PR #12 was subsequently merged into `main`.
 - Documented compatibility and validation boundaries: schema validation is structural; application validation still enforces graph semantics and SHA-256 integrity.
 - No production dependency, taxpayer data, source-document bytes, external upload, paid service or deployment was added.
 - This work is in a separate feature branch and requires CI before review/merge.
+
+
+
+## Ontology interoperability crosswalk — 2026-12-14
+
+- Added `src/dragdata/mappings/ontology-crosswalk-v0.1.json` to map runtime graph kinds and relationships across OKF, RDF, OWL and Foundry.
+- Explicitly distinguished implemented runtime mappings from Foundry specification-only objects and links.
+- Documented current semantic gaps: generic RDF NodeVersion/Arc serialization, missing RDF provenance fields, incomplete OWL class/property coverage, and no Fabric-specific adapter.
+- Added tests to guard runtime node/relationship coverage, Foundry API identifier validity and temporal/provenance mapping completeness.
+- Packaged the crosswalk JSON in distributions.
+- No live Foundry/Fabric deployment, benchmark, private taxpayer data or external upload was performed.
+- This work is in a separate branch based on the OKF schema PR; CI is pending.
