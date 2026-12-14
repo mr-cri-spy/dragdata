@@ -331,6 +331,8 @@ def _write(path: Path, rows: list[dict[str, Any]]) -> None:
 
 def export(out_dir: Path, as_of: datetime | None = None) -> dict[str, int]:
     kg, _ = build_catalog()
+    # Evaluate the runs first: a rejected as_of must leave an existing export untouched.
+    runs = calculation_run_rows(as_of or knowledge_instant(kg))
     counts: dict[str, int] = {}
     for stale in out_dir.glob("objects_*.csv") if out_dir.exists() else []:
         stale.unlink()  # full rebuild: no dataset from an earlier export survives
@@ -346,7 +348,6 @@ def export(out_dir: Path, as_of: datetime | None = None) -> dict[str, int]:
     deps = dependency_rows(kg)
     _write(out_dir / "objects_Dependency.csv", deps)
     counts["objects_Dependency"] = len(deps)
-    runs = calculation_run_rows(as_of or knowledge_instant(kg))
     _write(out_dir / "calculation_runs_synthetic.csv", runs)
     counts["calculation_runs_synthetic"] = len(runs)
     run_objs = calculation_run_objects(runs)

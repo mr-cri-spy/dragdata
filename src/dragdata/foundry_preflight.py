@@ -36,9 +36,10 @@ def _read_csv(path: Path) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def _date(value: str) -> date | None:
+    """A complete ISO date, or None when empty (an open interval end)."""
     if not value:
         return None
-    return date.fromisoformat(value[:10])
+    return date.fromisoformat(value)
 
 
 def _timestamp(value: str) -> datetime:

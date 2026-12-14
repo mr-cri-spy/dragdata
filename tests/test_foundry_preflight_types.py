@@ -112,3 +112,13 @@ def test_publication_date_is_text_in_every_object_type_as_in_the_shacl_shape():
     assert types == {"string"}
     shapes = (ROOT / "src" / "dragdata" / "ontology" / "temporal-shapes.ttl").read_text(encoding="utf-8")
     assert "sh:path dd:sourcePublicationDate ; sh:maxCount 1 ; sh:datatype xsd:string" in shapes
+
+
+@pytest.mark.parametrize("column", ["valid_from", "valid_to"])
+def test_link_dates_must_be_complete_iso_dates(tmp_path, column):
+    export(tmp_path)
+    path = tmp_path / "links.csv"
+    fields, rows = _rows(path)
+    rows[0][column] = "2024-01-01garbage"
+    _rewrite(path, fields, rows)
+    assert "invalid_temporal_date" in _codes(validate_export(tmp_path))
