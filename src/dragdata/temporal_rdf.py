@@ -59,8 +59,13 @@ def _common(g: Graph, s: URIRef, t, p) -> None:
     _date(g, s, DD.validTo, t.valid_to)
     _date(g, s, DD.systemRecordedAt, t.system_recorded_at)
     _date(g, s, DD.supersededAt, t.superseded_at)
+    g.add((s, DD.sourceTitle, Literal(p.source_title)))
+    if p.source_publication_date is not None:
+        g.add((s, DD.sourcePublicationDate, Literal(p.source_publication_date)))
     g.add((s, DD.jurisdiction, Literal(p.jurisdiction)))
+    g.add((s, DD.confidence, Literal(p.confidence, datatype=XSD.decimal)))
     g.add((s, DD.verificationStatus, Literal(p.verification_status)))
+    g.add((s, DD.note, Literal(p.note)))
     if p.source_reference:
         g.add((s, DD.sourceReference, Literal(p.source_reference, datatype=XSD.anyURI)))
 
