@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from rdflib import RDF, XSD, Graph, Literal, Namespace, URIRef
 
-from .temporal_kg import EdgeVersion, NodeVersion, TemporalKnowledgeGraph
+from .temporal_kg import EdgeVersion, NodeVersion, Temporal, TemporalKnowledgeGraph
 
 DD = Namespace("https://dragdata.mashnu.ai/ontology/temporal#")
 TAX = Namespace("https://dragdata.dev/ontology/tax#")
@@ -52,32 +52,49 @@ def _date(g: Graph, s: URIRef, p: URIRef, v) -> None:
         g.add((s, p, Literal(value, datatype=XSD.date if len(value) == 10 else XSD.dateTime)))
 
 
-def _endpoint_version(
+def _intersect(a, b) -> Temporal | None:
+    """Shared bitemporal scope of two scopes, or None if they never coincide.
+
+    Valid time is a closed date interval (``valid_to`` is inclusive, as in
+    ``Temporal.valid_for_year``); system time is half-open ``[recorded, superseded)``,
+    as in ``Temporal.known_at``. ``None`` means open-ended.
+    """
+    def lower_of(x, y):
+        return y if x is None else x if y is None else min(x, y)
+
+    valid_from = max(a.valid_from, b.valid_from)
+    valid_to = lower_of(a.valid_to, b.valid_to)
+    recorded = max(a.system_recorded_at, b.system_recorded_at)
+    superseded = lower_of(a.superseded_at, b.superseded_at)
+    if valid_to is not None and valid_from > valid_to:
+        return None
+    if superseded is not None and recorded >= superseded:
+        return None
+    return Temporal(valid_from, valid_to, recorded, superseded)
+
+
+def _endpoint_versions(
     versions: dict[str, list[NodeVersion]], logical_id: str, edge: EdgeVersion
-) -> NodeVersion:
-    """Resolve an edge endpoint to the node version whose temporal scope contains the arc."""
-    candidates = []
-    for node in versions.get(logical_id, []):
-        if node.temporal.valid_from > edge.temporal.valid_from:
-            continue
-        if node.temporal.valid_to is not None and (
-            edge.temporal.valid_to is None or node.temporal.valid_to < edge.temporal.valid_to
-        ):
-            continue
-        if node.temporal.system_recorded_at > edge.temporal.system_recorded_at:
-            continue
-        if node.temporal.superseded_at is not None and (
-            edge.temporal.superseded_at is None
-            or node.temporal.superseded_at < edge.temporal.superseded_at
-        ):
-            continue
-        candidates.append(node)
-    if not candidates:
+) -> list[NodeVersion]:
+    """Every node version whose bitemporal scope overlaps the arc's scope.
+
+    An arc can outlive one version of its endpoint: when a node is corrected
+    with ``supersede()`` the arc is still asserted while first the original and
+    then the corrected version is current. Both are returned, so neither the
+    historical nor the corrected state loses its relationship. No overlap at
+    all means the arc points at nothing that was ever true with it, and the
+    export fails closed.
+    """
+    matches = sorted(
+        (node for node in versions.get(logical_id, []) if _intersect(node.temporal, edge.temporal)),
+        key=lambda node: (node.temporal.system_recorded_at, node.version_id),
+    )
+    if not matches:
         raise ValueError(
             f"No temporally compatible node version for edge endpoint {logical_id!r} "
             f"on edge {edge.version_id!r}"
         )
-    return max(candidates, key=lambda item: item.temporal.system_recorded_at)
+    return matches
 
 
 def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
@@ -123,12 +140,29 @@ def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
             raise ValueError(
                 f"No OWL object-property mapping for runtime relationship {e.relationship!r}"
             ) from exc
-        source = _endpoint_version(versions, e.source, e)
-        target = _endpoint_version(versions, e.target, e)
-        subject, obj = (_uri(target.version_id), _uri(source.version_id)) if inverse else (
-            _uri(source.version_id), _uri(target.version_id)
-        )
-        g.add((subject, TAX[property_name], obj))
+        sources = _endpoint_versions(versions, e.source, e)
+        targets = _endpoint_versions(versions, e.target, e)
+        # Link the arc to the exact versions it was projected onto, so every
+        # direct OWL triple can be traced back to its authoritative arc.
+        for node in sources:
+            g.add((s, DD.fromVersion, _uri(node.version_id)))
+        for node in targets:
+            g.add((s, DD.toVersion, _uri(node.version_id)))
+        projected = 0
+        for source in sources:
+            for target in targets:
+                shared = _intersect(source.temporal, target.temporal)
+                if shared is None or _intersect(shared, e.temporal) is None:
+                    continue
+                projected += 1
+                pair = (_uri(target.version_id), _uri(source.version_id)) if inverse else (
+                    _uri(source.version_id), _uri(target.version_id)
+                )
+                g.add((pair[0], TAX[property_name], pair[1]))
+        if not projected:
+            raise ValueError(
+                f"Edge {e.version_id!r}: no source and target versions were true at the same time"
+            )
     return g
 
 

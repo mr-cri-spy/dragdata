@@ -330,6 +330,6 @@
     "A missing mapping is a blocked interoperability condition, not permission to silently drop a node, edge, temporal field or provenance value.",
     "No private taxpayer values or source-document bytes may be added to cross-platform interoperability fixtures.",
     "Every runtime relationship is projected both as a provenance-bearing dd:Arc and as an explicit OWL object-property triple; missing mappings fail closed.",
-    "Direct OWL triples do not themselves carry temporal or provenance metadata; query the corresponding dd:Arc for those fields."
+    "Direct OWL triples do not themselves carry temporal or provenance metadata; query the corresponding dd:Arc for those fields. Each dd:Arc names the node versions it was projected onto with dd:fromVersion and dd:toVersion; after a correction an arc links every endpoint version whose bitemporal scope overlaps its own."
   ]
 }

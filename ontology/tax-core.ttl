@@ -27,7 +27,9 @@ tax:containsField a owl:ObjectProperty ; rdfs:domain tax:FormVersion ; rdfs:rang
 tax:representsConcept a owl:ObjectProperty ; rdfs:domain tax:FieldVersion ; rdfs:range tax:TaxConcept .
 tax:derivedFrom a owl:ObjectProperty ; rdfs:domain tax:FieldVersion ; rdfs:range tax:FieldVersion .
 tax:usesRuleVersion a owl:ObjectProperty ; rdfs:domain tax:Calculation ; rdfs:range tax:TaxRuleVersion .
-tax:consumes a owl:ObjectProperty ; rdfs:domain tax:Calculation ; rdfs:range tax:FieldVersion .
+# A calculation consumes field values, evidence assertions and rule parameters.
+tax:consumes a owl:ObjectProperty ; rdfs:domain tax:Calculation ;
+  rdfs:range [ a owl:Class ; owl:unionOf ( tax:FieldVersion tax:EvidenceAssertion tax:RuleParameter ) ] .
 tax:produces a owl:ObjectProperty ; rdfs:domain tax:Calculation ; rdfs:range tax:FieldVersion .
 tax:mapsTo a owl:ObjectProperty ; rdfs:domain tax:FieldVersion ; rdfs:range tax:FieldVersion .
 tax:validFor a owl:ObjectProperty ; rdfs:domain owl:Thing ; rdfs:range tax:TaxYear .
