@@ -2,6 +2,8 @@
 
 Start with `uvicorn dragdata.api:app`; interactive schemas are at `/docs`. The API has **no authentication**: bind it to `127.0.0.1` and send synthetic data only.
 
+Request bodies larger than 64 KiB are refused with HTTP 413 before they are read into memory; set `DRAGDATA_MAX_BODY_BYTES` to change the cap. The largest valid body (50 synthetic documents) is a few kilobytes.
+
 | Method and path | Purpose | Main errors |
 |---|---|---|
 | `GET /health` | Liveness | |
@@ -11,7 +13,7 @@ Start with `uvicorn dragdata.api:app`; interactive schemas are at `/docs`. The A
 | `GET /v2/resolve-line?form&line&tax_year` | Printed line to logical field (empty list if none) | |
 | `GET /v2/history/{id}` | All node versions of a logical id | 404 |
 | `GET /v2/calculate/synthetic?tax_year&drop&as_of` | Built-in synthetic MFJ case | 422 unknown `drop` id or no rules at `as_of` |
-| `POST /v2/calculate/evidence` | Submit synthetic documents and calculate (stateless) | 422 invalid request |
+| `POST /v2/calculate/evidence` | Submit synthetic documents and calculate (stateless) | 413 body over the cap; 422 invalid request |
 | `GET /v2/demo/correction-replay` | Same facts at two knowledge times (record times simulated) | |
 | `GET /v2/foundry/ontology` | Ontology specification | |
 | `GET /rules/versions`, `GET /rules/select`, `POST /demo/wage-aggregation` | v1 wage demo | 422 |

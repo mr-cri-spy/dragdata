@@ -12,12 +12,15 @@ from pydantic import BaseModel, Field
 
 from .engine import aggregate_wages, demo_rule_catalog, select_rule
 from .graph import build_2025_package_map, build_demo_graph
+from .request_limits import BodySizeLimitMiddleware, max_body_bytes_from_env
 
 app = FastAPI(
     title="DragData Tax Knowledge Graph",
     version="0.1.0",
     description="Time-aware, explainable tax graph demonstrator using synthetic data only.",
 )
+# Refuse oversized bodies before they are buffered (default 64 KiB; DRAGDATA_MAX_BODY_BYTES).
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes_from_env())
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
 # Finite and bounded: NaN/Infinity would otherwise surface as `null` results.
