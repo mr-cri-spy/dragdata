@@ -6,7 +6,7 @@
 
 ## 1. Bottom line
 
-DragData is a working, test-backed temporal tax knowledge-graph demonstrator. Its documented reviewer journey reproduces from a fresh clone and on the live synthetic demo. It is **not** production-ready: tax-domain review, Foundry deployment, production security controls, an OS-level image scan and an owner decision on one privacy item in Git history are still open.
+DragData is a working, test-backed temporal tax knowledge-graph demonstrator. Its documented reviewer journey reproduces from a fresh clone and on the live synthetic demo. It is **not** production-ready: tax-domain review, Foundry deployment, production security controls, decisions on base-image vulnerabilities that have no published fix, and an owner decision on one privacy item in Git history are still open.
 
 This evaluation found five engineering defects or gaps. Each is fixed in its own open pull request with green CI. None of these PRs has been merged or deployed, so the live demo still runs the baseline code.
 
@@ -29,7 +29,7 @@ A free Render instance sleeps after 15 minutes without traffic; the first reques
 | Baseline CI | [run 49293712546](https://github.com/mr-cri-spy/dragdata/actions/runs/49293712546): 161 passed, Foundry preflight `READY_FOR_REVIEW`, Ruff passed |
 | Live demo build | Render service `dragdata-demo-5b2y` (separate free "DragData Demo" workspace, Singapore). Deploy `dep-dcfuuregekts73eg7f9g` of commit `0b38fa95ef29da7417fdf67f07ed2e5f52f82449` on `deploy/render-free-demo`, whose tree is **identical** to the `main` baseline (`73a61f40…`). |
 | Live demo base image | `python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34` |
-| PR heads at the time of writing | #33 `26e69470`, #34 `9497007e`, #35 `4364da04`, #36 `4547d2a4`, #32 `451d6081` |
+| PR heads at the time of writing | #33 `26e69470`, #34 `9497007e`, #35 `a7e964ea`, #36 `4547d2a4`, #32 `451d6081` |
 
 ## 4. Results
 
@@ -49,7 +49,7 @@ Legend: **PASS** verified with evidence · **FAIL** verified defect · **BLOCKED
 
 Informational, not CI gates: the default Ruff rule set reports 81 style findings and `ruff format --check` would reformat 39 files.
 
-### 4.2 Live synthetic demo (checked 14 Dec 2026, ~14:00–14:06 UTC)
+### 4.2 Live synthetic demo (checked 14 Dec 2026, ~14:00–14:48 UTC)
 
 | Check | Result | Observed |
 |---|---|---|
@@ -66,7 +66,9 @@ Informational, not CI gates: the default Ruff rule set reports 81 style findings
 | Evidence trace, missing evidence | PASS | Taxable income `BLOCKED`, value `null` — [screenshot](evidence/2026-12-14/render-08-trace-taxable-income-blocked.png) |
 | Negative cases | PASS | Mistyped `drop` id → 422; `as_of` before any knowledge → 422 |
 | Browser UI | PASS | 2025 package map renders — [screenshot](evidence/2026-12-14/render-00-browser-ui.jpg) |
-| `/v2/history`, `/v2/foundry/ontology`, unknown-output 404 on the live demo | NOT TESTED live | Passed locally on the identical tree; the browser connection dropped before the live check |
+| History of W-2 box 1 | PASS | One version valid 2024–2025, recorded 2026-12-11T12:00Z, `verified_irs_form`, irs.gov source |
+| Foundry ontology endpoint | PASS | Status "SPECIFICATION — not deployed. No Foundry tenant is available to this project." |
+| Evidence trace, unknown output | PASS | 404, `'out:1040:not-a-field' is not an output of this run` — [screenshot](evidence/2026-12-14/render-09-trace-unknown-output-404.png). OpenAPI does not declare the 404 response (minor documentation gap) |
 | Foundry export and preflight | PASS (CI and local) | Not served by the API; regenerated and preflighted in every CI run and locally |
 
 ### 4.3 Quality and security gates
@@ -76,9 +78,10 @@ Informational, not CI gates: the default Ruff rule set reports 81 style findings
 | Unit and integration tests | PASS | Baseline 161; with #33–#36 merged together locally: 201 passed |
 | Static checks (CI selection) | PASS | Baseline and every PR |
 | Dependency audit, Python | PASS | `pip-audit`, PyPI advisories, 55 pinned packages: no known vulnerabilities. In CI (#35) the PyPI and OSV services both report none |
-| Docker build | PASS | Built on Render for the live demo; built and smoke-tested in #35 CI ([run 49309387715](https://github.com/mr-cri-spy/dragdata/actions/runs/49309387715)): non-root UID 10001, read-only filesystem, all capabilities dropped, `HEALTHCHECK` healthy |
+| Docker build | PASS | Built on Render for the live demo. Built and smoke-tested in #35 CI ([run 49314964872](https://github.com/mr-cri-spy/dragdata/actions/runs/49314964872)): non-root UID 10001, read-only filesystem, all capabilities dropped, `HEALTHCHECK` healthy, pip absent from the runtime image |
 | Image vulnerability scan, Python packages | FAIL → fixed in #35 | First run ([49308534540](https://github.com/mr-cri-spy/dragdata/actions/runs/49308534540)) found 15 advisories in the base image's bundled pip 24.0 and setuptools 79.0.1. After the Dockerfile upgrade: no known vulnerabilities |
-| Image vulnerability scan, OS packages | BLOCKED | Needs approval to run a third-party scanner (for example Trivy). The OS package inventory is uploaded by #35 for scanning |
+| Image vulnerability scan, OS and bundled packages | FAIL → fixed in #35 | Trivy v0.77.0, owner-approved and checksum-verified, in CI. The first scan ([49313160394](https://github.com/mr-cri-spy/dragdata/actions/runs/49313160394)) found 10 fixable HIGH findings: 9 in Debian glibc, OpenSSL and zstd, and 1 for setuptools 70.3.0 declared in pip's bundled SBOM. Fixed by applying Debian security updates and removing pip from the runtime image, with no suppression. Final scan ([49314964872](https://github.com/mr-cri-spy/dragdata/actions/runs/49314964872)): **0 CRITICAL; 0 findings with a fix at any severity** |
+| Unfixed base-image findings | Owner decision | 47 HIGH, 59 MEDIUM, 68 LOW and 16 UNKNOWN Debian findings have no published fix. Full Trivy JSON is in the #35 `dragdata-image-inventory` artifact |
 | Request-size abuse | FAIL → fixed in #33 | A 200 MB JSON body was accepted (HTTP 200) and raised server memory from ~75 MB to ~690 MB, above the 512 MB free instance. After the fix: 413 in ~10 ms, no memory growth |
 | Rate limiting, headers, log redaction | Not on `main` → added in #34 | Live uvicorn check: 60 × 200 then 429s; `/health` still 200; no query strings in access logs |
 | Penetration test, threat model | NOT TESTED | Requires an independent assessor |
@@ -94,7 +97,7 @@ Informational, not CI gates: the default Ruff rule set reports 81 style findings
 | Tenant isolation | Not applicable: stateless, no stored data | — | Tenant-isolated design before any stored evidence |
 | Persistence, retention, deletion | Application stores nothing; Render keeps platform request logs | — | Encrypted durable store, retention schedule, verified deletion, subject-rights workflow |
 | Secret management | No application secrets; GCP workflow uses OIDC federation | Key digests only, no plaintext keys (#34) | Managed secret store and rotation |
-| Browser and CI supply chain | D3 from a floating tag without integrity; actions on major tags | D3 pinned with SRI; actions pinned to SHAs; read-only CI token (#34, #35) | Content-Security-Policy for HTML pages; branch protection with required checks |
+| Browser, CI and image supply chain | D3 from a floating tag without integrity; actions on major tags; image not scanned | D3 pinned with SRI; actions pinned to SHAs; read-only CI token; Trivy gate; Debian security updates and no pip in the runtime image (#34, #35) | Content-Security-Policy for HTML pages; branch protection with required checks |
 
 ## 6. Git history privacy review
 
@@ -122,7 +125,7 @@ This plan needs the owner's written approval before it starts.
 | # | Blocker | Owner | Evidence required |
 |---|---|---|---|
 | 1 | Possible sample-derived values in test history | Repository owner | A private, dated record of the local comparison; if positive, approval and verification of the plan above |
-| 2 | OS-level image vulnerability scan | Owner approval | Scanner report for the release image digest, with accepted exceptions and owners |
+| 2 | Base-image vulnerabilities with no published fix (47 HIGH, 59 MEDIUM, 68 LOW, 16 UNKNOWN) | Owner | Recorded accepted exceptions with owners and review dates, or a move to a smaller base image; re-scan of the release image digest |
 | 3 | Merge and redeploy | Owner | Merged commit SHA, green CI on it, and the live demo redeployed from it (today it runs the baseline, without #33–#36) |
 | 4 | Branch protection and required checks | Repository admin | Protected `main` requiring the `test`, `dependency-audit` and `container` checks |
 | 5 | Form 8949 date discrepancy ([issue #5](https://github.com/mr-cri-spy/dragdata/issues/5)) | Owner with private sources | Private source-level decision; unchanged by this work |

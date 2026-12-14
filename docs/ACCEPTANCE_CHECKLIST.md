@@ -128,7 +128,7 @@ Evaluated baseline: `main` at `19894738e069849200676f7af6aa43e2809d2ef0`. Detail
 - *All-refs review:* the automated review covered 62 refs (31 branches, 30 PR head refs, 1 PR merge ref; no tags, releases or wiki), 257 commits and 379 file versions. It found no credentials, keys, tokens, connection strings, SSN/EIN/ITIN shapes, card or account numbers, contact details, PDFs, spreadsheets, archives, manifests or `.env` files. Push events show no force-pushes and no orphaned commits. **Still open:** historical test values that later commits replaced need the owner's local comparison against the private package. The affected object IDs were reported privately.
 - *Release tree:* no private PDFs, manifests, credentials or connection strings are on `main`. The sample-derived-value question above also applies to the current test suite.
 - *CI on the exact commit:* baseline `main` run [49293712546](https://github.com/mr-cri-spy/dragdata/actions/runs/49293712546) passed. No release commit exists yet.
-- *Dependency and image vulnerabilities:* the resolved Python dependencies have no known vulnerabilities (PyPI and OSV advisories). The image's Python packages had 15 advisories in the base image's pip and setuptools; PR #35 fixes them and re-audits clean. OS packages have not been scanned, which needs approval to use a third-party scanner. No accepted exceptions or remediation owners are recorded yet.
+- *Dependency and image vulnerabilities:* the resolved Python dependencies have no known vulnerabilities (PyPI and OSV advisories). PR #35 scans the image with `pip-audit` and Trivy. It fixed 15 pip/setuptools advisories and 10 fixable HIGH Trivy findings, leaving 0 CRITICAL and nothing fixable. 47 HIGH, 59 MEDIUM, 68 LOW and 16 UNKNOWN Debian findings have no published fix. No accepted exceptions or remediation owners are recorded yet.
 - *Release tag, changelog, rollback point, access policy:* not started. `main` has no branch protection.
 
 **Section 7 — production security and operations**
@@ -143,9 +143,9 @@ This is narrower than the production gates above, which remain open.
 - [x] Test suite and CI static checks pass — locally and in baseline CI
 - [x] Synthetic export regenerates and passes preflight — `READY_FOR_REVIEW`, 16/16 object datasets
 - [x] API starts and the scripted journey passes — 11/11 on `main`; 15/15 with the evidence-trace steps in PR #36
-- [x] Live synthetic demo reproduces the journey — health, docs, years, calculation, missing-evidence blocking, comparison, correction replay, lineage, printed-line resolution, SUPPORTED and BLOCKED traces, negative cases (history and ontology endpoints checked locally only)
+- [x] Live synthetic demo reproduces the journey — health, docs, years, calculation, missing-evidence blocking, comparison, correction replay, lineage, printed-line resolution, history, Foundry ontology status, SUPPORTED and BLOCKED traces, negative cases
 - [x] Container builds and runs as a non-root user with a healthy `HEALTHCHECK` — PR #35 CI
-- [ ] OS-level container image vulnerability scan — needs approval
+- [x] Container image vulnerability scan — Trivy in PR #35: 0 CRITICAL, nothing fixable; exceptions for findings with no fix still to be recorded
 - [ ] Repository privacy review closed — owner comparison pending
 - [ ] Qualified tax-domain review
 - [ ] Reviewer has reproduced the demo themselves

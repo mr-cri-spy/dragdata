@@ -14,10 +14,10 @@ This section supersedes the morning snapshot below. Full evidence, screenshots a
 - **Open PRs from this verification** (CI green, not merged, not deployed):
   - [#33](https://github.com/mr-cri-spy/dragdata/pull/33): request-body cap. A 200 MB body previously raised server memory to ~690 MB.
   - [#34](https://github.com/mr-cri-spy/dragdata/pull/34): security headers, rate limit, optional API-key gate, log redaction, D3 with SRI.
-  - [#35](https://github.com/mr-cri-spy/dragdata/pull/35): least-privilege, SHA-pinned CI; dependency and container jobs; fixes 15 advisories in the image's pip/setuptools.
+  - [#35](https://github.com/mr-cri-spy/dragdata/pull/35): least-privilege, SHA-pinned CI; dependency and container jobs with a Trivy gate; image fixes (pip/setuptools advisories, Debian security updates, pip removed at runtime).
   - [#36](https://github.com/mr-cri-spy/dragdata/pull/36): 15-step scripted walkthrough with evidence traces, run in CI; transcript refreshed.
   - [#32](https://github.com/mr-cri-spy/dragdata/pull/32): the release-readiness audit (owner's PR).
-- **Dependency audit:** no known vulnerabilities in the resolved Python dependencies. **OS-level image scan:** not run; it needs approval to use a third-party scanner.
+- **Dependency audit:** no known vulnerabilities in the resolved Python dependencies. **Image scan (Trivy, PR #35):** 0 CRITICAL and nothing fixable after the image fixes. 47 HIGH, 59 MEDIUM, 68 LOW and 16 UNKNOWN Debian findings have no published fix and need exception decisions.
 - **All-refs history review:** 62 refs, 257 commits and 379 file versions were scanned with no credential, identifier, contact-detail, source-document or manifest findings. Early test fixtures whose values were later replaced need an owner comparison against the private package. Details were reported privately; no history was rewritten.
 - **Unchanged open items:** issue #5 (Form 8949 dates), qualified tax review, Foundry tenant deployment, production security controls, branch protection on `main` (currently off), PyMuPDF licensing.
 

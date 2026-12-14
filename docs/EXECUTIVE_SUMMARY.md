@@ -26,7 +26,7 @@ The project has a working Python/FastAPI demonstrator, a bitemporal graph model,
 - **Fresh-checkout reproduction:** a new clone and virtual environment (Python 3.11.18) reproduced the same results. The scripted reviewer walkthrough passed 11 of 11 checks against a local server.
 - **Live demo:** the Render service runs commit `0b38fa95`, whose tree is identical to the `main` baseline. Health, API docs, year catalogue, synthetic calculation, missing-evidence blocking, year comparison, correction replay, lineage, printed-line resolution, SUPPORTED and BLOCKED evidence traces and the negative cases all behaved as documented. Reproducibility hashes and knowledge fingerprints matched the local run exactly.
 - **Dependencies:** `pip-audit` found no known vulnerabilities in the resolved Python dependencies (PyPI advisories locally; PyPI and OSV in CI).
-- **Container:** the image builds and runs as a non-root user with a healthy `HEALTHCHECK`. Its base image ships pip and setuptools versions with 15 published advisories; PR #35 upgrades them and its image audit then reports none.
+- **Container:** the image builds and runs as a non-root user with a healthy `HEALTHCHECK`. Scans in PR #35 found 15 advisories in the base image's pip and setuptools and 10 fixable HIGH Trivy findings (Debian glibc, OpenSSL and zstd, plus a setuptools entry in pip's bundled SBOM). With PR #35's image changes, Trivy reports 0 CRITICAL and nothing fixable. Debian findings with no published fix remain (47 HIGH, 59 MEDIUM, 68 LOW, 16 UNKNOWN).
 - **Repository history:** all 62 refs and 257 commits were scanned. No credentials, identifiers, contact details, source documents or private manifests were found. One item needs an owner decision (see limitation 4).
 
 ## Defects found and fixed in this evaluation (open pull requests, CI green, not merged)
@@ -35,7 +35,7 @@ The project has a working Python/FastAPI demonstrator, a bitemporal graph model,
 |---|---|---|
 | [#33](https://github.com/mr-cri-spy/dragdata/pull/33) | A 200 MB request body was accepted and raised server memory from ~75 MB to ~690 MB, enough to exhaust the 512 MB demo instance | 64 KiB request-body cap with 413 responses, including chunked uploads |
 | [#34](https://github.com/mr-cri-spy/dragdata/pull/34) | No rate limiting or security headers; query strings in access logs; D3 loaded from a floating CDN tag without integrity | Security headers, per-client rate limit, optional API-key gate (off by default), log redaction, D3 pinned with Subresource Integrity |
-| [#35](https://github.com/mr-cri-spy/dragdata/pull/35) | No dependency or container checks in CI; actions not pinned; vulnerable pip/setuptools in the image | Read-only CI token, SHA-pinned actions, `pip-audit` job, container build/smoke/audit job, upgraded pip and setuptools |
+| [#35](https://github.com/mr-cri-spy/dragdata/pull/35) | No dependency or container checks in CI; actions not pinned; fixable vulnerabilities in the image | Read-only CI token, SHA-pinned actions, `pip-audit` job, container build/smoke/audit job with a Trivy gate, Debian security updates, upgraded setuptools, pip removed from the runtime image |
 | [#36](https://github.com/mr-cri-spy/dragdata/pull/36) | Stale hashes in the demo transcript; scripted walkthrough skipped the evidence trace | 15-step walkthrough with SUPPORTED/BLOCKED traces and Foundry status, run in CI; transcript regenerated |
 
 The live demo still runs the baseline. These fixes reach it only after the owner merges them and redeploys.
@@ -47,7 +47,7 @@ The live demo still runs the baseline. These fixes reach it only after the owner
 3. **Unresolved source discrepancy:** GitHub issue [#5](https://github.com/mr-cri-spy/dragdata/issues/5) is open. A one-day source 1099-B/Form 8949 transaction-date discrepancy remains unresolved pending private source-level review. The public issue contains no taxpayer values or source documents.
 4. **Repository history:** early test fixtures contained values that later commits replaced with values described as synthetic. Whether those historical values, or related values still in the test suite, derive from the private sample can only be decided by the owner comparing them locally. The details were reported privately, and a history-remediation plan awaits approval. No history was rewritten.
 5. **Production security:** no identity-based authentication, authorization, tenant isolation, encrypted evidence store, durable persistence, retention/deletion controls, threat model, penetration test or incident-response process is implemented. PRs #33–#35 add abuse controls and supply-chain checks only.
-6. **Image scanning:** the OS packages in the container image have not been scanned; this needs approval to use a third-party scanner.
+6. **Base-image vulnerabilities without a fix:** after PR #35, Trivy reports no CRITICAL and nothing fixable. 47 HIGH, 59 MEDIUM, 68 LOW and 16 UNKNOWN Debian findings have no published fix and need recorded exceptions or a smaller base image.
 7. **Platform:** no live Foundry tenant or deployment exists. No Fabric IQ adapter or same-workload benchmark exists.
 8. **Governance:** `main` has no branch protection or required status checks.
 9. **Model validation:** Claude, Copilot and Gemini baseline reports and adversarial peer reviews have not yet been collected. No multi-model consensus is claimed.
@@ -59,7 +59,7 @@ The live demo still runs the baseline. These fixes reach it only after the owner
 1. Review and merge PRs #32–#36 (and this documentation PR) only after their exact-head CI is green, then redeploy the demo from the merged commit and repeat the live checks.
 2. Compare the flagged historical test values against the private package locally, record the result privately, and approve or close the history-remediation plan.
 3. Enable branch protection on `main` with the `test`, `dependency-audit` and `container` checks required.
-4. Approve an OS-level container scan of the release image and record accepted exceptions.
+4. Record accepted exceptions, with owners and review dates, for the base-image findings that have no fix, or move to a smaller base image; re-scan the release image.
 5. Resolve issue #5 using the private source documents and retain the evidence decision privately.
 6. Obtain qualified tax-domain review for every calculation intended to be relied upon.
 7. Design and test durable storage, tenant isolation, identity-based authentication, audit, retention and deletion before processing real taxpayer evidence; then commission a threat model and penetration test.
