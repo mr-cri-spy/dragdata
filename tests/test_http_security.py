@@ -239,3 +239,15 @@ def test_browser_page_pins_d3_with_subresource_integrity():
     for tag in external:
         assert re.search(r"@\d+\.\d+\.\d+/", tag), f"unpinned CDN version: {tag}"
         assert 'integrity="sha384-' in tag and 'crossorigin="anonymous"' in tag
+
+
+def test_reviewer_ui_path_selection_does_not_dereference_null_accumulator():
+    """Regression: renderTrace reduced paths from a null seed and threw on every selected line."""
+    html = (ROOT / "src" / "dragdata" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "reduce((a,b)=>!a||b.arcs.length>a.arcs.length?b:a,null)" in html
+    assert "reduce((a,b)=>b.arcs.length>a.arcs.length?b:a,null)" not in html
+
+
+def test_reviewer_ui_listbox_options_use_aria_selected():
+    html = (ROOT / "src" / "dragdata" / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'setAttribute("aria-selected"' in html and "aria-pressed" not in html
