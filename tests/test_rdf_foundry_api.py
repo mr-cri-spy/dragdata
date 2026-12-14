@@ -17,6 +17,22 @@ def test_temporal_rdf_conforms_to_shacl():
     assert ok, report
 
 
+def test_rdf_preserves_full_runtime_provenance_for_nodes_and_arcs():
+    kg = build_catalog()[0]
+    graph = to_rdf(kg)
+    for item in [*kg.nodes, *kg.edges]:
+        subject = next(
+            s for s in graph.subjects(DD.verificationStatus, Literal(item.provenance.verification_status))
+            if str(s).endswith(item.version_id.replace(" ", "%20"))
+        )
+        p = item.provenance
+        assert (subject, DD.sourceTitle, Literal(p.source_title)) in graph
+        assert (subject, DD.confidence, Literal(p.confidence, datatype=__import__("rdflib").XSD.decimal)) in graph
+        assert (subject, DD.note, Literal(p.note)) in graph
+        if p.source_publication_date is not None:
+            assert (subject, DD.sourcePublicationDate, Literal(p.source_publication_date)) in graph
+
+
 def test_shacl_rejects_arc_without_rule_version():
     g = to_rdf(build_catalog()[0])
     arc = next(s for s in g.subjects(DD.relationship, Literal("PRODUCES")))
