@@ -9,12 +9,13 @@ dd:TemporalCommonShape a sh:NodeShape ;
   sh:property [ sh:path dd:validTo ; sh:maxCount 1 ; sh:datatype xsd:date ] ;
   sh:property [ sh:path dd:systemRecordedAt ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
   sh:property [ sh:path dd:supersededAt ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
-  sh:property [ sh:path dd:sourceTitle ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path dd:sourceTitle ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+  sh:property [ sh:path dd:sourceReference ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:anyURI ] ;
   sh:property [ sh:path dd:sourcePublicationDate ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
-  sh:property [ sh:path dd:jurisdiction ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path dd:jurisdiction ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
   sh:property [ sh:path dd:confidence ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:decimal ; sh:minInclusive 0 ; sh:maxInclusive 1 ] ;
-  sh:property [ sh:path dd:note ; sh:minCount 1 ; sh:maxCount 1 ] ;
-  sh:property [ sh:path dd:verificationStatus ; sh:minCount 1 ;
+  sh:property [ sh:path dd:note ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+  sh:property [ sh:path dd:verificationStatus ; sh:minCount 1 ; sh:datatype xsd:string ;
                 sh:in ( "verified_irs_form" "verified_irs_instructions" "private_reconciled" "candidate" "conditional" "illustrative" ) ] ;
   sh:sparql [
     sh:message "validTo must not precede validFrom" ;
@@ -27,8 +28,7 @@ dd:ArcShape a sh:NodeShape ;
   sh:property [ sh:path dd:relationship ; sh:minCount 1 ;
                 sh:in ( "INPUT_TO" "PRODUCES" "MAPS_TO" "GOVERNED_BY" "VALID_FOR" ) ] ;
   sh:property [ sh:path dd:fromLogical ; sh:minCount 1 ] ;
-  sh:property [ sh:path dd:toLogical ; sh:minCount 1 ] ;
-  sh:property [ sh:path dd:sourceReference ; sh:minCount 1 ; sh:datatype xsd:anyURI ] .
+  sh:property [ sh:path dd:toLogical ; sh:minCount 1 ] .
 
 # A calculation arc must cite the rule version it was computed under.
 dd:FlowArcRuleShape a sh:NodeShape ;
