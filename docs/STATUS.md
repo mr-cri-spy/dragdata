@@ -5,12 +5,12 @@ Last updated: 2026-12-14
 
 ## Current repository state — 2026-12-14
 
-This section reflects the live GitHub state after PRs #20–#22 were merged. Earlier dated entries below are retained as historical worklog notes and may describe superseded states.
+This section reflects the repository state captured on 14 December 2026 after PR #23 was merged. Earlier dated entries below are retained as historical worklog notes and may describe superseded states. Earlier dated entries below are retained as historical worklog notes and may describe superseded states.
 
-- Current `main` HEAD: `0d2cf29214d7c65eac098ac2dbeeadd5554dd2a8`.
-- PRs #17–#22 are merged. The sequence adds the IRS ontology and multi-LLM architecture evaluation, ontology interoperability crosswalk, README corrections, RDF provenance parity, and this status refresh.
+- `main` HEAD at this status snapshot: `86de6995d0c60e4de9ef5455be9d98fc70f67a86`.
+- PRs #17–#23 are merged. The sequence adds the IRS ontology and multi-LLM architecture evaluation, ontology interoperability crosswalk, README corrections, RDF provenance parity, and reconciled status/ontology documentation.
 - Main CI run [#49282961095](https://github.com/mr-cri-spy/dragdata/actions/runs/49282961095) passed: **136 tests passed, 2 warnings**; synthetic Foundry preflight returned `READY_FOR_REVIEW` with zero errors and zero preflight warnings; Ruff passed. This is repository CI evidence, not a production deployment or tax validation.
-- RDF export now serializes all seven runtime provenance fields for node and arc versions. SHACL constraints cover source title, optional publication date, confidence bounds, note and verification status. The latest RDF parity branch run passed before merge.
+- RDF export now serializes all seven runtime provenance fields for node and arc versions. SHACL constraints cover source title, optional publication date, confidence bounds, note and verification status. The latest RDF parity branch run passed before merge. PR #24 further hardens the SHACL contract and passed CI with 137 tests; PR #25 extends explicit OWL domain-class projection and passed CI with 140 tests. PR #26 updates the interview/demo claims and adds an executive evaluation brief; its final CI run is pending at this snapshot.
 - README v0.2 heading formatting is corrected.
 - The architecture evaluation documents a reproducible multi-LLM review protocol. Claude, Copilot and Gemini baseline outputs and peer reviews have **not** yet been collected; no model consensus is claimed.
 - The ontology crosswalk is a mapping specification with tests. Some RDF/OWL/Foundry mappings remain specification-only; do not infer complete semantic equivalence or live platform integration from the crosswalk.
