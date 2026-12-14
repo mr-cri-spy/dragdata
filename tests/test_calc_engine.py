@@ -1,6 +1,8 @@
+import networkx as nx
 import pytest
 
 from dragdata.calc_engine import run_case, synthetic_case
+from dragdata.tax_catalog import build_catalog
 
 
 def _out(res, key):
@@ -74,6 +76,13 @@ def test_w2_wages_and_federal_withholding_vertical_slice(tax_year):
     assert runs["w2-withholding"]["rule_version"] == f"w2-withholding@{tax_year}"
     assert runs["wages"]["source_reference"].startswith("https://www.irs.gov/")
     assert runs["w2-withholding"]["source_reference"].startswith("https://www.irs.gov/")
+
+    kg, _ = build_catalog()
+    graph = kg.snapshot(tax_year)
+    assert nx.has_path(graph, "src:w2:box1", "out:1040:wages")
+    assert nx.has_path(graph, "src:w2:box2", "out:1040:w2-withholding")
+    assert not nx.has_path(graph, "src:w2:box1", "out:1040:w2-withholding")
+    assert not nx.has_path(graph, "src:w2:box2", "out:1040:wages")
 
 
 @pytest.mark.parametrize(
