@@ -6,6 +6,7 @@ cannot do. (RDF-star would also work; plain reification keeps tooling simple.)
 """
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
 
@@ -63,7 +64,7 @@ def _common(g: Graph, s: URIRef, t, p) -> None:
     if p.source_publication_date is not None:
         g.add((s, DD.sourcePublicationDate, Literal(p.source_publication_date)))
     g.add((s, DD.jurisdiction, Literal(p.jurisdiction)))
-    g.add((s, DD.confidence, Literal(p.confidence, datatype=XSD.decimal)))
+    g.add((s, DD.confidence, Literal(Decimal(str(p.confidence)), datatype=XSD.decimal)))
     g.add((s, DD.verificationStatus, Literal(p.verification_status)))
     g.add((s, DD.note, Literal(p.note)))
     if p.source_reference:
