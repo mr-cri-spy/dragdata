@@ -139,11 +139,11 @@ def test_rdf_projects_every_runtime_kind_to_explicit_owl_domain_class():
     graph = to_rdf(kg)
     expected = {
         "TaxYear": TAX.TaxYear,
-        "SourceField": TAX.SourceFieldVersion,
-        "EvidenceItem": TAX.EvidenceAssertion,
-        "Parameter": TAX.RuleParameter,
+        "TaxField": TAX.SourceFieldVersion,
+        "Evidence": TAX.EvidenceAssertion,
         "TaxRule": TAX.TaxRule,
         "Calculation": TAX.Calculation,
+        "RuleVersion": TAX.TaxRuleVersion,
         "OutputField": TAX.OutputFieldVersion,
     }
     assert {node.kind for node in kg.nodes} == set(expected)
@@ -162,3 +162,17 @@ def test_rdf_fails_closed_for_unmapped_runtime_kind():
         assert "No OWL domain-class mapping" in str(exc)
     else:
         raise AssertionError("Unmapped runtime kind must not silently become generic RDF")
+
+
+def test_parameter_bearing_tax_rules_also_receive_rule_parameter_class():
+    kg = build_catalog()[0]
+    graph = to_rdf(kg)
+    parameter_rules = [
+        node for node in kg.nodes
+        if node.kind == "TaxRule" and node.properties.get("parameter_value") is not None
+    ]
+    assert parameter_rules
+    for node in parameter_rules:
+        subject = _uri(node.version_id)
+        assert (subject, RDF.type, TAX.TaxRule) in graph
+        assert (subject, RDF.type, TAX.RuleParameter) in graph
