@@ -113,7 +113,7 @@ LINK_COLUMNS = (
 def _write_csv(
     path: Path, rows: list[dict[str, str]], columns: tuple[str, ...] | list[str],
 ) -> None:
-    columns = sorted(set(columns) | {column for row in rows for column in row})
+    columns = list(columns) + sorted({column for row in rows for column in row} - set(columns))
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns)
         writer.writeheader()
