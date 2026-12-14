@@ -19,11 +19,11 @@ TAX = Namespace("https://dragdata.dev/ontology/tax#")
 
 _DOMAIN_CLASS_BY_KIND = {
     "TaxYear": "TaxYear",
-    "SourceField": "SourceFieldVersion",
-    "EvidenceItem": "EvidenceAssertion",
-    "Parameter": "RuleParameter",
+    "TaxField": "SourceFieldVersion",
+    "Evidence": "EvidenceAssertion",
     "TaxRule": "TaxRule",
     "Calculation": "Calculation",
+    "RuleVersion": "TaxRuleVersion",
     "OutputField": "OutputFieldVersion",
 }
 RES = Namespace("https://dragdata.mashnu.ai/resource/")
@@ -53,6 +53,8 @@ def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
         except KeyError as exc:
             raise ValueError(f"No OWL domain-class mapping for runtime kind {n.kind!r}") from exc
         g.add((s, RDF.type, TAX[domain_class]))
+        if n.kind == "TaxRule" and n.properties.get("parameter_value") is not None:
+            g.add((s, RDF.type, TAX.RuleParameter))
         g.add((s, DD.kind, Literal(n.kind)))
         g.add((s, DD.logicalId, Literal(n.node_id)))
         g.add((s, DD.label, Literal(n.label)))
