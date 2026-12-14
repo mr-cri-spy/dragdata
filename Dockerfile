@@ -8,7 +8,10 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-RUN python -m pip install --no-cache-dir . \
+# The base image bundles pip 24.0 and setuptools 79.0.1, which carry published
+# advisories (fixed in pip 26.2 and setuptools 84.1); upgrade them before installing.
+RUN python -m pip install --no-cache-dir --upgrade "pip>=26.2" "setuptools>=84.1" \
+    && python -m pip install --no-cache-dir . \
     && useradd --system --uid 10001 --no-create-home dragdata
 
 USER dragdata
