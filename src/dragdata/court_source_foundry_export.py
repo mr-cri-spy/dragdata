@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime
 from enum import Enum
@@ -133,8 +134,9 @@ def build_projection(
 ) -> dict[str, list[dict[str, str]]]:
     """Build deterministic object/link datasets from already validated registries."""
     datasets: dict[str, list[dict[str, str]]] = {}
-    records_by_type: dict[str, list[object]] = {}
+    records_by_type: dict[str, list[Any]] = {}
     for object_type, (collection_name, key_name) in COLLECTIONS.items():
+        collection: Mapping[str, Any]
         if object_type == "CourtAuthorityAssessmentLink":
             collection = authority_links.links
         elif object_type in {"SourceArtifact", "SourceVersion", "AuthorityAssessment"}:
@@ -214,6 +216,7 @@ def export_projection(
     out_dir.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {}
     for name, rows in datasets.items():
+        columns: tuple[str, ...]
         if name == "links":
             columns = LINK_COLUMNS
         else:

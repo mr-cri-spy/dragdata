@@ -108,7 +108,7 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
                 "dataset": path.name,
             })
 
-        status_property = next(
+        status_property: dict[str, Any] = next(
             (item for item in obj.get("properties", [])
              if item.get("apiName") == "verification_status"),
             {},
