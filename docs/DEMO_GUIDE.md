@@ -99,7 +99,9 @@ A passing local test suite and a successful synthetic preflight demonstrate only
 
 ## Scripted reviewer run (recommended)
 
-With the server running, `python scripts/reviewer_demo.py` performs and checks every step, including synthetic W-2 registration, the correction replay and two negative cases. It exits non-zero if any expectation fails. [DEMO_TRANSCRIPT.md](DEMO_TRANSCRIPT.md) is a recorded run.
+With the server running, `python scripts/reviewer_demo.py` performs and checks every step, including synthetic W-2 registration, the correction replay, output-to-document tracing (one SUPPORTED and one BLOCKED output), the Foundry specification status and three negative cases. It exits non-zero if any expectation fails. [DEMO_TRANSCRIPT.md](DEMO_TRANSCRIPT.md) is a recorded run, and `tests/test_reviewer_demo_script.py` runs the same expectations in CI.
+
+To check a hosted synthetic demo instead of a local server, pass its address, for example `python scripts/reviewer_demo.py --base https://dragdata-demo-5b2y.onrender.com`. A free instance that has been idle can take about a minute to wake.
 
 ## Presenting to the technical reviewer (about 15 minutes)
 

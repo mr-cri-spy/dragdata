@@ -121,6 +121,23 @@ def walkthrough(base: str) -> None:
                     "hash_after": p["after"]["reproducibility_hash"]},
          lambda s, p: p["changed_outputs"]["out:1040:taxable-income"] == {"before": "178200",
                                                                          "after": "176700"})
+    step("13. Trace the wage output back to its synthetic documents", base,
+         "/v2/trace/evidence?output_field=out:1040:wages",
+         lambda p: {"value": p["value"], "support": p["support"], "documents": p["documents"],
+                    "rule_version": p["trace"]["rule_version"], "irs_source": p["trace"]["irs_source"]},
+         lambda s, p: s == 200 and p["support"] == "SUPPORTED" and p["value"] == "200000"
+         and p["documents"] == ["SYNTHETIC-W2-A", "SYNTHETIC-W2-B"], EVIDENCE)
+    step("14. An output whose evidence is missing traces as BLOCKED, never zero", base,
+         "/v2/trace/evidence?output_field=out:1040:taxable-income",
+         lambda p: {"value": p["value"], "support": p["support"], "blocked_by": p["blocked_by"]},
+         lambda s, p: s == 200 and p["support"] == "BLOCKED" and p["value"] is None
+         and "src:evidence:state-local-taxes" in p["blocked_by"], EVIDENCE)
+    step("15. Foundry ontology is a specification, not a deployment", base, "/v2/foundry/ontology",
+         lambda p: {"status": p["status"], "object_types": len(p["objectTypes"]),
+                    "link_types": len(p["linkTypes"])},
+         lambda s, p: s == 200 and p["status"].startswith("SPECIFICATION") and len(p["objectTypes"]) == 16)
+    step("Negative: tracing an unknown output is refused", base,
+         "/v2/trace/evidence?output_field=out:1040:not-a-field", lambda p: p, lambda s, p: s == 404, EVIDENCE)
     step("Negative: a mistyped evidence id is refused", base, "/v2/calculate/synthetic?drop=src:typo",
          lambda p: p, lambda s, p: s == 422)
     step("Negative: asking before anything was recorded is refused", base,
