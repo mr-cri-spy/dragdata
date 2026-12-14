@@ -269,7 +269,7 @@
       "semantic_field": "source_title",
       "runtime": "provenance.source_title",
       "okf": "provenance.source_title",
-      "rdf": "not currently serialized",
+      "rdf": "dd:sourceTitle",
       "foundry": "source_title",
       "owl": null
     },
@@ -277,7 +277,7 @@
       "semantic_field": "source_publication_date",
       "runtime": "provenance.source_publication_date",
       "okf": "provenance.source_publication_date",
-      "rdf": "not currently serialized",
+      "rdf": "dd:sourcePublicationDate",
       "foundry": "source_publication_date",
       "owl": null
     },
@@ -293,7 +293,7 @@
       "semantic_field": "confidence",
       "runtime": "provenance.confidence",
       "okf": "provenance.confidence",
-      "rdf": "not currently serialized",
+      "rdf": "dd:confidence",
       "foundry": "confidence",
       "owl": "tax:confidence"
     },
@@ -309,7 +309,7 @@
       "semantic_field": "note",
       "runtime": "provenance.note",
       "okf": "provenance.note",
-      "rdf": "not currently serialized",
+      "rdf": "dd:note",
       "foundry": "properties_json or typed properties",
       "owl": null
     }
