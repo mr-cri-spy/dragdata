@@ -24,7 +24,7 @@ The current implementation remains a demonstrator. There is no live Foundry tena
 1. Extend RDF/OWL semantic projection beyond generic `dd:NodeVersion` and `dd:Arc`; test semantic round trips and mapping loss explicitly.
 2. Add durable, tenant-isolated storage and auditable correction/review workflows before any real taxpayer evidence is processed.
 3. Complete source-to-field coordinates, document coverage and the tax-year-specific rule register; obtain qualified tax review before expanding executable tax logic.
-4. Keep the Form 8949 transaction-date discrepancy visible. GitHub issue #5 is closed, but its recorded reviewer note explicitly says the correct dates remain undetermined pending source-level review. Do not treat closure as resolution or normalize the dates.
+4. Keep the Form 8949 transaction-date discrepancy visible. GitHub issue #5 has been reopened because the recorded reviewer note says the correct dates remain undetermined pending source-level review. Do not treat closure as resolution or normalize the dates.
 5. Obtain an authorized Foundry tenant only if deployment is approved; validate Fabric IQ separately and do not claim platform parity without a same-workload benchmark.
 6. Execute the independent Claude, Copilot and Gemini baseline/review protocol; publish raw outputs and disagreements before claiming multi-model validation.
 
