@@ -1,3 +1,5 @@
+import pytest
+
 from dragdata.calc_engine import run_case, synthetic_case
 
 
@@ -52,3 +54,42 @@ def test_empty_evidence_list_is_missing_not_zero():
     assert reg["src:evidence:state-local-taxes"]["status"] == "MISSING_EVIDENCE"
     assert reg["src:evidence:state-local-taxes"]["document_count"] == 0
     assert res["outputs"]["out:scha:salt"]["status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("tax_year", [2024, 2025])
+def test_w2_wages_and_federal_withholding_vertical_slice(tax_year):
+    result = run_case(synthetic_case(tax_year))
+
+    wages = _out(result, "out:1040:wages")
+    withholding = _out(result, "out:1040:w2-withholding")
+
+    # Two synthetic W-2s are summed independently for the two Form 1040 paths.
+    assert wages == {"printed_line": "1a", "value": "200000", "status": "COMPUTED"}
+    assert withholding == {"printed_line": "25a", "value": "27000", "status": "COMPUTED"}
+
+    runs = {run["calc_id"]: run for run in result["runs"]}
+    assert runs["wages"]["inputs"] == {"src:w2:box1": "200000"}
+    assert runs["w2-withholding"]["inputs"] == {"src:w2:box2": "27000"}
+    assert runs["wages"]["rule_version"] == f"wages@{tax_year}"
+    assert runs["w2-withholding"]["rule_version"] == f"w2-withholding@{tax_year}"
+    assert runs["wages"]["source_reference"].startswith("https://www.irs.gov/")
+    assert runs["w2-withholding"]["source_reference"].startswith("https://www.irs.gov/")
+
+
+@pytest.mark.parametrize(
+    ("missing_source", "blocked_calc", "unaffected_output"),
+    [
+        ("src:w2:box1", "wages", "out:1040:w2-withholding"),
+        ("src:w2:box2", "w2-withholding", "out:1040:wages"),
+    ],
+)
+def test_missing_one_w2_box_blocks_only_its_dependent_path(
+    missing_source, blocked_calc, unaffected_output
+):
+    result = run_case(synthetic_case(2025, drop=(missing_source,)))
+
+    runs = {run["calc_id"]: run for run in result["runs"]}
+    assert runs[blocked_calc]["status"] == "BLOCKED"
+    assert runs[blocked_calc]["blocked_by"] == [missing_source]
+    assert _out(result, runs[blocked_calc]["output_field"])["value"] is None
+    assert _out(result, unaffected_output)["status"] == "COMPUTED"
