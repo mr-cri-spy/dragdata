@@ -1,5 +1,5 @@
 {
-  "crosswalk_version": "0.1.0",
+  "crosswalk_version": "0.2.0",
   "purpose": "Explicit, reviewable mapping between DragData runtime temporal graph semantics, the OKF bundle, RDF/Turtle, the OWL tax vocabulary and the Foundry export specification. A mapping records representation equivalence, not proof that every target platform artifact is deployed.",
   "status_vocabulary": [
     "implemented_runtime",
@@ -143,45 +143,50 @@
       "okf_relationship": "INPUT_TO",
       "foundry_link_type": "DEPENDS_ON",
       "owl_property": "consumes",
-      "rdf_representation": "dd:Arc with dd:relationship=INPUT_TO",
+      "rdf_representation": "dd:Arc with temporal/provenance metadata plus direct tax:consumes object-property triple",
       "status": "implemented_runtime",
       "owl_direction": "inverse",
-      "notes": "Runtime edge direction is source field/evidence/parameter to calculation; the OWL consumes property is declared Calculation to FieldVersion, so projection must invert subject/object."
+      "notes": "Runtime source-to-calculation direction is inverted because tax:consumes is Calculation to FieldVersion."
     },
     {
       "runtime_relationship": "PRODUCES",
       "okf_relationship": "PRODUCES",
       "foundry_link_type": "CALCULATED_BY",
       "owl_property": "produces",
-      "rdf_representation": "dd:Arc with dd:relationship=PRODUCES",
-      "status": "implemented_runtime"
+      "rdf_representation": "dd:Arc with temporal/provenance metadata plus direct tax:produces object-property triple",
+      "status": "implemented_runtime",
+      "owl_direction": "forward",
+      "notes": "Calculation to output-field direction is preserved."
     },
     {
       "runtime_relationship": "MAPS_TO",
       "okf_relationship": "MAPS_TO",
       "foundry_link_type": "MAPS_TO",
-      "owl_property": "derivedFrom",
-      "rdf_representation": "dd:Arc with dd:relationship=MAPS_TO",
+      "owl_property": "mapsTo",
+      "rdf_representation": "dd:Arc with temporal/provenance metadata plus direct tax:mapsTo object-property triple",
       "status": "implemented_runtime",
-      "notes": "OWL derivedFrom is only a related starter-vocabulary predicate; verify direction and semantics before asserting equivalence in a production projection."
+      "notes": "Explicit mapsTo property avoids overloading derivedFrom with unverified semantics.",
+      "owl_direction": "forward"
     },
     {
       "runtime_relationship": "GOVERNED_BY",
       "okf_relationship": "GOVERNED_BY",
       "foundry_link_type": "GOVERNED_BY",
       "owl_property": "usesRuleVersion",
-      "rdf_representation": "dd:Arc with dd:relationship=GOVERNED_BY",
-      "status": "implemented_runtime"
+      "rdf_representation": "dd:Arc with temporal/provenance metadata plus direct tax:usesRuleVersion object-property triple",
+      "status": "implemented_runtime",
+      "owl_direction": "forward",
+      "notes": "Calculation to TaxRuleVersion direction is preserved."
     },
     {
       "runtime_relationship": "VALID_FOR",
       "okf_relationship": "VALID_FOR",
       "foundry_link_type": "VALID_FOR",
-      "owl_property": null,
-      "rdf_representation": "dd:Arc with dd:relationship=VALID_FOR",
+      "owl_property": "validFor",
+      "rdf_representation": "dd:Arc with temporal/provenance metadata plus direct tax:validFor object-property triple",
       "status": "implemented_runtime",
-      "owl_datatype_property": "hasTaxYear",
-      "notes": "The OWL vocabulary declares hasTaxYear as a datatype property, not an object property; this relationship has no direct OWL object-property equivalent yet."
+      "notes": "The tax-year association is an OWL object property to tax:TaxYear, not a datatype literal.",
+      "owl_direction": "forward"
     },
     {
       "runtime_relationship": null,
@@ -323,6 +328,8 @@
     "Foundry ontology JSON is a deployment specification/export contract only. No live Foundry tenant or deployed ontology is asserted.",
     "Foundry object and link names are API identifiers; crosswalk mappings must be explicit and must not be inferred from display labels.",
     "A missing mapping is a blocked interoperability condition, not permission to silently drop a node, edge, temporal field or provenance value.",
-    "No private taxpayer values or source-document bytes may be added to cross-platform interoperability fixtures."
+    "No private taxpayer values or source-document bytes may be added to cross-platform interoperability fixtures.",
+    "Every runtime relationship is projected both as a provenance-bearing dd:Arc and as an explicit OWL object-property triple; missing mappings fail closed.",
+    "Direct OWL triples do not themselves carry temporal or provenance metadata; query the corresponding dd:Arc for those fields."
   ]
 }
