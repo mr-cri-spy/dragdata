@@ -5,7 +5,8 @@
     "implemented_runtime",
     "implemented_vocabulary",
     "foundry_specification_only",
-    "design_intent"
+    "design_intent",
+    "conditional_runtime"
   ],
   "representations": {
     "runtime_graph": {
@@ -43,31 +44,22 @@
       "notes": "The RDF temporal serializer currently uses a generic NodeVersion class and preserves the domain kind as dd:kind. The starter OWL vocabulary does not yet declare a TaxYear class; the year is represented as a runtime node and temporal/data property."
     },
     {
-      "runtime_kind": "SourceField",
-      "okf_kind": "SourceField",
+      "runtime_kind": "TaxField",
+      "okf_kind": "TaxField",
       "foundry_object_type": "TaxField",
       "owl_class": "SourceFieldVersion",
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
-      "notes": "Foundry uses TaxField as the API object name; do not confuse it with the stable semantic FieldConcept."
+      "notes": "Runtime TaxField is the source-side field version; it is projected as the OWL SourceFieldVersion subclass of FieldVersion."
     },
     {
-      "runtime_kind": "EvidenceItem",
-      "okf_kind": "EvidenceItem",
+      "runtime_kind": "Evidence",
+      "okf_kind": "Evidence",
       "foundry_object_type": "Evidence",
       "owl_class": "EvidenceAssertion",
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
-      "notes": "EvidenceItem is the runtime evidence requirement/item; an actual extracted assertion needs source-document and page/field provenance."
-    },
-    {
-      "runtime_kind": "Parameter",
-      "okf_kind": "Parameter",
-      "foundry_object_type": "RuleParameter",
-      "owl_class": "RuleParameter",
-      "rdf_class": "dd:NodeVersion",
-      "status": "implemented_runtime",
-      "notes": "Foundry export currently represents parameter-bearing TaxRule nodes as RuleParameter based on parameter_value."
+      "notes": "Runtime Evidence represents an evidence requirement/item; an extracted assertion still requires source-document and page/field provenance."
     },
     {
       "runtime_kind": "TaxRule",
@@ -76,7 +68,16 @@
       "owl_class": "TaxRule",
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
-      "notes": "A TaxRule node with parameter_value is exported as RuleParameter; otherwise it remains TaxRule."
+      "notes": "TaxRule nodes with parameter_value are additionally typed as RuleParameter in RDF and exported as RuleParameter objects; other TaxRule nodes remain TaxRule."
+    },
+    {
+      "runtime_kind": "RuleVersion",
+      "okf_kind": "RuleVersion",
+      "foundry_object_type": "RuleVersion",
+      "owl_class": "TaxRuleVersion",
+      "rdf_class": "dd:NodeVersion",
+      "status": "implemented_runtime",
+      "notes": "A versioned tax rule assertion, distinct from the logical TaxRule identity."
     },
     {
       "runtime_kind": "Calculation",
@@ -119,11 +120,6 @@
       "status": "implemented_vocabulary"
     },
     {
-      "foundry_object_type": "RuleVersion",
-      "owl_class": "TaxRuleVersion",
-      "status": "implemented_vocabulary"
-    },
-    {
       "foundry_object_type": "Dependency",
       "owl_class": null,
       "status": "foundry_specification_only",
@@ -133,6 +129,12 @@
       "foundry_object_type": "ReconciliationResult",
       "owl_class": "ValidationFinding",
       "status": "foundry_specification_only"
+    },
+    {
+      "foundry_object_type": "RuleParameter",
+      "owl_class": "RuleParameter",
+      "status": "conditional_runtime",
+      "notes": "Emitted for TaxRule nodes whose properties include parameter_value; not a separate runtime node kind."
     }
   ],
   "relationships": [
