@@ -181,9 +181,7 @@ def test_checked_in_generated_object_datasets_match_exporter(tmp_path):
 
     mismatches = []
     for name in generated_names:
-        # CalculationRun contains a fresh system-time execution instant on each export.
-        if name == "objects_CalculationRun.csv":
-            continue
+        # CalculationRun is included: runs are evaluated at the catalog's knowledge instant.
         expected = (tmp_path / name).read_text(encoding="utf-8").splitlines()
         actual = (checked_in / name).read_text(encoding="utf-8").splitlines()
         if expected != actual:

@@ -1,0 +1,3 @@
+# Generated Foundry datasets are compared byte for byte with a fresh export.
+# Keep their RFC 4180 CRLF line endings exactly as the exporter writes them.
+foundry/datasets/*.csv -text

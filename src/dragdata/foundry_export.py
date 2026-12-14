@@ -10,8 +10,10 @@ Each run is a full **rebuild**: every CSV is rewritten from the in-memory catalo
 so it holds exactly the version history the catalog has at export time (valid_*
 and system_* columns). It does not merge history from earlier exports; a version
 missing from the current catalog disappears from the rerun output. Primary keys
-are deterministic, so rebuilding an unchanged catalog gives identical rows
-(the run datasets also record the `as_of` instant of the export).
+are deterministic, and the calculation runs are evaluated at the catalog's own
+knowledge instant (the latest system-recorded or superseded time of any version),
+not the wall clock. Rebuilding an unchanged catalog therefore gives byte-identical
+files. Pass ``--as-of`` to evaluate the runs at another knowledge time.
 
 Datasets produced: one ``objects_<Type>.csv`` per object type that has catalog
 rows, ``objects_Dependency.csv`` (reified arcs), ``links.csv`` (endpoints
@@ -23,7 +25,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -148,10 +150,27 @@ def dependency_rows(kg) -> list[dict[str, Any]]:
     } for e in kg.edges]
 
 
+def knowledge_instant(kg: Any | None = None) -> datetime:
+    """The latest system time recorded in the catalog: when its current state became known.
+
+    Using this instead of the wall clock makes the run datasets reproducible: the same
+    catalog always yields the same ``as_of``, the same runs and the same files.
+    """
+    if kg is None:
+        kg, _ = build_catalog()
+    instants = [t for v in [*kg.nodes, *kg.edges]
+                for t in (v.temporal.system_recorded_at, v.temporal.superseded_at) if t is not None]
+    if not instants:
+        raise RuntimeError("The catalog records no system time; refusing to export")
+    return max(instants)
+
+
 def calculation_run_rows(as_of: datetime | None = None) -> list[dict[str, Any]]:
-    """Raw execution records. One sampled instant is used for every year, so all
-    runs come from the same catalog state."""
-    instant = as_of or datetime.now(UTC)
+    """Raw execution records. One instant is used for every year, so all runs come from
+    the same catalog state. It defaults to the catalog's knowledge instant."""
+    if as_of is not None and as_of.tzinfo is None:
+        raise ValueError("as_of must include a timezone, e.g. 2026-12-11T12:00:00Z")
+    instant = as_of or knowledge_instant()
     rows = []
     for year in (2024, 2025):
         res = run_case(synthetic_case(year), as_of=instant)
@@ -304,12 +323,13 @@ def _write(path: Path, rows: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fields = sorted({k for r in rows for k in r}, key=lambda k: (k not in COMMON, COMMON.index(k) if k in COMMON else 0, k))
     with path.open("w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=fields)
+        # RFC 4180 line endings, stated explicitly; .gitattributes keeps git from rewriting them.
+        w = csv.DictWriter(fh, fieldnames=fields, lineterminator="\r\n")
         w.writeheader()
         w.writerows(rows)
 
 
-def export(out_dir: Path) -> dict[str, int]:
+def export(out_dir: Path, as_of: datetime | None = None) -> dict[str, int]:
     kg, _ = build_catalog()
     counts: dict[str, int] = {}
     for stale in out_dir.glob("objects_*.csv") if out_dir.exists() else []:
@@ -326,7 +346,7 @@ def export(out_dir: Path) -> dict[str, int]:
     deps = dependency_rows(kg)
     _write(out_dir / "objects_Dependency.csv", deps)
     counts["objects_Dependency"] = len(deps)
-    runs = calculation_run_rows()
+    runs = calculation_run_rows(as_of or knowledge_instant(kg))
     _write(out_dir / "calculation_runs_synthetic.csv", runs)
     counts["calculation_runs_synthetic"] = len(runs)
     run_objs = calculation_run_objects(runs)
@@ -336,10 +356,20 @@ def export(out_dir: Path) -> dict[str, int]:
     return counts
 
 
+def _aware_instant(text: str) -> datetime:
+    value = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if value.tzinfo is None:
+        raise argparse.ArgumentTypeError("--as-of must include a timezone, e.g. 2026-12-11T12:00:00Z")
+    return value
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("foundry/datasets"))
-    print(json.dumps(export(ap.parse_args().out), indent=2))
+    ap.add_argument("--as-of", type=_aware_instant, default=None,
+                    help="knowledge time for the calculation runs (default: the catalog's knowledge instant)")
+    args = ap.parse_args()
+    print(json.dumps(export(args.out, args.as_of), indent=2))
 
 
 if __name__ == "__main__":

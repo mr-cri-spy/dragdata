@@ -42,10 +42,12 @@ Columns actually exported:
 
 - **Object datasets** (`objects_*.csv` from the catalog, and `objects_Dependency.csv`): `version_id`, `logical_id`, `label`, `tax_year`, `valid_from`, `valid_to`, `system_recorded_at`, `superseded_at`, `jurisdiction`, `source_reference`, `source_title`, `source_publication_date`, `confidence`, `verification_status`, the declared typed properties as their own columns (for example `printed_line`, `form`, `formula`, `parameter_value`), and `properties_json` for anything else.
 - **`links.csv`**: `link_row_id` (key), `link_version_id`, `link_logical_id`, `link_type`, `source_version_id` and `target_version_id` (object primary keys, resolved by valid-time overlap and system time), `source_logical_id` and `target_logical_id` (kept for lineage), `tax_year`, `rule_version`, `conditional`, `condition`, `valid_from`, `valid_to`, `system_recorded_at`, `superseded_at`, `source_reference`, `source_publication_date`, `jurisdiction`, `confidence`, `verification_status`, `properties_json`.
-- **`objects_CalculationRun.csv`**: includes `version_id`, `logical_id`, `label`, `tax_year`, `valid_from`, `valid_to`, `system_recorded_at` (the single `as_of` instant of the export), `superseded_at`, run fields (`calc_id`, `formula`, `inputs`, `value`, `status`, `blocked_by`, ...) and `reproducibility_hash`. The exporter projects valid-time bounds from `tax_year`; this is generated export behavior, not a deployed Foundry transform.
+- **`objects_CalculationRun.csv`**: includes `version_id`, `logical_id`, `label`, `tax_year`, `valid_from`, `valid_to`, `system_recorded_at` (the single `as_of` instant of the export: the catalog's knowledge instant, or the `--as-of` value), `superseded_at`, run fields (`calc_id`, `formula`, `inputs`, `value`, `status`, `blocked_by`, ...) and `reproducibility_hash`. The exporter projects valid-time bounds from `tax_year`; this is generated export behavior, not a deployed Foundry transform.
 - **`calculation_runs_synthetic.csv`**: the raw run records with `case_id` and `as_of`.
 
-Casting types does not create missing columns: anything listed in the ontology but absent above must be derived by a transform or left null.
+Casting types does not create missing columns: anything listed in the ontology but absent above must be derived by a transform or left null. The preflight lists these as `declared_property_not_in_dataset` warnings; on the current export they are `RuleVersion.formula`, `Dependency.properties_json` and `CalculationRun.properties_json`.
+
+`source_publication_date` is a `string` in every object type, as in the SHACL shape (`xsd:string`) and the OKF schema. IRS sources give a year (`2025`), a month (`2024-12`) or a day (`2024-12-16`); keeping the text avoids inventing a day. The preflight checks that each value has one of those three forms.
 
 Primary key = `version_id` (for example `param:salt-limit@2025`). It is immutable. The logical id is a separate property.
 
@@ -110,6 +112,16 @@ python -m dragdata.foundry_export --out foundry/datasets
 ```
 
 
+## Reproducible export
+
+The calculation runs are evaluated at the catalog's **knowledge instant**: the latest system-recorded or superseded time of any node or arc version (currently `2026-12-11T12:00:00+00:00`), not the wall clock. The same catalog therefore always produces the same files, and `tests/test_foundry_export_reproducible.py` checks that two exports, and the checked-in `foundry/datasets/` folder, are identical byte for byte. CSV files use RFC 4180 CRLF line endings; `.gitattributes` marks them `-text` so git does not rewrite them on commit. To evaluate the runs at another knowledge time:
+
+```bash
+python -m dragdata.foundry_export --out /tmp/export --as-of 2027-01-01T00:00:00Z
+```
+
+`--as-of` must include a timezone; it changes only `calculation_runs_synthetic.csv` and `objects_CalculationRun.csv`.
+
 ## Export preflight gate
 
 Before any dataset is uploaded, regenerate the synthetic export and run the fail-closed validator:
@@ -119,6 +131,14 @@ python -m dragdata.foundry_export --out foundry/datasets
 python -m dragdata.foundry_preflight --dir foundry/datasets
 ```
 
-The validator compares every ontology-declared object type with its backing CSV, checks primary/title and temporal columns, duplicate object keys, temporal intervals, link schema, link-type declarations and endpoint resolution. Its report contains only error codes, object/dataset names, row positions and aggregate counts; it does not echo row values.
+The validator compares every ontology-declared object type with its backing CSV, checks primary/title and temporal columns, duplicate object keys, temporal intervals, link schema, link-type declarations and endpoint resolution. It also checks:
+
+- **typed columns:** every non-empty cell parses as its declared ontology type (`integer`, `double`, `decimal`, `date`, timezone-aware `timestamp`, `boolean`);
+- **publication dates:** `source_publication_date` is `YYYY`, `YYYY-MM` or a real `YYYY-MM-DD` date;
+- **system time:** `superseded_at`, when set, is later than `system_recorded_at`, for objects and links;
+- **link direction:** each link's source belongs to one of the link type's declared `from` object types and its target to a `to` type, so a reversed edge is rejected;
+- **link valid time:** link `valid_from`/`valid_to` parse and are ordered.
+
+Its report contains only error codes, object/dataset names, column names, row positions and aggregate counts; it does not echo row values.
 
 The merged export now includes the supplemental backing datasets and CalculationRun valid-time projection. The configured CI workflow regenerates the synthetic export and runs the fail-closed preflight on the merge commit; the verified push workflow completed successfully. This confirms the repository's configured structural checks only. Re-run the exporter and preflight from a clean checkout before any upload, inspect the sanitized report, and independently verify the generated artifacts. `READY_FOR_REVIEW` is not a Foundry deployment or tax-correctness certification. Issue #4 is closed, but live tenant validation, object/link configuration, functions/actions, Workshop implementation and reviewer acceptance remain unverified.

@@ -11,8 +11,12 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
+import re
 from collections import Counter
-from datetime import date
+from collections.abc import Callable
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +39,94 @@ def _date(value: str) -> date | None:
     if not value:
         return None
     return date.fromisoformat(value[:10])
+
+
+def _timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp without a timezone")
+    return parsed
+
+
+def _finite_float(value: str) -> None:
+    if not math.isfinite(float(value)):
+        raise ValueError("not finite")
+
+
+def _finite_decimal(value: str) -> None:
+    try:
+        if not Decimal(value).is_finite():
+            raise ValueError("not finite")
+    except InvalidOperation as exc:
+        raise ValueError("not a decimal") from exc
+
+
+def _boolean(value: str) -> None:
+    if value.lower() not in {"true", "false"}:
+        raise ValueError("not a boolean")
+
+
+# How each declared ontology property type must parse once Foundry casts the raw CSV column.
+TYPE_CHECKS: dict[str, Callable[[str], object]] = {
+    "integer": int,
+    "double": _finite_float,
+    "decimal": _finite_decimal,
+    "date": date.fromisoformat,
+    "timestamp": _timestamp,
+    "boolean": _boolean,
+}
+
+
+def _type_errors(rows: list[dict[str, str]], typed: dict[str, str], where: dict[str, Any]) -> list[dict[str, Any]]:
+    """Cells that would not cast to their declared type. Reports column and row only, never the value."""
+    errors = []
+    for row_number, row in enumerate(rows, start=2):
+        for column, kind in typed.items():
+            value = (row.get(column) or "").strip()
+            if not value:
+                continue
+            try:
+                TYPE_CHECKS[kind](value)
+            except (ValueError, TypeError):
+                errors.append({"code": "invalid_typed_value", **where, "column": column,
+                               "declared_type": kind, "row": row_number})
+    return errors
+
+
+PUBLICATION_DATE = re.compile(r"^\d{4}(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?$")
+
+
+def _publication_date_errors(rows: list[dict[str, str]], where: dict[str, Any]) -> list[dict[str, Any]]:
+    """`source_publication_date` is text at the source's precision: YYYY, YYYY-MM or YYYY-MM-DD."""
+    errors = []
+    for row_number, row in enumerate(rows, start=2):
+        value = (row.get("source_publication_date") or "").strip()
+        if not value:
+            continue
+        valid = bool(PUBLICATION_DATE.match(value))
+        if valid and len(value) == 10:
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                valid = False
+        if not valid:
+            errors.append({"code": "invalid_publication_date", **where, "row": row_number})
+    return errors
+
+
+def _system_interval_errors(rows: list[dict[str, str]], where: dict[str, Any]) -> list[dict[str, Any]]:
+    errors = []
+    for row_number, row in enumerate(rows, start=2):
+        recorded, superseded = row.get("system_recorded_at", ""), row.get("superseded_at", "")
+        try:
+            start = _timestamp(recorded) if recorded else None
+            end = _timestamp(superseded) if superseded else None
+        except ValueError:
+            errors.append({"code": "invalid_system_timestamp", **where, "row": row_number})
+            continue
+        if start and end and end <= start:
+            errors.append({"code": "invalid_system_interval", **where, "row": row_number})
+    return errors
 
 
 def validate_export(out_dir: Path) -> dict[str, Any]:
@@ -78,6 +170,20 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
         present += 1
         headers, rows = _read_csv(path)
         row_counts[api_name] = len(rows)
+        declared_types = {item.get("apiName", ""): item.get("type", "string")
+                          for item in obj.get("properties", []) if item.get("apiName")}
+        not_exported = sorted(set(declared_types) - set(headers))
+        if not_exported:
+            warnings.append({"code": "declared_property_not_in_dataset", "object_type": api_name,
+                             "dataset": path.name, "columns": not_exported})
+        unknown_types = sorted({kind for kind in declared_types.values() if kind not in TYPE_CHECKS | {"string": str}})
+        if unknown_types:
+            errors.append({"code": "unknown_property_type", "object_type": api_name, "types": unknown_types})
+        where = {"object_type": api_name, "dataset": path.name}
+        errors.extend(_type_errors(
+            rows, {c: k for c, k in declared_types.items() if c in headers and k in TYPE_CHECKS}, where))
+        errors.extend(_system_interval_errors(rows, where))
+        errors.extend(_publication_date_errors(rows, where))
         required = {obj.get("primaryKey", ""), obj.get("titleProperty", ""), "verification_status"} | TEMPORAL_COLUMNS
         required.discard("")
         missing = sorted(required - set(headers))
@@ -108,7 +214,7 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
                 "dataset": path.name,
             })
 
-        status_property = next(
+        status_property: dict[str, Any] = next(
             (item for item in obj.get("properties", [])
              if item.get("apiName") == "verification_status"),
             {},
@@ -173,7 +279,16 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
         link_ids = [row.get("link_row_id", "") for row in links if row.get("link_row_id")]
         if len(link_ids) != len(set(link_ids)):
             errors.append({"code": "duplicate_link_row_id", "dataset": "links.csv"})
-        allowed_links = {item.get("apiName") for item in spec.get("linkTypes", [])}
+        link_specs = {item.get("apiName"): item for item in spec.get("linkTypes", [])}
+        allowed_links = set(link_specs)
+        all_keys = set().union(*object_keys.values()) if object_keys else set()
+        owner = {key: api for api, keys in object_keys.items() for key in keys}
+
+        def _allowed(endpoint: str) -> set[str]:
+            return set(object_keys) if endpoint.strip() == "*" else {t.strip() for t in endpoint.split("|")}
+
+        errors.extend(_system_interval_errors(links, {"dataset": "links.csv"}))
+        errors.extend(_publication_date_errors(links, {"dataset": "links.csv"}))
         for row_number, row in enumerate(links, start=2):
             if row.get("link_type") and row["link_type"] not in allowed_links:
                 errors.append({
@@ -182,11 +297,26 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
                     "row": row_number,
                 })
             source, target = row.get("source_version_id", ""), row.get("target_version_id", "")
-            all_keys = set().union(*object_keys.values()) if object_keys else set()
             if source and source not in all_keys:
                 errors.append({"code": "dangling_source_endpoint", "dataset": "links.csv", "row": row_number})
             if target and target not in all_keys:
                 errors.append({"code": "dangling_target_endpoint", "dataset": "links.csv", "row": row_number})
+            link_spec = link_specs.get(row.get("link_type", ""))
+            if link_spec:
+                # Direction: the source must be one of the declared `from` types, the target a `to` type.
+                if source in owner and owner[source] not in _allowed(link_spec.get("from", "")):
+                    errors.append({"code": "link_source_type_mismatch", "dataset": "links.csv",
+                                   "link_type": row["link_type"], "row": row_number})
+                if target in owner and owner[target] not in _allowed(link_spec.get("to", "")):
+                    errors.append({"code": "link_target_type_mismatch", "dataset": "links.csv",
+                                   "link_type": row["link_type"], "row": row_number})
+            try:
+                start_date, end_date = _date(row.get("valid_from", "")), _date(row.get("valid_to", ""))
+            except ValueError:
+                errors.append({"code": "invalid_temporal_date", "dataset": "links.csv", "row": row_number})
+                continue
+            if start_date and end_date and end_date < start_date:
+                errors.append({"code": "invalid_temporal_interval", "dataset": "links.csv", "row": row_number})
 
     return {
         "status": "BLOCKED" if errors else "READY_FOR_REVIEW",
