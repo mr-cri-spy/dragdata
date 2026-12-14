@@ -233,3 +233,20 @@ def test_exact_source_version_is_required_for_opinion_and_treatment():
             "bad-opinion", "decision-a", "not-registered",
             PublicationStatus.UNKNOWN, NOW,
         ))
+
+
+def test_treatment_correction_is_append_only_and_scope_preserving():
+    registry = seeded_registry()
+    first = SubsequentTreatment(
+        "treatment-v1", "decision-a", TreatmentType.UNKNOWN, "issue-a",
+        "opinion-v1", NOW, treating_source_version_id="opinion-v2",
+    )
+    registry.add_treatment(first)
+    replacement = SubsequentTreatment(
+        "treatment-v2", "decision-a", TreatmentType.LIMIT, "issue-a",
+        "opinion-v2", NOW, treating_source_version_id="opinion-v1",
+        supersedes_treatment_id="treatment-v1",
+    )
+    registry.add_treatment(replacement)
+    assert registry.treatments["treatment-v1"] is first
+    assert registry.treatments["treatment-v2"].supersedes_treatment_id == "treatment-v1"
