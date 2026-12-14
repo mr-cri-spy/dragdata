@@ -41,7 +41,7 @@
       "owl_class": "TaxYear",
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
-      "notes": "The RDF temporal serializer currently uses a generic NodeVersion class and preserves the domain kind as dd:kind. The starter OWL vocabulary does not yet declare a TaxYear class; the year is represented as a runtime node and temporal/data property."
+      "notes": "The RDF serializer asserts tax:TaxYear alongside dd:NodeVersion so temporal identity and domain typing are both explicit."
     },
     {
       "runtime_kind": "TaxField",
@@ -95,7 +95,7 @@
       "owl_class": "OutputFieldVersion",
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
-      "notes": "The OWL starter vocabulary does not yet distinguish source and output FieldVersion subclasses; use role metadata until the vocabulary is refined."
+      "notes": "Runtime OutputField nodes are projected as tax:OutputFieldVersion, a subclass of FieldVersion; the printed line remains a version-specific property."
     }
   ],
   "foundry_specification_objects": [
