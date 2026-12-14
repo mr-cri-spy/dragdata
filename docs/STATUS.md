@@ -1,23 +1,22 @@
 # Project status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-15
 
+## Current repository state — 2026-12-15 (verified)
 
-## Current repository state — 2026-12-14 (engineering verification)
+This is the canonical current-state summary. The dated snapshots below are retained as historical audit notes and must not be read as current repository state. The detailed release gates remain in [ACCEPTANCE_CHECKLIST.md](ACCEPTANCE_CHECKLIST.md) and the [final engineering handoff](FINAL_HANDOFF_2026-12-14.md).
 
-This section supersedes the dated snapshots below. The canonical release-readiness record is [RELEASE_READINESS_AUDIT_2026-12-14.md](RELEASE_READINESS_AUDIT_2026-12-14.md).
+- `main` HEAD: `49ab5c843b311d8b6f73cf6addbbf573f4eea7dd` (merge of PR #67).
+- PR #64–#66 complete the court/source registry relationship export sequence. PR #66 corrected the assessment-to-source-version edge direction and removed the stale `ASSESSED_BY` test expectation.
+- PR #66's pull-request quality run [49379706487](https://github.com/mr-cri-spy/dragdata/actions/runs/49379706487) passed all three configured jobs. Its post-merge run [49379889371](https://github.com/mr-cri-spy/dragdata/actions/runs/49379889371) also passed all three jobs.
+- PR #67 updates this status record. Its pull-request quality run [49380741044](https://github.com/mr-cri-spy/dragdata/actions/runs/49380741044) passed all three jobs. The post-merge quality run [49385224182](https://github.com/mr-cri-spy/dragdata/actions/runs/49385224182) was still in progress at the latest check; do not mark the merge's post-merge gate green until it completes.
+- `main` is not branch-protected and has no required status checks. Enabling branch protection is a repository-administrator action; no settings change is claimed.
+- The reviewer-first UI is merged and covered by automated tests, but hosted desktop and mobile browser acceptance remains pending. Verify the deployed build, responsive layout, keyboard access, selected-line trace, year/as-known-on redraw and comparison before claiming UI acceptance.
+- The calculation engine remains a narrow synthetic demonstrator, not a complete Form 1040 calculator. The documented Schedule 1 line 8 and AGI limitations remain; do not claim complete return calculation or amount owed.
+- GitHub issue #5 was closed by the repository owner, but closure does not prove that the private Form 8949 transaction-date discrepancy was resolved. Keep the exception unresolved until the private reviewer verifies broker statements/trade confirmations locally. Do not publish private values or source documents.
+- Qualified tax-domain review, complete source-to-output lineage, production security/privacy controls, PyMuPDF licensing disposition, and authorized Foundry tenant deployment remain outstanding.
+- Public repository, CI and demo data must remain synthetic/public. No taxpayer PDFs, private case values, identifiers, private manifests or credentials may be committed or uploaded.
 
-- `main` HEAD: `719365a4715dda4a0923eca909dec9855dd7c2fa` (merge of PR #41). PRs #32–#41 are merged; PR #38 was superseded and closed.
-- Post-merge quality workflow [run 49324192366](https://github.com/mr-cri-spy/dragdata/actions/runs/49324192366) passed on this exact main commit.
-- PR #39 adds the reviewer-first return-line interface. Its code and UI tests are merged, but hosted desktop/mobile browser acceptance remains unverified. Do not describe the UI as live/accepted until the deployed build is inspected.
-- PR #40 updates the homepage smoke test to the reviewer-first UI contract.
-- PR #41 refreshes the release-readiness audit and records current merged state and remaining release gates.
-- The calculation engine remains a narrow synthetic demonstrator. The executable total-income calculation omits Schedule 1 line 8, and the AGI implementation currently returns total income without subtracting adjustments. The catalogue's displayed formula and executable implementation therefore are not equivalent for this case. Do not claim a complete Form 1040 calculation or amount owed.
-- The private `reconcile_package.py` checks compare extracted source-form values with completed-return values. They do not execute the temporal graph or independently validate its calculation engine. The older strategy claim that the graph's rules and dependencies agree with the prepared return is too broad and is being corrected.
-- The bitemporal `TemporalKnowledgeGraph` stores valid-time and recorded-time versions for nodes and edges. The separate sanitised `TaxKnowledgeGraph` package map remains a candidate document-category map with mostly timeless edges; it is not the same temporal graph.
-- Issue #5 (Form 8949 transaction-date evidence exception), qualified tax review, Foundry tenant deployment, production security controls, main-branch protection and PyMuPDF licensing remain open.
-- Public demo data must remain synthetic. Do not publish taxpayer values, names, identifiers, PDFs, source manifests, or private reconciliation artifacts.
-- The uploaded assessment review is a private working document and is not copied into this public repository.
 
 ## Repository state — 2026-12-14 (morning snapshot, superseded)
 
