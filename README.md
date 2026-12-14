@@ -41,7 +41,7 @@ Try:
     pip install -e ".[dev]"
     pytest -q
     uvicorn dragdata.api:app --host 127.0.0.1 --port 8000     # terminal 1
-    python scripts/reviewer_demo.py                           # terminal 2: 11 checked steps
+    python scripts/reviewer_demo.py                           # terminal 2: 15 checked steps
 
 See the [demo guide](docs/DEMO_GUIDE.md), [API reference](docs/API.md), [recorded transcript](docs/DEMO_TRANSCRIPT.md) and [acceptance checklist](docs/ACCEPTANCE_CHECKLIST.md). This repository has no license file, and the `pymupdf` dependency is AGPL-3.0 or commercial; see [security and privacy](docs/SECURITY_PRIVACY.md).
 

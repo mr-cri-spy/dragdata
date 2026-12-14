@@ -471,8 +471,76 @@ GET /v2/demo/correction-replay
       "after": "176700"
     }
   },
-  "hash_before": "e8b60d57cfde291d41d30e8efbc9ddd5a096c46a6d876cb73f227673148d5a78",
-  "hash_after": "0c26d2f6581d4eff25497642c2d6ddba2b2616cb9cb16e58280851999ceadc88"
+  "hash_before": "0719a73a4d332e2aa8c028c35d588a77b42e5860a9d9ece1495ac34847ef7ade",
+  "hash_after": "04ae04f206a2b8898afd85c17d6036b28da0ab9e92abeb12d1bc32e8169316cf"
+}
+```
+Check: PASS
+
+## 13. Trace the wage output back to its synthetic documents
+
+```
+POST /v2/trace/evidence?output_field=out:1040:wages
+{"data_classification":"SYNTHETIC","tax_year":2025,"documents":[{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box1","amount":120000},{"document_id":"SYNTHETIC-W2-B","field":"src:w2:box1","amount":80000},{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box2","amount":18000}]}
+-> HTTP 200
+{
+  "value": "200000",
+  "support": "SUPPORTED",
+  "documents": [
+    "SYNTHETIC-W2-A",
+    "SYNTHETIC-W2-B"
+  ],
+  "rule_version": "wages@2025",
+  "irs_source": "https://www.irs.gov/instructions/i1040gi"
+}
+```
+Check: PASS
+
+## 14. An output whose evidence is missing traces as BLOCKED, never zero
+
+```
+POST /v2/trace/evidence?output_field=out:1040:taxable-income
+{"data_classification":"SYNTHETIC","tax_year":2025,"documents":[{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box1","amount":120000},{"document_id":"SYNTHETIC-W2-B","field":"src:w2:box1","amount":80000},{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box2","amount":18000}]}
+-> HTTP 200
+{
+  "value": null,
+  "support": "BLOCKED",
+  "blocked_by": [
+    "src:1098:box1",
+    "src:1099div:box1a",
+    "src:1099int:box1",
+    "src:evidence:capital-gain",
+    "src:evidence:charity",
+    "src:evidence:medical",
+    "src:evidence:qbi",
+    "src:evidence:schedule-1a",
+    "src:evidence:state-local-taxes"
+  ]
+}
+```
+Check: PASS
+
+## 15. Foundry ontology is a specification, not a deployment
+
+```
+GET /v2/foundry/ontology
+-> HTTP 200
+{
+  "status": "SPECIFICATION \u2014 not deployed. No Foundry tenant is available to this project.",
+  "object_types": 16,
+  "link_types": 10
+}
+```
+Check: PASS
+
+## Negative: tracing an unknown output is refused
+
+```
+POST /v2/trace/evidence?output_field=out:1040:not-a-field
+{"data_classification":"SYNTHETIC","tax_year":2025,"documents":[{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box1","amount":120000},{"document_id":"SYNTHETIC-W2-B","field":"src:w2:box1","amount":80000},{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box2","amount":18000}]}
+-> HTTP 404
+{
+  "detail": "'out:1040:not-a-field' is not an output of this run"
 }
 ```
 Check: PASS
