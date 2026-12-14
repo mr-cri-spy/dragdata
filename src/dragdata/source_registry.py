@@ -226,7 +226,7 @@ class SourceRegistry:
     def add_artifact(self, artifact: SourceArtifact) -> None:
         if artifact.source_id in self._artifacts:
             raise ValueError(f"Duplicate source artifact: {artifact.source_id}")
-        self.artifacts[artifact.source_id] = artifact
+        self._artifacts[artifact.source_id] = artifact
 
     def add_version(self, version: SourceVersion) -> None:
         if version.source_version_id in self._versions:
@@ -244,7 +244,7 @@ class SourceRegistry:
                 raise ValueError(f"Source version already superseded: {previous_id}")
             if version.retrieved_at < previous.retrieved_at:
                 raise ValueError("A superseding version cannot be retrieved before the version it supersedes")
-        self.versions[version.source_version_id] = version
+        self._versions[version.source_version_id] = version
 
     def add_assessment(self, assessment: AuthorityAssessment) -> None:
         if assessment.assessment_id in self._assessments:
@@ -267,7 +267,7 @@ class SourceRegistry:
                 raise ValueError("A replacement assessment cannot predate the assessment it supersedes")
             if any(a.supersedes_assessment_id == previous_id for a in self.assessments.values()):
                 raise ValueError(f"Assessment already superseded: {previous_id}")
-        self.assessments[assessment.assessment_id] = assessment
+        self._assessments[assessment.assessment_id] = assessment
 
     def active_assessments(self, source_version_id: str) -> tuple[AuthorityAssessment, ...]:
         superseded = {a.supersedes_assessment_id for a in self.assessments.values()
