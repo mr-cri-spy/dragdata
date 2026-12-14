@@ -132,3 +132,11 @@ def test_api_rejects_naive_as_of():
     c = TestClient(app)
     assert c.get("/v2/lineage/src:w2:box1", params={"as_of": "2026-12-12T00:00:00"}).status_code == 422
     assert c.get("/v2/calculate/synthetic", params={"as_of": "2026-12-12T00:00:00"}).status_code == 422
+
+
+def test_shacl_rejects_node_without_source_reference():
+    g = to_rdf(build_catalog()[0])
+    node = next(g.subjects(DD.kind, None))
+    g.remove((node, DD.sourceReference, None))
+    ok, report = validate(g)
+    assert not ok, report
