@@ -40,27 +40,27 @@ COLLECTIONS = {
 RELATIONSHIPS = (
     ("SourceArtifact", "source_id", "SourceVersion", "source_id", "HAS_VERSION"),
     ("SourceVersion", "source_version_id", "AuthorityAssessment", "source_version_id", "ASSESSED_BY"),
-    ("Court", "court_id", "Jurisdiction", "jurisdiction_id", "IN_JURISDICTION"),
-    ("Docket", "docket_id", "Court", "court_id", "HEARD_BY"),
-    ("CourtDecision", "decision_id", "Docket", "docket_id", "IN_DOCKET"),
-    ("OpinionVersion", "opinion_version_id", "CourtDecision", "decision_id", "VERSION_OF"),
-    ("OpinionVersion", "opinion_version_id", "SourceVersion", "source_version_id", "USES_SOURCE_VERSION"),
-    ("Holding", "holding_id", "CourtDecision", "decision_id", "IN_DECISION"),
-    ("Holding", "holding_id", "OpinionVersion", "opinion_version_id", "EXTRACTED_FROM"),
-    ("Holding", "holding_id", "LegalIssue", "issue_id", "ADDRESSES_ISSUE"),
-    ("ProceduralPosture", "posture_id", "CourtDecision", "decision_id", "FOR_DECISION"),
-    ("AppealPath", "appeal_path_id", "Docket", "from_docket_id", "FROM_DOCKET"),
-    ("AppealPath", "appeal_path_id", "Docket", "to_docket_id", "TO_DOCKET"),
-    ("SubsequentTreatment", "treatment_id", "CourtDecision", "target_decision_id", "TARGETS_DECISION"),
-    ("SubsequentTreatment", "treatment_id", "LegalIssue", "issue_id", "ADDRESSES_ISSUE"),
-    ("SubsequentTreatment", "treatment_id", "SourceVersion", "source_version_id", "SUPPORTED_BY_SOURCE_VERSION"),
-    ("CourtAuthorityAssessmentLink", "link_id", "AuthorityAssessment", "assessment_id", "LINKS_ASSESSMENT"),
-    ("CourtAuthorityAssessmentLink", "link_id", "CourtDecision", "decision_id", "LINKS_DECISION"),
-    ("CourtAuthorityAssessmentLink", "link_id", "OpinionVersion", "opinion_version_id", "LINKS_OPINION_VERSION"),
-    ("CourtAuthorityAssessmentLink", "link_id", "Jurisdiction", "jurisdiction_id", "IN_JURISDICTION"),
-    ("SubsequentTreatment", "treatment_id", "Holding", "target_holding_id", "TARGETS_HOLDING"),
-    ("SubsequentTreatment", "treatment_id", "CourtDecision", "treating_decision_id", "ISSUED_BY_DECISION"),
-    ("SubsequentTreatment", "treatment_id", "SourceVersion", "treating_source_version_id", "ISSUED_BY_SOURCE_VERSION"),
+    ("Court", "jurisdiction_id", "Jurisdiction", "jurisdiction_id", "IN_JURISDICTION"),
+    ("Docket", "court_id", "Court", "court_id", "HEARD_BY"),
+    ("CourtDecision", "docket_id", "Docket", "docket_id", "IN_DOCKET"),
+    ("OpinionVersion", "decision_id", "CourtDecision", "decision_id", "VERSION_OF"),
+    ("OpinionVersion", "source_version_id", "SourceVersion", "source_version_id", "USES_SOURCE_VERSION"),
+    ("Holding", "decision_id", "CourtDecision", "decision_id", "IN_DECISION"),
+    ("Holding", "opinion_version_id", "OpinionVersion", "opinion_version_id", "EXTRACTED_FROM"),
+    ("Holding", "issue_id", "LegalIssue", "issue_id", "ADDRESSES_ISSUE"),
+    ("ProceduralPosture", "decision_id", "CourtDecision", "decision_id", "FOR_DECISION"),
+    ("AppealPath", "from_docket_id", "Docket", "docket_id", "FROM_DOCKET"),
+    ("AppealPath", "to_docket_id", "Docket", "docket_id", "TO_DOCKET"),
+    ("SubsequentTreatment", "target_decision_id", "CourtDecision", "decision_id", "TARGETS_DECISION"),
+    ("SubsequentTreatment", "issue_id", "LegalIssue", "issue_id", "ADDRESSES_ISSUE"),
+    ("SubsequentTreatment", "source_version_id", "SourceVersion", "source_version_id", "SUPPORTED_BY_SOURCE_VERSION"),
+    ("SubsequentTreatment", "target_holding_id", "Holding", "holding_id", "TARGETS_HOLDING"),
+    ("SubsequentTreatment", "treating_decision_id", "CourtDecision", "decision_id", "ISSUED_BY_DECISION"),
+    ("SubsequentTreatment", "treating_source_version_id", "SourceVersion", "source_version_id", "ISSUED_BY_SOURCE_VERSION"),
+    ("CourtAuthorityAssessmentLink", "assessment_id", "AuthorityAssessment", "assessment_id", "LINKS_ASSESSMENT"),
+    ("CourtAuthorityAssessmentLink", "decision_id", "CourtDecision", "decision_id", "LINKS_DECISION"),
+    ("CourtAuthorityAssessmentLink", "opinion_version_id", "OpinionVersion", "opinion_version_id", "LINKS_OPINION_VERSION"),
+    ("CourtAuthorityAssessmentLink", "jurisdiction_id", "Jurisdiction", "jurisdiction_id", "IN_JURISDICTION"),
 )
 
 
@@ -121,27 +121,30 @@ def build_projection(
         object_keys[object_type] = {str(getattr(record, key_name)) for record in records}
 
     link_rows: list[dict[str, str]] = []
-    for from_type, from_key, to_type, to_key, relationship in RELATIONSHIPS:
+    for from_type, from_field, to_type, to_field, relationship in RELATIONSHIPS:
         for record in records_by_type[from_type]:
-            target_id = getattr(record, to_key, None)
+            target_id = getattr(record, from_field, None)
             if target_id is None or target_id == "":
                 continue
-            # Multi-value scopes are emitted as explicit one-to-many link rows below.
-            if isinstance(target_id, tuple):
-                targets = target_id
-            else:
-                targets = (target_id,)
-            for target in targets:
-                target_value = str(target)
-                if target_value not in object_keys[to_type]:
-                    raise ValueError(f"{relationship} contains an unresolved exact registry key")
+            target_value = str(target_id)
+            matches = [
+                target for target in records_by_type[to_type]
+                if str(getattr(target, to_field)) == target_value
+            ]
+            if not matches:
+                raise ValueError(f"{relationship} contains an unresolved exact registry key")
+            source_key = COLLECTIONS[from_type][1]
+            for target in matches:
+                target_key = COLLECTIONS[to_type][1]
+                source_value = str(getattr(record, source_key))
+                resolved_target = str(getattr(target, target_key))
                 link_rows.append({
-                    "link_row_id": f"{relationship}|{getattr(record, from_key)}|{target_value}",
+                    "link_row_id": f"{relationship}|{source_value}|{resolved_target}",
                     "link_type": relationship,
                     "source_type": from_type,
-                    "source_id": str(getattr(record, from_key)),
+                    "source_id": source_value,
                     "target_type": to_type,
-                    "target_id": target_value,
+                    "target_id": resolved_target,
                 })
     # Tuple-valued authority scopes are explicit one-to-many relationships.
     for record in records_by_type["CourtAuthorityAssessmentLink"]:
@@ -152,7 +155,11 @@ def build_projection(
         ):
             for target in getattr(record, field_name):
                 target_value = str(target)
-                if target_value not in object_keys[target_type]:
+                matches = [
+                    item for item in records_by_type[target_type]
+                    if str(getattr(item, COLLECTIONS[target_type][1])) == target_value
+                ]
+                if not matches:
                     raise ValueError(f"{relationship} contains an unresolved exact registry key")
                 link_rows.append({
                     "link_row_id": f"{relationship}|{record.link_id}|{target_value}",
