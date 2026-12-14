@@ -100,7 +100,7 @@ A release may be called production-ready only when:
 - The Foundry architecture is a specification/export only; no live tenant or deployment was verified.
 - The earlier 39-check private reconciliation result is a previously reported result and has not been independently rerun in this handoff.
 - OCR and complete source/output field coverage remain incomplete.
-- The commit previously flagged for inspection, `47d5902b6e59f5276c0a4c938128086749eab54e`, was inspected: it adds synthetic capital-gains unit tests. That commit alone is not evidence of a taxpayer-data exposure. A complete all-refs privacy audit remains outstanding.
+- The commit previously flagged for inspection, `47d5902b6e59f5276c0a4c938128086749eab54e`, was inspected: it adds synthetic capital-gains unit tests. That commit alone is not evidence of a taxpayer-data exposure. A complete all-refs privacy audit remains outstanding. **Correction (2026-12-14):** the all-refs review could not confirm that conclusion; it depends on the owner's private comparison, which is pending (see the 2026-12-14 update below).
 - The repository currently has the branches `main`, `feature/temporal-kg-foundry` and `fix/k1-charitable-gate`; all must be included in the all-refs review.
 
 ## Reviewer-demonstration gate — 2026-12-13
@@ -118,3 +118,35 @@ This is narrower than the production gates above, which remain open.
 - [x] Remaining security limitations documented
 - [ ] Qualified tax-domain review
 - [ ] Reviewer has reproduced the demo themselves
+
+## Evidence update — 2026-12-14
+
+Evaluated baseline: `main` at `19894738e069849200676f7af6aa43e2809d2ef0`. Details and screenshots: [REVIEWER_PACKAGE_2026-12-14.md](REVIEWER_PACKAGE_2026-12-14.md). Boxes in sections 1–8 stay unchecked until their full evidence exists and has been reviewed by the owner.
+
+**Section 1 — repository and release integrity**
+
+- *All-refs review:* the automated review covered 62 refs (31 branches, 30 PR head refs, 1 PR merge ref; no tags, releases or wiki), 257 commits and 379 file versions. It found no credentials, keys, tokens, connection strings, SSN/EIN/ITIN shapes, card or account numbers, contact details, PDFs, spreadsheets, archives, manifests or `.env` files. Push events show no force-pushes and no orphaned commits. **Still open:** historical test values that later commits replaced need the owner's local comparison against the private package. The affected object IDs were reported privately.
+- *Release tree:* no private PDFs, manifests, credentials or connection strings are on `main`. The sample-derived-value question above also applies to the current test suite.
+- *CI on the exact commit:* baseline `main` run [49293712546](https://github.com/mr-cri-spy/dragdata/actions/runs/49293712546) passed. No release commit exists yet.
+- *Dependency and image vulnerabilities:* the resolved Python dependencies have no known vulnerabilities (PyPI and OSV advisories). PR #35 scans the image with `pip-audit` and Trivy. It fixed 15 pip/setuptools advisories and 10 fixable HIGH Trivy findings, leaving 0 CRITICAL and nothing fixable. 47 HIGH, 59 MEDIUM, 68 LOW and 16 UNKNOWN Debian findings have no published fix. No accepted exceptions or remediation owners are recorded yet.
+- *Release tag, changelog, rollback point, access policy:* not started. `main` has no branch protection.
+
+**Section 7 — production security and operations**
+
+- Request-size limits (PR #33) and rate limiting with abuse-control headers (PR #34) are implemented and tested on open branches. They are not merged, not deployed and not production controls. Authentication, tenant isolation, encryption at rest, audit trails, backup/restore and incident response remain open.
+
+## Reviewer-demonstration gate — 2026-12-14 (re-run on the baseline above)
+
+This is narrower than the production gates above, which remain open.
+
+- [x] Fresh checkout installs and runs — new clone, Python 3.11.18 virtual environment, 161 tests passed
+- [x] Test suite and CI static checks pass — locally and in baseline CI
+- [x] Synthetic export regenerates and passes preflight — `READY_FOR_REVIEW`, 16/16 object datasets
+- [x] API starts and the scripted journey passes — 11/11 on `main`; 15/15 with the evidence-trace steps in PR #36
+- [x] Live synthetic demo reproduces the journey — health, docs, years, calculation, missing-evidence blocking, comparison, correction replay, lineage, printed-line resolution, history, Foundry ontology status, SUPPORTED and BLOCKED traces, negative cases
+- [x] Container builds and runs as a non-root user with a healthy `HEALTHCHECK` — PR #35 CI
+- [x] Container image vulnerability scan — Trivy in PR #35: 0 CRITICAL, nothing fixable; exceptions for findings with no fix still to be recorded
+- [ ] Repository privacy review closed — owner comparison pending
+- [ ] Qualified tax-domain review
+- [ ] Reviewer has reproduced the demo themselves
+

@@ -3,7 +3,25 @@
 Last updated: 2026-12-14
 
 
-## Current repository state — 2026-12-14
+## Current repository state — 2026-12-14 (engineering verification)
+
+This section supersedes the morning snapshot below. Full evidence, screenshots and the blocker list are in [REVIEWER_PACKAGE_2026-12-14.md](REVIEWER_PACKAGE_2026-12-14.md).
+
+- `main` HEAD: `19894738e069849200676f7af6aa43e2809d2ef0` (merge of PR #31). PRs #24, #26–#31 are merged; #25 was closed in favour of #27.
+- Main CI [run 49293712546](https://github.com/mr-cri-spy/dragdata/actions/runs/49293712546) passed: **161 tests**, synthetic Foundry preflight `READY_FOR_REVIEW`, Ruff passed.
+- A fresh clone in a new Python 3.11 environment reproduced the same 161 passing tests, the clean preflight (16/16 object datasets) and 11/11 scripted reviewer checks.
+- **Public synthetic demo (live):** https://dragdata-demo-5b2y.onrender.com, a free Render service in its own workspace. It is built from `deploy/render-free-demo` at `0b38fa95`, whose tree is identical to `main`. All documented reviewer checks behaved as specified, with hashes identical to a local run. The demo is unauthenticated and must receive synthetic data only.
+- **Open PRs from this verification** (CI green, not merged, not deployed):
+  - [#33](https://github.com/mr-cri-spy/dragdata/pull/33): request-body cap. A 200 MB body previously raised server memory to ~690 MB.
+  - [#34](https://github.com/mr-cri-spy/dragdata/pull/34): security headers, rate limit, optional API-key gate, log redaction, D3 with SRI.
+  - [#35](https://github.com/mr-cri-spy/dragdata/pull/35): least-privilege, SHA-pinned CI; dependency and container jobs with a Trivy gate; image fixes (pip/setuptools advisories, Debian security updates, pip removed at runtime).
+  - [#36](https://github.com/mr-cri-spy/dragdata/pull/36): 15-step scripted walkthrough with evidence traces, run in CI; transcript refreshed.
+  - [#32](https://github.com/mr-cri-spy/dragdata/pull/32): the release-readiness audit (owner's PR).
+- **Dependency audit:** no known vulnerabilities in the resolved Python dependencies. **Image scan (Trivy, PR #35):** 0 CRITICAL and nothing fixable after the image fixes. 47 HIGH, 59 MEDIUM, 68 LOW and 16 UNKNOWN Debian findings have no published fix and need exception decisions.
+- **All-refs history review:** 62 refs, 257 commits and 379 file versions were scanned with no credential, identifier, contact-detail, source-document or manifest findings. Early test fixtures whose values were later replaced need an owner comparison against the private package. Details were reported privately; no history was rewritten.
+- **Unchanged open items:** issue #5 (Form 8949 dates), qualified tax review, Foundry tenant deployment, production security controls, branch protection on `main` (currently off), PyMuPDF licensing.
+
+## Repository state — 2026-12-14 (morning snapshot, superseded)
 
 This section reflects the repository state captured on 14 December 2026 after PR #23 was merged. Earlier dated entries below are retained as historical worklog notes and may describe superseded states.
 
