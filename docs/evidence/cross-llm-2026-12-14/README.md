@@ -15,8 +15,8 @@ Both are the protocol's exact wording with line breaks joined into one line, bec
 
 | Provider | Product and model shown | Stage A | Stage B review |
 |---|---|---|---|
-| Microsoft | Copilot web, mode "Auto" | Captured: `stage-a-copilot.md` | See `stage-b-*.md` if present; otherwise pending |
-| Google | Gemini web, "Neon" | Captured: `stage-a-gemini.md` | See `stage-b-*.md` if present; otherwise pending |
+| Microsoft | Copilot web, mode "Auto" | Captured: `stage-a-copilot.md` | **Captured:** `stage-b-copilot.md` (owner cleared a human-verification check) |
+| Google | Gemini web, "Neon" | Captured: `stage-a-gemini.md` | Submitted; still reasoning after 20+ minutes when last checked. Capture `stage-b-gemini.md` from the owner's Gemini history when it finishes |
 | Anthropic | claude.ai incognito, "Haiku 5.5" Medium | Captured: `stage-a-claude.md` | **Pending (not run)**: the account's weekly usage went from 62% to 89% during this session |
 
 ## Stage B packet

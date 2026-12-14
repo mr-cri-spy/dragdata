@@ -15,7 +15,7 @@ This document has three layers, kept apart deliberately:
 | Stage | Copilot ("Auto") | Gemini ("Neon") | Claude ("Haiku 5.5", incognito) |
 |---|---|---|---|
 | A — independent baseline | Done | Done | Done, **personalized by account instructions** (see caveat 1 in the evidence README) |
-| B — review of anonymized A/B/C packet plus consolidated architecture | Submitted; blocked by a "verify you are human" check that needs the owner | Submitted; see the evidence folder for the captured review if present | **Not run**: the owner's weekly Claude usage reached 89% during this session |
+| B — review of anonymized A/B/C packet plus consolidated architecture | **Done** (`stage-b-copilot.md`); owner cleared a human-verification check | Submitted; still reasoning after 20+ minutes when last checked (see evidence folder) | **Not run**: the owner's weekly Claude usage reached 89% during this session |
 
 The Stage B prompt and packet are in the evidence folder, so pending reviews can be run by hand with the same input (SHA-256 recorded).
 
@@ -73,6 +73,26 @@ The Stage B prompt and packet are in the evidence folder, so pending reviews can
   - It could not assess OKF or Fabric IQ.
   - Its strengths are the most concrete validation design: citation snippet checks, a red-team injection suite, and determinism tests.
 
+## 2b. Stage B — Copilot's review of the anonymized outputs
+
+Key: A = Gemini, B = Claude, C = Copilot. Copilot was not told which output was its own.
+
+- **Scores** (mean of 8 criteria): **B 5.0, A 4.25, C 3.75**. Copilot scored its own baseline lowest.
+- **Kept from A:** the authority-tier model, the `FactAssertion.valueState` enum, and the explicit form-line dependency DAG.
+- **Kept from B:** uncertainty labelling, `Disagreement` nodes, keeping filing outside the system's authority, and Circular 230 / PTIN positioning.
+- **Kept from C:** court decisions as an authority layer, and the TaxRule / LegalConcept / FormField separation.
+- **Contradictions it resolved:**
+  - Model court decisions.
+  - Postgres-first, with RDF as export rather than a day-one graph stack.
+  - OKF optional until verified.
+  - Phase 1 stops before e-file transmission.
+- **Gaps in all three:** judicial hierarchy, **Golsen-rule** implications and jurisdiction-specific precedent.
+- **Claims it asked to verify:**
+  - A's FAQ penalty-relief statement: **now verified** (section 1).
+  - Fabric IQ limitations: partly contradicted, partly unverified (section 1).
+  - Whether A conflated Palantir Foundry with Microsoft Foundry IQ: **not checked here**. A names both separately, but the Foundry IQ source was not opened.
+- **Caveat:** a single reviewer's scores are not ground truth. Copilot's preference for B rests mainly on B's uncertainty labelling, and B had no live retrieval.
+
 ## 3. Recommendation (evaluator's own, for review)
 
 This keeps the consensus, corrects the errors above against primary sources, and maps onto what DragData already has.
@@ -88,6 +108,8 @@ This keeps the consensus, corrects the errors above against primary sources, and
 | `RuleVersion` / `Calculation` | Executable rule for one year, with its formula reference | `implements → LegalProvision`, `INPUT_TO`, `PRODUCES`, `GOVERNED_BY` |
 | `Parameter` | Year-specific threshold or amount | `sourcedFrom → AuthorityDocument` (e.g. Rev. Proc.) |
 | `MeFSchemaVersion` / `MeFElement` / `MeFBusinessRule` | Filing specification, with an access class | `validates → FormLine` |
+| `CourtDecision` | Judicial authority, with court level and circuit (added from Copilot's Stage B review) | `interprets → LegalProvision`; applicability depends on the taxpayer's circuit (Golsen rule; needs tax-professional design) |
+| `Disagreement` | A recorded conflict between sources (from B, kept by Copilot's review) | `between → AuthorityDocument` ×2; resolved only by `ReviewerDecision` |
 
 Each source carries:
 - `authorityTier`: statute, regulation, IRB guidance, informal, internal, technical;
