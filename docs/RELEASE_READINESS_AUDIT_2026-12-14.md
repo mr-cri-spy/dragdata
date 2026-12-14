@@ -1,57 +1,62 @@
 # DragData release-readiness audit — 2026-12-14
 
-**Baseline:** `main` at `19894738e069849200676f7af6aa43e2809d2ef0` (merge of PR #31).
-**Purpose:** distinguish implemented engineering from evidence still required for real-tax workflow, Foundry deployment, and production security.
+**Current main:** `7742872735c060af45fc3f6ba88456baf001cdfe` (PR #40 merge; verified from GitHub branch metadata).
+**Quality workflow:** push run [#49323186711](https://github.com/mr-cri-spy/dragdata/actions/runs/49323186711), run #186, completed successfully on this exact main SHA.
+**Purpose:** distinguish implemented engineering from evidence still required for real-tax workflow, Foundry deployment, hosted UI acceptance, and production security.
 **Data boundary:** synthetic/public IRS data only in public services and CI. Private taxpayer PDFs, values, manifests, and identifiers must remain in an approved private environment.
 
 ## Executive finding
 
-DragData is a working, test-backed temporal tax knowledge-graph demonstrator. It is not a complete tax-preparation workflow, has not been deployed to a Palantir Foundry tenant, and is not approved for production taxpayer data.
+DragData is a working, test-backed temporal tax knowledge-graph demonstrator. Main now includes the reviewer-first return-line UI, API hardening, container and supply-chain checks, and a scripted synthetic reviewer walkthrough. It is not a complete tax-preparation workflow, has not been deployed to a Palantir Foundry tenant, and is not approved for production taxpayer data.
 
-This audit is a documentation and source review. It does not claim to have run the private source package, performed a penetration test, obtained tax-professional approval, or accessed a Foundry tenant.
+The GitHub Actions quality workflow passed on current main. This is CI evidence, not proof of hosted browser rendering, tax-law correctness, a private case reconciliation, production security approval, or Foundry deployment.
 
-## Baseline evidence
+## Current merged engineering
 
-- `main` points to merge commit `19894738e069849200676f7af6aa43e2809d2ef0`, which merges PR #31 (Render free-demo blueprint).
-- PR #30 (output-to-evidence trace) and PR #31 are merged.
-- The repository quality workflow includes pytest, regeneration and preflight of the synthetic Foundry export, and Ruff static checks.
-- At this baseline, the public API documentation states that the API has no authentication and evidence registration is stateless.
-- At this baseline, the public security documentation records no authentication or rate limiting, no container image scan, no penetration test, no threat model, and unresolved PyMuPDF AGPL/commercial licensing.
-- The public acceptance checklist still requires private evidence mapping, tax review, live Foundry acceptance, and production controls.
-- GitHub branch metadata reports that `main` is not protected and has no required status checks configured.
-- Issue #5 remains open: two source 1099-B/Form 8949 transaction-date differences require private source-level review.
+The following PRs are merged into main:
 
-## Subsequent engineering work under review (not merged into the audited baseline)
+| PR | Merged change | Evidence / boundary |
+|---|---|---|
+| #32 | Release-readiness audit documentation | Historical audit; this document supersedes its stale merge-state summary. |
+| #33 | Request-body size limit | Default 64 KiB ASGI request cap with 413 handling and regression coverage; does not replace upstream proxy limits or a full DoS review. |
+| #34 | HTTP hardening | Security headers, query-string access-log redaction, per-process token-bucket rate limiting, optional shared API-key digest gate, and D3 7.9.2 SRI pin. The key gate is off by default and is not identity/role authentication; no tenant isolation or distributed rate-limit store. |
+| #35 | CI, dependency and container hardening | Least-privilege workflow permissions, SHA-pinned actions, dependency audit, hardened container smoke test, Trivy image scan and inventory artifact. On the reviewed head: 0 CRITICAL and no findings with an available fix; 47 HIGH, 59 MEDIUM, 68 LOW and 16 UNKNOWN Debian findings had no published fix and remain an owner risk decision. |
+| #36 | Reproducible reviewer walkthrough | 15 scripted checks, including SUPPORTED and BLOCKED evidence traces, unknown-output 404, and Foundry specification explicitly distinguished from deployment. |
+| #37 | Reviewer/leadership documentation package | Reviewer package, status and acceptance documents. Some statements in the original package were accurate only for its earlier baseline and should not be read as current merge status. |
+| #39 | Reviewer-first return-line UI | Searchable synthetic Form 1040 line list, selected-line lineage, explanation and rule/source context, raw payload under Technical details, tax-year/as-known-on controls, comparison, secondary full graph, responsive and keyboard-oriented UI. UI has not yet passed independent hosted desktop/mobile browser acceptance. |
+| #40 | Homepage smoke-test correction | Replaced the obsolete graph-first heading assertion with checks for the reviewer-first UI. |
 
-The following PRs were opened after the baseline above. Their GitHub `quality` workflow runs were observed as completed successfully at the time of this update. They remain **proposed changes**, not capabilities of `main`, until reviewed and merged:
+PR #38 was superseded and closed; it is not part of the merged release history.
 
-| PR | Change | What the evidence supports | Remaining limitation |
-|---|---|---|---|
-| [#33](https://github.com/mr-cri-spy/dragdata/pull/33) | Request-body size limit | Adds a default 64 KiB ASGI request cap, rejects oversized declared and streamed bodies with 413, and adds regression tests. | Does not replace upstream proxy/server limits or a broader DoS review. |
-| [#34](https://github.com/mr-cri-spy/dragdata/pull/34) | HTTP hardening | Adds defensive response headers, query-string access-log redaction, a per-process token-bucket limiter, and an optional shared API-key digest gate. | API-key gate is off by default and is not identity/role authentication; no tenant isolation, durable audit, or distributed rate-limit store. Proxy deployments may share one client bucket. |
-| [#35](https://github.com/mr-cri-spy/dragdata/pull/35) | CI and supply-chain checks | Adds read-only workflow token permissions, SHA-pinned actions, dependency audits, hardened container smoke checks, and package inventory artifacts. | The PR explicitly does not add an OS-level image vulnerability scan; no independent penetration test is evidenced. |
-| [#36](https://github.com/mr-cri-spy/dragdata/pull/36) | Reviewer demo reproducibility | Expands the scripted walkthrough to 15 checked steps, including SUPPORTED/BLOCKED evidence traces and explicit Foundry specification status; adds CI test coverage and refreshes transcript. | CI/in-process test and a reported hosted walkthrough are not an independent reviewer sign-off or tax validation. |
+## Current verification
 
-Do not describe these PRs as merged, deployed, or production approval. Re-check their merge status and CI before release. PR #32 is itself the audit-documentation change and also remains open at this snapshot.
+- GitHub reports `main` at `7742872735c060af45fc3f6ba88456baf001cdfe`.
+- The post-merge `push` quality workflow for that exact SHA completed with conclusion `success` (run #49323186711).
+- PR #40's PR checks were reported green before merge; the post-merge push run is independently confirmed.
+- PR #39's UI code is merged, but the owner/reviewer must still inspect the hosted interface at desktop and mobile widths and exercise line selection, trace, year comparison, as-known-on redraw, keyboard navigation and narrow-screen layout.
+- A stale Render browser tab previously showed the Swagger interface rather than the reviewer-first screen. Do not treat that tab as evidence of a successful UI deployment. Confirm the current hosted build and browser experience before calling the UI acceptance gate complete.
+- The PR #36 scripted local walkthrough and PR #37's earlier hosted synthetic checks are useful evidence, but do not substitute for a fresh run against the exact current main build.
 
 ## Requirement-by-requirement status
 
-| Requirement | Evidence in repository | Status |
+| Requirement | Current evidence | Status |
 |---|---|---|
 | Bitemporal graph and historical queries | Temporal node/arc model, snapshots, history and comparison APIs | Implemented in demonstrator |
 | Synthetic deterministic calculations | Narrow, year-specific calculation catalogue and regression tests | Implemented for documented scope only |
 | Missing-evidence blocking | Calculation and evidence endpoints preserve missing/blocked states | Implemented in demonstrator |
 | Output-to-source trace | `POST /v2/trace/evidence` traces synthetic output fields through calculation/rule versions to submitted synthetic documents | Implemented; request-scoped |
-| Real-package reconciliation | Historical 39-check result and narrow W-2/Form 1040 checks are documented | Previously reported; not independently rerun in this audit |
+| Reviewer-first line UI | PR #39 merged; UI tests included in current quality workflow | Merged; hosted desktop/mobile acceptance pending |
+| Real-package reconciliation | Issue #5 records a private 39-check result (8 source-to-output, 16 cross-form, 15 arithmetic) | Previously reported; not independently rerun in this audit |
+| Form 8949 date exception | [Issue #5](https://github.com/mr-cri-spy/dragdata/issues/5) remains open; two private 1099-B/Form 8949 transaction-date differences need broker-source review | Not resolved |
 | Complete private document coverage | OCR/page-region provenance and complete field-level mapping remain open | Not achieved |
 | Tax-law correctness | Ruleset is narrow; no qualified tax-domain approval documented | Not achieved |
-| Form 8949 date exception | Issue #5 has unresolved private source checks | Not achieved |
+| Complete Form 1040 / amount owed | Schedule 1 income and adjustments and full final amount-owed calculation are not supported | Not achieved |
 | Foundry export and preflight | Synthetic datasets, ontology specification and structural preflight exist | Prepared; not deployed |
 | Live Foundry ontology/Workshop | No authorized tenant or deployment evidence | Not achieved |
-| Production authentication/tenant isolation | No identity-based authentication, authorization or durable tenant-isolated evidence store at baseline; PR #34 proposes an optional shared-key gate | Not achieved |
-| Production security approval | No independent threat-model review, penetration test, OS image scan, incident/backup controls or legal/privacy approval evidenced | Not achieved |
-| Repository governance | `main` currently has branch protection disabled and no required checks | Not achieved |
-| Public synthetic demo | Render blueprint merged; deployment reported by operator separately | Deployment reported; live checks need independent reproduction |
+| Production authentication/tenant isolation | Optional shared-key gate is off by default; it has no identities/roles and no tenant isolation | Not achieved |
+| Production security approval | No independent threat-model review, penetration test, complete image-risk disposition, incident/backup controls or legal/privacy approval evidenced | Not achieved |
+| Repository governance | GitHub branch metadata reports `main` protected=false and required checks disabled | Not achieved |
+| Public synthetic demo | Render deployment was previously reported; current hosted UI acceptance/build freshness needs verification | Not independently accepted for current UI |
 
 ## Mandatory gates before real taxpayer use
 
@@ -85,9 +90,9 @@ Do not describe these PRs as merged, deployed, or production approval. Re-check 
 2. Implement identity-based authentication, authorization, tenant isolation, least privilege, reviewer separation of duties, and auditable access/change events.
 3. Implement encrypted durable storage, managed secrets, key rotation, backup/restore, and deletion verification.
 4. Redact sensitive values from logs, metrics, traces, errors, and support artifacts. Add rate limits, request-size limits, abuse controls, monitoring, and alerting.
-5. Scan dependencies and the built container image; conduct application security testing and an independent penetration test.
+5. Scan dependencies and the built container image; disposition all unresolved image findings; conduct application security testing and an independent penetration test.
 6. Resolve PyMuPDF AGPL-3.0/commercial licensing and add an explicit repository license decision before hosted/client use.
-7. Enable protected-branch rules and require successful CI checks before merge. The baseline currently has branch protection disabled.
+7. Enable protected-branch rules and require successful CI checks before merge. Current main is not protected.
 8. Obtain written security, privacy/legal, operational, and tax-domain approvals for the precisely documented release scope.
 
 **Exit evidence:** completed test reports, policy decisions, control owners, approved residual-risk register, recovery exercise, and written approvals. Code presence alone is not approval.
@@ -96,17 +101,20 @@ Do not describe these PRs as merged, deployed, or production approval. Re-check 
 
 Until all applicable gates are closed:
 
-- Keep the public Render service synthetic-only and unauthenticated only as a clearly labelled demo; never submit private taxpayer documents or values.
+- Keep the public Render service synthetic-only; never submit private taxpayer documents or values.
 - Do not use the public service for real tax preparation, customer onboarding, filing, or storage.
 - Keep GCP and other paid infrastructure untouched unless the owner explicitly approves the cost and scope.
 - Do not claim a live Foundry/Fabric deployment or production security approval.
 - Preserve issue #5 as unresolved until the private source evidence is reviewed.
+- Do not claim the reviewer-first UI is live/accepted until the hosted build and desktop/mobile browser journey are verified.
 
 ## Reviewer handoff checklist
 
-- [ ] Fresh-clone reviewer reproduces the documented demo on the exact release commit.
-- [ ] Live Render reviewer checks health, API docs, year catalogue, synthetic calculation, missing-evidence blocking, year comparison, correction replay, evidence trace, and export/preflight artifacts.
-- [ ] Container build and image vulnerability scan complete.
+- [ ] Fresh-clone reviewer reproduces the documented demo on the exact current main commit.
+- [ ] Hosted Render build is confirmed to include the reviewer-first UI.
+- [ ] Desktop and mobile browser acceptance completed for line selection, trace, year comparison, as-known-on redraw, keyboard access and responsive layout.
+- [ ] Live synthetic demo checks health, API docs, year catalogue, synthetic calculation, missing-evidence blocking, year comparison, correction replay, evidence trace, and export/preflight artifacts.
+- [ ] Container build and image vulnerability scan reviewed; unresolved Debian findings receive an explicit owner disposition.
 - [ ] All-ref privacy/history review complete, including forks/caches where accessible.
 - [ ] Private package coverage and Form 8949 discrepancy reviewed locally.
 - [ ] Qualified tax reviewer signs off the supported calculation scope.
@@ -118,4 +126,4 @@ Until all applicable gates are closed:
 
 ## Accurate external description
 
-> DragData is a working, test-backed temporal tax knowledge-graph demonstrator with versioned historical relationships, synthetic evidence-aware calculations, source-to-output tracing, RDF/OWL interoperability, and a prepared synthetic Foundry export. The project is not a complete tax-preparation product, has not been deployed to a Foundry tenant, and is not approved for production taxpayer data. Real-case evidence coverage, qualified tax review, production security, and platform acceptance remain release gates.
+> DragData is a working, test-backed temporal tax knowledge-graph demonstrator with versioned historical relationships, synthetic evidence-aware calculations, source-to-output tracing, RDF/OWL interoperability, a reviewer-first return-line interface, and a prepared synthetic Foundry export. The current main branch passes its GitHub quality workflow. The project is not a complete tax-preparation product, has not been deployed to a Foundry tenant, and is not approved for production taxpayer data. Hosted UI acceptance, real-case evidence coverage, qualified tax review, production security, and platform acceptance remain release gates.
