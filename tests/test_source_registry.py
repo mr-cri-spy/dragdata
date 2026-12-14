@@ -128,6 +128,7 @@ def test_source_version_supersession_preserves_history_and_identity():
     )
     registry.add_version(newer)
     assert registry.versions["f1040-2025"] is not newer
+    registry.add_artifact(artifact("different-artifact"))
     with pytest.raises(ValueError, match="same artifact"):
         registry.add_version(version(
             version_id="other-source-version",
@@ -168,8 +169,6 @@ def test_rule_reference_must_resolve_to_exact_source_version():
     registry = registry_with_version()
     registry.add_assessment(assessment())
     registry.validate_rule_references("f1040-2025", "assessment-1")
-    with pytest.raises(ValueError, match="exact source version"):
-        registry.validate_rule_references("f1040-2025", "assessment-1")
     registry.add_artifact(artifact("another-artifact"))
     registry.add_version(version("other-version", "another-artifact"))
     with pytest.raises(ValueError, match="exact source version"):
