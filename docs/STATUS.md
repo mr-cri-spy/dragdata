@@ -2,15 +2,15 @@
 
 Last updated: 2026-12-15
 
-## Current repository state — 2026-12-15 (verified after PR #68)
+## Current repository state — 2026-12-15 (verified after PR #69)
 
-This is the canonical current-state summary. Older dated snapshots below are historical audit notes and must not be read as current repository state. Detailed release gates remain in [ACCEPTANCE_CHECKLIST.md](ACCEPTANCE_CHECKLIST.md) and the [final engineering handoff](FINAL_HANDOFF_2026-12-14.md).
+This is the canonical current-state summary. Older dated snapshots below are historical audit notes and must not be read as current repository state. The latest verified baseline includes PR #69; later commits may advance `main`. Detailed release gates remain in [ACCEPTANCE_CHECKLIST.md](ACCEPTANCE_CHECKLIST.md) and the [final engineering handoff](FINAL_HANDOFF_2026-12-14.md).
 
-- `main` HEAD: `6409e5d4c5bdd1043862598f14eebf8bc6c0830f` (squash merge of PR #68, which corrected this status record and retained the hosted UI acceptance gate).
+- Latest verified `main` baseline: PR #69 merge commit `a72e0e1c01ad03941e45b794e91c9d68726f9228`; `main` matched this commit at verification.
 - PR #67 post-merge quality run [49385224182](https://github.com/mr-cri-spy/dragdata/actions/runs/49385224182) completed successfully: test, container and dependency-audit jobs passed.
 - PR #68 post-merge quality run [49389966531](https://github.com/mr-cri-spy/dragdata/actions/runs/49389966531) completed successfully: test, container and dependency-audit jobs passed. PR #68 was merged as `6409e5d`.
 - PR #64–#66 complete the court/source registry relationship export sequence. PR #66 corrected the assessment-to-source-version edge direction and removed the stale `ASSESSED_BY` test expectation; its PR and post-merge workflows passed.
-- No open pull requests or open issues were returned by the GitHub repository API at this check. Issue #5 was closed by the repository owner; its closure does not prove the private Form 8949 transaction-date discrepancy was resolved.
+- PR #69's pull-request quality run [49390900137](https://github.com/mr-cri-spy/dragdata/actions/runs/49390900137) passed all three jobs. Its post-merge push run [49391257849](https://github.com/mr-cri-spy/dragdata/actions/runs/49391257849) also passed all three jobs. Issue #5 was closed by the repository owner; its closure does not prove the private Form 8949 transaction-date discrepancy was resolved.
 - `main` is not branch-protected and has no required status checks. Enabling branch protection is a repository-administrator action; no settings change is claimed.
 - The reviewer-first UI is merged and covered by automated tests, but hosted desktop and mobile browser acceptance remains pending. Verify the deployed build, responsive layout, keyboard access, selected-line trace, year/as-known-on redraw and comparison before claiming UI acceptance.
 - The calculation engine remains a narrow synthetic demonstrator, not a complete Form 1040 calculator. The documented Schedule 1 line 8 and AGI limitations remain; do not claim complete return calculation or amount owed.
