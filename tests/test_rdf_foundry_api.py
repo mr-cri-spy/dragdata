@@ -24,7 +24,7 @@ def test_rdf_preserves_full_runtime_provenance_for_nodes_and_arcs():
         subject = _uri(item.version_id)
         p = item.provenance
         assert (subject, DD.sourceTitle, Literal(p.source_title)) in graph
-        assert (subject, DD.confidence, Literal(p.confidence, datatype=XSD.decimal)) in graph
+        assert (subject, DD.confidence, Literal(Decimal(str(p.confidence)), datatype=XSD.decimal)) in graph
         assert (subject, DD.note, Literal(p.note)) in graph
         if p.source_publication_date is not None:
             assert (subject, DD.sourcePublicationDate, Literal(p.source_publication_date)) in graph
