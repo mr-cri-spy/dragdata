@@ -45,3 +45,8 @@ tax:formulaExpression a owl:DatatypeProperty ; rdfs:range xsd:string .
 tax:currency a owl:DatatypeProperty ; rdfs:range xsd:string .
 tax:reportedValue a owl:DatatypeProperty .
 tax:confidence a owl:DatatypeProperty ; rdfs:range xsd:decimal .
+
+tax:SourceFieldVersion a owl:Class ; rdfs:subClassOf tax:FieldVersion .
+tax:OutputFieldVersion a owl:Class ; rdfs:subClassOf tax:FieldVersion .
+tax:TaxYear a owl:Class .
+tax:RuleParameter a owl:Class .
