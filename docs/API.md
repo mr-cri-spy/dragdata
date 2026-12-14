@@ -35,3 +35,15 @@ curl -s http://127.0.0.1:8000/v2/calculate/evidence -H 'content-type: applicatio
 Fields with no document are reported as `MISSING_EVIDENCE` unless listed in `not_applicable`. Nothing is stored: "registration" lasts for one request. A durable evidence registry is not implemented.
 
 Real responses for the whole journey are in [DEMO_TRANSCRIPT.md](DEMO_TRANSCRIPT.md).
+
+## Trace an output to its documents
+
+`POST /v2/trace/evidence?output_field=<id>` takes the same body as `/v2/calculate/evidence`. It returns the calculation tree for one output. Each step carries its rule version, formula, IRS source and verification status. Each leaf is one of:
+
+- a source field, with its synthetic documents and amounts;
+- a rule parameter, with the version in force at `as_of` and its IRS source;
+- missing evidence.
+
+`support` is `SUPPORTED` only when every leaf is documented or declared not applicable. Otherwise it is `UNSUPPORTED` (provided without document ids) or `BLOCKED` (missing evidence; the value is `null`, never zero). An unknown output returns 404. Document amounts that do not add up to the value used return 422.
+
+Not modelled yet: separate normalized-fact nodes between evidence and calculation, a return-package node above output fields, and an RDF export of the trace.
