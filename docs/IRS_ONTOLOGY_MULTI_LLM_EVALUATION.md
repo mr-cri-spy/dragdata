@@ -2,10 +2,10 @@
 
 **Prepared:** 14 December 2026  
 **Project:** DragData  
-**Status:** Research-backed architecture recommendation; external multi-LLM execution pending  
+**Status:** Research-backed architecture recommendation; Stage A multi-LLM baselines captured 14 December 2026 (see §12 tracker); Stage B reviews partly pending  
 **Audience:** Technical review with Nagesh Pabbisetty
 
-> **Evidence note:** This document does not claim that Claude, Microsoft Copilot, or Gemini were queried. The connected browser tools available during preparation were read-only. The exact prompts and review protocol below are ready for execution in those products. Model responses must be captured before they can be described as independent model findings.
+> **Evidence note:** Sections 1–11 and 13 were written before any model was queried. On 14 December 2026 the Stage A prompt was run in Copilot, Gemini and Claude, and their raw answers are preserved; see the §12 tracker. Stage B reviews are partly pending. Model output is not legal validation.
 
 ## 1. Executive recommendation
 
@@ -321,9 +321,11 @@ Do not publish private prompts, account details or taxpayer data. Do not treat m
 
 | Provider | Baseline response captured? | Peer review of A/B/C captured? | Model/version and date recorded? |
 |---|---|---|---|
-| Claude | Pending | Pending | Pending |
-| Microsoft Copilot | Pending | Pending | Pending |
-| Gemini | Pending | Pending | Pending |
+| Claude | Captured 14 Dec 2026 (personalized by account instructions; see evidence README) | Pending: not run because of the owner's usage limit | "Haiku 5.5", incognito, 14 Dec 2026 |
+| Microsoft Copilot | Captured 14 Dec 2026 | Submitted; blocked by a "verify you are human" check that needs the owner | "Auto", 14 Dec 2026 |
+| Gemini | Captured 14 Dec 2026 | Submitted 14 Dec 2026; in progress when this was recorded | "Neon", 14 Dec 2026 |
+
+Results, raw answers and primary-source checks: [IRS_ONTOLOGY_CROSS_LLM_RESULTS_2026-12-14.md](IRS_ONTOLOGY_CROSS_LLM_RESULTS_2026-12-14.md) and [evidence/cross-llm-2026-12-14/](evidence/cross-llm-2026-12-14/README.md).
 
 ## 13. Preliminary recommendation before external model review
 
