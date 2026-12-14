@@ -74,7 +74,7 @@ def trace_output(result: dict[str, Any], case: dict[str, Any], output_field: str
             else:
                 node["documents"] = [{"document_id": d, "amount": str(Decimal(str(a)))}
                                      for d, a in zip(ids, amounts)]
-                total = sum((Decimal(str(a)) for a in amounts), Decimal("0"))
+                total = sum((Decimal(str(a)) for a in amounts), Decimal(0))
                 if used is None or Decimal(used) != total:
                     raise ValueError(f"{field!r}: documents total {total} but the run used {used}")
                 node["support"] = SUPPORTED
