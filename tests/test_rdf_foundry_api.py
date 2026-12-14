@@ -2,13 +2,13 @@ import csv
 from decimal import Decimal
 
 from fastapi.testclient import TestClient
-from rdflib import Literal, XSD
+from rdflib import Literal, RDF, XSD
 
 from dragdata.api import app
 from dragdata.foundry_export import export, ontology_spec
 from dragdata.reconcile_package import salt_limit_2025
 from dragdata.tax_catalog import build_catalog
-from dragdata.temporal_rdf import DD, _uri, to_rdf, validate
+from dragdata.temporal_rdf import DD, TAX, _uri, to_rdf, validate
 
 client = TestClient(app)
 
@@ -132,3 +132,33 @@ def test_api_rejects_naive_as_of():
     c = TestClient(app)
     assert c.get("/v2/lineage/src:w2:box1", params={"as_of": "2026-12-12T00:00:00"}).status_code == 422
     assert c.get("/v2/calculate/synthetic", params={"as_of": "2026-12-12T00:00:00"}).status_code == 422
+
+
+def test_rdf_projects_every_runtime_kind_to_explicit_owl_domain_class():
+    kg = build_catalog()[0]
+    graph = to_rdf(kg)
+    expected = {
+        "TaxYear": TAX.TaxYear,
+        "SourceField": TAX.SourceFieldVersion,
+        "EvidenceItem": TAX.EvidenceAssertion,
+        "Parameter": TAX.RuleParameter,
+        "TaxRule": TAX.TaxRule,
+        "Calculation": TAX.Calculation,
+        "OutputField": TAX.OutputFieldVersion,
+    }
+    assert {node.kind for node in kg.nodes} == set(expected)
+    for node in kg.nodes:
+        assert (_uri(node.version_id), RDF.type, expected[node.kind]) in graph
+
+
+def test_rdf_fails_closed_for_unmapped_runtime_kind():
+    from dataclasses import replace
+
+    kg = build_catalog()[0]
+    kg.nodes[0] = replace(kg.nodes[0], kind="UnmappedKind")
+    try:
+        to_rdf(kg)
+    except ValueError as exc:
+        assert "No OWL domain-class mapping" in str(exc)
+    else:
+        raise AssertionError("Unmapped runtime kind must not silently become generic RDF")
