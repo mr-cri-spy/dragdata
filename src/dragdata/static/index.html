@@ -1,163 +1,32 @@
 <!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DragData | Tax Knowledge Graph</title>
-  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.2/dist/d3.min.js" integrity="sha384-LxfWGZyh6PaLjBRPf7NWiEYs9Mn0UQ6ZmqbLLZhxlOBBNWF2a2K0Pfc5efkrNnhQ" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-  <style>
-    :root{color-scheme:dark;--bg:#0b1220;--panel:#111c2e;--line:#26354b;--muted:#9aabc2;--text:#edf3fb;--blue:#62a7ff;--green:#55d6a2;--purple:#c19aff;--amber:#ffc46b}
-    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 Inter,ui-sans-serif,system-ui,sans-serif}
-    header{padding:24px clamp(18px,4vw,52px);border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:20px;align-items:center;flex-wrap:wrap}
-    .eyebrow{color:var(--green);font-size:12px;letter-spacing:.14em;text-transform:uppercase;font-weight:700}
-    h1{font-size:clamp(24px,3vw,36px);line-height:1.1;margin:6px 0}p{color:var(--muted);margin:6px 0}
-    main{padding:24px clamp(18px,4vw,52px);display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,.8fr);gap:18px}
-    .panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}
-    .panel-head{padding:16px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-    .panel-head h2{font-size:16px;margin:0}.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-    select,button{border:1px solid #3b4d66;border-radius:9px;padding:9px 12px;background:#17263b;color:var(--text);font:inherit}
-    button{cursor:pointer}button.primary{background:#1b5790;border-color:#2e79bb}button:hover{filter:brightness(1.15)}
-    #graph{width:100%;height:650px;display:block}.edge{stroke:#52657d;stroke-width:1.5;opacity:.85}.edge-label{fill:#9aabc2;font-size:9px}
-    .node circle{stroke-width:2.2}.node text{fill:var(--text);font-size:10px;pointer-events:none}.node{cursor:pointer}
-    .node.selected circle{stroke:#fff;stroke-width:4}.detail{padding:18px}.detail h3{margin:0 0 8px;font-size:17px}.detail pre{white-space:pre-wrap;word-break:break-word;color:#cbd8e8;background:#0a1423;padding:12px;border-radius:10px;font-size:12px;max-height:330px;overflow:auto}
-    .legend{display:flex;gap:12px;flex-wrap:wrap;padding:12px 18px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
-    .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
-    .stat{display:flex;gap:16px;flex-wrap:wrap}.stat strong{font-size:19px;color:var(--text)}.stat span{display:block;color:var(--muted);font-size:11px}
-    footer{padding:0 clamp(18px,4vw,52px) 28px;color:var(--muted);font-size:12px}
-    @media(max-width:900px){main{grid-template-columns:1fr}#graph{height:560px}}
-  </style>
-</head>
-<body>
-<header>
-  <div><div class="eyebrow">Explainable tax intelligence</div><h1>DragData Knowledge Graph</h1><p>Follow the evidence, the rule version and the calculation behind an output field.</p></div>
-  <div class="controls">
-    <label for="view">View</label><select id="view"><option value="package">2025 package map</option><option value="calculation">Calculation demo</option></select>
-    <label for="year">Tax year</label><select id="year"><option value="2025">2025</option><option value="2024">2024</option></select>
-    <button class="primary" id="reload">Load graph</button>
-  </div>
-</header>
-<main>
-  <section class="panel">
-    <div class="panel-head"><h2 id="graph-title">2025 source-to-output dependency map</h2><div class="stat"><div><strong id="node-count">—</strong><span>nodes</span></div><div><strong id="edge-count">—</strong><span>relationships</span></div></div></div>
-    <svg id="graph" role="img" aria-label="Interactive tax knowledge graph"></svg>
-    <div class="legend">
-      <span><i class="dot" style="background:var(--blue)"></i>Source field/document</span>
-      <span><i class="dot" style="background:var(--purple)"></i>IRS rule / formula</span>
-      <span><i class="dot" style="background:var(--amber)"></i>Calculation / evidence needed</span>
-      <span><i class="dot" style="background:var(--green)"></i>Concept / output form / field</span>
-    </div>
-  </section>
-  <aside class="panel">
-    <div class="panel-head"><h2>Explain a node</h2><button id="trace-output">Trace Form1040 line 7a</button></div>
-    <div class="detail">
-      <h3 id="selected-title">Select a node</h3>
-      <p id="selected-subtitle">Choose a circle in the graph to inspect its type and properties.</p>
-      <div id="selected-properties"></div>
-      <h3 style="margin-top:22px">Upstream lineage</h3>
-      <p>Trace backwards from the selected node to its source evidence and rule.</p>
-      <pre id="lineage">No node selected yet.</pre>
-    </div>
-  </aside>
-</main>
-<footer>
-  The package map contains candidate and conditional relationships, not a completed tax return. The calculation demo uses fictional values only. This is not tax-preparation software.
-</footer>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f5f7fb"><title>DragData | Explain every return line</title><script src="https://cdn.jsdelivr.net/npm/d3@7.9.2/dist/d3.min.js" integrity="sha384-LxfWGZyh6PaLjBRPf7NWiEYs9Mn0UQ6ZmqbLLZhxlOBBNWF2a2K0Pfc5efkrNnhQ" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<style>
+:root{color-scheme:light;--bg:#f5f7fb;--panel:#fff;--ink:#17243a;--muted:#65748b;--line:#e1e7ef;--blue:#2864c5;--green:#167a57;--amber:#9a5a0a;--shadow:0 8px 28px #1627420a}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,sans-serif}button,input,select{font:inherit;border:1px solid var(--line);border-radius:9px;padding:9px 11px;background:#fff;color:var(--ink)}button{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:3px solid #8db7ff;outline-offset:2px}.primary{background:var(--blue);color:white;border-color:var(--blue);font-weight:700}header{background:white;border-bottom:1px solid var(--line);padding:18px clamp(14px,3vw,40px);display:flex;justify-content:space-between;gap:18px;align-items:center;flex-wrap:wrap}.brand{display:flex;gap:12px;align-items:center}.mark{background:var(--blue);color:white;width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-weight:800}.eyebrow{color:var(--green);font-size:11px;font-weight:800;letter-spacing:.13em;text-transform:uppercase}h1{font-size:22px;margin:1px 0}header p{font-size:12px;color:var(--muted);margin:0}.toolbar{display:flex;gap:9px;align-items:end;flex-wrap:wrap}.control{display:grid;gap:3px}.control label{font-size:11px;color:var(--muted);font-weight:650}main{max-width:1600px;margin:auto;padding:20px clamp(12px,2.5vw,34px) 32px}.notice{background:#fff8e9;border:1px solid #efdfbd;color:#74501e;border-radius:10px;padding:11px 14px;margin-bottom:14px;font-size:12px}.workspace{display:grid;grid-template-columns:minmax(230px,.8fr) minmax(300px,1.1fr) minmax(280px,.9fr);gap:14px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);min-width:0;overflow:hidden}.head{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px}.head h2{font-size:14px;margin:0}.muted{color:var(--muted);font-size:11px}.line-tools{padding:11px;border-bottom:1px solid var(--line)}.line-tools input{width:100%}.line-list{max-height:650px;overflow:auto;padding:7px}.line-item{width:100%;display:grid;grid-template-columns:38px 1fr auto;gap:7px;align-items:center;text-align:left;background:transparent;border-color:transparent;margin:2px 0}.line-item[aria-pressed=true]{background:#edf4ff;border-color:#c7dcff}.line-no{font-weight:800;color:#45617f}.line-name{font-size:12px;font-weight:650}.line-value{font-size:12px;font-weight:750;font-variant-numeric:tabular-nums}.line-meta{grid-column:2/4;color:var(--muted);font-size:10px;margin-top:-7px}.pill{font-size:9px;text-transform:uppercase;font-weight:800;border-radius:99px;padding:3px 6px;background:#eaf7f1;color:var(--green)}.pill.blocked{background:#fff2df;color:var(--amber)}.path{padding:15px;min-height:350px}.path h3{font-size:15px;margin:0 0 4px}.chain{display:flex;flex-direction:column}.hop{border-left:2px solid #dbe4f0;margin-left:8px;padding:0 0 14px 20px;position:relative}.hop:last-child{border-color:transparent}.hop:before{content:"";position:absolute;left:-6px;top:5px;width:10px;height:10px;border-radius:50%;background:white;border:2px solid var(--blue)}.hop-card{border:1px solid var(--line);border-radius:9px;padding:9px 10px}.hop-card.output{background:#f4f8ff;border-color:#b9d2fa}.hop-label{font-size:12px;font-weight:750}.hop-meta{font-size:10px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}.arrow{font-size:10px;color:var(--muted);padding:3px 0 5px}.empty{padding:22px 12px;text-align:center;color:var(--muted);font-size:12px}.explain{padding:15px}.amount{font-size:28px;font-weight:850;letter-spacing:-.03em;font-variant-numeric:tabular-nums}.caption{font-size:10px;color:var(--muted)}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:13px 0}.metric{background:#f7f9fc;border:1px solid var(--line);border-radius:9px;padding:8px}.metric span{display:block;color:var(--muted);font-size:10px}.metric strong{font-size:12px;overflow-wrap:anywhere}.plain{font-size:12px;color:#40516a}.actions{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0}.details{border-top:1px solid var(--line);padding-top:9px;margin-top:12px}.details summary{cursor:pointer;font-size:11px;font-weight:750}.details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;background:#f5f7fa;border-radius:8px;padding:9px;font-size:10px}.compare{background:#f7f9fc;border:1px solid var(--line);border-radius:9px;padding:10px;font-size:11px;max-height:180px;overflow:auto}.compare li{margin:4px 0}.secondary{margin-top:15px}.secondary summary{cursor:pointer;list-style:none;padding:14px 16px;font-weight:750}.secondary summary:after{content:"Open full graph view +";float:right;color:var(--blue);font-size:11px}.secondary[open] summary:after{content:"Close full graph view −"}.graph-tools{padding:0 15px 12px;display:flex;gap:8px;flex-wrap:wrap}.graph-tools input{min-width:210px}#graph{width:100%;height:590px;display:block;background:#fbfcfe;border-top:1px solid var(--line)}.edge{stroke:#b8c6d8;stroke-width:1.3}.node{cursor:pointer}.node circle{stroke-width:2}.node text{font-size:10px;fill:#34465e;pointer-events:none}.node:focus circle,.node.selected circle{stroke:#174f9d;stroke-width:4}footer{max-width:1600px;margin:auto;padding:0 24px 25px;color:var(--muted);font-size:11px}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(max-width:1050px){.workspace{grid-template-columns:minmax(220px,.8fr) minmax(300px,1.2fr)}.explain-panel{grid-column:1/-1}}@media(max-width:680px){.workspace{grid-template-columns:1fr}.line-list{max-height:280px}.explain-panel{grid-column:auto}.toolbar{width:100%}.control{flex:1}.control select,.control input{width:100%;min-width:0}#graph{height:440px}.secondary summary:after{content:"Open +"}}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+</style></head><body>
+<header><div class="brand"><div class="mark" aria-hidden="true">D</div><div><div class="eyebrow">Explainable tax intelligence</div><h1>DragData</h1><p>Choose a return line. See the evidence, rules and calculation behind it.</p></div></div><div class="toolbar"><div class="control"><label for="year">Tax year</label><select id="year"><option>2025</option><option>2024</option></select></div><div class="control"><label for="asof">As known on</label><input id="asof" type="date"></div><div class="control"><label for="compare-year">Compare with</label><select id="compare-year"><option>2024</option><option>2025</option></select></div><button class="primary" id="refresh">Refresh view</button></div></header>
+<main><div class="notice"><strong>Demonstrator data only.</strong> Amounts come from the built-in fictional MFJ case, not the supplied private return. The current engine does not cover every tax-return line or calculate the amount owed. Missing evidence is never treated as zero.</div>
+<section class="workspace" aria-label="Tax line reviewer">
+<section class="panel"><div class="head"><h2>Return lines</h2><small class="muted" id="count">Loading…</small></div><div class="line-tools"><label class="sr-only" for="search">Search return lines</label><input id="search" type="search" placeholder="Search a line or form…"></div><div class="line-list" id="lines" role="listbox" aria-label="Calculated output lines"><div class="empty">Loading catalogue…</div></div></section>
+<section class="panel"><div class="head"><h2>How this line is reached</h2><small class="muted" id="path-year">2025</small></div><div class="path"><h3 id="line-title">Choose a return line</h3><p class="muted" id="line-sub">Its upstream path will appear here.</p><div class="chain" id="chain"><div class="empty">Select a line to inspect dependencies.</div></div></div></section>
+<aside class="panel explain-panel"><div class="head"><h2>What this number means</h2><span class="pill" id="pill">Not selected</span></div><div class="explain"><div class="amount" id="amount">—</div><div class="caption" id="amount-caption">No line selected</div><div class="metrics"><div class="metric"><span>Calculation status</span><strong id="status">—</strong></div><div class="metric"><span>Printed line</span><strong id="printed">—</strong></div><div class="metric"><span>Reference return</span><strong>Not loaded</strong></div><div class="metric"><span>Comparison</span><strong>Not assessed</strong></div></div><p class="plain" id="explanation">Choose a line to see its formula, source evidence and IRS reference.</p><div class="actions"><button id="compare">Compare tax years</button><button id="map-open">Open full graph</button></div><div class="compare" id="compare-result" hidden></div><h3 style="font-size:13px;margin:15px 0 5px">Rule and source</h3><p class="plain" id="rule">No calculation selected.</p><a id="source" class="plain" href="#" target="_blank" rel="noopener noreferrer" hidden>Open IRS source</a><details class="details"><summary>Technical details</summary><pre id="technical">No calculation selected.</pre></details></div></aside></section>
+<details class="panel secondary" id="full-map"><summary>Full knowledge graph · secondary exploration view</summary><div class="graph-tools"><label class="sr-only" for="graph-search">Search graph nodes</label><input id="graph-search" type="search" placeholder="Find a node by name or ID"><button id="graph-reset">Reset graph</button><span class="muted">Pan and zoom; focus a node and press Enter to inspect.</span></div><svg id="graph" role="img" aria-label="Full interactive tax knowledge graph"></svg></details></main>
+<footer>DragData is an engineering demonstrator, not tax-preparation or filing software. Public demo data is synthetic and IRS-public only. Do not enter private taxpayer documents or values.</footer>
 <script>
-const colors={SourceField:"#62a7ff",SourceDocument:"#62a7ff",RuleVersion:"#c19aff",RuleReference:"#c19aff",Calculation:"#c19aff",CalculationRun:"#ffc46b",EvidenceNeeded:"#ffc46b",TaxConcept:"#55d6a2",OutputField:"#55d6a2",OutputForm:"#55d6a2",FieldVersion:"#55d6a2",Package:"#91a2b8"};
-let simulation=null,currentNodes=[],currentEdges=[],selectedId=null;
-const svg=d3.select("#graph"),g=svg.append("g"),linkLayer=g.append("g"),labelLayer=g.append("g"),nodeLayer=g.append("g");
-function label(n){return n.label||n.id}
-function color(n){return colors[n.kind]||"#91a2b8"}
-function resize(){const r=svg.node().getBoundingClientRect();svg.attr("viewBox",[0,0,r.width,r.height]);return {width:r.width,height:r.height}}
-async function loadGraph(){
- const mode=document.querySelector("#view").value,year=document.querySelector("#year").value;
- document.querySelector("#lineage").textContent="Loading graph…";
- if(mode==="package"&&year!=="2025"){document.querySelector("#year").value="2025";}
- const response=await fetch(mode==="package"?"/graph/package-map":"/graph/demo?tax_year="+year);
- if(!response.ok){document.querySelector("#lineage").textContent="Could not load graph.";return}
- const data=await response.json();currentNodes=data.nodes;currentEdges=data.edges;
- document.querySelector("#node-count").textContent=currentNodes.length;
- document.querySelector("#edge-count").textContent=currentEdges.length;
- document.querySelector("#graph-title").textContent=mode==="package"?"2025 source-to-output dependency map":"Synthetic calculation lineage";
- draw();
- selectNode(mode==="package"?"field:form1040:2025:7a":"output:1040-line-1a:"+year);
-}
-function draw(){
- const {width,height}=resize();
- const nodes=currentNodes.map(d=>({...d})),edges=currentEdges.map(d=>({...d}));
- linkLayer.selectAll("*").remove();labelLayer.selectAll("*").remove();nodeLayer.selectAll("*").remove();
- const links=linkLayer.selectAll("line").data(edges).join("line").attr("class","edge");
- const linkText=labelLayer.selectAll("text").data(edges).join("text").attr("class","edge-label").text(d=>d.relationship.replaceAll("_"," "));
- const node=nodeLayer.selectAll("g").data(nodes).join("g").attr("class","node").on("click",(event,d)=>selectNode(d.id));
- node.append("circle").attr("r",d=>["OutputForm","OutputField","FieldVersion"].includes(d.kind)?15:11).attr("fill",d=>color(d)).attr("fill-opacity",.2).attr("stroke",d=>color(d));
- node.append("text").attr("x",14).attr("y",4).text(d=>label(d).length>31?label(d).slice(0,29)+"…":label(d));
- node.call(d3.drag().on("start",(event,d)=>{if(!event.active)simulation.alphaTarget(.25).restart();d.fx=d.x;d.fy=d.y})
-   .on("drag",(event,d)=>{d.fx=event.x;d.fy=event.y})
-   .on("end",(event,d)=>{if(!event.active)simulation.alphaTarget(0);d.fx=null;d.fy=null}));
- if(simulation)simulation.stop();
- simulation=d3.forceSimulation(nodes).force("link",d3.forceLink(edges).id(d=>d.id).distance(85))
-   .force("charge",d3.forceManyBody().strength(-300)).force("center",d3.forceCenter(width/2,height/2))
-   .force("collide",d3.forceCollide(24)).on("tick",()=>{
-     links.attr("x1",d=>d.source.x).attr("y1",d=>d.source.y).attr("x2",d=>d.target.x).attr("y2",d=>d.target.y);
-     linkText.attr("x",d=>(d.source.x+d.target.x)/2).attr("y",d=>(d.source.y+d.target.y)/2-4);
-     node.attr("transform",d=>"translate("+d.x+","+d.y+")");
-   });
-}
-async function selectNode(id){
- selectedId=id;
- nodeLayer.selectAll("g").classed("selected",d=>d.id===id);
- const n=currentNodes.find(x=>x.id===id);if(!n)return;
- document.querySelector("#selected-title").textContent=label(n);
- document.querySelector("#selected-subtitle").textContent=n.kind+" · "+(n.tax_year||"");
- const props={...n};delete props.id;delete props.label;delete props.kind;
- document.querySelector("#selected-properties").innerHTML="<pre>"+escapeHtml(JSON.stringify(props,null,2))+"</pre>";
- const mode=document.querySelector("#view").value,year=document.querySelector("#year").value;
- const path=mode==="package"?"/graph/package-map/trace/":"/graph/trace/";
- const response=await fetch(path+encodeURIComponent(id)+(mode==="package"?"":"?tax_year="+year));
- document.querySelector("#lineage").textContent=response.ok?JSON.stringify(await response.json(),null,2):"No upstream trace is available.";
-}
-function escapeHtml(s){return s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
-document.querySelector("#reload").addEventListener("click",loadGraph);
-document.querySelector("#view").addEventListener("change",loadGraph);
-document.querySelector("#year").addEventListener("change",loadGraph);
-document.querySelector("#trace-output").addEventListener("click",()=>selectNode(document.querySelector("#view").value==="package"?"field:form1040:2025:7a":"output:1040-line-1a:"+document.querySelector("#year").value));
-window.addEventListener("resize",()=>{if(currentNodes.length)draw()});
-loadGraph();
-</script>
-<section class="panel" id="v2">
-  <div class="panel-head"><h2>Time-aware lineage (v2)</h2></div>
-  <p>Pick a starting field and two tax years. The trace lists each hop with its rule version and IRS source; the comparison labels each arc unchanged, layout_changed, rule_changed, arc_added or arc_removed.</p>
-  <label>Start <select id="v2-start">
-    <option>src:w2:box1</option><option>src:evidence:state-local-taxes</option><option>src:evidence:medical</option>
-    <option>src:1099div:box1a</option><option>src:1098:box1</option></select></label>
-  <label>Year <select id="v2-year"><option>2025</option><option>2024</option></select></label>
-  <button id="v2-trace">Trace downstream</button> <button id="v2-compare">Compare 2024 vs 2025</button>
-  <button id="v2-calc">Run synthetic calculation</button> <label><input type="checkbox" id="v2-drop"> drop SALT evidence</label>
-  <pre id="v2-out" style="max-height:420px;overflow:auto;white-space:pre-wrap"></pre>
-</section>
-<script>
-(() => {
-  const out = document.getElementById('v2-out'), $ = id => document.getElementById(id);
-  const show = t => { out.textContent = t; };
-  $('v2-trace').onclick = async () => {
-    const r = await (await fetch(`/v2/lineage/${$('v2-start').value}?tax_year=${$('v2-year').value}`)).json();
-    if (!r.paths) return show(JSON.stringify(r, null, 2));
-    const p = r.paths.reduce((a, b) => (b.arcs.length > a.arcs.length ? b : a));
-    show(`Terminals: ${r.terminals.join(', ')}  (${r.path_count} paths)\n\nLongest path:\n` +
-      p.arcs.map(a => `${a.from}  --${a.relationship}-->  ${a.to}\n    rule ${a.rule_version || '-'} | ${a.verification_status}${a.conditional ? ' | CONDITIONAL: ' + a.condition : ''}\n    ${a.source_reference}`).join('\n'));
-  };
-  $('v2-compare').onclick = async () => {
-    const r = await (await fetch(`/v2/compare/${$('v2-start').value}?years=2024&years=2025`)).json();
-    show(r.changes.map(c => `${c.type.padEnd(22)} ${c.arc || c.node}${c.property ? ' ' + c.property + ': ' + c.from + ' -> ' + c.to : ''}${c.type === 'rule_changed' ? '  [' + c.source + ']' : ''}`).join('\n'));
-  };
-  $('v2-calc').onclick = async () => {
-    const drop = $('v2-drop').checked ? '&drop=src:evidence:state-local-taxes' : '';
-    const r = await (await fetch(`/v2/calculate/synthetic?tax_year=${$('v2-year').value}${drop}`)).json();
-    show(`SYNTHETIC case ${r.case_id}\n\n` + r.runs.filter(x => !x.calc_id.startsWith('map:')).map(x =>
-      `${(x.printed_line || '').padEnd(4)} ${x.output_field.padEnd(34)} ${String(x.value ?? '—').padStart(8)}  ${x.status}${x.blocked_by && x.blocked_by.length ? ' <- ' + x.blocked_by.join(', ') : ''}`).join('\n') +
-      `\n\nreproducibility_hash ${r.reproducibility_hash}`);
-  };
+(()=>{const $=id=>document.getElementById(id),S={year:2025,asof:null,result:null,lines:[],selected:null,nodes:[],edges:[],sim:null};
+const names={"out:1040:wages":"Wages","out:1040:taxable-interest":"Taxable interest","out:1040:qualified-dividends":"Qualified dividends","out:1040:ordinary-dividends":"Ordinary dividends","out:1040:capital-gain":"Capital gain or (loss)","out:1040:total-income":"Total income","out:1040:agi":"Adjusted gross income","out:1040:agi-repeated":"AGI (repeated)","out:1040:deduction":"Standard or itemized deduction","out:1040:qbi-deduction":"Qualified business income deduction","out:1040:schedule-1a-deductions":"Additional deductions (Schedule 1-A)","out:1040:total-deductions":"Total deductions","out:1040:taxable-income":"Taxable income","out:1040:w2-withholding":"Federal tax withheld (W-2)"};
+const plain={wages:"Maps supported synthetic W-2 wage evidence to Form 1040. This is an evidence mapping, not a tax-rate calculation.", "w2-withholding":"Maps federal income tax withheld from synthetic W-2 evidence.", "schb-interest":"Uses taxable interest in the synthetic 1099-INT evidence.","schb-dividends":"Uses ordinary dividends in the synthetic 1099-DIV evidence.","qualified-dividends":"Maps qualified dividends from synthetic 1099-DIV evidence.","capital-gain":"Uses synthetic capital-gain evidence. The complete Form 8949 and Schedule D workflow is not implemented.","total-income":"Adds income categories currently represented in the synthetic catalogue. Schedule 1 income is not included.",agi:"Currently carries total income forward. Schedule 1 adjustments are not included in this demonstrator calculation.","agi-repeated":"Carries the AGI value to the additional Form 1040 AGI line.","taxable-income":"Subtracts the deductions represented in the synthetic catalogue. This is not a complete tax-liability calculation."};
+const money=v=>v==null?"—":new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:0}).format(Number(v));
+const label=r=>names[r.output_field]||r.output_field.replace(/^out:/,"").replaceAll(":"," · ").replaceAll("-"," ");
+async function get(url){const r=await fetch(url);const d=await r.json();if(!r.ok)throw Error(d.detail||"Request failed: "+r.status);return d}
+const asof=()=>S.asof?"&as_of="+encodeURIComponent(S.asof+"T23:59:59Z"):"";
+async function load(){S.year=Number($("year").value);S.asof=$("asof").value||null;$("path-year").textContent="Tax year "+S.year;$("lines").textContent="Loading…";try{S.result=await get("/v2/calculate/synthetic?tax_year="+S.year+asof());S.lines=S.result.runs.filter(r=>r.output_field?.startsWith("out:1040:")&&r.printed_line).sort((a,b)=>Number(a.printed_line)-Number(b.printed_line));renderLines();const first=S.lines.find(r=>r.output_field==="out:1040:agi")||S.lines[0];if(first)await select(first.output_field);else $("lines").textContent="No calculated lines for this year."}catch(e){$("lines").textContent=e.message;$("chain").textContent=e.message;$("pill").textContent="Unavailable";$("pill").className="pill blocked"}}
+function renderLines(){const q=$("search").value.toLowerCase().trim(),arr=S.lines.filter(r=>(label(r)+" "+r.printed_line+" "+r.output_field).toLowerCase().includes(q));$("count").textContent=arr.length+" available";$("lines").replaceChildren();if(!arr.length){$("lines").textContent="No matching lines.";return}arr.forEach(r=>{const b=document.createElement("button");b.className="line-item";b.type="button";b.setAttribute("role","option");b.setAttribute("aria-pressed",String(S.selected===r.output_field));const n=document.createElement("span");n.className="line-no";n.textContent=r.printed_line;const t=document.createElement("span");t.className="line-name";t.textContent=label(r);const v=document.createElement("span");v.className="line-value";v.textContent=money(r.value);const m=document.createElement("span");m.className="line-meta";m.textContent=r.status==="BLOCKED"?"Evidence required":"Form 1040 · synthetic calculation";b.append(n,t,v,m);b.onclick=()=>select(r.output_field);$("lines").append(b)})}
+async function select(id){S.selected=id;renderLines();const r=S.lines.find(x=>x.output_field===id);if(!r)return;$("line-title").textContent=label(r);$("line-sub").textContent="Form 1040 line "+r.printed_line+" · "+id;$("amount").textContent=money(r.value);$("amount-caption").textContent=r.value==null?"No amount computed — evidence missing or calculation blocked":"Fictional synthetic calculation output";$("status").textContent=r.status;$("printed").textContent=r.printed_line;$("explanation").textContent=plain[r.calc_id]||"Review the upstream path and technical details before interpreting this catalogue output.";$("rule").textContent=(r.rule_version||"No rule version")+" · "+(r.verification_status||"verification status not supplied");$("technical").textContent=JSON.stringify(r,null,2);$("pill").textContent=r.status==="BLOCKED"?"Missing evidence":"Synthetic trace only";$("pill").className="pill"+(r.status==="BLOCKED"?" blocked":"");const a=$("source");if(r.source_reference?.startsWith("https://")){a.href=r.source_reference;a.hidden=false}else a.hidden=true;$("compare-result").hidden=true;try{const trace=await get("/v2/lineage/"+encodeURIComponent(id)+"?tax_year="+S.year+"&direction=upstream"+asof());renderTrace(trace)}catch(e){$("chain").textContent="Lineage unavailable: "+e.message}}
+function renderTrace(data){$("chain").replaceChildren();const path=(data.paths||[]).reduce((a,b)=>b.arcs.length>a.arcs.length?b:a,null);if(!path){$("chain").textContent="No upstream path recorded.";return}path.nodes.forEach((n,i)=>{const h=document.createElement("div");h.className="hop";const card=document.createElement("div");card.className="hop-card"+(n.kind==="OutputField"?" output":"");const title=document.createElement("div");title.className="hop-label";title.textContent=n.label||n.id;const meta=document.createElement("div");meta.className="hop-meta";meta.textContent=(n.kind||"Node")+" · tax year "+S.year+(n.valid_from?" · valid "+n.valid_from+(n.valid_to?" to "+n.valid_to:" onward"):"")+(n.system_recorded_at?" · recorded "+n.system_recorded_at:"");card.append(title,meta);h.append(card);if(i<path.nodes.length-1){const arc=path.arcs.find(x=>x.from===n.id&&x.to===path.nodes[i+1].id);const l=document.createElement("div");l.className="arrow";l.textContent="↓ "+[arc?.relationship,arc?.rule_version,arc?.verification_status,arc?.valid_from?("valid "+arc.valid_from+(arc.valid_to?" to "+arc.valid_to:" onward")):("Tax year "+S.year),arc?.system_recorded_at?("recorded "+arc.system_recorded_at):""].filter(Boolean).join(" · ");h.append(l)}$("chain").append(h)});$("line-sub").textContent=data.path_count+" upstream path(s) · showing longest path · as known "+(data.as_of||"latest recorded")}
+async function compare(){if(!S.selected)return;const y=Number($("compare-year").value),box=$("compare-result");box.hidden=false;box.replaceChildren();if(y===S.year){box.textContent="Choose a different comparison year.";return}try{const d=await get("/v2/compare/"+encodeURIComponent(S.selected)+"?years="+S.year+"&years="+y+"&direction=upstream");const h=document.createElement("strong");h.textContent="Graph differences · "+S.year+" vs "+y;const ul=document.createElement("ul");(d.changes||[]).forEach(c=>{const li=document.createElement("li");li.textContent=c.type+" · "+(c.arc||c.node||"graph item")+(c.property?" · "+c.property+": "+c.from+" → "+c.to:"");ul.append(li)});if(!d.changes?.length)ul.textContent="No changes recorded for this path.";box.append(h,ul)}catch(e){box.textContent="Comparison unavailable: "+e.message}}
+const colors={TaxField:"#2864c5",Evidence:"#d18a2f",RuleVersion:"#8b64bd",Calculation:"#8b64bd",OutputField:"#16845f",TaxRule:"#b57a28"};
+async function graph(){if(!window.d3)return;try{const d=await get("/graph/package-map");S.nodes=d.nodes||[];S.edges=d.edges||[];drawGraph()}catch(e){$("graph").setAttribute("aria-label","Graph unavailable: "+e.message)}}
+function drawGraph(){const svg=d3.select("#graph"),el=svg.node(),w=Math.max(320,el.clientWidth),h=Math.max(400,el.clientHeight);svg.selectAll("*").remove();svg.attr("viewBox",[0,0,w,h]);const g=svg.append("g"),q=$("graph-search").value.toLowerCase().trim(),nodes=S.nodes.filter(n=>!q||(n.label||n.id).toLowerCase().includes(q)||n.id.toLowerCase().includes(q)).map(n=>({...n})),ids=new Set(nodes.map(n=>n.id)),edges=S.edges.filter(e=>ids.has(e.source)&&ids.has(e.target)).map(e=>({...e}));const link=g.append("g").selectAll("line").data(edges).join("line").attr("class","edge");const node=g.append("g").selectAll("g").data(nodes).join("g").attr("class","node").attr("tabindex",0).attr("role","button").attr("aria-label",d=>(d.label||d.id)+" "+d.kind).on("click",(e,d)=>{if(S.lines.some(r=>r.output_field===d.id))select(d.id)}).on("keydown",(e,d)=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();if(S.lines.some(r=>r.output_field===d.id))select(d.id)}});node.append("circle").attr("r",d=>d.kind==="OutputField"?10:7).attr("fill",d=>colors[d.kind]||"#8292a8").attr("fill-opacity",.2).attr("stroke",d=>colors[d.kind]||"#8292a8");node.append("text").attr("x",12).attr("y",4).text(d=>(d.label||d.id).slice(0,38));svg.call(d3.zoom().scaleExtent([.3,4]).on("zoom",e=>g.attr("transform",e.transform)));if(S.sim)S.sim.stop();S.sim=d3.forceSimulation(nodes).force("link",d3.forceLink(edges).id(d=>d.id).distance(95)).force("charge",d3.forceManyBody().strength(-230)).force("center",d3.forceCenter(w/2,h/2)).force("collide",d3.forceCollide(19)).on("tick",()=>{link.attr("x1",d=>d.source.x).attr("y1",d=>d.source.y).attr("x2",d=>d.target.x).attr("y2",d=>d.target.y);node.attr("transform",d=>"translate("+d.x+","+d.y+")")});node.call(d3.drag().on("start",(e,d)=>{if(!e.active)S.sim.alphaTarget(.2).restart();d.fx=d.x;d.fy=d.y}).on("drag",(e,d)=>{d.fx=e.x;d.fy=e.y}).on("end",(e,d)=>{if(!e.active)S.sim.alphaTarget(0);d.fx=null;d.fy=null}))}
+$("refresh").onclick=load;$("year").onchange=load;$("asof").onchange=load;$("search").oninput=renderLines;$("compare").onclick=compare;$("map-open").onclick=()=>{$("full-map").open=true;$("full-map").scrollIntoView({behavior:"smooth"});graph()};$("full-map").ontoggle=()=>{if($("full-map").open)graph()};$("graph-search").oninput=drawGraph;$("graph-reset").onclick=()=>{$("graph-search").value="";drawGraph()};$("asof").value=new Date().toISOString().slice(0,10);$("compare-year").value="2024";load();
 })();
-</script>
-</body>
-</html>
+</script></body></html>
