@@ -94,8 +94,14 @@ jobs:
         run: |
           mkdir -p /tmp/image-inventory
           docker image inspect dragdata:ci --format '{{.Id}} {{.Size}}' > /tmp/image-inventory/image.txt
-          docker run --rm --entrypoint python dragdata:ci -m pip list --format=freeze \
+          # pip is removed from the runtime image, so list distributions with importlib.metadata.
+          docker run --rm --entrypoint python dragdata:ci -c \
+            'import importlib.metadata as m; print("\n".join(sorted({d.metadata["Name"] + "==" + d.version for d in m.distributions()})))' \
             | grep -v '^dragdata==' > /tmp/image-inventory/python-packages.txt
+          cat /tmp/image-inventory/python-packages.txt
+          if docker run --rm --entrypoint python dragdata:ci -c 'import pip' 2>/dev/null; then
+            echo "pip must not be present in the runtime image"; exit 1
+          fi
           docker run --rm --entrypoint dpkg-query dragdata:ci -W -f '${Package}=${Version}\n' \
             > /tmp/image-inventory/os-packages.txt
           # Bundled SBOM files make scanners report the components they list.
