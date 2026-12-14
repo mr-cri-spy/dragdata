@@ -60,3 +60,25 @@ The correction separates three claims:
 - **Private sample reconciliation:** any result from the supplied private sample remains a separate, access-controlled validation record. It must not be inferred from IRS citations or copied into public synthetic datasets.
 
 The public Foundry export must contain no `private_reconciled` status. Keep private taxpayer values, identifiers, PDFs and manifests outside this repository and broadly shared documentation.
+
+## HTTP controls — 2026-12-14
+
+Implemented in `src/dragdata/http_security.py` and switched on in `api.py`. They harden the stateless synthetic demo; they do not make it a production service.
+
+| Control | Default | Setting |
+|---|---|---|
+| Security headers: `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, COOP, Permissions-Policy; deny-all CSP on JSON; `Cache-Control: no-store` on POST results | On | — |
+| Rate limit per client address (token bucket, 429 with `Retry-After`; `/health` exempt) | 120/min sustained, burst 60 | `DRAGDATA_RATE_LIMIT_PER_MINUTE` (`0` = off), `DRAGDATA_RATE_LIMIT_BURST` |
+| Shared-secret API-key gate (`Authorization: Bearer` or `X-API-Key`; `/health` exempt) | Off | `DRAGDATA_API_KEY_SHA256` = comma-separated SHA-256 digests of accepted keys |
+| Query strings removed from uvicorn access-log lines | On | — |
+| D3 pinned to 7.9.2 with a Subresource Integrity hash | On | — |
+
+Invalid settings stop the server at startup instead of silently disabling a control.
+
+**Limits of these controls**
+
+- Behind a reverse proxy (Render, Cloud Run) the rate limit keys on the proxy's address unless uvicorn runs with `--forwarded-allow-ips` set to that proxy, so it acts as one shared limit for all visitors. State is per process.
+- The API-key gate is an interim gate for a non-public deployment. It has no user identities, roles, tenant isolation, key expiry or audit trail. Store keys in the platform's secret manager, configure only their digests, and rotate by replacing the digest list. The browser UI cannot send a key, so a gated deployment is API-only.
+- HTML pages (`/`, `/docs`, `/redoc`) get frame protection but no Content-Security-Policy, because they load scripts from `cdn.jsdelivr.net`. FastAPI's Swagger UI assets are not pinned with integrity hashes.
+- Persistence, retention and deletion: the application stores nothing; evidence registration lasts for one request. The hosting platform still keeps its own request logs (paths and client addresses) under its retention policy.
+- Still missing for production: identity-provider authentication, authorization and reviewer separation of duties, tenant-isolated encrypted storage, audit logging, secret rotation, threat model, penetration test, backup/restore and incident response.
