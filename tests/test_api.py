@@ -7,7 +7,9 @@ client = TestClient(app)
 def test_home_serves_interactive_demo():
     response = client.get("/")
     assert response.status_code == 200
-    assert "DragData Knowledge Graph" in response.text
+    assert "Explainable tax intelligence" in response.text
+    assert "Choose a return line" in response.text
+    assert "Technical details" in response.text
 
 
 def test_health():
