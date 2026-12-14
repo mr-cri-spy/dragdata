@@ -90,6 +90,11 @@ def test_reject_missing_issue_scope_and_empty_jurisdiction():
         assessment(jurisdiction=" ")
 
 
+def test_reject_missing_binding_scope():
+    with pytest.raises(ValueError, match="binding_scope"):
+        assessment(binding_scope=())
+
+
 def test_keep_publication_effective_and_retrieval_times_distinct():
     published = NOW - timedelta(days=30)
     item = version(
