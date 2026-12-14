@@ -1,3 +1,4 @@
+import csv
 from datetime import datetime, timezone
 import json
 
@@ -115,3 +116,58 @@ def test_projection_rejects_missing_exact_relationship_reference():
         assert "unresolved exact registry key" in str(exc)
     else:
         raise AssertionError("unresolved relationship must be rejected")
+
+
+
+def test_empty_registries_export_every_object_csv_with_stable_headers(tmp_path):
+    sources = SourceRegistry()
+    courts = CourtPrecedentRegistry(sources)
+    links = CourtAuthorityAssessmentRegistry(sources, courts)
+
+    counts = export_projection(sources, courts, links, tmp_path)
+
+    expected_types = {
+        "SourceArtifact", "SourceVersion", "AuthorityAssessment", "Jurisdiction",
+        "Court", "Docket", "CourtDecision", "OpinionVersion", "LegalIssue",
+        "Holding", "ProceduralPosture", "AppealPath", "SubsequentTreatment",
+        "CourtAuthorityAssessmentLink",
+    }
+    for object_type in expected_types:
+        path = tmp_path / f"objects_{object_type}.csv"
+        assert path.is_file()
+        with path.open(newline="", encoding="utf-8") as handle:
+            assert next(csv.reader(handle))  # Header is present even when there are no rows.
+        assert counts[f"objects_{object_type}"] == 0
+
+    links_path = tmp_path / "links.csv"
+    assert links_path.is_file()
+    with links_path.open(newline="", encoding="utf-8") as handle:
+        assert next(csv.reader(handle)) == [
+            "link_row_id", "link_type", "source_type", "source_id", "target_type", "target_id",
+        ]
+    assert counts["links"] == 0
+
+
+def test_empty_and_populated_exports_use_identical_object_headers(tmp_path):
+    empty_sources = SourceRegistry()
+    empty_courts = CourtPrecedentRegistry(empty_sources)
+    empty_links = CourtAuthorityAssessmentRegistry(empty_sources, empty_courts)
+    empty_dir = tmp_path / "empty"
+    export_projection(empty_sources, empty_courts, empty_links, empty_dir)
+
+    populated_sources, populated_courts, populated_links = seeded()
+    populated_dir = tmp_path / "populated"
+    export_projection(populated_sources, populated_courts, populated_links, populated_dir)
+
+    for object_type in {
+        "SourceArtifact", "SourceVersion", "AuthorityAssessment", "Jurisdiction",
+        "Court", "Docket", "CourtDecision", "OpinionVersion", "LegalIssue",
+        "Holding", "ProceduralPosture", "AppealPath", "SubsequentTreatment",
+        "CourtAuthorityAssessmentLink",
+    }:
+        def header(path):
+            with path.open(newline="", encoding="utf-8") as handle:
+                return next(csv.reader(handle))
+        assert header(empty_dir / f"objects_{object_type}.csv") == header(
+            populated_dir / f"objects_{object_type}.csv"
+        )

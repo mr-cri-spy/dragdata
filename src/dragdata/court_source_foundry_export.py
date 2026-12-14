@@ -15,9 +15,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from .court_authority import CourtAuthorityAssessmentRegistry
-from .court_precedent import CourtPrecedentRegistry
-from .source_registry import SourceRegistry
+from .court_authority import CourtAuthorityAssessmentLink, CourtAuthorityAssessmentRegistry
+from .court_precedent import (
+    AppealPath, Court, CourtDecision, CourtPrecedentRegistry, Docket, Holding,
+    Jurisdiction, LegalIssue, OpinionVersion, ProceduralPosture, SubsequentTreatment,
+)
+from .source_registry import AuthorityAssessment, SourceArtifact, SourceRegistry, SourceVersion
 
 COLLECTIONS = {
     "SourceArtifact": ("artifacts", "source_id"),
@@ -86,10 +89,31 @@ def _record_row(record: object) -> dict[str, str]:
     return {item.name: _value(getattr(record, item.name)) for item in fields(record)}
 
 
-def _write_csv(path: Path, rows: list[dict[str, str]]) -> None:
-    if not rows:
-        return
-    columns = sorted({column for row in rows for column in row})
+SCHEMA_TYPES = {
+    "SourceArtifact": SourceArtifact,
+    "SourceVersion": SourceVersion,
+    "AuthorityAssessment": AuthorityAssessment,
+    "Jurisdiction": Jurisdiction,
+    "Court": Court,
+    "Docket": Docket,
+    "CourtDecision": CourtDecision,
+    "OpinionVersion": OpinionVersion,
+    "LegalIssue": LegalIssue,
+    "Holding": Holding,
+    "ProceduralPosture": ProceduralPosture,
+    "AppealPath": AppealPath,
+    "SubsequentTreatment": SubsequentTreatment,
+    "CourtAuthorityAssessmentLink": CourtAuthorityAssessmentLink,
+}
+LINK_COLUMNS = (
+    "link_row_id", "link_type", "source_type", "source_id", "target_type", "target_id",
+)
+
+
+def _write_csv(
+    path: Path, rows: list[dict[str, str]], columns: tuple[str, ...] | list[str],
+) -> None:
+    columns = list(columns) + sorted({column for row in rows for column in row} - set(columns))
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns)
         writer.writeheader()
@@ -184,7 +208,12 @@ def export_projection(
     out_dir.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {}
     for name, rows in datasets.items():
-        _write_csv(out_dir / f"{name}.csv", rows)
+        if name == "links":
+            columns = LINK_COLUMNS
+        else:
+            object_type = name.removeprefix("objects_")
+            columns = tuple(item.name for item in fields(SCHEMA_TYPES[object_type]))
+        _write_csv(out_dir / f"{name}.csv", rows, columns)
         counts[name] = len(rows)
     manifest = {
         "projection": "court_source_authority_v1",
