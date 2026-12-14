@@ -111,7 +111,7 @@ The supplied 2025 MFJ package (17 FROM, 18 TO documents) was processed locally w
 
 Result: **39 PASS, 0 REVIEW, 0 NOT_EVALUATED.** Only check ids and statuses leave the machine. Line values are located by a template-independent PDF locator (nearest printed line label to each value), not hard-coded field names.
 
-What this shows: the graph's rules and dependencies agree with a professionally prepared return for every relationship tested. What it does not show: that DragData can prepare the full return. Self-employment, passive-activity limits (8582), K-1 allocations, credits (2441, 8812), NIIT/Additional Medicare computations and tax-table lookups are checked for consistency, not computed.
+What this shows: the private reconciliation script independently compares selected extracted source-form values with selected values and arithmetic relationships in the completed return. It does **not** load or execute the temporal graph, does not validate graph traversal or calculation-engine outputs, and does not establish that the graph's rules agree with the return. These checks are consistency checks on a limited set of package fields, not proof of a correct return. Self-employment, passive-activity limits (8582), K-1 allocations, credits (2441, 8812), NIIT/Additional Medicare computations and tax-table lookups are checked for consistency, not computed. The separate calculation engine remains a narrow synthetic demonstrator; its executable total-income and AGI implementations must be reconciled with the catalogue formulas before any end-to-end tax calculation claim.
 
 ## 8. Where an LLM fits
 
