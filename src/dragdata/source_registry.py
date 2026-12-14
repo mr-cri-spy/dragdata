@@ -178,8 +178,8 @@ class AuthorityAssessment:
             _enum_value(name, getattr(self, name), enum_type)
         if not self.issue_scope or any(not isinstance(v, str) or not v.strip() for v in self.issue_scope):
             raise ValueError("issue_scope must contain at least one non-empty issue")
-        if any(not isinstance(v, str) or not v.strip() for v in self.binding_scope):
-            raise ValueError("binding_scope entries must be non-empty strings")
+        if not self.binding_scope or any(not isinstance(v, str) or not v.strip() for v in self.binding_scope):
+            raise ValueError("binding_scope must contain at least one non-empty scope")
         _aware_datetime("valid_from", self.valid_from, required=True)
         _aware_datetime("valid_to", self.valid_to)
         _aware_datetime("recorded_at", self.recorded_at, required=True)
@@ -259,7 +259,9 @@ class SourceRegistry:
         superseded = {a.supersedes_assessment_id for a in self.assessments.values()
                       if a.supersedes_assessment_id is not None}
         return tuple(a for a in self.assessments.values()
-                     if a.source_version_id == source_version_id and a.assessment_id not in superseded)
+                     if a.source_version_id == source_version_id
+                     and a.assessment_id not in superseded
+                     and a.superseded_at is None)
 
     def validate_rule_references(self, source_version_id: str,
                                  assessment_id: str | None = None) -> None:
