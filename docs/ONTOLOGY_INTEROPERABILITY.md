@@ -16,8 +16,8 @@ It is a mapping contract, not a claim that these representations are already sem
 
 1. The runtime graph is narrower than the full domain model in `docs/ONTOLOGY.md`. It currently has seven node kinds and five relationship types in the calculation catalogue.
 2. OKF preserves those runtime kinds and relationship names. It does not add domain classes that are only present in the broader ontology design.
-3. The RDF serializer currently emits generic `dd:NodeVersion` and `dd:Arc` resources. The domain node kind and relationship are values on those resources; the RDF output is not yet a direct projection of the OWL `tax:` classes.
-4. The OWL vocabulary is a starter vocabulary. It lacks some classes in the runtime/Foundry model (for example `TaxYear` and `RuleParameter`) and does not currently define an object property equivalent for every runtime relationship.
+3. The RDF serializer emits generic `dd:NodeVersion` and `dd:Arc` resources for temporal identity, and also asserts explicit OWL domain classes for all seven runtime node kinds. Relationship arcs remain generic reified `dd:Arc` resources; they are not yet projected into OWL object-property assertions.
+4. The OWL vocabulary now includes `TaxYear`, `RuleParameter`, `SourceFieldVersion` and `OutputFieldVersion`. It remains a starter vocabulary and does not define an object-property equivalent for every runtime relationship.
 5. Foundry's 16 object types and 10 link types describe the export/deployment target. Some are specification-only or have synthetic seed rows; they must not be reported as live Foundry objects.
 
 ## Mapping rules
