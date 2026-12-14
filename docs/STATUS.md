@@ -2,9 +2,32 @@
 
 Last updated: 2026-12-15
 
-## Current repository state — 2026-12-15 (verified after PR #69)
+## Current repository state — 2026-12-15 (final execution)
 
-This is the canonical current-state summary. Older dated snapshots below are historical audit notes and must not be read as current repository state. The latest verified baseline includes PR #69; later commits may advance `main`. Detailed release gates remain in [ACCEPTANCE_CHECKLIST.md](ACCEPTANCE_CHECKLIST.md) and the [final engineering handoff](FINAL_HANDOFF_2026-12-14.md).
+This is the canonical current-state summary. The full record, with evidence, is [FINAL_RELEASE_READINESS_REPORT.md](FINAL_RELEASE_READINESS_REPORT.md).
+
+- **Verified baseline:** `main` at `734def7a50e31d484618c1dd327aec993ae4ac7b` (merge of PR #71). Post-merge quality run [49392976909](https://github.com/mr-cri-spy/dragdata/actions/runs/49392976909) passed all three jobs, with 284 tests.
+- **Pull requests awaiting owner review:**
+  - [#72](https://github.com/mr-cri-spy/dragdata/pull/72): reproducible Foundry export and a stronger preflight.
+  - [#73](https://github.com/mr-cri-spy/dragdata/pull/73): `mypy` and privacy-scan CI gates.
+  - [#74](https://github.com/mr-cri-spy/dragdata/pull/74): PyMuPDF out of the runtime image, and the build commit in `/health`.
+  - [#75](https://github.com/mr-cri-spy/dragdata/pull/75): year-pinned IRS citations and generated tax docs; stacked on #72.
+  - [#76](https://github.com/mr-cri-spy/dragdata/pull/76): UI error, loading and keyboard fixes, and a CI `ui` job.
+  - The CI for each PR passed. Merged together on `main`: 356 tests, `mypy` clean, privacy scan PASS, export byte-identical, reviewer demo 15/15, browser checks 37/37.
+- **Privacy:** all-refs scan of 376 commits and 528 file versions, plus 177 GitHub texts: no findings. The owner's comparison of historical test values against the private package is still pending.
+- **Security:** no known Python dependency vulnerabilities. The image has 0 CRITICAL and 47 HIGH findings, all without a published fix and mostly in the util-linux family. `main` is still unprotected.
+- **Not done, and needing the owner:**
+  - production identity, authorization, tenancy and storage (designed in [PRODUCTION_READINESS_DESIGN.md](PRODUCTION_READINESS_DESIGN.md), not built);
+  - qualified tax review;
+  - hosted UI acceptance ([procedure](HOSTED_UI_ACCEPTANCE_PROCEDURE.md));
+  - Foundry tenant deployment ([checklist](FOUNDRY_DEPLOYMENT_ACCEPTANCE.md));
+  - the PyMuPDF and repository licence decisions;
+  - the private Form 8949 date review (issue #5).
+- **Verdict:** not production-ready. A synthetic demonstrator only.
+
+## Repository state — 2026-12-15 (verified after PR #69, superseded)
+
+Superseded by the 2026-12-15 final-execution section above. Older dated snapshots below are historical audit notes and must not be read as current repository state. The latest verified baseline includes PR #69; later commits may advance `main`. Detailed release gates remain in [ACCEPTANCE_CHECKLIST.md](ACCEPTANCE_CHECKLIST.md) and the [final engineering handoff](FINAL_HANDOFF_2026-12-14.md).
 
 - Latest verified `main` baseline: PR #69 merge commit `a72e0e1c01ad03941e45b794e91c9d68726f9228`; `main` matched this commit at verification.
 - PR #67 post-merge quality run [49385224182](https://github.com/mr-cri-spy/dragdata/actions/runs/49385224182) completed successfully: test, container and dependency-audit jobs passed.

@@ -168,3 +168,25 @@ This addendum records newer repository evidence. It does not close the productio
 - **UI and platform acceptance:** hosted desktop/mobile browser acceptance and a live Foundry tenant journey remain unverified. No Cloud Run deployment, Foundry upload, paid infrastructure or taxpayer-data processing was performed.
 - **Release status:** DragData remains a synthetic demonstrator, not production-ready tax software. Qualified tax-domain review, full evidence lineage, production identity/tenant controls, encrypted durable storage, audit/retention/backup/incident controls, legal/privacy approval and rollback evidence remain open.
 
+
+## Verification refresh — 2026-12-15 (final execution)
+
+Evidence for the sections above. No box is ticked: every section still needs owner review, outside access or professional sign-off. Details are in [FINAL_RELEASE_READINESS_REPORT.md](FINAL_RELEASE_READINESS_REPORT.md).
+
+- **Section 1, repository and release integrity:**
+  - **All-refs scan** with `scripts/privacy_scan.py --all-refs` (PR #73): 71 branches, 69 pull-request heads, no tags, 376 commits, 528 file versions. Result: 0 credential, identifier-shape or private-file findings.
+  - **GitHub texts:** 177 issue and PR bodies, comments and reviews, scanned with the same rules: 0 findings.
+  - **Images:** 13 images checked by eye; synthetic content only.
+  - **Still open:** the owner-only comparison of historical test values with the private package.
+  - **Dependencies:** no known vulnerabilities in the resolved environment.
+  - **Image:** 0 CRITICAL; 47 HIGH without a published fix, listed by package in the report. No exception has been accepted yet.
+  - **Release tag and branch protection:** there is no release tag, and branch protection is off.
+- **Section 3, source-to-output lineage:** traced for the synthetic case only. `CALCULATION_BOUNDARIES.md` (PR #75) lists every executable calculation with its inputs, source and blocking behaviour. Full private-document lineage is not attempted.
+- **Section 4, temporal and reproducibility:** with PR #72, the Foundry export is byte-reproducible and the checked-in datasets are tested against a fresh export. Run hashes are stable for an unchanged catalogue.
+- **Section 5, tax calculations:**
+  - Citations are pinned to each tax year's own IRS document (PR #75).
+  - Standard deduction and 2025 SALT parameters were rechecked against IRS instructions and 26 U.S.C. 164(b)(7).
+  - No qualified review has taken place.
+- **Section 6, Foundry:** no tenant. `FOUNDRY_DEPLOYMENT_ACCEPTANCE.md` (PR #72) is the checklist. The preflight now checks typed columns and link direction.
+- **Section 7, production security:** `PRODUCTION_READINESS_DESIGN.md` is a design, not an implementation.
+- **Reviewer demonstration:** on `main` plus PRs #72–#76, the scripted demo passes 15 of 15 checks. Browser acceptance passes 37 of 37 checks locally and in the CI `ui` job (PR #76). Hosted acceptance has not been performed; see `HOSTED_UI_ACCEPTANCE_PROCEDURE.md`.

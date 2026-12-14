@@ -95,3 +95,31 @@ Invalid settings stop the server at startup instead of silently disabling a cont
 - HTML pages (`/`, `/docs`, `/redoc`) get frame protection but no Content-Security-Policy, because they load scripts from `cdn.jsdelivr.net`. FastAPI's Swagger UI assets are not pinned with integrity hashes.
 - Persistence, retention and deletion: the application stores nothing; evidence registration lasts for one request. The hosting platform still keeps its own request logs (paths and client addresses) under its retention policy.
 - Still missing for production: identity-provider authentication, authorization and reviewer separation of duties, tenant-isolated encrypted storage, audit logging, secret rotation, threat model, penetration test, backup/restore and incident response.
+
+## Repository privacy and security audit — 2026-12-15
+
+**Privacy (all refs).**
+- Scope: `scripts/privacy_scan.py --all-refs` (PR #73) scanned every blob reachable from 71 branches and 69 pull-request heads (no tags): 376 commits, 528 file versions.
+- Rules: credentials and tokens, SSN, ITIN and EIN shapes, identifier keywords followed by nine digits, Luhn-valid card numbers, and private file types or folders.
+- Result: **0 findings.** The 177 GitHub issue and PR bodies, comments and reviews also had 0 findings. The 13 committed images show only synthetic demo content.
+- The scan reports rule, path, line and a hash, never a value.
+- Not covered: names or amounts copied from a private sample, which needs the owner's local comparison; CI logs; caches outside the repository.
+
+**Gates added (PR #73):** CI runs the privacy scan on the tracked tree, `mypy` on `src/dragdata`, and ruff on `scripts/`.
+
+**Container image (CI Trivy, Debian 13.8 base):**
+- 0 CRITICAL. 47 HIGH, 61 MEDIUM, 68 LOW and 14 UNKNOWN, none with a published fix.
+- HIGH by package: util-linux family 36 (9 packages × 4), libsqlite3-0 3, ncurses packages 4, systemd libraries 2, libacl1 1, perl-base 1 (`fix_deferred`).
+- The gate still fails on any fixable HIGH or CRITICAL finding.
+- An owner risk decision on the unfixed findings is pending.
+
+**Runtime image (PR #74):** PyMuPDF is no longer installed in the image, and CI fails if it is. `/health` reports the build commit, so a hosted deployment can be identified.
+
+**Open findings:**
+- no identity-based authentication, authorization or tenant isolation (design in `PRODUCTION_READINESS_DESIGN.md`);
+- a public unauthenticated synthetic demo;
+- a per-process rate limit;
+- no CSP on HTML pages;
+- unprotected `main`.
+
+See `FINAL_RELEASE_READINESS_REPORT.md` section 3 for owners and actions.

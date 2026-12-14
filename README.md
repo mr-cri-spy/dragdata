@@ -12,7 +12,7 @@ The first private reconciliation slice also checks two real source-to-output pat
 
 ## Technical evaluation
 
-See the [technical evaluation brief](docs/EXECUTIVE_SUMMARY.md) for implemented capabilities, verification evidence, limitations and next readiness gates. The [14 December 2026 reviewer package](docs/REVIEWER_PACKAGE_2026-12-14.md) records the latest reproduction, live-demo checks, open pull requests and blockers.
+Start with the [final release-readiness report](docs/FINAL_RELEASE_READINESS_REPORT.md) (15 December 2026): verified state, security and privacy audit, limitations, verdict and owner actions. See the [technical evaluation brief](docs/EXECUTIVE_SUMMARY.md) for implemented capabilities, verification evidence, limitations and next readiness gates. The [14 December 2026 reviewer package](docs/REVIEWER_PACKAGE_2026-12-14.md) records the latest reproduction, live-demo checks, open pull requests and blockers.
 
 ## v0.3 highlights
 
