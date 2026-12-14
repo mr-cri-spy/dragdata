@@ -293,6 +293,7 @@ class SubsequentTreatment:
     treating_decision_id: str | None = None
     treating_source_version_id: str | None = None
     review_status: TreatmentReviewStatus = TreatmentReviewStatus.DISCOVERED
+    supersedes_treatment_id: str | None = None
 
     def __post_init__(self) -> None:
         for field in ("treatment_id", "target_decision_id", "issue_id", "source_version_id"):
@@ -300,6 +301,7 @@ class SubsequentTreatment:
         _optional_text("target_holding_id", self.target_holding_id)
         _optional_text("treating_decision_id", self.treating_decision_id)
         _optional_text("treating_source_version_id", self.treating_source_version_id)
+        _optional_text("supersedes_treatment_id", self.supersedes_treatment_id)
         if (self.treating_decision_id is None) == (self.treating_source_version_id is None):
             raise ValueError("provide exactly one treating decision or external source version")
         _enum("treatment_type", self.treatment_type, TreatmentType)
@@ -364,6 +366,11 @@ class CourtPrecedentRegistry:
             )
             if previous.decision_id != item.decision_id:  # type: ignore[attr-defined]
                 raise ValueError("superseded opinion version must belong to the same decision")
+            if item.retrieved_at < previous.retrieved_at:  # type: ignore[attr-defined]
+                raise ValueError("replacement opinion version cannot predate the version it supersedes")
+            if any(v.supersedes_opinion_version_id == item.supersedes_opinion_version_id
+                   for v in self.opinion_versions.values()):
+                raise ValueError("opinion version already superseded")
         self._add("opinion_versions", item.opinion_version_id, item)
 
     def add_issue(self, item: LegalIssue) -> None:
@@ -400,6 +407,17 @@ class CourtPrecedentRegistry:
             self._require_source_version(item.treating_source_version_id)
         self._require_source_version(item.source_version_id)
         self._require("issues", item.issue_id, "issue_id")
+        if item.supersedes_treatment_id:
+            previous = self._require("treatments", item.supersedes_treatment_id, "supersedes_treatment_id")
+            if (previous.target_decision_id != item.target_decision_id  # type: ignore[attr-defined]
+                    or previous.target_holding_id != item.target_holding_id  # type: ignore[attr-defined]
+                    or previous.issue_id != item.issue_id):  # type: ignore[attr-defined]
+                raise ValueError("replacement treatment must preserve target and issue scope")
+            if item.recorded_at < previous.recorded_at:  # type: ignore[attr-defined]
+                raise ValueError("replacement treatment cannot predate the treatment it supersedes")
+            if any(t.supersedes_treatment_id == item.supersedes_treatment_id
+                   for t in self.treatments.values()):
+                raise ValueError("treatment already superseded")
         self._add("treatments", item.treatment_id, item)
 
     def _view(self, name: str) -> Mapping[str, object]:
