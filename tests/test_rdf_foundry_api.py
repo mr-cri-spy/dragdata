@@ -184,3 +184,55 @@ def test_parameter_bearing_tax_rules_also_receive_rule_parameter_class():
         subject = _uri(node.version_id)
         assert (subject, RDF.type, TAX.TaxRule) in graph
         assert (subject, RDF.type, TAX.RuleParameter) in graph
+
+
+def test_rdf_projects_runtime_arcs_as_explicit_owl_object_properties():
+    kg = build_catalog()[0]
+    graph = to_rdf(kg)
+    expected = {
+        "INPUT_TO": (TAX.consumes, True),
+        "PRODUCES": (TAX.produces, False),
+        "MAPS_TO": (TAX.mapsTo, False),
+        "GOVERNED_BY": (TAX.usesRuleVersion, False),
+        "VALID_FOR": (TAX.validFor, False),
+    }
+    assert {edge.relationship for edge in kg.edges} == set(expected)
+    for edge in kg.edges:
+        predicate, inverse = expected[edge.relationship]
+        source = next(
+            node for node in kg.nodes
+            if node.node_id == edge.source
+            and node.temporal.valid_from <= edge.temporal.valid_from
+            and (node.temporal.valid_to is None or (
+                edge.temporal.valid_to is not None
+                and node.temporal.valid_to >= edge.temporal.valid_to
+            ))
+        )
+        target = next(
+            node for node in kg.nodes
+            if node.node_id == edge.target
+            and node.temporal.valid_from <= edge.temporal.valid_from
+            and (node.temporal.valid_to is None or (
+                edge.temporal.valid_to is not None
+                and node.temporal.valid_to >= edge.temporal.valid_to
+            ))
+        )
+        subject, obj = (_uri(target.version_id), _uri(source.version_id)) if inverse else (
+            _uri(source.version_id), _uri(target.version_id)
+        )
+        assert (subject, predicate, obj) in graph
+        # The reified arc remains present so its temporal/provenance metadata is not lost.
+        assert (_uri(edge.version_id), RDF.type, DD.Arc) in graph
+
+
+def test_rdf_fails_closed_for_unmapped_runtime_relationship():
+    from dataclasses import replace
+
+    kg = build_catalog()[0]
+    kg.edges[0] = replace(kg.edges[0], relationship="UNMAPPED_RELATIONSHIP")
+    try:
+        to_rdf(kg)
+    except ValueError as exc:
+        assert "No OWL object-property mapping" in str(exc)
+    else:
+        raise AssertionError("Unmapped runtime relationship must fail closed")
