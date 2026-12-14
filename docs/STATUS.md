@@ -2,18 +2,19 @@
 
 Last updated: 2026-12-15
 
-## Current repository state — 2026-12-15 (verified)
+## Current repository state — 2026-12-15 (verified after PR #68)
 
-This is the canonical current-state summary. The dated snapshots below are retained as historical audit notes and must not be read as current repository state. The detailed release gates remain in [ACCEPTANCE_CHECKLIST.md](ACCEPTANCE_CHECKLIST.md) and the [final engineering handoff](FINAL_HANDOFF_2026-12-14.md).
+This is the canonical current-state summary. Older dated snapshots below are historical audit notes and must not be read as current repository state. Detailed release gates remain in [ACCEPTANCE_CHECKLIST.md](ACCEPTANCE_CHECKLIST.md) and the [final engineering handoff](FINAL_HANDOFF_2026-12-14.md).
 
-- `main` HEAD: `49ab5c843b311d8b6f73cf6addbbf573f4eea7dd` (merge of PR #67).
-- PR #64–#66 complete the court/source registry relationship export sequence. PR #66 corrected the assessment-to-source-version edge direction and removed the stale `ASSESSED_BY` test expectation.
-- PR #66's pull-request quality run [49379706487](https://github.com/mr-cri-spy/dragdata/actions/runs/49379706487) passed all three configured jobs. Its post-merge run [49379889371](https://github.com/mr-cri-spy/dragdata/actions/runs/49379889371) also passed all three jobs.
-- PR #67 updates this status record. Its pull-request quality run [49380741044](https://github.com/mr-cri-spy/dragdata/actions/runs/49380741044) passed all three jobs. The post-merge quality run [49385224182](https://github.com/mr-cri-spy/dragdata/actions/runs/49385224182) was still in progress at the latest check; do not mark the merge's post-merge gate green until it completes.
+- `main` HEAD: `6409e5d4c5bdd1043862598f14eebf8bc6c0830f` (squash merge of PR #68, which corrected this status record and retained the hosted UI acceptance gate).
+- PR #67 post-merge quality run [49385224182](https://github.com/mr-cri-spy/dragdata/actions/runs/49385224182) completed successfully: test, container and dependency-audit jobs passed.
+- PR #68 post-merge quality run [49389966531](https://github.com/mr-cri-spy/dragdata/actions/runs/49389966531) completed successfully: test, container and dependency-audit jobs passed. PR #68 was merged as `6409e5d`.
+- PR #64–#66 complete the court/source registry relationship export sequence. PR #66 corrected the assessment-to-source-version edge direction and removed the stale `ASSESSED_BY` test expectation; its PR and post-merge workflows passed.
+- No open pull requests or open issues were returned by the GitHub repository API at this check. Issue #5 was closed by the repository owner; its closure does not prove the private Form 8949 transaction-date discrepancy was resolved.
 - `main` is not branch-protected and has no required status checks. Enabling branch protection is a repository-administrator action; no settings change is claimed.
 - The reviewer-first UI is merged and covered by automated tests, but hosted desktop and mobile browser acceptance remains pending. Verify the deployed build, responsive layout, keyboard access, selected-line trace, year/as-known-on redraw and comparison before claiming UI acceptance.
 - The calculation engine remains a narrow synthetic demonstrator, not a complete Form 1040 calculator. The documented Schedule 1 line 8 and AGI limitations remain; do not claim complete return calculation or amount owed.
-- GitHub issue #5 was closed by the repository owner, but closure does not prove that the private Form 8949 transaction-date discrepancy was resolved. Keep the exception unresolved until the private reviewer verifies broker statements/trade confirmations locally. Do not publish private values or source documents.
+- Keep the private Form 8949 transaction-date exception unresolved until the private reviewer verifies broker statements/trade confirmations locally. Do not publish private values or source documents.
 - Qualified tax-domain review, complete source-to-output lineage, production security/privacy controls, PyMuPDF licensing disposition, and authorized Foundry tenant deployment remain outstanding.
 - Public repository, CI and demo data must remain synthetic/public. No taxpayer PDFs, private case values, identifiers, private manifests or credentials may be committed or uploaded.
 
