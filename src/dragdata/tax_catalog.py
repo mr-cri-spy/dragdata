@@ -39,12 +39,15 @@ SRC = {
     "f1040_2025": ("https://www.irs.gov/pub/irs-prior/f1040--2025.pdf", "Form 1040 (2025)", "2025"),
     "f1040_2026": ("https://www.irs.gov/pub/irs-pdf/f1040.pdf", "Form 1040 (2026)", "2026"),
     "i1040_2024": ("https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf", "Instructions for Form 1040 (2024)", "2024-12"),
-    "i1040_2025": ("https://www.irs.gov/instructions/i1040gi", "Instructions for Form 1040 (2025)", "2025"),
+    "i1040_2025": ("https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf", "Instructions for Form 1040 (2025)", "2025"),
     "isca_2024": ("https://www.irs.gov/pub/irs-prior/i1040sca--2024.pdf", "Instructions for Schedule A (2024)", "2024-12-16"),
-    "isca_2025": ("https://www.irs.gov/instructions/i1040sca", "Instructions for Schedule A (2025)", "2025"),
+    "isca_2025": ("https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf", "Instructions for Schedule A (2025)", "2025"),
+    "isb_2024": ("https://www.irs.gov/pub/irs-prior/f1040sb--2024.pdf", "Schedule B (2024)", "2024"),
     "isb_2025": ("https://www.irs.gov/pub/irs-prior/f1040sb--2025.pdf", "Schedule B (2025)", "2025"),
-    "isd_2025": ("https://www.irs.gov/instructions/i1040sd", "Instructions for Schedule D (2025)", "2025"),
-    "i8995_2025": ("https://www.irs.gov/instructions/i8995", "Instructions for Form 8995 (2025)", "2025"),
+    "isd_2024": ("https://www.irs.gov/pub/irs-prior/i1040sd--2024.pdf", "Instructions for Schedule D (2024)", "2024"),
+    "isd_2025": ("https://www.irs.gov/pub/irs-prior/i1040sd--2025.pdf", "Instructions for Schedule D (2025)", "2025"),
+    "i8995_2024": ("https://www.irs.gov/pub/irs-prior/i8995--2024.pdf", "Instructions for Form 8995 (2024)", "2024"),
+    "i8995_2025": ("https://www.irs.gov/pub/irs-prior/i8995--2025.pdf", "Instructions for Form 8995 (2025)", "2025"),
     "w2": ("https://www.irs.gov/forms-pubs/about-form-w-2", "About Form W-2", None),
     "1099int": ("https://www.irs.gov/forms-pubs/about-form-1099-int", "About Form 1099-INT", None),
     "1099div": ("https://www.irs.gov/forms-pubs/about-form-1099-div", "About Form 1099-DIV", None),
@@ -215,6 +218,8 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
     for y in BOTH:
         i1040 = "i1040_2024" if y == Y24 else "i1040_2025"
         isca = "isca_2024" if y == Y24 else "isca_2025"
+        # Each year cites its own year's form or instructions (stable irs-prior URLs).
+        isb, isd, i8995 = (f"{k}_{y}" for k in ("isb", "isd", "i8995"))
         def L(a, b_, y=y):  # noqa: N802 - pick the 2024 or 2025 printed line
             return a if y == Y24 else b_
         calc("wages", "Sum W-2 box 1 to Form 1040 line 1a", y, "sum(W2.box1)",
@@ -223,14 +228,14 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              ("src:w2:box2",), "out:1040:w2-withholding", i1040,
              VS.VERIFIED_IRS_FORM if y == Y24 else VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("schb-interest", "Schedule B total taxable interest", y, "sum(1099INT.box1) - excludable_savings_bond_interest",
-             ("src:1099int:box1",), "out:schb:total-interest", "isb_2025", VS.CANDIDATE, True,
+             ("src:1099int:box1",), "out:schb:total-interest", isb, VS.CANDIDATE, True,
              "Form 8815 exclusion assumed zero unless evidence says otherwise")
         calc("schb-dividends", "Schedule B total ordinary dividends", y, "sum(1099DIV.box1a)",
-             ("src:1099div:box1a",), "out:schb:total-dividends", "isb_2025", VS.CANDIDATE)
+             ("src:1099div:box1a",), "out:schb:total-dividends", isb, VS.CANDIDATE)
         calc("qualified-dividends", "Qualified dividends to Form 1040 line 3a", y, "sum(1099DIV.box1b)",
              ("src:1099div:box1b",), "out:1040:qualified-dividends", i1040, VS.CANDIDATE)
         calc("capital-gain", f"Schedule D net gain to Form 1040 line {L('7', '7a')}", y, "ScheduleD.line16 (or limited loss line 21)",
-             ("src:evidence:capital-gain",), "out:1040:capital-gain", "isd_2025", VS.CANDIDATE)
+             ("src:evidence:capital-gain",), "out:1040:capital-gain", isd, VS.CANDIDATE)
         b.arc("out:schb:total-interest", "out:1040:taxable-interest", "MAPS_TO", (y, y), f"schb-to-1040-2b@{y}",
               i1040, VS.VERIFIED_IRS_FORM)
         b.arc("out:schb:total-dividends", "out:1040:ordinary-dividends", "MAPS_TO", (y, y), f"schb-to-1040-3b@{y}",
@@ -282,7 +287,7 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              ("out:scha:total-itemized", "param:std-deduction-mfj"), "out:1040:deduction", i1040,
              VS.VERIFIED_IRS_INSTRUCTIONS, True, "Taxpayer may elect to itemize; larger amount is the default policy")
         calc("qbi-deduction", f"QBI deduction to line {L('13', '13a')}", y, "Form8995.line15",
-             ("src:evidence:qbi",), "out:1040:qbi-deduction", "i8995_2025", VS.CONDITIONAL, True,
+             ("src:evidence:qbi",), "out:1040:qbi-deduction", i8995, VS.CONDITIONAL, True,
              "Requires K-1 QBI statements and taxpayer-level eligibility")
         tdi = ("out:1040:deduction", "out:1040:qbi-deduction") + (("out:1040:schedule-1a-deductions",) if y == Y25 else ())
         calc("total-deductions", "Total deductions (line 14)", y,
