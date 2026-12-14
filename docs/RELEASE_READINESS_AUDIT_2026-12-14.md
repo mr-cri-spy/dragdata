@@ -15,11 +15,24 @@ This audit is a documentation and source review. It does not claim to have run t
 - `main` points to merge commit `19894738e069849200676f7af6aa43e2809d2ef0`, which merges PR #31 (Render free-demo blueprint).
 - PR #30 (output-to-evidence trace) and PR #31 are merged.
 - The repository quality workflow includes pytest, regeneration and preflight of the synthetic Foundry export, and Ruff static checks.
-- The current public API documentation states that the API has no authentication and evidence registration is stateless.
-- The public security documentation records no authentication or rate limiting, no container image scan, no penetration test, no threat model, and unresolved PyMuPDF AGPL/commercial licensing.
+- At this baseline, the public API documentation states that the API has no authentication and evidence registration is stateless.
+- At this baseline, the public security documentation records no authentication or rate limiting, no container image scan, no penetration test, no threat model, and unresolved PyMuPDF AGPL/commercial licensing.
 - The public acceptance checklist still requires private evidence mapping, tax review, live Foundry acceptance, and production controls.
 - GitHub branch metadata reports that `main` is not protected and has no required status checks configured.
 - Issue #5 remains open: two source 1099-B/Form 8949 transaction-date differences require private source-level review.
+
+## Subsequent engineering work under review (not merged into the audited baseline)
+
+The following PRs were opened after the baseline above. Their GitHub `quality` workflow runs were observed as completed successfully at the time of this update. They remain **proposed changes**, not capabilities of `main`, until reviewed and merged:
+
+| PR | Change | What the evidence supports | Remaining limitation |
+|---|---|---|---|
+| [#33](https://github.com/mr-cri-spy/dragdata/pull/33) | Request-body size limit | Adds a default 64 KiB ASGI request cap, rejects oversized declared and streamed bodies with 413, and adds regression tests. | Does not replace upstream proxy/server limits or a broader DoS review. |
+| [#34](https://github.com/mr-cri-spy/dragdata/pull/34) | HTTP hardening | Adds defensive response headers, query-string access-log redaction, a per-process token-bucket limiter, and an optional shared API-key digest gate. | API-key gate is off by default and is not identity/role authentication; no tenant isolation, durable audit, or distributed rate-limit store. Proxy deployments may share one client bucket. |
+| [#35](https://github.com/mr-cri-spy/dragdata/pull/35) | CI and supply-chain checks | Adds read-only workflow token permissions, SHA-pinned actions, dependency audits, hardened container smoke checks, and package inventory artifacts. | The PR explicitly does not add an OS-level image vulnerability scan; no independent penetration test is evidenced. |
+| [#36](https://github.com/mr-cri-spy/dragdata/pull/36) | Reviewer demo reproducibility | Expands the scripted walkthrough to 15 checked steps, including SUPPORTED/BLOCKED evidence traces and explicit Foundry specification status; adds CI test coverage and refreshes transcript. | CI/in-process test and a reported hosted walkthrough are not an independent reviewer sign-off or tax validation. |
+
+Do not describe these PRs as merged, deployed, or production approval. Re-check their merge status and CI before release. PR #32 is itself the audit-documentation change and also remains open at this snapshot.
 
 ## Requirement-by-requirement status
 
@@ -35,8 +48,8 @@ This audit is a documentation and source review. It does not claim to have run t
 | Form 8949 date exception | Issue #5 has unresolved private source checks | Not achieved |
 | Foundry export and preflight | Synthetic datasets, ontology specification and structural preflight exist | Prepared; not deployed |
 | Live Foundry ontology/Workshop | No authorized tenant or deployment evidence | Not achieved |
-| Production authentication/tenant isolation | API has no authentication; no durable tenant-isolated evidence store | Not achieved |
-| Production security approval | Threat model, penetration test, container scan, incident/backup controls and legal/privacy approval absent | Not achieved |
+| Production authentication/tenant isolation | No identity-based authentication, authorization or durable tenant-isolated evidence store at baseline; PR #34 proposes an optional shared-key gate | Not achieved |
+| Production security approval | No independent threat-model review, penetration test, OS image scan, incident/backup controls or legal/privacy approval evidenced | Not achieved |
 | Repository governance | `main` currently has branch protection disabled and no required checks | Not achieved |
 | Public synthetic demo | Render blueprint merged; deployment reported by operator separately | Deployment reported; live checks need independent reproduction |
 
@@ -69,7 +82,7 @@ This audit is a documentation and source review. It does not claim to have run t
 ### C. Production security and governance
 
 1. Define the data classification, threat model, privacy/legal basis, jurisdiction, retention, deletion, and incident obligations.
-2. Implement authentication, authorization, tenant isolation, least privilege, reviewer separation of duties, and auditable access/change events.
+2. Implement identity-based authentication, authorization, tenant isolation, least privilege, reviewer separation of duties, and auditable access/change events.
 3. Implement encrypted durable storage, managed secrets, key rotation, backup/restore, and deletion verification.
 4. Redact sensitive values from logs, metrics, traces, errors, and support artifacts. Add rate limits, request-size limits, abuse controls, monitoring, and alerting.
 5. Scan dependencies and the built container image; conduct application security testing and an independent penetration test.
@@ -93,7 +106,7 @@ Until all applicable gates are closed:
 
 - [ ] Fresh-clone reviewer reproduces the documented demo on the exact release commit.
 - [ ] Live Render reviewer checks health, API docs, year catalogue, synthetic calculation, missing-evidence blocking, year comparison, correction replay, evidence trace, and export/preflight artifacts.
-- [ ] Container build and image scan complete.
+- [ ] Container build and image vulnerability scan complete.
 - [ ] All-ref privacy/history review complete, including forks/caches where accessible.
 - [ ] Private package coverage and Form 8949 discrepancy reviewed locally.
 - [ ] Qualified tax reviewer signs off the supported calculation scope.
