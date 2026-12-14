@@ -123,6 +123,11 @@ jobs:
                   fixed = "fix available" if vuln.get("FixedVersion") else "no fix"
                   counts[(vuln.get("Severity", "UNKNOWN"), fixed)] += 1
           print("Trivy findings by severity:", dict(sorted(counts.items())) or "none")
+          for result in report.get("Results", []):
+              for vuln in result.get("Vulnerabilities") or []:
+                  if vuln.get("Severity") in ("HIGH", "CRITICAL") and vuln.get("FixedVersion"):
+                      print("gate:", result.get("Target"), vuln.get("PkgName"), vuln.get("InstalledVersion"),
+                            "->", vuln.get("FixedVersion"), vuln.get("VulnerabilityID"), vuln.get("PkgPath", ""))
           PY
           # Gate: fail on HIGH or CRITICAL findings that have a fix available.
           /tmp/trivy image --scanners vuln --no-progress --severity HIGH,CRITICAL --ignore-unfixed \
