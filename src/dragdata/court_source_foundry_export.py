@@ -13,7 +13,7 @@ from dataclasses import fields, is_dataclass
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from .court_authority import CourtAuthorityAssessmentRegistry
 from .court_precedent import CourtPrecedentRegistry
