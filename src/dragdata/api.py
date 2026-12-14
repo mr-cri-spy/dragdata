@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .engine import aggregate_wages, demo_rule_catalog, select_rule
 from .graph import build_2025_package_map, build_demo_graph
@@ -233,11 +233,25 @@ def v2_calculate(tax_year: int = Query(default=2025, ge=2024, le=2025), drop: li
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+# Evidence totals the form allows to be negative. Schedule 1 line 10 (Form 1040 line 8)
+# combines income with losses, e.g. "Other gains or (losses)" and Schedule E income or loss
+# (2025 Schedule 1: https://www.irs.gov/pub/irs-prior/f1040s1--2025.pdf). Every other field
+# keeps the non-negative rule.
+SIGNED_EVIDENCE_FIELDS = frozenset({"src:evidence:schedule-1-line-10"})
+
+
 class SyntheticDocument(BaseModel):
     # The prefix is a deliberate speed bump against pasting real document identifiers.
     document_id: str = Field(pattern=r"^SYNTHETIC-[A-Za-z0-9-]{1,40}$")
     field: str = Field(max_length=80, examples=["src:w2:box1"])
-    amount: Decimal = Field(ge=0, le=10**12, allow_inf_nan=False, decimal_places=2)
+    amount: Decimal = Field(ge=-(10**12), le=10**12, allow_inf_nan=False, decimal_places=2)
+
+    @model_validator(mode="after")
+    def _sign_allowed_for_field(self) -> "SyntheticDocument":
+        if self.amount < 0 and self.field not in SIGNED_EVIDENCE_FIELDS:
+            raise ValueError("A negative amount is only accepted for evidence totals that can be "
+                             "negative on the form")
+        return self
 
 
 class EvidenceCase(BaseModel):

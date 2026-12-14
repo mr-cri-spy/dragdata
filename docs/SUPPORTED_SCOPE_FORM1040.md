@@ -21,8 +21,8 @@ Status key:
 | 3b | 3b | Ordinary dividends | Calculated via Schedule B line 6 |
 | 4a/5a/6a | 4a/5a/6a | Gross IRA, pension, social security | Not implemented |
 | 4b, 5b, 6b | 4b, 5b, 6b | Taxable amounts | Evidence total; taxability worksheets not calculated |
-| 7a | 7 | Capital gain or (loss) | Evidence total (Form 8949 and Schedule D not executed in the graph; see issue #5) |
-| 8 | 8 | Additional income from Schedule 1 line 10 | Evidence total |
+| 7a | 7 | Capital gain or (loss) | Evidence total (Form 8949 and Schedule D not executed in the graph; see issue #5). The evidence API accepts only non-negative amounts here, so a net capital loss cannot yet be submitted through it |
+| 8 | 8 | Additional income from Schedule 1 line 10 | Evidence total; may be negative (Schedule 1 combines income and losses), and the evidence API accepts a signed amount for this field only |
 | 9 | 9 | Total income | Calculated: 1z + 2b + 3b + 4b + 5b + 6b + 7a (7) + 8 |
 | 10 | 10 | Adjustments from Schedule 1 line 26 | Evidence total |
 | 11a | 11 | Adjusted gross income | Calculated: line 9 − line 10 (may be negative) |
@@ -44,4 +44,4 @@ Schedule A lines 3, 4, 5e, 8a and 17 and Schedule B lines 4 and 6 are calculated
 
 ## Why lines 16–37 are not implemented
 
-Line 16 needs the tax tables or the Qualified Dividends and Capital Gain Tax Worksheet for the year, which uses the year's bracket thresholds. Lines 17–24 need Schedules 2, 3 and 8812. Lines 25b–37 depend on line 24. These should be added only from the year's official instructions and Revenue Procedure figures, with synthetic regression cases checked against IRS worked examples and reviewed by a qualified tax professional.
+Line 16 needs the tax tables or the Qualified Dividends and Capital Gain Tax Worksheet for the year, which uses the year's bracket thresholds. Lines 17–24 need Schedules 2, 3 and 8812. Lines 25b–25d (withholding) and 26 (estimated payments) do not depend on line 24 and could be added from evidence on their own. Lines 27a–31 are credits with their own rules, and lines 32–33 are totals. Lines 34–37 (overpayment, refund, amount applied, amount owed) compare total payments with line 24, so they need lines 16–24 first. These should be added only from the year's official instructions and Revenue Procedure figures, with synthetic regression cases checked against IRS worked examples and reviewed by a qualified tax professional.
