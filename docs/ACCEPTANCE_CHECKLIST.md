@@ -150,3 +150,21 @@ This is narrower than the production gates above, which remain open.
 - [ ] Qualified tax-domain review
 - [ ] Reviewer has reproduced the demo themselves
 
+
+
+## Verification refresh — 2026-12-15 (PR #70 baseline)
+
+This addendum records newer repository evidence. It does not close the production acceptance checklist above. Earlier dated entries remain historical snapshots.
+
+- **Verified main HEAD:** `34a61f00ba811fbe742f8e564f38cf9e21ae0015` (PR #70 merge). The GitHub branch API confirmed that `main` pointed to this commit at the check.
+- **PR #69:** PR-head quality run [49390900137](https://github.com/mr-cri-spy/dragdata/actions/runs/49390900137) and post-merge push run [49391257849](https://github.com/mr-cri-spy/dragdata/actions/runs/49391257849) both passed all three configured jobs.
+- **PR #70:** PR-head quality run [49392242582](https://github.com/mr-cri-spy/dragdata/actions/runs/49392242582) and post-merge push run [49392367619](https://github.com/mr-cri-spy/dragdata/actions/runs/49392367619) both passed test/static checks, dependency audit and container build/smoke/Trivy scan.
+- **Latest observed container scan:** Trivy reported 47 HIGH, 61 MEDIUM, 68 LOW and 14 UNKNOWN findings, all with no published fixed version in that image scan; no CRITICAL findings were reported. The CI gate fails on fixable HIGH/CRITICAL findings, not on findings without an available fix. These findings still need an owner risk decision and remediation tracking; a green gate is not a clean image or security approval.
+- **Dependency audit:** the configured PyPI and OSV audits passed for the resolved environment in the cited quality runs. This does not replace an owner review of licenses or transitive dependency policy.
+- **Branch protection:** `main` still reports `protected: false`, with required status-check enforcement off. Enabling protection and requiring `test`, `dependency-audit` and `container` remains a repository-administrator action; no setting change is claimed.
+- **Open queue:** the repository API returned no open issues or open pull requests at this check.
+- **Private review boundary:** closure of issue #5 is not evidence that the private Form 8949 transaction-date discrepancy was resolved. The owner must complete that review locally; do not upload private source records to GitHub or shared tools.
+- **Licensing:** `pymupdf` remains a direct runtime dependency in `pyproject.toml`. Its AGPL-3.0-or-commercial licensing decision remains open before client or hosted use.
+- **UI and platform acceptance:** hosted desktop/mobile browser acceptance and a live Foundry tenant journey remain unverified. No Cloud Run deployment, Foundry upload, paid infrastructure or taxpayer-data processing was performed.
+- **Release status:** DragData remains a synthetic demonstrator, not production-ready tax software. Qualified tax-domain review, full evidence lineage, production identity/tenant controls, encrypted durable storage, audit/retention/backup/incident controls, legal/privacy approval and rollback evidence remain open.
+
