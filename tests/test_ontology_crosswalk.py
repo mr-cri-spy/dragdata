@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from dragdata.foundry_export import LINK_TYPES, OBJECT_TYPES
+from dragdata.temporal_rdf import _DOMAIN_CLASS_BY_KIND
 
 
 ONTOLOGY_PATH = (
@@ -88,3 +89,17 @@ def test_crosswalk_does_not_claim_specification_only_types_are_runtime_kinds():
     assert "TaxDocumentType" not in runtime_kinds
     assert "ReconciliationResult" not in runtime_kinds
     assert spec_only == {"TaxCase", "TaxDocumentType", "TaxForm", "Dependency", "ReconciliationResult"}
+
+
+def test_owl_domain_class_projection_matches_crosswalk_and_vocabulary():
+    crosswalk = _crosswalk()
+    projection = {
+        item["runtime_kind"]: item["owl_class"]
+        for item in crosswalk["node_kinds"]
+    }
+    assert projection == _DOMAIN_CLASS_BY_KIND
+
+    owl_path = Path(__file__).resolve().parents[1] / "ontology" / "tax-core.ttl"
+    owl_text = owl_path.read_text(encoding="utf-8")
+    for class_name in projection.values():
+        assert f"tax:{class_name} a owl:Class" in owl_text
