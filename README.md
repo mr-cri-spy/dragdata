@@ -13,7 +13,9 @@ The first private reconciliation slice also checks two real source-to-output pat
 ## v0.3 highlights
 
 - **IRS-wide ontology and agent architecture evaluation.** Research-backed source/authority model, bitemporal ontology, safe agent workflow, vendor-neutral platform strategy and reproducible multi-LLM review protocol. See [the architecture evaluation](docs/IRS_ONTOLOGY_MULTI_LLM_EVALUATION.md).
-- **Portable OKF knowledge bundle.** The versioned JSON interchange layer preserves temporal node/edge versions, provenance, rule references and graph properties with canonical serialization, SHA-256 integrity validation and round-trip import. It carries metadata only; no source-document bytes or taxpayer documents. The Draft 2020-12 schema is packaged at `src/dragdata/schemas/okf-bundle-0.3.0.schema.json`. See [OKF bundle v0.3](docs/OKF_BUNDLE_V0.3.md).\n\n## v0.2 highlights
+- **Portable OKF knowledge bundle.** The versioned JSON interchange layer preserves temporal node/edge versions, provenance, rule references and graph properties with canonical serialization, SHA-256 integrity validation and round-trip import. It carries metadata only; no source-document bytes or taxpayer documents. The Draft 2020-12 schema is packaged at `src/dragdata/schemas/okf-bundle-0.3.0.schema.json`. See [OKF bundle v0.3](docs/OKF_BUNDLE_V0.3.md).
+
+## v0.2 highlights
 
 - **Time on nodes and arcs.** Every node version and every relationship version carries valid time, system time, rule version and an IRS citation. This makes it possible to ask *"which outputs depend on W-2 box 1 in 2025, through which calculations, under which rules?"* and to get the 2024 answer and the diff. See [docs/KG_STRATEGY.md](docs/KG_STRATEGY.md) and [docs/TAX_YEAR_COMPARISON.md](docs/TAX_YEAR_COMPARISON.md).
 - **Unknown is not zero.** Missing evidence blocks downstream lines and names the root cause.
