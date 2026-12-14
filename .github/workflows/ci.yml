@@ -155,3 +155,33 @@ jobs:
       - name: Stop container
         if: always()
         run: docker rm -f dragdata || true
+
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install the package, Playwright and Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" "playwright==1.66.0"
+          python -m playwright install --with-deps chromium
+      - name: Reviewer UI acceptance (desktop, mobile, keyboard, error and missing-evidence states)
+        run: |
+          uvicorn dragdata.api:app --host 127.0.0.1 --port 8790 &
+          for attempt in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8790/health && break
+            sleep 1
+          done
+          python scripts/ui_acceptance.py --base http://127.0.0.1:8790/ --shots /tmp/ui-acceptance
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dragdata-ui-acceptance
+          path: /tmp/ui-acceptance/
+          if-no-files-found: warn
+          retention-days: 7
