@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: dragdata-demo
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: deploy/render-free-demo
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    numInstances: 1
+    autoDeploy: true
