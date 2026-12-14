@@ -2,13 +2,13 @@ import csv
 from decimal import Decimal
 
 from fastapi.testclient import TestClient
-from rdflib import Literal, XSD
+from rdflib import Literal, RDF, XSD
 
 from dragdata.api import app
 from dragdata.foundry_export import export, ontology_spec
 from dragdata.reconcile_package import salt_limit_2025
 from dragdata.tax_catalog import build_catalog
-from dragdata.temporal_rdf import DD, _uri, to_rdf, validate
+from dragdata.temporal_rdf import DD, TAX, _uri, to_rdf, validate
 
 client = TestClient(app)
 
@@ -140,3 +140,47 @@ def test_shacl_rejects_node_without_source_reference():
     g.remove((node, DD.sourceReference, None))
     ok, report = validate(g)
     assert not ok, report
+
+
+def test_rdf_projects_every_runtime_kind_to_explicit_owl_domain_class():
+    kg = build_catalog()[0]
+    graph = to_rdf(kg)
+    expected = {
+        "TaxYear": TAX.TaxYear,
+        "TaxField": TAX.SourceFieldVersion,
+        "Evidence": TAX.EvidenceAssertion,
+        "TaxRule": TAX.TaxRule,
+        "Calculation": TAX.Calculation,
+        "RuleVersion": TAX.TaxRuleVersion,
+        "OutputField": TAX.OutputFieldVersion,
+    }
+    assert {node.kind for node in kg.nodes} == set(expected)
+    for node in kg.nodes:
+        assert (_uri(node.version_id), RDF.type, expected[node.kind]) in graph
+
+
+def test_rdf_fails_closed_for_unmapped_runtime_kind():
+    from dataclasses import replace
+
+    kg = build_catalog()[0]
+    kg.nodes[0] = replace(kg.nodes[0], kind="UnmappedKind")
+    try:
+        to_rdf(kg)
+    except ValueError as exc:
+        assert "No OWL domain-class mapping" in str(exc)
+    else:
+        raise AssertionError("Unmapped runtime kind must not silently become generic RDF")
+
+
+def test_parameter_bearing_tax_rules_also_receive_rule_parameter_class():
+    kg = build_catalog()[0]
+    graph = to_rdf(kg)
+    parameter_rules = [
+        node for node in kg.nodes
+        if node.kind == "TaxRule" and node.properties.get("parameter_value") is not None
+    ]
+    assert parameter_rules
+    for node in parameter_rules:
+        subject = _uri(node.version_id)
+        assert (subject, RDF.type, TAX.TaxRule) in graph
+        assert (subject, RDF.type, TAX.RuleParameter) in graph
