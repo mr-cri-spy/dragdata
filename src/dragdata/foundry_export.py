@@ -33,12 +33,12 @@ from .tax_catalog import build_catalog
 # Graph `kind` -> Foundry object type api name
 OBJECT_TYPES: dict[str, str] = {
     "TaxYear": "TaxYear",
-    "SourceField": "TaxField",
-    "EvidenceItem": "Evidence",
-    "Parameter": "RuleParameter",
+    "TaxField": "TaxField",
+    "Evidence": "Evidence",
     "OutputField": "OutputField",
     "Calculation": "Calculation",
     "TaxRule": "TaxRule",
+    "RuleVersion": "RuleVersion",
 }
 # Graph relationship -> Foundry link type api name
 LINK_TYPES: dict[str, str] = {

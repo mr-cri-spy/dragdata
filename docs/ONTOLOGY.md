@@ -55,7 +55,10 @@ The ontology files are an initial project vocabulary, not an IRS-endorsed standa
 
 | Node kind | Meaning |
 |---|---|
-| TaxYear | One tax year |
+| TaxYear | One tax year; projected as `tax:TaxYear` in RDF |
+| SourceFieldVersion | A source-side field version; subclass of `FieldVersion` in the OWL vocabulary |
+| OutputFieldVersion | An output-side field version; subclass of `FieldVersion` in the OWL vocabulary |
+| RuleParameter | A parameter value associated with a tax-rule version; represented by its own OWL class |
 | TaxField / Evidence | Source document box, or an evidence requirement |
 | TaxRule | Year-specific parameter (exported as `RuleParameter`) |
 | Calculation / RuleVersion | Year-specific formula and its IRS authority |

@@ -15,6 +15,17 @@ from rdflib import RDF, XSD, Graph, Literal, Namespace, URIRef
 from .temporal_kg import TemporalKnowledgeGraph
 
 DD = Namespace("https://dragdata.mashnu.ai/ontology/temporal#")
+TAX = Namespace("https://dragdata.dev/ontology/tax#")
+
+_DOMAIN_CLASS_BY_KIND = {
+    "TaxYear": "TaxYear",
+    "TaxField": "SourceFieldVersion",
+    "Evidence": "EvidenceAssertion",
+    "TaxRule": "TaxRule",
+    "Calculation": "Calculation",
+    "RuleVersion": "TaxRuleVersion",
+    "OutputField": "OutputFieldVersion",
+}
 RES = Namespace("https://dragdata.mashnu.ai/resource/")
 SHAPES = Path(__file__).parent / "ontology" / "temporal-shapes.ttl"
 
@@ -32,10 +43,18 @@ def _date(g: Graph, s: URIRef, p: URIRef, v) -> None:
 def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
     g = Graph()
     g.bind("dd", DD)
+    g.bind("tax", TAX)
     g.bind("res", RES)
     for n in kg.nodes:
         s = _uri(n.version_id)
         g.add((s, RDF.type, DD.NodeVersion))
+        try:
+            domain_class = _DOMAIN_CLASS_BY_KIND[n.kind]
+        except KeyError as exc:
+            raise ValueError(f"No OWL domain-class mapping for runtime kind {n.kind!r}") from exc
+        g.add((s, RDF.type, TAX[domain_class]))
+        if n.kind == "TaxRule" and n.properties.get("parameter_value") is not None:
+            g.add((s, RDF.type, TAX.RuleParameter))
         g.add((s, DD.kind, Literal(n.kind)))
         g.add((s, DD.logicalId, Literal(n.node_id)))
         g.add((s, DD.label, Literal(n.label)))
