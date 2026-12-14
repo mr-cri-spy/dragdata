@@ -58,6 +58,9 @@ RELATIONSHIPS = (
     ("CourtAuthorityAssessmentLink", "link_id", "CourtDecision", "decision_id", "LINKS_DECISION"),
     ("CourtAuthorityAssessmentLink", "link_id", "OpinionVersion", "opinion_version_id", "LINKS_OPINION_VERSION"),
     ("CourtAuthorityAssessmentLink", "link_id", "Jurisdiction", "jurisdiction_id", "IN_JURISDICTION"),
+    ("SubsequentTreatment", "treatment_id", "Holding", "target_holding_id", "TARGETS_HOLDING"),
+    ("SubsequentTreatment", "treatment_id", "CourtDecision", "treating_decision_id", "ISSUED_BY_DECISION"),
+    ("SubsequentTreatment", "treatment_id", "SourceVersion", "treating_source_version_id", "ISSUED_BY_SOURCE_VERSION"),
 )
 
 
@@ -138,6 +141,25 @@ def build_projection(
                     "source_type": from_type,
                     "source_id": str(getattr(record, from_key)),
                     "target_type": to_type,
+                    "target_id": target_value,
+                })
+    # Tuple-valued authority scopes are explicit one-to-many relationships.
+    for record in records_by_type["CourtAuthorityAssessmentLink"]:
+        for field_name, target_type, relationship in (
+            ("issue_ids", "LegalIssue", "SCOPES_ISSUE"),
+            ("posture_ids", "ProceduralPosture", "SCOPES_POSTURE"),
+            ("holding_ids", "Holding", "SCOPES_HOLDING"),
+        ):
+            for target in getattr(record, field_name):
+                target_value = str(target)
+                if target_value not in object_keys[target_type]:
+                    raise ValueError(f"{relationship} contains an unresolved exact registry key")
+                link_rows.append({
+                    "link_row_id": f"{relationship}|{record.link_id}|{target_value}",
+                    "link_type": relationship,
+                    "source_type": "CourtAuthorityAssessmentLink",
+                    "source_id": record.link_id,
+                    "target_type": target_type,
                     "target_id": target_value,
                 })
     datasets["links"] = sorted(link_rows, key=lambda row: row["link_row_id"])
