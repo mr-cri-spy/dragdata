@@ -6,7 +6,7 @@ Audience: Nagesh Pabbisetty (bFirst.ai). Run locally: `uvicorn dragdata.api:app`
 "Can every number on a return be traced to a source document and the IRS rule that produced it *for that year*?" Assignment: KG strategy with time on nodes **and** arcs; show it preparing returns FROM → TO under irs.gov rules.
 
 ## Slide 2 — What I learned from the reading (2 min)
-Ontologies come from competency questions; deterministic graph navigation beats retrieval for exact answers; meaning (ontology) and calculation (semantic layer) are different; validate with SHACL; Netflix's identity-first, ontology-as-code. **Gap:** none model time on relationships, and tax needs it. (docs/RESEARCH_SYNTHESIS.md)
+Ontologies should be driven by competency questions; deterministic graph navigation complements source retrieval; domain meaning and calculation execution are separate concerns; SHACL validates graph structure. DragData's design treats node versions and relationship versions as first-class temporal records. Avoid broad claims that no other system does this without comparative evidence. (docs/RESEARCH_SYNTHESIS.md)
 
 ## Slide 3 — Strategy in one picture (2 min)
 Concept ≠ printed line ≠ rule. Logical id `out:1040:agi`; printed line 11 (2024) / 11a–11b (2025) is a time-versioned property. Bitemporal: valid time (tax law) vs system time (what we knew). Append-only. (docs/KG_STRATEGY.md)
@@ -32,7 +32,7 @@ Then `direction=upstream` from `out:1040:taxable-income` and point out SALT evid
 Run locally and privately; no values leave the machine. 39 checks covering source→output, cross-form and arithmetic: **39 PASS.** The locator reads printed line labels, not template field names. Be clear about what it is: a consistency proof for the modelled relationships, not a full preparer.
 
 ## Slide 5 — Foundry (1 min)
-Ontology spec (16 object types, 10 links, actions, 12 Workshop views) plus exported datasets with bitemporal columns. The arc becomes a `Dependency` object. **Not deployed:** no tenant; AIP Now request pending.
+Foundry specification (16 object types, 10 links, actions and 12 proposed Workshop views) plus exported datasets with bitemporal columns. The arc is represented as a `Dependency` object in the export design. **Not deployed:** no authorized Foundry tenant is connected, and no live Workshop app or ontology is claimed.
 
 ## Slide 6 — Limits & next steps (1 min)
 Not computed yet: tax tables, credits, SE tax, 8582 passive limits, K-1 allocation, other filing statuses. Next: deploy to Foundry once access is granted; LLM-drafted `candidate` rules with human approval; 2026 rules.
