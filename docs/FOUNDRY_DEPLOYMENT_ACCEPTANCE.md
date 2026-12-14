@@ -39,7 +39,7 @@ diff -r /tmp/dragdata-foundry foundry/datasets      # must print nothing
 
 ## 2. Raw and clean datasets
 
-- [ ] Upload the 19 CSV files and `ontology.json` to `dragdata/raw`; record each dataset's resource ID and transaction ID.
+- [ ] Upload the 18 CSV files (16 object datasets, `links.csv` and `calculation_runs_synthetic.csv`) and `ontology.json` to `dragdata/raw`; record each dataset's resource ID and transaction ID.
 - [ ] Clean transform casts every column to its ontology type. Expected result: no nulls introduced by casting, because the preflight already parsed every typed cell.
 - [ ] `source_publication_date` stays a string (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`).
 - [ ] Clean-layer checks reject `valid_to < valid_from`, `superseded_at <= system_recorded_at`, unknown `verification_status` values and duplicate primary keys, the same rules as the preflight and the SHACL shapes.

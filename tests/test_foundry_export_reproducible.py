@@ -77,3 +77,12 @@ def test_csv_line_endings_are_crlf_and_protected_from_git_normalisation():
         assert data.endswith(b"\r\n"), path.name
         assert data.count(b"\n") == data.count(b"\r\n"), path.name
     assert "foundry/datasets/*.csv -text" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("bad_as_of", [datetime(2020, 1, 1, tzinfo=UTC), datetime(2027, 1, 1)])
+def test_a_rejected_as_of_leaves_an_existing_export_untouched(tmp_path, bad_as_of):
+    export(tmp_path)
+    before = _files(tmp_path)
+    with pytest.raises((LookupError, ValueError, RuntimeError)):
+        export(tmp_path, bad_as_of)
+    assert _files(tmp_path) == before
