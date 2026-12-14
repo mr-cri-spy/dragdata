@@ -9,7 +9,9 @@ from dragdata.calc_engine import run_case, synthetic_case
 from dragdata.lineage_trace import BLOCKED, SUPPORTED, UNSUPPORTED, trace_output
 
 client = TestClient(app)
-NA = ["src:evidence:qbi", "src:evidence:schedule-1a", "src:evidence:capital-gain"]
+NA = ["src:evidence:qbi", "src:evidence:schedule-1a", "src:evidence:capital-gain",
+      "src:evidence:1040-lines-1b-1h", "src:evidence:1040-line-4b", "src:evidence:1040-line-5b",
+      "src:evidence:1040-line-6b", "src:evidence:schedule-1-line-10", "src:evidence:schedule-1-line-26"]
 
 
 def _all_fields_case(drop: str | None = None) -> dict:

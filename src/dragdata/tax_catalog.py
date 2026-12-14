@@ -125,6 +125,22 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
     for nid, label in evidence:
         b.node(nid, "Evidence", label, BOTH, "i1040_2025", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
 
+    # Other Form 1040 income and adjustment inputs. Each is an evidence gate: with no
+    # evidence and no explicit not_applicable declaration, total income and AGI block.
+    form1040_inputs = [
+        ("src:evidence:1040-lines-1b-1h", "Form 1040 lines 1b-1h — other wage-type income (household, tips, Medicaid waiver, "
+                                          "dependent-care and adoption benefits, Form 8919, other earned income)"),
+        ("src:evidence:1040-line-4b", "Form 1040 line 4b — taxable IRA distributions"),
+        ("src:evidence:1040-line-5b", "Form 1040 line 5b — taxable pensions and annuities"),
+        ("src:evidence:1040-line-6b", "Form 1040 line 6b — taxable social security benefits"),
+        ("src:evidence:schedule-1-line-10", "Schedule 1 line 10 — additional income (to Form 1040 line 8)"),
+        ("src:evidence:schedule-1-line-26", "Schedule 1 line 26 — adjustments to income (to Form 1040 line 10)"),
+    ]
+    for nid, label in form1040_inputs:
+        for y in BOTH:
+            b.per_year(nid, "Evidence", label, y, "f1040_2024" if y == Y24 else "f1040_2025",
+                       VS.VERIFIED_IRS_FORM, role="FROM_Account")
+
     # ---- Parameters: values that change by year ----------------------------
     b.per_year("param:std-deduction-mfj", "TaxRule", "Standard deduction — MFJ", Y24, "i1040_2024",
                VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=29200)
@@ -148,7 +164,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("out:1040:qualified-dividends", "Form 1040 — Qualified dividends", {Y24: "3a", Y25: "3a"}),
         ("out:1040:ordinary-dividends", "Form 1040 — Ordinary dividends", {Y24: "3b", Y25: "3b"}),
         ("out:1040:capital-gain", "Form 1040 — Capital gain or (loss)", {Y24: "7", Y25: "7a"}),
+        ("out:1040:wages-total", "Form 1040 — Total of lines 1a through 1h", {Y24: "1z", Y25: "1z"}),
+        ("out:1040:additional-income", "Form 1040 — Additional income from Schedule 1", {Y24: "8", Y25: "8"}),
         ("out:1040:total-income", "Form 1040 — Total income", {Y24: "9", Y25: "9"}),
+        ("out:1040:adjustments", "Form 1040 — Adjustments to income from Schedule 1", {Y24: "10", Y25: "10"}),
         ("out:1040:agi", "Form 1040 — Adjusted gross income", {Y24: "11", Y25: "11a"}),
         ("out:1040:agi-repeated", "Form 1040 — Amount from line 11a (AGI)", {Y25: "11b"}),
         ("out:1040:deduction", "Form 1040 — Standard or itemized deduction", {Y24: "12", Y25: "12e"}),
@@ -216,12 +235,24 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
               i1040, VS.VERIFIED_IRS_FORM)
         b.arc("out:schb:total-dividends", "out:1040:ordinary-dividends", "MAPS_TO", (y, y), f"schb-to-1040-3b@{y}",
               i1040, VS.VERIFIED_IRS_FORM)
+        f1040 = "f1040_2024" if y == Y24 else "f1040_2025"
+        calc("wages-1z", "Form 1040 line 1z — add lines 1a through 1h", y, "line1a + lines1b_1h",
+             ("out:1040:wages", "src:evidence:1040-lines-1b-1h"), "out:1040:wages-total", f1040,
+             VS.VERIFIED_IRS_FORM)
+        calc("additional-income", "Form 1040 line 8 — additional income from Schedule 1 line 10", y,
+             "Schedule1.line10", ("src:evidence:schedule-1-line-10",), "out:1040:additional-income", f1040,
+             VS.VERIFIED_IRS_FORM)
+        calc("adjustments", "Form 1040 line 10 — adjustments to income from Schedule 1 line 26", y,
+             "Schedule1.line26", ("src:evidence:schedule-1-line-26",), "out:1040:adjustments", f1040,
+             VS.VERIFIED_IRS_FORM)
         calc("total-income", "Form 1040 total income (line 9)", y,
              f"line1z + line2b + line3b + line4b + line5b + line6b + line{L('7', '7a')} + line8",
-             ("out:1040:wages", "out:1040:taxable-interest", "out:1040:ordinary-dividends", "out:1040:capital-gain"),
-             "out:1040:total-income", "f1040_2024" if y == Y24 else "f1040_2025", VS.VERIFIED_IRS_FORM)
+             ("out:1040:wages-total", "out:1040:taxable-interest", "out:1040:ordinary-dividends",
+              "src:evidence:1040-line-4b", "src:evidence:1040-line-5b", "src:evidence:1040-line-6b",
+              "out:1040:capital-gain", "out:1040:additional-income"),
+             "out:1040:total-income", f1040, VS.VERIFIED_IRS_FORM)
         calc("agi", f"Adjusted gross income (line {L('11', '11a')})", y, "line9 - line10",
-             ("out:1040:total-income",), "out:1040:agi", "f1040_2024" if y == Y24 else "f1040_2025",
+             ("out:1040:total-income", "out:1040:adjustments"), "out:1040:agi", f1040,
              VS.VERIFIED_IRS_FORM)
         agi_ref = "out:1040:agi"
         if y == Y25:
