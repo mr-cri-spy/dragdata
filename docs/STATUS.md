@@ -251,3 +251,29 @@ No private taxpayer data was added. PR #12 was subsequently merged into `main`.
 - Documented compatibility and validation boundaries: schema validation is structural; application validation still enforces graph semantics and SHA-256 integrity.
 - No production dependency, taxpayer data, source-document bytes, external upload, paid service or deployment was added.
 - This work is in a separate feature branch and requires CI before review/merge.
+
+
+## Post-merge verification — 2026-12-15
+
+This entry records the current repository state and supersedes earlier statements above where they describe open or unmerged work from the December 14 baseline. The earlier dated audit history is retained for traceability.
+
+- **Current `main`:** `41187d6bb2c3e9e8be6aff508e8f545d006d0e5f`, merge commit for PR [#66](https://github.com/mr-cri-spy/dragdata/pull/66).
+- **PR #61–#66 exporter sequence:** the court/source registry projection, registry relationship exports, assessment-to-source-version direction correction and matching regression assertion are merged. PR #66 removed the obsolete `ASSESSED_BY` expectation and preserves the `ASSESSES_SOURCE_VERSION` relationship.
+- **PR #66 CI:** [run 49379706487](https://github.com/mr-cri-spy/dragdata/actions/runs/49379706487) passed all three configured jobs: tests/synthetic Foundry export/static checks, dependency audit, and container build/smoke/security scan.
+- **Post-merge CI:** [run 49379889371](https://github.com/mr-cri-spy/dragdata/actions/runs/49379889371) completed successfully on the merge commit. All three jobs passed, including the test suite, regenerated synthetic Foundry export, dependency audit, container health check and Trivy scan.
+- **Repository queue:** the GitHub open-PR search returned no open pull requests; the open-issues endpoint returned no open issues at this verification. This does not mean every product-readiness gate is resolved.
+- **Branch protection:** the `main` branch currently reports `protected: false`; required status checks are not enforced. Enabling branch protection is a repository-administration action and remains outstanding.
+- **Foundry:** the ontology and CSV export remain specifications/artifacts only. No tenant deployment, dataset upload, Workshop app or live Foundry validation is claimed.
+- **Private case and history decisions:** closure of GitHub issue #5 does not establish resolution of the private Form 8949 date discrepancy. The private reviewer must retain or update that exception locally. Any decision about historical fixture values must likewise be made by the owner against the private source material; no history rewrite is claimed here.
+- **Data boundary:** this verification used repository metadata and synthetic/public CI artifacts only. No private taxpayer PDFs, values, identifiers, credentials, paid resources or Foundry uploads were used.
+
+### Next readiness gates
+
+1. Have a repository administrator enable branch protection for `main` and require the `test`, `dependency-audit` and `container` checks.
+2. Complete the owner-only private fixture/history review and preserve the Form 8949 discrepancy decision locally.
+3. Record an owner decision for base-image findings without a published fix and the PyMuPDF licensing question before any hosted or client use.
+4. Obtain qualified tax-domain review and complete field-level evidence coverage before any real tax reliance.
+5. Design and independently assess identity, authorization, tenant isolation, encrypted durable storage, retention/deletion, audit logging, incident response and rollback before processing real taxpayer evidence.
+6. Obtain explicit authorization and tenant access before any Foundry upload or deployment.
+
+Passing the configured CI establishes only the repository checks listed above. It does not establish tax correctness, legal approval, production security or Foundry deployment.
