@@ -1,13 +1,13 @@
 import csv
 
 from fastapi.testclient import TestClient
-from rdflib import Literal
+from rdflib import Literal, XSD
 
 from dragdata.api import app
 from dragdata.foundry_export import export, ontology_spec
 from dragdata.reconcile_package import salt_limit_2025
 from dragdata.tax_catalog import build_catalog
-from dragdata.temporal_rdf import DD, to_rdf, validate
+from dragdata.temporal_rdf import DD, _uri, to_rdf, validate
 
 client = TestClient(app)
 
@@ -21,13 +21,10 @@ def test_rdf_preserves_full_runtime_provenance_for_nodes_and_arcs():
     kg = build_catalog()[0]
     graph = to_rdf(kg)
     for item in [*kg.nodes, *kg.edges]:
-        subject = next(
-            s for s in graph.subjects(DD.verificationStatus, Literal(item.provenance.verification_status))
-            if str(s).endswith(item.version_id.replace(" ", "%20"))
-        )
+        subject = _uri(item.version_id)
         p = item.provenance
         assert (subject, DD.sourceTitle, Literal(p.source_title)) in graph
-        assert (subject, DD.confidence, Literal(p.confidence, datatype=__import__("rdflib").XSD.decimal)) in graph
+        assert (subject, DD.confidence, Literal(p.confidence, datatype=XSD.decimal)) in graph
         assert (subject, DD.note, Literal(p.note)) in graph
         if p.source_publication_date is not None:
             assert (subject, DD.sourcePublicationDate, Literal(p.source_publication_date)) in graph
