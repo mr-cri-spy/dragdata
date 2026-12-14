@@ -66,6 +66,12 @@ def registry_with_version():
     return registry
 
 
+def test_registry_collections_are_read_only():
+    registry = registry_with_version()
+    with pytest.raises(TypeError):
+        registry.artifacts["unauthorized"] = artifact("unauthorized")  # type: ignore[index]
+
+
 def test_add_typed_public_source_records_and_keep_unknown_explicit():
     registry = registry_with_version()
     item = assessment()
