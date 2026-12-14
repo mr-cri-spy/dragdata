@@ -48,7 +48,7 @@ RELATIONSHIPS = (
     ("OpinionVersion", "supersedes_opinion_version_id", "OpinionVersion", "opinion_version_id", "SUPERSEDES_OPINION_VERSION"),
     ("SubsequentTreatment", "supersedes_treatment_id", "SubsequentTreatment", "treatment_id", "SUPERSEDES_TREATMENT"),
     ("SourceArtifact", "source_id", "SourceVersion", "source_id", "HAS_VERSION"),
-    ("SourceVersion", "source_version_id", "AuthorityAssessment", "source_version_id", "ASSESSED_BY"),
+    ("AuthorityAssessment", "source_version_id", "SourceVersion", "source_version_id", "ASSESSES_SOURCE_VERSION"),
     ("Court", "jurisdiction_id", "Jurisdiction", "jurisdiction_id", "IN_JURISDICTION"),
     ("Docket", "court_id", "Court", "court_id", "HEARD_BY"),
     ("CourtDecision", "docket_id", "Docket", "docket_id", "IN_DOCKET"),
