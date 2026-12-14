@@ -149,6 +149,7 @@ def package_map_trace(node_id: str) -> dict:
 from functools import lru_cache  # noqa: E402
 
 from .calc_engine import KnowledgeUnavailable, run_case, synthetic_case  # noqa: E402
+from .lineage_trace import trace_output  # noqa: E402
 from .scenarios import correction_replay  # noqa: E402
 from .tax_catalog import FLOW_RELATIONSHIPS, build_catalog, resolve_printed_line  # noqa: E402
 from .temporal_kg import compare_years, lineage  # noqa: E402
@@ -244,15 +245,8 @@ class EvidenceCase(BaseModel):
     as_of: datetime | None = None
 
 
-@app.post("/v2/calculate/evidence")
-def v2_calculate_evidence(request: EvidenceCase) -> dict:
-    """Register synthetic documents for one request and calculate from them.
-
-    Stateless: nothing is stored or logged by the application. Fields with no document and
-    not listed in `not_applicable` are reported as MISSING_EVIDENCE.
-    """
+def _evidence_case(request: EvidenceCase) -> dict:
     _require_aware(request.as_of)
-    ids = [d.document_id for d in request.documents]
     keys = [(d.document_id, d.field) for d in request.documents]
     if len(set(keys)) != len(keys):
         raise HTTPException(status_code=422, detail="The same document field was registered twice")
@@ -266,14 +260,46 @@ def v2_calculate_evidence(request: EvidenceCase) -> dict:
         raise HTTPException(status_code=422,
                             detail=f"Fields cannot have documents and be not_applicable: {', '.join(both)}")
     sources.update({name: "not_applicable" for name in request.not_applicable})
-    case = {"case_id": "SYNTHETIC-REQUEST", "tax_year": request.tax_year, "filing_status": "MFJ",
+    return {"case_id": "SYNTHETIC-REQUEST", "tax_year": request.tax_year, "filing_status": "MFJ",
             "sources": sources, "documents": documents}
+
+
+def _run_evidence(request: EvidenceCase) -> tuple[dict, dict]:
+    case = _evidence_case(request)
     try:
         result = run_case(case, as_of=request.as_of)
     except (KnowledgeUnavailable, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    result["registered_documents"] = sorted(set(ids))
-    return result
+    result["registered_documents"] = sorted({d.document_id for d in request.documents})
+    return case, result
+
+
+@app.post("/v2/calculate/evidence")
+def v2_calculate_evidence(request: EvidenceCase) -> dict:
+    """Register synthetic documents for one request and calculate from them.
+
+    Stateless: nothing is stored or logged by the application. Fields with no document and
+    not listed in `not_applicable` are reported as MISSING_EVIDENCE.
+    """
+    return _run_evidence(request)[1]
+
+
+@app.post("/v2/trace/evidence")
+def v2_trace_evidence(request: EvidenceCase,
+                      output_field: str = Query(max_length=80, examples=["out:1040:wages"])) -> dict:
+    """Trace one output back to the synthetic documents that support it.
+
+    Each step names the calculation, rule version and IRS source. `support` is SUPPORTED only
+    when every leaf is backed by a registered document or declared not applicable; missing
+    evidence gives BLOCKED with a null value, never zero.
+    """
+    case, result = _run_evidence(request)
+    try:
+        return trace_output(result, case, output_field)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/v2/demo/correction-replay")
