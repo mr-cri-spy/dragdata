@@ -101,6 +101,32 @@ jobs:
           python -m venv /tmp/auditor
           /tmp/auditor/bin/pip install --quiet pip-audit
           /tmp/auditor/bin/pip-audit -r /tmp/image-inventory/python-packages.txt --no-deps --disable-pip --desc
+      - name: Scan the image's OS and Python packages with Trivy
+        env:
+          TRIVY_VERSION: 0.77.0
+          # sha256 of trivy_0.77.0_Linux-64bit.tar.gz, from the release's published checksums file.
+          TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+        run: |
+          curl -sSfL -o /tmp/trivy.tgz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum --check --strict -
+          tar -xzf /tmp/trivy.tgz -C /tmp trivy
+          # Full report at every severity, kept in the inventory artifact.
+          /tmp/trivy image --scanners vuln --no-progress --format json \
+            --output /tmp/image-inventory/trivy-report.json dragdata:ci
+          python3 - <<'PY'
+          import collections, json
+          report = json.load(open("/tmp/image-inventory/trivy-report.json"))
+          counts = collections.Counter()
+          for result in report.get("Results", []):
+              for vuln in result.get("Vulnerabilities") or []:
+                  fixed = "fix available" if vuln.get("FixedVersion") else "no fix"
+                  counts[(vuln.get("Severity", "UNKNOWN"), fixed)] += 1
+          print("Trivy findings by severity:", dict(sorted(counts.items())) or "none")
+          PY
+          # Gate: fail on HIGH or CRITICAL findings that have a fix available.
+          /tmp/trivy image --scanners vuln --no-progress --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --format table dragdata:ci
       - name: Upload image inventory
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
