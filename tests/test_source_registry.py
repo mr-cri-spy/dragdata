@@ -31,14 +31,15 @@ def artifact(source_id="irs-form-1040"):
 
 
 def version(version_id="f1040-2025", source_id="irs-form-1040", **kwargs):
-    return SourceVersion(
+    values = dict(
         source_version_id=version_id,
         source_id=source_id,
         retrieved_at=NOW,
         retrieval_method="official_https",
         retrieval_evidence="Public IRS URL retrieved for synthetic test fixture",
-        **kwargs,
     )
+    values.update(kwargs)
+    return SourceVersion(**values)
 
 
 def assessment(assessment_id="assessment-1", **kwargs):
