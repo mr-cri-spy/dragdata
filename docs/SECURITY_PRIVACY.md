@@ -1,5 +1,17 @@
 # Security and privacy
 
+## Current implementation and release posture — 2026-12-15
+
+This section describes the current merged repository state. The dated review notes below are historical snapshots; statements in those snapshots such as “no authentication or rate limiting” or “container not scanned” describe their original dates, not the current merged code.
+
+- Merged HTTP hardening includes request-size limits, security headers, query-string access-log redaction, per-process token-bucket rate limiting, an optional shared API-key digest gate, and a pinned D3 Subresource Integrity hash. The API-key gate is disabled by default and is not identity-based authentication, role authorization, or tenant isolation.
+- The container runs as a non-root user and has a health check. CI builds and smoke-tests the container and runs dependency and Trivy image scans. A passing scan is evidence for that image and commit only; it is not a penetration test or production security approval.
+- `main` remains unprotected with no required status checks. Repository branch protection requires administrator action.
+- Production identity and role-based authorization, tenant isolation, encrypted durable evidence storage, managed secrets and key rotation, audit trails, retention/deletion controls, secure observability, backup/restore, incident response, threat modelling, independent security testing and legal/privacy approval remain outstanding.
+- PyMuPDF licensing remains an owner decision before client or hosted use. No live Foundry tenant or production deployment is authorized by this documentation.
+- Public repository, CI and demo data must remain synthetic/public. Private taxpayer documents, values, identifiers, manifests and credentials must stay in an approved private environment.
+
+
 ## Public repository policy
 
 This repository is public. Only synthetic examples, generic schemas, source links and non-sensitive engineering documentation belong here.
