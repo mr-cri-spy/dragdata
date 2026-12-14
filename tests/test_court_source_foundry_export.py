@@ -35,7 +35,8 @@ def seeded():
     ))
 
     courts = CourtPrecedentRegistry(sources)
-    courts.add_jurisdiction(Jurisdiction("us-country", "United States", JurisdictionType.COUNTRY))\n    courts.add_jurisdiction(Jurisdiction("us-federal", "US Federal", JurisdictionType.FEDERAL, "us-country"))
+    courts.add_jurisdiction(Jurisdiction("us-country", "United States", JurisdictionType.COUNTRY))
+    courts.add_jurisdiction(Jurisdiction("us-federal", "US Federal", JurisdictionType.FEDERAL, "us-country"))
     courts.add_court(Court("court-synthetic", "Synthetic Court", "us-federal", CourtType.FEDERAL))
     courts.add_docket(Docket("docket-synthetic", "court-synthetic", "SYN-001", "Example v. Example"))
     courts.add_decision(CourtDecision(
