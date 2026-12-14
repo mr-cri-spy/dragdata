@@ -5,21 +5,19 @@ Last updated: 2026-12-14
 
 ## Current repository state — 2026-12-14 (engineering verification)
 
-This section supersedes the morning snapshot below. Full evidence, screenshots and the blocker list are in [REVIEWER_PACKAGE_2026-12-14.md](REVIEWER_PACKAGE_2026-12-14.md).
+This section supersedes the dated snapshots below. The canonical release-readiness record is [RELEASE_READINESS_AUDIT_2026-12-14.md](RELEASE_READINESS_AUDIT_2026-12-14.md).
 
-- `main` HEAD: `19894738e069849200676f7af6aa43e2809d2ef0` (merge of PR #31). PRs #24, #26–#31 are merged; #25 was closed in favour of #27.
-- Main CI [run 49293712546](https://github.com/mr-cri-spy/dragdata/actions/runs/49293712546) passed: **161 tests**, synthetic Foundry preflight `READY_FOR_REVIEW`, Ruff passed.
-- A fresh clone in a new Python 3.11 environment reproduced the same 161 passing tests, the clean preflight (16/16 object datasets) and 11/11 scripted reviewer checks.
-- **Public synthetic demo (live):** https://dragdata-demo-5b2y.onrender.com, a free Render service in its own workspace. It is built from `deploy/render-free-demo` at `0b38fa95`, whose tree is identical to `main`. All documented reviewer checks behaved as specified, with hashes identical to a local run. The demo is unauthenticated and must receive synthetic data only.
-- **Open PRs from this verification** (CI green, not merged, not deployed):
-  - [#33](https://github.com/mr-cri-spy/dragdata/pull/33): request-body cap. A 200 MB body previously raised server memory to ~690 MB.
-  - [#34](https://github.com/mr-cri-spy/dragdata/pull/34): security headers, rate limit, optional API-key gate, log redaction, D3 with SRI.
-  - [#35](https://github.com/mr-cri-spy/dragdata/pull/35): least-privilege, SHA-pinned CI; dependency and container jobs with a Trivy gate; image fixes (pip/setuptools advisories, Debian security updates, pip removed at runtime).
-  - [#36](https://github.com/mr-cri-spy/dragdata/pull/36): 15-step scripted walkthrough with evidence traces, run in CI; transcript refreshed.
-  - [#32](https://github.com/mr-cri-spy/dragdata/pull/32): the release-readiness audit (owner's PR).
-- **Dependency audit:** no known vulnerabilities in the resolved Python dependencies. **Image scan (Trivy, PR #35):** 0 CRITICAL and nothing fixable after the image fixes. 47 HIGH, 59 MEDIUM, 68 LOW and 16 UNKNOWN Debian findings have no published fix and need exception decisions.
-- **All-refs history review:** 62 refs, 257 commits and 379 file versions were scanned with no credential, identifier, contact-detail, source-document or manifest findings. Early test fixtures whose values were later replaced need an owner comparison against the private package. Details were reported privately; no history was rewritten.
-- **Unchanged open items:** issue #5 (Form 8949 dates), qualified tax review, Foundry tenant deployment, production security controls, branch protection on `main` (currently off), PyMuPDF licensing.
+- `main` HEAD: `719365a4715dda4a0923eca909dec9855dd7c2fa` (merge of PR #41). PRs #32–#41 are merged; PR #38 was superseded and closed.
+- Post-merge quality workflow [run 49324192366](https://github.com/mr-cri-spy/dragdata/actions/runs/49324192366) passed on this exact main commit.
+- PR #39 adds the reviewer-first return-line interface. Its code and UI tests are merged, but hosted desktop/mobile browser acceptance remains unverified. Do not describe the UI as live/accepted until the deployed build is inspected.
+- PR #40 updates the homepage smoke test to the reviewer-first UI contract.
+- PR #41 refreshes the release-readiness audit and records current merged state and remaining release gates.
+- The calculation engine remains a narrow synthetic demonstrator. The executable total-income calculation omits Schedule 1 line 8, and the AGI implementation currently returns total income without subtracting adjustments. The catalogue's displayed formula and executable implementation therefore are not equivalent for this case. Do not claim a complete Form 1040 calculation or amount owed.
+- The private `reconcile_package.py` checks compare extracted source-form values with completed-return values. They do not execute the temporal graph or independently validate its calculation engine. The older strategy claim that the graph's rules and dependencies agree with the prepared return is too broad and is being corrected.
+- The bitemporal `TemporalKnowledgeGraph` stores valid-time and recorded-time versions for nodes and edges. The separate sanitised `TaxKnowledgeGraph` package map remains a candidate document-category map with mostly timeless edges; it is not the same temporal graph.
+- Issue #5 (Form 8949 transaction-date evidence exception), qualified tax review, Foundry tenant deployment, production security controls, main-branch protection and PyMuPDF licensing remain open.
+- Public demo data must remain synthetic. Do not publish taxpayer values, names, identifiers, PDFs, source manifests, or private reconciliation artifacts.
+- The uploaded assessment review is a private working document and is not copied into this public repository.
 
 ## Repository state — 2026-12-14 (morning snapshot, superseded)
 
