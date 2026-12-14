@@ -98,6 +98,10 @@ jobs:
             | grep -v '^dragdata==' > /tmp/image-inventory/python-packages.txt
           docker run --rm --entrypoint dpkg-query dragdata:ci -W -f '${Package}=${Version}\n' \
             > /tmp/image-inventory/os-packages.txt
+          # Bundled SBOM files make scanners report the components they list.
+          docker run --rm --entrypoint sh dragdata:ci -c \
+            'find / -xdev \( -name "*.spdx.json" -o -name "*.cdx.json" -o -name "bom.json" -o -path "*/sboms/*" -o -path "*/ensurepip/_bundled/*" \) -type f 2>/dev/null' \
+            | tee /tmp/image-inventory/sbom-and-bundled-files.txt
           python -m venv /tmp/auditor
           /tmp/auditor/bin/pip install --quiet pip-audit
           /tmp/auditor/bin/pip-audit -r /tmp/image-inventory/python-packages.txt --no-deps --disable-pip --desc
@@ -126,8 +130,10 @@ jobs:
           for result in report.get("Results", []):
               for vuln in result.get("Vulnerabilities") or []:
                   if vuln.get("Severity") in ("HIGH", "CRITICAL") and vuln.get("FixedVersion"):
-                      print("gate:", result.get("Target"), vuln.get("PkgName"), vuln.get("InstalledVersion"),
-                            "->", vuln.get("FixedVersion"), vuln.get("VulnerabilityID"), vuln.get("PkgPath", ""))
+                      print("gate:", result.get("Target"), result.get("Class"), vuln.get("PkgName"),
+                            vuln.get("InstalledVersion"), "->", vuln.get("FixedVersion"), vuln.get("VulnerabilityID"),
+                            vuln.get("PkgPath", ""), (vuln.get("PkgIdentifier") or {}).get("PURL", ""),
+                            (vuln.get("Layer") or {}).get("DiffID", "")[:19])
           PY
           # Gate: fail on HIGH or CRITICAL findings that have a fix available.
           /tmp/trivy image --scanners vuln --no-progress --severity HIGH,CRITICAL --ignore-unfixed \
