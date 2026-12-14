@@ -37,7 +37,7 @@
       "runtime_kind": "TaxYear",
       "okf_kind": "TaxYear",
       "foundry_object_type": "TaxYear",
-      "owl_class": null,
+      "owl_class": "TaxYear",
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
       "notes": "The RDF temporal serializer currently uses a generic NodeVersion class and preserves the domain kind as dd:kind. The starter OWL vocabulary does not yet declare a TaxYear class; the year is represented as a runtime node and temporal/data property."
@@ -46,7 +46,7 @@
       "runtime_kind": "SourceField",
       "okf_kind": "SourceField",
       "foundry_object_type": "TaxField",
-      "owl_class": "FieldVersion",
+      "owl_class": "SourceFieldVersion",
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
       "notes": "Foundry uses TaxField as the API object name; do not confuse it with the stable semantic FieldConcept."
@@ -64,7 +64,7 @@
       "runtime_kind": "Parameter",
       "okf_kind": "Parameter",
       "foundry_object_type": "RuleParameter",
-      "owl_class": "TaxRuleVersion",
+      "owl_class": "RuleParameter",
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
       "notes": "Foundry export currently represents parameter-bearing TaxRule nodes as RuleParameter based on parameter_value."
@@ -91,7 +91,7 @@
       "runtime_kind": "OutputField",
       "okf_kind": "OutputField",
       "foundry_object_type": "OutputField",
-      "owl_class": "FieldVersion",
+      "owl_class": "OutputFieldVersion",
       "rdf_class": "dd:NodeVersion",
       "status": "implemented_runtime",
       "notes": "The OWL starter vocabulary does not yet distinguish source and output FieldVersion subclasses; use role metadata until the vocabulary is refined."
