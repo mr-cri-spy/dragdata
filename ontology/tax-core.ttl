@@ -14,6 +14,10 @@ tax:Form a owl:Class .
 tax:FormVersion a owl:Class .
 tax:FieldConcept a owl:Class .
 tax:FieldVersion a owl:Class .
+tax:SourceFieldVersion a owl:Class ; rdfs:subClassOf tax:FieldVersion .
+tax:OutputFieldVersion a owl:Class ; rdfs:subClassOf tax:FieldVersion .
+tax:TaxYear a owl:Class .
+tax:RuleParameter a owl:Class ; rdfs:subClassOf tax:TaxRuleVersion .
 tax:TaxConcept a owl:Class .
 tax:TaxRule a owl:Class .
 tax:TaxRuleVersion a owl:Class .
