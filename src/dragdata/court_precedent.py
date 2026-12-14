@@ -291,6 +291,7 @@ class SubsequentTreatment:
     recorded_at: datetime
     target_holding_id: str | None = None
     treating_decision_id: str | None = None
+    treating_source_version_id: str | None = None
     review_status: TreatmentReviewStatus = TreatmentReviewStatus.DISCOVERED
 
     def __post_init__(self) -> None:
@@ -298,8 +299,9 @@ class SubsequentTreatment:
             _text(field, getattr(self, field))
         _optional_text("target_holding_id", self.target_holding_id)
         _optional_text("treating_decision_id", self.treating_decision_id)
-        if self.treating_decision_id is None:
-            raise ValueError("treating_decision_id or an external authority reference is required")
+        _optional_text("treating_source_version_id", self.treating_source_version_id)
+        if (self.treating_decision_id is None) == (self.treating_source_version_id is None):
+            raise ValueError("provide exactly one treating decision or external source version")
         _enum("treatment_type", self.treatment_type, TreatmentType)
         _enum("review_status", self.review_status, TreatmentReviewStatus)
         _aware("recorded_at", self.recorded_at)
@@ -394,6 +396,8 @@ class CourtPrecedentRegistry:
                 raise ValueError("treatment issue must match target holding issue")
         if item.treating_decision_id:
             self._require("decisions", item.treating_decision_id, "treating_decision_id")
+        if item.treating_source_version_id:
+            self._require_source_version(item.treating_source_version_id)
         self._require_source_version(item.source_version_id)
         self._require("issues", item.issue_id, "issue_id")
         self._add("treatments", item.treatment_id, item)
