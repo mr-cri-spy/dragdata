@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-import csv
 import json
 
 from dragdata.court_authority import CourtAuthorityAssessmentLink, CourtAuthorityAssessmentRegistry
