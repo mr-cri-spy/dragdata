@@ -56,9 +56,15 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
         "schb-dividends": lambda v: v["src:1099div:box1a"],
         "qualified-dividends": lambda v: v["src:1099div:box1b"],
         "capital-gain": lambda v: v["src:evidence:capital-gain"],
-        "total-income": lambda v: _sum(v["out:1040:wages"], v["out:1040:taxable-interest"],
-                                       v["out:1040:ordinary-dividends"], v["out:1040:capital-gain"]),
-        "agi": lambda v: v["out:1040:total-income"],  # Schedule 1 adjustments not in the synthetic case
+        "wages-1z": lambda v: _sum(v["out:1040:wages"], v["src:evidence:1040-lines-1b-1h"]),
+        "additional-income": lambda v: v["src:evidence:schedule-1-line-10"],
+        "adjustments": lambda v: v["src:evidence:schedule-1-line-26"],
+        "total-income": lambda v: _sum(v["out:1040:wages-total"], v["out:1040:taxable-interest"],
+                                       v["out:1040:ordinary-dividends"], v["src:evidence:1040-line-4b"],
+                                       v["src:evidence:1040-line-5b"], v["src:evidence:1040-line-6b"],
+                                       v["out:1040:capital-gain"], v["out:1040:additional-income"]),
+        # Form 1040 line 11 / 11a: line 9 minus line 10. No floor at zero on the form.
+        "agi": lambda v: v["out:1040:total-income"] - v["out:1040:adjustments"],
         "agi-repeated": lambda v: v["out:1040:agi"],
         "medical-floor": lambda v: _whole(v[agi_key] * v["param:medical-floor-rate"]),
         "medical-deduction": lambda v: max(D("0"), v["src:evidence:medical"] - v["out:scha:medical-floor"]),
@@ -268,6 +274,13 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
         "src:evidence:charity": [5000],
         "src:evidence:capital-gain": [4000],
         "src:evidence:qbi": "not_applicable",
+        # Declared absent, not defaulted: without these the run blocks at total income / AGI.
+        "src:evidence:1040-lines-1b-1h": "not_applicable",
+        "src:evidence:1040-line-4b": "not_applicable",
+        "src:evidence:1040-line-5b": "not_applicable",
+        "src:evidence:1040-line-6b": "not_applicable",
+        "src:evidence:schedule-1-line-10": "not_applicable",
+        "src:evidence:schedule-1-line-26": "not_applicable",
     }
     if tax_year == 2025:
         sources["src:evidence:schedule-1a"] = "not_applicable"
