@@ -1,8 +1,9 @@
 """RDF serialisation of the temporal graph + SHACL validation.
 
-Edges are reified as `dd:Arc` resources so each arc can carry its own valid
-time, system time, rule version and provenance — something a plain RDF triple
-cannot do. (RDF-star would also work; plain reification keeps tooling simple.)
+Edges are reified as dd:Arc resources so each assertion retains its own
+bitemporal scope and provenance. A second, direct OWL object-property triple
+makes the domain relationship queryable; the reified arc remains authoritative
+for temporal and audit metadata.
 """
 from __future__ import annotations
 
@@ -12,10 +13,12 @@ from urllib.parse import quote
 
 from rdflib import RDF, XSD, Graph, Literal, Namespace, URIRef
 
-from .temporal_kg import TemporalKnowledgeGraph
+from .temporal_kg import EdgeVersion, NodeVersion, TemporalKnowledgeGraph
 
 DD = Namespace("https://dragdata.mashnu.ai/ontology/temporal#")
 TAX = Namespace("https://dragdata.dev/ontology/tax#")
+RES = Namespace("https://dragdata.mashnu.ai/resource/")
+SHAPES = Path(__file__).parent / "ontology" / "temporal-shapes.ttl"
 
 _DOMAIN_CLASS_BY_KIND = {
     "TaxYear": "TaxYear",
@@ -26,8 +29,16 @@ _DOMAIN_CLASS_BY_KIND = {
     "RuleVersion": "TaxRuleVersion",
     "OutputField": "OutputFieldVersion",
 }
-RES = Namespace("https://dragdata.mashnu.ai/resource/")
-SHAPES = Path(__file__).parent / "ontology" / "temporal-shapes.ttl"
+
+# (OWL property, invert runtime endpoints). These mappings are deliberately
+# explicit: a new runtime relationship must be reviewed before RDF projection.
+_OBJECT_PROPERTY_BY_RELATIONSHIP = {
+    "INPUT_TO": ("consumes", True),
+    "PRODUCES": ("produces", False),
+    "MAPS_TO": ("mapsTo", False),
+    "GOVERNED_BY": ("usesRuleVersion", False),
+    "VALID_FOR": ("validFor", False),
+}
 
 
 def _uri(text: str) -> URIRef:
@@ -37,7 +48,36 @@ def _uri(text: str) -> URIRef:
 
 def _date(g: Graph, s: URIRef, p: URIRef, v) -> None:
     if v is not None:
-        g.add((s, p, Literal(v.isoformat(), datatype=XSD.date if len(v.isoformat()) == 10 else XSD.dateTime)))
+        value = v.isoformat()
+        g.add((s, p, Literal(value, datatype=XSD.date if len(value) == 10 else XSD.dateTime)))
+
+
+def _endpoint_version(
+    versions: dict[str, list[NodeVersion]], logical_id: str, edge: EdgeVersion
+) -> NodeVersion:
+    """Resolve an edge endpoint to the node version whose temporal scope contains the arc."""
+    candidates = []
+    for node in versions.get(logical_id, []):
+        if node.temporal.valid_from > edge.temporal.valid_from:
+            continue
+        if node.temporal.valid_to is not None and (
+            edge.temporal.valid_to is None or node.temporal.valid_to < edge.temporal.valid_to
+        ):
+            continue
+        if node.temporal.system_recorded_at > edge.temporal.system_recorded_at:
+            continue
+        if node.temporal.superseded_at is not None and (
+            edge.temporal.superseded_at is None
+            or node.temporal.superseded_at < edge.temporal.superseded_at
+        ):
+            continue
+        candidates.append(node)
+    if not candidates:
+        raise ValueError(
+            f"No temporally compatible node version for edge endpoint {logical_id!r} "
+            f"on edge {edge.version_id!r}"
+        )
+    return max(candidates, key=lambda item: item.temporal.system_recorded_at)
 
 
 def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
@@ -45,6 +85,10 @@ def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
     g.bind("dd", DD)
     g.bind("tax", TAX)
     g.bind("res", RES)
+    versions: dict[str, list[NodeVersion]] = {}
+    for node in kg.nodes:
+        versions.setdefault(node.node_id, []).append(node)
+
     for n in kg.nodes:
         s = _uri(n.version_id)
         g.add((s, RDF.type, DD.NodeVersion))
@@ -61,6 +105,7 @@ def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
         _common(g, s, n.temporal, n.provenance)
         if n.properties.get("printed_line") is not None:
             g.add((s, DD.printedLine, Literal(str(n.properties["printed_line"]))))
+
     for e in kg.edges:
         s = _uri(e.version_id)
         g.add((s, RDF.type, DD.Arc))
@@ -71,6 +116,19 @@ def to_rdf(kg: TemporalKnowledgeGraph) -> Graph:
             g.add((s, DD.ruleVersion, Literal(e.rule_version)))
         g.add((s, DD.conditional, Literal(bool(e.conditional))))
         _common(g, s, e.temporal, e.provenance)
+
+        try:
+            property_name, inverse = _OBJECT_PROPERTY_BY_RELATIONSHIP[e.relationship]
+        except KeyError as exc:
+            raise ValueError(
+                f"No OWL object-property mapping for runtime relationship {e.relationship!r}"
+            ) from exc
+        source = _endpoint_version(versions, e.source, e)
+        target = _endpoint_version(versions, e.target, e)
+        subject, obj = (_uri(target.version_id), _uri(source.version_id)) if inverse else (
+            _uri(source.version_id), _uri(target.version_id)
+        )
+        g.add((subject, TAX[property_name], obj))
     return g
 
 

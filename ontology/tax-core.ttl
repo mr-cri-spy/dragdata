@@ -29,8 +29,11 @@ tax:derivedFrom a owl:ObjectProperty ; rdfs:domain tax:FieldVersion ; rdfs:range
 tax:usesRuleVersion a owl:ObjectProperty ; rdfs:domain tax:Calculation ; rdfs:range tax:TaxRuleVersion .
 tax:consumes a owl:ObjectProperty ; rdfs:domain tax:Calculation ; rdfs:range tax:FieldVersion .
 tax:produces a owl:ObjectProperty ; rdfs:domain tax:Calculation ; rdfs:range tax:FieldVersion .
+tax:mapsTo a owl:ObjectProperty ; rdfs:domain tax:FieldVersion ; rdfs:range tax:FieldVersion .
+tax:validFor a owl:ObjectProperty ; rdfs:domain owl:Thing ; rdfs:range tax:TaxYear .
 tax:supportedBy a owl:ObjectProperty ; rdfs:domain tax:EvidenceAssertion ; rdfs:range tax:SourceDocument .
 tax:supersedes a owl:ObjectProperty .
+
 tax:hasTaxYear a owl:DatatypeProperty ; rdfs:range xsd:gYear .
 tax:formIdentifier a owl:DatatypeProperty ; rdfs:range xsd:string .
 tax:fieldIdentifier a owl:DatatypeProperty ; rdfs:range xsd:string .
