@@ -9,7 +9,7 @@ This section describes the current merged repository state. The dated review not
 - `main` remains unprotected with no required status checks. Repository branch protection requires administrator action.
 - Production identity and role-based authorization, tenant isolation, encrypted durable evidence storage, managed secrets and key rotation, audit trails, retention/deletion controls, secure observability, backup/restore, incident response, threat modelling, independent security testing and legal/privacy approval remain outstanding.
 - The active Cloud Run workflow is manual-dispatch only and requires its `confirm_public_demo` input to be true. It deploys with `--allow-unauthenticated`; treat it strictly as a public synthetic demo. Do not trigger it or incur cloud usage without explicit owner approval. Workflow configuration is not evidence that a deployment has occurred.
-- PyMuPDF licensing remains an owner decision before client or hosted use. No live Foundry tenant or production deployment is authorized by this documentation.
+- PyMuPDF (AGPL-3.0 or commercial) is an optional `pdf` extra. Only the local PDF locator (`pdf_locator.py`, used by `reconcile_package.py`) imports it; the API does not, the container image installs the core package without it, and CI fails if the image contains it. The licensing decision for local, client or distributed use remains with the owner. No live Foundry tenant or production deployment is authorized by this documentation.
 - Public repository, CI and demo data must remain synthetic/public. Private taxpayer documents, values, identifiers, manifests and credentials must stay in an approved private environment.
 
 
@@ -59,7 +59,7 @@ A generated return must not be treated as ready to file until the required tax p
 **Licensing (owner decision)**
 
 - The repository is public with no license file.
-- `pymupdf` is AGPL-3.0 or commercial. It is used by the local PDF locator. Decide before any client or hosted use: buy a license, accept AGPL, or replace it.
+- `pymupdf` is AGPL-3.0 or commercial. It is used by the local PDF locator. Decide before any client or hosted use: buy a license, accept AGPL, or replace it. *(2026-12-15: it is now an optional `pdf` extra and is no longer installed in the API or container image; the decision is still open for local and client use.)*
 
 
 ## Provenance separation — 2026-12-13

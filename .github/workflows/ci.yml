@@ -65,7 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build image from the repository Dockerfile
-        run: docker build --pull -t dragdata:ci .
+        run: docker build --pull --build-arg BUILD_COMMIT=${{ github.sha }} -t dragdata:ci .
       - name: Run hardened container and smoke-test the synthetic API
         run: |
           docker run -d --name dragdata -p 127.0.0.1:8000:8000 --read-only --tmpfs /tmp \
@@ -75,6 +75,7 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:8000/health | grep -q '"synthetic_demo"'
+          curl -fsS http://127.0.0.1:8000/health | grep -q '"commit":"${{ github.sha }}"'
           curl -fsS http://127.0.0.1:8000/v2/years | grep -q '"years":\[2024,2025,2026\]'
           curl -fsS http://127.0.0.1:8000/v2/calculate/evidence -H 'content-type: application/json' \
             -d '{"data_classification":"SYNTHETIC","tax_year":2025,"documents":[{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box1","amount":120000}]}' \
@@ -101,6 +102,10 @@ jobs:
           cat /tmp/image-inventory/python-packages.txt
           if docker run --rm --entrypoint python dragdata:ci -c 'import pip' 2>/dev/null; then
             echo "pip must not be present in the runtime image"; exit 1
+          fi
+          # PyMuPDF (AGPL-3.0 or commercial) is an optional extra for the local PDF locator only.
+          if docker run --rm --entrypoint python dragdata:ci -c 'import pymupdf' 2>/dev/null; then
+            echo "PyMuPDF must not be present in the runtime image"; exit 1
           fi
           docker run --rm --entrypoint dpkg-query dragdata:ci -W -f '${Package}=${Version}\n' \
             > /tmp/image-inventory/os-packages.txt

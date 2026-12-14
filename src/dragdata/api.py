@@ -1,4 +1,6 @@
 """FastAPI surface for the public, synthetic-data demonstrator."""
+import os
+import re
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -46,9 +48,27 @@ def home() -> FileResponse:
     return FileResponse(STATIC_INDEX)
 
 
+_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def build_commit() -> str:
+    """The deployed source commit, so a hosted check can confirm which build it is testing.
+
+    ``DRAGDATA_BUILD_COMMIT`` is baked into the image by ``docker build --build-arg
+    BUILD_COMMIT=<sha>``; Render sets ``RENDER_GIT_COMMIT`` at runtime. Anything that is not a
+    hexadecimal commit id is ignored.
+    """
+    for name in ("DRAGDATA_BUILD_COMMIT", "RENDER_GIT_COMMIT"):
+        value = os.environ.get(name, "").strip().lower()
+        if _COMMIT.match(value):
+            return value
+    return "unknown"
+
+
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "project": "dragdata", "mode": "synthetic_demo"}
+    return {"status": "ok", "project": "dragdata", "mode": "synthetic_demo",
+            "build": {"version": app.version, "commit": build_commit()}}
 
 
 @app.get("/rules/versions")
