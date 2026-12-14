@@ -12,7 +12,7 @@ The first private reconciliation slice also checks two real source-to-output pat
 
 ## Technical evaluation
 
-See the [technical evaluation brief](docs/EXECUTIVE_SUMMARY.md) for implemented capabilities, verification evidence, limitations and next readiness gates.
+See the [technical evaluation brief](docs/EXECUTIVE_SUMMARY.md) for implemented capabilities, verification evidence, limitations and next readiness gates. The [14 December 2026 reviewer package](docs/REVIEWER_PACKAGE_2026-12-14.md) records the latest reproduction, live-demo checks, open pull requests and blockers.
 
 ## v0.3 highlights
 
@@ -53,7 +53,7 @@ See the [demo guide](docs/DEMO_GUIDE.md), [API reference](docs/API.md), [recorde
 - **API and demo UI:** FastAPI endpoints and a browser-based graph explorer.
 - **Local PDF inventory:** a privacy-conscious CLI that classifies PDF form types and reports AcroForm structure without putting extracted text or taxpayer values into its manifest.
 - **Private reconciliation tool:** template-specific W-2 and Form 1040 field mapping; it prints PASS/REVIEW_REQUIRED only.
-- **Deployment preparation:** Docker, Docker Compose and a manual Google Cloud Run workflow. Deployment has not been run.
+- **Deployment:** Docker, Docker Compose, a manual Google Cloud Run workflow (not run) and a Render blueprint. A synthetic-only, unauthenticated public demo runs at https://dragdata-demo-5b2y.onrender.com; never send it real taxpayer data.
 - **Research and design:** architecture, 2025 dependency-map research, IRS source register, rule governance, demo guide and privacy notes.
 - **Tests and CI:** automated tests and GitHub Actions checks.
 
