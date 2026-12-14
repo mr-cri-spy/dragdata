@@ -162,7 +162,13 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
                                   "document_ids": list(case.get("documents", {}).get(nid, []))})
 
     # Dependency order over the flow graph: calc nodes after all their inputs.
-    order = list(nx.topological_sort(_calc_dag(g)))
+    dag = _calc_dag(g)
+    try:
+        order = list(nx.topological_sort(dag))
+    except nx.NetworkXUnfeasible:
+        cycle = " -> ".join(s for s, _ in nx.find_cycle(dag))
+        raise ValueError(f"Dependency cycle in tax year {year}: {cycle}") from None
+    _check_integrity(g, calcs, year)
     runs: list[CalculationRun] = []
     for calc_node in order:
         maps = [(s, d) for s, _, d in g.in_edges(calc_node, data=True) if d["relationship"] == "MAPS_TO"]
@@ -185,7 +191,7 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
         spec: Calc = calcs[(cid, year)]
         node = g.nodes[calc_node]
         out_edge = next(d for _, t, d in g.out_edges(calc_node, data=True) if d["relationship"] == "PRODUCES")
-        in_vals = {i: values.get(i) for i in spec.inputs if i in g}
+        in_vals = {i: values.get(i) for i in spec.inputs}
         missing = [i for i, v in in_vals.items() if v is None]
         if missing:
             values[spec.output] = None
@@ -238,6 +244,28 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
         json.dumps({"case": case, "knowledge": payload["knowledge_fingerprint"], "runs": payload["runs"]},
                    sort_keys=True, default=str).encode()).hexdigest()
     return payload
+
+
+def _check_integrity(g: nx.MultiDiGraph, calcs: dict[tuple[str, int], Calc], year: int) -> None:
+    """Refuse to calculate unless the graph and the executable definitions agree exactly.
+
+    The snapshot silently drops arcs whose endpoints are absent for the year, so a missing
+    node would otherwise make a calculation run with fewer inputs than its rule needs.
+    """
+    for node, data in g.nodes(data=True):
+        if data.get("kind") != "Calculation":
+            continue
+        spec = calcs.get((node.removeprefix("calc:"), year))
+        if spec is None:
+            raise ValueError(f"{node} has no executable definition for tax year {year}")
+        unresolved = [i for i in (*spec.inputs, spec.output) if i not in g]
+        if unresolved:
+            raise ValueError(f"{node}: unresolved references for tax year {year}: {', '.join(unresolved)}")
+        inputs = {s for s, _, d in g.in_edges(node, data=True) if d["relationship"] == "INPUT_TO"}
+        outputs = {t for _, t, d in g.out_edges(node, data=True) if d["relationship"] == "PRODUCES"}
+        if inputs != set(spec.inputs) or outputs != {spec.output}:
+            raise ValueError(f"{node}: graph dependencies disagree with its executable definition "
+                             f"for tax year {year}")
 
 
 def _calc_dag(g: nx.MultiDiGraph) -> nx.DiGraph:
