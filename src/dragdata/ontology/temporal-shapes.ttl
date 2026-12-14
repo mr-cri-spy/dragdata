@@ -28,7 +28,9 @@ dd:ArcShape a sh:NodeShape ;
   sh:property [ sh:path dd:relationship ; sh:minCount 1 ;
                 sh:in ( "INPUT_TO" "PRODUCES" "MAPS_TO" "GOVERNED_BY" "VALID_FOR" ) ] ;
   sh:property [ sh:path dd:fromLogical ; sh:minCount 1 ] ;
-  sh:property [ sh:path dd:toLogical ; sh:minCount 1 ] .
+  sh:property [ sh:path dd:toLogical ; sh:minCount 1 ] ;
+  sh:property [ sh:path dd:fromVersion ; sh:minCount 1 ; sh:class dd:NodeVersion ] ;
+  sh:property [ sh:path dd:toVersion ; sh:minCount 1 ; sh:class dd:NodeVersion ] .
 
 # A calculation arc must cite the rule version it was computed under.
 dd:FlowArcRuleShape a sh:NodeShape ;
