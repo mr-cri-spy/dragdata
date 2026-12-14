@@ -8,6 +8,7 @@ This section describes the current merged repository state. The dated review not
 - The container runs as a non-root user and has a health check. CI builds and smoke-tests the container and runs dependency and Trivy image scans. A passing scan is evidence for that image and commit only; it is not a penetration test or production security approval.
 - `main` remains unprotected with no required status checks. Repository branch protection requires administrator action.
 - Production identity and role-based authorization, tenant isolation, encrypted durable evidence storage, managed secrets and key rotation, audit trails, retention/deletion controls, secure observability, backup/restore, incident response, threat modelling, independent security testing and legal/privacy approval remain outstanding.
+- The active Cloud Run workflow is manual-dispatch only and requires its `confirm_public_demo` input to be true. It deploys with `--allow-unauthenticated`; treat it strictly as a public synthetic demo. Do not trigger it or incur cloud usage without explicit owner approval. Workflow configuration is not evidence that a deployment has occurred.
 - PyMuPDF licensing remains an owner decision before client or hosted use. No live Foundry tenant or production deployment is authorized by this documentation.
 - Public repository, CI and demo data must remain synthetic/public. Private taxpayer documents, values, identifiers, manifests and credentials must stay in an approved private environment.
 
