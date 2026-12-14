@@ -1,5 +1,5 @@
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 
 from dragdata.court_authority import CourtAuthorityAssessmentLink, CourtAuthorityAssessmentRegistry
@@ -7,6 +7,7 @@ from dragdata.court_precedent import (
     Court, CourtDecision, CourtPrecedentRegistry, CourtType, DecisionKind, Docket,
     ExtractionStatus, Holding, HoldingType, Jurisdiction, JurisdictionType, LegalIssue,
     OpinionVersion, PostureType, ProceduralPosture, PublicationStatus,
+    SubsequentTreatment, TreatmentType,
 )
 from dragdata.court_source_foundry_export import build_projection, export_projection
 from dragdata.source_registry import (
@@ -34,7 +35,7 @@ def seeded():
     ))
 
     courts = CourtPrecedentRegistry(sources)
-    courts.add_jurisdiction(Jurisdiction("us-federal", "US Federal", JurisdictionType.FEDERAL))
+    courts.add_jurisdiction(Jurisdiction("us-country", "United States", JurisdictionType.COUNTRY))\n    courts.add_jurisdiction(Jurisdiction("us-federal", "US Federal", JurisdictionType.FEDERAL, "us-country"))
     courts.add_court(Court("court-synthetic", "Synthetic Court", "us-federal", CourtType.FEDERAL))
     courts.add_docket(Docket("docket-synthetic", "court-synthetic", "SYN-001", "Example v. Example"))
     courts.add_decision(CourtDecision(
@@ -73,7 +74,7 @@ def test_projection_exports_all_registry_records_and_exact_links():
         "HAS_VERSION", "ASSESSED_BY", "IN_JURISDICTION", "HEARD_BY",
         "IN_DOCKET", "VERSION_OF", "USES_SOURCE_VERSION", "IN_DECISION",
         "EXTRACTED_FROM", "ADDRESSES_ISSUE", "FOR_DECISION",
-        "LINKS_ASSESSMENT", "LINKS_DECISION", "LINKS_OPINION_VERSION",
+        "LINKS_ASSESSMENT", "LINKS_DECISION", "LINKS_OPINION_VERSION",\n        "PARENT_JURISDICTION", "CITES_SOURCE_VERSION",
         "SCOPES_ISSUE", "SCOPES_POSTURE", "SCOPES_HOLDING",
     } <= link_types
 
@@ -171,3 +172,44 @@ def test_empty_and_populated_exports_use_identical_object_headers(tmp_path):
         assert header(empty_dir / f"objects_{object_type}.csv") == header(
             populated_dir / f"objects_{object_type}.csv"
         )
+
+
+
+def test_projection_exports_exact_supersession_relationships():
+    sources, courts, links = seeded()
+    later = NOW + timedelta(days=1)
+    sources.add_version(SourceVersion(
+        "source-v2", "artifact-synthetic", later, "fixture", "Synthetic corrected metadata",
+        supersedes_source_version_id="source-v1",
+    ))
+    sources.add_assessment(AuthorityAssessment(
+        "assessment-synthetic-v2", "source-v1", AuthorityType.UNKNOWN,
+        PrecedentialStatus.UNKNOWN, RelianceTreatment.UNKNOWN, "us-federal",
+        ("unknown",), ("issue-synthetic",), later, later,
+        review_status=ReviewStatus.LEGAL_REVIEW_REQUIRED,
+        supersedes_assessment_id="assessment-synthetic",
+    ))
+    courts.add_opinion_version(OpinionVersion(
+        "opinion-synthetic-v2", "decision-synthetic", "source-v1",
+        PublicationStatus.CORRECTED, later,
+        supersedes_opinion_version_id="opinion-synthetic",
+    ))
+    courts.add_treatment(SubsequentTreatment(
+        "treatment-synthetic-v1", "decision-synthetic", TreatmentType.FOLLOW,
+        "issue-synthetic", "source-v1", NOW, treating_decision_id="decision-synthetic",
+    ))
+    courts.add_treatment(SubsequentTreatment(
+        "treatment-synthetic-v2", "decision-synthetic", TreatmentType.LIMIT,
+        "issue-synthetic", "source-v1", later, treating_decision_id="decision-synthetic",
+        supersedes_treatment_id="treatment-synthetic-v1",
+    ))
+
+    datasets = build_projection(sources, courts, links)
+    pairs = {
+        (row["link_type"], row["source_id"], row["target_id"])
+        for row in datasets["links"]
+    }
+    assert ("SUPERSEDES_SOURCE_VERSION", "source-v2", "source-v1") in pairs
+    assert ("SUPERSEDES_ASSESSMENT", "assessment-synthetic-v2", "assessment-synthetic") in pairs
+    assert ("SUPERSEDES_OPINION_VERSION", "opinion-synthetic-v2", "opinion-synthetic") in pairs
+    assert ("SUPERSEDES_TREATMENT", "treatment-synthetic-v2", "treatment-synthetic-v1") in pairs
