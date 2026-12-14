@@ -56,7 +56,7 @@ def test_pymupdf_is_an_optional_extra_not_a_runtime_dependency():
     assert not any(dep.lower().startswith("pymupdf") for dep in project["dependencies"])
     extras = project["optional-dependencies"]
     assert any(dep.startswith("pymupdf") for dep in extras["pdf"])
-    assert any(dep.startswith("pymupdf") for dep in extras["dev"])
+    assert not any(dep.startswith("pymupdf") for dep in extras["dev"])
 
 
 def test_the_api_does_not_import_pymupdf():
@@ -65,21 +65,35 @@ def test_the_api_does_not_import_pymupdf():
     assert out.strip() == "False"
 
 
+BLOCK_PYMUPDF = (
+    "import importlib.abc, sys\n"
+    "class Block(importlib.abc.MetaPathFinder):\n"
+    "    def find_spec(self, name, path=None, target=None):\n"
+    "        if name in ('pymupdf', 'fitz'):\n"
+    "            raise ImportError(name)\n"
+    "sys.meta_path.insert(0, Block())\n"
+)
+
+
 def test_the_pdf_locator_names_the_missing_extra():
-    code = (
-        "import importlib.abc, sys\n"
-        "class Block(importlib.abc.MetaPathFinder):\n"
-        "    def find_spec(self, name, path=None, target=None):\n"
-        "        if name in ('pymupdf', 'fitz'):\n"
-        "            raise ImportError(name)\n"
-        "sys.meta_path.insert(0, Block())\n"
-        "try:\n"
-        "    import dragdata.pdf_locator\n"
-        "except ImportError as exc:\n"
-        "    print(exc)\n"
-    )
+    code = BLOCK_PYMUPDF + "try:\n    import dragdata.pdf_locator\nexcept ImportError as exc:\n    print(exc)\n"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert '.[pdf]' in out and "AGPL" in out
+
+
+def test_reconcile_package_helpers_import_without_pymupdf_and_the_cli_fails_early(tmp_path):
+    code = BLOCK_PYMUPDF + (
+        "from pathlib import Path\n"
+        "from decimal import Decimal\n"
+        "from dragdata.reconcile_package import Package, salt_limit_2025\n"
+        "print(salt_limit_2025(Decimal('100000')))\n"
+        "try:\n"
+        f"    Package(Path({str(tmp_path)!r}), Path({str(tmp_path)!r}))\n"
+        "except ImportError as exc:\n"
+        "    print('needs extra:', '.[pdf]' in str(exc))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    assert out.splitlines()[-1] == "needs extra: True"
 
 
 def test_the_image_installs_the_core_package_and_records_the_commit():

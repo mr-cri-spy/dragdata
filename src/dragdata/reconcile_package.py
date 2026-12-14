@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from .ingest import inspect_pdf
-from .pdf_locator import ConflictingSourceValues, acroform_value, box_value, line_values
 
 CHECKS = Path(__file__).parent / "mappings" / "2025" / "package_checks.json"
 OPERAND = re.compile(r"(1040|Schedule [A-Z0-9]+|[0-9]{4})\.([0-9]{1,2}[a-z]?)")
@@ -41,6 +40,9 @@ def _round(x: Decimal) -> Decimal:
 
 class Package:
     def __init__(self, from_dir: Path, to_dir: Path, blank_line_policy: str = "missing") -> None:
+        # The locator needs the optional PyMuPDF extra; importing it here fails early with the
+        # install hint, while the pure helpers in this module stay importable without it.
+        from . import pdf_locator  # noqa: F401
         for label, d in (("--from-dir", from_dir), ("--to-dir", to_dir)):
             if not Path(d).is_dir():
                 raise NotADirectoryError(f"{label} is not an existing directory")
@@ -60,6 +62,8 @@ class Package:
         if form not in self.outputs:
             raise MissingOperand(f"form {form} not in TO_Account")
         if form not in self._lines:
+            from .pdf_locator import line_values
+
             self._lines[form] = line_values(self.outputs[form])
         if not self._lines[form]:
             # Nothing located at all (e.g. flattened or scanned): never read that as zeros.
@@ -74,6 +78,8 @@ class Package:
         return vals[0]
 
     def source_sum(self, spec: dict[str, Any]) -> Decimal:
+        from .pdf_locator import ConflictingSourceValues, acroform_value, box_value
+
         docs = self.sources.get(spec["src"], [])
         if not docs:
             raise MissingOperand(f"no {spec['src']} in FROM_Account")
