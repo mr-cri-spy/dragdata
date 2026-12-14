@@ -1,4 +1,5 @@
 import csv
+from decimal import Decimal
 
 from fastapi.testclient import TestClient
 from rdflib import Literal, XSD
