@@ -5,10 +5,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Apply Debian security updates published after the base image was built
+# (the Trivy gate in CI found fixed glibc, OpenSSL and zstd advisories).
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-RUN python -m pip install --no-cache-dir . \
+# The base image bundles pip 24.0 and setuptools 79.0.1, which carry published
+# advisories (fixed in pip 26.2 and setuptools 84.1); upgrade them before installing.
+# pip is then removed: the API never uses it at runtime, and its vendored code
+# (declared in pip's own SBOM) only adds attack surface to the running image.
+RUN python -m pip install --no-cache-dir --upgrade "pip>=26.2" "setuptools>=84.1" \
+    && python -m pip install --no-cache-dir . \
+    && python -m pip uninstall --yes pip \
     && useradd --system --uid 10001 --no-create-home dragdata
 
 USER dragdata

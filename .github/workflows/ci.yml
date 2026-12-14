@@ -6,12 +6,16 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege for the GITHUB_TOKEN; no job here needs to write to the repository.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: pip
@@ -26,7 +30,7 @@ jobs:
           python -m dragdata.foundry_export --out /tmp/dragdata-foundry-export
           python -m dragdata.foundry_preflight --dir /tmp/dragdata-foundry-export
       - name: Upload regenerated synthetic Foundry export
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dragdata-foundry-export
           path: /tmp/dragdata-foundry-export/
@@ -34,3 +38,120 @@ jobs:
           retention-days: 7
       - name: Static checks
         run: ruff check --select E4,E7,E9,F src tests
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Resolve the development environment
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pip freeze --exclude-editable > /tmp/resolved-requirements.txt
+      - name: Audit resolved dependencies (PyPI and OSV advisories)
+        run: |
+          # The auditor runs from its own environment so its dependencies are not audited.
+          python -m venv /tmp/auditor
+          /tmp/auditor/bin/pip install --quiet pip-audit
+          /tmp/auditor/bin/pip-audit -r /tmp/resolved-requirements.txt --no-deps --disable-pip --desc
+          /tmp/auditor/bin/pip-audit -r /tmp/resolved-requirements.txt --no-deps --disable-pip -s osv --desc
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build image from the repository Dockerfile
+        run: docker build --pull -t dragdata:ci .
+      - name: Run hardened container and smoke-test the synthetic API
+        run: |
+          docker run -d --name dragdata -p 127.0.0.1:8000:8000 --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges:true dragdata:ci
+          for attempt in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/health && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8000/health | grep -q '"synthetic_demo"'
+          curl -fsS http://127.0.0.1:8000/v2/years | grep -q '"years":\[2024,2025,2026\]'
+          curl -fsS http://127.0.0.1:8000/v2/calculate/evidence -H 'content-type: application/json' \
+            -d '{"data_classification":"SYNTHETIC","tax_year":2025,"documents":[{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box1","amount":120000}]}' \
+            | grep -q '"out:1040:wages"'
+          test "$(docker exec dragdata id -u)" = "10001"
+      - name: Wait for the Dockerfile HEALTHCHECK to report healthy
+        run: |
+          for attempt in $(seq 1 20); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' dragdata)"
+            echo "health: ${status}"
+            [ "${status}" = "healthy" ] && exit 0
+            sleep 3
+          done
+          docker logs dragdata
+          exit 1
+      - name: Inventory image packages and audit its Python packages
+        run: |
+          mkdir -p /tmp/image-inventory
+          docker image inspect dragdata:ci --format '{{.Id}} {{.Size}}' > /tmp/image-inventory/image.txt
+          # pip is removed from the runtime image, so list distributions with importlib.metadata.
+          docker run --rm --entrypoint python dragdata:ci -c \
+            'import importlib.metadata as m; print("\n".join(sorted({d.metadata["Name"] + "==" + d.version for d in m.distributions()})))' \
+            | grep -v '^dragdata==' > /tmp/image-inventory/python-packages.txt
+          cat /tmp/image-inventory/python-packages.txt
+          if docker run --rm --entrypoint python dragdata:ci -c 'import pip' 2>/dev/null; then
+            echo "pip must not be present in the runtime image"; exit 1
+          fi
+          docker run --rm --entrypoint dpkg-query dragdata:ci -W -f '${Package}=${Version}\n' \
+            > /tmp/image-inventory/os-packages.txt
+          # Bundled SBOM files make scanners report the components they list.
+          docker run --rm --entrypoint sh dragdata:ci -c \
+            'find / -xdev \( -name "*.spdx.json" -o -name "*.cdx.json" -o -name "bom.json" -o -path "*/sboms/*" -o -path "*/ensurepip/_bundled/*" \) -type f 2>/dev/null' \
+            | tee /tmp/image-inventory/sbom-and-bundled-files.txt
+          python -m venv /tmp/auditor
+          /tmp/auditor/bin/pip install --quiet pip-audit
+          /tmp/auditor/bin/pip-audit -r /tmp/image-inventory/python-packages.txt --no-deps --disable-pip --desc
+      - name: Scan the image's OS and Python packages with Trivy
+        env:
+          TRIVY_VERSION: 0.77.0
+          # sha256 of trivy_0.77.0_Linux-64bit.tar.gz, from the release's published checksums file.
+          TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+        run: |
+          curl -sSfL -o /tmp/trivy.tgz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  /tmp/trivy.tgz" | sha256sum --check --strict -
+          tar -xzf /tmp/trivy.tgz -C /tmp trivy
+          # Full report at every severity, kept in the inventory artifact.
+          /tmp/trivy image --scanners vuln --no-progress --format json \
+            --output /tmp/image-inventory/trivy-report.json dragdata:ci
+          python3 - <<'PY'
+          import collections, json
+          report = json.load(open("/tmp/image-inventory/trivy-report.json"))
+          counts = collections.Counter()
+          for result in report.get("Results", []):
+              for vuln in result.get("Vulnerabilities") or []:
+                  fixed = "fix available" if vuln.get("FixedVersion") else "no fix"
+                  counts[(vuln.get("Severity", "UNKNOWN"), fixed)] += 1
+          print("Trivy findings by severity:", dict(sorted(counts.items())) or "none")
+          for result in report.get("Results", []):
+              for vuln in result.get("Vulnerabilities") or []:
+                  if vuln.get("Severity") in ("HIGH", "CRITICAL") and vuln.get("FixedVersion"):
+                      print("gate:", result.get("Target"), result.get("Class"), vuln.get("PkgName"),
+                            vuln.get("InstalledVersion"), "->", vuln.get("FixedVersion"), vuln.get("VulnerabilityID"),
+                            vuln.get("PkgPath", ""), (vuln.get("PkgIdentifier") or {}).get("PURL", ""),
+                            (vuln.get("Layer") or {}).get("DiffID", "")[:19])
+          PY
+          # Gate: fail on HIGH or CRITICAL findings that have a fix available.
+          /tmp/trivy image --scanners vuln --no-progress --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --format table dragdata:ci
+      - name: Upload image inventory
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dragdata-image-inventory
+          path: /tmp/image-inventory/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Stop container
+        if: always()
+        run: docker rm -f dragdata || true
