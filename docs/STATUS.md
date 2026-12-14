@@ -5,7 +5,7 @@ Last updated: 2026-12-14
 
 ## Current repository state — 2026-12-14
 
-This section reflects the repository state captured on 14 December 2026 after PR #23 was merged. Earlier dated entries below are retained as historical worklog notes and may describe superseded states. Earlier dated entries below are retained as historical worklog notes and may describe superseded states.
+This section reflects the repository state captured on 14 December 2026 after PR #23 was merged. Earlier dated entries below are retained as historical worklog notes and may describe superseded states.
 
 - `main` HEAD at this status snapshot: `86de6995d0c60e4de9ef5455be9d98fc70f67a86`.
 - PRs #17–#23 are merged. The sequence adds the IRS ontology and multi-LLM architecture evaluation, ontology interoperability crosswalk, README corrections, RDF provenance parity, and reconciled status/ontology documentation.
