@@ -41,6 +41,12 @@ COLLECTIONS = {
 
 # Relationship rows retain exact registry keys; no display-name or latest-version joins.
 RELATIONSHIPS = (
+    ("Jurisdiction", "parent_jurisdiction_id", "Jurisdiction", "jurisdiction_id", "PARENT_JURISDICTION"),
+    ("SourceVersion", "supersedes_source_version_id", "SourceVersion", "source_version_id", "SUPERSEDES_SOURCE_VERSION"),
+    ("AuthorityAssessment", "supersedes_assessment_id", "AuthorityAssessment", "assessment_id", "SUPERSEDES_ASSESSMENT"),
+    ("CourtDecision", "source_version_id", "SourceVersion", "source_version_id", "CITES_SOURCE_VERSION"),
+    ("OpinionVersion", "supersedes_opinion_version_id", "OpinionVersion", "opinion_version_id", "SUPERSEDES_OPINION_VERSION"),
+    ("SubsequentTreatment", "supersedes_treatment_id", "SubsequentTreatment", "treatment_id", "SUPERSEDES_TREATMENT"),
     ("SourceArtifact", "source_id", "SourceVersion", "source_id", "HAS_VERSION"),
     ("SourceVersion", "source_version_id", "AuthorityAssessment", "source_version_id", "ASSESSED_BY"),
     ("Court", "jurisdiction_id", "Jurisdiction", "jurisdiction_id", "IN_JURISDICTION"),
