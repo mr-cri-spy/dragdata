@@ -3,6 +3,7 @@ from pathlib import Path
 
 from dragdata.foundry_export import LINK_TYPES, OBJECT_TYPES
 from dragdata.temporal_rdf import _DOMAIN_CLASS_BY_KIND
+from dragdata.tax_catalog import build_catalog
 
 
 ONTOLOGY_PATH = (
@@ -30,6 +31,8 @@ def test_every_runtime_node_kind_has_explicit_crosswalk_entry():
     crosswalk = _crosswalk()
     mapped = {item["runtime_kind"] for item in crosswalk["node_kinds"]}
     assert mapped == set(OBJECT_TYPES)
+    actual = {node.kind for node in build_catalog()[0].nodes}
+    assert actual == set(OBJECT_TYPES)
 
 
 def test_every_runtime_relationship_has_explicit_crosswalk_entry():
