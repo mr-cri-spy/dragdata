@@ -10,6 +10,10 @@ The interactive demo has two views: a sanitised 2025 package map with input docu
 
 The first private reconciliation slice also checks two real source-to-output paths from the supplied sample: W-2 box 1 totals to Form 1040 line 1a, and W-2 box 2 withholding totals to Form 1040 line 25a. Both checks reconciled. No taxpayer values or source PDFs are included in the repository.
 
+## Technical evaluation
+
+See the [technical evaluation brief](docs/EXECUTIVE_SUMMARY.md) for implemented capabilities, verification evidence, limitations and next readiness gates.
+
 ## v0.3 highlights
 
 - **IRS-wide ontology and agent architecture evaluation.** Research-backed source/authority model, bitemporal ontology, safe agent workflow, vendor-neutral platform strategy and reproducible multi-LLM review protocol. See [the architecture evaluation](docs/IRS_ONTOLOGY_MULTI_LLM_EVALUATION.md).
