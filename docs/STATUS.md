@@ -1,6 +1,33 @@
 # Project status
 
-Last updated: 2026-12-13
+Last updated: 2026-12-14
+
+
+## Current repository state — 2026-12-14
+
+This section is the current-state summary. Earlier dated entries below are retained as historical worklog notes and may describe superseded states.
+
+- Current `main` HEAD: `3faee13a247f7dd1a522ddfb971096e98ec6e2ce`.
+- PR #17 merged the IRS-wide ontology and multi-LLM architecture evaluation. The report explicitly records that Claude, Copilot and Gemini outputs have **not** yet been collected; the connected browser interface was read-only.
+- PR #18 merged the README architecture-research link and formatting change. A post-merge check found that the literal newline escape before the v0.2 heading still remains; follow-up documentation fix is PR #20.
+- PR #19 merged the tested ontology interoperability crosswalk across the runtime graph, OKF, RDF, OWL and Foundry specification. It explicitly documents semantic gaps and specification-only mappings.
+- PR #20 is open: corrects the remaining README v0.2 heading line break. Its GitHub Actions test job completed successfully.
+- PR #21 is open: adds RDF serialization of all seven runtime provenance fields, SHACL constraints, crosswalk updates and regression tests. Its quality workflow was still running at the time of this update; no passing result is claimed yet.
+- The current implementation remains a demonstrator. There is no live Foundry tenant/deployment, no Fabric IQ adapter, no durable production persistence, and no production authentication or tenant-isolated evidence storage.
+- The architecture evaluation and crosswalk are design/research artifacts, not evidence of customer validation, legal/tax approval, platform deployment or model consensus.
+
+### Current engineering priorities
+
+1. Complete and verify RDF provenance parity (PR #21); then extend RDF/OWL semantic projection beyond generic `dd:NodeVersion` and `dd:Arc`.
+2. Add durable, tenant-isolated storage and auditable correction/review workflows before any real taxpayer evidence is processed.
+3. Complete source-to-field coordinates, document coverage and the tax-year-specific rule register; obtain qualified tax review before expanding executable tax logic.
+4. Resolve the Form 8949 date discrepancy tracked in issue #5 and document the decision without forcing reconciliation.
+5. Obtain an authorized Foundry tenant only if deployment is approved; validate Fabric IQ separately and do not claim platform parity without a same-workload benchmark.
+6. Execute the independent Claude, Copilot and Gemini baseline/review protocol; publish raw outputs and disagreements before claiming multi-model validation.
+
+### Reproducibility hash clarification
+
+The current calculation engine fingerprints the full content of each selected node and edge version, including properties and provenance, in addition to the case and calculation runs. It excludes `superseded_at` so a later closure of an old version does not alter a historical result. This supersedes the earlier v0.2 note below that said same-ID property/provenance changes were not covered.
 
 ## Implemented in the public repository
 
