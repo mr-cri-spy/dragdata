@@ -73,7 +73,7 @@ def test_projection_exports_all_registry_records_and_exact_links():
     link_types = {row["link_type"] for row in datasets["links"]}
     assert {
         "HAS_VERSION", "ASSESSED_BY", "IN_JURISDICTION", "HEARD_BY",
-        "IN_DOCKET", "VERSION_OF", "USES_SOURCE_VERSION", "IN_DECISION",
+        "IN_DOCKET", "VERSION_OF", "USES_SOURCE_VERSION", "ASSESSES_SOURCE_VERSION", "IN_DECISION",
         "EXTRACTED_FROM", "ADDRESSES_ISSUE", "FOR_DECISION",
         "LINKS_ASSESSMENT", "LINKS_DECISION", "LINKS_OPINION_VERSION",
         "PARENT_JURISDICTION", "CITES_SOURCE_VERSION",
