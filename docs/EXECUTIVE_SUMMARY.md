@@ -24,7 +24,7 @@ The project has a working Python/FastAPI demonstrator, a bitemporal graph model,
 - The local private-package reconciliation recorded 39 consistency checks passing (8 source-to-output, 16 cross-form and 15 arithmetic). This is evidence about one supplied, already-prepared package and the modeled relationships; it is not proof of complete tax-law correctness.
 - PR #24's SHACL hardening workflow passed: **137 tests**, synthetic preflight clean, Ruff passed. The change requires a source reference on every node and arc and tests rejection of a node missing that reference.
 - PR #25 extends explicit OWL class projection for the seven actual runtime node kinds and aligns the Foundry export map and crosswalk with the live catalogue. Its earlier CI attempts exposed stale kind names in the crosswalk; the corrected latest workflow [#49284353924](https://github.com/mr-cri-spy/dragdata/actions/runs/49284353924) passed: **140 tests passed, 2 warnings**, synthetic Foundry preflight clean, and Ruff passed. PR #25 remains open and unmerged.
-- PR #26 corrects the interview script's claims about comparative systems and Foundry deployment. Its CI passed.
+- PR #26 corrects the interview script's claims about comparative systems and Foundry deployment, refreshes the repository status and adds this executive brief. Its final-head CI is running; the earlier interview-script-only run passed.
 
 ## Known limitations and unresolved gates
 
