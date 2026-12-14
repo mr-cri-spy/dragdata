@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum
+from types import MappingProxyType
+from typing import Mapping
 from urllib.parse import urlparse
 
 
@@ -205,17 +207,29 @@ class SourceRegistry:
     """In-memory append-only registry with identity and supersession validation."""
 
     def __init__(self) -> None:
-        self.artifacts: dict[str, SourceArtifact] = {}
-        self.versions: dict[str, SourceVersion] = {}
-        self.assessments: dict[str, AuthorityAssessment] = {}
+        self._artifacts: dict[str, SourceArtifact] = {}
+        self._versions: dict[str, SourceVersion] = {}
+        self._assessments: dict[str, AuthorityAssessment] = {}
+
+    @property
+    def artifacts(self) -> Mapping[str, SourceArtifact]:
+        return MappingProxyType(self._artifacts)
+
+    @property
+    def versions(self) -> Mapping[str, SourceVersion]:
+        return MappingProxyType(self._versions)
+
+    @property
+    def assessments(self) -> Mapping[str, AuthorityAssessment]:
+        return MappingProxyType(self._assessments)
 
     def add_artifact(self, artifact: SourceArtifact) -> None:
-        if artifact.source_id in self.artifacts:
+        if artifact.source_id in self._artifacts:
             raise ValueError(f"Duplicate source artifact: {artifact.source_id}")
         self.artifacts[artifact.source_id] = artifact
 
     def add_version(self, version: SourceVersion) -> None:
-        if version.source_version_id in self.versions:
+        if version.source_version_id in self._versions:
             raise ValueError(f"Duplicate source version: {version.source_version_id}")
         if version.source_id not in self.artifacts:
             raise KeyError(f"Unknown source artifact: {version.source_id}")
@@ -233,7 +247,7 @@ class SourceRegistry:
         self.versions[version.source_version_id] = version
 
     def add_assessment(self, assessment: AuthorityAssessment) -> None:
-        if assessment.assessment_id in self.assessments:
+        if assessment.assessment_id in self._assessments:
             raise ValueError(f"Duplicate authority assessment: {assessment.assessment_id}")
         if assessment.source_version_id not in self.versions:
             raise KeyError(f"Unknown source version: {assessment.source_version_id}")
