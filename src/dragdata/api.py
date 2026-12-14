@@ -316,3 +316,13 @@ def v2_foundry_ontology() -> dict:
     from .foundry_export import ontology_spec
 
     return ontology_spec()
+
+
+# ---------------------------------------------------------------------------
+# HTTP hardening: security headers, per-client rate limit, optional API-key gate,
+# and query strings removed from access logs. See docs/SECURITY_PRIVACY.md.
+# ---------------------------------------------------------------------------
+from .http_security import install_access_log_redaction, install_http_security  # noqa: E402
+
+install_http_security(app)
+install_access_log_redaction()

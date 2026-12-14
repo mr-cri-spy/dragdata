@@ -49,3 +49,7 @@ Real responses for the whole journey are in [DEMO_TRANSCRIPT.md](DEMO_TRANSCRIPT
 `support` is `SUPPORTED` only when every leaf is documented or declared not applicable. Otherwise it is `UNSUPPORTED` (provided without document ids) or `BLOCKED` (missing evidence; the value is `null`, never zero). An unknown output returns 404. Document amounts that do not add up to the value used return 422.
 
 Not modelled yet: separate normalized-fact nodes between evidence and calculation, a return-package node above output fields, and an RDF export of the trace.
+
+## Abuse controls
+
+Responses carry defensive headers. Requests beyond the per-client rate limit (default 120 per minute, burst 60) receive HTTP 429 with a `Retry-After` header; `/health` is never limited. If `DRAGDATA_API_KEY_SHA256` is set, every route except `/health` returns 401 without a valid `Authorization: Bearer <key>` or `X-API-Key` header. Settings and limits are listed in [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#http-controls--2026-12-14).
