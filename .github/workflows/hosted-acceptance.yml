@@ -1,6 +1,11 @@
 name: hosted-acceptance
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/hosted-acceptance.yml"
   workflow_dispatch:
     inputs:
       expected_commit:
@@ -22,7 +27,7 @@ jobs:
     timeout-minutes: 20
     env:
       HOST: https://dragdata-demo-5b2y.onrender.com
-      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      EXPECTED_COMMIT: ${{ inputs.expected_commit || '6d68431b3182881d80ed85ea2881d99289635173' }}
     steps:
       - name: Validate expected commit input
         run: |
@@ -34,7 +39,7 @@ jobs:
           PY
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.expected_commit }}
+          ref: ${{ inputs.expected_commit || '6d68431b3182881d80ed85ea2881d99289635173' }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
