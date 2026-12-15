@@ -16,7 +16,7 @@ Status key:
 | 1i | 1i | Nontaxable combat pay election | Not implemented (not part of 1z) |
 | 1z | 1z | Add lines 1a–1h | Calculated |
 | 2a | 2a | Tax-exempt interest | Not implemented |
-| 2b | 2b | Taxable interest | Calculated via Schedule B line 4 (candidate; Form 8815 exclusion not modelled) |
+| 2b | 2b | Taxable interest | Calculated via Schedule B line 4: line 2 = 1099-INT boxes 1 and 3 + other line 1 interest − line 1 subtractions (evidence totals); minus line 3 (Form 8815 exclusion, evidence). Which part of box 3 is taxable (Pub. 550) is not decided |
 | 3a | 3a | Qualified dividends | Calculated (1099-DIV box 1b; holding-period rules not checked) |
 | 3b | 3b | Ordinary dividends | Calculated via Schedule B line 6 |
 | 4a/5a/6a | 4a/5a/6a | Gross IRA, pension, social security | Not implemented |
@@ -33,10 +33,10 @@ Status key:
 | 13b | — | Schedule 1-A line 38 | Evidence total (2025 only) |
 | 14 | 14 | Total deductions | Calculated |
 | 15 | 15 | Taxable income | Calculated |
-| 16 | 16 | Income tax | Calculated only for the documented 2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet path; unsupported paths and Tax Table cases are blocked |
+| 16 | 16 | Income tax | Calculated for 2024/2025 MFJ: the QDCG worksheet when line 3a > 0 or Schedule D lines 15 and 16 are both > 0, otherwise tax on line 15; the IRS Tax Table below $100,000 and the Tax Computation Worksheet above it. Special methods (Schedule D Tax Worksheet, Form 2555, Schedule J and others) are blocked |
 | 17 | 17 | Additional tax from Schedule 2 line 3 | Evidence total; Schedule 2 Part I and Form 6251 are not calculated |
 | 18 | 18 | Tax before credits | Calculated: line 16 + line 17 |
-| 19 | 19 | Child tax credit / credit for other dependents | Evidence total from Schedule 8812 line 14; Schedule 8812 is not calculated |
+| 19 | 19 | Child tax credit / credit for other dependents | Calculated: Schedule 8812 line 14, from Part I lines 3–14 (MFJ). Line 13 (Credit Limit Worksheet A) is evidence |
 | 20 | 20 | Nonrefundable credits | Evidence total from Schedule 3 line 8; Schedule 3 is not calculated |
 | 21 | 21 | Total credits | Calculated: line 19 + line 20 |
 | 22 | 22 | Tax after credits | Calculated: max(0, line 18 − line 21) |
@@ -47,7 +47,7 @@ Status key:
 | 25d | 25d | Total withholding | Calculated |
 | 26 | 26 | Estimated payments and prior-year overpayment | Evidence total |
 | 27a | 27 | Earned income credit | Evidence total; Schedule EIC and eligibility are not calculated |
-| 28 | 28 | Additional child tax credit | Evidence total from Schedule 8812 line 27; Schedule 8812 is not calculated |
+| 28 | 28 | Additional child tax credit | Evidence total from Schedule 8812 line 27; Parts II-A to II-C are not calculated. Blocks when line 27 exceeds the form's line 17 limit |
 | 29 | 29 | American opportunity credit | Evidence total from Form 8863 line 8 |
 | 30 | — | Refundable adoption credit (2025 only) | Evidence total from Form 8839 line 13; 2024 line 30 is reserved |
 | 31 | 31 | Amount from Schedule 3 line 15 | Evidence total; Schedule 3 Part II is not calculated |
@@ -61,7 +61,7 @@ Status key:
 
 ## Important limits
 
-- The line 16 calculation is not a general tax calculator. It blocks unsupported filing statuses, special worksheets, nonpositive Schedule D gains and Tax Table cases.
+- The line 16 calculation is not a general tax calculator. It refuses non-MFJ filing statuses and blocks the special methods (Schedule D Tax Worksheet, Foreign Earned Income Tax Worksheet, Schedule J and the others named in the line 16 instructions). Capital gain distributions reported without Schedule D are not modelled.
 - Lines 17, 19, 20 and 23 are schedule evidence, not computed tax/credit determinations. Their eligibility and supporting schedules must be validated independently.
 - Line 24 is therefore a calculated aggregation of evidence-backed line values, not an independently validated tax liability.
 - Lines 34–37 follow the Form 1040 line 38 instructions for the penalty: it is added to tax due on line 37, or, with an overpayment, lines 35a, 36 and 38 must equal line 34. The instructions' separate rule for a penalty larger than the overpayment is not modelled, so that case blocks. Lines 35b–35d (direct deposit details) and Form 8888 are outside the scope.

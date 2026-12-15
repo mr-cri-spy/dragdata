@@ -39,6 +39,11 @@ def _status(runs: dict[str, dict], field: str) -> str:
 REFUNDABLE = {
     "src:evidence:eic": [100],
     "src:evidence:schedule-8812-line-27": [200],
+    # Schedule 8812 line 27 must fit its line 17 limit, min(line 12 - line 14, line 4 * $1,700):
+    # one qualifying child, and Credit Limit Worksheet A (evidence, not calculated) at 0, which
+    # keeps line 19 at 0 so the tax lines of the synthetic case do not change.
+    "src:evidence:schedule-8812-line-4": [1],
+    "src:evidence:schedule-8812-line-13": "not_applicable",
     "src:evidence:form-8863-line-8": [400],
     "src:evidence:schedule-3-line-15": [1600],
 }

@@ -1,6 +1,6 @@
 # Hosted reviewer-UI acceptance procedure
 
-**Status: not performed.** The automated checks in `scripts/ui_acceptance.py` run locally and in the CI `ui` job against a server started from the commit under test. They are not hosted acceptance. The public Render demo currently runs the `deploy/render-free-demo` branch, which is behind `main`, so it cannot be used to accept `main` until the owner redeploys it.
+**Status: not performed.** The automated checks in `scripts/ui_acceptance.py` run locally and in the CI `ui` job against a server started from the commit under test. `scripts/hosted_acceptance.py` runs in the CI `container` job against this commit's image. Neither is hosted acceptance. On 2026-12-15 the public Render demo still served an old build: `/health` had no build commit, there were no security headers, and `/review-workspace` returned 404. It cannot be used to accept `main` until the owner approves a deployment (see `DEPLOY_RENDER_FREE.md`; syncing the Blueprint is itself a deployment).
 
 ## 1. Preconditions (owner)
 
@@ -8,7 +8,34 @@
 - [ ] `GET <host>/health` returns `"mode":"synthetic_demo"` and a `build.commit` equal to the approved commit (the `build` field is added by PR #74). If it reports `unknown`, another commit or no `build` field, stop: the build under test cannot be identified.
 - [ ] The tester has read the footer: synthetic data only. Never type real taxpayer names, numbers, identifiers or documents into the hosted demo.
 
-## 2. Environments
+## 2. Automated HTTP checks (run first)
+
+Run from any machine with Python 3.11 or later. No dependencies, no data uploaded:
+
+```
+python scripts/hosted_acceptance.py --base <host> --expect-commit <approved commit SHA>
+```
+
+It prints one JSON result per check and exits non-zero on any failure. Record the output. The checks:
+
+| Check | Pass condition |
+|---|---|
+| `health_build_identity` | `/health` reports `status: ok`, `mode: synthetic_demo` and a `build.commit` equal to the approved commit |
+| `json_security_headers` | `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a `Permissions-Policy`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` on JSON |
+| `page_policy:/` and `page_policy:/review-workspace` | each page is served as HTML with a `script-src` that allows neither `'unsafe-inline'` nor `'unsafe-eval'`, and `frame-ancestors 'none'` |
+| `request_body_limit` | a 70 KiB POST is refused with 413 |
+| `json_error_format` | an unknown node returns 404 with a JSON `detail` |
+| `synthetic_case_computes` | every line of the 2025 synthetic case is `COMPUTED` |
+| `missing_evidence_blocks_without_values` | dropping `src:evidence:state-local-taxes` blocks the dependent lines, each naming that evidence in `blocked_by`, with `value: null` |
+| `synthetic_evidence_computes` | a synthetic W-2 posted to `/v2/calculate/evidence` produces Form 1040 wages |
+| `only_synthetic_data_accepted` | a case not classified `SYNTHETIC` is refused with 422 |
+| `as_of_before_knowledge_is_refused` | an `as_of` before any recorded knowledge is refused with 422 |
+| `year_comparison` | `/v2/compare/out:1040:agi` covers 2024 and 2025 |
+| `rate_limit` (only with `--rate-limit-burst N`) | a quick burst ends in 429 with `Retry-After` |
+
+The rate-limit check is off by default so the public demo is not flooded. Behind Render's proxy every client may share one rate-limit bucket (audit D-13), so run it only when nobody else is using the demo.
+
+## 3. Environments
 
 Record the browser and operating-system versions for each run.
 
@@ -16,7 +43,7 @@ Record the browser and operating-system versions for each run.
 - Mobile: iOS Safari and Android Chrome on real devices where possible, otherwise device emulation at 390×844.
 - One desktop run with a screen reader (VoiceOver or NVDA) and one at 200% browser zoom.
 
-## 3. Steps and expected results
+## 4. Browser steps and expected results
 
 | # | Step | Expected |
 |---|---|---|
@@ -35,15 +62,16 @@ Record the browser and operating-system versions for each run.
 | 13 | 200% zoom: repeat 1–3 | Content reflows without overlap or clipped controls. |
 | 14 | Slow network (browser throttling "Slow 3G"): reload | "Loading…" is visible until lines arrive; no stale amounts are shown. |
 
-Missing-evidence behaviour cannot be produced from the hosted page itself (the UI always loads the complete synthetic case). Check it through the API on the same host: `GET <host>/v2/calculate/synthetic?tax_year=2025&drop=src:evidence:state-local-taxes` must report `BLOCKED` lines whose `blocked_by` names that evidence, with `value: null`.
+Missing-evidence behaviour cannot be produced from the hosted page itself (the UI always loads the complete synthetic case). The `missing_evidence_blocks_without_values` check in section 2 covers it through the API on the same host.
 
-## 4. Evidence to record
+## 5. Evidence to record
 
 - Host URL, `build.commit` from `/health`, date and time, tester name.
+- The JSON output of `scripts/hosted_acceptance.py`.
 - Browser, operating system and device for each run.
 - Pass or fail per step, with notes for any failure.
 - Screenshots of steps 3, 7, 9 and 12, checked for personal information before sharing.
 
-## 5. Out of scope
+## 6. Out of scope
 
 Load or penetration testing (the demo runs on a free tier with per-client rate limits), real taxpayer data, and any deployment or configuration change.

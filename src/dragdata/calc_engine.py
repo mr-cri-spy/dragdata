@@ -11,11 +11,16 @@ Rules:
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Callable
 
 import networkx as nx
@@ -80,12 +85,58 @@ def _mfj_tax_computation_worksheet(amount: Decimal, year: int) -> Decimal:
     return _whole(amount * final_rate - final_subtraction)
 
 
-def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
-    """IRS Qualified Dividends and Capital Gain Tax Worksheet, supported MFJ path.
+# IRS Tax Tables (taxable income below $100,000), extracted from each year's Form 1040 instructions
+# by scripts/extract_irs_tax_table.py; provenance in irs_tables/SOURCES.json. The checksums pin the
+# exact data: a changed file refuses to load instead of producing different tax.
+TAX_TABLES = {
+    2024: ("tax_table_2024.csv", "bda93cb1437c4537b363757300d2e7fb6a7b82bb9f46143176ee9504d1ba1023"),
+    2025: ("tax_table_2025.csv", "ca9211cb059aa80dd021452c7844223ff373b46494eb57d278471fb70e31b263"),
+}
+TAX_TABLE_DIR = Path(__file__).resolve().parent / "irs_tables"
 
-    Requires Schedule D lines 15 and 16 evidence, and an explicit not-applicable
-    declaration for alternative worksheet triggers. Tax Table cases below
-    $100,000 ordinary taxable income are blocked rather than approximated.
+
+@lru_cache(maxsize=None)
+def tax_table(year: int) -> tuple[tuple[Decimal, Decimal, Decimal], ...]:
+    """(at least, less than, married-filing-jointly tax) rows of the year's IRS Tax Table."""
+    if year not in TAX_TABLES:
+        raise ValueError(f"No IRS Tax Table for tax year {year}")
+    name, checksum = TAX_TABLES[year]
+    raw = (TAX_TABLE_DIR / name).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != checksum:
+        raise ValueError(f"{name} does not match its recorded SHA-256 checksum")
+    rows = tuple((D(r["at_least"]), D(r["less_than"]), D(r["married_filing_jointly"]))
+                 for r in csv.DictReader(io.StringIO(raw.decode("utf-8"))))
+    if rows[0][0] != 0 or rows[-1][1] != D("100000") or any(a[1] != b[0] for a, b in zip(rows, rows[1:])):
+        raise ValueError(f"{name} does not cover $0 to $100,000 without gaps")
+    return rows
+
+
+def _tax_table_mfj(amount: Decimal, year: int) -> Decimal:
+    """IRS Tax Table, married filing jointly: the row with at least <= amount < less than."""
+    rows = tax_table(year)
+    if amount < 0 or amount >= rows[-1][1]:
+        raise ValueError("The IRS Tax Table covers taxable income from $0 to below $100,000")
+    low, high, tax = rows[bisect_right([r[0] for r in rows], amount) - 1]
+    assert low <= amount < high
+    return tax
+
+
+def _mfj_tax(amount: Decimal, year: int) -> Decimal:
+    """Tax on an amount as the QDCG worksheet lines 22 and 24 instruct: the Tax Table below
+    $100,000, the Tax Computation Worksheet at $100,000 or more."""
+    return _tax_table_mfj(amount, year) if amount < D("100000") else _mfj_tax_computation_worksheet(amount, year)
+
+
+def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
+    """Form 1040 line 16, tax on taxable income, MFJ, choosing the method as the line 16
+    instructions do (2024 and 2025 Instructions for Form 1040).
+
+    An explicit not-applicable declaration must say that no Schedule D Tax Worksheet trigger,
+    Form 2555, Schedule J election or other special method applies; otherwise the case blocks.
+    Then the Qualified Dividends and Capital Gain Tax Worksheet is used if line 3a is more than
+    zero or Schedule D lines 15 and 16 are both more than zero. If neither, the Tax Table (below
+    $100,000) or the Tax Computation Worksheet applies to line 15 directly. Inside the worksheet,
+    lines 22 and 24 use the same two methods.
     """
     taxable = v["out:1040:taxable-income"]
     qualified_dividends = v["out:1040:qualified-dividends"]
@@ -94,15 +145,13 @@ def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
     # A non-zero declaration means a Schedule D Tax Worksheet trigger or another special method applies.
     if v["src:evidence:line16-alternate-methods"] != 0:
         raise UnsupportedCase(LINE16_UNSUPPORTED)
-    # Supported path: positive Schedule D lines 15 and 16.
-    if schedule_d_15 <= 0 or schedule_d_16 <= 0:
-        raise UnsupportedCase(LINE16_UNSUPPORTED)
-    schedule_d_net_gain = min(schedule_d_15, schedule_d_16)
+    schedule_d_gains = schedule_d_15 > 0 and schedule_d_16 > 0
+    if qualified_dividends <= 0 and not schedule_d_gains:
+        return _mfj_tax(taxable, year)
+    # Worksheet line 3: "If either line 15 or line 16 is blank or a loss, enter -0-."
+    schedule_d_net_gain = min(schedule_d_15, schedule_d_16) if schedule_d_gains else D("0")
     preferential_income = qualified_dividends + schedule_d_net_gain
     ordinary_taxable_income = max(D("0"), taxable - preferential_income)
-    # Below $100,000 the IRS Tax Table applies; it is blocked rather than approximated.
-    if ordinary_taxable_income < D("100000") or taxable < D("100000"):
-        raise UnsupportedCase(LINE16_UNSUPPORTED)
 
     zero_rate_ceiling = D("94050") if year == 2024 else D("96700")
     twenty_rate_ceiling = D("583750") if year == 2024 else D("600050")
@@ -120,15 +169,23 @@ def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
     line_19 = line_9 + line_17
     line_20 = max(D("0"), line_10 - line_19)
     line_21 = line_20 * D("0.20")
-    line_22 = _mfj_tax_computation_worksheet(ordinary_taxable_income, year)
+    line_22 = _mfj_tax(ordinary_taxable_income, year)
     line_23 = line_18 + line_21 + line_22
-    line_24 = _mfj_tax_computation_worksheet(taxable, year)
+    line_24 = _mfj_tax(taxable, year)
     return min(_whole(line_23), line_24)
 
 
 def _schedule_b_line4(v: dict[str, Decimal]) -> Decimal:
-    """Schedule B line 4: line 2 (1099-INT box 1 total) minus line 3 (Form 8815 exclusion)."""
-    line2, line3 = v["src:1099int:box1"], v["src:evidence:schedule-b-line-3"]
+    """Schedule B line 4: line 2 minus line 3 (Form 8815 exclusion).
+
+    Line 2 is the line 1 subtotal (1099-INT boxes 1 and 3, plus other taxable interest) less the
+    amounts the instructions subtract below it (nominee, accrued interest, OID and ABP adjustments).
+    """
+    subtotal = _sum(v["src:1099int:box1"], v["src:1099int:box3"], v["src:evidence:schedule-b-line1-other"])
+    subtractions = v["src:evidence:schedule-b-line1-subtractions"]
+    if subtractions > subtotal:
+        raise UnsupportedCase("schedule-b-line1-subtractions-exceed-subtotal")
+    line2, line3 = subtotal - subtractions, v["src:evidence:schedule-b-line-3"]
     if line3 > line2:
         raise UnsupportedCase("schedule-b-line3-exceeds-line2")
     return line2 - line3
@@ -184,6 +241,50 @@ def _line37_amount_owed(v: dict[str, Decimal]) -> Decimal:
     return D("0")
 
 
+def _whole_count(v: dict[str, Decimal], key: str, line: str) -> Decimal:
+    """Schedule 8812 lines 4 and 6 count people; a fraction or a negative count blocks."""
+    count = v[key]
+    if count < 0 or count != count.to_integral_value():
+        raise UnsupportedCase(f"schedule-8812-line{line}-not-a-whole-count")
+    return count
+
+
+def _s8812_line10(v: dict[str, Decimal]) -> Decimal:
+    """Schedule 8812 line 10: line 3 minus line 9. If zero or less, 0; otherwise, if not a multiple
+    of $1,000, the next multiple of $1,000 ($425 -> $1,000; $1,025 -> $2,000)."""
+    excess = v["out:s8812:modified-agi"] - v["param:ctc-threshold-mfj"]
+    if excess <= 0:
+        return D("0")
+    return (excess / D("1000")).to_integral_value(rounding=ROUND_CEILING) * D("1000")
+
+
+def _s8812_line12(v: dict[str, Decimal]) -> Decimal:
+    """Schedule 8812 line 12: line 8 minus line 11 when line 8 is more; otherwise the form stops
+    ("No") and no child tax credit, credit for other dependents or ACTC can be taken."""
+    line8, line11 = v["out:s8812:credit-before-limit"], v["out:s8812:phaseout-reduction"]
+    return line8 - line11 if line8 > line11 else D("0")
+
+
+def _s8812_line14(v: dict[str, Decimal]) -> Decimal:
+    """Schedule 8812 line 14: the smaller of line 12 or line 13 (Credit Limit Worksheet A)."""
+    line13 = v["src:evidence:schedule-8812-line-13"]
+    if line13 < 0:
+        raise UnsupportedCase("schedule-8812-line13-negative")
+    return min(v["out:s8812:credit-after-phaseout"], line13)
+
+
+def _line28_actc(v: dict[str, Decimal]) -> Decimal:
+    """Form 1040 line 28 is Schedule 8812 line 27 (evidence). On every route through Parts II-A and
+    II-B, line 27 is at most line 17: the smaller of line 16a (line 12 minus line 14) and line 16b
+    (line 4 times $1,700). Evidence above that limit contradicts Part I, so it blocks."""
+    line27 = v["src:evidence:schedule-8812-line-27"]
+    line16a = v["out:s8812:credit-after-phaseout"] - v["out:s8812:ctc-odc"]
+    line16b = _whole_count(v, "src:evidence:schedule-8812-line-4", "4") * v["param:actc-per-child"]
+    if line27 < 0 or line27 > min(line16a, line16b):
+        raise UnsupportedCase("schedule-8812-line27-exceeds-line17-limit")
+    return line27
+
+
 def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
     agi_key = "out:1040:agi-repeated" if year == 2025 else "out:1040:agi"
 
@@ -207,7 +308,7 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
                                             v["out:1040:other-withholding"]),
         "estimated-payments": lambda v: v["src:evidence:1040-line-26"],
         "line27-eic": lambda v: v["src:evidence:eic"],
-        "line28-actc": lambda v: v["src:evidence:schedule-8812-line-27"],
+        "line28-actc": _line28_actc,
         "line29-aotc": lambda v: v["src:evidence:form-8863-line-8"],
         "line30-adoption": lambda v: v["src:evidence:form-8839-line-13"],
         "line31-schedule3": lambda v: v["src:evidence:schedule-3-line-15"],
@@ -248,7 +349,16 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
         "line16-tax": lambda v: _line16_tax(v, year),
         "line17-schedule2": lambda v: v["src:evidence:schedule-2-line-3"],
         "line18-tax-before-credits": lambda v: _sum(v["out:1040:income-tax"], v["out:1040:additional-tax"]),
-        "line19-child-credit": lambda v: v["src:evidence:schedule-8812-line-14"],
+        "s8812-line3": lambda v: v["out:1040:agi"] + v["src:evidence:schedule-8812-line-2d"],
+        "s8812-line5": lambda v: _whole_count(v, "src:evidence:schedule-8812-line-4", "4") * v["param:ctc-per-child"],
+        "s8812-line7": lambda v: _whole_count(v, "src:evidence:schedule-8812-line-6", "6") * v["param:odc-per-dependent"],
+        "s8812-line8": lambda v: _sum(v["out:s8812:child-credit-amount"], v["out:s8812:other-dependent-credit-amount"]),
+        "s8812-line10": _s8812_line10,
+        # Line 10 is a multiple of $1,000, so 5% of it is a whole multiple of $50.
+        "s8812-line11": lambda v: _whole(v["out:s8812:excess-over-threshold"] * D("0.05")),
+        "s8812-line12": _s8812_line12,
+        "s8812-line14": _s8812_line14,
+        "line19-child-credit": lambda v: v["out:s8812:ctc-odc"],
         "line20-schedule3": lambda v: v["src:evidence:schedule-3-line-8"],
         "line21-total-credits": lambda v: _sum(v["out:1040:child-dependent-credit"],
                                                v["out:1040:other-nonrefundable-credits"]),
@@ -476,6 +586,10 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
         "src:w2:box1": [120000, 80000],
         "src:w2:box2": [18000, 9000],
         "src:1099int:box1": [1200],
+        # Declared absent: no savings bond or Treasury interest, no other line 1 interest, nothing to subtract.
+        "src:1099int:box3": "not_applicable",
+        "src:evidence:schedule-b-line1-other": "not_applicable",
+        "src:evidence:schedule-b-line1-subtractions": "not_applicable",
         "src:1099div:box1a": [3000],
         "src:1099div:box1b": [2000],
         "src:1098:box1": [14000],
@@ -504,7 +618,11 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
         "src:evidence:estimated-tax-penalty": "not_applicable",
         "src:evidence:schedule-b-line-3": "not_applicable",
         "src:evidence:schedule-2-line-3": "not_applicable",
-        "src:evidence:schedule-8812-line-14": "not_applicable",
+        # No children or other dependents: Schedule 8812 Part I computes zero credits.
+        "src:evidence:schedule-8812-line-2d": "not_applicable",
+        "src:evidence:schedule-8812-line-4": "not_applicable",
+        "src:evidence:schedule-8812-line-6": "not_applicable",
+        "src:evidence:schedule-8812-line-13": "not_applicable",
         "src:evidence:schedule-3-line-8": "not_applicable",
         "src:evidence:schedule-2-line-21": "not_applicable",
     }

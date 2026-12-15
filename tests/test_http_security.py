@@ -237,10 +237,56 @@ def test_rate_limit_can_be_switched_off():
     {"DRAGDATA_RATE_LIMIT_PER_MINUTE": "fast"},
     {"DRAGDATA_RATE_LIMIT_PER_MINUTE": "60", "DRAGDATA_RATE_LIMIT_BURST": "0"},
     {"DRAGDATA_API_KEY_SHA256": "not-a-digest"},
+    # uvicorn would then take the client-written, left-most X-Forwarded-For entry as the client.
+    {"FORWARDED_ALLOW_IPS": "*"},
+    {"FORWARDED_ALLOW_IPS": "10.0.0.1, *"},
+    {"FORWARDED_ALLOW_IPS": "0.0.0.0/0"},
+    {"FORWARDED_ALLOW_IPS": "::/0"},
 ])
 def test_invalid_configuration_fails_at_startup(environ):
     with pytest.raises(ValueError):
         install_http_security(_routes_app(), environ)
+
+
+@pytest.mark.parametrize("value", ["", "127.0.0.1", "10.0.0.0/8, 172.16.0.0/12", "proxy.internal"])
+def test_specific_proxy_addresses_are_accepted(value):
+    install_http_security(_routes_app(), {"FORWARDED_ALLOW_IPS": value})
+
+
+def test_trusting_every_forwarder_is_allowed_only_without_the_rate_limit():
+    tiny = _routes_app()
+    install_http_security(tiny, {"DRAGDATA_RATE_LIMIT_PER_MINUTE": "0", "FORWARDED_ALLOW_IPS": "*"})
+    assert TestClient(tiny).get("/v2/years").status_code == 200
+
+
+def _spoofing_codes(app) -> list[int]:
+    client = TestClient(app)
+    return [client.get("/v2/years", headers={"x-forwarded-for": f"203.0.113.{i}"}).status_code
+            for i in range(4)]
+
+
+def _limited_app():
+    tiny = _routes_app()
+    install_http_security(tiny, {"DRAGDATA_RATE_LIMIT_PER_MINUTE": "60", "DRAGDATA_RATE_LIMIT_BURST": "2"})
+    return tiny
+
+
+def test_the_limiter_ignores_a_client_written_forwarded_for_header():
+    codes = _spoofing_codes(_limited_app())
+    assert codes[:2] == [200, 200] and 429 in codes[2:]
+
+
+def test_uvicorn_trusting_only_specific_proxies_ignores_the_spoofed_header():
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+    codes = _spoofing_codes(ProxyHeadersMiddleware(_limited_app(), trusted_hosts="127.0.0.1"))
+    assert 429 in codes
+
+
+def test_why_trusting_every_forwarder_is_refused():
+    """uvicorn with trusted_hosts="*" takes the client-written entry, so each request gets a new key."""
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+    codes = _spoofing_codes(ProxyHeadersMiddleware(_limited_app(), trusted_hosts="*"))
+    assert codes == [200, 200, 200, 200]
 
 
 # --- access-log redaction and UI supply chain ---------------------------------------

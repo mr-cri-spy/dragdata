@@ -18,48 +18,75 @@ Terminals: 2024 → ['out:1040:amount-owed', 'out:1040:refund']; 2025 → ['out:
 | arc_added | calc:agi-repeated->out:1040:agi-repeated | agi-repeated@2025 |
 | unchanged | calc:deduction->out:1040:deduction | deduction@2025 |
 | unchanged | calc:itemized-total->out:scha:total-itemized | itemized-total@2025 |
-| unchanged | calc:line16-tax->out:1040:income-tax | line16-tax@2025 |
+| **rule_changed** | calc:line16-tax->out:1040:income-tax | line16-tax@2024 → line16-tax@2025 (https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf) |
 | unchanged | calc:line18-tax-before-credits->out:1040:tax-before-credits | line18-tax-before-credits@2025 |
+| unchanged | calc:line19-child-credit->out:1040:child-dependent-credit | line19-child-credit@2025 |
+| unchanged | calc:line21-total-credits->out:1040:total-credits | line21-total-credits@2025 |
 | unchanged | calc:line22-tax-after-credits->out:1040:tax-after-credits | line22-tax-after-credits@2025 |
 | unchanged | calc:line24-total-tax->out:1040:total-tax | line24-total-tax@2025 |
+| unchanged | calc:line28-actc->out:1040:actc | line28-actc@2025 |
 | unchanged | calc:line34-overpaid->out:1040:overpaid | line34-overpaid@2025 |
 | unchanged | calc:line35a-refund->out:1040:refund | line35a-refund@2025 |
 | unchanged | calc:line36-applied->out:1040:applied-to-estimated-tax | line36-applied@2025 |
 | unchanged | calc:line37-amount-owed->out:1040:amount-owed | line37-amount-owed@2025 |
 | unchanged | calc:medical-deduction->out:scha:medical-deduction | medical-deduction@2025 |
 | layout_changed | calc:medical-floor->out:scha:medical-floor | medical-floor@2024 → medical-floor@2025 (https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf) |
+| **rule_changed** | calc:other-payments->out:1040:other-payments | other-payments@2024 → other-payments@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
+| unchanged | calc:s8812-line10->out:s8812:excess-over-threshold | s8812-line10@2025 |
+| unchanged | calc:s8812-line11->out:s8812:phaseout-reduction | s8812-line11@2025 |
+| unchanged | calc:s8812-line12->out:s8812:credit-after-phaseout | s8812-line12@2025 |
+| unchanged | calc:s8812-line14->out:s8812:ctc-odc | s8812-line14@2025 |
+| layout_changed | calc:s8812-line3->out:s8812:modified-agi | s8812-line3@2024 → s8812-line3@2025 (https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf) |
 | arc_added | calc:salt->out:scha:salt | salt@2025 |
 | layout_changed | calc:taxable-income->out:1040:taxable-income | taxable-income@2024 → taxable-income@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
 | **rule_changed** | calc:total-deductions->out:1040:total-deductions | total-deductions@2024 → total-deductions@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
 | layout_changed | calc:total-income->out:1040:total-income | total-income@2024 → total-income@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
+| unchanged | calc:total-payments->out:1040:total-payments | total-payments@2025 |
 | unchanged | calc:wages-1z->out:1040:wages-total | wages-1z@2025 |
 | unchanged | calc:wages->out:1040:wages | wages@2025 |
+| **rule_changed** | out:1040:actc->calc:other-payments | other-payments@2024 → other-payments@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
 | arc_added | out:1040:agi->calc:agi-repeated | agi-repeated@2025 |
 | arc_removed | out:1040:agi->calc:medical-floor | medical-floor@2024 |
+| layout_changed | out:1040:agi->calc:s8812-line3 | s8812-line3@2024 → s8812-line3@2025 (https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf) |
 | arc_removed | out:1040:agi->calc:taxable-income | taxable-income@2024 |
 | arc_added | out:1040:agi-repeated->calc:medical-floor | medical-floor@2025 |
 | arc_added | out:1040:agi-repeated->calc:salt | salt@2025 |
 | arc_added | out:1040:agi-repeated->calc:taxable-income | taxable-income@2025 |
 | unchanged | out:1040:applied-to-estimated-tax->calc:line35a-refund | line35a-refund@2025 |
+| unchanged | out:1040:child-dependent-credit->calc:line21-total-credits | line21-total-credits@2025 |
 | **rule_changed** | out:1040:deduction->calc:total-deductions | total-deductions@2024 → total-deductions@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
 | unchanged | out:1040:income-tax->calc:line18-tax-before-credits | line18-tax-before-credits@2025 |
+| unchanged | out:1040:other-payments->calc:total-payments | total-payments@2025 |
 | unchanged | out:1040:overpaid->calc:line35a-refund | line35a-refund@2025 |
 | unchanged | out:1040:overpaid->calc:line36-applied | line36-applied@2025 |
 | unchanged | out:1040:tax-after-credits->calc:line24-total-tax | line24-total-tax@2025 |
 | unchanged | out:1040:tax-before-credits->calc:line22-tax-after-credits | line22-tax-after-credits@2025 |
-| unchanged | out:1040:taxable-income->calc:line16-tax | line16-tax@2025 |
+| **rule_changed** | out:1040:taxable-income->calc:line16-tax | line16-tax@2024 → line16-tax@2025 (https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf) |
+| unchanged | out:1040:total-credits->calc:line22-tax-after-credits | line22-tax-after-credits@2025 |
 | layout_changed | out:1040:total-deductions->calc:taxable-income | taxable-income@2024 → taxable-income@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
 | unchanged | out:1040:total-income->calc:agi | agi@2025 |
+| unchanged | out:1040:total-payments->calc:line34-overpaid | line34-overpaid@2025 |
+| unchanged | out:1040:total-payments->calc:line37-amount-owed | line37-amount-owed@2025 |
 | unchanged | out:1040:total-tax->calc:line34-overpaid | line34-overpaid@2025 |
 | unchanged | out:1040:total-tax->calc:line37-amount-owed | line37-amount-owed@2025 |
 | unchanged | out:1040:wages->calc:wages-1z | wages-1z@2025 |
 | layout_changed | out:1040:wages-total->calc:total-income | total-income@2024 → total-income@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
+| unchanged | out:s8812:credit-after-phaseout->calc:line28-actc | line28-actc@2025 |
+| unchanged | out:s8812:credit-after-phaseout->calc:s8812-line14 | s8812-line14@2025 |
+| unchanged | out:s8812:ctc-odc->calc:line19-child-credit | line19-child-credit@2025 |
+| unchanged | out:s8812:ctc-odc->calc:line28-actc | line28-actc@2025 |
+| unchanged | out:s8812:excess-over-threshold->calc:s8812-line11 | s8812-line11@2025 |
+| unchanged | out:s8812:modified-agi->calc:s8812-line10 | s8812-line10@2025 |
+| unchanged | out:s8812:phaseout-reduction->calc:s8812-line12 | s8812-line12@2025 |
 | unchanged | out:scha:medical-deduction->calc:itemized-total | itemized-total@2025 |
 | unchanged | out:scha:medical-floor->calc:medical-deduction | medical-deduction@2025 |
 | arc_added | out:scha:salt->calc:itemized-total | itemized-total@2025 |
 | unchanged | out:scha:total-itemized->calc:deduction | deduction@2025 |
 | unchanged | src:w2:box1->calc:wages | wages@2025 |
+| node_property_changed | calc:line16-tax | formula: `Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1–25) if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, i1040gi 2024 pages 64-75, data sha256 bda93cb1437c) and the Tax Computation Worksheet at $100,000 or more` → `Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1–25) if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, i1040gi 2025 pages 68-79, data sha256 ca9211cb059a) and the Tax Computation Worksheet at $100,000 or more` |
 | node_property_changed | calc:medical-floor | formula: `0.075 * Form1040.line11` → `0.075 * Form1040.line11b` |
+| node_property_changed | calc:other-payments | formula: `line27 + line28 + line29 + line31` → `line27a + line28 + line29 + line30 + line31` |
+| node_property_changed | calc:s8812-line3 | formula: `Form1040.line11 + line2d` → `Form1040.line11a + line2d` |
 | node_property_changed | calc:taxable-income | formula: `max(0, line11 - line14)` → `max(0, line11b - line14)` |
 | node_property_changed | calc:total-deductions | formula: `line12 + line13` → `line12e + line13a + line13b` |
 | node_property_changed | calc:total-income | formula: `line1z + line2b + line3b + line4b + line5b + line6b + line7 + line8` → `line1z + line2b + line3b + line4b + line5b + line6b + line7a + line8` |
@@ -74,7 +101,7 @@ Terminals: 2024 → ['out:1040:amount-owed', 'out:1040:refund']; 2025 → ['out:
 |---|---|---|
 | unchanged | calc:deduction->out:1040:deduction | deduction@2025 |
 | unchanged | calc:itemized-total->out:scha:total-itemized | itemized-total@2025 |
-| unchanged | calc:line16-tax->out:1040:income-tax | line16-tax@2025 |
+| **rule_changed** | calc:line16-tax->out:1040:income-tax | line16-tax@2024 → line16-tax@2025 (https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf) |
 | unchanged | calc:line18-tax-before-credits->out:1040:tax-before-credits | line18-tax-before-credits@2025 |
 | unchanged | calc:line22-tax-after-credits->out:1040:tax-after-credits | line22-tax-after-credits@2025 |
 | unchanged | calc:line24-total-tax->out:1040:total-tax | line24-total-tax@2025 |
@@ -92,13 +119,14 @@ Terminals: 2024 → ['out:1040:amount-owed', 'out:1040:refund']; 2025 → ['out:
 | unchanged | out:1040:overpaid->calc:line36-applied | line36-applied@2025 |
 | unchanged | out:1040:tax-after-credits->calc:line24-total-tax | line24-total-tax@2025 |
 | unchanged | out:1040:tax-before-credits->calc:line22-tax-after-credits | line22-tax-after-credits@2025 |
-| unchanged | out:1040:taxable-income->calc:line16-tax | line16-tax@2025 |
+| **rule_changed** | out:1040:taxable-income->calc:line16-tax | line16-tax@2024 → line16-tax@2025 (https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf) |
 | layout_changed | out:1040:total-deductions->calc:taxable-income | taxable-income@2024 → taxable-income@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
 | unchanged | out:1040:total-tax->calc:line34-overpaid | line34-overpaid@2025 |
 | unchanged | out:1040:total-tax->calc:line37-amount-owed | line37-amount-owed@2025 |
 | unchanged | out:scha:salt->calc:itemized-total | itemized-total@2025 |
 | unchanged | out:scha:total-itemized->calc:deduction | deduction@2025 |
 | **rule_changed** | src:evidence:state-local-taxes->calc:salt | salt@2024 → salt@2025 (https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf) |
+| node_property_changed | calc:line16-tax | formula: `Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1–25) if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, i1040gi 2024 pages 64-75, data sha256 bda93cb1437c) and the Tax Computation Worksheet at $100,000 or more` → `Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1–25) if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, i1040gi 2025 pages 68-79, data sha256 ca9211cb059a) and the Tax Computation Worksheet at $100,000 or more` |
 | node_property_changed | calc:salt | formula: `min(line5d, 10000)` → `min(line5d, max(10000, 40000 - 0.30*max(0, Form1040.line11b + worksheet.line3e - 500000)))` |
 | node_property_changed | calc:taxable-income | formula: `max(0, line11 - line14)` → `max(0, line11b - line14)` |
 | node_property_changed | calc:total-deductions | formula: `line12 + line13` → `line12e + line13a + line13b` |
@@ -112,7 +140,7 @@ Terminals: 2024 → ['out:1040:amount-owed', 'out:1040:refund']; 2025 → ['out:
 |---|---|---|
 | unchanged | calc:deduction->out:1040:deduction | deduction@2025 |
 | unchanged | calc:itemized-total->out:scha:total-itemized | itemized-total@2025 |
-| unchanged | calc:line16-tax->out:1040:income-tax | line16-tax@2025 |
+| **rule_changed** | calc:line16-tax->out:1040:income-tax | line16-tax@2024 → line16-tax@2025 (https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf) |
 | unchanged | calc:line18-tax-before-credits->out:1040:tax-before-credits | line18-tax-before-credits@2025 |
 | unchanged | calc:line22-tax-after-credits->out:1040:tax-after-credits | line22-tax-after-credits@2025 |
 | unchanged | calc:line24-total-tax->out:1040:total-tax | line24-total-tax@2025 |
@@ -130,13 +158,14 @@ Terminals: 2024 → ['out:1040:amount-owed', 'out:1040:refund']; 2025 → ['out:
 | unchanged | out:1040:overpaid->calc:line36-applied | line36-applied@2025 |
 | unchanged | out:1040:tax-after-credits->calc:line24-total-tax | line24-total-tax@2025 |
 | unchanged | out:1040:tax-before-credits->calc:line22-tax-after-credits | line22-tax-after-credits@2025 |
-| unchanged | out:1040:taxable-income->calc:line16-tax | line16-tax@2025 |
+| **rule_changed** | out:1040:taxable-income->calc:line16-tax | line16-tax@2024 → line16-tax@2025 (https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf) |
 | layout_changed | out:1040:total-deductions->calc:taxable-income | taxable-income@2024 → taxable-income@2025 (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf) |
 | unchanged | out:1040:total-tax->calc:line34-overpaid | line34-overpaid@2025 |
 | unchanged | out:1040:total-tax->calc:line37-amount-owed | line37-amount-owed@2025 |
 | unchanged | out:scha:medical-deduction->calc:itemized-total | itemized-total@2025 |
 | unchanged | out:scha:total-itemized->calc:deduction | deduction@2025 |
 | unchanged | src:evidence:medical->calc:medical-deduction | medical-deduction@2025 |
+| node_property_changed | calc:line16-tax | formula: `Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1–25) if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, i1040gi 2024 pages 64-75, data sha256 bda93cb1437c) and the Tax Computation Worksheet at $100,000 or more` → `Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1–25) if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, i1040gi 2025 pages 68-79, data sha256 ca9211cb059a) and the Tax Computation Worksheet at $100,000 or more` |
 | node_property_changed | calc:taxable-income | formula: `max(0, line11 - line14)` → `max(0, line11b - line14)` |
 | node_property_changed | calc:total-deductions | formula: `line12 + line13` → `line12e + line13a + line13b` |
 | node_property_changed | out:1040:deduction | printed_line: `12` → `12e` |

@@ -45,6 +45,10 @@ def test_form1040_withholding_and_total_payments_vertical_slice(tax_year):
         # Line 32 is built from lines 27(a)-31; each comes from its own form or schedule.
         "src:evidence:eic": [1000],
         "src:evidence:schedule-8812-line-27": [1500],
+        # Line 27 must fit the form's line 17 limit: two qualifying children, and Credit Limit
+        # Worksheet A ($2,000) below line 12, so line 16a = line 12 - line 14 leaves room for $1,500.
+        "src:evidence:schedule-8812-line-4": [2],
+        "src:evidence:schedule-8812-line-13": [2000],
         "src:evidence:form-8863-line-8": [1000],
         "src:evidence:schedule-3-line-15": [1500],
     })
@@ -162,7 +166,9 @@ def test_form1040_lines17_through24_bridge_uses_schedule_evidence_and_exact_tota
     case = synthetic_case(tax_year)
     case["sources"].update({
         "src:evidence:schedule-2-line-3": [100],
-        "src:evidence:schedule-8812-line-14": [1000],
+        # Schedule 8812: two other dependents (line 7 = $1,000); line 13 does not limit it.
+        "src:evidence:schedule-8812-line-6": [1, 1],
+        "src:evidence:schedule-8812-line-13": [50000],
         "src:evidence:schedule-3-line-8": [500],
         "src:evidence:schedule-2-line-21": [2000],
     })
@@ -200,7 +206,8 @@ def test_missing_schedule_evidence_blocks_only_affected_form1040_tax_paths(tax_y
 @pytest.mark.parametrize("tax_year", [2024, 2025])
 def test_form1040_line22_floors_excess_credits_at_zero(tax_year):
     case = synthetic_case(tax_year)
-    case["sources"]["src:evidence:schedule-8812-line-14"] = [50000]
+    case["sources"]["src:evidence:schedule-8812-line-4"] = [2]
+    case["sources"]["src:evidence:schedule-8812-line-13"] = [50000]
     case["sources"]["src:evidence:schedule-3-line-8"] = [50000]
     result = run_case(case)
     assert _out(result, "out:1040:tax-after-credits")["value"] == "0"
@@ -228,23 +235,23 @@ def test_line16_blocks_when_an_alternate_tax_method_applies(tax_year):
     assert run["status"] == "BLOCKED"
 
 
-@pytest.mark.parametrize("tax_year", [2024, 2025])
-def test_line16_blocks_when_ordinary_income_requires_tax_table(tax_year):
+@pytest.mark.parametrize("tax_year, expected", [(2024, "6895"), (2025, "5322")])
+def test_line16_uses_the_irs_tax_table_when_ordinary_income_is_below_100000(tax_year, expected):
+    # Worked by hand in tests/test_irs_tax_table.py; this used to block before the Tax Table existed.
     case = synthetic_case(tax_year)
     case["sources"]["src:w2:box1"] = [60000, 40000]
     result = run_case(case)
-    assert _out(result, "out:1040:income-tax")["status"] == "BLOCKED"
-    run = next(item for item in result["runs"] if item["calc_id"] == "line16-tax")
-    assert "unsupported:line16-case-outside-supported-worksheet" in run["blocked_by"]
+    assert _out(result, "out:1040:income-tax") == {"printed_line": "16", "value": expected, "status": "COMPUTED"}
 
 
 
-@pytest.mark.parametrize("tax_year", [2024, 2025])
-def test_line16_blocks_when_schedule_d_lines_are_not_positive(tax_year):
+@pytest.mark.parametrize("tax_year, expected", [(2024, "27479"), (2025, "24341")])
+def test_line16_worksheet_line3_is_zero_when_schedule_d_lines_are_not_positive(tax_year, expected):
+    # Qualified dividends ($2,000) still call for the QDCG worksheet; its line 3 is 0 because
+    # "either line 15 or line 16 is blank or a loss". This used to block. Worked by hand in
+    # tests/test_line16_method_selection.py.
     case = synthetic_case(tax_year)
     case["sources"]["src:evidence:schedule-d-line15"] = [0]
     case["sources"]["src:evidence:capital-gain"] = [0]
     result = run_case(case)
-    assert _out(result, "out:1040:income-tax")["status"] == "BLOCKED"
-    run = next(item for item in result["runs"] if item["calc_id"] == "line16-tax")
-    assert "unsupported:line16-case-outside-supported-worksheet" in run["blocked_by"]
+    assert _out(result, "out:1040:income-tax") == {"printed_line": "16", "value": expected, "status": "COMPUTED"}

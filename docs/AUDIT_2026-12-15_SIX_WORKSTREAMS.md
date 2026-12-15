@@ -40,10 +40,10 @@ There are no critical defects in the synthetic demonstrator. **Using real data o
 | D-11 | Medium | The app's pages render rows with `innerHTML` and had **no Content-Security-Policy**. | `http_security.py` exempted HTML | IMPLEMENTED #90 — hash-based CSP, browser-checked |
 | D-12 | Medium | **Documentation contradicted the code**: <ul><li>"licence: none" (Apache-2.0 since #78);</li><li>STATUS listed merged PRs as awaiting review;</li><li>the Foundry checklist's row counts, "three expected warnings" and lineage endpoint (`taxable-income`, actually lines 34–37) were wrong;</li><li>the formula text for line 26 read "Schedule3? no; …".</li></ul> | This audit | IMPLEMENTED #88, #89 and this PR |
 | D-13 | Medium | **The rate limiter keys on the ASGI client address.** Behind Render and Cloudflare, that is the proxy, so once the hardened build is deployed all visitors share one bucket. | `RateLimitMiddleware`; hosted `server: cloudflare` | OPEN — section 3 |
-| D-14 | Medium | **Schedule B line 2 counts only 1099-INT box 1**; box 3 interest and other Schedule B line 1 interest are not modelled. | Catalogue, now documented in the boundary notes | OPEN |
+| D-14 | Medium | **Schedule B line 2 counts only 1099-INT box 1**; box 3 interest and other Schedule B line 1 interest are not modelled. | Catalogue, now documented in the boundary notes | IMPLEMENTED after this audit (branch `feat/schedule-b-line1-interest`): box 3, other line 1 interest and line 1 subtractions are evidence gates; read from the 2024/2025 Schedule B instructions and Form 1099-INT box text |
 | D-15 | Medium | **47 HIGH OS findings with no published fix** in `python:3.11-slim`; 0 fixable HIGH/CRITICAL. | Trivy in CI run 49480978487 | BLOCKED — owner risk decision |
-| D-16 | Low | **`generate_calculation_catalogue.py` ignores its arguments**: `--help` rewrites the file. | Observed in this audit | OPEN — section 3 |
-| D-17 | Low | **Some source dates and printed lines are not re-verified**: Schedule 2 and 3 publication dates; 2024 Schedule A and B printed lines are `candidate`. | Catalogue `SRC` | NOT VERIFIED |
+| D-16 | Low | **`generate_calculation_catalogue.py` ignores its arguments**: `--help` rewrites the file. | Observed in this audit | IMPLEMENTED after this audit (branch `fix/catalogue-generator-cli`): `argparse`, `--check`; tests in `tests/test_calculation_catalogue_cli.py` |
+| D-17 | Low | **Some source dates and printed lines are not re-verified**: Schedule 2 and 3 publication dates; 2024 Schedule A and B printed lines are `candidate`. | Catalogue `SRC` | IMPLEMENTED after this audit (branch `docs/verify-schedule-sources`): the PDFs were read; Schedule A/B lines are now `verified_irs_form`; `is2_2024` corrected to the file's date. See `SOURCE_VERIFICATION_2026-12-15.md` |
 | D-18 | Low (UI, hosted build only) | **A network failure leaves stale counts on the hosted page**, with an uncaught `TypeError` in `loadGraph`. | Section 5 | Fixed on `main` by #76; needs redeploy |
 
 ## 3. Code changes: done and recommended
@@ -62,13 +62,13 @@ There are no critical defects in the synthetic demonstrator. **Using real data o
 
 **Recommended next:**
 
-- **D-13 rate limiter:** In `src/dragdata/http_security.py`, add `DRAGDATA_CLIENT_IP_HEADER` (for example `CF-Connecting-IP`), honoured only when set. Use it as the bucket key, fall back to the ASGI client and test both. First, the owner should confirm that Render's edge always overwrites that header, otherwise clients can spoof their bucket.
+- **D-13 rate limiter:** *(Partly addressed after this audit on branch `security/forwarded-allow-ips-guard`: the app refuses `FORWARDED_ALLOW_IPS=*` or a `/0` network while the rate limit is on, and `SECURITY_PRIVACY.md` documents the safe set-up. Keying on real client addresses still needs the owner to confirm Render's proxy chain.)* In `src/dragdata/http_security.py`, add `DRAGDATA_CLIENT_IP_HEADER` (for example `CF-Connecting-IP`), honoured only when set. Use it as the bucket key, fall back to the ASGI client and test both. First, the owner should confirm that Render's edge always overwrites that header, otherwise clients can spoof their bucket.
 - **D-14 Schedule B:**
   - Add `src:1099int:box3` and Schedule B line 1 "other interest" evidence in `tax_catalog.py`. The formula becomes line 2 = box 1 + box 3 + other.
   - Read the 2024 and 2025 Schedule B instructions first.
 - **D-16 catalogue generator:** Give `scripts/generate_calculation_catalogue.py` an `argparse` interface with `--check`, as `generate_tax_docs.py` has. CI's tests already compare the catalogue.
-- **Line 16 below $100,000:** Implement the IRS Tax Table rule. It currently blocks.
-- **Schedule 8812 Part I:** The 2024 and 2025 forms were read for this audit. Lines 1–12 are fully form-defined:
+- **Line 16 below $100,000:** Implement the IRS Tax Table rule. It currently blocks. *(Implemented after this audit on branch `feat/irs-tax-table-line16`. The tables are extracted from the 2024 and 2025 instructions, and every row is checked against the rate schedules.)*
+- **Schedule 8812 Part I:** *(Implemented after this audit on branch `feat/schedule-8812-part-i`. Both forms were re-read from the original IRS PDFs, including the 2024 line 10 rounding rule.)* The 2024 and 2025 forms were read for this audit. Lines 1–12 are fully form-defined:
   - $2,000 per child (2024) or $2,200 (2025);
   - $500 per other dependant;
   - a $400,000 MFJ threshold;

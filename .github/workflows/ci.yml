@@ -87,6 +87,8 @@ jobs:
             -d '{"data_classification":"SYNTHETIC","tax_year":2025,"documents":[{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box1","amount":120000}]}' \
             | grep -q '"out:1040:wages"'
           test "$(docker exec dragdata id -u)" = "10001"
+          # The IRS Tax Table data ships in the image and matches its recorded checksums.
+          test "$(docker exec dragdata python -c 'from dragdata.calc_engine import tax_table; print(len(tax_table(2024)) + len(tax_table(2025)))')" = "4124"
       - name: Wait for the Dockerfile HEALTHCHECK to report healthy
         run: |
           for attempt in $(seq 1 20); do
@@ -97,6 +99,12 @@ jobs:
           done
           docker logs dragdata
           exit 1
+      - name: Run the hosted acceptance checks against the container
+        # The same checks the owner runs against the hosted demo, here against this commit's image.
+        # The rate-limit burst is safe on CI's own container; it is off by default for the public demo.
+        run: |
+          python3 scripts/hosted_acceptance.py --base http://127.0.0.1:8000 \
+            --expect-commit "${{ github.sha }}" --rate-limit-burst 80 | tee /tmp/hosted-acceptance-ci.json
       - name: Inventory image packages and audit its Python packages
         run: |
           mkdir -p /tmp/image-inventory

@@ -9,13 +9,17 @@ Verified changes encoded here (see docs/IRS_SOURCE_REGISTER.md):
 * Standard deduction, MFJ: $29,200 (2024) -> $31,500 (2025).
 * SALT limit (Schedule A line 5e): $10,000 (2024) -> $40,000 reduced by 30% of
   line-11b AGI over $500,000, floor $10,000 (2025).
+* Child tax credit per qualifying child (Schedule 8812 line 5): $2,000 (2024) ->
+  $2,200 (2025).
 * Form 1040 line identities: AGI line 11 -> 11a/11b; deduction line 12 -> 12e;
   capital gain line 7 -> 7a; QBI deduction line 13 -> 13a (2025) -> 13b (2026);
   Schedule 1-A deductions: none (2024) -> line 13b (2025) -> line 13a (2026).
 
 Verified as unchanged: W-2 box 1 -> line 1a, W-2 box 2 -> line 25a, taxable
 interest line 2b, dividends lines 3a/3b, line 8, line 9, line 10, line 23,
-the 7.5% medical-expense AGI floor.
+the 7.5% medical-expense AGI floor, and on Schedule 8812: $500 per other dependent,
+the $400,000 MFJ threshold, rounding the excess up to $1,000 and taking 5% of it, and
+the $1,700 per-child limit on the additional child tax credit (line 16b).
 """
 from __future__ import annotations
 
@@ -38,22 +42,28 @@ SRC = {
     "f1040_2024": ("https://www.irs.gov/pub/irs-prior/f1040--2024.pdf", "Form 1040 (2024)", "2024"),
     "f1040_2025": ("https://www.irs.gov/pub/irs-prior/f1040--2025.pdf", "Form 1040 (2025)", "2025"),
     "f1040_2026": ("https://www.irs.gov/pub/irs-pdf/f1040.pdf", "Form 1040 (2026)", "2026"),
-    "i1040_2024": ("https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf", "Instructions for Form 1040 (2024)", "2024-12"),
-    "i1040_2025": ("https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf", "Instructions for Form 1040 (2025)", "2025"),
+    "i1040_2024": ("https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf", "Instructions for Form 1040 (2024)", "2025-01-03"),
+    "i1040_2025": ("https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf", "Instructions for Form 1040 (2025)", "2026-02-26"),
     "isca_2024": ("https://www.irs.gov/pub/irs-prior/i1040sca--2024.pdf", "Instructions for Schedule A (2024)", "2024-12-16"),
     "isca_2025": ("https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf", "Instructions for Schedule A (2025)", "2025"),
-    "isb_2024": ("https://www.irs.gov/pub/irs-prior/f1040sb--2024.pdf", "Schedule B (2024)", "2024"),
-    "isb_2025": ("https://www.irs.gov/pub/irs-prior/f1040sb--2025.pdf", "Schedule B (2025)", "2025"),
+    "isb_2024": ("https://www.irs.gov/pub/irs-prior/f1040sb--2024.pdf", "Schedule B (2024)", "2024-10-24"),
+    "isb_2025": ("https://www.irs.gov/pub/irs-prior/f1040sb--2025.pdf", "Schedule B (2025)", "2025-11-03"),
+    "fsa_2024": ("https://www.irs.gov/pub/irs-prior/f1040sa--2024.pdf", "Schedule A (2024)", "2024-12-06"),
+    "fsa_2025": ("https://www.irs.gov/pub/irs-prior/f1040sa--2025.pdf", "Schedule A (2025)", "2025-12-18"),
+    "isbi_2024": ("https://www.irs.gov/pub/irs-prior/i1040sb--2024.pdf", "Instructions for Schedule B (2024)", "2024"),
+    "isbi_2025": ("https://www.irs.gov/pub/irs-prior/i1040sb--2025.pdf", "Instructions for Schedule B (2025)", "2025"),
+    "f1099int_2024": ("https://www.irs.gov/pub/irs-prior/f1099int--2024.pdf", "Form 1099-INT (Rev. January 2024)",
+                      "2024-01-16"),
     "isd_2024": ("https://www.irs.gov/pub/irs-prior/i1040sd--2024.pdf", "Instructions for Schedule D (2024)", "2024"),
     "isd_2025": ("https://www.irs.gov/pub/irs-prior/i1040sd--2025.pdf", "Instructions for Schedule D (2025)", "2025"),
     "i8995_2024": ("https://www.irs.gov/pub/irs-prior/i8995--2024.pdf", "Instructions for Form 8995 (2024)", "2024"),
     "i8995_2025": ("https://www.irs.gov/pub/irs-prior/i8995--2025.pdf", "Instructions for Form 8995 (2025)", "2025"),
-    "is2_2024": ("https://www.irs.gov/pub/irs-prior/f1040s2--2024.pdf", "Schedule 2 (2024)", "2024-12-31"),
+    "is2_2024": ("https://www.irs.gov/pub/irs-prior/f1040s2--2024.pdf", "Schedule 2 (2024)", "2024-12-27"),
     "is2_2025": ("https://www.irs.gov/pub/irs-prior/f1040s2--2025.pdf", "Schedule 2 (2025)", "2026-01-02"),
     "is3_2024": ("https://www.irs.gov/pub/irs-prior/f1040s3--2024.pdf", "Schedule 3 (2024)", "2024-12-06"),
     "is3_2025": ("https://www.irs.gov/pub/irs-prior/f1040s3--2025.pdf", "Schedule 3 (2025)", "2026-01-02"),
-    "i8812_2024": ("https://www.irs.gov/pub/irs-prior/f1040s8--2024.pdf", "Schedule 8812 (2024)", "2024"),
-    "i8812_2025": ("https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf", "Schedule 8812 (2025)", "2025"),
+    "i8812_2024": ("https://www.irs.gov/pub/irs-prior/f1040s8--2024.pdf", "Schedule 8812 (2024)", "2024-10-31"),
+    "i8812_2025": ("https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf", "Schedule 8812 (2025)", "2025-12-19"),
     "w2": ("https://www.irs.gov/forms-pubs/about-form-w-2", "About Form W-2", None),
     "1099int": ("https://www.irs.gov/forms-pubs/about-form-1099-int", "About Form 1099-INT", None),
     "1099div": ("https://www.irs.gov/forms-pubs/about-form-1099-div", "About Form 1099-DIV", None),
@@ -124,6 +134,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
     ]
     for nid, label, src in src_fields:
         b.node(nid, "TaxField", label, BOTH, src, VS.VERIFIED_IRS_FORM, role="FROM_Account")
+    # Form 1099-INT recipient instructions: box 3 "is not included in box 1".
+    b.node("src:1099int:box3", "TaxField",
+           "1099-INT box 3 — Interest on U.S. savings bonds and Treasury obligations (not included in box 1)",
+           BOTH, "f1099int_2024", VS.VERIFIED_IRS_FORM, role="FROM_Account")
     evidence = [
         ("src:evidence:state-local-taxes", "State and local tax payment evidence (property tax statement, state withholding)"),
         ("src:evidence:medical", "Qualified, unreimbursed medical and dental expense evidence"),
@@ -154,7 +168,6 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("src:evidence:1040-line-36", "Form 1040 line 36 — part of the overpayment applied to next year's estimated "
                                       "tax (the taxpayer's election)"),
         ("src:evidence:schedule-2-line-3", "Schedule 2 line 3 — additional tax and alternative minimum tax (evidence total to Form 1040 line 17)"),
-        ("src:evidence:schedule-8812-line-14", "Schedule 8812 line 14 — child tax credit and credit for other dependents (evidence total to Form 1040 line 19)"),
         ("src:evidence:schedule-3-line-8", "Schedule 3 line 8 — nonrefundable credits (evidence total to Form 1040 line 20)"),
         ("src:evidence:schedule-2-line-21", "Schedule 2 line 21 — total other taxes (evidence total to Form 1040 line 23)"),
     ]
@@ -177,14 +190,37 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         b.per_year("src:evidence:schedule-8812-line-27", "Evidence",
                    "Schedule 8812 line 27 — additional child tax credit (evidence total to Form 1040 line 28)",
                    y, f"i8812_{y}", VS.VERIFIED_IRS_FORM, role="FROM_Account")
+        # Schedule 8812 Part I inputs, read from each year's form. Lines 4 and 6 are counts of
+        # people, not dollars. Line 13 comes from Credit Limit Worksheet A, which is not calculated.
+        for nid, label in (
+            ("src:evidence:schedule-8812-line-2d", "Schedule 8812 line 2d — excluded Puerto Rico income, Form 2555 "
+                                                   "lines 45 and 50, and Form 4563 line 15 (evidence total)"),
+            ("src:evidence:schedule-8812-line-4", "Schedule 8812 line 4 — number of qualifying children under age 17 "
+                                                  "with the required social security number (a count, not dollars)"),
+            ("src:evidence:schedule-8812-line-6", "Schedule 8812 line 6 — number of other dependents (a count, not "
+                                                  "dollars; nobody counted on line 4)"),
+            ("src:evidence:schedule-8812-line-13", "Schedule 8812 line 13 — amount from Credit Limit Worksheet A "
+                                                   "(evidence; the worksheet is not calculated)"),
+        ):
+            b.per_year(nid, "Evidence", label, y, f"i8812_{y}", VS.VERIFIED_IRS_FORM, role="FROM_Account")
         # Line 38 and its effect on lines 34-37 are defined in the Form 1040 instructions.
         b.per_year("src:evidence:estimated-tax-penalty", "Evidence",
                    "Form 1040 line 38 — estimated tax penalty figured on Form 2210 or 2210-F",
                    y, f"i1040_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
-        # Schedule B line 3 (Form 8815). Not re-read this release, so it stays a candidate.
+        # Schedule B line 1 beyond 1099-INT boxes 1 and 3, and the amounts the instructions have
+        # subtracted below the line 1 subtotal (Instructions for Schedule B, line 1).
+        b.per_year("src:evidence:schedule-b-line1-other", "Evidence",
+                   "Schedule B line 1 — other taxable interest not in 1099-INT box 1 or 3 (Form 1099-OID, "
+                   "seller-financed mortgage interest, includible accrued market discount; evidence total)",
+                   y, f"isbi_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        b.per_year("src:evidence:schedule-b-line1-subtractions", "Evidence",
+                   "Schedule B line 1 — amounts subtracted below the line 1 subtotal (Nominee Distribution, "
+                   "Accrued Interest, OID Adjustment, ABP Adjustment; evidence total)",
+                   y, f"isbi_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        # Schedule B line 3 (Form 8815), read on each year's form.
         b.per_year("src:evidence:schedule-b-line-3", "Evidence",
                    "Schedule B line 3 — excludable interest on series EE and I U.S. savings bonds (Form 8815)",
-                   y, f"isb_{y}", VS.CANDIDATE, role="FROM_Account")
+                   y, f"isb_{y}", VS.VERIFIED_IRS_FORM, role="FROM_Account")
     # 2025-only inputs: the refundable adoption credit line and the SALT worksheet's
     # additions to Form 1040 line 11b (2025 Instructions for Schedule A, line 5e worksheet lines 3a-3e).
     b.per_year("src:evidence:form-8839-line-13", "Evidence",
@@ -205,6 +241,19 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
     b.per_year("param:salt-limit", "TaxRule", "SALT deduction limit (Schedule A line 5e)", Y25, "isca_2025",
                VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=40000,
                formula="min(line_5d, max(10000, 40000 - 0.30*max(0, agi_11b - 500000))) if line_5d > 10000")
+    for y in BOTH:  # Schedule 8812 amounts, from each year's form (lines 5, 7, 9 and 16b)
+        src8812 = f"i8812_{y}"
+        b.per_year("param:ctc-per-child", "TaxRule", "Child tax credit per qualifying child (Schedule 8812 line 5)",
+                   y, src8812, VS.VERIFIED_IRS_FORM, parameter_value=2000 if y == Y24 else 2200,
+                   formula=f"line4 * {2000 if y == Y24 else 2200}")
+        b.per_year("param:odc-per-dependent", "TaxRule", "Credit per other dependent (Schedule 8812 line 7)",
+                   y, src8812, VS.VERIFIED_IRS_FORM, parameter_value=500, formula="line6 * 500")
+        b.per_year("param:ctc-threshold-mfj", "TaxRule",
+                   "Schedule 8812 line 9 — modified AGI threshold, married filing jointly",
+                   y, src8812, VS.VERIFIED_IRS_FORM, parameter_value=400000)
+        b.per_year("param:actc-per-child", "TaxRule",
+                   "Additional child tax credit limit per qualifying child (Schedule 8812 line 16b)",
+                   y, src8812, VS.VERIFIED_IRS_FORM, parameter_value=1700, formula="line4 * 1700")
     for y, key in ((Y24, "isca_2024"), (Y25, "isca_2025")):  # each year cites its own instructions
         b.per_year("param:medical-floor-rate", "TaxRule", "Medical expense floor (% of AGI)", y, key,
                    VS.VERIFIED_IRS_INSTRUCTIONS, parameter_value=0.075, formula="0.075 * AGI")
@@ -262,15 +311,28 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("out:scha:total-itemized", "Schedule A — Total itemized deductions", {Y24: "17", Y25: "17"}),
         ("out:schb:total-interest", "Schedule B — Taxable interest", {Y24: "4", Y25: "4"}),
         ("out:schb:total-dividends", "Schedule B — Ordinary dividends", {Y24: "6", Y25: "6"}),
+        ("out:s8812:modified-agi", "Schedule 8812 — Modified AGI (line 1 plus line 2d)", {Y24: "3", Y25: "3"}),
+        ("out:s8812:child-credit-amount", "Schedule 8812 — Qualifying children times the per-child amount",
+         {Y24: "5", Y25: "5"}),
+        ("out:s8812:other-dependent-credit-amount", "Schedule 8812 — Other dependents times $500", {Y24: "7", Y25: "7"}),
+        ("out:s8812:credit-before-limit", "Schedule 8812 — Add lines 5 and 7", {Y24: "8", Y25: "8"}),
+        ("out:s8812:excess-over-threshold", "Schedule 8812 — Modified AGI over the threshold, rounded up to $1,000",
+         {Y24: "10", Y25: "10"}),
+        ("out:s8812:phaseout-reduction", "Schedule 8812 — 5% of line 10", {Y24: "11", Y25: "11"}),
+        ("out:s8812:credit-after-phaseout", "Schedule 8812 — Line 8 minus line 11, if more than zero",
+         {Y24: "12", Y25: "12"}),
+        ("out:s8812:ctc-odc", "Schedule 8812 — Child tax credit and credit for other dependents", {Y24: "14", Y25: "14"}),
     ]
+    forms = {":scha:": "Schedule A", ":schb:": "Schedule B", ":s8812:": "Schedule 8812"}
     for nid, label, lines in out:
-        form = "Schedule A" if ":scha:" in nid else "Schedule B" if ":schb:" in nid else "Form 1040"
+        form = next((f for k, f in forms.items() if k in nid), "Form 1040")
         for y, line in lines.items():
             key = "f1040_2024" if y == Y24 else "f1040_2025"
-            status = VS.VERIFIED_IRS_FORM if form == "Form 1040" else VS.VERIFIED_IRS_INSTRUCTIONS
-            if form != "Form 1040" and y == Y24:
-                status = VS.CANDIDATE  # printed line identity not re-read for 2024 schedules
-            b.per_year(nid, "OutputField", label, y, key, status, form=form, printed_line=line, role="TO_Account")
+            if form != "Form 1040":
+                # Printed lines read on each year's own schedule (2026-12-15 source verification).
+                key = {"Schedule A": f"fsa_{y}", "Schedule B": f"isb_{y}", "Schedule 8812": f"i8812_{y}"}[form]
+            b.per_year(nid, "OutputField", label, y, key, VS.VERIFIED_IRS_FORM, form=form, printed_line=line,
+                       role="TO_Account")
     # 2026 layout: printed-line identity only, to demonstrate "same label, different meaning".
     b.per_year("out:1040:qbi-deduction", "OutputField", "Form 1040 — Qualified business income deduction", Y26,
                "f1040_2026", VS.VERIFIED_IRS_FORM, form="Form 1040", printed_line="13b", role="TO_Account",
@@ -321,8 +383,12 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         # Lines 27-31 carry amounts from their own forms and schedules, which are not calculated here.
         calc("line27-eic", f"Form 1040 line {L('27', '27a')} — earned income credit (evidence total)", y,
              "EIC evidence total", ("src:evidence:eic",), "out:1040:eic", f1040, VS.VERIFIED_IRS_FORM)
+        # Line 27 is evidence (Parts II-A to II-C are not calculated). Every route to line 27 on the
+        # form is limited by line 17, the smaller of line 16a (line 12 - line 14) and 16b (line 4 * 1700).
         calc("line28-actc", "Form 1040 line 28 — additional child tax credit from Schedule 8812 line 27", y,
-             "Schedule8812.line27", ("src:evidence:schedule-8812-line-27",), "out:1040:actc",
+             "Schedule8812.line27; blocks if it exceeds line17 = min(line12 - line14, line4 * 1700)",
+             ("src:evidence:schedule-8812-line-27", "out:s8812:credit-after-phaseout", "out:s8812:ctc-odc",
+              "src:evidence:schedule-8812-line-4", "param:actc-per-child"), "out:1040:actc",
              f"i8812_{y}", VS.VERIFIED_IRS_FORM)
         calc("line29-aotc", "Form 1040 line 29 — American opportunity credit from Form 8863 line 8", y,
              "Form8863.line8", ("src:evidence:form-8863-line-8",), "out:1040:aotc", f1040, VS.VERIFIED_IRS_FORM)
@@ -364,10 +430,18 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              "line24 - line33 + line38 if line24 > line33 else 0",
              ("out:1040:total-tax", "out:1040:total-payments", "out:1040:estimated-tax-penalty"),
              "out:1040:amount-owed", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
-        calc("schb-interest", "Schedule B total taxable interest", y, "line2 - line3 (line2 = sum(1099INT.box1))",
-             ("src:1099int:box1", "src:evidence:schedule-b-line-3"), "out:schb:total-interest", isb, VS.CANDIDATE)
+        # Line 1 is "all of your taxable interest", savings bond interest included (Instructions for
+        # Schedule B, line 1); 1099-INT box 3 is not included in box 1 (Form 1099-INT).
+        calc("schb-interest", "Schedule B line 4 — taxable interest", y,
+             "line4 = line2 - line3; line2 = sum(1099INT.box1) + sum(1099INT.box3) + other line 1 interest "
+             "- subtractions below the line 1 subtotal",
+             ("src:1099int:box1", "src:1099int:box3", "src:evidence:schedule-b-line1-other",
+              "src:evidence:schedule-b-line1-subtractions", "src:evidence:schedule-b-line-3"),
+             "out:schb:total-interest", f"isbi_{y}", VS.VERIFIED_IRS_INSTRUCTIONS)
+        # Line 6 adds line 5; the form's Part II note says to enter the ordinary dividends shown on
+        # Form 1099-DIV (box 1a).
         calc("schb-dividends", "Schedule B total ordinary dividends", y, "sum(1099DIV.box1a)",
-             ("src:1099div:box1a",), "out:schb:total-dividends", isb, VS.CANDIDATE)
+             ("src:1099div:box1a",), "out:schb:total-dividends", isb, VS.VERIFIED_IRS_FORM)
         calc("qualified-dividends", "Qualified dividends to Form 1040 line 3a", y, "sum(1099DIV.box1b)",
              ("src:1099div:box1b",), "out:1040:qualified-dividends", i1040, VS.CANDIDATE)
         calc("capital-gain", f"Schedule D net gain to Form 1040 line {L('7', '7a')}", y, "ScheduleD.line16 (a loss blocks: the Schedule D line 21 limit is not modelled)",
@@ -433,8 +507,12 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         calc("taxable-income", "Taxable income (line 15)", y,
              f"max(0, line{L('11', '11b')} - line14)", (agi_ref, "out:1040:total-deductions"),
              "out:1040:taxable-income", "f1040_2024" if y == Y24 else "f1040_2025", VS.VERIFIED_IRS_FORM)
-        calc("line16-tax", "Form 1040 line 16 — Qualified Dividends and Capital Gain Tax Worksheet (MFJ supported path)", y,
-             "IRS Qualified Dividends and Capital Gain Tax Worksheet lines 1–25 for positive Schedule D lines 15 and 16; Tax Computation Worksheet for lines 22 and 24 when each amount is at least $100,000",
+        calc("line16-tax", "Form 1040 line 16 — tax on taxable income (Tax Table, Tax Computation Worksheet or QDCG Worksheet; MFJ)", y,
+             "Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1–25) "
+             "if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a "
+             "loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, "
+             f"{L('i1040gi 2024 pages 64-75, data sha256 bda93cb1437c', 'i1040gi 2025 pages 68-79, data sha256 ca9211cb059a')}) "
+             "and the Tax Computation Worksheet at $100,000 or more",
              ("out:1040:taxable-income", "out:1040:qualified-dividends", "src:evidence:schedule-d-line15", "src:evidence:capital-gain", "src:evidence:line16-alternate-methods"),
              "out:1040:income-tax", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
 
@@ -447,8 +525,39 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         calc("line18-tax-before-credits", "Form 1040 line 18 — add lines 16 and 17", y,
              "line16 + line17", ("out:1040:income-tax", "out:1040:additional-tax"),
              "out:1040:tax-before-credits", f1040, VS.VERIFIED_IRS_FORM)
-        calc("line19-child-credit", "Form 1040 line 19 — Schedule 8812 line 14 evidence total", y,
-             "Schedule8812.line14", ("src:evidence:schedule-8812-line-14",),
+        # Schedule 8812 Part I (lines 1-14), from each year's form. MFJ only (line 9: $400,000).
+        calc("s8812-line3", "Schedule 8812 line 3 — Form 1040 line "
+             f"{L('11', '11a')} plus line 2d", y, f"Form1040.line{L('11', '11a')} + line2d",
+             ("out:1040:agi", "src:evidence:schedule-8812-line-2d"), "out:s8812:modified-agi",
+             s8812, VS.VERIFIED_IRS_FORM)
+        calc("s8812-line5", "Schedule 8812 line 5 — qualifying children times the per-child amount", y,
+             f"line4 * {L('2000', '2200')} (line4 must be a whole number)",
+             ("src:evidence:schedule-8812-line-4", "param:ctc-per-child"), "out:s8812:child-credit-amount",
+             s8812, VS.VERIFIED_IRS_FORM)
+        calc("s8812-line7", "Schedule 8812 line 7 — other dependents times $500", y,
+             "line6 * 500 (line6 must be a whole number)",
+             ("src:evidence:schedule-8812-line-6", "param:odc-per-dependent"),
+             "out:s8812:other-dependent-credit-amount", s8812, VS.VERIFIED_IRS_FORM)
+        calc("s8812-line8", "Schedule 8812 line 8 — add lines 5 and 7", y, "line5 + line7",
+             ("out:s8812:child-credit-amount", "out:s8812:other-dependent-credit-amount"),
+             "out:s8812:credit-before-limit", s8812, VS.VERIFIED_IRS_FORM)
+        calc("s8812-line10", "Schedule 8812 line 10 — line 3 minus line 9, rounded up to a multiple of $1,000", y,
+             "0 if line3 - line9 <= 0; otherwise line3 - line9 rounded up to the next multiple of 1000 "
+             "(line9 = 400000, married filing jointly)",
+             ("out:s8812:modified-agi", "param:ctc-threshold-mfj"), "out:s8812:excess-over-threshold",
+             s8812, VS.VERIFIED_IRS_FORM)
+        calc("s8812-line11", "Schedule 8812 line 11 — line 10 times 5%", y, "line10 * 0.05",
+             ("out:s8812:excess-over-threshold",), "out:s8812:phaseout-reduction", s8812, VS.VERIFIED_IRS_FORM)
+        calc("s8812-line12", "Schedule 8812 line 12 — line 8 minus line 11", y,
+             "line8 - line11 if line8 > line11; otherwise 0 (no child tax credit, credit for other "
+             "dependents or additional child tax credit)",
+             ("out:s8812:credit-before-limit", "out:s8812:phaseout-reduction"), "out:s8812:credit-after-phaseout",
+             s8812, VS.VERIFIED_IRS_FORM)
+        calc("s8812-line14", "Schedule 8812 line 14 — smaller of line 12 or line 13", y, "min(line12, line13)",
+             ("out:s8812:credit-after-phaseout", "src:evidence:schedule-8812-line-13"), "out:s8812:ctc-odc",
+             s8812, VS.VERIFIED_IRS_FORM)
+        calc("line19-child-credit", "Form 1040 line 19 — Schedule 8812 line 14", y,
+             "Schedule8812.line14", ("out:s8812:ctc-odc",),
              "out:1040:child-dependent-credit", s8812, VS.VERIFIED_IRS_FORM)
         calc("line20-schedule3", "Form 1040 line 20 — Schedule 3 line 8 evidence total", y,
              "Schedule3.line8", ("src:evidence:schedule-3-line-8",),
