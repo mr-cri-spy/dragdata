@@ -127,8 +127,16 @@ def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
 
 
 def _schedule_b_line4(v: dict[str, Decimal]) -> Decimal:
-    """Schedule B line 4: line 2 (1099-INT box 1 total) minus line 3 (Form 8815 exclusion)."""
-    line2, line3 = v["src:1099int:box1"], v["src:evidence:schedule-b-line-3"]
+    """Schedule B line 4: line 2 minus line 3 (Form 8815 exclusion).
+
+    Line 2 is the line 1 subtotal (1099-INT boxes 1 and 3, plus other taxable interest) less the
+    amounts the instructions subtract below it (nominee, accrued interest, OID and ABP adjustments).
+    """
+    subtotal = _sum(v["src:1099int:box1"], v["src:1099int:box3"], v["src:evidence:schedule-b-line1-other"])
+    subtractions = v["src:evidence:schedule-b-line1-subtractions"]
+    if subtractions > subtotal:
+        raise UnsupportedCase("schedule-b-line1-subtractions-exceed-subtotal")
+    line2, line3 = subtotal - subtractions, v["src:evidence:schedule-b-line-3"]
     if line3 > line2:
         raise UnsupportedCase("schedule-b-line3-exceeds-line2")
     return line2 - line3
@@ -476,6 +484,10 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
         "src:w2:box1": [120000, 80000],
         "src:w2:box2": [18000, 9000],
         "src:1099int:box1": [1200],
+        # Declared absent: no savings bond or Treasury interest, no other line 1 interest, nothing to subtract.
+        "src:1099int:box3": "not_applicable",
+        "src:evidence:schedule-b-line1-other": "not_applicable",
+        "src:evidence:schedule-b-line1-subtractions": "not_applicable",
         "src:1099div:box1a": [3000],
         "src:1099div:box1b": [2000],
         "src:1098:box1": [14000],

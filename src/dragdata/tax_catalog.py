@@ -44,6 +44,10 @@ SRC = {
     "isca_2025": ("https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf", "Instructions for Schedule A (2025)", "2025"),
     "isb_2024": ("https://www.irs.gov/pub/irs-prior/f1040sb--2024.pdf", "Schedule B (2024)", "2024"),
     "isb_2025": ("https://www.irs.gov/pub/irs-prior/f1040sb--2025.pdf", "Schedule B (2025)", "2025"),
+    "isbi_2024": ("https://www.irs.gov/pub/irs-prior/i1040sb--2024.pdf", "Instructions for Schedule B (2024)", "2024"),
+    "isbi_2025": ("https://www.irs.gov/pub/irs-prior/i1040sb--2025.pdf", "Instructions for Schedule B (2025)", "2025"),
+    "f1099int_2024": ("https://www.irs.gov/pub/irs-prior/f1099int--2024.pdf", "Form 1099-INT (Rev. January 2024)",
+                      "2024-01-16"),
     "isd_2024": ("https://www.irs.gov/pub/irs-prior/i1040sd--2024.pdf", "Instructions for Schedule D (2024)", "2024"),
     "isd_2025": ("https://www.irs.gov/pub/irs-prior/i1040sd--2025.pdf", "Instructions for Schedule D (2025)", "2025"),
     "i8995_2024": ("https://www.irs.gov/pub/irs-prior/i8995--2024.pdf", "Instructions for Form 8995 (2024)", "2024"),
@@ -124,6 +128,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
     ]
     for nid, label, src in src_fields:
         b.node(nid, "TaxField", label, BOTH, src, VS.VERIFIED_IRS_FORM, role="FROM_Account")
+    # Form 1099-INT recipient instructions: box 3 "is not included in box 1".
+    b.node("src:1099int:box3", "TaxField",
+           "1099-INT box 3 — Interest on U.S. savings bonds and Treasury obligations (not included in box 1)",
+           BOTH, "f1099int_2024", VS.VERIFIED_IRS_FORM, role="FROM_Account")
     evidence = [
         ("src:evidence:state-local-taxes", "State and local tax payment evidence (property tax statement, state withholding)"),
         ("src:evidence:medical", "Qualified, unreimbursed medical and dental expense evidence"),
@@ -181,6 +189,16 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         b.per_year("src:evidence:estimated-tax-penalty", "Evidence",
                    "Form 1040 line 38 — estimated tax penalty figured on Form 2210 or 2210-F",
                    y, f"i1040_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        # Schedule B line 1 beyond 1099-INT boxes 1 and 3, and the amounts the instructions have
+        # subtracted below the line 1 subtotal (Instructions for Schedule B, line 1).
+        b.per_year("src:evidence:schedule-b-line1-other", "Evidence",
+                   "Schedule B line 1 — other taxable interest not in 1099-INT box 1 or 3 (Form 1099-OID, "
+                   "seller-financed mortgage interest, includible accrued market discount; evidence total)",
+                   y, f"isbi_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        b.per_year("src:evidence:schedule-b-line1-subtractions", "Evidence",
+                   "Schedule B line 1 — amounts subtracted below the line 1 subtotal (Nominee Distribution, "
+                   "Accrued Interest, OID Adjustment, ABP Adjustment; evidence total)",
+                   y, f"isbi_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
         # Schedule B line 3 (Form 8815). Not re-read this release, so it stays a candidate.
         b.per_year("src:evidence:schedule-b-line-3", "Evidence",
                    "Schedule B line 3 — excludable interest on series EE and I U.S. savings bonds (Form 8815)",
@@ -364,8 +382,14 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              "line24 - line33 + line38 if line24 > line33 else 0",
              ("out:1040:total-tax", "out:1040:total-payments", "out:1040:estimated-tax-penalty"),
              "out:1040:amount-owed", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
-        calc("schb-interest", "Schedule B total taxable interest", y, "line2 - line3 (line2 = sum(1099INT.box1))",
-             ("src:1099int:box1", "src:evidence:schedule-b-line-3"), "out:schb:total-interest", isb, VS.CANDIDATE)
+        # Line 1 is "all of your taxable interest", savings bond interest included (Instructions for
+        # Schedule B, line 1); 1099-INT box 3 is not included in box 1 (Form 1099-INT).
+        calc("schb-interest", "Schedule B line 4 — taxable interest", y,
+             "line4 = line2 - line3; line2 = sum(1099INT.box1) + sum(1099INT.box3) + other line 1 interest "
+             "- subtractions below the line 1 subtotal",
+             ("src:1099int:box1", "src:1099int:box3", "src:evidence:schedule-b-line1-other",
+              "src:evidence:schedule-b-line1-subtractions", "src:evidence:schedule-b-line-3"),
+             "out:schb:total-interest", f"isbi_{y}", VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("schb-dividends", "Schedule B total ordinary dividends", y, "sum(1099DIV.box1a)",
              ("src:1099div:box1a",), "out:schb:total-dividends", isb, VS.CANDIDATE)
         calc("qualified-dividends", "Qualified dividends to Form 1040 line 3a", y, "sum(1099DIV.box1b)",

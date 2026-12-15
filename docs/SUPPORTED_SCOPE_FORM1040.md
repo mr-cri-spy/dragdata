@@ -16,7 +16,7 @@ Status key:
 | 1i | 1i | Nontaxable combat pay election | Not implemented (not part of 1z) |
 | 1z | 1z | Add lines 1a–1h | Calculated |
 | 2a | 2a | Tax-exempt interest | Not implemented |
-| 2b | 2b | Taxable interest | Calculated via Schedule B line 4 (candidate; Form 8815 exclusion not modelled) |
+| 2b | 2b | Taxable interest | Calculated via Schedule B line 4: line 2 = 1099-INT boxes 1 and 3 + other line 1 interest − line 1 subtractions (evidence totals); minus line 3 (Form 8815 exclusion, evidence). Which part of box 3 is taxable (Pub. 550) is not decided |
 | 3a | 3a | Qualified dividends | Calculated (1099-DIV box 1b; holding-period rules not checked) |
 | 3b | 3b | Ordinary dividends | Calculated via Schedule B line 6 |
 | 4a/5a/6a | 4a/5a/6a | Gross IRA, pension, social security | Not implemented |
