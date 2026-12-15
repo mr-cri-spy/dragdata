@@ -20,11 +20,14 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from .foundry_native import PLAN_FILENAME, concrete_link_pairs
+
 TEMPORAL_COLUMNS = {"valid_from", "valid_to", "system_recorded_at", "superseded_at"}
 REQUIRED_TEMPORAL_VALUES = {"valid_from", "system_recorded_at"}
 LINK_COLUMNS = {
     "link_row_id", "link_version_id", "link_logical_id", "link_type",
-    "source_version_id", "target_version_id", "valid_from", "valid_to",
+    "source_object_type", "source_version_id", "target_object_type", "target_version_id",
+    "relationship", "valid_from", "valid_to",
     "system_recorded_at", "superseded_at", "verification_status",
 }
 
@@ -204,6 +207,156 @@ def _action_errors(spec: dict[str, Any]) -> list[dict[str, Any]]:
     return errors
 
 
+def _native_adapter_errors(
+    out_dir: Path,
+    spec: dict[str, Any],
+    object_keys: dict[str, set[str]],
+    owner: dict[str, str],
+    link_rows: list[dict[str, str]],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Validate exact-version relationship bindings and concrete per-pair datasets."""
+    errors: list[dict[str, Any]] = []
+    counts = {"dependency_bindings": 0, "native_link_pairs": 0, "native_link_backing_rows": 0}
+
+    binding_path = out_dir / "objects_DependencyBinding.csv"
+    if not binding_path.is_file():
+        errors.append({"code": "missing_dependency_binding_dataset"})
+        bindings: list[dict[str, str]] = []
+    else:
+        headers, bindings = _read_csv(binding_path)
+        counts["dependency_bindings"] = len(bindings)
+        required = {
+            "version_id", "link_version_id", "link_logical_id", "link_type",
+            "source_object_type", "source_version_id", "target_object_type",
+            "target_version_id", "valid_from", "valid_to", "system_recorded_at",
+            "superseded_at", "source_reference", "confidence", "verification_status",
+        }
+        missing = sorted(required - set(headers))
+        if missing:
+            errors.append({"code": "dependency_binding_missing_columns", "columns": missing})
+        by_id = {row.get("version_id", ""): row for row in bindings if row.get("version_id")}
+        if len(by_id) != len(bindings):
+            errors.append({"code": "dependency_binding_duplicate_or_missing_key"})
+        if len(bindings) != len(link_rows):
+            errors.append({
+                "code": "dependency_binding_count_mismatch",
+                "binding_count": len(bindings),
+                "link_count": len(link_rows),
+            })
+        for row_number, link in enumerate(link_rows, start=2):
+            binding = by_id.get(link.get("link_row_id", ""))
+            if binding is None:
+                errors.append({"code": "dependency_binding_missing_link", "row": row_number})
+                continue
+            for field in (
+                "link_version_id", "link_logical_id", "link_type",
+                "source_object_type", "source_version_id", "target_object_type",
+                "target_version_id", "valid_from", "valid_to",
+                "system_recorded_at", "superseded_at",
+            ):
+                if binding.get(field, "") != link.get(field, ""):
+                    errors.append({
+                        "code": "dependency_binding_link_mismatch",
+                        "field": field,
+                        "row": row_number,
+                    })
+                    break
+            source_key = binding.get("source_version_id", "")
+            target_key = binding.get("target_version_id", "")
+            if source_key not in owner or target_key not in owner:
+                errors.append({"code": "dependency_binding_dangling_endpoint", "row": row_number})
+                continue
+            if owner[source_key] != binding.get("source_object_type"):
+                errors.append({"code": "dependency_binding_source_type_mismatch", "row": row_number})
+            if owner[target_key] != binding.get("target_object_type"):
+                errors.append({"code": "dependency_binding_target_type_mismatch", "row": row_number})
+
+    plan_path = out_dir / PLAN_FILENAME
+    if not plan_path.is_file():
+        errors.append({"code": "missing_native_ontology_plan"})
+        return errors, counts
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        errors.append({"code": "invalid_native_ontology_plan"})
+        return errors, counts
+
+    try:
+        expected_pairs = concrete_link_pairs(spec)
+    except (TypeError, ValueError):
+        errors.append({"code": "invalid_manifest_link_endpoint"})
+        expected_pairs = []
+
+    pairs = plan.get("concreteLinkPairs", []) if isinstance(plan, dict) else []
+    counts["native_link_pairs"] = len(pairs) if isinstance(pairs, list) else 0
+    if plan.get("status") != "LOCAL_PLAN_ONLY_NOT_DEPLOYED":
+        errors.append({"code": "native_plan_deployment_status_invalid"})
+    if not isinstance(pairs, list):
+        errors.append({"code": "native_link_pairs_invalid"})
+        pairs = []
+
+    expected_keys = {
+        (p["apiName"], p["logicalLinkType"], p["sourceObjectType"], p["targetObjectType"], p["backingDataset"])
+        for p in expected_pairs
+    }
+    actual_keys = set()
+    used_datasets: set[str] = set()
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            errors.append({"code": "native_link_pair_invalid"})
+            continue
+        key = (
+            pair.get("apiName"), pair.get("logicalLinkType"),
+            pair.get("sourceObjectType"), pair.get("targetObjectType"),
+            pair.get("backingDataset"),
+        )
+        actual_keys.add(key)
+        source = str(pair.get("sourceObjectType", ""))
+        target = str(pair.get("targetObjectType", ""))
+        dataset = str(pair.get("backingDataset", ""))
+        if not source or not target or "|" in source or "|" in target or "*" in source or "*" in target:
+            errors.append({"code": "native_link_endpoint_not_concrete"})
+        if source not in object_keys or target not in object_keys:
+            errors.append({"code": "native_link_endpoint_unknown"})
+        if dataset in used_datasets or not dataset or ".." in Path(dataset).parts:
+            errors.append({"code": "native_link_backing_dataset_invalid"})
+            continue
+        used_datasets.add(dataset)
+        backing_path = out_dir / dataset
+        if not backing_path.is_file():
+            errors.append({"code": "missing_native_link_backing_dataset"})
+            continue
+        backing_headers, backing_rows = _read_csv(backing_path)
+        counts["native_link_backing_rows"] += len(backing_rows)
+        missing_columns = sorted(set(LINK_COLUMNS) - set(backing_headers))
+        if missing_columns:
+            errors.append({"code": "native_link_backing_missing_columns", "columns": missing_columns})
+        expected_rows = [
+            row for row in link_rows
+            if row.get("link_type") == pair.get("logicalLinkType")
+            and row.get("source_object_type") == source
+            and row.get("target_object_type") == target
+        ]
+        expected_ids = {row.get("link_row_id", "") for row in expected_rows}
+        actual_ids = {row.get("link_row_id", "") for row in backing_rows}
+        if len(actual_ids) != len(backing_rows) or actual_ids != expected_ids:
+            errors.append({"code": "native_link_backing_membership_mismatch"})
+        for row_number, row in enumerate(backing_rows, start=2):
+            if (
+                row.get("link_type") != pair.get("logicalLinkType")
+                or row.get("source_object_type") != source
+                or row.get("target_object_type") != target
+            ):
+                errors.append({"code": "native_link_backing_pair_mismatch", "row": row_number})
+                break
+
+    if actual_keys != expected_keys:
+        errors.append({"code": "native_link_pair_expansion_mismatch"})
+    if len(actual_keys) != len(pairs):
+        errors.append({"code": "native_link_pair_duplicate"})
+    return errors, counts
+
+
 def validate_export(out_dir: Path) -> dict[str, Any]:
     """Return a sanitized preflight report; never echo row values."""
     errors: list[dict[str, Any]] = []
@@ -340,6 +493,7 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
 
     links_path = out_dir / "links.csv"
     link_rows_count = 0
+    link_rows: list[dict[str, str]] = []
     if not links_path.is_file():
         errors.append({"code": "missing_link_dataset", "dataset": "links.csv"})
     else:
@@ -394,6 +548,10 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
             if start_date and end_date and end_date < start_date:
                 errors.append({"code": "invalid_temporal_interval", "dataset": "links.csv", "row": row_number})
 
+    native_errors, native_counts = _native_adapter_errors(
+        out_dir, spec, object_keys, owner, link_rows
+    )
+    errors.extend(native_errors)
     return {
         "status": "BLOCKED" if errors else "READY_FOR_REVIEW",
         "errors": errors,
@@ -403,6 +561,7 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
             "object_datasets_present": present,
             "object_rows": sum(row_counts.values()),
             "link_rows": link_rows_count,
+            **native_counts,
         },
         "privacy": "No dataset row values are included in this report.",
     }
