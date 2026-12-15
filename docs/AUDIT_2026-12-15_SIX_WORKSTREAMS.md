@@ -62,7 +62,7 @@ There are no critical defects in the synthetic demonstrator. **Using real data o
 
 **Recommended next:**
 
-- **D-13 rate limiter:** In `src/dragdata/http_security.py`, add `DRAGDATA_CLIENT_IP_HEADER` (for example `CF-Connecting-IP`), honoured only when set. Use it as the bucket key, fall back to the ASGI client and test both. First, the owner should confirm that Render's edge always overwrites that header, otherwise clients can spoof their bucket.
+- **D-13 rate limiter:** *(Partly addressed after this audit on branch `security/forwarded-allow-ips-guard`: the app refuses `FORWARDED_ALLOW_IPS=*` or a `/0` network while the rate limit is on, and `SECURITY_PRIVACY.md` documents the safe set-up. Keying on real client addresses still needs the owner to confirm Render's proxy chain.)* In `src/dragdata/http_security.py`, add `DRAGDATA_CLIENT_IP_HEADER` (for example `CF-Connecting-IP`), honoured only when set. Use it as the bucket key, fall back to the ASGI client and test both. First, the owner should confirm that Render's edge always overwrites that header, otherwise clients can spoof their bucket.
 - **D-14 Schedule B:**
   - Add `src:1099int:box3` and Schedule B line 1 "other interest" evidence in `tax_catalog.py`. The formula becomes line 2 = box 1 + box 3 + other.
   - Read the 2024 and 2025 Schedule B instructions first.
