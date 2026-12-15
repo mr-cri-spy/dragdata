@@ -77,9 +77,8 @@ def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
     schedule_d_15 = v["src:evidence:schedule-d-line15"]
     schedule_d_16 = v["src:evidence:capital-gain"]
     if schedule_d_15 <= 0 or schedule_d_16 <= 0:
-        schedule_d_net_gain = D("0")
-    else:
-        schedule_d_net_gain = min(schedule_d_15, schedule_d_16)
+        raise ValueError("Supported line 16 path requires positive Schedule D lines 15 and 16")
+    schedule_d_net_gain = min(schedule_d_15, schedule_d_16)
     preferential_income = qualified_dividends + schedule_d_net_gain
     ordinary_taxable_income = max(D("0"), taxable - preferential_income)
     if ordinary_taxable_income < D("100000") or taxable < D("100000"):
@@ -273,15 +272,20 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
         out_edge = next(d for _, t, d in g.out_edges(calc_node, data=True) if d["relationship"] == "PRODUCES")
         in_vals = {i: values.get(i) for i in spec.inputs}
         missing = [i for i, v in in_vals.items() if v is None]
+        line16_taxable = in_vals.get("out:1040:taxable-income")
+        line16_qualified = in_vals.get("out:1040:qualified-dividends")
+        line16_schedule_d_15 = in_vals.get("src:evidence:schedule-d-line15")
+        line16_schedule_d_16 = in_vals.get("src:evidence:capital-gain")
+        line16_alternate_methods = in_vals.get("src:evidence:line16-alternate-methods")
         line16_unsupported = (cid == "line16-tax" and (
-            in_vals.get("src:evidence:line16-alternate-methods") not in (None, D("0")) or
-            (in_vals.get("out:1040:taxable-income") is not None and
-             in_vals.get("out:1040:qualified-dividends") is not None and
-             in_vals.get("src:evidence:schedule-d-line15") is not None and
-             in_vals.get("src:evidence:capital-gain") is not None and
-             (in_vals["out:1040:taxable-income"] < D("100000") or
-              in_vals["out:1040:taxable-income"] - in_vals["out:1040:qualified-dividends"] -
-              max(D("0"), min(in_vals["src:evidence:schedule-d-line15"], in_vals["src:evidence:capital-gain"])) < D("100000")))
+            (line16_alternate_methods is not None and line16_alternate_methods != D("0")) or
+            (line16_taxable is not None and line16_qualified is not None and
+             line16_schedule_d_15 is not None and line16_schedule_d_16 is not None and (
+                 line16_taxable < D("100000") or
+                 line16_schedule_d_15 <= D("0") or line16_schedule_d_16 <= D("0") or
+                 line16_taxable - line16_qualified -
+                 min(line16_schedule_d_15, line16_schedule_d_16) < D("100000")
+             ))
         ))
         if missing or line16_unsupported:
             values[spec.output] = None
