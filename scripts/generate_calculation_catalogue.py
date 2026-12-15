@@ -1,9 +1,12 @@
 """Regenerate docs/CALCULATION_CATALOGUE.md from the temporal catalogue.
 
-    python scripts/generate_calculation_catalogue.py
+    python scripts/generate_calculation_catalogue.py           # rewrite the file if it is stale
+    python scripts/generate_calculation_catalogue.py --check   # exit 1 if it is stale; write nothing
 """
 from __future__ import annotations
 
+import argparse
+import sys
 from pathlib import Path
 
 from dragdata.tax_catalog import build_catalog
@@ -34,7 +37,25 @@ def render() -> str:
     return HEADER + "\n".join(rows) + "\n"
 
 
+TARGET = Path(__file__).resolve().parents[1] / "docs" / "CALCULATION_CATALOGUE.md"
+
+
+def main(argv: list[str] | None = None, target: Path = TARGET) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true", help="report a stale file instead of writing it")
+    args = ap.parse_args(argv)
+    text = render()
+    current = target.read_text(encoding="utf-8") if target.exists() else None
+    if current == text:
+        print(f"current: {target.name}")
+        return 0
+    if args.check:
+        print(f"stale: {target.name}")
+        return 1
+    target.write_text(text, encoding="utf-8")
+    print(f"wrote {target.name}")
+    return 0
+
+
 if __name__ == "__main__":
-    target = Path(__file__).resolve().parents[1] / "docs" / "CALCULATION_CATALOGUE.md"
-    target.write_text(render(), encoding="utf-8")
-    print(f"wrote {target}")
+    sys.exit(main())
