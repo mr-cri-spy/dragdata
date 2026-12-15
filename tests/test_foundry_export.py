@@ -26,7 +26,7 @@ def test_export_emits_every_declared_object_dataset(tmp_path):
     report = validate_export(tmp_path)
 
     assert report["counts"]["object_types_declared"] == 17
-    assert report["counts"]["object_datasets_present"] == 16
+    assert report["counts"]["object_datasets_present"] == 17
     assert report["status"] == "READY_FOR_REVIEW"
     for object_type, expected_rows in EXPECTED_SUPPLEMENTAL.items():
         rows = read_rows(tmp_path / f"objects_{object_type}.csv")
