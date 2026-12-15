@@ -1517,32 +1517,184 @@
   "actionTypes": [
     {
       "apiName": "recordRuleVersion",
-      "description": "Append a new RuleVersion; sets superseded_at on the prior version (no edits, no deletes).",
+      "description": "Append a new RuleVersion as a candidate; sets superseded_at on the prior version (no edits, no deletes).",
+      "kind": "create",
+      "objectType": "RuleVersion",
+      "requiredRole": "dragdata-rule-editor",
       "parameters": [
-        "logical_id",
-        "valid_from",
-        "valid_to",
-        "formula",
-        "source_reference",
-        "verification_status"
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "required": true,
+          "property": "logical_id"
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "required": true,
+          "property": "tax_year"
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "required": true,
+          "property": "valid_from"
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "required": false,
+          "property": "valid_to"
+        },
+        {
+          "apiName": "formula",
+          "type": "string",
+          "required": true,
+          "property": "formula"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "required": true,
+          "property": "source_reference"
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "string",
+          "required": true,
+          "property": "source_publication_date"
+        }
+      ],
+      "submissionCriteria": [
+        "source_reference must start with https://www.irs.gov/",
+        "verification_status is set to candidate; only approveCandidateMapping promotes it",
+        "valid_to, when given, is not before valid_from"
       ]
     },
     {
       "apiName": "markEvidenceMissing",
-      "description": "Mark an Evidence item MISSING_EVIDENCE for a TaxCase; downstream runs re-evaluate to BLOCKED."
+      "description": "Re-run a TaxCase with one Evidence item treated as missing; the new CalculationRun objects show the BLOCKED chain. Nothing is edited.",
+      "kind": "function",
+      "function": "runCase",
+      "objectType": "CalculationRun",
+      "requiredRole": "dragdata-preparer",
+      "parameters": [
+        {
+          "apiName": "case",
+          "type": "objectReference",
+          "objectType": "TaxCase",
+          "required": true
+        },
+        {
+          "apiName": "evidence",
+          "type": "objectReference",
+          "objectType": "Evidence",
+          "required": true
+        },
+        {
+          "apiName": "reason",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "submissionCriteria": [
+        "the TaxCase's data_classification is SYNTHETIC_ONLY"
+      ]
     },
     {
       "apiName": "attachEvidence",
-      "description": "Attach a (synthetic) SourceDocument: create or select an Evidence object, link it to the document with EVIDENCED_BY (Evidence -> SourceDocument), then link the OutputField or CalculationRun to that Evidence with SUPPORTED_BY."
+      "description": "Attach a (synthetic) SourceDocument to an Evidence item of a TaxCase through an EVIDENCED_BY link.",
+      "kind": "link",
+      "linkType": "EVIDENCED_BY",
+      "objectType": "Evidence",
+      "requiredRole": "dragdata-preparer",
+      "parameters": [
+        {
+          "apiName": "case",
+          "type": "objectReference",
+          "objectType": "TaxCase",
+          "required": true
+        },
+        {
+          "apiName": "evidence",
+          "type": "objectReference",
+          "objectType": "Evidence",
+          "required": true
+        },
+        {
+          "apiName": "source_document",
+          "type": "objectReference",
+          "objectType": "SourceDocument",
+          "required": true
+        }
+      ],
+      "submissionCriteria": [
+        "the TaxCase's data_classification is SYNTHETIC_ONLY",
+        "the SourceDocument holds no taxpayer identifiers or amounts from real documents"
+      ]
     },
     {
       "apiName": "approveCandidateMapping",
-      "description": "Human review: promote candidate -> verified_irs_instructions with reviewer + citation.",
-      "submissionCriteria": "reviewer in group tax-reviewers"
+      "description": "Human review: append a verified copy of a candidate RuleVersion with the reviewer's citation; the candidate is superseded, not edited.",
+      "kind": "create",
+      "objectType": "RuleVersion",
+      "requiredRole": "dragdata-rule-approver",
+      "parameters": [
+        {
+          "apiName": "candidate",
+          "type": "objectReference",
+          "objectType": "RuleVersion",
+          "required": true
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "required": true,
+          "property": "verification_status"
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "required": true,
+          "property": "source_reference"
+        },
+        {
+          "apiName": "reviewer_note",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "submissionCriteria": [
+        "the candidate's verification_status is candidate",
+        "verification_status is verified_irs_form or verified_irs_instructions",
+        "source_reference must start with https://www.irs.gov/",
+        "the approver is not the user who recorded the candidate"
+      ]
     },
     {
       "apiName": "runCalculations",
-      "description": "Function-backed action calling the calc engine (Foundry Function or external OSDK service) for a case + as_of."
+      "description": "Function-backed action calling the calc engine (Foundry Function or external OSDK service); writes CalculationRun objects.",
+      "kind": "function",
+      "function": "runCase",
+      "objectType": "CalculationRun",
+      "requiredRole": "dragdata-preparer",
+      "parameters": [
+        {
+          "apiName": "case",
+          "type": "objectReference",
+          "objectType": "TaxCase",
+          "required": true
+        },
+        {
+          "apiName": "as_of",
+          "type": "timestamp",
+          "required": false
+        }
+      ],
+      "submissionCriteria": [
+        "the TaxCase's data_classification is SYNTHETIC_ONLY",
+        "as_of, when given, includes a timezone"
+      ]
     }
   ],
   "functions": [
@@ -1557,6 +1709,10 @@
     {
       "apiName": "resolvePrintedLine",
       "signature": "(form: string, line: string, taxYear: int, asOf?: timestamp) -> OutputField[]  // superseded versions never resolve"
+    },
+    {
+      "apiName": "runCase",
+      "signature": "(caseId: string, dropEvidence?: string[], asOf?: timestamp) -> CalculationRun[]  // the deterministic engine; unknown evidence blocks, never zero"
     }
   ],
   "workshopApp": {
@@ -1580,6 +1736,33 @@
     "markings": [
       "SYNTHETIC_ONLY"
     ],
-    "rule": "No real taxpayer data may enter this ontology. Private reconciliation runs locally and only ReconciliationResult statuses may be imported."
+    "rule": "No real taxpayer data may enter this ontology. Private reconciliation runs locally and only ReconciliationResult statuses may be imported.",
+    "roles": [
+      {
+        "apiName": "dragdata-viewer",
+        "description": "Read every object type and call the read-only functions."
+      },
+      {
+        "apiName": "dragdata-preparer",
+        "description": "Attach synthetic evidence, mark evidence missing and run calculations."
+      },
+      {
+        "apiName": "dragdata-rule-editor",
+        "description": "Record new rule versions as candidates."
+      },
+      {
+        "apiName": "dragdata-rule-approver",
+        "description": "Promote a candidate rule version after source review."
+      }
+    ],
+    "separationOfDuties": [
+      {
+        "actions": [
+          "recordRuleVersion",
+          "approveCandidateMapping"
+        ],
+        "rule": "Different roles, and no user may hold both; a reviewer never approves their own rule version."
+      }
+    ]
   }
 }

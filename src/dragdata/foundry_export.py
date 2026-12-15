@@ -145,6 +145,7 @@ def dependency_rows(kg) -> list[dict[str, Any]]:
         "source_title": e.provenance.source_title,
         "source_publication_date": _iso(e.provenance.source_publication_date),
         "confidence": e.provenance.confidence, "verification_status": e.provenance.verification_status,
+        "properties_json": json.dumps(e.properties, sort_keys=True, default=str),
         "relationship": e.relationship, "source_logical_id": e.source, "target_logical_id": e.target,
         "rule_version": e.rule_version or "", "conditional": e.conditional, "condition": e.condition,
     } for e in kg.edges]
@@ -184,6 +185,9 @@ def calculation_run_rows(as_of: datetime | None = None) -> list[dict[str, Any]]:
     return rows
 
 
+RUN_COMMON_FIELDS = frozenset({"tax_year", "case_id", "as_of", "reproducibility_hash", "verification_status"})
+
+
 def calculation_run_objects(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Ontology-compatible ``CalculationRun`` projection (primary key ``version_id``, title ``label``)."""
     out = []
@@ -199,6 +203,9 @@ def calculation_run_objects(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "source_title": "", "source_publication_date": "", "confidence": 1.0,
             "verification_status": "illustrative_synthetic",
             **{k: v for k, v in r.items() if k not in ("tax_year",)},
+            # The ontology declares properties_json on every object type: the run's own fields.
+            "properties_json": json.dumps({k: v for k, v in r.items() if k not in RUN_COMMON_FIELDS},
+                                          sort_keys=True, default=str),
         })
     return out
 

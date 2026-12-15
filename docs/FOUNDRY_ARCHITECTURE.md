@@ -18,7 +18,7 @@ No subscription has been purchased. That needs approval.
 
 | Artifact | Location | Produced by |
 |---|---|---|
-| Ontology spec: 16 object types, 10 link types, 5 actions, 3 functions, 12 Workshop views | `src/dragdata/foundry/ontology.json` (`GET /v2/foundry/ontology`) | hand-authored, tested |
+| Ontology spec: 16 object types, 10 link types, 5 actions with typed parameters and roles, 4 functions, 12 Workshop views | `src/dragdata/foundry/ontology.json` (`GET /v2/foundry/ontology`) | hand-authored, tested |
 | Backing datasets (generated): all 16 ontology-declared object datasets, `objects_Dependency.csv`, `objects_CalculationRun.csv`, `links.csv`, plus raw `calculation_runs_synthetic.csv` | `foundry/datasets/` | `python -m dragdata.foundry_export --out foundry/datasets` (full rebuild each run; checked-in generated object CSV parity is covered by tests) |
 | Supplemental backing datasets added for `TaxCase`, `TaxForm`, `TaxDocumentType`, `SourceDocument`, `TaxConcept`, `ReconciliationResult` and `TaxRule` | `foundry/datasets/objects_*.csv` | deterministic synthetic/public seed rows in the exporter; `ReconciliationResult` rows remain `NOT_RUN` / `not_evaluated` examples |
 
@@ -45,7 +45,7 @@ Columns actually exported:
 - **`objects_CalculationRun.csv`**: includes `version_id`, `logical_id`, `label`, `tax_year`, `valid_from`, `valid_to`, `system_recorded_at` (the single `as_of` instant of the export: the catalog's knowledge instant, or the `--as-of` value), `superseded_at`, run fields (`calc_id`, `formula`, `inputs`, `value`, `status`, `blocked_by`, ...) and `reproducibility_hash`. The exporter projects valid-time bounds from `tax_year`; this is generated export behavior, not a deployed Foundry transform.
 - **`calculation_runs_synthetic.csv`**: the raw run records with `case_id` and `as_of`.
 
-Casting types does not create missing columns: anything listed in the ontology but absent above must be derived by a transform or left null. The preflight lists these as `declared_property_not_in_dataset` warnings; on the current export they are `RuleVersion.formula`, `Dependency.properties_json` and `CalculationRun.properties_json`.
+Casting types does not create missing columns: anything listed in the ontology but absent above must be derived by a transform or left null. The preflight lists these as `declared_property_not_in_dataset` warnings; the current export has none (`RuleVersion.formula`, `Dependency.properties_json` and `CalculationRun.properties_json` are now exported).
 
 `source_publication_date` is a `string` in every object type, as in the SHACL shape (`xsd:string`) and the OKF schema. IRS sources give a year (`2025`), a month (`2024-12`) or a day (`2024-12-16`); keeping the text avoids inventing a day. The preflight checks that each value has one of those three forms.
 
@@ -72,11 +72,13 @@ Foundry links do not carry properties. The Foundry convention for an edge with p
    - `compareYears(logicalId, years)`: returns `arc_added`, `arc_removed`, `rule_changed`, `layout_changed`, `unchanged` and `node_property_changed`.
    - `resolvePrintedLine(form, line, year)`.
    - The reference implementation is `temporal_kg.lineage` / `compare_years`.
-5. **Actions.**
-   - `recordRuleVersion` appends a version and closes the old one.
-   - `markEvidenceMissing` / `attachEvidence` change evidence status.
-   - `approveCandidateMapping` promotes a candidate mapping; reviewer group only.
-   - `runCalculations` is function-backed and calls `calc_engine.run_case` through OSDK.
+5. **Actions** (each with typed parameters, submission criteria and a required role in `ontology.json`):
+   - `recordRuleVersion` (`dragdata-rule-editor`) appends a candidate version and closes the old one.
+   - `approveCandidateMapping` (`dragdata-rule-approver`) appends a verified copy of a candidate with the reviewer's citation and supersedes the candidate. Separation of duties: the two rule actions need different roles, and nobody approves a version they recorded.
+   - `attachEvidence` (`dragdata-preparer`) links a synthetic `SourceDocument` to an `Evidence` item (`EVIDENCED_BY`).
+   - `markEvidenceMissing` and `runCalculations` (`dragdata-preparer`) call the `runCase` function and write new `CalculationRun` objects; nothing is edited.
+   - `dragdata-viewer` reads everything and submits nothing.
+   The preflight rejects an action whose object type, parameter property or type, function, link type or role is not declared, and a separation-of-duties pair that shares a role. These are checks on the specification; no action has run in a tenant.
 6. **Workshop app "DragData Tax Graph Explorer", 12 views:**
    1. Case overview
    2. Document inventory
