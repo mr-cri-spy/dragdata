@@ -63,7 +63,7 @@ Before using `Dependency` as a native object-backed relationship, add a projecti
 - valid-time and system-time intervals;
 - source reference, publication date, jurisdiction, confidence and verification status.
 
-That projection lets Foundry link to the exact node versions rather than relying on a logical ID that may have multiple historical versions. The existing `links.csv` can remain as a generic join-table export or validation cross-check. The object-backed configuration itself must be verified in a tenant, particularly where one logical edge overlaps more than one endpoint version.
+That projection lets Foundry link to the exact node versions rather than relying on a logical ID that may have multiple historical versions. For native object-backed relationships, the adapter may need to partition the projection into dedicated backing-object datasets/views by logical link family or concrete endpoint pair. Palantir's link documentation notes that a datasource already backing another link type cannot simply be reused for a second link type; do not assume one shared projection dataset can back every generated link. The existing `links.csv` can remain as a generic raw/join-table export or validation cross-check. The object-backed configuration and dataset partitioning must be verified in a tenant, particularly where one logical edge overlaps more than one endpoint version.
 
 Do not say that Foundry has no support for relationship metadata. Its documented object-backed link model is the more appropriate native pattern for DragData's temporal and provenance-bearing edges.
 
