@@ -31,6 +31,7 @@ from typing import Any
 
 from .calc_engine import run_case, synthetic_case
 from .tax_catalog import build_catalog
+from .foundry_native import dependency_binding_rows, write_native_artifacts
 
 # Graph `kind` -> Foundry object type api name
 OBJECT_TYPES: dict[str, str] = {
@@ -119,6 +120,8 @@ def edge_rows(kg) -> list[dict[str, Any]]:
                     "link_row_id": f"{e.version_id}|{sv.version_id}|{tv.version_id}",
                     "link_version_id": e.version_id, "link_logical_id": e.edge_id,
                     "link_type": LINK_TYPES.get(e.relationship, e.relationship),
+                    "relationship": e.relationship,
+                    "source_object_type": object_type(sv), "target_object_type": object_type(tv),
                     "source_version_id": sv.version_id, "target_version_id": tv.version_id,
                     "source_logical_id": e.source, "target_logical_id": e.target, "tax_year": e.tax_year or "",
                     "rule_version": e.rule_version or "", "conditional": e.conditional, "condition": e.condition,
@@ -355,6 +358,11 @@ def export(out_dir: Path, as_of: datetime | None = None) -> dict[str, int]:
     deps = dependency_rows(kg)
     _write(out_dir / "objects_Dependency.csv", deps)
     counts["objects_Dependency"] = len(deps)
+    bindings = dependency_binding_rows(links)
+    _write(out_dir / "objects_DependencyBinding.csv", bindings)
+    counts["objects_DependencyBinding"] = len(bindings)
+    pair_counts = write_native_artifacts(out_dir, ontology_spec(), links)
+    counts["native_link_backing_datasets"] = len(pair_counts)
     _write(out_dir / "calculation_runs_synthetic.csv", runs)
     counts["calculation_runs_synthetic"] = len(runs)
     run_objs = calculation_run_objects(runs)
