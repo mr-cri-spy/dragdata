@@ -6,12 +6,12 @@ Last updated: 2026-12-15
 
 This is the canonical current-state summary. The full record, with evidence, is [AUDIT_2026-12-15_SIX_WORKSTREAMS.md](AUDIT_2026-12-15_SIX_WORKSTREAMS.md).
 
-- **`main`:** `755fae1` (merge of PR #87). [CI run 49480978487](https://github.com/mr-cri-spy/dragdata/actions/runs/49480978487) passed all four jobs (378 tests). PRs #72–#87 are merged, including the Apache-2.0 licence (#78).
-- **Open PRs from the audit, to merge in this order:**
-  1. [#88](https://github.com/mr-cri-spy/dragdata/pull/88): Form 1040 lines 27–38 and three evidence gates.
-  2. [#89](https://github.com/mr-cri-spy/dragdata/pull/89): Foundry properties, typed actions and roles. Stacked on #88.
-  3. [#90](https://github.com/mr-cri-spy/dragdata/pull/90): Content-Security-Policy on the app's pages.
-  4. Then the audit documentation PR.
+- **`main`:** `d558635` (merge of PR #91). [CI run 49490139557](https://github.com/mr-cri-spy/dragdata/actions/runs/49490139557) passed all four jobs: 421 tests, Foundry preflight with 0 errors and 0 warnings, and UI acceptance including the Content-Security-Policy checks. PRs #72–#91 are merged, including the Apache-2.0 licence (#78).
+- **Audit PRs, merged on 2026-12-15:**
+  - [#88](https://github.com/mr-cri-spy/dragdata/pull/88) (`4c32d21`): Form 1040 lines 27–38 and three evidence gates.
+  - [#89](https://github.com/mr-cri-spy/dragdata/pull/89) (`3620257`): Foundry properties, typed actions and roles.
+  - [#90](https://github.com/mr-cri-spy/dragdata/pull/90) (`2f34a74`): Content-Security-Policy on the app's pages.
+  - [#91](https://github.com/mr-cri-spy/dragdata/pull/91) (`d558635`): the audit and the issue #5 procedure.
 - **Hosted demo: not accepted.** It serves a build without the HTTP hardening or build identity. `render.yaml` deploys `deploy/render-free-demo` (`0b38fa9`), which is 168 commits behind `main`.
 - **Issue #5:** closed in GitHub, but the two date discrepancies are unresolved. Reopen it and follow [PRIVATE_EVIDENCE_RECONCILIATION_PROCEDURE.md](PRIVATE_EVIDENCE_RECONCILIATION_PROCEDURE.md).
 - **Verdict:** a synthetic demonstrator. Not production-ready, not filing-ready, and not approved for real taxpayer data.

@@ -2,6 +2,11 @@
 
 **Release recommendation: not a release candidate yet.** No real taxpayer data, production use or filing reliance. A synthetic-demonstrator release candidate is reachable once the owner merges the open PRs in order, protects `main`, redeploys the hosted demo from that commit and re-runs hosted acceptance (section 10).
 
+> **Post-merge update (2026-12-15, 07:41 UTC).** The owner merged #88 (`4c32d21`), #89 (`3620257`), #90 (`2f34a74`) and this audit (#91, `d558635`). Statuses below marked IMPLEMENTED for those PRs are now on `main`.
+> - **CI on `d558635`:** [run 49490139557](https://github.com/mr-cri-spy/dragdata/actions/runs/49490139557) passed all four jobs: 421 tests, preflight with 0 errors and 0 warnings, and UI acceptance with the CSP checks.
+> - **Local checks on `d558635`:** the Foundry export is byte-identical, the tax docs are current, and the reviewer demo and UI acceptance pass.
+> - **Still open:** items 2–10 of section 9. The next steps to a synthetic release candidate are protecting `main`, redeploying the hosted demo from `d558635` and re-running section 5 against it.
+
 Audited commit: `main` at `755fae141f79a1f774e2fba9d750a202e72884f1` (merge of PR #87). The request named `2df70be`; `main` moved one merge later, and `2df70be` is its first parent. Every statement below was checked on 2026-12-15 (UTC) against the code, CI logs, official IRS documents or the live hosted service.
 
 Status words:
