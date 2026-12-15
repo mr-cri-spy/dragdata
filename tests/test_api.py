@@ -49,3 +49,29 @@ def test_2025_package_map_endpoint():
     response = client.get("/graph/package-map")
     assert response.status_code == 200
     assert len([n for n in response.json()["nodes"] if n["kind"] == "SourceDocument"]) == 17
+
+
+def test_reviewer_workspace_route_serves_impact_and_comparison_controls():
+    response = client.get("/review-workspace")
+    assert response.status_code == 200
+    assert "Impact &amp; tax-year comparison" in response.text
+    assert "run-impact" in response.text
+    assert "run-compare" in response.text
+
+
+def test_impact_lineage_endpoint_reports_downstream_outputs():
+    response = client.get("/v2/lineage/src:w2:box1?tax_year=2025&direction=downstream")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["start"] == "src:w2:box1"
+    assert "out:1040:taxable-income" in body["terminals"]
+    assert body["path_count"] > 0
+
+
+def test_year_comparison_endpoint_classifies_real_graph_changes():
+    response = client.get("/v2/compare/src:evidence:state-local-taxes?years=2024&years=2025")
+    assert response.status_code == 200
+    body = response.json()
+    kinds = {change["type"] for change in body["changes"]}
+    assert "unchanged" in kinds
+    assert "rule_changed" in kinds
