@@ -154,6 +154,52 @@ def test_form1040_line16_qualified_dividends_capital_gain_worksheet(tax_year, ex
 
 
 @pytest.mark.parametrize("tax_year", [2024, 2025])
+def test_form1040_lines17_through24_bridge_uses_schedule_evidence_and_exact_totals(tax_year):
+    case = synthetic_case(tax_year)
+    case["sources"].update({
+        "src:evidence:schedule-2-line-3": [100],
+        "src:evidence:schedule-8812-line-14": [1000],
+        "src:evidence:schedule-3-line-8": [500],
+        "src:evidence:schedule-2-line-21": [2000],
+    })
+    result = run_case(case)
+    assert _out(result, "out:1040:additional-tax")["value"] == "100"
+    assert _out(result, "out:1040:tax-before-credits")["value"] == "28245"
+    assert _out(result, "out:1040:child-dependent-credit")["value"] == "1000"
+    assert _out(result, "out:1040:other-nonrefundable-credits")["value"] == "500"
+    assert _out(result, "out:1040:total-credits")["value"] == "1500"
+    assert _out(result, "out:1040:tax-after-credits")["value"] == "26745"
+    assert _out(result, "out:1040:other-taxes")["value"] == "2000"
+    assert _out(result, "out:1040:total-tax") == {
+        "printed_line": "24", "value": "28745", "status": "COMPUTED"
+    }
+
+
+@pytest.mark.parametrize("tax_year", [2024, 2025])
+def test_missing_schedule_evidence_blocks_only_affected_form1040_tax_paths(tax_year):
+    case = synthetic_case(tax_year)
+    case["sources"].pop("src:evidence:schedule-3-line-8")
+    result = run_case(case)
+    assert _out(result, "out:1040:other-nonrefundable-credits")["status"] == "BLOCKED"
+    assert _out(result, "out:1040:total-credits")["status"] == "BLOCKED"
+    assert _out(result, "out:1040:tax-after-credits")["status"] == "BLOCKED"
+    assert _out(result, "out:1040:other-taxes")["status"] == "COMPUTED"
+    assert _out(result, "out:1040:total-tax")["status"] == "BLOCKED"
+    run = next(item for item in result["runs"] if item["calc_id"] == "line20-schedule3")
+    assert run["blocked_by"] == ["src:evidence:schedule-3-line-8"]
+
+
+@pytest.mark.parametrize("tax_year", [2024, 2025])
+def test_form1040_line22_floors_excess_credits_at_zero(tax_year):
+    case = synthetic_case(tax_year)
+    case["sources"]["src:evidence:schedule-8812-line-14"] = [50000]
+    case["sources"]["src:evidence:schedule-3-line-8"] = [50000]
+    result = run_case(case)
+    assert _out(result, "out:1040:tax-after-credits")["value"] == "0"
+    assert _out(result, "out:1040:total-tax")["value"] == "0"
+
+
+@pytest.mark.parametrize("tax_year", [2024, 2025])
 def test_line16_blocks_when_alternate_tax_method_evidence_is_missing(tax_year):
     case = synthetic_case(tax_year)
     case["sources"].pop("src:evidence:line16-alternate-methods")
