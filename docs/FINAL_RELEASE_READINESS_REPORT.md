@@ -4,7 +4,7 @@
 
 This update supersedes the earlier baseline and Form 1040 scope statements below where they conflict.
 
-- **Current main:** `8719e08f6fca8f5970e87d9fdc9d0a48b91932fb` (PR #86, merged after PR #85).
+- **PR #86 merge commit:** `8719e08f6fca8f5970e87d9fdc9d0a48b91932fb` (merged after PR #85; this report was updated in a later documentation-only commit).
 - **Post-merge CI:** run [49475836302](https://github.com/mr-cri-spy/dragdata/actions/runs/49475836302) passed all four jobs: tests, dependency audit, container build/smoke/Trivy, and browser UI acceptance.
 - **PR #85:** added a narrowly supported 2024/2025 MFJ Form 1040 line 16 calculation using the Qualified Dividends and Capital Gain Tax Worksheet path. Unsupported filing statuses, special worksheet cases, and Tax Table cases remain blocked.
 - **PR #86:** extended the synthetic Form 1040 graph through line 24. Lines 17, 19, 20 and 23 are **evidence totals** supplied from Schedule 2, Schedule 8812 and Schedule 3; lines 18, 21, 22 and 24 are deterministic arithmetic aggregations. The supporting schedules and eligibility determinations are not calculated.
