@@ -272,6 +272,7 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
         out_edge = next(d for _, t, d in g.out_edges(calc_node, data=True) if d["relationship"] == "PRODUCES")
         in_vals = {i: values.get(i) for i in spec.inputs}
         missing = [i for i, v in in_vals.items() if v is None]
+        # Keep unsupported worksheet paths explicit; never infer missing Schedule D rows as zero.
         line16_taxable = in_vals.get("out:1040:taxable-income")
         line16_qualified = in_vals.get("out:1040:qualified-dividends")
         line16_schedule_d_15 = in_vals.get("src:evidence:schedule-d-line15")
