@@ -1,3 +1,6 @@
 # Generated Foundry datasets are compared byte for byte with a fresh export.
 # Keep their RFC 4180 CRLF line endings exactly as the exporter writes them.
 foundry/datasets/*.csv -text
+
+# The IRS Tax Table data is checked against recorded SHA-256 checksums; keep its bytes exact.
+src/dragdata/irs_tables/*.csv -text

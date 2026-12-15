@@ -87,6 +87,8 @@ jobs:
             -d '{"data_classification":"SYNTHETIC","tax_year":2025,"documents":[{"document_id":"SYNTHETIC-W2-A","field":"src:w2:box1","amount":120000}]}' \
             | grep -q '"out:1040:wages"'
           test "$(docker exec dragdata id -u)" = "10001"
+          # The IRS Tax Table data ships in the image and matches its recorded checksums.
+          test "$(docker exec dragdata python -c 'from dragdata.calc_engine import tax_table; print(len(tax_table(2024)) + len(tax_table(2025)))')" = "4124"
       - name: Wait for the Dockerfile HEALTHCHECK to report healthy
         run: |
           for attempt in $(seq 1 20); do

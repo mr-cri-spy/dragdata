@@ -32,6 +32,7 @@ FACTS = """## Facts used, with source
 | Standard deduction, single/MFS; HOH (2025) | — | $15,750; $23,625 | — | i1040gi 2025 | verified_irs_instructions |
 | SALT limit | $10,000 ($5,000 MFS) | $40,000 ($20,000 MFS), reduced by 30% of (line 11b + certain exclusions − $500,000), not below $10,000; worksheet only if line 5d > $10,000 | — | i1040sca 2024 / 2025; 26 U.S.C. 164(b)(7) | verified_irs_instructions |
 | Medical expense floor | 7.5% of line 11 | 7.5% of line 11b | — | i1040sca 2024 / 2025 | verified_irs_instructions |
+| Tax Table, taxable income below $100,000 (line 16; QDCG worksheet lines 22 and 24) | 2024 table, i1040gi pages 64–75 | 2025 table, i1040gi pages 68–79 | — | i1040gi 2024 / 2025; checked against the 2024 rate schedules and Rev. Proc. 2024-40 | verified_irs_instructions |
 | Capital gain line | 7 | 7a | — | f1040 2024 / 2025 | verified_irs_form |
 | AGI line | 11 | 11a, repeated on 11b | — | f1040 2024 / 2025 | verified_irs_form |
 | Deduction line | 12 | 12e | — | f1040 2024 / 2025 | verified_irs_form |
@@ -42,7 +43,7 @@ FACTS = """## Facts used, with source
 
 2024 Schedule A line identities used in the synthetic graph are marked `candidate` where they were inferred from the 2025 layout rather than read from the 2024 form.
 
-Not verified / out of scope: IRS Tax Table lookups below $100,000, Schedule D Tax Worksheet and other alternate line 16 methods, Schedule 2 and Schedule 3 calculations, Schedule 8812 eligibility, self-employment tax, passive-activity limits and K-1 allocations. Lines 17, 19, 20 and 23 are evidence totals only; lines 18, 21, 22 and 24 are deterministic aggregations. No calculation has had qualified tax-professional review.
+Not verified / out of scope: Schedule D Tax Worksheet and other alternate line 16 methods, Schedule 2 and Schedule 3 calculations, Schedule 8812 eligibility, self-employment tax, passive-activity limits and K-1 allocations. Lines 17, 19, 20 and 23 are evidence totals only; lines 18, 21, 22 and 24 are deterministic aggregations. No calculation has had qualified tax-professional review.
 """
 
 READING = """## Reading the W-2 box 1 example
@@ -83,7 +84,7 @@ LIMITS = {
     "schedule-1a": "Evidence of Schedule 1-A line 38; the four deductions and their phase-outs are not executed.",
     "total-deductions": "Adds the deduction lines.",
     "taxable-income": "AGI minus total deductions, not below zero.",
-    "line16-tax": "2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet with positive Schedule D lines 15 and 16 evidence. Requires explicit not_applicable evidence for Schedule D Tax Worksheet triggers and alternate methods. Blocks if ordinary taxable income or total taxable income is below $100,000 because the IRS Tax Table lookup is not implemented. Does not handle Form 2555, Schedule J, Form 8615, Forms 8814/4972, Form 4952 line 4g, Schedule D line 18/19 special-gain cases, or non-MFJ filing statuses. No tax-professional validation.",
+    "line16-tax": "2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet with positive Schedule D lines 15 and 16 evidence. Requires explicit not_applicable evidence for Schedule D Tax Worksheet triggers and alternate methods. Worksheet lines 22 and 24 use the IRS Tax Table (MFJ column, extracted from each year's instructions and checked row by row against the rate schedules) below $100,000 and the Tax Computation Worksheet at $100,000 or more. Does not handle Form 2555, Schedule J, Form 8615, Forms 8814/4972, Form 4952 line 4g, Schedule D line 18/19 special-gain cases, or non-MFJ filing statuses. No tax-professional validation.",
     "line17-schedule2": "Evidence total from Schedule 2 line 3; Schedule 2 Part I and Form 6251 are not executed.",
     "line18-tax-before-credits": "Adds Form 1040 lines 16 and 17.",
     "line19-child-credit": "Evidence total from Schedule 8812 line 14; eligibility and the schedule calculation are not executed.",
