@@ -18,6 +18,10 @@ from dragdata.tax_catalog import FLOW_RELATIONSHIPS, SRC, build_catalog
 from dragdata.temporal_kg import compare_years
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Line 16 currently implements the MFJ qualified-dividend/capital-gain worksheet
+# only when the ordinary and total taxable income both qualify for the IRS Tax
+# Computation Worksheet; Tax Table and alternate-method cases remain blocked.
 DOCS = ROOT / "docs"
 
 FACTS = """## Facts used, with source
