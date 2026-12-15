@@ -14,12 +14,18 @@ Configuration (all optional):
   API keys. When set, every route except ``/health`` requires
   ``Authorization: Bearer <key>`` or ``X-API-Key: <key>``. Unset (the default)
   leaves the public demo open.
+
+uvicorn's own ``FORWARDED_ALLOW_IPS`` decides whose ``X-Forwarded-For`` header it
+believes. With ``*`` (or a ``/0`` network) uvicorn takes the left-most entry, which the
+client writes, so every request could pick its own rate-limit key. That setting is
+refused while the rate limit is on; list the proxy's addresses instead.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -233,6 +239,20 @@ def api_key_digests_from_env(environ: Mapping[str, str] = os.environ) -> frozens
     return digests
 
 
+def _trusts_every_forwarder(environ: Mapping[str, str]) -> bool:
+    """True when uvicorn's ``FORWARDED_ALLOW_IPS`` trusts any peer's ``X-Forwarded-For``."""
+    for entry in environ.get("FORWARDED_ALLOW_IPS", "").split(","):
+        entry = entry.strip()
+        if entry == "*":
+            return True
+        try:
+            if ipaddress.ip_network(entry, strict=False).prefixlen == 0:
+                return True
+        except ValueError:
+            continue  # a host name or literal; uvicorn compares those exactly
+    return False
+
+
 def install_http_security(app, environ: Mapping[str, str] = os.environ) -> None:
     """Register the controls on a Starlette/FastAPI app according to ``environ``.
 
@@ -247,6 +267,9 @@ def install_http_security(app, environ: Mapping[str, str] = os.environ) -> None:
     if rate:
         if burst == 0:
             raise ValueError("DRAGDATA_RATE_LIMIT_BURST must be positive when rate limiting is on")
+        if _trusts_every_forwarder(environ):
+            raise ValueError("FORWARDED_ALLOW_IPS trusts every client's X-Forwarded-For, so a client could "
+                             "choose its own rate-limit key; list the proxy addresses instead")
         app.add_middleware(RateLimitMiddleware, rate_per_minute=rate, burst=burst)
     app.add_middleware(SecurityHeadersMiddleware)
 
