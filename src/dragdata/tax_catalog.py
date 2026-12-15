@@ -48,6 +48,12 @@ SRC = {
     "isd_2025": ("https://www.irs.gov/pub/irs-prior/i1040sd--2025.pdf", "Instructions for Schedule D (2025)", "2025"),
     "i8995_2024": ("https://www.irs.gov/pub/irs-prior/i8995--2024.pdf", "Instructions for Form 8995 (2024)", "2024"),
     "i8995_2025": ("https://www.irs.gov/pub/irs-prior/i8995--2025.pdf", "Instructions for Form 8995 (2025)", "2025"),
+    "is2_2024": ("https://www.irs.gov/pub/irs-prior/f1040s2--2024.pdf", "Schedule 2 (2024)", "2024-12-31"),
+    "is2_2025": ("https://www.irs.gov/pub/irs-prior/f1040s2--2025.pdf", "Schedule 2 (2025)", "2026-01-02"),
+    "is3_2024": ("https://www.irs.gov/pub/irs-prior/f1040s3--2024.pdf", "Schedule 3 (2024)", "2024-12-06"),
+    "is3_2025": ("https://www.irs.gov/pub/irs-prior/f1040s3--2025.pdf", "Schedule 3 (2025)", "2026-01-02"),
+    "i8812_2024": ("https://www.irs.gov/pub/irs-prior/f1040s8--2024.pdf", "Schedule 8812 (2024)", "2024"),
+    "i8812_2025": ("https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf", "Schedule 8812 (2025)", "2025"),
     "w2": ("https://www.irs.gov/forms-pubs/about-form-w-2", "About Form W-2", None),
     "1099int": ("https://www.irs.gov/forms-pubs/about-form-1099-int", "About Form 1099-INT", None),
     "1099div": ("https://www.irs.gov/forms-pubs/about-form-1099-div", "About Form 1099-DIV", None),
@@ -141,6 +147,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("src:evidence:1040-line-25c", "Form 1040 line 25c — other federal income tax withholding"),
         ("src:evidence:1040-line-26", "Form 1040 line 26 — 2024/2025 estimated tax payments and prior-year overpayment applied"),
         ("src:evidence:1040-line-32", "Form 1040 line 32 — other payments and refundable credits (evidence total)"),
+        ("src:evidence:schedule-2-line-3", "Schedule 2 line 3 — additional tax and alternative minimum tax (evidence total to Form 1040 line 17)"),
+        ("src:evidence:schedule-8812-line-14", "Schedule 8812 line 14 — child tax credit and credit for other dependents (evidence total to Form 1040 line 19)"),
+        ("src:evidence:schedule-3-line-8", "Schedule 3 line 8 — nonrefundable credits (evidence total to Form 1040 line 20)"),
+        ("src:evidence:schedule-2-line-21", "Schedule 2 line 21 — total other taxes (evidence total to Form 1040 line 23)"),
     ]
     for nid, label in form1040_inputs:
         for y in BOTH:
@@ -193,6 +203,14 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("out:1040:total-deductions", "Form 1040 — Total deductions", {Y24: "14", Y25: "14"}),
         ("out:1040:taxable-income", "Form 1040 — Taxable income", {Y24: "15", Y25: "15"}),
         ("out:1040:income-tax", "Form 1040 — Income tax", {Y24: "16", Y25: "16"}),
+        ("out:1040:additional-tax", "Form 1040 — Additional tax from Schedule 2 line 3", {Y24: "17", Y25: "17"}),
+        ("out:1040:tax-before-credits", "Form 1040 — Tax before credits", {Y24: "18", Y25: "18"}),
+        ("out:1040:child-dependent-credit", "Form 1040 — Child tax credit and credit for other dependents", {Y24: "19", Y25: "19"}),
+        ("out:1040:other-nonrefundable-credits", "Form 1040 — Nonrefundable credits from Schedule 3", {Y24: "20", Y25: "20"}),
+        ("out:1040:total-credits", "Form 1040 — Total credits", {Y24: "21", Y25: "21"}),
+        ("out:1040:tax-after-credits", "Form 1040 — Tax after credits", {Y24: "22", Y25: "22"}),
+        ("out:1040:other-taxes", "Form 1040 — Other taxes from Schedule 2 line 21", {Y24: "23", Y25: "23"}),
+        ("out:1040:total-tax", "Form 1040 — Total tax", {Y24: "24", Y25: "24"}),
         ("out:1040:w2-withholding", "Form 1040 — Federal income tax withheld from W-2", {Y24: "25a", Y25: "25a"}),
         ("out:1040:1099-withholding", "Form 1040 — Federal income tax withheld from Forms 1099", {Y24: "25b", Y25: "25b"}),
         ("out:1040:other-withholding", "Form 1040 — Other federal income tax withholding", {Y24: "25c", Y25: "25c"}),
@@ -342,6 +360,34 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              "IRS Qualified Dividends and Capital Gain Tax Worksheet lines 1–25 for positive Schedule D lines 15 and 16; Tax Computation Worksheet for lines 22 and 24 when each amount is at least $100,000",
              ("out:1040:taxable-income", "out:1040:qualified-dividends", "src:evidence:schedule-d-line15", "src:evidence:capital-gain", "src:evidence:line16-alternate-methods"),
              "out:1040:income-tax", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
+
+        # Lines 17, 19, 20 and 23 are evidence totals from their supporting IRS
+        # schedules. The schedules themselves are deliberately not calculated here.
+        s2, s3, s8812 = f"is2_{y}", f"is3_{y}", f"i8812_{y}"
+        calc("line17-schedule2", "Form 1040 line 17 — Schedule 2 line 3 evidence total", y,
+             "Schedule2.line3", ("src:evidence:schedule-2-line-3",), "out:1040:additional-tax",
+             s2, VS.VERIFIED_IRS_FORM)
+        calc("line18-tax-before-credits", "Form 1040 line 18 — add lines 16 and 17", y,
+             "line16 + line17", ("out:1040:income-tax", "out:1040:additional-tax"),
+             "out:1040:tax-before-credits", f1040, VS.VERIFIED_IRS_FORM)
+        calc("line19-child-credit", "Form 1040 line 19 — Schedule 8812 line 14 evidence total", y,
+             "Schedule8812.line14", ("src:evidence:schedule-8812-line-14",),
+             "out:1040:child-dependent-credit", s8812, VS.VERIFIED_IRS_FORM)
+        calc("line20-schedule3", "Form 1040 line 20 — Schedule 3 line 8 evidence total", y,
+             "Schedule3.line8", ("src:evidence:schedule-3-line-8",),
+             "out:1040:other-nonrefundable-credits", s3, VS.VERIFIED_IRS_FORM)
+        calc("line21-total-credits", "Form 1040 line 21 — add lines 19 and 20", y,
+             "line19 + line20", ("out:1040:child-dependent-credit", "out:1040:other-nonrefundable-credits"),
+             "out:1040:total-credits", f1040, VS.VERIFIED_IRS_FORM)
+        calc("line22-tax-after-credits", "Form 1040 line 22 — subtract credits from line 18, not below zero", y,
+             "max(0, line18 - line21)", ("out:1040:tax-before-credits", "out:1040:total-credits"),
+             "out:1040:tax-after-credits", f1040, VS.VERIFIED_IRS_FORM)
+        calc("line23-schedule2", "Form 1040 line 23 — Schedule 2 line 21 evidence total", y,
+             "Schedule2.line21", ("src:evidence:schedule-2-line-21",),
+             "out:1040:other-taxes", s2, VS.VERIFIED_IRS_FORM)
+        calc("line24-total-tax", "Form 1040 line 24 — add lines 22 and 23", y,
+             "line22 + line23", ("out:1040:tax-after-credits", "out:1040:other-taxes"),
+             "out:1040:total-tax", f1040, VS.VERIFIED_IRS_FORM)
 
     # ---- 2025-only: Schedule 1-A evidence -----------------------------------
     b.per_year("src:evidence:schedule-1a", "Evidence", "Schedule 1-A facts (tips, overtime, car-loan interest, seniors)",
