@@ -46,16 +46,27 @@ Status key:
 | 25b–25c | 25b–25c | Other withholding | Evidence totals |
 | 25d | 25d | Total withholding | Calculated |
 | 26 | 26 | Estimated payments and prior-year overpayment | Evidence total |
-| 27–31 | 27–31 | Refundable credits and other payments | Not implemented individually |
-| 32 | 32 | Other payments and refundable credits | Evidence total |
+| 27a | 27 | Earned income credit | Evidence total; Schedule EIC and eligibility are not calculated |
+| 28 | 28 | Additional child tax credit | Evidence total from Schedule 8812 line 27; Schedule 8812 is not calculated |
+| 29 | 29 | American opportunity credit | Evidence total from Form 8863 line 8 |
+| 30 | — | Refundable adoption credit (2025 only) | Evidence total from Form 8839 line 13; 2024 line 30 is reserved |
+| 31 | 31 | Amount from Schedule 3 line 15 | Evidence total; Schedule 3 Part II is not calculated |
+| 32 | 32 | Other payments and refundable credits | Calculated: 2024 lines 27 + 28 + 29 + 31; 2025 lines 27a + 28 + 29 + 30 + 31 |
 | 33 | 33 | Total payments | Calculated |
-| 34–38 | 34–38 | Overpayment, refund, amount owed and penalty | Not implemented |
+| 34 | 34 | Amount overpaid | Calculated: line 33 − line 24 when line 33 is larger |
+| 35a | 35a | Amount refunded | Calculated: line 34 − line 36 − line 38; blocks when lines 36 and 38 exceed line 34 |
+| 36 | 36 | Applied to next year's estimated tax | Evidence (the taxpayer's election); blocks above line 34 |
+| 37 | 37 | Amount you owe | Calculated: line 24 − line 33 + line 38 when tax is due; a penalty larger than the overpayment blocks |
+| 38 | 38 | Estimated tax penalty | Evidence total; Form 2210 is not calculated |
 
 ## Important limits
 
 - The line 16 calculation is not a general tax calculator. It blocks unsupported filing statuses, special worksheets, nonpositive Schedule D gains and Tax Table cases.
 - Lines 17, 19, 20 and 23 are schedule evidence, not computed tax/credit determinations. Their eligibility and supporting schedules must be validated independently.
 - Line 24 is therefore a calculated aggregation of evidence-backed line values, not an independently validated tax liability.
+- Lines 34–37 follow the Form 1040 line 38 instructions for the penalty: it is added to tax due on line 37, or, with an overpayment, lines 35a, 36 and 38 must equal line 34. The instructions' separate rule for a penalty larger than the overpayment is not modelled, so that case blocks. Lines 35b–35d (direct deposit details) and Form 8888 are outside the scope.
+- Two inputs that were silently zero are now evidence gates: Schedule B line 3 (Form 8815 exclusion) before taxable interest, and, for 2025, SALT worksheet line 3e (excluded Puerto Rico income, Form 2555 lines 45 and 50, Form 4563 line 15) before the $500,000 threshold. Without evidence or an explicit `not_applicable`, the affected lines block.
+- Capital losses are outside the scope: the evidence API rejects a negative Schedule D amount, and a negative Schedule D line 16 given to the engine directly blocks Form 1040 line 7 because the Schedule D line 21 loss limit is not modelled.
 - No tax-professional review has taken place. Do not use this demonstrator for filing or taxpayer reliance.
 - The private Form 8949 discrepancy (issue #5) remains an owner-only review item. No private taxpayer values are in this repository.
 

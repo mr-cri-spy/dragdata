@@ -146,7 +146,13 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("src:evidence:1040-line-25b", "Form 1040 line 25b — federal income tax withheld from Forms 1099"),
         ("src:evidence:1040-line-25c", "Form 1040 line 25c — other federal income tax withholding"),
         ("src:evidence:1040-line-26", "Form 1040 line 26 — 2024/2025 estimated tax payments and prior-year overpayment applied"),
-        ("src:evidence:1040-line-32", "Form 1040 line 32 — other payments and refundable credits (evidence total)"),
+        ("src:evidence:eic", "Form 1040 line 27 (2025: line 27a) — earned income credit (evidence total; Schedule EIC "
+                             "and the EIC worksheets are not calculated)"),
+        ("src:evidence:form-8863-line-8", "Form 8863 line 8 — refundable American opportunity credit (to Form 1040 line 29)"),
+        ("src:evidence:schedule-3-line-15", "Schedule 3 line 15 — other payments and refundable credits "
+                                            "(to Form 1040 line 31)"),
+        ("src:evidence:1040-line-36", "Form 1040 line 36 — part of the overpayment applied to next year's estimated "
+                                      "tax (the taxpayer's election)"),
         ("src:evidence:schedule-2-line-3", "Schedule 2 line 3 — additional tax and alternative minimum tax (evidence total to Form 1040 line 17)"),
         ("src:evidence:schedule-8812-line-14", "Schedule 8812 line 14 — child tax credit and credit for other dependents (evidence total to Form 1040 line 19)"),
         ("src:evidence:schedule-3-line-8", "Schedule 3 line 8 — nonrefundable credits (evidence total to Form 1040 line 20)"),
@@ -167,6 +173,26 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         b.per_year("src:evidence:line16-alternate-methods", "Evidence",
                    "Evidence that Schedule D Tax Worksheet triggers and other special line 16 methods do not apply",
                    y, f"i1040_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        # Schedule 8812 line 27 is the line its own form sends to Form 1040 line 28.
+        b.per_year("src:evidence:schedule-8812-line-27", "Evidence",
+                   "Schedule 8812 line 27 — additional child tax credit (evidence total to Form 1040 line 28)",
+                   y, f"i8812_{y}", VS.VERIFIED_IRS_FORM, role="FROM_Account")
+        # Line 38 and its effect on lines 34-37 are defined in the Form 1040 instructions.
+        b.per_year("src:evidence:estimated-tax-penalty", "Evidence",
+                   "Form 1040 line 38 — estimated tax penalty figured on Form 2210 or 2210-F",
+                   y, f"i1040_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        # Schedule B line 3 (Form 8815). Not re-read this release, so it stays a candidate.
+        b.per_year("src:evidence:schedule-b-line-3", "Evidence",
+                   "Schedule B line 3 — excludable interest on series EE and I U.S. savings bonds (Form 8815)",
+                   y, f"isb_{y}", VS.CANDIDATE, role="FROM_Account")
+    # 2025-only inputs: the refundable adoption credit line and the SALT worksheet's
+    # additions to Form 1040 line 11b (2025 Instructions for Schedule A, line 5e worksheet lines 3a-3e).
+    b.per_year("src:evidence:form-8839-line-13", "Evidence",
+               "Form 8839 line 13 — refundable adoption credit (to Form 1040 line 30)",
+               Y25, "f1040_2025", VS.VERIFIED_IRS_FORM, role="FROM_Account")
+    b.per_year("src:evidence:salt-worksheet-line-3e", "Evidence",
+               "SALT worksheet line 3e — excluded Puerto Rico income, Form 2555 lines 45 and 50, Form 4563 line 15",
+               Y25, "isca_2025", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
 
     # ---- Parameters: values that change by year ----------------------------
     b.per_year("param:std-deduction-mfj", "TaxRule", "Standard deduction — MFJ", Y24, "i1040_2024",
@@ -216,8 +242,19 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("out:1040:other-withholding", "Form 1040 — Other federal income tax withholding", {Y24: "25c", Y25: "25c"}),
         ("out:1040:withholding-total", "Form 1040 — Total federal income tax withheld", {Y24: "25d", Y25: "25d"}),
         ("out:1040:estimated-payments", "Form 1040 — Estimated tax payments", {Y24: "26", Y25: "26"}),
+        ("out:1040:eic", "Form 1040 — Earned income credit", {Y24: "27", Y25: "27a"}),
+        ("out:1040:actc", "Form 1040 — Additional child tax credit from Schedule 8812", {Y24: "28", Y25: "28"}),
+        ("out:1040:aotc", "Form 1040 — American opportunity credit from Form 8863", {Y24: "29", Y25: "29"}),
+        ("out:1040:refundable-adoption-credit", "Form 1040 — Refundable adoption credit from Form 8839", {Y25: "30"}),
+        ("out:1040:schedule-3-payments", "Form 1040 — Amount from Schedule 3 line 15", {Y24: "31", Y25: "31"}),
         ("out:1040:other-payments", "Form 1040 — Other payments and refundable credits", {Y24: "32", Y25: "32"}),
         ("out:1040:total-payments", "Form 1040 — Total payments", {Y24: "33", Y25: "33"}),
+        ("out:1040:overpaid", "Form 1040 — Amount overpaid", {Y24: "34", Y25: "34"}),
+        ("out:1040:refund", "Form 1040 — Amount refunded", {Y24: "35a", Y25: "35a"}),
+        ("out:1040:applied-to-estimated-tax", "Form 1040 — Overpayment applied to next year's estimated tax",
+         {Y24: "36", Y25: "36"}),
+        ("out:1040:amount-owed", "Form 1040 — Amount you owe", {Y24: "37", Y25: "37"}),
+        ("out:1040:estimated-tax-penalty", "Form 1040 — Estimated tax penalty", {Y24: "38", Y25: "38"}),
         ("out:scha:salt", "Schedule A — State and local taxes (limited)", {Y24: "5e", Y25: "5e"}),
         ("out:scha:medical-floor", "Schedule A — 7.5% of AGI", {Y24: "3", Y25: "3"}),
         ("out:scha:medical-deduction", "Schedule A — Medical and dental deduction", {Y24: "4", Y25: "4"}),
@@ -278,23 +315,61 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              ("out:1040:w2-withholding", "out:1040:1099-withholding", "out:1040:other-withholding"),
              "out:1040:withholding-total", f1040, VS.VERIFIED_IRS_FORM)
         calc("estimated-payments", "Form 1040 line 26 — estimated tax payments", y,
-             "Schedule3? no; evidence total for estimated payments and prior-year overpayment",
+             "evidence total: estimated tax payments and the amount applied from the prior-year return",
              ("src:evidence:1040-line-26",), "out:1040:estimated-payments", f1040, VS.VERIFIED_IRS_FORM)
-        calc("other-payments", "Form 1040 line 32 — other payments and refundable credits", y,
-             "evidence total for Form 1040 line 32",
-             ("src:evidence:1040-line-32",), "out:1040:other-payments", f1040, VS.VERIFIED_IRS_FORM)
+        # Lines 27-31 carry amounts from their own forms and schedules, which are not calculated here.
+        calc("line27-eic", f"Form 1040 line {L('27', '27a')} — earned income credit (evidence total)", y,
+             "EIC evidence total", ("src:evidence:eic",), "out:1040:eic", f1040, VS.VERIFIED_IRS_FORM)
+        calc("line28-actc", "Form 1040 line 28 — additional child tax credit from Schedule 8812 line 27", y,
+             "Schedule8812.line27", ("src:evidence:schedule-8812-line-27",), "out:1040:actc",
+             f"i8812_{y}", VS.VERIFIED_IRS_FORM)
+        calc("line29-aotc", "Form 1040 line 29 — American opportunity credit from Form 8863 line 8", y,
+             "Form8863.line8", ("src:evidence:form-8863-line-8",), "out:1040:aotc", f1040, VS.VERIFIED_IRS_FORM)
+        if y == Y25:
+            calc("line30-adoption", "Form 1040 line 30 — refundable adoption credit from Form 8839 line 13", y,
+                 "Form8839.line13", ("src:evidence:form-8839-line-13",), "out:1040:refundable-adoption-credit",
+                 f1040, VS.VERIFIED_IRS_FORM)
+        calc("line31-schedule3", "Form 1040 line 31 — amount from Schedule 3 line 15", y,
+             "Schedule3.line15", ("src:evidence:schedule-3-line-15",), "out:1040:schedule-3-payments",
+             f1040, VS.VERIFIED_IRS_FORM)
+        # 2024 line 30 is "Reserved for future use"; 2025 line 30 is the refundable adoption credit.
+        calc("other-payments", "Form 1040 line 32 — total other payments and refundable credits", y,
+             L("line27 + line28 + line29 + line31", "line27a + line28 + line29 + line30 + line31"),
+             ("out:1040:eic", "out:1040:actc", "out:1040:aotc")
+             + (("out:1040:refundable-adoption-credit",) if y == Y25 else ())
+             + ("out:1040:schedule-3-payments",),
+             "out:1040:other-payments", f1040, VS.VERIFIED_IRS_FORM)
         calc("total-payments", "Form 1040 line 33 — total payments", y,
              "line25d + line26 + line32",
              ("out:1040:withholding-total", "out:1040:estimated-payments", "out:1040:other-payments"),
              "out:1040:total-payments", f1040, VS.VERIFIED_IRS_FORM)
-        calc("schb-interest", "Schedule B total taxable interest", y, "sum(1099INT.box1) - excludable_savings_bond_interest",
-             ("src:1099int:box1",), "out:schb:total-interest", isb, VS.CANDIDATE, True,
-             "Form 8815 exclusion assumed zero unless evidence says otherwise")
+        # Lines 34-38. The form gives lines 34 and 37; the line 38 instructions add the penalty
+        # to tax due, or take it out of the overpayment so that lines 35a, 36 and 38 equal line 34.
+        calc("line34-overpaid", "Form 1040 line 34 — amount overpaid", y,
+             "line33 - line24 if line33 > line24 else 0",
+             ("out:1040:total-payments", "out:1040:total-tax"), "out:1040:overpaid", f1040, VS.VERIFIED_IRS_FORM)
+        calc("line36-applied", f"Form 1040 line 36 — overpayment applied to {y + 1} estimated tax", y,
+             "taxpayer election (evidence); may not exceed line34",
+             ("src:evidence:1040-line-36", "out:1040:overpaid"), "out:1040:applied-to-estimated-tax",
+             f1040, VS.VERIFIED_IRS_FORM)
+        calc("line38-penalty", "Form 1040 line 38 — estimated tax penalty", y,
+             "Form 2210 penalty (evidence)", ("src:evidence:estimated-tax-penalty",),
+             "out:1040:estimated-tax-penalty", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
+        calc("line35a-refund", "Form 1040 line 35a — amount refunded", y,
+             "line34 - line36 - line38 (lines 35a, 36 and 38 must equal line 34)",
+             ("out:1040:overpaid", "out:1040:applied-to-estimated-tax", "out:1040:estimated-tax-penalty"),
+             "out:1040:refund", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
+        calc("line37-amount-owed", "Form 1040 line 37 — amount you owe", y,
+             "line24 - line33 + line38 if line24 > line33 else 0",
+             ("out:1040:total-tax", "out:1040:total-payments", "out:1040:estimated-tax-penalty"),
+             "out:1040:amount-owed", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
+        calc("schb-interest", "Schedule B total taxable interest", y, "line2 - line3 (line2 = sum(1099INT.box1))",
+             ("src:1099int:box1", "src:evidence:schedule-b-line-3"), "out:schb:total-interest", isb, VS.CANDIDATE)
         calc("schb-dividends", "Schedule B total ordinary dividends", y, "sum(1099DIV.box1a)",
              ("src:1099div:box1a",), "out:schb:total-dividends", isb, VS.CANDIDATE)
         calc("qualified-dividends", "Qualified dividends to Form 1040 line 3a", y, "sum(1099DIV.box1b)",
              ("src:1099div:box1b",), "out:1040:qualified-dividends", i1040, VS.CANDIDATE)
-        calc("capital-gain", f"Schedule D net gain to Form 1040 line {L('7', '7a')}", y, "ScheduleD.line16 (or limited loss line 21)",
+        calc("capital-gain", f"Schedule D net gain to Form 1040 line {L('7', '7a')}", y, "ScheduleD.line16 (a loss blocks: the Schedule D line 21 limit is not modelled)",
              ("src:evidence:capital-gain",), "out:1040:capital-gain", isd, VS.CANDIDATE)
         b.arc("out:schb:total-interest", "out:1040:taxable-interest", "MAPS_TO", (y, y), f"schb-to-1040-2b@{y}",
               i1040, VS.VERIFIED_IRS_FORM)
@@ -332,8 +407,9 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              VS.VERIFIED_IRS_INSTRUCTIONS, True, "Only qualified, unreimbursed expenses; exclude HSA-paid amounts")
         calc("salt", "Schedule A line 5e — SALT limited", y,
              "min(line5d, 10000)" if y == Y24 else
-             "min(line5d, max(10000, 40000 - 0.30*max(0, Form1040.line11b - 500000)))",
-             ("src:evidence:state-local-taxes", "param:salt-limit") + ((agi_ref,) if y == Y25 else ()),
+             "min(line5d, max(10000, 40000 - 0.30*max(0, Form1040.line11b + worksheet.line3e - 500000)))",
+             ("src:evidence:state-local-taxes", "param:salt-limit")
+             + ((agi_ref, "src:evidence:salt-worksheet-line-3e") if y == Y25 else ()),
              "out:scha:salt", isca, VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("mortgage-interest", "Schedule A line 8a — mortgage interest from Form 1098", y, "sum(1098.box1)",
              ("src:1098:box1",), "out:scha:mortgage-interest", isca, VS.CANDIDATE, True,

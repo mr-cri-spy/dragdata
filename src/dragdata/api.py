@@ -284,7 +284,8 @@ class EvidenceCase(BaseModel):
     data_classification: Literal["SYNTHETIC"]
     tax_year: int = Field(ge=2024, le=2025)
     documents: list[SyntheticDocument] = Field(min_length=1, max_length=50)
-    not_applicable: list[str] = Field(default_factory=list, max_length=20)
+    # Room for every evidence gate of a full return (about 30 in 2025); still bounded.
+    not_applicable: list[str] = Field(default_factory=list, max_length=64)
     as_of: datetime | None = None
 
 

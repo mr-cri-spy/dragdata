@@ -21,7 +21,8 @@ client = TestClient(app)
 LINE_10 = "src:evidence:schedule-1-line-10"
 NA = ["src:evidence:qbi", "src:evidence:schedule-1a", "src:evidence:capital-gain",
       "src:evidence:1040-lines-1b-1h", "src:evidence:1040-line-4b", "src:evidence:1040-line-5b",
-      "src:evidence:1040-line-6b", "src:evidence:schedule-1-line-26"]
+      "src:evidence:1040-line-6b", "src:evidence:schedule-1-line-26",
+      "src:evidence:schedule-b-line-3", "src:evidence:salt-worksheet-line-3e"]
 
 
 def _body(year: int, line_10: int | None) -> dict:

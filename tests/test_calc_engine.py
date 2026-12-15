@@ -42,7 +42,11 @@ def test_form1040_withholding_and_total_payments_vertical_slice(tax_year):
         "src:evidence:1040-line-25b": [1200],
         "src:evidence:1040-line-25c": [300],
         "src:evidence:1040-line-26": [4000],
-        "src:evidence:1040-line-32": [5000],
+        # Line 32 is built from lines 27(a)-31; each comes from its own form or schedule.
+        "src:evidence:eic": [1000],
+        "src:evidence:schedule-8812-line-27": [1500],
+        "src:evidence:form-8863-line-8": [1000],
+        "src:evidence:schedule-3-line-15": [1500],
     })
     result = run_case(case)
     assert _out(result, "out:1040:w2-withholding")["value"] == "27000"

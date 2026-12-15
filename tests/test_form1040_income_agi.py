@@ -112,8 +112,12 @@ def test_engine_impls_read_only_declared_inputs():
     _, calcs = build_catalog()
     for (cid, year), spec in calcs.items():
         values = {i: Decimal(1) for i in spec.inputs}
-        if cid == "salt":
-            values["src:evidence:state-local-taxes"] = Decimal(5000)
+        if cid == "salt":  # above $10,000 so the 2025 worksheet reads every input
+            values["src:evidence:state-local-taxes"] = Decimal(50000)
+        if cid == "line35a-refund":
+            values["out:1040:overpaid"] = Decimal(3)
+        if cid == "line37-amount-owed":
+            values["out:1040:total-tax"] = Decimal(2)
         if cid == "line16-tax":
             values["out:1040:taxable-income"] = Decimal(200000)
             values["out:1040:qualified-dividends"] = Decimal(1000)
