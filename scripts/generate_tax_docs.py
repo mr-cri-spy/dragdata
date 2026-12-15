@@ -19,9 +19,9 @@ from dragdata.temporal_kg import compare_years
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Line 16 currently implements the MFJ qualified-dividend/capital-gain worksheet
-# only when the ordinary and total taxable income both qualify for the IRS Tax
-# Computation Worksheet; Tax Table and alternate-method cases remain blocked.
+# Line 16 is limited to the supported MFJ qualified-dividend/capital-gain worksheet
+# path. Lines 17, 19, 20 and 23 are schedule evidence totals; lines 18, 21, 22
+# and 24 are deterministic Form 1040 aggregations. Schedule calculations remain out of scope.
 DOCS = ROOT / "docs"
 
 FACTS = """## Facts used, with source
@@ -42,7 +42,7 @@ FACTS = """## Facts used, with source
 
 2024 Schedule A line identities used in the synthetic graph are marked `candidate` where they were inferred from the 2025 layout rather than read from the 2024 form.
 
-Not verified / out of scope: IRS Tax Table lookups below $100,000, Schedule D Tax Worksheet and other alternate line 16 methods, credits, self-employment tax, passive-activity limits and K-1 allocations. The supported line 16 worksheet path is limited to the documented MFJ cases described below; no calculation has had qualified tax-professional review.
+Not verified / out of scope: IRS Tax Table lookups below $100,000, Schedule D Tax Worksheet and other alternate line 16 methods, Schedule 2 and Schedule 3 calculations, Schedule 8812 eligibility, self-employment tax, passive-activity limits and K-1 allocations. Lines 17, 19, 20 and 23 are evidence totals only; lines 18, 21, 22 and 24 are deterministic aggregations. No calculation has had qualified tax-professional review.
 """
 
 READING = """## Reading the W-2 box 1 example
@@ -84,6 +84,14 @@ LIMITS = {
     "total-deductions": "Adds the deduction lines.",
     "taxable-income": "AGI minus total deductions, not below zero.",
     "line16-tax": "2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet with positive Schedule D lines 15 and 16 evidence. Requires explicit not_applicable evidence for Schedule D Tax Worksheet triggers and alternate methods. Blocks if ordinary taxable income or total taxable income is below $100,000 because the IRS Tax Table lookup is not implemented. Does not handle Form 2555, Schedule J, Form 8615, Forms 8814/4972, Form 4952 line 4g, Schedule D line 18/19 special-gain cases, or non-MFJ filing statuses. No tax-professional validation.",
+    "line17-schedule2": "Evidence total from Schedule 2 line 3; Schedule 2 Part I and Form 6251 are not executed.",
+    "line18-tax-before-credits": "Adds Form 1040 lines 16 and 17.",
+    "line19-child-credit": "Evidence total from Schedule 8812 line 14; eligibility and the schedule calculation are not executed.",
+    "line20-schedule3": "Evidence total from Schedule 3 line 8; credit eligibility and the schedule calculation are not executed.",
+    "line21-total-credits": "Adds Form 1040 lines 19 and 20.",
+    "line22-tax-after-credits": "Subtracts line 21 from line 18, floored at zero as instructed on Form 1040.",
+    "line23-schedule2": "Evidence total from Schedule 2 line 21; Schedule 2 Part II is not executed.",
+    "line24-total-tax": "Adds Form 1040 lines 22 and 23; schedule evidence is not independently validated.",
 }
 
 BOUNDARIES_HEADER = """# Calculation boundaries (generated)

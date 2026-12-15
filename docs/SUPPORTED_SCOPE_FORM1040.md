@@ -1,13 +1,13 @@
 # Supported scope — Form 1040 (2024 and 2025)
 
-Source of line identities: official 2025 Form 1040, both pages (https://www.irs.gov/pub/irs-prior/f1040--2025.pdf, read 14 December 2026), and page 1 of the 2024 Form 1040 (https://www.irs.gov/pub/irs-prior/f1040--2024.pdf). Filing status: married filing jointly only. Data: synthetic only.
+Source of line identities: the official IRS Forms 1040, Schedules 2 and 3, and Schedule 8812 for each year. Filing status: married filing jointly only. Data: synthetic only.
 
-**This is not a complete Form 1040 calculator.** Lines marked *Not implemented* have no node in the graph. No tax, credit, payment total, refund or amount owed is produced.
+**This is not a complete Form 1040 calculator.** A calculated line is limited to the documented deterministic path. Schedule-derived evidence totals are not independently computed by DragData. Missing evidence blocks downstream lines unless an explicit `not_applicable` declaration is supplied.
 
 Status key:
-- **Calculated:** a deterministic formula with IRS citation and tests.
-- **Evidence total:** the line's amount is taken from supplied evidence. The schedule or worksheet that produces it is not calculated. If the evidence is missing and not declared not applicable, the line and everything downstream are `BLOCKED`.
-- **Not implemented:** no node in the graph.
+- **Calculated:** deterministic formula with IRS citation and tests.
+- **Evidence total:** amount is supplied from the supporting IRS schedule; DragData does not calculate that schedule.
+- **Not implemented:** no executable node exists.
 
 | 2025 line | 2024 line | Line | Status |
 |---|---|---|---|
@@ -17,31 +17,46 @@ Status key:
 | 1z | 1z | Add lines 1a–1h | Calculated |
 | 2a | 2a | Tax-exempt interest | Not implemented |
 | 2b | 2b | Taxable interest | Calculated via Schedule B line 4 (candidate; Form 8815 exclusion not modelled) |
-| 3a | 3a | Qualified dividends | Calculated (1099-DIV box 1b; candidate) |
+| 3a | 3a | Qualified dividends | Calculated (1099-DIV box 1b; holding-period rules not checked) |
 | 3b | 3b | Ordinary dividends | Calculated via Schedule B line 6 |
 | 4a/5a/6a | 4a/5a/6a | Gross IRA, pension, social security | Not implemented |
 | 4b, 5b, 6b | 4b, 5b, 6b | Taxable amounts | Evidence total; taxability worksheets not calculated |
-| 7a | 7 | Capital gain or (loss) | Evidence total (Form 8949 and Schedule D not executed in the graph; see issue #5). The evidence API accepts only non-negative amounts here, so a net capital loss cannot yet be submitted through it |
-| 8 | 8 | Additional income from Schedule 1 line 10 | Evidence total; may be negative (Schedule 1 combines income and losses), and the evidence API accepts a signed amount for this field only |
-| 9 | 9 | Total income | Calculated: 1z + 2b + 3b + 4b + 5b + 6b + 7a (7) + 8 |
+| 7a | 7 | Capital gain or (loss) | Evidence total; Form 8949 and Schedule D are not executed; net loss input is not supported |
+| 8 | 8 | Additional income from Schedule 1 line 10 | Evidence total; may be negative |
+| 9 | 9 | Total income | Calculated |
 | 10 | 10 | Adjustments from Schedule 1 line 26 | Evidence total |
-| 11a | 11 | Adjusted gross income | Calculated: line 9 − line 10 (may be negative) |
-| 11b | — | Amount from line 11a | Calculated |
-| 12a–12d | (page 1 checkboxes) | Dependent, age and blindness checkboxes | Not implemented: standard deduction assumes none apply |
-| 12e | 12 | Standard or itemized deduction | Calculated: larger of MFJ standard ($31,500 / $29,200) or Schedule A line 17 |
+| 11a | 11 | Adjusted gross income | Calculated |
+| 11b | — | Amount from line 11a | Calculated (2025) |
+| 12a–12d | (page 1 checkboxes) | Dependent, age and blindness checkboxes | Not implemented; standard deduction assumes none apply |
+| 12e | 12 | Standard or itemized deduction | Calculated for MFJ; simplified Schedule A inputs and limits |
 | 13a | 13 | QBI deduction | Evidence total (conditional) |
 | 13b | — | Schedule 1-A line 38 | Evidence total (2025 only) |
 | 14 | 14 | Total deductions | Calculated |
-| 15 | 15 | Taxable income | Calculated: max(0, 11b − 14) (2024: 11 − 14) |
-| 16–24 | 16–24 | Tax, Schedule 2, credits, other taxes, total tax | **Not implemented** |
+| 15 | 15 | Taxable income | Calculated |
+| 16 | 16 | Income tax | Calculated only for the documented 2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet path; unsupported paths and Tax Table cases are blocked |
+| 17 | 17 | Additional tax from Schedule 2 line 3 | Evidence total; Schedule 2 Part I and Form 6251 are not calculated |
+| 18 | 18 | Tax before credits | Calculated: line 16 + line 17 |
+| 19 | 19 | Child tax credit / credit for other dependents | Evidence total from Schedule 8812 line 14; Schedule 8812 is not calculated |
+| 20 | 20 | Nonrefundable credits | Evidence total from Schedule 3 line 8; Schedule 3 is not calculated |
+| 21 | 21 | Total credits | Calculated: line 19 + line 20 |
+| 22 | 22 | Tax after credits | Calculated: max(0, line 18 − line 21) |
+| 23 | 23 | Other taxes | Evidence total from Schedule 2 line 21; Schedule 2 Part II is not calculated |
+| 24 | 24 | Total tax | Calculated: line 22 + line 23 |
 | 25a | 25a | Withholding from W-2 | Calculated (sum of W-2 box 2) |
-| 25b–25d | 25b–25d | Other withholding and total | **Not implemented** |
-| 26–33 | 26–33 | Estimated payments, refundable credits, total payments | **Not implemented** |
-| 34–38 | 34–38 | Overpayment, refund, amount owed, penalty | **Not implemented** |
+| 25b–25c | 25b–25c | Other withholding | Evidence totals |
+| 25d | 25d | Total withholding | Calculated |
+| 26 | 26 | Estimated payments and prior-year overpayment | Evidence total |
+| 27–31 | 27–31 | Refundable credits and other payments | Not implemented individually |
+| 32 | 32 | Other payments and refundable credits | Evidence total |
+| 33 | 33 | Total payments | Calculated |
+| 34–38 | 34–38 | Overpayment, refund, amount owed and penalty | Not implemented |
 
+## Important limits
 
-Schedule A lines 3, 4, 5e, 8a and 17 and Schedule B lines 4 and 6 are calculated. See [CALCULATION_CATALOGUE.md](CALCULATION_CATALOGUE.md) for formulas, rule versions and citations.
+- The line 16 calculation is not a general tax calculator. It blocks unsupported filing statuses, special worksheets, nonpositive Schedule D gains and Tax Table cases.
+- Lines 17, 19, 20 and 23 are schedule evidence, not computed tax/credit determinations. Their eligibility and supporting schedules must be validated independently.
+- Line 24 is therefore a calculated aggregation of evidence-backed line values, not an independently validated tax liability.
+- No tax-professional review has taken place. Do not use this demonstrator for filing or taxpayer reliance.
+- The private Form 8949 discrepancy (issue #5) remains an owner-only review item. No private taxpayer values are in this repository.
 
-## Why lines 16–37 are not implemented
-
-Line 16 needs the tax tables or the Qualified Dividends and Capital Gain Tax Worksheet for the year, which uses the year's bracket thresholds. Lines 17–24 need Schedules 2, 3 and 8812. Lines 25b–25d (withholding) and 26 (estimated payments) do not depend on line 24 and could be added from evidence on their own. Lines 27a–31 are credits with their own rules, and lines 32–33 are totals. Lines 34–37 (overpayment, refund, amount applied, amount owed) compare total payments with line 24, so they need lines 16–24 first. These should be added only from the year's official instructions and Revenue Procedure figures, with synthetic regression cases checked against IRS worked examples and reviewed by a qualified tax professional.
+See [CALCULATION_CATALOGUE.md](CALCULATION_CATALOGUE.md) and [CALCULATION_BOUNDARIES.md](CALCULATION_BOUNDARIES.md) for exact formulas, rule versions, evidence inputs, IRS citations and test references.
