@@ -118,6 +118,8 @@ def test_engine_impls_read_only_declared_inputs():
             values["out:1040:overpaid"] = Decimal(3)
         if cid == "line37-amount-owed":
             values["out:1040:total-tax"] = Decimal(2)
+        if cid == "line28-actc":  # line 27 (1) must fit line 16a = line 12 - line 14
+            values["out:s8812:credit-after-phaseout"] = Decimal(3)
         if cid == "line16-tax":
             values["out:1040:taxable-income"] = Decimal(200000)
             values["out:1040:qualified-dividends"] = Decimal(1000)
