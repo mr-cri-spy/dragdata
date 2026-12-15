@@ -35,6 +35,42 @@ def test_missing_evidence_blocks_downstream_with_root_cause_not_zero():
     assert _out(r, "out:1040:wages")["value"] == "200000"  # unrelated branch still computes
 
 
+@pytest.mark.parametrize("tax_year", [2024, 2025])
+def test_form1040_withholding_and_total_payments_vertical_slice(tax_year):
+    case = synthetic_case(tax_year)
+    case["sources"].update({
+        "src:evidence:1040-line-25b": [1200],
+        "src:evidence:1040-line-25c": [300],
+        "src:evidence:1040-line-26": [4000],
+        "src:evidence:1040-line-32": [5000],
+    })
+    result = run_case(case)
+    assert _out(result, "out:1040:w2-withholding")["value"] == "27000"
+    assert _out(result, "out:1040:1099-withholding") == {
+        "printed_line": "25b", "value": "1200", "status": "COMPUTED"
+    }
+    assert _out(result, "out:1040:other-withholding")["value"] == "300"
+    assert _out(result, "out:1040:withholding-total") == {
+        "printed_line": "25d", "value": "28500", "status": "COMPUTED"
+    }
+    assert _out(result, "out:1040:estimated-payments")["value"] == "4000"
+    assert _out(result, "out:1040:other-payments")["value"] == "5000"
+    assert _out(result, "out:1040:total-payments") == {
+        "printed_line": "33", "value": "37500", "status": "COMPUTED"
+    }
+
+
+def test_missing_1099_withholding_blocks_total_payments_without_zero_fallback():
+    case = synthetic_case(2025)
+    case["sources"].pop("src:evidence:1040-line-25b")
+    result = run_case(case)
+    assert any(item["node"] == "src:evidence:1040-line-25b"
+               for item in result["missing_evidence"])
+    assert _out(result, "out:1040:w2-withholding")["value"] == "27000"
+    assert _out(result, "out:1040:withholding-total")["status"] == "BLOCKED"
+    assert _out(result, "out:1040:total-payments")["status"] == "BLOCKED"
+
+
 def test_runs_carry_formula_rule_and_irs_provenance():
     r = run_case(synthetic_case(2025))
     for run in r["runs"]:

@@ -138,6 +138,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("src:evidence:1040-line-6b", "Form 1040 line 6b — taxable social security benefits"),
         ("src:evidence:schedule-1-line-10", "Schedule 1 line 10 — additional income (to Form 1040 line 8)"),
         ("src:evidence:schedule-1-line-26", "Schedule 1 line 26 — adjustments to income (to Form 1040 line 10)"),
+        ("src:evidence:1040-line-25b", "Form 1040 line 25b — federal income tax withheld from Forms 1099"),
+        ("src:evidence:1040-line-25c", "Form 1040 line 25c — other federal income tax withholding"),
+        ("src:evidence:1040-line-26", "Form 1040 line 26 — 2024/2025 estimated tax payments and prior-year overpayment applied"),
+        ("src:evidence:1040-line-32", "Form 1040 line 32 — other payments and refundable credits (evidence total)"),
     ]
     for nid, label in form1040_inputs:
         for y in BOTH:
@@ -179,6 +183,12 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("out:1040:total-deductions", "Form 1040 — Total deductions", {Y24: "14", Y25: "14"}),
         ("out:1040:taxable-income", "Form 1040 — Taxable income", {Y24: "15", Y25: "15"}),
         ("out:1040:w2-withholding", "Form 1040 — Federal income tax withheld from W-2", {Y24: "25a", Y25: "25a"}),
+        ("out:1040:1099-withholding", "Form 1040 — Federal income tax withheld from Forms 1099", {Y24: "25b", Y25: "25b"}),
+        ("out:1040:other-withholding", "Form 1040 — Other federal income tax withholding", {Y24: "25c", Y25: "25c"}),
+        ("out:1040:withholding-total", "Form 1040 — Total federal income tax withheld", {Y24: "25d", Y25: "25d"}),
+        ("out:1040:estimated-payments", "Form 1040 — Estimated tax payments", {Y24: "26", Y25: "26"}),
+        ("out:1040:other-payments", "Form 1040 — Other payments and refundable credits", {Y24: "32", Y25: "32"}),
+        ("out:1040:total-payments", "Form 1040 — Total payments", {Y24: "33", Y25: "33"}),
         ("out:scha:salt", "Schedule A — State and local taxes (limited)", {Y24: "5e", Y25: "5e"}),
         ("out:scha:medical-floor", "Schedule A — 7.5% of AGI", {Y24: "3", Y25: "3"}),
         ("out:scha:medical-deduction", "Schedule A — Medical and dental deduction", {Y24: "4", Y25: "4"}),
@@ -222,11 +232,32 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         isb, isd, i8995 = (f"{k}_{y}" for k in ("isb", "isd", "i8995"))
         def L(a, b_, y=y):  # noqa: N802 - pick the 2024 or 2025 printed line
             return a if y == Y24 else b_
+        f1040 = "f1040_2024" if y == Y24 else "f1040_2025"
         calc("wages", "Sum W-2 box 1 to Form 1040 line 1a", y, "sum(W2.box1)",
              ("src:w2:box1",), "out:1040:wages", i1040, VS.VERIFIED_IRS_FORM if y == Y24 else VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("w2-withholding", "Sum W-2 box 2 to Form 1040 line 25a", y, "sum(W2.box2)",
              ("src:w2:box2",), "out:1040:w2-withholding", i1040,
              VS.VERIFIED_IRS_FORM if y == Y24 else VS.VERIFIED_IRS_INSTRUCTIONS)
+        calc("1099-withholding", "Form 1040 line 25b — federal withholding from Forms 1099", y,
+             "sum(1099.federal_withholding)", ("src:evidence:1040-line-25b",),
+             "out:1040:1099-withholding", f1040, VS.VERIFIED_IRS_FORM)
+        calc("other-withholding", "Form 1040 line 25c — other federal withholding", y,
+             "sum(other.federal_withholding)", ("src:evidence:1040-line-25c",),
+             "out:1040:other-withholding", f1040, VS.VERIFIED_IRS_FORM)
+        calc("withholding-total", "Form 1040 line 25d — total federal withholding", y,
+             "line25a + line25b + line25c",
+             ("out:1040:w2-withholding", "out:1040:1099-withholding", "out:1040:other-withholding"),
+             "out:1040:withholding-total", f1040, VS.VERIFIED_IRS_FORM)
+        calc("estimated-payments", "Form 1040 line 26 — estimated tax payments", y,
+             "Schedule3? no; evidence total for estimated payments and prior-year overpayment",
+             ("src:evidence:1040-line-26",), "out:1040:estimated-payments", f1040, VS.VERIFIED_IRS_FORM)
+        calc("other-payments", "Form 1040 line 32 — other payments and refundable credits", y,
+             "evidence total for Form 1040 line 32",
+             ("src:evidence:1040-line-32",), "out:1040:other-payments", f1040, VS.VERIFIED_IRS_FORM)
+        calc("total-payments", "Form 1040 line 33 — total payments", y,
+             "line25d + line26 + line32",
+             ("out:1040:withholding-total", "out:1040:estimated-payments", "out:1040:other-payments"),
+             "out:1040:total-payments", f1040, VS.VERIFIED_IRS_FORM)
         calc("schb-interest", "Schedule B total taxable interest", y, "sum(1099INT.box1) - excludable_savings_bond_interest",
              ("src:1099int:box1",), "out:schb:total-interest", isb, VS.CANDIDATE, True,
              "Form 8815 exclusion assumed zero unless evidence says otherwise")
