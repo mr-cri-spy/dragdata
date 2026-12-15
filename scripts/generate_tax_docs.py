@@ -18,6 +18,10 @@ from dragdata.tax_catalog import FLOW_RELATIONSHIPS, SRC, build_catalog
 from dragdata.temporal_kg import compare_years
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Line 16 currently implements the MFJ qualified-dividend/capital-gain worksheet
+# only when the ordinary and total taxable income both qualify for the IRS Tax
+# Computation Worksheet; Tax Table and alternate-method cases remain blocked.
 DOCS = ROOT / "docs"
 
 FACTS = """## Facts used, with source
@@ -38,7 +42,7 @@ FACTS = """## Facts used, with source
 
 2024 Schedule A line identities used in the synthetic graph are marked `candidate` where they were inferred from the 2025 layout rather than read from the 2024 form.
 
-Not verified / out of scope: tax-table and rate computations, credits, self-employment tax, passive-activity limits, K-1 allocations. These are reconciled for consistency on the private package but not computed.
+Not verified / out of scope: IRS Tax Table lookups below $100,000, Schedule D Tax Worksheet and other alternate line 16 methods, credits, self-employment tax, passive-activity limits and K-1 allocations. The supported line 16 worksheet path is limited to the documented MFJ cases described below; no calculation has had qualified tax-professional review.
 """
 
 READING = """## Reading the W-2 box 1 example
@@ -79,6 +83,7 @@ LIMITS = {
     "schedule-1a": "Evidence of Schedule 1-A line 38; the four deductions and their phase-outs are not executed.",
     "total-deductions": "Adds the deduction lines.",
     "taxable-income": "AGI minus total deductions, not below zero.",
+    "line16-tax": "2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet with positive Schedule D lines 15 and 16 evidence. Requires explicit not_applicable evidence for Schedule D Tax Worksheet triggers and alternate methods. Blocks if ordinary taxable income or total taxable income is below $100,000 because the IRS Tax Table lookup is not implemented. Does not handle Form 2555, Schedule J, Form 8615, Forms 8814/4972, Form 4952 line 4g, Schedule D line 18/19 special-gain cases, or non-MFJ filing statuses. No tax-professional validation.",
 }
 
 BOUNDARIES_HEADER = """# Calculation boundaries (generated)

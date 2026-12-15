@@ -122,7 +122,6 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("src:evidence:state-local-taxes", "State and local tax payment evidence (property tax statement, state withholding)"),
         ("src:evidence:medical", "Qualified, unreimbursed medical and dental expense evidence"),
         ("src:evidence:charity", "Charitable contribution acknowledgements"),
-        ("src:evidence:capital-gain", "Broker 1099-B transactions summarised on Form 8949/Schedule D"),
         ("src:evidence:qbi", "Form 8995 QBI deduction (requires K-1 QBI statements and eligibility facts)"),
     ]
     for nid, label in evidence:
@@ -147,6 +146,17 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         for y in BOTH:
             b.per_year(nid, "Evidence", label, y, "f1040_2024" if y == Y24 else "f1040_2025",
                        VS.VERIFIED_IRS_FORM, role="FROM_Account")
+    # Line 16 evidence is cited to each tax year's own Schedule D/Form 1040 instructions.
+    for y in BOTH:
+        b.per_year("src:evidence:capital-gain", "Evidence",
+                   "Schedule D line 16 — net capital gain or loss reported on Form 1040 line 7/7a",
+                   y, f"isd_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        b.per_year("src:evidence:schedule-d-line15", "Evidence",
+                   "Schedule D line 15 — net long-term capital gain or loss",
+                   y, f"isd_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        b.per_year("src:evidence:line16-alternate-methods", "Evidence",
+                   "Evidence that Schedule D Tax Worksheet triggers and other special line 16 methods do not apply",
+                   y, f"i1040_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
 
     # ---- Parameters: values that change by year ----------------------------
     b.per_year("param:std-deduction-mfj", "TaxRule", "Standard deduction — MFJ", Y24, "i1040_2024",
@@ -182,6 +192,7 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("out:1040:schedule-1a-deductions", "Form 1040 — Additional deductions from Schedule 1-A", {Y25: "13b"}),
         ("out:1040:total-deductions", "Form 1040 — Total deductions", {Y24: "14", Y25: "14"}),
         ("out:1040:taxable-income", "Form 1040 — Taxable income", {Y24: "15", Y25: "15"}),
+        ("out:1040:income-tax", "Form 1040 — Income tax", {Y24: "16", Y25: "16"}),
         ("out:1040:w2-withholding", "Form 1040 — Federal income tax withheld from W-2", {Y24: "25a", Y25: "25a"}),
         ("out:1040:1099-withholding", "Form 1040 — Federal income tax withheld from Forms 1099", {Y24: "25b", Y25: "25b"}),
         ("out:1040:other-withholding", "Form 1040 — Other federal income tax withholding", {Y24: "25c", Y25: "25c"}),
@@ -327,6 +338,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         calc("taxable-income", "Taxable income (line 15)", y,
              f"max(0, line{L('11', '11b')} - line14)", (agi_ref, "out:1040:total-deductions"),
              "out:1040:taxable-income", "f1040_2024" if y == Y24 else "f1040_2025", VS.VERIFIED_IRS_FORM)
+        calc("line16-tax", "Form 1040 line 16 — Qualified Dividends and Capital Gain Tax Worksheet (MFJ supported path)", y,
+             "IRS Qualified Dividends and Capital Gain Tax Worksheet lines 1–25 for positive Schedule D lines 15 and 16; Tax Computation Worksheet for lines 22 and 24 when each amount is at least $100,000",
+             ("out:1040:taxable-income", "out:1040:qualified-dividends", "src:evidence:schedule-d-line15", "src:evidence:capital-gain", "src:evidence:line16-alternate-methods"),
+             "out:1040:income-tax", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
 
     # ---- 2025-only: Schedule 1-A evidence -----------------------------------
     b.per_year("src:evidence:schedule-1a", "Evidence", "Schedule 1-A facts (tips, overtime, car-loan interest, seniors)",
