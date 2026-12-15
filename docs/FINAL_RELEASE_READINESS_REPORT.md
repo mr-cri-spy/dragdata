@@ -1,5 +1,13 @@
 # Final release-readiness report — 2026-12-15
 
+> **Superseded for the current state** by [AUDIT_2026-12-15_SIX_WORKSTREAMS.md](AUDIT_2026-12-15_SIX_WORKSTREAMS.md), which audits `main` at `755fae1`.
+>
+> Changes since this report:
+> - PRs #72–#87 are merged.
+> - The repository is licensed Apache-2.0 (#78). The "License: None" row below records the earlier baseline.
+> - Hosted acceptance was tested and **not accepted**: the service runs a stale build.
+> - Issue #5 remains unresolved.
+
 ## Current implementation update — after PRs #85 and #86
 
 This update supersedes the earlier baseline and Form 1040 scope statements below where they conflict.
