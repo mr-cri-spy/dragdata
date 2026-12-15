@@ -38,22 +38,24 @@ SRC = {
     "f1040_2024": ("https://www.irs.gov/pub/irs-prior/f1040--2024.pdf", "Form 1040 (2024)", "2024"),
     "f1040_2025": ("https://www.irs.gov/pub/irs-prior/f1040--2025.pdf", "Form 1040 (2025)", "2025"),
     "f1040_2026": ("https://www.irs.gov/pub/irs-pdf/f1040.pdf", "Form 1040 (2026)", "2026"),
-    "i1040_2024": ("https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf", "Instructions for Form 1040 (2024)", "2024-12"),
-    "i1040_2025": ("https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf", "Instructions for Form 1040 (2025)", "2025"),
+    "i1040_2024": ("https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf", "Instructions for Form 1040 (2024)", "2025-01-03"),
+    "i1040_2025": ("https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf", "Instructions for Form 1040 (2025)", "2026-02-26"),
     "isca_2024": ("https://www.irs.gov/pub/irs-prior/i1040sca--2024.pdf", "Instructions for Schedule A (2024)", "2024-12-16"),
     "isca_2025": ("https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf", "Instructions for Schedule A (2025)", "2025"),
-    "isb_2024": ("https://www.irs.gov/pub/irs-prior/f1040sb--2024.pdf", "Schedule B (2024)", "2024"),
-    "isb_2025": ("https://www.irs.gov/pub/irs-prior/f1040sb--2025.pdf", "Schedule B (2025)", "2025"),
+    "isb_2024": ("https://www.irs.gov/pub/irs-prior/f1040sb--2024.pdf", "Schedule B (2024)", "2024-10-24"),
+    "isb_2025": ("https://www.irs.gov/pub/irs-prior/f1040sb--2025.pdf", "Schedule B (2025)", "2025-11-03"),
+    "fsa_2024": ("https://www.irs.gov/pub/irs-prior/f1040sa--2024.pdf", "Schedule A (2024)", "2024-12-06"),
+    "fsa_2025": ("https://www.irs.gov/pub/irs-prior/f1040sa--2025.pdf", "Schedule A (2025)", "2025-12-18"),
     "isd_2024": ("https://www.irs.gov/pub/irs-prior/i1040sd--2024.pdf", "Instructions for Schedule D (2024)", "2024"),
     "isd_2025": ("https://www.irs.gov/pub/irs-prior/i1040sd--2025.pdf", "Instructions for Schedule D (2025)", "2025"),
     "i8995_2024": ("https://www.irs.gov/pub/irs-prior/i8995--2024.pdf", "Instructions for Form 8995 (2024)", "2024"),
     "i8995_2025": ("https://www.irs.gov/pub/irs-prior/i8995--2025.pdf", "Instructions for Form 8995 (2025)", "2025"),
-    "is2_2024": ("https://www.irs.gov/pub/irs-prior/f1040s2--2024.pdf", "Schedule 2 (2024)", "2024-12-31"),
+    "is2_2024": ("https://www.irs.gov/pub/irs-prior/f1040s2--2024.pdf", "Schedule 2 (2024)", "2024-12-27"),
     "is2_2025": ("https://www.irs.gov/pub/irs-prior/f1040s2--2025.pdf", "Schedule 2 (2025)", "2026-01-02"),
     "is3_2024": ("https://www.irs.gov/pub/irs-prior/f1040s3--2024.pdf", "Schedule 3 (2024)", "2024-12-06"),
     "is3_2025": ("https://www.irs.gov/pub/irs-prior/f1040s3--2025.pdf", "Schedule 3 (2025)", "2026-01-02"),
-    "i8812_2024": ("https://www.irs.gov/pub/irs-prior/f1040s8--2024.pdf", "Schedule 8812 (2024)", "2024"),
-    "i8812_2025": ("https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf", "Schedule 8812 (2025)", "2025"),
+    "i8812_2024": ("https://www.irs.gov/pub/irs-prior/f1040s8--2024.pdf", "Schedule 8812 (2024)", "2024-10-31"),
+    "i8812_2025": ("https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf", "Schedule 8812 (2025)", "2025-12-19"),
     "w2": ("https://www.irs.gov/forms-pubs/about-form-w-2", "About Form W-2", None),
     "1099int": ("https://www.irs.gov/forms-pubs/about-form-1099-int", "About Form 1099-INT", None),
     "1099div": ("https://www.irs.gov/forms-pubs/about-form-1099-div", "About Form 1099-DIV", None),
@@ -181,10 +183,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         b.per_year("src:evidence:estimated-tax-penalty", "Evidence",
                    "Form 1040 line 38 — estimated tax penalty figured on Form 2210 or 2210-F",
                    y, f"i1040_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
-        # Schedule B line 3 (Form 8815). Not re-read this release, so it stays a candidate.
+        # Schedule B line 3 (Form 8815), read on each year's form.
         b.per_year("src:evidence:schedule-b-line-3", "Evidence",
                    "Schedule B line 3 — excludable interest on series EE and I U.S. savings bonds (Form 8815)",
-                   y, f"isb_{y}", VS.CANDIDATE, role="FROM_Account")
+                   y, f"isb_{y}", VS.VERIFIED_IRS_FORM, role="FROM_Account")
     # 2025-only inputs: the refundable adoption credit line and the SALT worksheet's
     # additions to Form 1040 line 11b (2025 Instructions for Schedule A, line 5e worksheet lines 3a-3e).
     b.per_year("src:evidence:form-8839-line-13", "Evidence",
@@ -267,10 +269,11 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         form = "Schedule A" if ":scha:" in nid else "Schedule B" if ":schb:" in nid else "Form 1040"
         for y, line in lines.items():
             key = "f1040_2024" if y == Y24 else "f1040_2025"
-            status = VS.VERIFIED_IRS_FORM if form == "Form 1040" else VS.VERIFIED_IRS_INSTRUCTIONS
-            if form != "Form 1040" and y == Y24:
-                status = VS.CANDIDATE  # printed line identity not re-read for 2024 schedules
-            b.per_year(nid, "OutputField", label, y, key, status, form=form, printed_line=line, role="TO_Account")
+            if form != "Form 1040":
+                # Printed lines read on each year's own schedule (2026-12-15 source verification).
+                key = f"fsa_{y}" if form == "Schedule A" else f"isb_{y}"
+            b.per_year(nid, "OutputField", label, y, key, VS.VERIFIED_IRS_FORM, form=form, printed_line=line,
+                       role="TO_Account")
     # 2026 layout: printed-line identity only, to demonstrate "same label, different meaning".
     b.per_year("out:1040:qbi-deduction", "OutputField", "Form 1040 — Qualified business income deduction", Y26,
                "f1040_2026", VS.VERIFIED_IRS_FORM, form="Form 1040", printed_line="13b", role="TO_Account",
@@ -366,8 +369,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              "out:1040:amount-owed", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("schb-interest", "Schedule B total taxable interest", y, "line2 - line3 (line2 = sum(1099INT.box1))",
              ("src:1099int:box1", "src:evidence:schedule-b-line-3"), "out:schb:total-interest", isb, VS.CANDIDATE)
+        # Line 6 adds line 5; the form's Part II note says to enter the ordinary dividends shown on
+        # Form 1099-DIV (box 1a). Interest stays a candidate: line 1 may need more than box 1 (D-14).
         calc("schb-dividends", "Schedule B total ordinary dividends", y, "sum(1099DIV.box1a)",
-             ("src:1099div:box1a",), "out:schb:total-dividends", isb, VS.CANDIDATE)
+             ("src:1099div:box1a",), "out:schb:total-dividends", isb, VS.VERIFIED_IRS_FORM)
         calc("qualified-dividends", "Qualified dividends to Form 1040 line 3a", y, "sum(1099DIV.box1b)",
              ("src:1099div:box1b",), "out:1040:qualified-dividends", i1040, VS.CANDIDATE)
         calc("capital-gain", f"Schedule D net gain to Form 1040 line {L('7', '7a')}", y, "ScheduleD.line16 (a loss blocks: the Schedule D line 21 limit is not modelled)",
