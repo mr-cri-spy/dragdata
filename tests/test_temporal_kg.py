@@ -55,7 +55,7 @@ def test_w2_box1_reaches_1040_line_1a_and_line16_with_rules(kg):
     for year, agi_line in ((2024, "11"), (2025, "11b")):
         res = lineage(kg.snapshot(year), "src:w2:box1", "downstream", relationships=FLOW_RELATIONSHIPS)
         assert "out:1040:wages" in {n["id"] for n in res["nodes"]}
-        assert res["terminals"] == ["out:1040:total-tax"]
+        assert res["terminals"] == ["out:1040:amount-owed", "out:1040:refund"]
         first = res["paths"][0]["arcs"][0]
         assert first["rule_version"] == f"wages@{year}" and first["source_reference"].startswith("https://www.irs.gov/")
 

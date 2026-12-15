@@ -91,7 +91,7 @@ def walkthrough(base: str) -> None:
          lambda p: p["versions"][0], lambda s, p: s == 200 and p["versions"][0]["role"] == "FROM_Account")
     step("5-6. Follow the graph from W-2 box 1 to the outputs", base,
          "/v2/lineage/src:w2:box1?tax_year=2025", hops,
-         lambda s, p: s == 200 and p["terminals"] == ["out:1040:total-tax"])
+         lambda s, p: s == 200 and p["terminals"] == ["out:1040:amount-owed", "out:1040:refund"])
     step("7-8. Rule version and IRS source behind the wage line", base,
          "/v2/calculate/synthetic?tax_year=2025", lambda p: run(p, "wages"),
          lambda s, p: run(p, "wages")["rule_version"] == "wages@2025"

@@ -64,7 +64,7 @@ def test_impact_lineage_endpoint_reports_downstream_outputs():
     assert response.status_code == 200
     body = response.json()
     assert body["start"] == "src:w2:box1"
-    assert body["terminals"] == ["out:1040:total-tax"]
+    assert body["terminals"] == ["out:1040:amount-owed", "out:1040:refund"]
     assert body["path_count"] > 0
 
 

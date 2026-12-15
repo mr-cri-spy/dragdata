@@ -37,6 +37,21 @@ def _sum(*vals: Decimal) -> Decimal:
 # Implementations keyed by (calc_id, year). The formula *text* lives in the graph;
 # these functions are its executable twin and are tested against it.
 
+class UnsupportedCase(ValueError):
+    """Every input is known, but the case is outside the supported rule path.
+
+    The run is BLOCKED with ``unsupported:<reason>`` instead of producing an
+    approximate value.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+LINE16_UNSUPPORTED = "line16-case-outside-supported-worksheet"
+
+
 def _mfj_tax_computation_worksheet(amount: Decimal, year: int) -> Decimal:
     """IRS MFJ Tax Computation Worksheet for 2024/2025; input must be >= $100,000."""
     if amount < D("100000"):
@@ -76,13 +91,18 @@ def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
     qualified_dividends = v["out:1040:qualified-dividends"]
     schedule_d_15 = v["src:evidence:schedule-d-line15"]
     schedule_d_16 = v["src:evidence:capital-gain"]
+    # A non-zero declaration means a Schedule D Tax Worksheet trigger or another special method applies.
+    if v["src:evidence:line16-alternate-methods"] != 0:
+        raise UnsupportedCase(LINE16_UNSUPPORTED)
+    # Supported path: positive Schedule D lines 15 and 16.
     if schedule_d_15 <= 0 or schedule_d_16 <= 0:
-        raise ValueError("Supported line 16 path requires positive Schedule D lines 15 and 16")
+        raise UnsupportedCase(LINE16_UNSUPPORTED)
     schedule_d_net_gain = min(schedule_d_15, schedule_d_16)
     preferential_income = qualified_dividends + schedule_d_net_gain
     ordinary_taxable_income = max(D("0"), taxable - preferential_income)
+    # Below $100,000 the IRS Tax Table applies; it is blocked rather than approximated.
     if ordinary_taxable_income < D("100000") or taxable < D("100000"):
-        raise ValueError("IRS Tax Table is required below $100,000; line 16 is unsupported for this case")
+        raise UnsupportedCase(LINE16_UNSUPPORTED)
 
     zero_rate_ceiling = D("94050") if year == 2024 else D("96700")
     twenty_rate_ceiling = D("583750") if year == 2024 else D("600050")
@@ -106,6 +126,64 @@ def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
     return min(_whole(line_23), line_24)
 
 
+def _schedule_b_line4(v: dict[str, Decimal]) -> Decimal:
+    """Schedule B line 4: line 2 (1099-INT box 1 total) minus line 3 (Form 8815 exclusion)."""
+    line2, line3 = v["src:1099int:box1"], v["src:evidence:schedule-b-line-3"]
+    if line3 > line2:
+        raise UnsupportedCase("schedule-b-line3-exceeds-line2")
+    return line2 - line3
+
+
+def _capital_gain_line7(v: dict[str, Decimal]) -> Decimal:
+    """Form 1040 line 7 (2025: 7a) from Schedule D line 16. A loss would need the Schedule D
+    line 21 limit, which is not modelled, so it blocks instead of passing through unlimited."""
+    gain = v["src:evidence:capital-gain"]
+    if gain < 0:
+        raise UnsupportedCase("capital-loss-schedule-d-line21-limit-not-modelled")
+    return gain
+
+
+def _line34_overpaid(v: dict[str, Decimal]) -> Decimal:
+    """Form 1040 line 34: if line 33 is more than line 24, subtract line 24 from line 33."""
+    return max(D("0"), v["out:1040:total-payments"] - v["out:1040:total-tax"])
+
+
+def _line36_applied(v: dict[str, Decimal]) -> Decimal:
+    """Form 1040 line 36 is the taxpayer's election and can only come out of line 34."""
+    applied = v["src:evidence:1040-line-36"]
+    if applied > v["out:1040:overpaid"]:
+        raise UnsupportedCase("line36-exceeds-line34-overpayment")
+    return applied
+
+
+def _line35a_refund(v: dict[str, Decimal]) -> Decimal:
+    """Form 1040 line 35a. With an overpayment, lines 35a, 36 and 38 must equal line 34
+    (Form 1040 instructions, line 38)."""
+    overpaid = v["out:1040:overpaid"]
+    applied = v["out:1040:applied-to-estimated-tax"]
+    penalty = v["out:1040:estimated-tax-penalty"]
+    if overpaid == 0:
+        return D("0")
+    if applied + penalty > overpaid:
+        raise UnsupportedCase("line36-plus-line38-exceed-line34-overpayment")
+    return overpaid - applied - penalty
+
+
+def _line37_amount_owed(v: dict[str, Decimal]) -> Decimal:
+    """Form 1040 line 37: line 24 minus line 33, plus any line 38 penalty (instructions, line 38).
+
+    The instructions have a separate rule for a penalty larger than the overpayment; that
+    case is blocked rather than modelled.
+    """
+    total_tax, payments = v["out:1040:total-tax"], v["out:1040:total-payments"]
+    penalty = v["out:1040:estimated-tax-penalty"]
+    if total_tax > payments:
+        return total_tax - payments + penalty
+    if penalty > payments - total_tax:
+        raise UnsupportedCase("line38-penalty-exceeds-line34-overpayment")
+    return D("0")
+
+
 def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
     agi_key = "out:1040:agi-repeated" if year == 2025 else "out:1040:agi"
 
@@ -115,7 +193,8 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
             return min(line5d, v["param:salt-limit"])
         if line5d <= D("10000"):
             return line5d
-        excess = max(D("0"), v[agi_key] - D("500000"))
+        # 2025 worksheet: line 4 = Form 1040 line 11b + line 3e (excluded income), less $500,000.
+        excess = max(D("0"), v[agi_key] + v["src:evidence:salt-worksheet-line-3e"] - D("500000"))
         limit = max(D("10000"), v["param:salt-limit"] - _whole(excess * D("0.30")))
         return min(line5d, limit)
 
@@ -127,13 +206,24 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
         "withholding-total": lambda v: _sum(v["out:1040:w2-withholding"], v["out:1040:1099-withholding"],
                                             v["out:1040:other-withholding"]),
         "estimated-payments": lambda v: v["src:evidence:1040-line-26"],
-        "other-payments": lambda v: v["src:evidence:1040-line-32"],
+        "line27-eic": lambda v: v["src:evidence:eic"],
+        "line28-actc": lambda v: v["src:evidence:schedule-8812-line-27"],
+        "line29-aotc": lambda v: v["src:evidence:form-8863-line-8"],
+        "line30-adoption": lambda v: v["src:evidence:form-8839-line-13"],
+        "line31-schedule3": lambda v: v["src:evidence:schedule-3-line-15"],
+        # Line 32: 2024 adds lines 27, 28, 29 and 31; 2025 adds lines 27a, 28, 29, 30 and 31.
+        "other-payments": lambda v: _sum(*(v[k] for k in v)),
         "total-payments": lambda v: _sum(v["out:1040:withholding-total"], v["out:1040:estimated-payments"],
                                          v["out:1040:other-payments"]),
-        "schb-interest": lambda v: v["src:1099int:box1"],
+        "line34-overpaid": _line34_overpaid,
+        "line36-applied": _line36_applied,
+        "line38-penalty": lambda v: v["src:evidence:estimated-tax-penalty"],
+        "line35a-refund": _line35a_refund,
+        "line37-amount-owed": _line37_amount_owed,
+        "schb-interest": _schedule_b_line4,
         "schb-dividends": lambda v: v["src:1099div:box1a"],
         "qualified-dividends": lambda v: v["src:1099div:box1b"],
-        "capital-gain": lambda v: v["src:evidence:capital-gain"],
+        "capital-gain": _capital_gain_line7,
         "wages-1z": lambda v: _sum(v["out:1040:wages"], v["src:evidence:1040-lines-1b-1h"]),
         "additional-income": lambda v: v["src:evidence:schedule-1-line-10"],
         "adjustments": lambda v: v["src:evidence:schedule-1-line-26"],
@@ -282,29 +372,16 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
         out_edge = next(d for _, t, d in g.out_edges(calc_node, data=True) if d["relationship"] == "PRODUCES")
         in_vals = {i: values.get(i) for i in spec.inputs}
         missing = [i for i, v in in_vals.items() if v is None]
-        # Keep unsupported worksheet paths explicit; never infer missing Schedule D rows as zero.
-        line16_taxable = in_vals.get("out:1040:taxable-income")
-        line16_qualified = in_vals.get("out:1040:qualified-dividends")
-        line16_schedule_d_15 = in_vals.get("src:evidence:schedule-d-line15")
-        line16_schedule_d_16 = in_vals.get("src:evidence:capital-gain")
-        line16_alternate_methods = in_vals.get("src:evidence:line16-alternate-methods")
-        line16_unsupported = (cid == "line16-tax" and (
-            (line16_alternate_methods is not None and line16_alternate_methods != D("0")) or
-            (line16_taxable is not None and line16_qualified is not None and
-             line16_schedule_d_15 is not None and line16_schedule_d_16 is not None and (
-                 line16_taxable < D("100000") or
-                 line16_schedule_d_15 <= D("0") or line16_schedule_d_16 <= D("0") or
-                 line16_taxable - line16_qualified -
-                 min(line16_schedule_d_15, line16_schedule_d_16) < D("100000")
-             ))
-        ))
-        if missing or line16_unsupported:
-            values[spec.output] = None
-            status, value = "BLOCKED", None
-        else:
-            value = impls[cid](in_vals)  # type: ignore[arg-type]
-            values[spec.output] = value
-            status = "COMPUTED"
+        value: Decimal | None = None
+        status, blocked = "BLOCKED", _root_causes(missing, runs)
+        if not missing:
+            # Never approximate: a case outside the supported rule path blocks with its reason.
+            try:
+                value = impls[cid](in_vals)  # type: ignore[arg-type]
+                status, blocked = "COMPUTED", []
+            except UnsupportedCase as exc:
+                blocked = [f"unsupported:{exc.reason}"]
+        values[spec.output] = value
         runs.append(CalculationRun(
             calc_id=cid, rule_version=node["rule_version"], tax_year=year, formula=node["formula"],
             inputs={k: (str(v) if v is not None else None) for k, v in in_vals.items()},
@@ -312,8 +389,7 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
             value=str(value) if value is not None else None, status=status,
             source_reference=node["source_reference"], verification_status=node["verification_status"],
             conditional=bool(out_edge.get("conditional")), condition=out_edge.get("condition", ""),
-            blocked_by=(_root_causes(missing, runs) if missing else
-                        (["unsupported:line16-case-outside-supported-worksheet"] if line16_unsupported else []))))
+            blocked_by=blocked))
 
     for name, val in (case.get("direct_outputs") or {}).items():
         values.setdefault(name, D(str(val)))
@@ -420,7 +496,13 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
         "src:evidence:1040-line-25b": "not_applicable",
         "src:evidence:1040-line-25c": "not_applicable",
         "src:evidence:1040-line-26": "not_applicable",
-        "src:evidence:1040-line-32": "not_applicable",
+        "src:evidence:eic": "not_applicable",
+        "src:evidence:schedule-8812-line-27": "not_applicable",
+        "src:evidence:form-8863-line-8": "not_applicable",
+        "src:evidence:schedule-3-line-15": "not_applicable",
+        "src:evidence:1040-line-36": "not_applicable",
+        "src:evidence:estimated-tax-penalty": "not_applicable",
+        "src:evidence:schedule-b-line-3": "not_applicable",
         "src:evidence:schedule-2-line-3": "not_applicable",
         "src:evidence:schedule-8812-line-14": "not_applicable",
         "src:evidence:schedule-3-line-8": "not_applicable",
@@ -428,6 +510,8 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
     }
     if tax_year == 2025:
         sources["src:evidence:schedule-1a"] = "not_applicable"
+        sources["src:evidence:form-8839-line-13"] = "not_applicable"
+        sources["src:evidence:salt-worksheet-line-3e"] = "not_applicable"
     unknown = sorted(set(drop) - set(sources))
     if unknown:
         raise ValueError(f"Cannot drop unknown evidence for tax year {tax_year}: {', '.join(unknown)}")
