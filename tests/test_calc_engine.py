@@ -164,14 +164,18 @@ def test_form1040_lines17_through24_bridge_uses_schedule_evidence_and_exact_tota
     })
     result = run_case(case)
     assert _out(result, "out:1040:additional-tax")["value"] == "100"
-    assert _out(result, "out:1040:tax-before-credits")["value"] == "28245"
+    line16 = "28145" if tax_year == 2024 else "25007"
+    line18 = str(int(line16) + 100)
+    line22 = str(int(line18) - 1500)
+    line24 = str(int(line22) + 2000)
+    assert _out(result, "out:1040:tax-before-credits")["value"] == line18
     assert _out(result, "out:1040:child-dependent-credit")["value"] == "1000"
     assert _out(result, "out:1040:other-nonrefundable-credits")["value"] == "500"
     assert _out(result, "out:1040:total-credits")["value"] == "1500"
-    assert _out(result, "out:1040:tax-after-credits")["value"] == "26745"
+    assert _out(result, "out:1040:tax-after-credits")["value"] == line22
     assert _out(result, "out:1040:other-taxes")["value"] == "2000"
     assert _out(result, "out:1040:total-tax") == {
-        "printed_line": "24", "value": "28745", "status": "COMPUTED"
+        "printed_line": "24", "value": line24, "status": "COMPUTED"
     }
 
 
