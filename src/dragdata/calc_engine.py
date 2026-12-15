@@ -279,8 +279,9 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
              in_vals.get("out:1040:qualified-dividends") is not None and
              in_vals.get("src:evidence:schedule-d-line15") is not None and
              in_vals.get("src:evidence:capital-gain") is not None and
-             in_vals["out:1040:taxable-income"] - in_vals["out:1040:qualified-dividends"] -
-             max(D("0"), min(in_vals["src:evidence:schedule-d-line15"], in_vals["src:evidence:capital-gain"])) < D("100000"))
+             (in_vals["out:1040:taxable-income"] < D("100000") or
+              in_vals["out:1040:taxable-income"] - in_vals["out:1040:qualified-dividends"] -
+              max(D("0"), min(in_vals["src:evidence:schedule-d-line15"], in_vals["src:evidence:capital-gain"])) < D("100000")))
         ))
         if missing or line16_unsupported:
             values[spec.output] = None
