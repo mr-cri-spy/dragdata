@@ -65,7 +65,13 @@ def build_commit() -> str:
     return "unknown"
 
 
-@app.get("/review-workspace", include_in_schema=False)\ndef review_workspace() -> FileResponse:\n    """Configurable reviewer UI over the same synthetic calculation endpoint."""\n    return FileResponse(Path(__file__).parent / "static" / "review_workspace.html")\n\n\n@app.get("/health")
+@app.get("/review-workspace", include_in_schema=False)
+def review_workspace() -> FileResponse:
+    """Configurable reviewer UI over the same synthetic calculation endpoint."""
+    return FileResponse(Path(__file__).parent / "static" / "review_workspace.html")
+
+
+@app.get("/health")
 def health() -> dict:
     return {"status": "ok", "project": "dragdata", "mode": "synthetic_demo",
             "build": {"version": app.version, "commit": build_commit()}}
