@@ -52,6 +52,14 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
     return {
         "wages": lambda v: v["src:w2:box1"],
         "w2-withholding": lambda v: v["src:w2:box2"],
+        "1099-withholding": lambda v: v["src:evidence:1040-line-25b"],
+        "other-withholding": lambda v: v["src:evidence:1040-line-25c"],
+        "withholding-total": lambda v: _sum(v["out:1040:w2-withholding"], v["out:1040:1099-withholding"],
+                                            v["out:1040:other-withholding"]),
+        "estimated-payments": lambda v: v["src:evidence:1040-line-26"],
+        "other-payments": lambda v: v["src:evidence:1040-line-32"],
+        "total-payments": lambda v: _sum(v["out:1040:withholding-total"], v["out:1040:estimated-payments"],
+                                         v["out:1040:other-payments"]),
         "schb-interest": lambda v: v["src:1099int:box1"],
         "schb-dividends": lambda v: v["src:1099div:box1a"],
         "qualified-dividends": lambda v: v["src:1099div:box1b"],
@@ -309,6 +317,10 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
         "src:evidence:1040-line-6b": "not_applicable",
         "src:evidence:schedule-1-line-10": "not_applicable",
         "src:evidence:schedule-1-line-26": "not_applicable",
+        "src:evidence:1040-line-25b": "not_applicable",
+        "src:evidence:1040-line-25c": "not_applicable",
+        "src:evidence:1040-line-26": "not_applicable",
+        "src:evidence:1040-line-32": "not_applicable",
     }
     if tax_year == 2025:
         sources["src:evidence:schedule-1a"] = "not_applicable"
