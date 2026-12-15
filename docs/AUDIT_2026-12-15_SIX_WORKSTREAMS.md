@@ -287,3 +287,27 @@ This section supersedes the earlier open-PR and pre-merge status statements abov
 8. Complete production security controls and independent legal/privacy/security approvals before any real taxpayer-data use.
 
 **Release decision remains unchanged:** DragData is a synthetic engineering demonstrator, not filing-ready or production-ready. Green CI proves the configured repository checks for the tested commit; it does not prove hosted acceptance, private evidence correctness, tax-professional approval, Foundry deployment or production security.
+
+
+
+## Final state reconciliation — 2026-12-15 (after PR #94)
+
+This is the latest repository snapshot and supersedes the prior post-graph-merge snapshot above.
+
+- **Current `main`:** `75c1c35ae0c8f0aea61cd0405235fc69e3110a65`; PR #94 was merged at this commit.
+- **Latest main CI:** [run #342](https://github.com/mr-cri-spy/dragdata/actions/runs/49493330057) completed successfully.
+- **Documentation reconciliation:** [PR #94](https://github.com/mr-cri-spy/dragdata/pull/94) merged. It refreshes `docs/STATUS.md` and appends this current-state update. PR #93 remains closed without merging.
+- **Open PRs:** none at this snapshot. **Open issue:** #5 only.
+- **Issue #5:** still open; the issue explicitly says the two transaction-date discrepancies are unresolved pending authorized local inspection of broker statement fields and trade confirmations. No private evidence was accessed in this final status pass.
+- **Hosted service:** the Render `/health` URL could not be fetched by the available review environment. Therefore current deployed commit, headers, request limits, error-state behavior and graph UI remain NOT VERIFIED here. Do not infer hosted acceptance from green CI.
+- **Branch protection:** repository security docs state it is off. The GitHub integration received HTTP 403 on the branch-protection endpoint, so no settings change or independent confirmation could be made.
+- **Graph/UI:** PR #92 and its CI are merged/passing; actual post-merge desktop/mobile browser acceptance remains outstanding.
+- **Foundry:** no authorized tenant deployment or Workshop acceptance is evidenced.
+- **Security and compliance:** 47 HIGH image findings without published fixes, PyMuPDF/AGPL licensing, production identity and tenant isolation, encrypted durable storage, managed secrets, audit/retention, backups/restore, threat model, independent review and legal/privacy approval remain open owner gates.
+- **Release decision:** unchanged — synthetic engineering demonstrator only; not production-ready, not filing-ready and not approved for real taxpayer data.
+
+### What this review did and did not do
+
+Completed: reconciled the repository state after PR #94, verified the main CI result, confirmed PR #94 merge, and confirmed issue #5 remains open.
+
+Not performed: private source-document review, branch-protection mutation, Render deployment, hosted browser acceptance, Foundry tenant upload, qualified tax review, licensing/legal approval or production security sign-off. These require private evidence, owner credentials/authorization, a tenant, or independent professional authority.
