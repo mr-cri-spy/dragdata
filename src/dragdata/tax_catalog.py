@@ -23,7 +23,9 @@ the $1,700 per-child limit on the additional child tax credit (line 16b).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+import json
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 
 from .temporal_kg import (
@@ -35,7 +37,14 @@ from .temporal_kg import (
     VerificationStatus as VS,
 )
 
-RECORDED = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+# System time of every version this module builds: when DragData recorded the catalogue content
+# below. It is the merge of #107 (commit c6f5346) into main, which produced this content. Earlier
+# catalogue states (from 2026-12-11) are not retained, so an "as known on" question about an
+# earlier instant is refused instead of being answered with knowledge recorded later.
+# Changing the catalogue content means recording the change: set RECORDED to the instant of the
+# change (UTC) and CATALOGUE_CONTENT_SHA256 to catalogue_content_digest(); a test checks both.
+RECORDED = datetime(2026, 12, 15, 11, 27, 28, tzinfo=UTC)
+CATALOGUE_CONTENT_SHA256 = "13a5518bfddcb57cc8618d54936c98f1cf2e53c4f9d88678786e8a2125168e3b"
 FOREVER = None
 
 SRC = {
@@ -602,6 +611,37 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
 
 
 FLOW_RELATIONSHIPS = {"INPUT_TO", "PRODUCES", "MAPS_TO"}
+
+
+def catalogue_content_digest(kg: TemporalKnowledgeGraph | None = None,
+                             calcs: dict[tuple[str, int], Calc] | None = None) -> str:
+    """SHA-256 of the catalogue content, without system time.
+
+    Covers every node and arc version (identity, values, validity, provenance, conditions) and every
+    executable definition. Recording the same content at another instant leaves the digest unchanged;
+    any change of content changes it, which is how a change that was not given its own recording
+    instant is caught.
+    """
+    if kg is None or calcs is None:
+        built_kg, built_calcs = build_catalog()
+        kg = built_kg if kg is None else kg
+        calcs = built_calcs if calcs is None else calcs
+    versions: list[NodeVersion | EdgeVersion] = [*kg.nodes, *kg.edges]
+    rows = []
+    for version in versions:
+        record = asdict(version)
+        record["temporal"] = {k: record["temporal"][k] for k in ("valid_from", "valid_to")}
+        rows.append(json.dumps([type(version).__name__, record], sort_keys=True, default=_canonical))
+    rows.extend(json.dumps(["Calc", list(key), asdict(spec)], sort_keys=True, default=_canonical)
+                for key, spec in calcs.items())
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
+
+
+def _canonical(value: object) -> object:
+    """JSON form of dates, decimals and sets that does not depend on hash order."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(str(v) for v in value)
+    return str(value)
 
 
 def resolve_printed_line(kg: TemporalKnowledgeGraph, form: str, line: str, year: int,

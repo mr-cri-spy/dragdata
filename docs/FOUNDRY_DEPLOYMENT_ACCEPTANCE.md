@@ -68,7 +68,7 @@ Compare each Foundry answer with the repository API on the same commit.
 - [ ] Downstream lineage of `src:w2:box1` for 2025 (`GET /v2/lineage/src:w2:box1?tax_year=2025&direction=downstream`): 9 paths ending at `out:1040:amount-owed` and `out:1040:refund`. Each runs from `calc:wages` (`wages@2025`) through `out:1040:wages`, `out:1040:total-income`, `out:1040:agi`, `out:1040:taxable-income`, `out:1040:income-tax` and `out:1040:total-tax` to lines 34–37.
 - [ ] Printed-line resolution: Form 1040 line 11 in 2024 and line 11a in 2025 resolve to the same logical field.
 - [ ] Year comparison 2024 vs 2025 for `out:1040:agi` matches `GET /v2/compare/out:1040:agi?years=2024&years=2025&direction=upstream`.
-- [ ] As-of selection: an as-of instant before `2026-12-11T12:00:00Z` shows no calculation rules (the API answers 422), rather than zeros.
+- [ ] As-of selection: an as-of instant before `2026-12-15T11:27:28Z` shows no calculation rules (the API answers 422), rather than zeros.
 - [ ] A `BLOCKED` calculation run shows its root-cause evidence (for example, the synthetic case with `src:evidence:state-local-taxes` dropped).
 
 ## 6. Evidence to record

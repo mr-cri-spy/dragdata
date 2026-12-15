@@ -419,7 +419,8 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
     g = kg.snapshot(year, instant)
     if not any(d["kind"] == "Calculation" for _, d in g.nodes(data=True)):
         raise KnowledgeUnavailable(
-            f"No calculation rules for tax year {year} were recorded as of {instant.isoformat()}")
+            f"No calculation rules for tax year {year} were recorded as of {instant.isoformat()}."
+            + kg.retention_note(instant))
     unknown = sorted(n for n in case.get("sources", {})
                      if n not in g or g.nodes[n]["kind"] not in ("TaxField", "Evidence"))
     if unknown:

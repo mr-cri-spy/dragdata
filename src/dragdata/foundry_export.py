@@ -170,7 +170,7 @@ def calculation_run_rows(as_of: datetime | None = None) -> list[dict[str, Any]]:
     """Raw execution records. One instant is used for every year, so all runs come from
     the same catalog state. It defaults to the catalog's knowledge instant."""
     if as_of is not None and as_of.tzinfo is None:
-        raise ValueError("as_of must include a timezone, e.g. 2026-12-11T12:00:00Z")
+        raise ValueError("as_of must include a timezone, e.g. 2026-12-15T12:00:00Z")
     instant = as_of or knowledge_instant()
     rows = []
     for year in (2024, 2025):
@@ -367,7 +367,7 @@ def export(out_dir: Path, as_of: datetime | None = None) -> dict[str, int]:
 def _aware_instant(text: str) -> datetime:
     value = datetime.fromisoformat(text.replace("Z", "+00:00"))
     if value.tzinfo is None:
-        raise argparse.ArgumentTypeError("--as-of must include a timezone, e.g. 2026-12-11T12:00:00Z")
+        raise argparse.ArgumentTypeError("--as-of must include a timezone, e.g. 2026-12-15T12:00:00Z")
     return value
 
 

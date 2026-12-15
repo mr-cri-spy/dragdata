@@ -201,7 +201,7 @@ def _catalog():
 
 def _require_aware(as_of: datetime | None) -> None:
     if as_of is not None and as_of.tzinfo is None:
-        raise HTTPException(status_code=422, detail="as_of must include a timezone, e.g. 2026-12-11T12:00:00Z")
+        raise HTTPException(status_code=422, detail="as_of must include a timezone, e.g. 2026-12-15T12:00:00Z")
 
 
 def _snapshot(tax_year: int, as_of: datetime | None):
@@ -210,7 +210,8 @@ def _snapshot(tax_year: int, as_of: datetime | None):
     g = kg.snapshot(tax_year, as_of)
     if as_of is not None and not g:
         raise HTTPException(status_code=422,
-                            detail=f"Nothing was recorded for tax year {tax_year} as of {as_of.isoformat()}")
+                            detail=f"Nothing was recorded for tax year {tax_year} as of {as_of.isoformat()}."
+                            + kg.retention_note(as_of))
     return kg, g
 
 
