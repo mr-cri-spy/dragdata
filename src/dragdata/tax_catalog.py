@@ -357,7 +357,7 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              "Form 2210 penalty (evidence)", ("src:evidence:estimated-tax-penalty",),
              "out:1040:estimated-tax-penalty", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("line35a-refund", "Form 1040 line 35a — amount refunded", y,
-             "line34 - line36 - line38 (lines 35a, 36 and 38 must equal line 34)",
+             "0 if line34 is 0; otherwise line34 - line36 - line38 (lines 35a, 36 and 38 must equal line 34)",
              ("out:1040:overpaid", "out:1040:applied-to-estimated-tax", "out:1040:estimated-tax-penalty"),
              "out:1040:refund", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("line37-amount-owed", "Form 1040 line 37 — amount you owe", y,
