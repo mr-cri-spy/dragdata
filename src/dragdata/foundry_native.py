@@ -211,13 +211,13 @@ def write_native_artifacts(
         path = out_dir / pair["backingDataset"]
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=LINK_BACKING_COLUMNS, lineterminator="\\r\\n")
+            writer = csv.DictWriter(handle, fieldnames=LINK_BACKING_COLUMNS, lineterminator="\r\n")
             writer.writeheader()
             writer.writerows(selected)
         pair_counts[pair["apiName"]] = len(selected)
 
     (out_dir / PLAN_FILENAME).write_text(
-        json.dumps(plan, indent=2, sort_keys=True) + "\\n",
+        json.dumps(plan, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     return pair_counts
