@@ -123,6 +123,8 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("src:evidence:medical", "Qualified, unreimbursed medical and dental expense evidence"),
         ("src:evidence:charity", "Charitable contribution acknowledgements"),
         ("src:evidence:capital-gain", "Broker 1099-B transactions summarised on Form 8949/Schedule D"),
+        ("src:evidence:schedule-d-line15", "Schedule D line 15 — net long-term capital gain or loss"),
+        ("src:evidence:line16-alternate-methods", "Evidence that Schedule D Tax Worksheet, Form 2555, Schedule J, Form 8615, Form 8814, Form 4972, or Form 4952 line 4g does not apply; otherwise line 16 needs a different method"),
         ("src:evidence:qbi", "Form 8995 QBI deduction (requires K-1 QBI statements and eligibility facts)"),
     ]
     for nid, label in evidence:
@@ -182,6 +184,7 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("out:1040:schedule-1a-deductions", "Form 1040 — Additional deductions from Schedule 1-A", {Y25: "13b"}),
         ("out:1040:total-deductions", "Form 1040 — Total deductions", {Y24: "14", Y25: "14"}),
         ("out:1040:taxable-income", "Form 1040 — Taxable income", {Y24: "15", Y25: "15"}),
+        ("out:1040:income-tax", "Form 1040 — Income tax", {Y24: "16", Y25: "16"}),
         ("out:1040:w2-withholding", "Form 1040 — Federal income tax withheld from W-2", {Y24: "25a", Y25: "25a"}),
         ("out:1040:1099-withholding", "Form 1040 — Federal income tax withheld from Forms 1099", {Y24: "25b", Y25: "25b"}),
         ("out:1040:other-withholding", "Form 1040 — Other federal income tax withholding", {Y24: "25c", Y25: "25c"}),
@@ -327,6 +330,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         calc("taxable-income", "Taxable income (line 15)", y,
              f"max(0, line{L('11', '11b')} - line14)", (agi_ref, "out:1040:total-deductions"),
              "out:1040:taxable-income", "f1040_2024" if y == Y24 else "f1040_2025", VS.VERIFIED_IRS_FORM)
+        calc("line16-tax", "Form 1040 line 16 — Qualified Dividends and Capital Gain Tax Worksheet (MFJ supported path)", y,
+             "IRS Qualified Dividends and Capital Gain Tax Worksheet lines 1–25; Tax Computation Worksheet for lines 22 and 24 when each amount is at least $100,000",
+             ("out:1040:taxable-income", "out:1040:qualified-dividends", "src:evidence:schedule-d-line15", "src:evidence:capital-gain", "src:evidence:line16-alternate-methods"),
+             "out:1040:income-tax", i1040, VS.VERIFIED_IRS_INSTRUCTIONS)
 
     # ---- 2025-only: Schedule 1-A evidence -----------------------------------
     b.per_year("src:evidence:schedule-1a", "Evidence", "Schedule 1-A facts (tips, overtime, car-loan interest, seniors)",
