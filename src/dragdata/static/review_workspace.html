@@ -14,6 +14,9 @@
 </main>
 <script>
 (()=>{const $=id=>document.getElementById(id),state={rows:[],queue:"ALL",density:"comfortable",columns:{line:true,name:true,amount:true,status:true,calc:true,rule:true,detail:true}};
+const PREF_KEY="dragdata.reviewWorkspace.v1";
+function readPrefs(){try{const p=JSON.parse(localStorage.getItem(PREF_KEY)||"{}");if(p.columns&&typeof p.columns==="object")Object.keys(state.columns).forEach(k=>{if(typeof p.columns[k]==="boolean")state.columns[k]=p.columns[k]});if(p.density==="compact"||p.density==="comfortable")state.density=p.density}catch(_){/* Ignore unavailable or invalid browser storage. */}}
+function savePrefs(){try{localStorage.setItem(PREF_KEY,JSON.stringify({columns:state.columns,density:state.density}))}catch(_){/* Preferences remain active until this page is closed. */}}
 const names={"out:1040:wages":"Wages","out:1040:wages-total":"Total wages (lines 1a–1h)","out:1040:additional-income":"Additional income (Schedule 1)","out:1040:adjustments":"Adjustments to income (Schedule 1)","out:1040:taxable-interest":"Taxable interest","out:1040:qualified-dividends":"Qualified dividends","out:1040:ordinary-dividends":"Ordinary dividends","out:1040:capital-gain":"Capital gain or (loss)","out:1040:total-income":"Total income","out:1040:agi":"Adjusted gross income","out:1040:agi-repeated":"AGI (repeated)","out:1040:deduction":"Standard or itemized deduction","out:1040:qbi-deduction":"Qualified business income deduction","out:1040:schedule-1a-deductions":"Additional deductions (Schedule 1-A)","out:1040:total-deductions":"Total deductions","out:1040:taxable-income":"Taxable income","out:1040:w2-withholding":"Federal tax withheld (W-2)"};
 const label=r=>names[r.output_field]||String(r.output_field||"").replace(/^out:/,"").replaceAll(":"," · ").replaceAll("-"," ");
 const money=v=>v==null?"—":new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:0}).format(Number(v));
@@ -27,10 +30,10 @@ function render(){const rows=visibleRows(),body=$("rows");body.replaceChildren()
 function applyColumns(){document.querySelectorAll("[data-col]").forEach(el=>{const key=el.dataset.col;el.hidden=!state.columns[key]})}
 document.querySelectorAll("[data-queue]").forEach(b=>b.addEventListener("click",()=>{state.queue=b.dataset.queue;document.querySelectorAll("[data-queue]").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));render()}));
 $("search").addEventListener("input",render);$("sort").addEventListener("change",render);$("year").addEventListener("change",load);$("refresh").addEventListener("click",load);
-$("density").addEventListener("click",()=>{state.density=state.density==="comfortable"?"compact":"comfortable";$("workspace").classList.toggle("compact",state.density==="compact");$("workspace").classList.toggle("comfortable",state.density==="comfortable");$("density").textContent=state.density==="compact"?"Compact view":"Comfortable view"});
+$("density").addEventListener("click",()=>{state.density=state.density==="comfortable"?"compact":"comfortable";savePrefs();$("workspace").classList.toggle("compact",state.density==="compact");$("workspace").classList.toggle("comfortable",state.density==="comfortable");$("density").textContent=state.density==="compact"?"Compact view":"Comfortable view"});
 $("columns").addEventListener("click",()=>{const open=$("columns-pop").classList.toggle("open");$("columns").setAttribute("aria-expanded",String(open))});
-document.querySelectorAll("[data-col]").forEach(el=>el.addEventListener("change",()=>{state.columns[el.dataset.col]=el.checked;applyColumns()}));
+document.querySelectorAll("[data-col]").forEach(el=>{el.checked=state.columns[el.dataset.col];el.addEventListener("change",()=>{state.columns[el.dataset.col]=el.checked;applyColumns();savePrefs()})});
 document.addEventListener("click",e=>{if(!$("columns-pop").contains(e.target)&&e.target!==$("columns")){$("columns-pop").classList.remove("open");$("columns").setAttribute("aria-expanded","false")}});
-$("workspace").classList.add("comfortable");load();
+readPrefs();$("workspace").classList.toggle("compact",state.density==="compact");$("workspace").classList.toggle("comfortable",state.density==="comfortable");$("density").textContent=state.density==="compact"?"Compact view":"Comfortable view";$("workspace").classList.add("preferences-ready");load();
 })();
 </script></body></html>
