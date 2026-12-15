@@ -81,7 +81,7 @@ def test_reviewer_journey_w2_source_to_rule_version_and_output():
     )
     assert trace.status_code == 200
     body = trace.json()
-    assert body["terminals"] == ["out:1040:taxable-income"]
+    assert body["terminals"] == ["out:1040:income-tax"]
 
     wage_path = next(
         path for path in body["paths"]
