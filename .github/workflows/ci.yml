@@ -97,6 +97,12 @@ jobs:
           done
           docker logs dragdata
           exit 1
+      - name: Run the hosted acceptance checks against the container
+        # The same checks the owner runs against the hosted demo, here against this commit's image.
+        # The rate-limit burst is safe on CI's own container; it is off by default for the public demo.
+        run: |
+          python3 scripts/hosted_acceptance.py --base http://127.0.0.1:8000 \
+            --expect-commit "${{ github.sha }}" --rate-limit-burst 80 | tee /tmp/hosted-acceptance-ci.json
       - name: Inventory image packages and audit its Python packages
         run: |
           mkdir -p /tmp/image-inventory
