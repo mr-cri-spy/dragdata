@@ -13,6 +13,18 @@ This deployment target is intended for a **synthetic-data-only technical demonst
 
 Official limits: https://render.com/docs/free
 
+## What the Blueprint does
+
+`render.yaml` defines one free web service built from `main` with `autoDeployTrigger: "off"`. Merging to `main` therefore does not deploy anything by itself. The test `tests/test_render_blueprint.py` keeps those settings.
+
+**Creating or syncing the Blueprint is a deployment.** Render's Blueprint documentation says that when a Blueprint is updated, Render redeploys the affected services to apply the new configuration, unless automatic sync is disabled. Syncing this Blueprint therefore rebuilds the demo from `main`. Treat a sync like any other release:
+
+1. Get the owner's approval for the exact commit.
+2. Sync, or later use **Manual Deploy** for a chosen commit.
+3. Run [HOSTED_UI_ACCEPTANCE_PROCEDURE.md](HOSTED_UI_ACCEPTANCE_PROCEDURE.md) against that commit.
+
+`/health` reports `build.commit` from `RENDER_GIT_COMMIT`. It must equal the approved commit.
+
 ## Deploy
 
 1. Sign in to Render and connect the GitHub repository `mr-cri-spy/dragdata`.
@@ -20,8 +32,8 @@ Official limits: https://render.com/docs/free
 3. Render reads the root `render.yaml`. Confirm the service plan is **Free** before creating it.
 4. Confirm there are no paid add-ons, persistent disks, databases, or workers.
 5. Deploy the service. The first visit may take about a minute after idle spin-down.
-6. Verify:
-   - `/health`
+6. Verify, then run the hosted acceptance procedure:
+   - `/health` (its `build.commit` is the deployed commit)
    - `/docs`
    - `/v2/years`
    - `/v2/calculate/synthetic?tax_year=2025`

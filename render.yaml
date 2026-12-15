@@ -8,4 +8,6 @@ services:
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     numInstances: 1
-    autoDeploy: false
+    # Deploy only when the owner triggers it. `autoDeploy` is deprecated in favour of
+    # `autoDeployTrigger`; the value is quoted so YAML keeps it the string "off".
+    autoDeployTrigger: "off"
