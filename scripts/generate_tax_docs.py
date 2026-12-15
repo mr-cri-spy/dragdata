@@ -40,7 +40,7 @@ FACTS = """## Facts used, with source
 | Total deductions | 14 = 12 + 13 | 14 = 12e + 13a + 13b | — | f1040 2024 / 2025 | verified_irs_form |
 | New Schedule 1-A (tips up to $25,000; overtime up to $12,500 / $25,000 MFJ; car-loan interest up to $10,000; seniors $6,000 / $12,000) | — | new | — | i1040gi 2025 What's New | verified_irs_instructions |
 
-2024 Schedule A line identities used in the synthetic graph are marked `candidate` where they were inferred from the 2025 layout rather than read from the 2024 form.
+Schedule A and B printed lines were read on each year's own form (2024 and 2025) on 2026-12-15; see `docs/SOURCE_VERIFICATION_2026-12-15.md` for the files, their SHA-256 and the lines checked. Publication dates are the PDF files' own dates where a file was read; otherwise the revision year.
 
 Not verified / out of scope: IRS Tax Table lookups below $100,000, Schedule D Tax Worksheet and other alternate line 16 methods, Schedule 2 and Schedule 3 calculations, Schedule 8812 eligibility, self-employment tax, passive-activity limits and K-1 allocations. Lines 17, 19, 20 and 23 are evidence totals only; lines 18, 21, 22 and 24 are deterministic aggregations. No calculation has had qualified tax-professional review.
 """

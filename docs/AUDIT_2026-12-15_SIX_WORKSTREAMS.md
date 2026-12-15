@@ -43,7 +43,7 @@ There are no critical defects in the synthetic demonstrator. **Using real data o
 | D-14 | Medium | **Schedule B line 2 counts only 1099-INT box 1**; box 3 interest and other Schedule B line 1 interest are not modelled. | Catalogue, now documented in the boundary notes | OPEN |
 | D-15 | Medium | **47 HIGH OS findings with no published fix** in `python:3.11-slim`; 0 fixable HIGH/CRITICAL. | Trivy in CI run 49480978487 | BLOCKED — owner risk decision |
 | D-16 | Low | **`generate_calculation_catalogue.py` ignores its arguments**: `--help` rewrites the file. | Observed in this audit | IMPLEMENTED after this audit (branch `fix/catalogue-generator-cli`): `argparse`, `--check`; tests in `tests/test_calculation_catalogue_cli.py` |
-| D-17 | Low | **Some source dates and printed lines are not re-verified**: Schedule 2 and 3 publication dates; 2024 Schedule A and B printed lines are `candidate`. | Catalogue `SRC` | NOT VERIFIED |
+| D-17 | Low | **Some source dates and printed lines are not re-verified**: Schedule 2 and 3 publication dates; 2024 Schedule A and B printed lines are `candidate`. | Catalogue `SRC` | IMPLEMENTED after this audit (branch `docs/verify-schedule-sources`): the PDFs were read; Schedule A/B lines are now `verified_irs_form`; `is2_2024` corrected to the file's date. See `SOURCE_VERIFICATION_2026-12-15.md` |
 | D-18 | Low (UI, hosted build only) | **A network failure leaves stale counts on the hosted page**, with an uncaught `TypeError` in `loadGraph`. | Section 5 | Fixed on `main` by #76; needs redeploy |
 
 ## 3. Code changes: done and recommended
