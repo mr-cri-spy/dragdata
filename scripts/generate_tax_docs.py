@@ -65,7 +65,7 @@ LIMITS = {
     "estimated-payments": "Evidence total for estimated tax payments and prior-year overpayment applied; vouchers and payment transcripts are not verified.",
     "other-payments": "Adds 2024 lines 27, 28, 29 and 31, or 2025 lines 27a, 28, 29, 30 and 31, as printed on each year's Form 1040. The credits behind those lines are evidence totals; their eligibility and forms are not computed.",
     "total-payments": "Adds Form 1040 lines 25d, 26 and 32.",
-    "schb-interest": "Schedule B line 2 (1099-INT box 1 only) minus line 3 (Form 8815 exclusion, an evidence gate). 1099-INT box 3, nominee and accrued-interest adjustments are not modelled.",
+    "schb-interest": "Line 2 = 1099-INT box 1 + box 3 + other line 1 interest (evidence) - subtractions below the line 1 subtotal (evidence: nominee, accrued interest, OID and ABP adjustments); line 4 = line 2 - line 3 (Form 8815, an evidence gate). Box 3 is included in full: Form 1099-INT says it 'may or may not all be taxable' and refers to Pub. 550, which is not encoded. Subtractions larger than the subtotal, or line 3 larger than line 2, block.",
     "schb-dividends": "Sums 1099-DIV box 1a; nominee adjustments are not modelled.",
     "qualified-dividends": "Takes 1099-DIV box 1b as reported; holding-period requirements are not checked.",
     "capital-gain": "Evidence of the Schedule D line 16 result; Form 8949 and Schedule D are not executed. A loss blocks because the Schedule D line 21 limit is not modelled, and the evidence API accepts only non-negative amounts.",

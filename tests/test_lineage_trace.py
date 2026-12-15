@@ -12,7 +12,9 @@ client = TestClient(app)
 NA = ["src:evidence:qbi", "src:evidence:schedule-1a", "src:evidence:capital-gain",
       "src:evidence:1040-lines-1b-1h", "src:evidence:1040-line-4b", "src:evidence:1040-line-5b",
       "src:evidence:1040-line-6b", "src:evidence:schedule-1-line-10", "src:evidence:schedule-1-line-26",
-      "src:evidence:schedule-b-line-3", "src:evidence:salt-worksheet-line-3e"]
+      "src:evidence:schedule-b-line-3", "src:evidence:salt-worksheet-line-3e",
+      # Schedule B line 1 gates: 1099-INT box 3, other line 1 interest, line 1 subtractions.
+      "src:1099int:box3", "src:evidence:schedule-b-line1-other", "src:evidence:schedule-b-line1-subtractions"]
 
 
 def _all_fields_case(drop: str | None = None) -> dict:

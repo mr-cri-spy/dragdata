@@ -42,11 +42,11 @@ Each IRS PDF below was fetched from irs.gov on 2026-12-15. The text was extracte
 |---|---|---|
 | 2 | Add the amounts on line 1 | `schb-interest` |
 | 3 | Excludable savings bond interest, from Form 8815 | Line 3 evidence gate |
-| 4 | Line 2 minus line 3, to Form 1040 line 2b | `schb-interest` (stays a candidate) |
+| 4 | Line 2 minus line 3, to Form 1040 line 2b | `schb-interest` |
 | 6 | Add line 5, to Form 1040 line 3b | `schb-dividends` |
 
 - The Part II note says to enter the ordinary dividends shown on Form 1099-DIV, so `schb-dividends` is now `verified_irs_form`.
-- `schb-interest` stays a candidate. Line 1 asks for the total interest on each Form 1099-INT, and DragData uses box 1 only (audit D-14).
+- `schb-interest` was left a candidate here because line 1 asks for all taxable interest and DragData used box 1 only (audit D-14). The Schedule B line 1 change (box 3, other interest and subtractions as evidence gates) makes it `verified_irs_instructions`.
 
 **Schedules 2 and 3** (both years)
 

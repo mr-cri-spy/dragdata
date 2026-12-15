@@ -31,9 +31,9 @@ def test_sources_read_on_2026_12_15_carry_the_files_own_dates():
 
 
 @pytest.mark.parametrize("year", [2024, 2025])
-def test_schedule_b_interest_stays_a_candidate_until_box3_is_modelled(year):
+def test_schedule_b_statuses_after_line1_interest_is_modelled(year):
     kg, _ = build_catalog()
     g = kg.snapshot(year)
-    assert g.nodes["calc:schb-interest"]["verification_status"] == "candidate"
+    assert g.nodes["calc:schb-interest"]["verification_status"] == "verified_irs_instructions"
     assert g.nodes["calc:schb-dividends"]["verification_status"] == "verified_irs_form"
     assert g.nodes["src:evidence:schedule-b-line-3"]["verification_status"] == "verified_irs_form"
