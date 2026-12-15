@@ -2,9 +2,23 @@
 
 Last updated: 2026-12-15
 
-## Current repository state — 2026-12-15 (final execution)
+## Current repository state — 2026-12-15 (six-workstream audit)
 
-This is the canonical current-state summary. The full record, with evidence, is [FINAL_RELEASE_READINESS_REPORT.md](FINAL_RELEASE_READINESS_REPORT.md).
+This is the canonical current-state summary. The full record, with evidence, is [AUDIT_2026-12-15_SIX_WORKSTREAMS.md](AUDIT_2026-12-15_SIX_WORKSTREAMS.md).
+
+- **`main`:** `755fae1` (merge of PR #87). [CI run 49480978487](https://github.com/mr-cri-spy/dragdata/actions/runs/49480978487) passed all four jobs (378 tests). PRs #72–#87 are merged, including the Apache-2.0 licence (#78).
+- **Open PRs from the audit, to merge in this order:**
+  1. [#88](https://github.com/mr-cri-spy/dragdata/pull/88): Form 1040 lines 27–38 and three evidence gates.
+  2. [#89](https://github.com/mr-cri-spy/dragdata/pull/89): Foundry properties, typed actions and roles. Stacked on #88.
+  3. [#90](https://github.com/mr-cri-spy/dragdata/pull/90): Content-Security-Policy on the app's pages.
+  4. Then the audit documentation PR.
+- **Hosted demo: not accepted.** It serves a build without the HTTP hardening or build identity. `render.yaml` deploys `deploy/render-free-demo` (`0b38fa9`), which is 168 commits behind `main`.
+- **Issue #5:** closed in GitHub, but the two date discrepancies are unresolved. Reopen it and follow [PRIVATE_EVIDENCE_RECONCILIATION_PROCEDURE.md](PRIVATE_EVIDENCE_RECONCILIATION_PROCEDURE.md).
+- **Verdict:** a synthetic demonstrator. Not production-ready, not filing-ready, and not approved for real taxpayer data.
+
+## Repository state — 2026-12-15 (final execution; superseded)
+
+Superseded by the section above. The record of that pass is [FINAL_RELEASE_READINESS_REPORT.md](FINAL_RELEASE_READINESS_REPORT.md); its pull requests (#72–#77) have since been merged.
 
 - **Verified baseline:** `main` at `734def7a50e31d484618c1dd327aec993ae4ac7b` (merge of PR #71). Post-merge quality run [49392976909](https://github.com/mr-cri-spy/dragdata/actions/runs/49392976909) passed all three jobs, with 284 tests.
 - **Pull requests awaiting owner review:**

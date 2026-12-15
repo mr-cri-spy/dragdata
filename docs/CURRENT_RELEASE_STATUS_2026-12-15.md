@@ -2,6 +2,8 @@
 
 This snapshot records the repository state verified on 2026-12-15. It supersedes older status summaries where they conflict with the current GitHub state, but it does not erase historical audit records.
 
+> Later on 2026-12-15, [AUDIT_2026-12-15_SIX_WORKSTREAMS.md](AUDIT_2026-12-15_SIX_WORKSTREAMS.md) audited `main` at `755fae1`. It tested the hosted demo (not accepted), found further defects and opened PRs #88–#90. Where the two documents differ, that audit is the current record.
+
 ## Verified repository snapshot
 
 | Item | Verified state |
