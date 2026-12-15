@@ -12,7 +12,7 @@ This is the canonical current-state summary. The full record, with evidence, is 
   2. [#89](https://github.com/mr-cri-spy/dragdata/pull/89): Foundry properties, typed actions and roles. Stacked on #88.
   3. [#90](https://github.com/mr-cri-spy/dragdata/pull/90): Content-Security-Policy on the app's pages.
   4. Then the audit documentation PR.
-- **Hosted demo: not accepted.** It serves `deploy/render-free-demo` at `0b38fa9`, 168 commits behind `main`, without the HTTP hardening or build identity.
+- **Hosted demo: not accepted.** It serves a build without the HTTP hardening or build identity. `render.yaml` deploys `deploy/render-free-demo` (`0b38fa9`), which is 168 commits behind `main`.
 - **Issue #5:** closed in GitHub, but the two date discrepancies are unresolved. Reopen it and follow [PRIVATE_EVIDENCE_RECONCILIATION_PROCEDURE.md](PRIVATE_EVIDENCE_RECONCILIATION_PROCEDURE.md).
 - **Verdict:** a synthetic demonstrator. Not production-ready, not filing-ready, and not approved for real taxpayer data.
 

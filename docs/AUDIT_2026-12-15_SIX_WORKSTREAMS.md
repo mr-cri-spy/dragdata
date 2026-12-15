@@ -98,7 +98,7 @@ Tested on 2026-12-15 between 06:44 and 06:48 UTC, in the owner's own Chrome. The
 | Check | Expected from `main` | Hosted result | Status |
 |---|---|---|---|
 | `/health` | 200 with `build.version` and `build.commit` | 200 `{"status":"ok","project":"dragdata","mode":"synthetic_demo"}`, no `build` | FAIL — identity not verifiable |
-| Deployed commit | `main` | `/review-workspace` gives 404. `/` last modified 2026-12-14 13:31:16 GMT. Render tracks `deploy/render-free-demo` at `0b38fa9`, 168 commits behind `main`. | FAIL (stale) |
+| Deployed commit | `main` | `/review-workspace` gives 404. `/` last modified 2026-12-14 13:31:16 GMT. `render.yaml` deploys `deploy/render-free-demo`, whose head `0b38fa9` (committed 13:07 UTC that day) is 168 commits behind `main`. The Render dashboard was not read. | FAIL (stale) |
 | Security headers on `/health` and `/` | `nosniff`, `DENY`, `no-referrer`, Permissions-Policy, CSP on JSON | None present | FAIL |
 | Body-size limit | 413 above 64 KiB | A 200,000-byte POST was parsed: 422 after 9.9 s | FAIL |
 | API: years, lineage, compare, Foundry ontology | 200 | 200 for each. Unknown node gives 404 with JSON `detail`. | PASS |
