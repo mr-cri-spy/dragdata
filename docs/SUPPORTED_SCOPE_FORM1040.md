@@ -54,7 +54,7 @@ Status key:
 | 32 | 32 | Other payments and refundable credits | Calculated: 2024 lines 27 + 28 + 29 + 31; 2025 lines 27a + 28 + 29 + 30 + 31 |
 | 33 | 33 | Total payments | Calculated |
 | 34 | 34 | Amount overpaid | Calculated: line 33 − line 24 when line 33 is larger |
-| 35a | 35a | Amount refunded | Calculated: line 34 − line 36 − line 38; blocks when lines 36 and 38 exceed line 34 |
+| 35a | 35a | Amount refunded | Calculated: 0 without an overpayment; otherwise line 34 − line 36 − line 38, blocking when lines 36 and 38 exceed line 34 |
 | 36 | 36 | Applied to next year's estimated tax | Evidence (the taxpayer's election); blocks above line 34 |
 | 37 | 37 | Amount you owe | Calculated: line 24 − line 33 + line 38 when tax is due; a penalty larger than the overpayment blocks |
 | 38 | 38 | Estimated tax penalty | Evidence total; Form 2210 is not calculated |

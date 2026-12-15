@@ -100,7 +100,7 @@ LIMITS = {
     "line34-overpaid": "Line 33 minus line 24 when line 33 is larger; otherwise 0 (the form leaves the line blank).",
     "line36-applied": "The taxpayer's election, from evidence. Blocks when it exceeds line 34.",
     "line38-penalty": "Evidence total for the estimated tax penalty; Form 2210 is not executed.",
-    "line35a-refund": "Line 34 minus lines 36 and 38, so that lines 35a, 36 and 38 equal line 34 as the line 38 instructions require. Blocks when lines 36 and 38 exceed line 34. Form 8888 allocation is not modelled.",
+    "line35a-refund": "0 when there is no overpayment (line 34 is 0); any penalty then goes to line 37. With an overpayment: line 34 minus lines 36 and 38, so that lines 35a, 36 and 38 equal line 34 as the line 38 instructions require; blocks when lines 36 and 38 exceed line 34. Form 8888 allocation is not modelled.",
     "line37-amount-owed": "Line 24 minus line 33 plus the line 38 penalty when tax is due. A penalty larger than the overpayment is blocked: the instructions' rule for that case is not modelled.",
 }
 
