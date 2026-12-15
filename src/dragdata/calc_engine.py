@@ -128,11 +128,15 @@ def _mfj_tax(amount: Decimal, year: int) -> Decimal:
 
 
 def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
-    """IRS Qualified Dividends and Capital Gain Tax Worksheet, supported MFJ path.
+    """Form 1040 line 16, tax on taxable income, MFJ, choosing the method as the line 16
+    instructions do (2024 and 2025 Instructions for Form 1040).
 
-    Requires Schedule D lines 15 and 16 evidence, and an explicit not-applicable
-    declaration for alternative worksheet triggers. Lines 22 and 24 use the IRS Tax
-    Table below $100,000 and the Tax Computation Worksheet at $100,000 or more.
+    An explicit not-applicable declaration must say that no Schedule D Tax Worksheet trigger,
+    Form 2555, Schedule J election or other special method applies; otherwise the case blocks.
+    Then the Qualified Dividends and Capital Gain Tax Worksheet is used if line 3a is more than
+    zero or Schedule D lines 15 and 16 are both more than zero. If neither, the Tax Table (below
+    $100,000) or the Tax Computation Worksheet applies to line 15 directly. Inside the worksheet,
+    lines 22 and 24 use the same two methods.
     """
     taxable = v["out:1040:taxable-income"]
     qualified_dividends = v["out:1040:qualified-dividends"]
@@ -141,10 +145,11 @@ def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
     # A non-zero declaration means a Schedule D Tax Worksheet trigger or another special method applies.
     if v["src:evidence:line16-alternate-methods"] != 0:
         raise UnsupportedCase(LINE16_UNSUPPORTED)
-    # Supported path: positive Schedule D lines 15 and 16.
-    if schedule_d_15 <= 0 or schedule_d_16 <= 0:
-        raise UnsupportedCase(LINE16_UNSUPPORTED)
-    schedule_d_net_gain = min(schedule_d_15, schedule_d_16)
+    schedule_d_gains = schedule_d_15 > 0 and schedule_d_16 > 0
+    if qualified_dividends <= 0 and not schedule_d_gains:
+        return _mfj_tax(taxable, year)
+    # Worksheet line 3: "If either line 15 or line 16 is blank or a loss, enter -0-."
+    schedule_d_net_gain = min(schedule_d_15, schedule_d_16) if schedule_d_gains else D("0")
     preferential_income = qualified_dividends + schedule_d_net_gain
     ordinary_taxable_income = max(D("0"), taxable - preferential_income)
 
