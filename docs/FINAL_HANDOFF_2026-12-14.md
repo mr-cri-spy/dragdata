@@ -1,5 +1,7 @@
 # DragData — final engineering handoff (14 December 2026)
 
+> **Superseded on 2026-12-15** by [FINAL_RELEASE_READINESS_REPORT.md](FINAL_RELEASE_READINESS_REPORT.md), which records the verified state after PR #71, the changes in PRs #72–#76, the security and privacy audit, and the owner actions still open. This handoff is kept for traceability.
+
 **Purpose:** This is the current, concise handoff record for technical evaluation. It supersedes older status snapshots and any conflicting PR/commit references in historical notes. Historical documents are retained for traceability.
 
 ## Verified repository state
