@@ -114,4 +114,10 @@ def test_engine_impls_read_only_declared_inputs():
         values = {i: Decimal(1) for i in spec.inputs}
         if cid == "salt":
             values["src:evidence:state-local-taxes"] = Decimal(5000)
+        if cid == "line16-tax":
+            values["out:1040:taxable-income"] = Decimal(200000)
+            values["out:1040:qualified-dividends"] = Decimal(1000)
+            values["src:evidence:schedule-d-line15"] = Decimal(1000)
+            values["src:evidence:capital-gain"] = Decimal(1000)
+            values["src:evidence:line16-alternate-methods"] = Decimal(0)
         _impls(year)[cid](values)  # KeyError here means an undeclared dependency
