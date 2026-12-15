@@ -83,7 +83,7 @@ LIMITS = {
     "schedule-1a": "Evidence of Schedule 1-A line 38; the four deductions and their phase-outs are not executed.",
     "total-deductions": "Adds the deduction lines.",
     "taxable-income": "AGI minus total deductions, not below zero.",
-    "line16-tax": "2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet with Schedule D lines 15 and 16 evidence. Requires explicit not_applicable evidence for Schedule D Tax Worksheet triggers and alternate methods. Blocks if ordinary taxable income or total taxable income is below $100,000 because the IRS Tax Table lookup is not implemented. Does not handle Form 2555, Schedule J, Form 8615, Forms 8814/4972, Form 4952 line 4g, Schedule D line 18/19 special-gain cases, or non-MFJ filing statuses. No tax-professional validation.",
+    "line16-tax": "2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet with positive Schedule D lines 15 and 16 evidence. Requires explicit not_applicable evidence for Schedule D Tax Worksheet triggers and alternate methods. Blocks if ordinary taxable income or total taxable income is below $100,000 because the IRS Tax Table lookup is not implemented. Does not handle Form 2555, Schedule J, Form 8615, Forms 8814/4972, Form 4952 line 4g, Schedule D line 18/19 special-gain cases, or non-MFJ filing statuses. No tax-professional validation.",
 }
 
 BOUNDARIES_HEADER = """# Calculation boundaries (generated)
