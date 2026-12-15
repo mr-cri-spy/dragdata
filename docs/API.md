@@ -19,7 +19,7 @@ Request bodies larger than 64 KiB are refused with HTTP 413 before they are read
 | `GET /rules/versions`, `GET /rules/select`, `POST /demo/wage-aggregation` | v1 wage demo | 422 |
 | `GET /graph/demo`, `/graph/trace/{id}`, `/graph/package-map[...]` | v1 browser graph | 404, 422 |
 
-`as_of` must include a timezone. Catalogue knowledge was recorded at `2026-12-11T12:00:00Z`; earlier instants are refused.
+`as_of` must include a timezone. The catalogue content was recorded at `2026-12-15T11:27:28Z` (`RECORDED` in `tax_catalog.py`, the merge of #107). Earlier catalogue states are not retained, so earlier instants are refused with 422 and that reason, rather than answered with knowledge recorded later.
 
 ## Register evidence
 

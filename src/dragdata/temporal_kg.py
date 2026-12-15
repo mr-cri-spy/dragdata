@@ -222,6 +222,20 @@ class TemporalKnowledgeGraph:
     def years(self) -> list[int]:
         return sorted({n.tax_year for n in self.nodes if n.tax_year is not None})
 
+    def earliest_knowledge(self) -> datetime | None:
+        """When the earliest retained version was recorded. Before this instant the graph knows nothing."""
+        versions: list[NodeVersion | EdgeVersion] = [*self.nodes, *self.edges]
+        instants = [v.temporal.system_recorded_at for v in versions]
+        return min(instants) if instants else None
+
+    def retention_note(self, instant: datetime) -> str:
+        """Why a question about ``instant`` has no answer, when it predates everything retained."""
+        first = self.earliest_knowledge()
+        if first is None or instant >= first:
+            return ""
+        return (f" This catalogue was recorded at {first.isoformat()}; earlier catalogue states are "
+                "not retained, so DragData cannot say what it knew before then.")
+
 
 # ---- traversal ------------------------------------------------------------
 

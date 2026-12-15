@@ -128,6 +128,6 @@ To check a hosted synthetic demo instead of a local server, pass its address, fo
 | `requires a different Python` | Use Python 3.11 or newer |
 | `Cannot reach http://127.0.0.1:8000` | Start the server, or pass `--base` |
 | Port already in use | `uvicorn ... --port 8765` and `--base http://127.0.0.1:8765` |
-| 422 "No calculation rules ... recorded as of" | `as_of` predates `2026-12-11T12:00:00Z` |
+| 422 "No calculation rules ... recorded as of" | `as_of` predates `2026-12-15T11:27:28Z`, when the catalogue was recorded; earlier states are not retained |
 | Graph area blank | D3 CDN blocked; use the v2 panel or the API |
 | Preflight `BLOCKED` | Re-run the exporter into an empty folder |

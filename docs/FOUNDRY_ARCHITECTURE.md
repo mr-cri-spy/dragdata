@@ -116,7 +116,7 @@ python -m dragdata.foundry_export --out foundry/datasets
 
 ## Reproducible export
 
-The calculation runs are evaluated at the catalog's **knowledge instant**: the latest system-recorded or superseded time of any node or arc version (currently `2026-12-11T12:00:00+00:00`), not the wall clock. The same catalog therefore always produces the same files, and `tests/test_foundry_export_reproducible.py` checks that two exports, and the checked-in `foundry/datasets/` folder, are identical byte for byte. CSV files use RFC 4180 CRLF line endings; `.gitattributes` marks them `-text` so git does not rewrite them on commit. To evaluate the runs at another knowledge time:
+The calculation runs are evaluated at the catalog's **knowledge instant**: the latest system-recorded or superseded time of any node or arc version (currently `2026-12-15T11:27:28+00:00`), not the wall clock. The same catalog therefore always produces the same files, and `tests/test_foundry_export_reproducible.py` checks that two exports, and the checked-in `foundry/datasets/` folder, are identical byte for byte. CSV files use RFC 4180 CRLF line endings; `.gitattributes` marks them `-text` so git does not rewrite them on commit. To evaluate the runs at another knowledge time:
 
 ```bash
 python -m dragdata.foundry_export --out /tmp/export --as-of 2027-01-01T00:00:00Z
