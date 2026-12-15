@@ -232,6 +232,7 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         isb, isd, i8995 = (f"{k}_{y}" for k in ("isb", "isd", "i8995"))
         def L(a, b_, y=y):  # noqa: N802 - pick the 2024 or 2025 printed line
             return a if y == Y24 else b_
+        f1040 = "f1040_2024" if y == Y24 else "f1040_2025"
         calc("wages", "Sum W-2 box 1 to Form 1040 line 1a", y, "sum(W2.box1)",
              ("src:w2:box1",), "out:1040:wages", i1040, VS.VERIFIED_IRS_FORM if y == Y24 else VS.VERIFIED_IRS_INSTRUCTIONS)
         calc("w2-withholding", "Sum W-2 box 2 to Form 1040 line 25a", y, "sum(W2.box2)",
