@@ -1,13 +1,13 @@
 # Project status
 
-Last updated: 2026-12-15 after PR #109, main CI #364 and the Render deployment.
+Last updated: 2026-12-15 after PR #111, main quality run #369 and public hosted-acceptance run #1.
 
 ## Current release state
 
 - **Release commit:** `6d68431b3182881d80ed85ea2881d99289635173` (PR #109 merge).
 - **Main CI:** [run #364](https://github.com/mr-cri-spy/dragdata/actions/runs/49534525710) passed all four jobs. The test job reports 559 tests passed (2 warnings), Ruff/mypy/privacy checks clean, and a fresh Foundry export preflight `READY_FOR_REVIEW`. The container job reports `HOSTED ACCEPTANCE: ALL CHECKS PASSED` against the exact commit-built CI container, and the UI Playwright job passed against a local server from that commit.
 - **Render demo:** [live demo](https://dragdata-demo-5b2y.onrender.com) deployed from `main` at the exact release commit above. Render deploy `dep-dcgiro8473hc73agetp0` succeeded. Render instance logs show `GET /health` and `GET /` returning HTTP 200. Existing service remains Free/Singapore. Its branch is `main`; automatic service deploys are off.
-- **Public hosted acceptance:** still pending. Render logs verify successful requests, but do not expose response bodies or headers. The 12-check HTTP script and Chromium UI suite have not yet been run against the public hostname. Use the manual workflow `.github/workflows/hosted-acceptance.yml`, then finish manual browser/device checks in `HOSTED_UI_ACCEPTANCE_PROCEDURE.md`.
+- **Public hosted acceptance:** automated live-host checks passed in [workflow run #1](https://github.com/mr-cri-spy/dragdata/actions/runs/49539731713) against `https://dragdata-demo-5b2y.onrender.com`, confirming the exact deployed app commit `6d68431b3182881d80ed85ea2881d99289635173`. HTTP security/header, CSP, body-size, synthetic-only, missing-evidence, temporal-boundary and 2024/2025 comparison checks passed. Chromium desktop/mobile, keyboard, loading/error/missing-evidence and CSP checks passed. Manual full-graph interaction, other browsers, real iOS/Android, screen-reader, 200% zoom and slow-network checks remain; see `HOSTED_UI_ACCEPTANCE_PROCEDURE.md`.
 - **Open private evidence issue:** [#5](https://github.com/mr-cri-spy/dragdata/issues/5) remains open. Two 1099-B/Form 8949 transaction-date discrepancies still require authorized local broker-record review; no dates or private values belong in public records.
 - **Tax engine:** synthetic-only, 2024/2025 MFJ scope as documented in `SUPPORTED_SCOPE_FORM1040.md`. Supporting Schedules 1/2/3 and several credit/eligibility determinations remain evidence totals, not full schedule calculations. No qualified tax-professional review has taken place.
 - **Foundry:** synthetic export and preflight ready for review; no Foundry tenant, upload, ontology deployment or Workshop acceptance exists.
@@ -15,6 +15,13 @@ Last updated: 2026-12-15 after PR #109, main CI #364 and the Render deployment.
 - **PyMuPDF:** optional `pdf` extra for local private PDF reconciliation only; absent from the API runtime image (CI checks this). Its AGPLv3/commercial licensing path remains an owner/legal decision. Apache-2.0 for this repository does not relicense PyMuPDF.
 
 The six-gate closure report is [SIX_WORKSTREAM_CLOSURE_2026-12-15.md](SIX_WORKSTREAM_CLOSURE_2026-12-15.md).
+
+
+## Nagesh's multi-LLM research request
+
+- **Stage A complete (14 December 2026):** identical baseline prompt run in Claude (Haiku 5.5, incognito), Microsoft Copilot (Auto) and Gemini (Neon). Verbatim outputs, prompt hashes, caveats and source checks are preserved in [the evidence folder](evidence/cross-llm-2026-12-14/); consolidated findings are in [the results report](IRS_ONTOLOGY_CROSS_LLM_RESULTS_2026-12-14.md).
+- **Stage B partial:** Copilot's review of the anonymised outputs is complete; Gemini's review was submitted but completion is not verified; Claude's review was not run due to the owner's usage limit. Claude's Stage A output was personalised by account instructions and did not use live retrieval. A single peer review is not consensus or ground truth. No tax/legal approval is implied.
+- See [the protocol and tracker](IRS_ONTOLOGY_MULTI_LLM_EVALUATION.md) and [merged PR #49](https://github.com/mr-cri-spy/dragdata/pull/49).
 
 ## Work items
 
@@ -25,7 +32,7 @@ The six-gate closure report is [SIX_WORKSTREAM_CLOSURE_2026-12-15.md](SIX_WORKST
 | 3 | Production security | BLOCKED — owner + independent reviewer | Implement controls in `PRODUCTION_READINESS_DESIGN.md`, complete independent review, resolve Trivy risk and branch protection |
 | 4 | Palantir Foundry | BLOCKED — tenant + written approval | Authorized tenant, synthetic-only upload, ontology/actions/Workshop acceptance and rollback rehearsal |
 | 5 | PyMuPDF licence | BLOCKED — owner + legal | Record AGPL-compliant use, commercial licence or validated replacement decision |
-| 6 | Public hosted acceptance | PARTIAL — run pending | Manually run `Hosted acceptance` workflow for the deployed SHA, then complete the manual UI procedure |
+| 6 | Public hosted acceptance | PARTIAL — automated hosted checks passed | Complete manual full-graph, cross-browser/device, screen-reader, 200% zoom and slow-network acceptance |
 
 ## Safety boundary
 
