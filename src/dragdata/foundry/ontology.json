@@ -1488,7 +1488,7 @@
         {
           "apiName": "verification_status",
           "type": "string",
-          "description": "Verification status vocabulary shared by graph objects."
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative | illustrative_synthetic | verified_irs_public | not_evaluated"
         },
         {
           "apiName": "properties_json",
