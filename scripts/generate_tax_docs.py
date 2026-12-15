@@ -32,6 +32,8 @@ FACTS = """## Facts used, with source
 | Standard deduction, single/MFS; HOH (2025) | — | $15,750; $23,625 | — | i1040gi 2025 | verified_irs_instructions |
 | SALT limit | $10,000 ($5,000 MFS) | $40,000 ($20,000 MFS), reduced by 30% of (line 11b + certain exclusions − $500,000), not below $10,000; worksheet only if line 5d > $10,000 | — | i1040sca 2024 / 2025; 26 U.S.C. 164(b)(7) | verified_irs_instructions |
 | Medical expense floor | 7.5% of line 11 | 7.5% of line 11b | — | i1040sca 2024 / 2025 | verified_irs_instructions |
+| Child tax credit per qualifying child (Schedule 8812 line 5) | $2,000 | $2,200 | — | f1040s8 2024 / 2025 | verified_irs_form |
+| Schedule 8812: $500 per other dependent (line 7), $400,000 MFJ threshold (line 9), excess rounded up to $1,000 and times 5% (lines 10–11), $1,700 per child ACTC limit (line 16b) | same | same | — | f1040s8 2024 / 2025 | verified_irs_form |
 | Capital gain line | 7 | 7a | — | f1040 2024 / 2025 | verified_irs_form |
 | AGI line | 11 | 11a, repeated on 11b | — | f1040 2024 / 2025 | verified_irs_form |
 | Deduction line | 12 | 12e | — | f1040 2024 / 2025 | verified_irs_form |
@@ -42,7 +44,7 @@ FACTS = """## Facts used, with source
 
 2024 Schedule A line identities used in the synthetic graph are marked `candidate` where they were inferred from the 2025 layout rather than read from the 2024 form.
 
-Not verified / out of scope: IRS Tax Table lookups below $100,000, Schedule D Tax Worksheet and other alternate line 16 methods, Schedule 2 and Schedule 3 calculations, Schedule 8812 eligibility, self-employment tax, passive-activity limits and K-1 allocations. Lines 17, 19, 20 and 23 are evidence totals only; lines 18, 21, 22 and 24 are deterministic aggregations. No calculation has had qualified tax-professional review.
+Not verified / out of scope: IRS Tax Table lookups below $100,000, Schedule D Tax Worksheet and other alternate line 16 methods, Schedule 2 and Schedule 3 calculations, Schedule 8812 eligibility, Credit Limit Worksheets A and B, Schedule 8812 Parts II-A to II-C, self-employment tax, passive-activity limits and K-1 allocations. Lines 17, 19, 20 and 23 are evidence totals only; lines 18, 21, 22 and 24 are deterministic aggregations. No calculation has had qualified tax-professional review.
 """
 
 READING = """## Reading the W-2 box 1 example
@@ -86,14 +88,22 @@ LIMITS = {
     "line16-tax": "2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet with positive Schedule D lines 15 and 16 evidence. Requires explicit not_applicable evidence for Schedule D Tax Worksheet triggers and alternate methods. Blocks if ordinary taxable income or total taxable income is below $100,000 because the IRS Tax Table lookup is not implemented. Does not handle Form 2555, Schedule J, Form 8615, Forms 8814/4972, Form 4952 line 4g, Schedule D line 18/19 special-gain cases, or non-MFJ filing statuses. No tax-professional validation.",
     "line17-schedule2": "Evidence total from Schedule 2 line 3; Schedule 2 Part I and Form 6251 are not executed.",
     "line18-tax-before-credits": "Adds Form 1040 lines 16 and 17.",
-    "line19-child-credit": "Evidence total from Schedule 8812 line 14; eligibility and the schedule calculation are not executed.",
+    "s8812-line3": "Form 1040 line 11 (2025: 11a) plus line 2d. Line 2d (excluded Puerto Rico income, Form 2555 lines 45 and 50, Form 4563 line 15) is one evidence total.",
+    "s8812-line5": "Line 4 times $2,000 (2024) or $2,200 (2025). Line 4 is a count from evidence and must be a whole number; who is a qualifying child, and the SSN requirement, are not checked.",
+    "s8812-line7": "Line 6 times $500. Line 6 is a count from evidence and must be a whole number; dependent status and the TIN requirement are not checked.",
+    "s8812-line8": "Adds lines 5 and 7.",
+    "s8812-line10": "Married filing jointly only: line 3 minus $400,000; zero or less is 0, otherwise rounded up to the next multiple of $1,000.",
+    "s8812-line11": "5% of line 10.",
+    "s8812-line12": "Line 8 minus line 11 when line 8 is more; otherwise 0, because the form stops and no child tax credit, credit for other dependents or additional child tax credit can be taken.",
+    "s8812-line14": "Smaller of line 12 and line 13. Line 13 is evidence from Credit Limit Worksheet A, which is not executed (nor Worksheet B); a negative amount blocks.",
+    "line19-child-credit": "Schedule 8812 line 14, calculated from Part I.",
     "line20-schedule3": "Evidence total from Schedule 3 line 8; credit eligibility and the schedule calculation are not executed.",
     "line21-total-credits": "Adds Form 1040 lines 19 and 20.",
     "line22-tax-after-credits": "Subtracts line 21 from line 18, floored at zero as instructed on Form 1040.",
     "line23-schedule2": "Evidence total from Schedule 2 line 21; Schedule 2 Part II is not executed.",
     "line24-total-tax": "Adds Form 1040 lines 22 and 23; schedule evidence is not independently validated.",
     "line27-eic": "Evidence total for the earned income credit (2025 line 27a). Schedule EIC, the EIC worksheets and eligibility are not executed.",
-    "line28-actc": "Evidence total from Schedule 8812 line 27; Schedule 8812 Parts II-A to II-C are not executed.",
+    "line28-actc": "Evidence total from Schedule 8812 line 27; Parts II-A to II-C are not executed. Blocks when line 27 exceeds the form's line 17 limit, min(line 12 - line 14, line 4 x $1,700), which every route to line 27 respects. The Form 2555 bar on the credit is not checked.",
     "line29-aotc": "Evidence total from Form 8863 line 8; Form 8863 is not executed.",
     "line30-adoption": "2025 only: evidence total from Form 8839 line 13. 2024 line 30 is reserved and has no calculation.",
     "line31-schedule3": "Evidence total from Schedule 3 line 15; Schedule 3 Part II is not executed.",

@@ -45,6 +45,10 @@ def test_form1040_withholding_and_total_payments_vertical_slice(tax_year):
         # Line 32 is built from lines 27(a)-31; each comes from its own form or schedule.
         "src:evidence:eic": [1000],
         "src:evidence:schedule-8812-line-27": [1500],
+        # Line 27 must fit the form's line 17 limit: two qualifying children, and Credit Limit
+        # Worksheet A ($2,000) below line 12, so line 16a = line 12 - line 14 leaves room for $1,500.
+        "src:evidence:schedule-8812-line-4": [2],
+        "src:evidence:schedule-8812-line-13": [2000],
         "src:evidence:form-8863-line-8": [1000],
         "src:evidence:schedule-3-line-15": [1500],
     })
@@ -162,7 +166,9 @@ def test_form1040_lines17_through24_bridge_uses_schedule_evidence_and_exact_tota
     case = synthetic_case(tax_year)
     case["sources"].update({
         "src:evidence:schedule-2-line-3": [100],
-        "src:evidence:schedule-8812-line-14": [1000],
+        # Schedule 8812: two other dependents (line 7 = $1,000); line 13 does not limit it.
+        "src:evidence:schedule-8812-line-6": [1, 1],
+        "src:evidence:schedule-8812-line-13": [50000],
         "src:evidence:schedule-3-line-8": [500],
         "src:evidence:schedule-2-line-21": [2000],
     })
@@ -200,7 +206,8 @@ def test_missing_schedule_evidence_blocks_only_affected_form1040_tax_paths(tax_y
 @pytest.mark.parametrize("tax_year", [2024, 2025])
 def test_form1040_line22_floors_excess_credits_at_zero(tax_year):
     case = synthetic_case(tax_year)
-    case["sources"]["src:evidence:schedule-8812-line-14"] = [50000]
+    case["sources"]["src:evidence:schedule-8812-line-4"] = [2]
+    case["sources"]["src:evidence:schedule-8812-line-13"] = [50000]
     case["sources"]["src:evidence:schedule-3-line-8"] = [50000]
     result = run_case(case)
     assert _out(result, "out:1040:tax-after-credits")["value"] == "0"

@@ -27,15 +27,15 @@ diff -r /tmp/dragdata-foundry foundry/datasets      # must print nothing
 
 | Dataset | Rows | Dataset | Rows |
 |---|---:|---|---:|
-| `objects_Calculation` | 91 | `objects_SourceDocument` | 12 |
-| `objects_CalculationRun` | 95 | `objects_TaxCase` | 2 |
-| `objects_Dependency` | 693 | `objects_TaxConcept` | 7 |
-| `objects_Evidence` | 53 | `objects_TaxDocumentType` | 5 |
-| `objects_OutputField` | 97 | `objects_TaxField` | 6 |
+| `objects_Calculation` | 107 | `objects_SourceDocument` | 12 |
+| `objects_CalculationRun` | 111 | `objects_TaxCase` | 2 |
+| `objects_Dependency` | 825 | `objects_TaxConcept` | 7 |
+| `objects_Evidence` | 59 | `objects_TaxDocumentType` | 5 |
+| `objects_OutputField` | 113 | `objects_TaxField` | 6 |
 | `objects_ReconciliationResult` | 2 | `objects_TaxForm` | 8 |
-| `objects_RuleParameter` | 6 | `objects_TaxRule` | 3 |
-| `objects_RuleVersion` | 91 | `objects_TaxYear` | 2 |
-| `links` | 693 | `calculation_runs_synthetic` | 95 |
+| `objects_RuleParameter` | 14 | `objects_TaxRule` | 3 |
+| `objects_RuleVersion` | 107 | `objects_TaxYear` | 2 |
+| `links` | 825 | `calculation_runs_synthetic` | 111 |
 
 ## 2. Raw and clean datasets
 

@@ -15,7 +15,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Callable
 
 import networkx as nx
@@ -184,6 +184,50 @@ def _line37_amount_owed(v: dict[str, Decimal]) -> Decimal:
     return D("0")
 
 
+def _whole_count(v: dict[str, Decimal], key: str, line: str) -> Decimal:
+    """Schedule 8812 lines 4 and 6 count people; a fraction or a negative count blocks."""
+    count = v[key]
+    if count < 0 or count != count.to_integral_value():
+        raise UnsupportedCase(f"schedule-8812-line{line}-not-a-whole-count")
+    return count
+
+
+def _s8812_line10(v: dict[str, Decimal]) -> Decimal:
+    """Schedule 8812 line 10: line 3 minus line 9. If zero or less, 0; otherwise, if not a multiple
+    of $1,000, the next multiple of $1,000 ($425 -> $1,000; $1,025 -> $2,000)."""
+    excess = v["out:s8812:modified-agi"] - v["param:ctc-threshold-mfj"]
+    if excess <= 0:
+        return D("0")
+    return (excess / D("1000")).to_integral_value(rounding=ROUND_CEILING) * D("1000")
+
+
+def _s8812_line12(v: dict[str, Decimal]) -> Decimal:
+    """Schedule 8812 line 12: line 8 minus line 11 when line 8 is more; otherwise the form stops
+    ("No") and no child tax credit, credit for other dependents or ACTC can be taken."""
+    line8, line11 = v["out:s8812:credit-before-limit"], v["out:s8812:phaseout-reduction"]
+    return line8 - line11 if line8 > line11 else D("0")
+
+
+def _s8812_line14(v: dict[str, Decimal]) -> Decimal:
+    """Schedule 8812 line 14: the smaller of line 12 or line 13 (Credit Limit Worksheet A)."""
+    line13 = v["src:evidence:schedule-8812-line-13"]
+    if line13 < 0:
+        raise UnsupportedCase("schedule-8812-line13-negative")
+    return min(v["out:s8812:credit-after-phaseout"], line13)
+
+
+def _line28_actc(v: dict[str, Decimal]) -> Decimal:
+    """Form 1040 line 28 is Schedule 8812 line 27 (evidence). On every route through Parts II-A and
+    II-B, line 27 is at most line 17: the smaller of line 16a (line 12 minus line 14) and line 16b
+    (line 4 times $1,700). Evidence above that limit contradicts Part I, so it blocks."""
+    line27 = v["src:evidence:schedule-8812-line-27"]
+    line16a = v["out:s8812:credit-after-phaseout"] - v["out:s8812:ctc-odc"]
+    line16b = _whole_count(v, "src:evidence:schedule-8812-line-4", "4") * v["param:actc-per-child"]
+    if line27 < 0 or line27 > min(line16a, line16b):
+        raise UnsupportedCase("schedule-8812-line27-exceeds-line17-limit")
+    return line27
+
+
 def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
     agi_key = "out:1040:agi-repeated" if year == 2025 else "out:1040:agi"
 
@@ -207,7 +251,7 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
                                             v["out:1040:other-withholding"]),
         "estimated-payments": lambda v: v["src:evidence:1040-line-26"],
         "line27-eic": lambda v: v["src:evidence:eic"],
-        "line28-actc": lambda v: v["src:evidence:schedule-8812-line-27"],
+        "line28-actc": _line28_actc,
         "line29-aotc": lambda v: v["src:evidence:form-8863-line-8"],
         "line30-adoption": lambda v: v["src:evidence:form-8839-line-13"],
         "line31-schedule3": lambda v: v["src:evidence:schedule-3-line-15"],
@@ -248,7 +292,16 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
         "line16-tax": lambda v: _line16_tax(v, year),
         "line17-schedule2": lambda v: v["src:evidence:schedule-2-line-3"],
         "line18-tax-before-credits": lambda v: _sum(v["out:1040:income-tax"], v["out:1040:additional-tax"]),
-        "line19-child-credit": lambda v: v["src:evidence:schedule-8812-line-14"],
+        "s8812-line3": lambda v: v["out:1040:agi"] + v["src:evidence:schedule-8812-line-2d"],
+        "s8812-line5": lambda v: _whole_count(v, "src:evidence:schedule-8812-line-4", "4") * v["param:ctc-per-child"],
+        "s8812-line7": lambda v: _whole_count(v, "src:evidence:schedule-8812-line-6", "6") * v["param:odc-per-dependent"],
+        "s8812-line8": lambda v: _sum(v["out:s8812:child-credit-amount"], v["out:s8812:other-dependent-credit-amount"]),
+        "s8812-line10": _s8812_line10,
+        # Line 10 is a multiple of $1,000, so 5% of it is a whole multiple of $50.
+        "s8812-line11": lambda v: _whole(v["out:s8812:excess-over-threshold"] * D("0.05")),
+        "s8812-line12": _s8812_line12,
+        "s8812-line14": _s8812_line14,
+        "line19-child-credit": lambda v: v["out:s8812:ctc-odc"],
         "line20-schedule3": lambda v: v["src:evidence:schedule-3-line-8"],
         "line21-total-credits": lambda v: _sum(v["out:1040:child-dependent-credit"],
                                                v["out:1040:other-nonrefundable-credits"]),
@@ -504,7 +557,11 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
         "src:evidence:estimated-tax-penalty": "not_applicable",
         "src:evidence:schedule-b-line-3": "not_applicable",
         "src:evidence:schedule-2-line-3": "not_applicable",
-        "src:evidence:schedule-8812-line-14": "not_applicable",
+        # No children or other dependents: Schedule 8812 Part I computes zero credits.
+        "src:evidence:schedule-8812-line-2d": "not_applicable",
+        "src:evidence:schedule-8812-line-4": "not_applicable",
+        "src:evidence:schedule-8812-line-6": "not_applicable",
+        "src:evidence:schedule-8812-line-13": "not_applicable",
         "src:evidence:schedule-3-line-8": "not_applicable",
         "src:evidence:schedule-2-line-21": "not_applicable",
     }

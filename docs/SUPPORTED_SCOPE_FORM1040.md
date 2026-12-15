@@ -36,7 +36,7 @@ Status key:
 | 16 | 16 | Income tax | Calculated only for the documented 2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet path; unsupported paths and Tax Table cases are blocked |
 | 17 | 17 | Additional tax from Schedule 2 line 3 | Evidence total; Schedule 2 Part I and Form 6251 are not calculated |
 | 18 | 18 | Tax before credits | Calculated: line 16 + line 17 |
-| 19 | 19 | Child tax credit / credit for other dependents | Evidence total from Schedule 8812 line 14; Schedule 8812 is not calculated |
+| 19 | 19 | Child tax credit / credit for other dependents | Calculated: Schedule 8812 line 14, from Part I lines 3–14 (MFJ). Line 13 (Credit Limit Worksheet A) is evidence |
 | 20 | 20 | Nonrefundable credits | Evidence total from Schedule 3 line 8; Schedule 3 is not calculated |
 | 21 | 21 | Total credits | Calculated: line 19 + line 20 |
 | 22 | 22 | Tax after credits | Calculated: max(0, line 18 − line 21) |
@@ -47,7 +47,7 @@ Status key:
 | 25d | 25d | Total withholding | Calculated |
 | 26 | 26 | Estimated payments and prior-year overpayment | Evidence total |
 | 27a | 27 | Earned income credit | Evidence total; Schedule EIC and eligibility are not calculated |
-| 28 | 28 | Additional child tax credit | Evidence total from Schedule 8812 line 27; Schedule 8812 is not calculated |
+| 28 | 28 | Additional child tax credit | Evidence total from Schedule 8812 line 27; Parts II-A to II-C are not calculated. Blocks when line 27 exceeds the form's line 17 limit |
 | 29 | 29 | American opportunity credit | Evidence total from Form 8863 line 8 |
 | 30 | — | Refundable adoption credit (2025 only) | Evidence total from Form 8839 line 13; 2024 line 30 is reserved |
 | 31 | 31 | Amount from Schedule 3 line 15 | Evidence total; Schedule 3 Part II is not calculated |
