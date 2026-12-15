@@ -302,7 +302,7 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
             source_reference=node["source_reference"], verification_status=node["verification_status"],
             conditional=bool(out_edge.get("conditional")), condition=out_edge.get("condition", ""),
             blocked_by=(_root_causes(missing, runs) if missing else
-                        (["unsupported:line16-alternate-tax-method-or-tax-table"] if line16_unsupported else []))))
+                        (["unsupported:line16-case-outside-supported-worksheet"] if line16_unsupported else []))))
 
     for name, val in (case.get("direct_outputs") or {}).items():
         values.setdefault(name, D(str(val)))
