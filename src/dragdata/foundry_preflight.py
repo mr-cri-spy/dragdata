@@ -494,10 +494,12 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
     links_path = out_dir / "links.csv"
     link_rows_count = 0
     link_rows: list[dict[str, str]] = []
+    owner = {key: api for api, keys in object_keys.items() for key in keys}
     if not links_path.is_file():
         errors.append({"code": "missing_link_dataset", "dataset": "links.csv"})
     else:
         headers, links = _read_csv(links_path)
+        link_rows = links
         link_rows_count = len(links)
         missing = sorted(LINK_COLUMNS - set(headers))
         if missing:
@@ -512,8 +514,6 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
         link_specs = {item.get("apiName"): item for item in spec.get("linkTypes", [])}
         allowed_links = set(link_specs)
         all_keys = set().union(*object_keys.values()) if object_keys else set()
-        owner = {key: api for api, keys in object_keys.items() for key in keys}
-
         def _allowed(endpoint: str) -> set[str]:
             return set(object_keys) if endpoint.strip() == "*" else {t.strip() for t in endpoint.split("|")}
 
