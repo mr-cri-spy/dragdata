@@ -251,3 +251,39 @@ The independent review available in the repository is [CURRENT_RELEASE_STATUS_20
 | Security | Partially hardened | Agrees for code. The hosted build has none of it; CSP gap; rate-limit keying; unprotected `main` | Headers; API; `RateLimitMiddleware` |
 
 No disagreement was resolved by consensus. Each row cites the evidence used.
+
+
+
+## Post-graph-merge verification — 2026-12-15 (latest snapshot)
+
+This section supersedes the earlier open-PR and pre-merge status statements above. Historical audit findings remain in place unless explicitly marked resolved below.
+
+- **Current `main`:** `4b7ac328ad94f91f132adf25eb866f65e85587dc`, merge commit for [PR #92](https://github.com/mr-cri-spy/dragdata/pull/92).
+- **PRs #88–#92:** all merged. PR #92 adds graph node-type filtering, node/relationship counts, focus-first labels with an all-labels option, a selected-node inspector, adjacent-edge highlighting, keyboard activation and a responsive stacked mobile layout.
+- **CI:** [PR #92 run #338](https://github.com/mr-cri-spy/dragdata/actions/runs/49490548817) passed. **Post-merge main run #340** ([49491869068](https://github.com/mr-cri-spy/dragdata/actions/runs/49491869068)) completed successfully; container, UI, test and dependency-audit jobs all passed.
+- **Issue #5:** reopened and remains open. Its two transaction-date differences are still unresolved. The issue body records that the 39 package checks do not test date equivalence; an authorized reviewer must inspect the exact broker statement fields and trade confirmations locally and preserve the decision in the private case record.
+- **Open pull requests:** none after closing superseded documentation PR #93 without merging it. The canonical status is refreshed in [STATUS.md](STATUS.md).
+
+### Updated readiness boundaries
+
+| Workstream | Latest status | Evidence / remaining gate |
+|---|---|---|
+| Graph/UI engineering | IMPLEMENTED in #92; CI PASS | Browser acceptance of the new graph interactions on desktop and narrow mobile has not been independently run in this audit. Local UI acceptance in the earlier report does not cover the D3 graph because the CDN was blocked. |
+| Hosted Render acceptance | NOT ACCEPTED / NOT VERIFIED | Prior audit found a stale Render branch/build without merged hardening. A fresh direct fetch of the Render root and `/health` was inaccessible from this review environment. No deployment, build-identity confirmation or hosted acceptance is claimed. |
+| Private evidence | BLOCKED | Issue #5 is open; source records must be reviewed locally. No private documents or values were accessed in this update. |
+| Tax correctness | ENGINEERING IMPLEMENTATION, NOT PROFESSIONALLY APPROVED | #88's Form 1040 lines 27–38 are merged with fail-closed evidence requirements and documented unsupported cases. Supporting schedules and eligibility determinations remain outside scope. No qualified tax professional review is recorded. |
+| Foundry | EXPORT/SPECIFICATION READY FOR REVIEW; TENANT NOT DEPLOYED | #89's property/action/role specification fixes are merged; preflight is not tenant deployment. No tenant upload or Workshop acceptance is evidenced. |
+| Production security | NOT PRODUCTION-READY | #90's CSP is merged and CI passed. Branch protection, production identity/RBAC, tenant isolation, durable encrypted storage, managed secrets, audit/retention, backups/restore, threat model and independent review remain outstanding. |
+
+### Remaining owner decisions and independent gates
+
+1. Enable branch protection on `main` and require the intended checks. The repository security document states branch protection is currently off; the GitHub connector used for this audit could not read the administrator-only branch-protection endpoint.
+2. Re-run hosted acceptance after the owner authorizes and performs the Render branch/build update. Verify `/health` commit identity before testing the UI/API.
+3. Complete the private issue #5 review without exposing source PDFs or transaction values publicly.
+4. Decide whether publishing the real package's document/form structure is consented; otherwise replace it with a synthetic package map.
+5. Accept or mitigate the 47 HIGH container findings with no published fix; complete the PyMuPDF/AGPL licensing decision before relevant distribution or use.
+6. Obtain qualified tax-professional review of every supported formula and its year-specific IRS source.
+7. Obtain explicit tenant authorization and execute the Foundry acceptance checklist before any upload.
+8. Complete production security controls and independent legal/privacy/security approvals before any real taxpayer-data use.
+
+**Release decision remains unchanged:** DragData is a synthetic engineering demonstrator, not filing-ready or production-ready. Green CI proves the configured repository checks for the tested commit; it does not prove hosted acceptance, private evidence correctness, tax-professional approval, Foundry deployment or production security.
