@@ -281,6 +281,10 @@ def _native_adapter_errors(
         errors.append({"code": "invalid_native_ontology_plan"})
         return errors, counts
 
+    if not isinstance(plan, dict):
+        errors.append({"code": "invalid_native_ontology_plan"})
+        return errors, counts
+
     try:
         expected_pairs = concrete_link_pairs(spec)
     except (TypeError, ValueError):
@@ -318,7 +322,7 @@ def _native_adapter_errors(
             errors.append({"code": "native_link_endpoint_not_concrete"})
         if source not in object_keys or target not in object_keys:
             errors.append({"code": "native_link_endpoint_unknown"})
-        if dataset in used_datasets or not dataset or ".." in Path(dataset).parts:
+        if dataset in used_datasets or not dataset or Path(dataset).is_absolute() or ".." in Path(dataset).parts:
             errors.append({"code": "native_link_backing_dataset_invalid"})
             continue
         used_datasets.add(dataset)
