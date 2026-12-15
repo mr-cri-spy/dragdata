@@ -81,6 +81,7 @@ Implemented in `src/dragdata/http_security.py` and switched on in `api.py`. They
 | Control | Default | Setting |
 |---|---|---|
 | Security headers: `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, COOP, Permissions-Policy; deny-all CSP on JSON; `Cache-Control: no-store` on POST results | On | — |
+| Content-Security-Policy on the app's own pages (`/`, `/review-workspace`): inline scripts allowed only by SHA-256 hash, the D3 script only at its exact URL, same-origin requests only, no framing, no `<base>` or plugins | On | — |
 | Rate limit per client address (token bucket, 429 with `Retry-After`; `/health` exempt) | 120/min sustained, burst 60 | `DRAGDATA_RATE_LIMIT_PER_MINUTE` (`0` = off), `DRAGDATA_RATE_LIMIT_BURST` |
 | Shared-secret API-key gate (`Authorization: Bearer` or `X-API-Key`; `/health` exempt) | Off | `DRAGDATA_API_KEY_SHA256` = comma-separated SHA-256 digests of accepted keys |
 | Query strings removed from uvicorn access-log lines | On | — |
@@ -92,7 +93,7 @@ Invalid settings stop the server at startup instead of silently disabling a cont
 
 - Behind a reverse proxy (Render, Cloud Run) the rate limit keys on the proxy's address unless uvicorn runs with `--forwarded-allow-ips` set to that proxy, so it acts as one shared limit for all visitors. State is per process.
 - The API-key gate is an interim gate for a non-public deployment. It has no user identities, roles, tenant isolation, key expiry or audit trail. Store keys in the platform's secret manager, configure only their digests, and rotate by replacing the digest list. The browser UI cannot send a key, so a gated deployment is API-only.
-- HTML pages (`/`, `/docs`, `/redoc`) get frame protection but no Content-Security-Policy, because they load scripts from `cdn.jsdelivr.net`. FastAPI's Swagger UI assets are not pinned with integrity hashes.
+- FastAPI's own pages (`/docs`, `/redoc`) get frame protection but no Content-Security-Policy, because they load Swagger UI from `cdn.jsdelivr.net` without integrity hashes. The app's own pages have a hash-based policy; `scripts/ui_acceptance.py` checks in Chromium that both render with no policy violation and that an injected inline script does not run. Styles still allow `'unsafe-inline'` for style attributes.
 - Persistence, retention and deletion: the application stores nothing; evidence registration lasts for one request. The hosting platform still keeps its own request logs (paths and client addresses) under its retention policy.
 - Still missing for production: identity-provider authentication, authorization and reviewer separation of duties, tenant-isolated encrypted storage, audit logging, secret rotation, threat model, penetration test, backup/restore and incident response.
 
@@ -119,7 +120,8 @@ Invalid settings stop the server at startup instead of silently disabling a cont
 - no identity-based authentication, authorization or tenant isolation (design in `PRODUCTION_READINESS_DESIGN.md`);
 - a public unauthenticated synthetic demo;
 - a per-process rate limit;
-- no CSP on HTML pages;
+- no CSP on FastAPI's `/docs` and `/redoc` pages (the app's own pages have one);
+- the hosted demo runs a build that predates these controls (see the 2026-12-15 audit report);
 - unprotected `main`.
 
 See `FINAL_RELEASE_READINESS_REPORT.md` section 3 for owners and actions.

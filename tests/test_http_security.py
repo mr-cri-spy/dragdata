@@ -51,13 +51,41 @@ def test_json_responses_carry_defensive_headers():
     assert "cache-control" not in response.headers
 
 
-def test_html_pages_get_frame_protection_but_no_script_blocking_policy():
-    client = TestClient(app)
-    for path in ("/", "/docs"):
-        response = client.get(path)
-        assert response.status_code == 200
-        assert response.headers["x-frame-options"] == "DENY"
-        assert "content-security-policy" not in response.headers  # would block the CDN scripts
+def test_docs_page_gets_frame_protection_but_no_script_blocking_policy():
+    response = TestClient(app).get("/docs")  # FastAPI's page loads its own CDN scripts
+    assert response.status_code == 200
+    assert response.headers["x-frame-options"] == "DENY"
+    assert "content-security-policy" not in response.headers
+
+
+@pytest.mark.parametrize("path", ["/", "/review-workspace"])
+def test_app_pages_allow_only_their_own_scripts(path):
+    import base64
+    import hashlib
+    import re
+
+    response = TestClient(app).get(path)
+    assert response.status_code == 200 and response.headers["x-frame-options"] == "DENY"
+    policy = dict(d.strip().split(" ", 1) for d in response.headers["content-security-policy"].split(";"))
+    assert policy["default-src"] == "'none'" and policy["frame-ancestors"] == "'none'"
+    assert policy["connect-src"] == "'self'" and policy["object-src"] == "'none'" and policy["base-uri"] == "'none'"
+    assert "'unsafe-inline'" not in policy["script-src"] and "'unsafe-eval'" not in policy["script-src"]
+    inline = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", response.text, re.DOTALL)
+    assert inline, "each page has an inline script"
+    for body in inline:  # every inline script the page serves is allowed by its exact hash
+        digest = base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
+        assert f"'sha256-{digest}'" in policy["script-src"]
+    for src in re.findall(r'<script[^>]*\bsrc="([^"]+)"', response.text):  # external scripts by exact URL
+        assert src in policy["script-src"].split()
+
+
+def test_page_policy_lists_nothing_beyond_the_page():
+    from dragdata.http_security import html_page_csp
+
+    policy = html_page_csp("<html><body><p>no scripts</p></body></html>")
+    assert "script-src 'none'" in policy
+    changed = html_page_csp("<script>alert(1)</script>")
+    assert changed != html_page_csp("<script>alert(2)</script>")  # the hash follows the script text
 
 
 def test_post_results_are_not_cached():

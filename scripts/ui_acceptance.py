@@ -25,7 +25,9 @@ WAIT = 15000
 
 def _open(browser, base: str, name: str, route=None) -> Page:
     mobile = name == "mobile"
-    page = browser.new_context(viewport=VIEWPORTS[name], is_mobile=mobile, has_touch=mobile).new_page()
+    # bypass_csp lets the harness's string waits run; _csp() checks the pages with the policy enforced.
+    page = browser.new_context(viewport=VIEWPORTS[name], is_mobile=mobile, has_touch=mobile,
+                               bypass_csp=True).new_page()
     page.route("**/cdn.jsdelivr.net/**", lambda r: r.abort())
     if route:
         page.route(CALC, route)
@@ -165,6 +167,28 @@ def _states(browser, base: str, shots: str | None) -> dict:
     return r
 
 
+def _csp(browser, base: str) -> dict:
+    """Both pages under their real Content-Security-Policy: they render, report no policy
+    violations, and an injected inline script does not run."""
+    r: dict = {}
+    for path, ready in (("", ".line-item"), ("review-workspace", "#register tbody tr")):
+        context = browser.new_context(viewport=VIEWPORTS["desktop"])
+        page = context.new_page()
+        page.route("**/cdn.jsdelivr.net/**", lambda route: route.abort())
+        messages: list[str] = []
+        page.on("console", lambda m: messages.append(m.text))
+        response = page.goto(base.rstrip("/") + "/" + path)
+        name = path or "home"
+        r[f"{name}_has_policy"] = bool(response and "script-src" in response.headers.get("content-security-policy", ""))
+        page.locator(ready).first.wait_for(timeout=WAIT)
+        r[f"{name}_renders_without_violations"] = not [m for m in messages if "Content Security Policy" in m]
+        page.evaluate("""() => { const s = document.createElement('script');
+            s.textContent = 'window.__injected = true'; document.body.appendChild(s); }""")
+        r[f"{name}_blocks_injected_script"] = page.evaluate("() => window.__injected === undefined")
+        context.close()
+    return r
+
+
 def check(base: str, shots: str | None, executable: str | None) -> dict:
     results: dict = {}
     with sync_playwright() as p:
@@ -177,6 +201,7 @@ def check(base: str, shots: str | None, executable: str | None) -> dict:
         results["keyboard"] = _keyboard(page)
         page.context.close()
         results["states"] = _states(browser, base, shots)
+        results["csp"] = _csp(browser, base)
         browser.close()
     return results
 

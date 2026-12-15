@@ -17,12 +17,14 @@ Configuration (all optional):
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import logging
 import math
 import os
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
@@ -39,9 +41,38 @@ BASE_HEADERS = (
     (b"cross-origin-opener-policy", b"same-origin"),
     (b"permissions-policy", b"camera=(), microphone=(), geolocation=(), payment=()"),
 )
-# JSON is never meant to be rendered; HTML pages (UI, /docs) load scripts from a CDN,
-# so they only get the frame protection above.
+# JSON is never meant to be rendered. The app's own HTML pages get a per-page policy from
+# html_page_csp(); FastAPI's /docs page loads its own CDN scripts and keeps the frame
+# protection above only.
 JSON_CSP = (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'")
+
+
+_INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.DOTALL | re.IGNORECASE)
+_EXTERNAL_SCRIPT = re.compile(r"<script[^>]*\bsrc=\"(https://[^\"]+)\"", re.IGNORECASE)
+
+
+def html_page_csp(html: str) -> str:
+    """Content-Security-Policy for one of the app's own HTML pages.
+
+    Scripts run only if they are the page's own inline scripts (allowed by SHA-256 hash)
+    or an external script at the exact URL the page names (which also carries an SRI
+    hash). Requests go to the same origin only, and nothing may frame the page. Styles
+    allow 'unsafe-inline' because the pages use style attributes; styles cannot run code.
+    """
+    hashes = [base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode()
+              for body in _INLINE_SCRIPT.findall(html)]
+    scripts = [*_EXTERNAL_SCRIPT.findall(html), *(f"'sha256-{h}'" for h in hashes)]
+    return "; ".join([
+        "default-src 'none'",
+        "script-src " + (" ".join(scripts) or "'none'"),
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data:",
+        "connect-src 'self'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+        "object-src 'none'",
+    ])
 
 
 def _send_json_factory(send):
