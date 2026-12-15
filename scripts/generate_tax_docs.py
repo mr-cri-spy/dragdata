@@ -1,0 +1,208 @@
+"""Regenerate the tax documentation that is derived from the temporal catalogue.
+
+    python scripts/generate_tax_docs.py          # write the files
+    python scripts/generate_tax_docs.py --check  # exit 1 if any file is stale
+
+Writes docs/IRS_SOURCE_REGISTER.md, docs/TAX_YEAR_COMPARISON.md and
+docs/CALCULATION_BOUNDARIES.md. docs/CALCULATION_CATALOGUE.md has its own generator.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+from dragdata.tax_catalog import FLOW_RELATIONSHIPS, SRC, build_catalog
+from dragdata.temporal_kg import compare_years
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCS = ROOT / "docs"
+
+FACTS = """## Facts used, with source
+
+| Fact | 2024 | 2025 | 2026 | Source | Status |
+|---|---|---|---|---|---|
+| Standard deduction, MFJ | $29,200 | $31,500 | — | i1040gi 2024 / 2025 | verified_irs_instructions |
+| Standard deduction, single/MFS; HOH (2025) | — | $15,750; $23,625 | — | i1040gi 2025 | verified_irs_instructions |
+| SALT limit | $10,000 ($5,000 MFS) | $40,000 ($20,000 MFS), reduced by 30% of (line 11b + certain exclusions − $500,000), not below $10,000; worksheet only if line 5d > $10,000 | — | i1040sca 2024 / 2025; 26 U.S.C. 164(b)(7) | verified_irs_instructions |
+| Medical expense floor | 7.5% of line 11 | 7.5% of line 11b | — | i1040sca 2024 / 2025 | verified_irs_instructions |
+| Capital gain line | 7 | 7a | — | f1040 2024 / 2025 | verified_irs_form |
+| AGI line | 11 | 11a, repeated on 11b | — | f1040 2024 / 2025 | verified_irs_form |
+| Deduction line | 12 | 12e | — | f1040 2024 / 2025 | verified_irs_form |
+| QBI deduction line | 13 | 13a | 13b | f1040 2024 / 2025 / 2026 | verified_irs_form |
+| Schedule 1-A deductions line | — | 13b | 13a | f1040 2025 / 2026 | verified_irs_form |
+| Total deductions | 14 = 12 + 13 | 14 = 12e + 13a + 13b | — | f1040 2024 / 2025 | verified_irs_form |
+| New Schedule 1-A (tips up to $25,000; overtime up to $12,500 / $25,000 MFJ; car-loan interest up to $10,000; seniors $6,000 / $12,000) | — | new | — | i1040gi 2025 What's New | verified_irs_instructions |
+
+2024 Schedule A line identities used in the synthetic graph are marked `candidate` where they were inferred from the 2025 layout rather than read from the 2024 form.
+
+Not verified / out of scope: tax-table and rate computations, credits, self-employment tax, passive-activity limits, K-1 allocations. These are reconciled for consistency on the private package but not computed.
+"""
+
+READING = """## Reading the W-2 box 1 example
+
+`src:w2:box1 → calc:wages → out:1040:wages` is **unchanged**: the wages rule is the same in both years and prints on line 1a both years. Further down, 2025 adds the `agi-repeated` (line 11b) step and renumbers lines 7 → 7a, 11 → 11a, 12 → 12e, 13 → 13a. Those are `layout_changed`. The real rule change on this path is **total deductions**: in 2025 line 14 also adds line 13b (new Schedule 1-A deductions).
+
+From state and local taxes, the **SALT limit** is a genuine `rule_changed`: $10,000 in 2024; $40,000 in 2025 with a 30% phase-down above $500,000 of modified AGI and a $10,000 floor (Instructions for Schedule A, 2025; 26 U.S.C. 164(b)(7)).
+"""
+
+# Reviewer notes on what each executable calculation does not do. They describe the
+# implementation; they are not tax rules and do not replace qualified review.
+LIMITS = {
+    "wages": "Sums W-2 box 1 per document; does not examine other wage boxes or special wage rules.",
+    "w2-withholding": "Sums W-2 box 2 only; other withholding (lines 25b, 25c) is not modelled.",
+    "schb-interest": "Form 8815 savings-bond exclusion is assumed zero unless evidence says otherwise; nominee and accrued-interest adjustments are not modelled.",
+    "schb-dividends": "Sums 1099-DIV box 1a; nominee adjustments are not modelled.",
+    "qualified-dividends": "Takes 1099-DIV box 1b as reported; holding-period requirements are not checked.",
+    "capital-gain": "Evidence of the Schedule D result; Form 8949 and Schedule D are not executed. The evidence API accepts only non-negative amounts, so a limited net loss (Schedule D line 21) cannot be entered.",
+    "wages-1z": "Lines 1b–1h arrive as one evidence total.",
+    "additional-income": "Schedule 1 line 10 arrives as one evidence total and may be negative; Schedule 1 Part I is not executed.",
+    "adjustments": "Schedule 1 line 26 arrives as one evidence total; Schedule 1 Part II is not executed.",
+    "total-income": "Lines 4b, 5b and 6b arrive as evidence totals; their taxable-amount worksheets are not executed.",
+    "agi": "Line 9 minus line 10, with no floor.",
+    "agi-repeated": "Line 11b repeats line 11a.",
+    "medical-floor": "7.5% of AGI, rounded to whole dollars (half up).",
+    "medical-deduction": "Evidence is the qualified, unreimbursed total; the eligibility of each expense is not checked.",
+    "salt": "Married filing jointly only. 2025: AGI (line 11b) stands in for modified AGI, so section 911, 931 and 933 exclusions are not added; the married-filing-separately halves are not modelled.",
+    "mortgage-interest": "Sums Form 1098 box 1; acquisition-debt limits and points are not applied.",
+    "itemized-total": "Adds the Schedule A lines DragData models; charitable evidence is taken as the deductible amount (AGI-percentage limits are not applied).",
+    "deduction": "Larger of the MFJ standard deduction (no age or blindness additions) and itemized deductions; an election to itemize a smaller amount is not modelled.",
+    "qbi-deduction": "Evidence of Form 8995 line 15, conditional on K-1 QBI statements and eligibility facts; Form 8995 and 8995-A are not executed.",
+    "schedule-1a": "Evidence of Schedule 1-A line 38; the four deductions and their phase-outs are not executed.",
+    "total-deductions": "Adds the deduction lines.",
+    "taxable-income": "AGI minus total deductions, not below zero.",
+}
+
+BOUNDARIES_HEADER = """# Calculation boundaries (generated)
+
+Generated by `scripts/generate_tax_docs.py` from `src/dragdata/tax_catalog.py`. One row per executable calculation and tax year. Formulas, inputs, IRS sources and statuses come from the catalogue; the limitation notes are reviewer notes on the implementation.
+
+**Applies to every row:**
+
+- **Missing evidence:** an input with no document and no explicit `not_applicable` declaration is `MISSING_EVIDENCE`; the calculation and everything downstream are `BLOCKED`, naming the root-cause inputs. Unknown is never treated as zero. `not_applicable` is an explicit zero.
+- **Conflicting evidence:** several documents for one field are summed. A field cannot be both documented and declared `not_applicable` (the evidence API answers 422). The engine has no model for two documents that disagree; the private reconciliation tool reports conflicting source values as review exceptions.
+- **Human review:** no row has had qualified tax-professional review. `candidate` and `conditional` rows also need their evidence and rule confirmed. Nothing here is a filing-ready calculation.
+- **Tests:** the last column lists test files that mention the calculation or its output by id (a static text search, not a coverage measurement). Engine-wide behaviour (blocking, rounding, reproducibility) is tested in `test_calc_engine.py`, `test_form1040_income_agi.py` and `test_engine_graph_integrity.py`.
+
+| Calc | Year | Output (printed line) | Formula | Evidence inputs | Computed inputs | IRS source | Status | Limitations | Test files |
+|---|---|---|---|---|---|---|---|---|---|
+"""
+
+
+def _tests_mentioning(*needles: str) -> list[str]:
+    hits = []
+    for path in sorted((ROOT / "tests").glob("test_*.py")):
+        text = path.read_text(encoding="utf-8")
+        if any(re.search(rf"(?<![\w:-]){re.escape(n)}(?![\w-])", text) for n in needles):
+            hits.append(path.name)
+    return hits
+
+
+def boundaries() -> str:
+    kg, calcs = build_catalog()
+    nodes = {(n.node_id, n.tax_year): n for n in kg.nodes}
+    rows = []
+    for (cid, year), calc in sorted(calcs.items()):
+        node = nodes[(f"calc:{cid}", year)]
+        out = nodes[(calc.output, year)]
+        line = f"{out.properties.get('form')} {out.properties.get('printed_line')}"
+        evidence = [i for i in calc.inputs if i.startswith(("src:", "param:"))]
+        computed = [i for i in calc.inputs if i not in evidence]
+        tests = _tests_mentioning(f"calc:{cid}", calc.output)
+        rows.append(f"| {cid} | {year} | {calc.output} ({line}) | `{calc.formula}` | {', '.join(evidence) or '—'} | "
+                    f"{', '.join(computed) or '—'} | {node.provenance.source_reference} | "
+                    f"{node.provenance.verification_status} | {LIMITS.get(cid, 'No note recorded.')} | "
+                    f"{', '.join(tests) or 'none'} |")
+    return BOUNDARIES_HEADER + "\n".join(rows) + "\n"
+
+
+def register() -> str:
+    kg, _ = build_catalog()
+    years: dict[str, set[int]] = defaultdict(set)
+    counts: dict[str, int] = defaultdict(int)
+    for version in [*kg.nodes, *kg.edges]:
+        url = version.provenance.source_reference
+        if not url:
+            continue
+        counts[url] += 1
+        start = version.temporal.valid_from.year
+        end = version.temporal.valid_to.year if version.temporal.valid_to else start
+        years[url].update(range(start, end + 1))
+    lines = ["# IRS Source Register (generated)", "",
+             "Generated by `scripts/generate_tax_docs.py` from `SRC` in `src/dragdata/tax_catalog.py`. Every IRS "
+             "document the graph cites. Dated rules cite the `irs-prior` copy for their own tax year, which does not "
+             "change when the IRS publishes a later year. `verified` = the value or line identity was read from the "
+             "document itself. The URLs were rechecked on 2026-12-15.", "",
+             "| Key | URL | Title | Publication date | Valid years of the citing versions | Citing versions |",
+             "|---|---|---|---|---|---|"]
+    for key, (url, title, published) in SRC.items():
+        used = ", ".join(str(y) for y in sorted(years[url])) or "not cited"
+        lines.append(f"| {key} | {url} | {title} | {published or '—'} | {used} | {counts[url]} |")
+    return "\n".join(lines) + "\n\n" + FACTS
+
+
+def _detail(change: dict) -> tuple[str, str, str]:
+    kind = change["type"]
+    if kind == "node_property_changed":
+        return kind, change["node"], f"{change['property']}: `{change['from']}` → `{change['to']}`"
+    if kind == "rules_not_modelled":
+        return kind, f"tax year {change['year']}", change["note"]
+    label = f"**{kind}**" if kind == "rule_changed" else kind
+    if kind in {"layout_changed", "rule_changed"}:
+        return label, change["arc"], f"{change['from']} → {change['to']} ({change['source']})"
+    return label, change["arc"], change.get("rule_version") or ""
+
+
+def comparison() -> str:
+    kg, _ = build_catalog()
+    parts = ["# Tax Year Comparison — 2024 vs 2025 (generated)", "",
+             "Generated by `scripts/generate_tax_docs.py` with `compare_years()`, the function behind "
+             "`GET /v2/compare/{field}`, over the calculation-flow relationships. Every arc on the path is listed, "
+             "including **unchanged** ones: no change is a result in its own right. Change types:", "",
+             "- `unchanged`: same computation, same meaning.",
+             "- `layout_changed`: same computation; only printed line references were renumbered (e.g. 11 → 11b). "
+             "**Not** a rule change.",
+             "- `rule_changed`: the computation or parameter differs, per the cited IRS document.",
+             "- `arc_added` / `arc_removed`: the dependency exists in one year only.",
+             "- `node_property_changed`: printed line, formula text or parameter value differs on a node.", ""]
+    for start in ("src:w2:box1", "src:evidence:state-local-taxes", "src:evidence:medical"):
+        result = compare_years(kg, start, [2024, 2025], "downstream", relationships=FLOW_RELATIONSHIPS)
+        terminals = {y: result["years"][y].get("terminals") for y in (2024, 2025)}
+        parts += [f"## Starting at `{start}`", "",
+                  f"Terminals: 2024 → {terminals[2024]}; 2025 → {terminals[2025]}", "",
+                  "| Change | Arc / node | Detail |", "|---|---|---|"]
+        parts += ["| {} | {} | {} |".format(*_detail(c)) for c in result["changes"]]
+        parts.append("")
+    return "\n".join(parts) + "\n" + READING
+
+
+OUTPUTS = {
+    DOCS / "IRS_SOURCE_REGISTER.md": register,
+    DOCS / "TAX_YEAR_COMPARISON.md": comparison,
+    DOCS / "CALCULATION_BOUNDARIES.md": boundaries,
+}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true", help="report stale files instead of writing them")
+    args = ap.parse_args()
+    stale = []
+    for path, render in OUTPUTS.items():
+        text = render()
+        current = path.read_text(encoding="utf-8") if path.exists() else None
+        if current != text:
+            stale.append(path.name)
+            if not args.check:
+                path.write_text(text, encoding="utf-8")
+    if args.check and stale:
+        print("stale:", ", ".join(stale))
+        return 1
+    print("wrote" if stale and not args.check else "current:", ", ".join(stale) or "all files")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
