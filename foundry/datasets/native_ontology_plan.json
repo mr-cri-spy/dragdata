@@ -1,0 +1,578 @@
+{
+  "acceptanceBoundary": "Compile/import and validate this contract in an authorised synthetic-only Foundry enrollment before claiming native Foundry compatibility.",
+  "actions": [
+    {
+      "apiName": "recordRuleVersion",
+      "kind": "create",
+      "parameters": [
+        {
+          "apiName": "logical_id",
+          "property": "logical_id",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "apiName": "tax_year",
+          "property": "tax_year",
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "apiName": "valid_from",
+          "property": "valid_from",
+          "required": true,
+          "type": "date"
+        },
+        {
+          "apiName": "valid_to",
+          "property": "valid_to",
+          "required": false,
+          "type": "date"
+        },
+        {
+          "apiName": "formula",
+          "property": "formula",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "apiName": "source_reference",
+          "property": "source_reference",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "apiName": "source_publication_date",
+          "property": "source_publication_date",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "requiredRoleIntent": "dragdata-rule-editor",
+      "targetObjectType": "RuleVersion",
+      "tenantConfigurationStatus": "REQUIRES_NATIVE_ACTION_CONFIGURATION"
+    },
+    {
+      "apiName": "markEvidenceMissing",
+      "kind": "function",
+      "parameters": [
+        {
+          "apiName": "case",
+          "objectType": "TaxCase",
+          "required": true,
+          "type": "objectReference"
+        },
+        {
+          "apiName": "evidence",
+          "objectType": "Evidence",
+          "required": true,
+          "type": "objectReference"
+        },
+        {
+          "apiName": "reason",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "requiredRoleIntent": "dragdata-preparer",
+      "targetObjectType": "CalculationRun",
+      "tenantConfigurationStatus": "REQUIRES_NATIVE_ACTION_CONFIGURATION"
+    },
+    {
+      "apiName": "attachEvidence",
+      "kind": "link",
+      "parameters": [
+        {
+          "apiName": "case",
+          "objectType": "TaxCase",
+          "required": true,
+          "type": "objectReference"
+        },
+        {
+          "apiName": "evidence",
+          "objectType": "Evidence",
+          "required": true,
+          "type": "objectReference"
+        },
+        {
+          "apiName": "source_document",
+          "objectType": "SourceDocument",
+          "required": true,
+          "type": "objectReference"
+        }
+      ],
+      "requiredRoleIntent": "dragdata-preparer",
+      "targetObjectType": "Evidence",
+      "tenantConfigurationStatus": "REQUIRES_NATIVE_ACTION_CONFIGURATION"
+    },
+    {
+      "apiName": "approveCandidateMapping",
+      "kind": "create",
+      "parameters": [
+        {
+          "apiName": "candidate",
+          "objectType": "RuleVersion",
+          "required": true,
+          "type": "objectReference"
+        },
+        {
+          "apiName": "verification_status",
+          "property": "verification_status",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "apiName": "source_reference",
+          "property": "source_reference",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "apiName": "reviewer_note",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "requiredRoleIntent": "dragdata-rule-approver",
+      "targetObjectType": "RuleVersion",
+      "tenantConfigurationStatus": "REQUIRES_NATIVE_ACTION_CONFIGURATION"
+    },
+    {
+      "apiName": "runCalculations",
+      "kind": "function",
+      "parameters": [
+        {
+          "apiName": "case",
+          "objectType": "TaxCase",
+          "required": true,
+          "type": "objectReference"
+        },
+        {
+          "apiName": "as_of",
+          "required": false,
+          "type": "timestamp"
+        }
+      ],
+      "requiredRoleIntent": "dragdata-preparer",
+      "targetObjectType": "CalculationRun",
+      "tenantConfigurationStatus": "REQUIRES_NATIVE_ACTION_CONFIGURATION"
+    }
+  ],
+  "concreteLinkPairs": [
+    {
+      "apiName": "containsFIELDTaxDocumentTypeToOutputField",
+      "backingDataset": "native_link_backings/containsFIELDTaxDocumentTypeToOutputField.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "ONE_TO_MANY",
+      "logicalLinkType": "CONTAINS_FIELD",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxDocumentType",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "OutputField"
+    },
+    {
+      "apiName": "containsFIELDTaxDocumentTypeToTaxField",
+      "backingDataset": "native_link_backings/containsFIELDTaxDocumentTypeToTaxField.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "ONE_TO_MANY",
+      "logicalLinkType": "CONTAINS_FIELD",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxDocumentType",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxField"
+    },
+    {
+      "apiName": "containsFIELDTaxFormToOutputField",
+      "backingDataset": "native_link_backings/containsFIELDTaxFormToOutputField.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "ONE_TO_MANY",
+      "logicalLinkType": "CONTAINS_FIELD",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxForm",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "OutputField"
+    },
+    {
+      "apiName": "containsFIELDTaxFormToTaxField",
+      "backingDataset": "native_link_backings/containsFIELDTaxFormToTaxField.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "ONE_TO_MANY",
+      "logicalLinkType": "CONTAINS_FIELD",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxForm",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxField"
+    },
+    {
+      "apiName": "mapsTOOutputFieldToOutputField",
+      "backingDataset": "native_link_backings/mapsTOOutputFieldToOutputField.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "MAPS_TO",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "OutputField",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "OutputField"
+    },
+    {
+      "apiName": "mapsTOTaxFieldToOutputField",
+      "backingDataset": "native_link_backings/mapsTOTaxFieldToOutputField.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "MAPS_TO",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxField",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "OutputField"
+    },
+    {
+      "apiName": "dependsONEvidenceToCalculation",
+      "backingDataset": "native_link_backings/dependsONEvidenceToCalculation.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "DEPENDS_ON",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "Evidence",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "Calculation"
+    },
+    {
+      "apiName": "dependsONOutputFieldToCalculation",
+      "backingDataset": "native_link_backings/dependsONOutputFieldToCalculation.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "DEPENDS_ON",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "OutputField",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "Calculation"
+    },
+    {
+      "apiName": "dependsONRuleParameterToCalculation",
+      "backingDataset": "native_link_backings/dependsONRuleParameterToCalculation.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "DEPENDS_ON",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "RuleParameter",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "Calculation"
+    },
+    {
+      "apiName": "dependsONTaxFieldToCalculation",
+      "backingDataset": "native_link_backings/dependsONTaxFieldToCalculation.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "DEPENDS_ON",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxField",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "Calculation"
+    },
+    {
+      "apiName": "calculatedBYCalculationToOutputField",
+      "backingDataset": "native_link_backings/calculatedBYCalculationToOutputField.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_ONE",
+      "logicalLinkType": "CALCULATED_BY",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "Calculation",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "OutputField"
+    },
+    {
+      "apiName": "governedBYCalculationToRuleVersion",
+      "backingDataset": "native_link_backings/governedBYCalculationToRuleVersion.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_ONE",
+      "logicalLinkType": "GOVERNED_BY",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "Calculation",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "RuleVersion"
+    },
+    {
+      "apiName": "governedBYCalculationToTaxRule",
+      "backingDataset": "native_link_backings/governedBYCalculationToTaxRule.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_ONE",
+      "logicalLinkType": "GOVERNED_BY",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "Calculation",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxRule"
+    },
+    {
+      "apiName": "validFORCalculationToTaxYear",
+      "backingDataset": "native_link_backings/validFORCalculationToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "Calculation",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORCalculationRunToTaxYear",
+      "backingDataset": "native_link_backings/validFORCalculationRunToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "CalculationRun",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORDependencyToTaxYear",
+      "backingDataset": "native_link_backings/validFORDependencyToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "Dependency",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFOREvidenceToTaxYear",
+      "backingDataset": "native_link_backings/validFOREvidenceToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "Evidence",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFOROutputFieldToTaxYear",
+      "backingDataset": "native_link_backings/validFOROutputFieldToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "OutputField",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORReconciliationResultToTaxYear",
+      "backingDataset": "native_link_backings/validFORReconciliationResultToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "ReconciliationResult",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORRuleParameterToTaxYear",
+      "backingDataset": "native_link_backings/validFORRuleParameterToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "RuleParameter",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORRuleVersionToTaxYear",
+      "backingDataset": "native_link_backings/validFORRuleVersionToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "RuleVersion",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORSourceDocumentToTaxYear",
+      "backingDataset": "native_link_backings/validFORSourceDocumentToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "SourceDocument",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORTaxCaseToTaxYear",
+      "backingDataset": "native_link_backings/validFORTaxCaseToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxCase",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORTaxConceptToTaxYear",
+      "backingDataset": "native_link_backings/validFORTaxConceptToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxConcept",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORTaxDocumentTypeToTaxYear",
+      "backingDataset": "native_link_backings/validFORTaxDocumentTypeToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxDocumentType",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORTaxFieldToTaxYear",
+      "backingDataset": "native_link_backings/validFORTaxFieldToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxField",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORTaxFormToTaxYear",
+      "backingDataset": "native_link_backings/validFORTaxFormToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxForm",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORTaxRuleToTaxYear",
+      "backingDataset": "native_link_backings/validFORTaxRuleToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxRule",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "validFORTaxYearToTaxYear",
+      "backingDataset": "native_link_backings/validFORTaxYearToTaxYear.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "VALID_FOR",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "TaxYear",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "TaxYear"
+    },
+    {
+      "apiName": "derivedFROMCalculationRunToSourceDocument",
+      "backingDataset": "native_link_backings/derivedFROMCalculationRunToSourceDocument.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "DERIVED_FROM",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "CalculationRun",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "SourceDocument"
+    },
+    {
+      "apiName": "supportedBYCalculationRunToEvidence",
+      "backingDataset": "native_link_backings/supportedBYCalculationRunToEvidence.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "SUPPORTED_BY",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "CalculationRun",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "Evidence"
+    },
+    {
+      "apiName": "supportedBYOutputFieldToEvidence",
+      "backingDataset": "native_link_backings/supportedBYOutputFieldToEvidence.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "SUPPORTED_BY",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "OutputField",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "Evidence"
+    },
+    {
+      "apiName": "evidencedBYEvidenceToSourceDocument",
+      "backingDataset": "native_link_backings/evidencedBYEvidenceToSourceDocument.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "EVIDENCED_BY",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "Evidence",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "SourceDocument"
+    },
+    {
+      "apiName": "reconciledAGAINSTReconciliationResultToOutputField",
+      "backingDataset": "native_link_backings/reconciledAGAINSTReconciliationResultToOutputField.csv",
+      "backingObjectType": "DependencyBinding",
+      "cardinality": "MANY_TO_MANY",
+      "logicalLinkType": "RECONCILED_AGAINST",
+      "sourceForeignKey": "source_version_id",
+      "sourceObjectType": "ReconciliationResult",
+      "targetForeignKey": "target_version_id",
+      "targetObjectType": "OutputField"
+    }
+  ],
+  "deployment": {
+    "foundryTenantValidated": false,
+    "ontologyAsCodeGenerated": false,
+    "osdkGenerated": false,
+    "workshopDeployed": false
+  },
+  "formatVersion": 1,
+  "governance": {
+    "markingsConfigured": false,
+    "rolesAreIntentsOnly": true,
+    "separationOfDutiesConfigured": false,
+    "tenantPermissionsConfigured": false
+  },
+  "objectTypes": [
+    "TaxCase",
+    "TaxYear",
+    "SourceDocument",
+    "TaxDocumentType",
+    "TaxForm",
+    "TaxField",
+    "TaxConcept",
+    "TaxRule",
+    "RuleVersion",
+    "RuleParameter",
+    "Calculation",
+    "Dependency",
+    "Evidence",
+    "OutputField",
+    "ReconciliationResult",
+    "CalculationRun",
+    "DependencyBinding"
+  ],
+  "ontologyApiName": "dragdata-tax",
+  "relationshipBacking": {
+    "objectType": "DependencyBinding",
+    "primaryKey": "version_id",
+    "purpose": "One immutable object per resolved arc-version/source-version/target-version binding, preserving temporal and provenance metadata.",
+    "sourceForeignKey": "source_version_id",
+    "targetForeignKey": "target_version_id"
+  },
+  "status": "LOCAL_PLAN_ONLY_NOT_DEPLOYED"
+}

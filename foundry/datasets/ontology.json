@@ -1,6 +1,6 @@
 {
   "ontologyApiName": "dragdata-tax",
-  "status": "SPECIFICATION \u2014 not deployed. No Foundry tenant is available to this project.",
+  "status": "SPECIFICATION — not deployed. No Foundry tenant is available to this project.",
   "objectTypes": [
     {
       "apiName": "TaxCase",
@@ -1408,6 +1408,157 @@
           "apiName": "reproducibility_hash",
           "type": "string",
           "description": ""
+        }
+      ]
+    },
+    {
+      "apiName": "DependencyBinding",
+      "description": "Resolved, version-addressable backing object for a temporal graph relationship. Internal adapter object; not a graph endpoint.",
+      "primaryKey": "version_id",
+      "titleProperty": "label",
+      "backingDataset": "objects_DependencyBinding",
+      "relationshipBacking": true,
+      "nativeEndpointEligible": false,
+      "properties": [
+        {
+          "apiName": "version_id",
+          "type": "string",
+          "description": "Primary key. Immutable per resolved relationship binding."
+        },
+        {
+          "apiName": "logical_id",
+          "type": "string",
+          "description": "Stable identity of the underlying logical dependency arc."
+        },
+        {
+          "apiName": "label",
+          "type": "string",
+          "description": "Human-readable relationship binding."
+        },
+        {
+          "apiName": "tax_year",
+          "type": "integer",
+          "description": "Tax year for the relationship, when applicable."
+        },
+        {
+          "apiName": "valid_from",
+          "type": "date",
+          "description": "Valid-time start."
+        },
+        {
+          "apiName": "valid_to",
+          "type": "date",
+          "description": "Valid-time end; blank means open."
+        },
+        {
+          "apiName": "system_recorded_at",
+          "type": "timestamp",
+          "description": "System time when this binding was recorded."
+        },
+        {
+          "apiName": "superseded_at",
+          "type": "timestamp",
+          "description": "System time when this binding was superseded."
+        },
+        {
+          "apiName": "jurisdiction",
+          "type": "string",
+          "description": "Applicable jurisdiction."
+        },
+        {
+          "apiName": "source_reference",
+          "type": "string",
+          "description": "Source authority URL."
+        },
+        {
+          "apiName": "source_title",
+          "type": "string",
+          "description": "Source title."
+        },
+        {
+          "apiName": "source_publication_date",
+          "type": "string",
+          "description": "Publication date at source precision."
+        },
+        {
+          "apiName": "confidence",
+          "type": "double",
+          "description": "Confidence recorded on the relationship."
+        },
+        {
+          "apiName": "verification_status",
+          "type": "string",
+          "description": "verified_irs_form | verified_irs_instructions | private_reconciled | candidate | conditional | illustrative | illustrative_synthetic | verified_irs_public | not_evaluated"
+        },
+        {
+          "apiName": "properties_json",
+          "type": "string",
+          "description": "Relationship-specific properties."
+        },
+        {
+          "apiName": "link_version_id",
+          "type": "string",
+          "description": "Immutable logical arc version identifier."
+        },
+        {
+          "apiName": "link_logical_id",
+          "type": "string",
+          "description": "Stable logical arc identifier."
+        },
+        {
+          "apiName": "link_type",
+          "type": "string",
+          "description": "Manifest link type API name."
+        },
+        {
+          "apiName": "relationship",
+          "type": "string",
+          "description": "Original graph relationship name."
+        },
+        {
+          "apiName": "source_object_type",
+          "type": "string",
+          "description": "Concrete source object type."
+        },
+        {
+          "apiName": "source_version_id",
+          "type": "string",
+          "description": "Exact source object version key."
+        },
+        {
+          "apiName": "source_logical_id",
+          "type": "string",
+          "description": "Stable source logical identity."
+        },
+        {
+          "apiName": "target_object_type",
+          "type": "string",
+          "description": "Concrete target object type."
+        },
+        {
+          "apiName": "target_version_id",
+          "type": "string",
+          "description": "Exact target object version key."
+        },
+        {
+          "apiName": "target_logical_id",
+          "type": "string",
+          "description": "Stable target logical identity."
+        },
+        {
+          "apiName": "rule_version",
+          "type": "string",
+          "description": "Rule version associated with the relationship, if any."
+        },
+        {
+          "apiName": "conditional",
+          "type": "boolean",
+          "description": "Whether the relationship is conditional."
+        },
+        {
+          "apiName": "condition",
+          "type": "string",
+          "description": "Condition associated with the relationship."
         }
       ]
     }
