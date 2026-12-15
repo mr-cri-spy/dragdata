@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .engine import aggregate_wages, demo_rule_catalog, select_rule
 from .graph import build_2025_package_map, build_demo_graph
+from .http_security import html_page_csp
 from .request_limits import BodySizeLimitMiddleware, max_body_bytes_from_env
 
 app = FastAPI(
@@ -43,9 +44,15 @@ class WageDemoRequest(BaseModel):
     as_of: datetime | None = None
 
 
+STATIC_REVIEW_WORKSPACE = Path(__file__).parent / "static" / "review_workspace.html"
+# Each page's policy is fixed at import from the file that will be served.
+PAGE_CSP = {page: html_page_csp(page.read_text(encoding="utf-8"))
+            for page in (STATIC_INDEX, STATIC_REVIEW_WORKSPACE)}
+
+
 @app.get("/", include_in_schema=False)
 def home() -> FileResponse:
-    return FileResponse(STATIC_INDEX)
+    return FileResponse(STATIC_INDEX, headers={"content-security-policy": PAGE_CSP[STATIC_INDEX]})
 
 
 _COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
@@ -68,7 +75,8 @@ def build_commit() -> str:
 @app.get("/review-workspace", include_in_schema=False)
 def review_workspace() -> FileResponse:
     """Configurable reviewer UI over the same synthetic calculation endpoint."""
-    return FileResponse(Path(__file__).parent / "static" / "review_workspace.html")
+    return FileResponse(STATIC_REVIEW_WORKSPACE,
+                        headers={"content-security-policy": PAGE_CSP[STATIC_REVIEW_WORKSPACE]})
 
 
 @app.get("/health")
