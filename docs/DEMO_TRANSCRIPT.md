@@ -8,7 +8,11 @@ GET /health
 {
   "status": "ok",
   "project": "dragdata",
-  "mode": "synthetic_demo"
+  "mode": "synthetic_demo",
+  "build": {
+    "version": "0.1.0",
+    "commit": "619f01cfe9361eebba64d183051746735ae6dd25"
+  }
 }
 ```
 Check: PASS
@@ -67,7 +71,7 @@ GET /v2/history/src:w2:box1
   "tax_year": null,
   "valid_from": "2024-01-01",
   "valid_to": "2025-12-31",
-  "system_recorded_at": "2026-12-11T12:00:00+00:00",
+  "system_recorded_at": "2026-12-15T11:27:28+00:00",
   "superseded_at": null,
   "source_reference": "https://www.irs.gov/forms-pubs/about-form-w-2",
   "source_title": "About Form W-2",
@@ -91,16 +95,28 @@ GET /v2/lineage/src:w2:box1?tax_year=2025
     "from": "src:w2:box1",
     "to": "calc:wages",
     "rule_version": "wages@2025",
-    "source": "https://www.irs.gov/instructions/i1040gi"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
   },
   {
     "from": "calc:wages",
     "to": "out:1040:wages",
     "rule_version": "wages@2025",
-    "source": "https://www.irs.gov/instructions/i1040gi"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
   },
   {
     "from": "out:1040:wages",
+    "to": "calc:wages-1z",
+    "rule_version": "wages-1z@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "calc:wages-1z",
+    "to": "out:1040:wages-total",
+    "rule_version": "wages-1z@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "out:1040:wages-total",
     "to": "calc:total-income",
     "rule_version": "total-income@2025",
     "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
@@ -139,49 +155,49 @@ GET /v2/lineage/src:w2:box1?tax_year=2025
     "from": "out:1040:agi-repeated",
     "to": "calc:medical-floor",
     "rule_version": "medical-floor@2025",
-    "source": "https://www.irs.gov/instructions/i1040sca"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf"
   },
   {
     "from": "calc:medical-floor",
     "to": "out:scha:medical-floor",
     "rule_version": "medical-floor@2025",
-    "source": "https://www.irs.gov/instructions/i1040sca"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf"
   },
   {
     "from": "out:scha:medical-floor",
     "to": "calc:medical-deduction",
     "rule_version": "medical-deduction@2025",
-    "source": "https://www.irs.gov/instructions/i1040sca"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf"
   },
   {
     "from": "calc:medical-deduction",
     "to": "out:scha:medical-deduction",
     "rule_version": "medical-deduction@2025",
-    "source": "https://www.irs.gov/instructions/i1040sca"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf"
   },
   {
     "from": "out:scha:medical-deduction",
     "to": "calc:itemized-total",
     "rule_version": "itemized-total@2025",
-    "source": "https://www.irs.gov/instructions/i1040sca"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf"
   },
   {
     "from": "calc:itemized-total",
     "to": "out:scha:total-itemized",
     "rule_version": "itemized-total@2025",
-    "source": "https://www.irs.gov/instructions/i1040sca"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf"
   },
   {
     "from": "out:scha:total-itemized",
     "to": "calc:deduction",
     "rule_version": "deduction@2025",
-    "source": "https://www.irs.gov/instructions/i1040gi"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
   },
   {
     "from": "calc:deduction",
     "to": "out:1040:deduction",
     "rule_version": "deduction@2025",
-    "source": "https://www.irs.gov/instructions/i1040gi"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
   },
   {
     "from": "out:1040:deduction",
@@ -206,6 +222,90 @@ GET /v2/lineage/src:w2:box1?tax_year=2025
     "to": "out:1040:taxable-income",
     "rule_version": "taxable-income@2025",
     "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "out:1040:taxable-income",
+    "to": "calc:line16-tax",
+    "rule_version": "line16-tax@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
+  },
+  {
+    "from": "calc:line16-tax",
+    "to": "out:1040:income-tax",
+    "rule_version": "line16-tax@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
+  },
+  {
+    "from": "out:1040:income-tax",
+    "to": "calc:line18-tax-before-credits",
+    "rule_version": "line18-tax-before-credits@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "calc:line18-tax-before-credits",
+    "to": "out:1040:tax-before-credits",
+    "rule_version": "line18-tax-before-credits@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "out:1040:tax-before-credits",
+    "to": "calc:line22-tax-after-credits",
+    "rule_version": "line22-tax-after-credits@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "calc:line22-tax-after-credits",
+    "to": "out:1040:tax-after-credits",
+    "rule_version": "line22-tax-after-credits@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "out:1040:tax-after-credits",
+    "to": "calc:line24-total-tax",
+    "rule_version": "line24-total-tax@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "calc:line24-total-tax",
+    "to": "out:1040:total-tax",
+    "rule_version": "line24-total-tax@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "out:1040:total-tax",
+    "to": "calc:line34-overpaid",
+    "rule_version": "line34-overpaid@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "calc:line34-overpaid",
+    "to": "out:1040:overpaid",
+    "rule_version": "line34-overpaid@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "out:1040:overpaid",
+    "to": "calc:line36-applied",
+    "rule_version": "line36-applied@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "calc:line36-applied",
+    "to": "out:1040:applied-to-estimated-tax",
+    "rule_version": "line36-applied@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/f1040--2025.pdf"
+  },
+  {
+    "from": "out:1040:applied-to-estimated-tax",
+    "to": "calc:line35a-refund",
+    "rule_version": "line35a-refund@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
+  },
+  {
+    "from": "calc:line35a-refund",
+    "to": "out:1040:refund",
+    "rule_version": "line35a-refund@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
   }
 ]
 ```
@@ -224,7 +324,7 @@ GET /v2/calculate/synthetic?tax_year=2025
     "src:w2:box1": "200000"
   },
   "value": "200000",
-  "source_reference": "https://www.irs.gov/instructions/i1040gi"
+  "source_reference": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
 }
 ```
 Check: PASS
@@ -250,13 +350,78 @@ GET /v2/calculate/synthetic?tax_year=2025
     "value": "2000",
     "status": "COMPUTED"
   },
+  "out:1040:qbi-deduction": {
+    "printed_line": "13a",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:additional-income": {
+    "printed_line": "8",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:adjustments": {
+    "printed_line": "10",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:1099-withholding": {
+    "printed_line": "25b",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:other-withholding": {
+    "printed_line": "25c",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:estimated-payments": {
+    "printed_line": "26",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:eic": {
+    "printed_line": "27a",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:aotc": {
+    "printed_line": "29",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:schedule-3-payments": {
+    "printed_line": "31",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:additional-tax": {
+    "printed_line": "17",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:other-nonrefundable-credits": {
+    "printed_line": "20",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:other-taxes": {
+    "printed_line": "23",
+    "value": "0",
+    "status": "COMPUTED"
+  },
   "out:1040:capital-gain": {
     "printed_line": "7a",
     "value": "4000",
     "status": "COMPUTED"
   },
-  "out:1040:qbi-deduction": {
-    "printed_line": "13a",
+  "out:1040:estimated-tax-penalty": {
+    "printed_line": "38",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:refundable-adoption-credit": {
+    "printed_line": "30",
     "value": "0",
     "status": "COMPUTED"
   },
@@ -265,14 +430,24 @@ GET /v2/calculate/synthetic?tax_year=2025
     "value": "0",
     "status": "COMPUTED"
   },
-  "out:1040:taxable-interest": {
-    "printed_line": "2b",
-    "value": "1200",
+  "out:1040:wages-total": {
+    "printed_line": "1z",
+    "value": "200000",
     "status": "COMPUTED"
   },
   "out:1040:ordinary-dividends": {
     "printed_line": "3b",
     "value": "3000",
+    "status": "COMPUTED"
+  },
+  "out:1040:withholding-total": {
+    "printed_line": "25d",
+    "value": "27000",
+    "status": "COMPUTED"
+  },
+  "out:1040:taxable-interest": {
+    "printed_line": "2b",
+    "value": "1200",
     "status": "COMPUTED"
   },
   "out:1040:total-income": {
@@ -300,9 +475,74 @@ GET /v2/calculate/synthetic?tax_year=2025
     "value": "46385",
     "status": "COMPUTED"
   },
+  "out:1040:actc": {
+    "printed_line": "28",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:child-dependent-credit": {
+    "printed_line": "19",
+    "value": "0",
+    "status": "COMPUTED"
+  },
   "out:1040:taxable-income": {
     "printed_line": "15",
     "value": "161815",
+    "status": "COMPUTED"
+  },
+  "out:1040:other-payments": {
+    "printed_line": "32",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:total-credits": {
+    "printed_line": "21",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:income-tax": {
+    "printed_line": "16",
+    "value": "25007",
+    "status": "COMPUTED"
+  },
+  "out:1040:total-payments": {
+    "printed_line": "33",
+    "value": "27000",
+    "status": "COMPUTED"
+  },
+  "out:1040:tax-before-credits": {
+    "printed_line": "18",
+    "value": "25007",
+    "status": "COMPUTED"
+  },
+  "out:1040:tax-after-credits": {
+    "printed_line": "22",
+    "value": "25007",
+    "status": "COMPUTED"
+  },
+  "out:1040:total-tax": {
+    "printed_line": "24",
+    "value": "25007",
+    "status": "COMPUTED"
+  },
+  "out:1040:overpaid": {
+    "printed_line": "34",
+    "value": "1993",
+    "status": "COMPUTED"
+  },
+  "out:1040:amount-owed": {
+    "printed_line": "37",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:applied-to-estimated-tax": {
+    "printed_line": "36",
+    "value": "0",
+    "status": "COMPUTED"
+  },
+  "out:1040:refund": {
+    "printed_line": "35a",
+    "value": "1993",
     "status": "COMPUTED"
   }
 }
@@ -318,10 +558,18 @@ GET /v2/compare/src:evidence:state-local-taxes?years=2024&years=2025
   {
     "relationship": "PRODUCES",
     "type": "rule_changed",
+    "arc": "calc:line16-tax->out:1040:income-tax",
+    "from": "line16-tax@2024",
+    "to": "line16-tax@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
+  },
+  {
+    "relationship": "PRODUCES",
+    "type": "rule_changed",
     "arc": "calc:salt->out:scha:salt",
     "from": "salt@2024",
     "to": "salt@2025",
-    "source": "https://www.irs.gov/instructions/i1040sca"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf"
   },
   {
     "relationship": "PRODUCES",
@@ -350,6 +598,14 @@ GET /v2/compare/src:evidence:state-local-taxes?years=2024&years=2025
   },
   {
     "relationship": "INPUT_TO",
+    "type": "rule_changed",
+    "arc": "out:1040:taxable-income->calc:line16-tax",
+    "from": "line16-tax@2024",
+    "to": "line16-tax@2025",
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
+  },
+  {
+    "relationship": "INPUT_TO",
     "type": "layout_changed",
     "arc": "out:1040:total-deductions->calc:taxable-income",
     "from": "taxable-income@2024",
@@ -363,15 +619,23 @@ GET /v2/compare/src:evidence:state-local-taxes?years=2024&years=2025
     "arc": "src:evidence:state-local-taxes->calc:salt",
     "from": "salt@2024",
     "to": "salt@2025",
-    "source": "https://www.irs.gov/instructions/i1040sca"
+    "source": "https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf"
+  },
+  {
+    "type": "node_property_changed",
+    "node": "calc:line16-tax",
+    "property": "formula",
+    "from": "Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1\u201325) if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, i1040gi 2024 pages 64-75, data sha256 bda93cb1437c) and the Tax Computation Worksheet at $100,000 or more",
+    "to": "Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1\u201325) if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, i1040gi 2025 pages 68-79, data sha256 ca9211cb059a) and the Tax Computation Worksheet at $100,000 or more",
+    "source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
   },
   {
     "type": "node_property_changed",
     "node": "calc:salt",
     "property": "formula",
     "from": "min(line5d, 10000)",
-    "to": "min(line5d, max(10000, 40000 - 0.30*max(0, Form1040.line11b - 500000)))",
-    "source": "https://www.irs.gov/instructions/i1040sca"
+    "to": "min(line5d, max(10000, 40000 - 0.30*max(0, Form1040.line11b + worksheet.line3e - 500000)))",
+    "source": "https://www.irs.gov/pub/irs-prior/i1040sca--2025.pdf"
   },
   {
     "type": "node_property_changed",
@@ -425,6 +689,30 @@ GET /v2/calculate/synthetic?tax_year=2025&drop=src:evidence:state-local-taxes
     ],
     "out:1040:taxable-income": [
       "src:evidence:state-local-taxes"
+    ],
+    "out:1040:income-tax": [
+      "src:evidence:state-local-taxes"
+    ],
+    "out:1040:tax-before-credits": [
+      "src:evidence:state-local-taxes"
+    ],
+    "out:1040:tax-after-credits": [
+      "src:evidence:state-local-taxes"
+    ],
+    "out:1040:total-tax": [
+      "src:evidence:state-local-taxes"
+    ],
+    "out:1040:overpaid": [
+      "src:evidence:state-local-taxes"
+    ],
+    "out:1040:amount-owed": [
+      "src:evidence:state-local-taxes"
+    ],
+    "out:1040:applied-to-estimated-tax": [
+      "src:evidence:state-local-taxes"
+    ],
+    "out:1040:refund": [
+      "src:evidence:state-local-taxes"
     ]
   },
   "still_computed": {
@@ -446,15 +734,15 @@ GET /v2/demo/correction-replay
   "versions": [
     {
       "parameter_value": 30000,
-      "system_recorded_at": "2026-12-11T12:00:00+00:00",
-      "superseded_at": "2026-12-11T13:00:00+00:00",
+      "system_recorded_at": "2026-12-15T11:27:28+00:00",
+      "superseded_at": "2026-12-15T12:27:28+00:00",
       "source_reference": "https://www.irs.gov/pub/irs-drop/rp-24-40.pdf"
     },
     {
       "parameter_value": 31500,
-      "system_recorded_at": "2026-12-11T13:00:00+00:00",
+      "system_recorded_at": "2026-12-15T12:27:28+00:00",
       "superseded_at": null,
-      "source_reference": "https://www.irs.gov/instructions/i1040gi"
+      "source_reference": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
     }
   ],
   "changed_outputs": {
@@ -469,10 +757,30 @@ GET /v2/demo/correction-replay
     "out:1040:taxable-income": {
       "before": "178200",
       "after": "176700"
+    },
+    "out:1040:income-tax": {
+      "before": "28612",
+      "after": "28282"
+    },
+    "out:1040:tax-before-credits": {
+      "before": "28612",
+      "after": "28282"
+    },
+    "out:1040:tax-after-credits": {
+      "before": "28612",
+      "after": "28282"
+    },
+    "out:1040:total-tax": {
+      "before": "28612",
+      "after": "28282"
+    },
+    "out:1040:amount-owed": {
+      "before": "1612",
+      "after": "1282"
     }
   },
-  "hash_before": "0719a73a4d332e2aa8c028c35d588a77b42e5860a9d9ece1495ac34847ef7ade",
-  "hash_after": "04ae04f206a2b8898afd85c17d6036b28da0ab9e92abeb12d1bc32e8169316cf"
+  "hash_before": "e410d4f747f676596ad272c5e7b45ab988f5c14dbd39a2e4c9f5aa8d7e49a2d4",
+  "hash_after": "1aa01493eb02474f844bbc614686bad31321f52c2d3f37346d7b60dd0d7df750"
 }
 ```
 Check: PASS
@@ -491,7 +799,7 @@ POST /v2/trace/evidence?output_field=out:1040:wages
     "SYNTHETIC-W2-B"
   ],
   "rule_version": "wages@2025",
-  "irs_source": "https://www.irs.gov/instructions/i1040gi"
+  "irs_source": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf"
 }
 ```
 Check: PASS
@@ -509,11 +817,22 @@ POST /v2/trace/evidence?output_field=out:1040:taxable-income
     "src:1098:box1",
     "src:1099div:box1a",
     "src:1099int:box1",
+    "src:1099int:box3",
+    "src:evidence:1040-line-4b",
+    "src:evidence:1040-line-5b",
+    "src:evidence:1040-line-6b",
+    "src:evidence:1040-lines-1b-1h",
     "src:evidence:capital-gain",
     "src:evidence:charity",
     "src:evidence:medical",
     "src:evidence:qbi",
+    "src:evidence:salt-worksheet-line-3e",
+    "src:evidence:schedule-1-line-10",
+    "src:evidence:schedule-1-line-26",
     "src:evidence:schedule-1a",
+    "src:evidence:schedule-b-line-3",
+    "src:evidence:schedule-b-line1-other",
+    "src:evidence:schedule-b-line1-subtractions",
     "src:evidence:state-local-taxes"
   ]
 }
@@ -562,7 +881,7 @@ Check: PASS
 GET /v2/calculate/synthetic?as_of=2020-01-01T00:00:00Z
 -> HTTP 422
 {
-  "detail": "No calculation rules for tax year 2025 were recorded as of 2020-01-01T00:00:00+00:00"
+  "detail": "No calculation rules for tax year 2025 were recorded as of 2020-01-01T00:00:00+00:00. This catalogue was recorded at 2026-12-15T11:27:28+00:00; earlier catalogue states are not retained, so DragData cannot say what it knew before then."
 }
 ```
 Check: PASS
