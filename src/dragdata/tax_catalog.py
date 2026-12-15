@@ -284,7 +284,8 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
              src: str, status: str, conditional: bool = False, condition: str = "") -> None:
         rv = f"{cid}@{year}"
         b.per_year(f"calc:{cid}", "Calculation", label, year, src, status, formula=formula, rule_version=rv)
-        b.per_year(f"rule:{cid}", "RuleVersion", f"{label} — IRS rule", year, src, status, rule_version=rv)
+        b.per_year(f"rule:{cid}", "RuleVersion", f"{label} — IRS rule", year, src, status, rule_version=rv,
+                   formula=formula)
         b.arc(f"calc:{cid}", f"rule:{cid}", "GOVERNED_BY", (year, year), rv, src, status)
         for i in inputs:
             b.arc(i, f"calc:{cid}", "INPUT_TO", (year, year), rv, src, status, conditional, condition, formula=formula)
@@ -471,7 +472,7 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
     b.per_year("calc:schedule-1a", "Calculation", "Schedule 1-A total to line 13b", Y25, "i1040_2025",
                VS.VERIFIED_IRS_FORM, formula="Schedule1A.line38", rule_version="schedule-1a@2025")
     b.per_year("rule:schedule-1a", "RuleVersion", "Schedule 1-A — IRS rule (new for 2025)", Y25, "i1040_2025",
-               VS.VERIFIED_IRS_INSTRUCTIONS, rule_version="schedule-1a@2025")
+               VS.VERIFIED_IRS_INSTRUCTIONS, rule_version="schedule-1a@2025", formula="Schedule1A.line38")
     b.arc("calc:schedule-1a", "rule:schedule-1a", "GOVERNED_BY", (Y25, Y25), "schedule-1a@2025", "i1040_2025",
           VS.VERIFIED_IRS_INSTRUCTIONS)
     b.arc("src:evidence:schedule-1a", "calc:schedule-1a", "INPUT_TO", (Y25, Y25), "schedule-1a@2025", "i1040_2025",

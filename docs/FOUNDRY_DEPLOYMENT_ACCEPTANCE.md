@@ -21,21 +21,21 @@ python -m dragdata.foundry_preflight --dir /tmp/dragdata-foundry
 diff -r /tmp/dragdata-foundry foundry/datasets      # must print nothing
 ```
 
-- [ ] Tests pass and the preflight reports `READY_FOR_REVIEW` with zero errors. The three expected warnings are `declared_property_not_in_dataset` for `RuleVersion.formula`, `Dependency.properties_json` and `CalculationRun.properties_json`.
+- [ ] Tests pass and the preflight reports `READY_FOR_REVIEW` with zero errors and zero warnings. The preflight also checks every action's object type, parameters, function or link type, required role and the separation of duties declared in `ontology.json`.
 - [ ] The fresh export is byte-identical to `foundry/datasets/`.
-- [ ] Row counts match the release export. For the current catalog they are:
+- [ ] Row counts match the release export. For the current catalog they are (`tests/test_foundry_docs_current.py` keeps this table equal to the committed export):
 
 | Dataset | Rows | Dataset | Rows |
 |---|---:|---|---:|
-| `objects_Calculation` | 42 | `objects_SourceDocument` | 12 |
-| `objects_CalculationRun` | 46 | `objects_TaxCase` | 2 |
-| `objects_Dependency` | 317 | `objects_TaxConcept` | 7 |
-| `objects_Evidence` | 18 | `objects_TaxDocumentType` | 5 |
-| `objects_OutputField` | 48 | `objects_TaxField` | 6 |
+| `objects_Calculation` | 91 | `objects_SourceDocument` | 12 |
+| `objects_CalculationRun` | 95 | `objects_TaxCase` | 2 |
+| `objects_Dependency` | 693 | `objects_TaxConcept` | 7 |
+| `objects_Evidence` | 53 | `objects_TaxDocumentType` | 5 |
+| `objects_OutputField` | 97 | `objects_TaxField` | 6 |
 | `objects_ReconciliationResult` | 2 | `objects_TaxForm` | 8 |
 | `objects_RuleParameter` | 6 | `objects_TaxRule` | 3 |
-| `objects_RuleVersion` | 42 | `objects_TaxYear` | 2 |
-| `links` | 317 | `calculation_runs_synthetic` | 46 |
+| `objects_RuleVersion` | 91 | `objects_TaxYear` | 2 |
+| `links` | 693 | `calculation_runs_synthetic` | 95 |
 
 ## 2. Raw and clean datasets
 
@@ -55,14 +55,17 @@ diff -r /tmp/dragdata-foundry foundry/datasets      # must print nothing
 ## 4. Functions, actions and Workshop
 
 - [ ] Functions `lineage`, `compareYears` and `resolvePrintedLine` return the same results as the repository API for the cases in section 5.
-- [ ] Actions `recordRuleVersion`, `markEvidenceMissing`, `attachEvidence`, `approveCandidateMapping` and `runCalculations` are restricted to the reviewer group; `recordRuleVersion` appends a version and closes the old one.
+- [ ] The four roles in `ontology.json["security"]["roles"]` exist as Foundry groups: `dragdata-viewer` (read and the read-only functions), `dragdata-preparer` (`attachEvidence`, `markEvidenceMissing`, `runCalculations`), `dragdata-rule-editor` (`recordRuleVersion`) and `dragdata-rule-approver` (`approveCandidateMapping`).
+- [ ] No user is in both `dragdata-rule-editor` and `dragdata-rule-approver`, and an approver cannot approve a rule version they recorded (`security.separationOfDuties`). Test it: the same user records a candidate and is refused when approving it.
+- [ ] Each action's parameters, types and submission criteria match `ontology.json["actionTypes"]`. `recordRuleVersion` and `approveCandidateMapping` append a version and set `superseded_at` on the previous one; neither edits or deletes a version. `markEvidenceMissing` and `runCalculations` call the `runCase` function and write new `CalculationRun` objects only.
+- [ ] A user with only `dragdata-viewer` sees every view but cannot submit any action.
 - [ ] The 12 Workshop views in `ontology.json["workshopApp"]` open, and their permissions and navigation work.
 
 ## 5. End-to-end synthetic journey
 
 Compare each Foundry answer with the repository API on the same commit.
 
-- [ ] Downstream lineage of `src:w2:box1` for 2025 (`GET /v2/lineage/src:w2:box1?tax_year=2025`): 3 paths ending at `out:1040:taxable-income`. The longest runs `src:w2:box1 → calc:wages → out:1040:wages → calc:wages-1z → out:1040:wages-total → calc:total-income → out:1040:total-income → calc:agi → out:1040:agi → … → calc:taxable-income → out:1040:taxable-income`, with rule versions `wages@2025`, `wages-1z@2025`, `total-income@2025`, `agi@2025` and so on.
+- [ ] Downstream lineage of `src:w2:box1` for 2025 (`GET /v2/lineage/src:w2:box1?tax_year=2025&direction=downstream`): 9 paths ending at `out:1040:amount-owed` and `out:1040:refund`. Each runs from `calc:wages` (`wages@2025`) through `out:1040:wages`, `out:1040:total-income`, `out:1040:agi`, `out:1040:taxable-income`, `out:1040:income-tax` and `out:1040:total-tax` to lines 34–37.
 - [ ] Printed-line resolution: Form 1040 line 11 in 2024 and line 11a in 2025 resolve to the same logical field.
 - [ ] Year comparison 2024 vs 2025 for `out:1040:agi` matches `GET /v2/compare/out:1040:agi?years=2024&years=2025&direction=upstream`.
 - [ ] As-of selection: an as-of instant before `2026-12-11T12:00:00Z` shows no calculation rules (the API answers 422), rather than zeros.
@@ -77,8 +80,15 @@ Compare each Foundry answer with the repository API on the same commit.
 
 ## 7. Rollback
 
-- [ ] Before each change, note the previous dataset transaction and ontology version.
-- [ ] Roll back by reverting the dataset transactions and restoring the previous ontology version, then rerun section 5.
-- [ ] If anything other than synthetic or IRS-public data is found in the tenant, stop, delete the affected dataset transactions, notify the owner and treat it as a privacy incident.
+Record before every deployment step: the dataset transaction IDs, the ontology version, the function and action versions and the Workshop app version. Roll back in the reverse order of deployment:
+
+1. Unpublish the Workshop app version, or restore the previous one, so reviewers stop acting on the new state.
+2. Disable the five actions, or restore their previous versions. Rule versions appended in the meantime are not deleted: supersede them with a `recordRuleVersion` that restores the earlier formula, so the audit trail keeps both.
+3. Restore the previous ontology version, or remove object, link and action types the release added.
+4. Revert the clean and raw dataset transactions to the recorded previous transactions.
+5. Rerun section 5 against the restored state and record the results with the rollback evidence.
+
+- [ ] Rollback rehearsed once in the tenant before reviewers are given access, with its evidence recorded.
+- [ ] If anything other than synthetic or IRS-public data is found in the tenant: stop, remove reviewer access, delete the affected dataset transactions, notify the owner and treat it as a privacy incident. Do not roll forward until the owner approves.
 
 Passing this checklist would show that the synthetic demonstrator deploys and behaves as specified. It would not show tax correctness, production security or suitability for real taxpayer data.

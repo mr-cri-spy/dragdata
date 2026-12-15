@@ -130,6 +130,80 @@ def _system_interval_errors(rows: list[dict[str, str]], where: dict[str, Any]) -
     return errors
 
 
+PARAMETER_TYPES = frozenset(TYPE_CHECKS) | {"string"}
+ACTION_KINDS = frozenset({"create", "modify", "function", "link"})
+
+
+def _parameter_errors(params: list[Any], target: str | None, types: dict[str, dict[str, str]],
+                      where: dict[str, Any]) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    for param in params:
+        if not isinstance(param, dict) or not param.get("apiName"):
+            errors.append({"code": "action_parameter_invalid", **where})
+            continue
+        at = {**where, "parameter": param["apiName"]}
+        ptype = param.get("type")
+        if ptype == "objectReference":
+            if param.get("objectType") not in types:
+                errors.append({"code": "action_parameter_object_type_unknown", **at})
+        elif ptype not in PARAMETER_TYPES:
+            errors.append({"code": "action_parameter_type_unknown", **at})
+        prop = param.get("property")
+        if prop is not None and target in types:
+            if prop not in types[target]:
+                errors.append({"code": "action_parameter_property_unknown", **at})
+            elif types[target][prop] != ptype:
+                errors.append({"code": "action_parameter_type_mismatch", **at})
+    return errors
+
+
+def _action_errors(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Check actions, the functions and link types they use, their roles and separation of
+    duties against the declared ontology. Reports names only."""
+    errors: list[dict[str, Any]] = []
+    types: dict[str, dict[str, str]] = {
+        str(o.get("apiName")): {str(p.get("apiName")): str(p.get("type")) for p in o.get("properties", [])}
+        for o in spec.get("objectTypes", []) if isinstance(o, dict)}
+    links = {lt.get("apiName") for lt in spec.get("linkTypes", []) if isinstance(lt, dict)}
+    functions = {f.get("apiName") for f in spec.get("functions", []) if isinstance(f, dict)}
+    security = spec.get("security") or {}
+    roles = {r.get("apiName") for r in security.get("roles", []) if isinstance(r, dict)}
+    actions: dict[str, dict[str, Any]] = {}
+    for action in spec.get("actionTypes", []):
+        if not isinstance(action, dict) or not action.get("apiName"):
+            errors.append({"code": "action_invalid"})
+            continue
+        name = action["apiName"]
+        actions[name] = action
+        where = {"action": name}
+        target = action.get("objectType")
+        kind = action.get("kind")
+        if target not in types:
+            errors.append({"code": "action_object_type_unknown", **where})
+        if action.get("requiredRole") not in roles:
+            errors.append({"code": "action_role_unknown", **where})
+        if kind not in ACTION_KINDS:
+            errors.append({"code": "action_kind_unknown", **where})
+        elif kind == "function" and action.get("function") not in functions:
+            errors.append({"code": "action_function_unknown", **where})
+        elif kind == "link" and action.get("linkType") not in links:
+            errors.append({"code": "action_link_type_unknown", **where})
+        params = action.get("parameters")
+        if not isinstance(params, list) or not params:
+            errors.append({"code": "action_parameters_missing", **where})
+            continue
+        errors.extend(_parameter_errors(params, target, types, where))
+    for rule in security.get("separationOfDuties", []):
+        names = rule.get("actions", []) if isinstance(rule, dict) else []
+        if len(names) < 2 or any(n not in actions for n in names):
+            errors.append({"code": "separation_of_duties_action_unknown", "actions": names})
+            continue
+        required = [actions[n].get("requiredRole") for n in names]
+        if len(set(required)) != len(required):
+            errors.append({"code": "separation_of_duties_violated", "actions": names})
+    return errors
+
+
 def validate_export(out_dir: Path) -> dict[str, Any]:
     """Return a sanitized preflight report; never echo row values."""
     errors: list[dict[str, Any]] = []
@@ -151,6 +225,7 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
     spec = json.loads(ontology_path.read_text(encoding="utf-8"))
     object_types = spec.get("objectTypes", [])
     declared = len(object_types)
+    errors.extend(_action_errors(spec))
 
     for obj in object_types:
         api_name = obj.get("apiName", "")
