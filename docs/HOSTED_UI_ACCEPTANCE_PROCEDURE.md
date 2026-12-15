@@ -1,77 +1,56 @@
 # Hosted reviewer-UI acceptance procedure
 
-**Status: not performed.** The automated checks in `scripts/ui_acceptance.py` run locally and in the CI `ui` job against a server started from the commit under test. `scripts/hosted_acceptance.py` runs in the CI `container` job against this commit's image. Neither is hosted acceptance. On 2026-12-15 the public Render demo still served an old build: `/health` had no build commit, there were no security headers, and `/review-workspace` returned 404. It cannot be used to accept `main` until the owner approves a deployment (see `DEPLOY_RENDER_FREE.md`; syncing the Blueprint is itself a deployment).
+**Current state (2026-12-15): deployed, public-host acceptance pending.** Render reports a successful deployment of release commit `6d68431b3182881d80ed85ea2881d99289635173` to https://dragdata-demo-5b2y.onrender.com. Render instance logs show successful `GET /health` and `GET /` requests. Those log entries do not expose response bodies or headers, so they do not complete this procedure.
 
-## 1. Preconditions (owner)
+CI run [#364](https://github.com/mr-cri-spy/dragdata/actions/runs/49534525710) passed the HTTP hosted-acceptance suite against a container built from the exact commit, and passed the Playwright UI suite against a local server. These are commit-level checks, not public-host acceptance.
 
-- [ ] The owner has approved deploying a named commit to the hosted demo. Redeploying Render or triggering the Cloud Run workflow is an owner action; it is not done by this procedure.
-- [ ] `GET <host>/health` returns `"mode":"synthetic_demo"` and a `build.commit` equal to the approved commit (the `build` field is added by PR #74). If it reports `unknown`, another commit or no `build` field, stop: the build under test cannot be identified.
-- [ ] The tester has read the footer: synthetic data only. Never type real taxpayer names, numbers, identifiers or documents into the hosted demo.
+## 1. Preconditions
 
-## 2. Automated HTTP checks (run first)
+- [x] Owner approved syncing the existing Render Blueprint to `main`; the sync deployed the named commit above.
+- [x] The existing service remains on the Free plan in Singapore; automatic service deploys are off.
+- [ ] The public `GET /health` response must show `status: ok`, `mode: synthetic_demo`, and `build.commit` equal to `6d68431b3182881d80ed85ea2881d99289635173`. Render logs alone are not sufficient evidence of the JSON body.
+- [ ] Tester confirms the UI says synthetic data only. Never enter real taxpayer names, numbers, identifiers or documents in the hosted demo.
 
-Run from any machine with Python 3.11 or later. No dependencies, no data uploaded:
+## 2. Automated public-host checks
 
+A manual GitHub Actions workflow is available at **Actions → hosted-acceptance → Run workflow**. Use the deployed commit SHA as the `expected_commit` input. The workflow first checks the live `/health` build identity, then runs:
+
+```bash
+python scripts/hosted_acceptance.py \
+  --base https://dragdata-demo-5b2y.onrender.com \
+  --expect-commit 6d68431b3182881d80ed85ea2881d99289635173
 ```
-python scripts/hosted_acceptance.py --base <host> --expect-commit <approved commit SHA>
+
+The script verifies the exact deployed build, security headers, page CSP, body-size limit, JSON error shape, synthetic calculation, missing-evidence blocking, synthetic-only request rejection, as-of boundary and tax-year comparison. It does not send real data. Do not run a rate-limit burst against the public service.
+
+The same workflow then runs the Chromium UI suite:
+
+```bash
+python scripts/ui_acceptance.py \
+  --base https://dragdata-demo-5b2y.onrender.com \
+  --shots /tmp/hosted-ui
 ```
 
-It prints one JSON result per check and exits non-zero on any failure. Record the output. The checks:
+It exercises desktop and mobile layouts, line selection, keyboard navigation, comparison, as-of errors, simulated API failures, loading and missing-evidence states, and the page Content-Security-Policy. Its D3 CDN request is deliberately blocked by the harness; the full graph is not covered.
 
-| Check | Pass condition |
-|---|---|
-| `health_build_identity` | `/health` reports `status: ok`, `mode: synthetic_demo` and a `build.commit` equal to the approved commit |
-| `json_security_headers` | `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a `Permissions-Policy`, and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` on JSON |
-| `page_policy:/` and `page_policy:/review-workspace` | each page is served as HTML with a `script-src` that allows neither `'unsafe-inline'` nor `'unsafe-eval'`, and `frame-ancestors 'none'` |
-| `request_body_limit` | a 70 KiB POST is refused with 413 |
-| `json_error_format` | an unknown node returns 404 with a JSON `detail` |
-| `synthetic_case_computes` | every line of the 2025 synthetic case is `COMPUTED` |
-| `missing_evidence_blocks_without_values` | dropping `src:evidence:state-local-taxes` blocks the dependent lines, each naming that evidence in `blocked_by`, with `value: null` |
-| `synthetic_evidence_computes` | a synthetic W-2 posted to `/v2/calculate/evidence` produces Form 1040 wages |
-| `only_synthetic_data_accepted` | a case not classified `SYNTHETIC` is refused with 422 |
-| `as_of_before_knowledge_is_refused` | an `as_of` before any recorded knowledge is refused with 422 |
-| `year_comparison` | `/v2/compare/out:1040:agi` covers 2024 and 2025 |
-| `rate_limit` (only with `--rate-limit-burst N`) | a quick burst ends in 429 with `Retry-After` |
+## 3. Manual browser checks
 
-The rate-limit check is off by default so the public demo is not flooded. Behind Render's proxy every client may share one rate-limit bucket (audit D-13), so run it only when nobody else is using the demo.
+Record browser, OS, device, tester, timestamp and the commit shown by `/health`.
 
-## 3. Environments
+- Desktop: current Chrome, Firefox and Safari (or Edge), 1366×900 or larger.
+- Mobile: iOS Safari and Android Chrome on real devices where possible, otherwise 390×844 emulation.
+- Screen reader: VoiceOver or NVDA; verify selected line and `COMPUTED`/`BLOCKED` status are announced.
+- 200% browser zoom; content must reflow without overlap or clipped controls.
+- Open **Full knowledge graph**; verify D3 loads, pans/zooms and node focus/keyboard activation opens metadata. This is not covered by the automated UI script.
+- Compare 2024/2025 and verify line numbers update by tax year.
+- Simulate a slow network and confirm no stale values are shown.
 
-Record the browser and operating-system versions for each run.
+## 4. Evidence and completion
 
-- Desktop: current Chrome, Firefox and Safari (or Edge) at 1366×900 or larger.
-- Mobile: iOS Safari and Android Chrome on real devices where possible, otherwise device emulation at 390×844.
-- One desktop run with a screen reader (VoiceOver or NVDA) and one at 200% browser zoom.
+Save the manual workflow run URL and its JSON output, the expected/deployed SHA, sanitized browser screenshots and pass/fail notes for each manual step. Screenshots must be checked for personal data before sharing.
 
-## 4. Browser steps and expected results
+Public-host acceptance is complete only when all automated HTTP/UI checks and the manual steps above pass on the same deployed commit. A local CI container pass, Render's service-live message, or a `200` line in service logs is not enough.
 
-| # | Step | Expected |
-|---|---|---|
-| 1 | Open `<host>/` | The three panels load; the count shows "N available"; Adjusted gross income is selected by default. |
-| 2 | Read the line list | Lines appear in form order (1z, 2b, 3a, …, 15) with amounts and "Form 1040 · synthetic calculation". |
-| 3 | Select line 15 | The middle panel shows a multi-step path ending at the selected line; the right panel shows the amount, `COMPUTED`, the rule version and an "Open IRS source" link to irs.gov. |
-| 4 | Open "Open IRS source" | The year-specific IRS document opens in a new tab. |
-| 5 | Keyboard only: Tab into the list, use Up, Down, Home, End, then Enter | One tab stop for the list; arrows move a visible focus ring; Enter selects the focused line and focus stays on it. |
-| 6 | Screen reader on the list and the panel | Lines are announced as options with their selected state; status text (not colour alone) conveys `COMPUTED` or `BLOCKED`. |
-| 7 | Choose "Compare with 2024", then "Compare tax years" | "Graph differences · 2025 vs 2024" with a list of changes, or "No changes recorded for this path." |
-| 8 | Set Tax year 2024, "Refresh view" | Line numbers change to the 2024 layout (for example 11 instead of 11a/11b). |
-| 9 | Set "As known on" to 2026-12-01, "Refresh view" | An error naming the as-of date; amounts show "—", never 0; the count shows "Unavailable". |
-| 10 | Clear the date, "Refresh view" | The view recovers. |
-| 11 | Open "Full knowledge graph" | The D3 graph loads from the CDN, pans and zooms; focusing a node and pressing Enter shows its details. (Not covered by the automated check.) |
-| 12 | Mobile: repeat 1–3 and 7 | No horizontal scrolling; controls wrap; text stays readable. |
-| 13 | 200% zoom: repeat 1–3 | Content reflows without overlap or clipped controls. |
-| 14 | Slow network (browser throttling "Slow 3G"): reload | "Loading…" is visible until lines arrive; no stale amounts are shown. |
+## 5. Out of scope
 
-Missing-evidence behaviour cannot be produced from the hosted page itself (the UI always loads the complete synthetic case). The `missing_evidence_blocks_without_values` check in section 2 covers it through the API on the same host.
-
-## 5. Evidence to record
-
-- Host URL, `build.commit` from `/health`, date and time, tester name.
-- The JSON output of `scripts/hosted_acceptance.py`.
-- Browser, operating system and device for each run.
-- Pass or fail per step, with notes for any failure.
-- Screenshots of steps 3, 7, 9 and 12, checked for personal information before sharing.
-
-## 6. Out of scope
-
-Load or penetration testing (the demo runs on a free tier with per-client rate limits), real taxpayer data, and any deployment or configuration change.
+Load or penetration testing, real taxpayer data, Foundry tenant deployment, and production security approval.
