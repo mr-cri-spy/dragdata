@@ -4,8 +4,8 @@ services:
     runtime: docker
     plan: free
     region: singapore
-    branch: deploy/render-free-demo
+    branch: main
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     numInstances: 1
-    autoDeploy: true
+    autoDeploy: false
