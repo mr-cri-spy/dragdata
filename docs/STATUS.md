@@ -1,48 +1,32 @@
 # Project status
 
-Last updated: 2026-12-15 (after PR #108 merge and main CI #361; this file is updated by PR #109)
+Last updated: 2026-12-15 after PR #109, main CI #364 and the Render deployment.
 
-## Current repository state
+## Current release state
 
-The detailed evidence and workstream history are in [AUDIT_2026-12-15_SIX_WORKSTREAMS.md](AUDIT_2026-12-15_SIX_WORKSTREAMS.md).
+- **Release commit:** `6d68431b3182881d80ed85ea2881d99289635173` (PR #109 merge).
+- **Main CI:** [run #364](https://github.com/mr-cri-spy/dragdata/actions/runs/49534525710) passed all four jobs. The test job reports 559 tests passed (2 warnings), Ruff/mypy/privacy checks clean, and a fresh Foundry export preflight `READY_FOR_REVIEW`. The container job reports `HOSTED ACCEPTANCE: ALL CHECKS PASSED` against the exact commit-built CI container, and the UI Playwright job passed against a local server from that commit.
+- **Render demo:** [live demo](https://dragdata-demo-5b2y.onrender.com) deployed from `main` at the exact release commit above. Render deploy `dep-dcgiro8473hc73agetp0` succeeded. Render instance logs show `GET /health` and `GET /` returning HTTP 200. Existing service remains Free/Singapore. Its branch is `main`; automatic service deploys are off.
+- **Public hosted acceptance:** still pending. Render logs verify successful requests, but do not expose response bodies or headers. The 12-check HTTP script and Chromium UI suite have not yet been run against the public hostname. Use the manual workflow `.github/workflows/hosted-acceptance.yml`, then finish manual browser/device checks in `HOSTED_UI_ACCEPTANCE_PROCEDURE.md`.
+- **Open private evidence issue:** [#5](https://github.com/mr-cri-spy/dragdata/issues/5) remains open. Two 1099-B/Form 8949 transaction-date discrepancies still require authorized local broker-record review; no dates or private values belong in public records.
+- **Tax engine:** synthetic-only, 2024/2025 MFJ scope as documented in `SUPPORTED_SCOPE_FORM1040.md`. Supporting Schedules 1/2/3 and several credit/eligibility determinations remain evidence totals, not full schedule calculations. No qualified tax-professional review has taken place.
+- **Foundry:** synthetic export and preflight ready for review; no Foundry tenant, upload, ontology deployment or Workshop acceptance exists.
+- **Security:** public synthetic-demo hardening is implemented, but production identity/RBAC, tenant isolation, encrypted durable evidence storage, managed secrets/rotation, audit/retention/deletion, backup/restore, incident response, threat model, independent testing and legal/privacy approval remain outstanding. The release image scan reported 47 HIGH findings with no published fixes, 61 MEDIUM, 68 LOW, 16 UNKNOWN and 0 CRITICAL. The CI gate fails on fixable HIGH/CRITICAL findings; owner disposition of unfixed findings is still required. `main` remains unprotected pending repository administrator action.
+- **PyMuPDF:** optional `pdf` extra for local private PDF reconciliation only; absent from the API runtime image (CI checks this). Its AGPLv3/commercial licensing path remains an owner/legal decision. Apache-2.0 for this repository does not relicense PyMuPDF.
 
-- **Current `main`:** PR #108 (status update) merged as `5205d3e25d03b6919b82939df6b07bc9ec696dbe`, on top of the #107 merge `c6f5346309bdeb1523bc5542fb2b30557170e218`.
-- **Latest main CI:** [run #361](https://github.com/mr-cri-spy/dragdata/actions/runs/49530868873) passed all four jobs (`test`, `dependency-audit`, `container`, `ui`) on `5205d3e`. [Run #359](https://github.com/mr-cri-spy/dragdata/actions/runs/49529405832) on `c6f5346` ran 553 tests and the hosted acceptance checks against the container built from that commit (its `/health` reported `c6f5346`).
-- **Merged PRs:** #88 (Form 1040 lines 27–38 and evidence gates), #89 (Foundry ontology properties, typed actions and roles), #90 (hash-based CSP), #91 (six-workstream audit and private evidence procedure), #92 (knowledge-graph usability/mobile layout), #94 (post-merge release status reconciliation), #95 (final state reconciliation), #96 (release-state documentation reconciliation), #97 (Render blueprint targets `main`), through #107, #98–#106, and #108 (status update). #107 combined #98–#106 with their conflicts resolved. GitHub marked #98–#103, #105 and #106 merged; #104 was closed, and its change arrived through #107. PR #93 was superseded and closed without merging.
-- **Open issue:** [#5](https://github.com/mr-cri-spy/dragdata/issues/5) — two 1099-B/Form 8949 transaction-date discrepancies remain unresolved and require authorized local source-document review.
-- **Tax engine (Form 1040, MFJ, 2024/2025, synthetic data):** Schedule 8812 Part I (lines 3–14) is now calculated from each year's form, and Form 1040 line 19 comes from it (#101). Line 13 (Credit Limit Worksheet A) stays evidence. Line 28 blocks Schedule 8812 line 27 evidence above the form's line 17 limit. No formula has had qualified tax-professional review.
-- **Line 16 below $100,000:** the IRS Tax Table for 2024 and 2025 is extracted from the official instructions (`src/dragdata/irs_tables/`). Every row of all four columns is checked against that year's rate schedules, and the engine uses the MFJ column for worksheet lines 22 and 24 (#103). Line 16 now chooses its method as the instructions do: the worksheet when there are qualified dividends or Schedule D gains, otherwise the Tax Table or Tax Computation Worksheet on line 15 (#104, through #107).
-- **Graph UI:** merged controls include node-type filtering, visible-node/relationship counts, focus/hover labels by default, all-labels option, node metadata/relationship inspector, adjacent-edge highlighting, keyboard activation and responsive stacked mobile layout. Local automated UI acceptance reports 37/37 checks passed, but the D3 CDN was blocked and the full graph view was not covered. This is not hosted acceptance.
-- **Hosted demo:** not accepted, and not redeployed. A live check at about 11:40 UTC on 2026-12-15 found `/health` still without a build commit, so the #107 and #108 merges did not deploy. The fuller check at 08:42 UTC found no security headers and a 404 for `/review-workspace`. `render.yaml` on `main` targets `main` with `autoDeployTrigger: "off"` (#98), so merges do not deploy.
-- **Foundry:** export/preflight specification is ready for authorized review; no tenant deployment or Workshop acceptance is evidenced.
-- **Hosted acceptance checks:** `scripts/hosted_acceptance.py` makes 12 read-only HTTP checks against a deployment, plus a rate-limit check when asked. They cover the build commit, security headers, page CSP, the body limit, blocking on missing evidence, synthetic-only input, the as-of boundary and year comparison. CI runs it against the container built from each commit (#99). It has not been run against the hosted demo: this workspace cannot reach onrender.com, and the demo still serves an old build that would fail the build, header and page checks. The owner can run it after an approved deployment; see `HOSTED_UI_ACCEPTANCE_PROCEDURE.md` section 2.
-- **Taxable interest (Schedule B line 2):** 1099-INT box 3, other line 1 interest and line 1 subtractions are now evidence gates, so they cannot be silently zero (audit D-14; #106). DragData does not decide which part of box 3 is taxable (Pub. 550).
-- **Security:** application hardening is merged, but branch protection remains unverified and is documented as disabled. The GitHub integration cannot access the administrator-only branch-protection endpoint. Production identity/RBAC, tenant isolation, encrypted durable storage, managed secrets, audit/retention, backup/restore, threat model and independent security approval remain outstanding.
-- **Risk decisions:** 47 HIGH container findings without a published fix still need owner acceptance or mitigation; the PyMuPDF/AGPL licensing path needs an owner/legal decision before relevant distribution or use. The public package-map structure disclosure also needs an explicit owner/consent decision.
-- **"As known on" queries (#109):** the catalogue is recorded at `2026-12-15T11:27:28Z` (`RECORDED`, the #107 merge that produced its content). Before #109 every version was stamped 2026-12-11, so a question about 2026-12-12 returned knowledge recorded on 2026-12-15 (CodeRabbit finding on #105). Earlier catalogue states are not retained; questions about earlier instants are refused with that reason. A pinned content digest (`CATALOGUE_CONTENT_SHA256`) makes every later catalogue change record its own instant. A dated ledger of earlier states was not built; see #109 for the trade-off.
-- **Verdict:** synthetic engineering demonstrator only. Not production-ready, not filing-ready and not approved for real taxpayer data.
+The six-gate closure report is [SIX_WORKSTREAM_CLOSURE_2026-12-15.md](SIX_WORKSTREAM_CLOSURE_2026-12-15.md).
 
 ## Work items
 
-| Item | Status | Next exact action |
-|---|---|---|
-| Tax engine, hosted acceptance runner, source checks, security guard (#98–#107) | DONE | — |
-| "As known on" correctness: catalogue recorded at its real instant, earlier instants refused (#109) | DONE (#109) | Later catalogue changes: set `RECORDED` and `CATALOGUE_CONTENT_SHA256` together (the test says how) |
-| Hosted acceptance | BLOCKED (owner) | Owner approves a Render Blueprint sync for `c6f5346` (a deployment); then `python scripts/hosted_acceptance.py --base https://dragdata-demo-5b2y.onrender.com --expect-commit c6f5346`, and the browser steps in `HOSTED_UI_ACCEPTANCE_PROCEDURE.md` |
-| Branch protection | BLOCKED (administrator) | Enable it and require the `quality` checks |
-| Issue #5 private review | BLOCKED (authorized reviewer) | Local review of the broker records; the decision is kept private |
-| 47 HIGH container findings with no published fix; PyMuPDF/AGPL path | BLOCKED (owner) | Risk and licensing decisions |
-| Tax-professional review; Foundry tenant; production security | BLOCKED (owner and external) | See the release gates below |
-
-## Release gates requiring external authority or private evidence
-
-1. A repository administrator must enable branch protection and require the intended CI checks.
-2. An authorized reviewer must inspect the private broker records/trade confirmations locally, decide the two transaction dates and holding-period impact, and retain the decision privately.
-3. The owner decides whether to sync the Render Blueprint. **Syncing is itself a deployment.** Render documents that updating a Blueprint redeploys the affected services, so a sync rebuilds the demo from `main`; approve it for a named commit. Afterwards, `autoDeployTrigger: "off"` keeps later merges from deploying. Hosted acceptance must then verify the exact deployed commit (`/health` → `build.commit`), security headers, request limits, error handling, graph controls and desktop/mobile behaviour, following `HOSTED_UI_ACCEPTANCE_PROCEDURE.md`.
-4. A qualified tax professional must review the supported formulas and explicitly accept the documented scope limitations.
-5. An authorized Foundry tenant and owner approval are required before any upload; then deployment and Workshop acceptance must be executed.
-6. Production security controls, independent review, legal/privacy approval, base-image risk disposition and licensing decision must be completed before any real taxpayer-data use.
+| # | Workstream | Status | Next required evidence |
+|---|---|---|---|
+| 1 | Private broker evidence / Issue #5 | BLOCKED — authorized local reviewer | D1/D2 source comparison, private decision records and values-free public status |
+| 2 | Tax-professional review | BLOCKED — qualified professional | Written scoped review of formulas, sources, unsupported cases and limitations |
+| 3 | Production security | BLOCKED — owner + independent reviewer | Implement controls in `PRODUCTION_READINESS_DESIGN.md`, complete independent review, resolve Trivy risk and branch protection |
+| 4 | Palantir Foundry | BLOCKED — tenant + written approval | Authorized tenant, synthetic-only upload, ontology/actions/Workshop acceptance and rollback rehearsal |
+| 5 | PyMuPDF licence | BLOCKED — owner + legal | Record AGPL-compliant use, commercial licence or validated replacement decision |
+| 6 | Public hosted acceptance | PARTIAL — run pending | Manually run `Hosted acceptance` workflow for the deployed SHA, then complete the manual UI procedure |
 
 ## Safety boundary
 
-Do not upload private taxpayer PDFs, values, names, account identifiers, source manifests or credentials to public GitHub, public CI artifacts, this chat or a public Foundry tenant. Do not trigger paid cloud resources or tenant deployments without explicit approval. Passing CI does not substitute for evidence review, hosted acceptance, tax-professional approval or production security approval.
+The public demo and CI fixtures must remain synthetic. Do not upload private taxpayer PDFs, values, names, account identifiers, source manifests or credentials to public GitHub, CI artifacts, chat or Foundry. Do not incur paid cloud resources or deploy to a Foundry tenant without explicit approval. Do not call the project production-ready or filing-ready based on CI or a successful demo deployment.
