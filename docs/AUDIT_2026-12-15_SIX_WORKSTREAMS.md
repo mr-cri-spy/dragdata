@@ -67,7 +67,7 @@ There are no critical defects in the synthetic demonstrator. **Using real data o
   - Add `src:1099int:box3` and Schedule B line 1 "other interest" evidence in `tax_catalog.py`. The formula becomes line 2 = box 1 + box 3 + other.
   - Read the 2024 and 2025 Schedule B instructions first.
 - **D-16 catalogue generator:** Give `scripts/generate_calculation_catalogue.py` an `argparse` interface with `--check`, as `generate_tax_docs.py` has. CI's tests already compare the catalogue.
-- **Line 16 below $100,000:** Implement the IRS Tax Table rule. It currently blocks.
+- **Line 16 below $100,000:** Implement the IRS Tax Table rule. It currently blocks. *(Implemented after this audit on branch `feat/irs-tax-table-line16`. The tables are extracted from the 2024 and 2025 instructions, and every row is checked against the rate schedules.)*
 - **Schedule 8812 Part I:** *(Implemented after this audit on branch `feat/schedule-8812-part-i`. Both forms were re-read from the original IRS PDFs, including the 2024 line 10 rounding rule.)* The 2024 and 2025 forms were read for this audit. Lines 1–12 are fully form-defined:
   - $2,000 per child (2024) or $2,200 (2025);
   - $500 per other dependant;

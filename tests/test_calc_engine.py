@@ -235,14 +235,13 @@ def test_line16_blocks_when_an_alternate_tax_method_applies(tax_year):
     assert run["status"] == "BLOCKED"
 
 
-@pytest.mark.parametrize("tax_year", [2024, 2025])
-def test_line16_blocks_when_ordinary_income_requires_tax_table(tax_year):
+@pytest.mark.parametrize("tax_year, expected", [(2024, "6895"), (2025, "5322")])
+def test_line16_uses_the_irs_tax_table_when_ordinary_income_is_below_100000(tax_year, expected):
+    # Worked by hand in tests/test_irs_tax_table.py; this used to block before the Tax Table existed.
     case = synthetic_case(tax_year)
     case["sources"]["src:w2:box1"] = [60000, 40000]
     result = run_case(case)
-    assert _out(result, "out:1040:income-tax")["status"] == "BLOCKED"
-    run = next(item for item in result["runs"] if item["calc_id"] == "line16-tax")
-    assert "unsupported:line16-case-outside-supported-worksheet" in run["blocked_by"]
+    assert _out(result, "out:1040:income-tax") == {"printed_line": "16", "value": expected, "status": "COMPUTED"}
 
 
 

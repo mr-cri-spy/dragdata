@@ -1,0 +1,29 @@
+{
+  "description": "IRS Tax Tables for Form 1040 line 16 (taxable income below $100,000), extracted from the official instructions. All four filing-status columns are kept; the engine reads the married-filing-jointly column only.",
+  "tables": {
+    "2024": {
+      "file": "tax_table_2024.csv",
+      "sha256": "bda93cb1437c4537b363757300d2e7fb6a7b82bb9f46143176ee9504d1ba1023",
+      "source_url": "https://www.irs.gov/pub/irs-prior/i1040gi--2024.pdf",
+      "source_title": "2024 Instructions for Form 1040 — 2024 Tax Table",
+      "source_pdf_sha256": "0ae53ed5020d69e6571d40cd7955b7735f44a28df483626d128628d2810e93d4",
+      "source_pdf_modified": "2025-01-03",
+      "source_pages": "64-75",
+      "rows": 2062,
+      "worked_example": "MFJ taxable income $25,300 -> tax $2,575 (instructions, page 64)"
+    },
+    "2025": {
+      "file": "tax_table_2025.csv",
+      "sha256": "ca9211cb059aa80dd021452c7844223ff373b46494eb57d278471fb70e31b263",
+      "source_url": "https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf",
+      "source_title": "2025 Instructions for Form 1040 — 2025 Tax Table",
+      "source_pdf_sha256": "482e9c487c608f1bbeaceef35bc3c0933e8b35443cfff447e4279d590468364a",
+      "source_pdf_modified": "2026-02-26",
+      "source_pages": "68-79",
+      "rows": 2062,
+      "worked_example": "MFJ taxable income $25,300 -> tax $2,562 (instructions, page 68)"
+    }
+  },
+  "extraction": "scripts/extract_irs_tax_table.py: pypdf text of the Tax Table pages; rows must be contiguous from $0 to $100,000 with the IRS widths ($5, $10, $10, then $25 to $3,000, then $50), each row once, and no column may decrease.",
+  "independent_check": "tests/test_irs_tax_table.py recomputes every row of all four columns from the year's tax rate schedules at the row's midpoint, rounded half up (2024: Tax Rate Schedules in the 2024 instructions; 2025: Rev. Proc. 2024-40, Tables 1-4). All 2,062 rows x 4 columns agree for both years."
+}

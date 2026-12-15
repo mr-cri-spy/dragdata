@@ -11,11 +11,16 @@ Rules:
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Callable
 
 import networkx as nx
@@ -80,12 +85,54 @@ def _mfj_tax_computation_worksheet(amount: Decimal, year: int) -> Decimal:
     return _whole(amount * final_rate - final_subtraction)
 
 
+# IRS Tax Tables (taxable income below $100,000), extracted from each year's Form 1040 instructions
+# by scripts/extract_irs_tax_table.py; provenance in irs_tables/SOURCES.json. The checksums pin the
+# exact data: a changed file refuses to load instead of producing different tax.
+TAX_TABLES = {
+    2024: ("tax_table_2024.csv", "bda93cb1437c4537b363757300d2e7fb6a7b82bb9f46143176ee9504d1ba1023"),
+    2025: ("tax_table_2025.csv", "ca9211cb059aa80dd021452c7844223ff373b46494eb57d278471fb70e31b263"),
+}
+TAX_TABLE_DIR = Path(__file__).resolve().parent / "irs_tables"
+
+
+@lru_cache(maxsize=None)
+def tax_table(year: int) -> tuple[tuple[Decimal, Decimal, Decimal], ...]:
+    """(at least, less than, married-filing-jointly tax) rows of the year's IRS Tax Table."""
+    if year not in TAX_TABLES:
+        raise ValueError(f"No IRS Tax Table for tax year {year}")
+    name, checksum = TAX_TABLES[year]
+    raw = (TAX_TABLE_DIR / name).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != checksum:
+        raise ValueError(f"{name} does not match its recorded SHA-256 checksum")
+    rows = tuple((D(r["at_least"]), D(r["less_than"]), D(r["married_filing_jointly"]))
+                 for r in csv.DictReader(io.StringIO(raw.decode("utf-8"))))
+    if rows[0][0] != 0 or rows[-1][1] != D("100000") or any(a[1] != b[0] for a, b in zip(rows, rows[1:])):
+        raise ValueError(f"{name} does not cover $0 to $100,000 without gaps")
+    return rows
+
+
+def _tax_table_mfj(amount: Decimal, year: int) -> Decimal:
+    """IRS Tax Table, married filing jointly: the row with at least <= amount < less than."""
+    rows = tax_table(year)
+    if amount < 0 or amount >= rows[-1][1]:
+        raise ValueError("The IRS Tax Table covers taxable income from $0 to below $100,000")
+    low, high, tax = rows[bisect_right([r[0] for r in rows], amount) - 1]
+    assert low <= amount < high
+    return tax
+
+
+def _mfj_tax(amount: Decimal, year: int) -> Decimal:
+    """Tax on an amount as the QDCG worksheet lines 22 and 24 instruct: the Tax Table below
+    $100,000, the Tax Computation Worksheet at $100,000 or more."""
+    return _tax_table_mfj(amount, year) if amount < D("100000") else _mfj_tax_computation_worksheet(amount, year)
+
+
 def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
     """IRS Qualified Dividends and Capital Gain Tax Worksheet, supported MFJ path.
 
     Requires Schedule D lines 15 and 16 evidence, and an explicit not-applicable
-    declaration for alternative worksheet triggers. Tax Table cases below
-    $100,000 ordinary taxable income are blocked rather than approximated.
+    declaration for alternative worksheet triggers. Lines 22 and 24 use the IRS Tax
+    Table below $100,000 and the Tax Computation Worksheet at $100,000 or more.
     """
     taxable = v["out:1040:taxable-income"]
     qualified_dividends = v["out:1040:qualified-dividends"]
@@ -100,9 +147,6 @@ def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
     schedule_d_net_gain = min(schedule_d_15, schedule_d_16)
     preferential_income = qualified_dividends + schedule_d_net_gain
     ordinary_taxable_income = max(D("0"), taxable - preferential_income)
-    # Below $100,000 the IRS Tax Table applies; it is blocked rather than approximated.
-    if ordinary_taxable_income < D("100000") or taxable < D("100000"):
-        raise UnsupportedCase(LINE16_UNSUPPORTED)
 
     zero_rate_ceiling = D("94050") if year == 2024 else D("96700")
     twenty_rate_ceiling = D("583750") if year == 2024 else D("600050")
@@ -120,9 +164,9 @@ def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
     line_19 = line_9 + line_17
     line_20 = max(D("0"), line_10 - line_19)
     line_21 = line_20 * D("0.20")
-    line_22 = _mfj_tax_computation_worksheet(ordinary_taxable_income, year)
+    line_22 = _mfj_tax(ordinary_taxable_income, year)
     line_23 = line_18 + line_21 + line_22
-    line_24 = _mfj_tax_computation_worksheet(taxable, year)
+    line_24 = _mfj_tax(taxable, year)
     return min(_whole(line_23), line_24)
 
 

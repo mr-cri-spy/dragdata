@@ -33,7 +33,7 @@ Status key:
 | 13b | — | Schedule 1-A line 38 | Evidence total (2025 only) |
 | 14 | 14 | Total deductions | Calculated |
 | 15 | 15 | Taxable income | Calculated |
-| 16 | 16 | Income tax | Calculated only for the documented 2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet path; unsupported paths and Tax Table cases are blocked |
+| 16 | 16 | Income tax | Calculated only for the documented 2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet path. Worksheet lines 22 and 24 use the IRS Tax Table below $100,000 and the Tax Computation Worksheet above it; unsupported paths are blocked |
 | 17 | 17 | Additional tax from Schedule 2 line 3 | Evidence total; Schedule 2 Part I and Form 6251 are not calculated |
 | 18 | 18 | Tax before credits | Calculated: line 16 + line 17 |
 | 19 | 19 | Child tax credit / credit for other dependents | Calculated: Schedule 8812 line 14, from Part I lines 3–14 (MFJ). Line 13 (Credit Limit Worksheet A) is evidence |
@@ -61,7 +61,7 @@ Status key:
 
 ## Important limits
 
-- The line 16 calculation is not a general tax calculator. It blocks unsupported filing statuses, special worksheets, nonpositive Schedule D gains and Tax Table cases.
+- The line 16 calculation is not a general tax calculator. It blocks unsupported filing statuses, special worksheets and nonpositive Schedule D gains. A return with no qualified dividends or capital gains (no worksheet) is not supported yet, even though the Tax Table itself is now available.
 - Lines 17, 19, 20 and 23 are schedule evidence, not computed tax/credit determinations. Their eligibility and supporting schedules must be validated independently.
 - Line 24 is therefore a calculated aggregation of evidence-backed line values, not an independently validated tax liability.
 - Lines 34–37 follow the Form 1040 line 38 instructions for the penalty: it is added to tax due on line 37, or, with an overpayment, lines 35a, 36 and 38 must equal line 34. The instructions' separate rule for a penalty larger than the overpayment is not modelled, so that case blocks. Lines 35b–35d (direct deposit details) and Form 8888 are outside the scope.

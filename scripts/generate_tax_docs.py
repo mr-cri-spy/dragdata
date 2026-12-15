@@ -34,6 +34,7 @@ FACTS = """## Facts used, with source
 | Medical expense floor | 7.5% of line 11 | 7.5% of line 11b | — | i1040sca 2024 / 2025 | verified_irs_instructions |
 | Child tax credit per qualifying child (Schedule 8812 line 5) | $2,000 | $2,200 | — | f1040s8 2024 / 2025 | verified_irs_form |
 | Schedule 8812: $500 per other dependent (line 7), $400,000 MFJ threshold (line 9), excess rounded up to $1,000 and times 5% (lines 10–11), $1,700 per child ACTC limit (line 16b) | same | same | — | f1040s8 2024 / 2025 | verified_irs_form |
+| Tax Table, taxable income below $100,000 (line 16; QDCG worksheet lines 22 and 24) | 2024 table, i1040gi pages 64–75 | 2025 table, i1040gi pages 68–79 | — | i1040gi 2024 / 2025; checked against the 2024 rate schedules and Rev. Proc. 2024-40 | verified_irs_instructions |
 | Capital gain line | 7 | 7a | — | f1040 2024 / 2025 | verified_irs_form |
 | AGI line | 11 | 11a, repeated on 11b | — | f1040 2024 / 2025 | verified_irs_form |
 | Deduction line | 12 | 12e | — | f1040 2024 / 2025 | verified_irs_form |
@@ -44,7 +45,7 @@ FACTS = """## Facts used, with source
 
 Schedule A and B printed lines were read on each year's own form (2024 and 2025) on 2026-12-15; see `docs/SOURCE_VERIFICATION_2026-12-15.md` for the files, their SHA-256 and the lines checked. Publication dates are the PDF files' own dates where a file was read; otherwise the revision year.
 
-Not verified / out of scope: IRS Tax Table lookups below $100,000, Schedule D Tax Worksheet and other alternate line 16 methods, Schedule 2 and Schedule 3 calculations, Schedule 8812 eligibility, Credit Limit Worksheets A and B, Schedule 8812 Parts II-A to II-C, self-employment tax, passive-activity limits and K-1 allocations. Lines 17, 19, 20 and 23 are evidence totals only; lines 18, 21, 22 and 24 are deterministic aggregations. No calculation has had qualified tax-professional review.
+Not verified / out of scope: Schedule D Tax Worksheet and other alternate line 16 methods, Schedule 2 and Schedule 3 calculations, Schedule 8812 eligibility, Credit Limit Worksheets A and B, Schedule 8812 Parts II-A to II-C, self-employment tax, passive-activity limits and K-1 allocations. Lines 17, 19, 20 and 23 are evidence totals only; lines 18, 21, 22 and 24 are deterministic aggregations. No calculation has had qualified tax-professional review.
 """
 
 READING = """## Reading the W-2 box 1 example
@@ -85,7 +86,7 @@ LIMITS = {
     "schedule-1a": "Evidence of Schedule 1-A line 38; the four deductions and their phase-outs are not executed.",
     "total-deductions": "Adds the deduction lines.",
     "taxable-income": "AGI minus total deductions, not below zero.",
-    "line16-tax": "2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet with positive Schedule D lines 15 and 16 evidence. Requires explicit not_applicable evidence for Schedule D Tax Worksheet triggers and alternate methods. Blocks if ordinary taxable income or total taxable income is below $100,000 because the IRS Tax Table lookup is not implemented. Does not handle Form 2555, Schedule J, Form 8615, Forms 8814/4972, Form 4952 line 4g, Schedule D line 18/19 special-gain cases, or non-MFJ filing statuses. No tax-professional validation.",
+    "line16-tax": "2024/2025 MFJ Qualified Dividends and Capital Gain Tax Worksheet with positive Schedule D lines 15 and 16 evidence. Requires explicit not_applicable evidence for Schedule D Tax Worksheet triggers and alternate methods. Worksheet lines 22 and 24 use the IRS Tax Table (MFJ column, extracted from each year's instructions and checked row by row against the rate schedules) below $100,000 and the Tax Computation Worksheet at $100,000 or more. Does not handle Form 2555, Schedule J, Form 8615, Forms 8814/4972, Form 4952 line 4g, Schedule D line 18/19 special-gain cases, or non-MFJ filing statuses. No tax-professional validation.",
     "line17-schedule2": "Evidence total from Schedule 2 line 3; Schedule 2 Part I and Form 6251 are not executed.",
     "line18-tax-before-credits": "Adds Form 1040 lines 16 and 17.",
     "s8812-line3": "Form 1040 line 11 (2025: 11a) plus line 2d. Line 2d (excluded Puerto Rico income, Form 2555 lines 45 and 50, Form 4563 line 15) is one evidence total.",
