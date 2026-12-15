@@ -181,4 +181,16 @@ def test_line16_blocks_when_ordinary_income_requires_tax_table(tax_year):
     result = run_case(case)
     assert _out(result, "out:1040:income-tax")["status"] == "BLOCKED"
     run = next(item for item in result["runs"] if item["calc_id"] == "line16-tax")
-    assert "unsupported:line16-alternate-tax-method-or-tax-table" in run["blocked_by"]
+    assert "unsupported:line16-case-outside-supported-worksheet" in run["blocked_by"]
+
+
+
+@pytest.mark.parametrize("tax_year", [2024, 2025])
+def test_line16_blocks_when_schedule_d_lines_are_not_positive(tax_year):
+    case = synthetic_case(tax_year)
+    case["sources"]["src:evidence:schedule-d-line15"] = [0]
+    case["sources"]["src:evidence:capital-gain"] = [0]
+    result = run_case(case)
+    assert _out(result, "out:1040:income-tax")["status"] == "BLOCKED"
+    run = next(item for item in result["runs"] if item["calc_id"] == "line16-tax")
+    assert "unsupported:line16-case-outside-supported-worksheet" in run["blocked_by"]
