@@ -122,9 +122,6 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         ("src:evidence:state-local-taxes", "State and local tax payment evidence (property tax statement, state withholding)"),
         ("src:evidence:medical", "Qualified, unreimbursed medical and dental expense evidence"),
         ("src:evidence:charity", "Charitable contribution acknowledgements"),
-        ("src:evidence:capital-gain", "Broker 1099-B transactions summarised on Form 8949/Schedule D"),
-        ("src:evidence:schedule-d-line15", "Schedule D line 15 — net long-term capital gain or loss"),
-        ("src:evidence:line16-alternate-methods", "Evidence that Schedule D Tax Worksheet, Form 2555, Schedule J, Form 8615, Form 8814, Form 4972, or Form 4952 line 4g does not apply; otherwise line 16 needs a different method"),
         ("src:evidence:qbi", "Form 8995 QBI deduction (requires K-1 QBI statements and eligibility facts)"),
     ]
     for nid, label in evidence:
@@ -149,6 +146,17 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         for y in BOTH:
             b.per_year(nid, "Evidence", label, y, "f1040_2024" if y == Y24 else "f1040_2025",
                        VS.VERIFIED_IRS_FORM, role="FROM_Account")
+    # Line 16 evidence is cited to each tax year's own Schedule D/Form 1040 instructions.
+    for y in BOTH:
+        b.per_year("src:evidence:capital-gain", "Evidence",
+                   "Schedule D line 16 — net capital gain or loss reported on Form 1040 line 7/7a",
+                   y, f"isd_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        b.per_year("src:evidence:schedule-d-line15", "Evidence",
+                   "Schedule D line 15 — net long-term capital gain or loss",
+                   y, f"isd_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
+        b.per_year("src:evidence:line16-alternate-methods", "Evidence",
+                   "Evidence that Schedule D Tax Worksheet triggers and other special line 16 methods do not apply",
+                   y, f"i1040_{y}", VS.VERIFIED_IRS_INSTRUCTIONS, role="FROM_Account")
 
     # ---- Parameters: values that change by year ----------------------------
     b.per_year("param:std-deduction-mfj", "TaxRule", "Standard deduction — MFJ", Y24, "i1040_2024",
