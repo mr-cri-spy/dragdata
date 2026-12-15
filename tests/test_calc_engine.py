@@ -245,12 +245,13 @@ def test_line16_uses_the_irs_tax_table_when_ordinary_income_is_below_100000(tax_
 
 
 
-@pytest.mark.parametrize("tax_year", [2024, 2025])
-def test_line16_blocks_when_schedule_d_lines_are_not_positive(tax_year):
+@pytest.mark.parametrize("tax_year, expected", [(2024, "27479"), (2025, "24341")])
+def test_line16_worksheet_line3_is_zero_when_schedule_d_lines_are_not_positive(tax_year, expected):
+    # Qualified dividends ($2,000) still call for the QDCG worksheet; its line 3 is 0 because
+    # "either line 15 or line 16 is blank or a loss". This used to block. Worked by hand in
+    # tests/test_line16_method_selection.py.
     case = synthetic_case(tax_year)
     case["sources"]["src:evidence:schedule-d-line15"] = [0]
     case["sources"]["src:evidence:capital-gain"] = [0]
     result = run_case(case)
-    assert _out(result, "out:1040:income-tax")["status"] == "BLOCKED"
-    run = next(item for item in result["runs"] if item["calc_id"] == "line16-tax")
-    assert "unsupported:line16-case-outside-supported-worksheet" in run["blocked_by"]
+    assert _out(result, "out:1040:income-tax") == {"printed_line": "16", "value": expected, "status": "COMPUTED"}

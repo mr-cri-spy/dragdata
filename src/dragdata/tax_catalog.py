@@ -507,9 +507,10 @@ def build_catalog() -> tuple[TemporalKnowledgeGraph, dict[tuple[str, int], Calc]
         calc("taxable-income", "Taxable income (line 15)", y,
              f"max(0, line{L('11', '11b')} - line14)", (agi_ref, "out:1040:total-deductions"),
              "out:1040:taxable-income", "f1040_2024" if y == Y24 else "f1040_2025", VS.VERIFIED_IRS_FORM)
-        calc("line16-tax", "Form 1040 line 16 — Qualified Dividends and Capital Gain Tax Worksheet (MFJ supported path)", y,
-             "IRS Qualified Dividends and Capital Gain Tax Worksheet lines 1–25 for positive Schedule D lines 15 and 16; "
-             "lines 22 and 24 use the IRS Tax Table below $100,000 (MFJ column, "
+        calc("line16-tax", "Form 1040 line 16 — tax on taxable income (Tax Table, Tax Computation Worksheet or QDCG Worksheet; MFJ)", y,
+             "Method per the line 16 instructions: the Qualified Dividends and Capital Gain Tax Worksheet (lines 1–25) "
+             "if line 3a > 0 or Schedule D lines 15 and 16 are both > 0 (worksheet line 3 = 0 when either is zero or a "
+             "loss); otherwise tax on line 15 directly. Tax on an amount uses the IRS Tax Table below $100,000 (MFJ column, "
              f"{L('i1040gi 2024 pages 64-75, data sha256 bda93cb1437c', 'i1040gi 2025 pages 68-79, data sha256 ca9211cb059a')}) "
              "and the Tax Computation Worksheet at $100,000 or more",
              ("out:1040:taxable-income", "out:1040:qualified-dividends", "src:evidence:schedule-d-line15", "src:evidence:capital-gain", "src:evidence:line16-alternate-methods"),
