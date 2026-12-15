@@ -156,6 +156,16 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
         "total-deductions": lambda v: _sum(*(v[k] for k in v)),
         "taxable-income": lambda v: max(D("0"), v[agi_key] - v["out:1040:total-deductions"]),
         "line16-tax": lambda v: _line16_tax(v, year),
+        "line17-schedule2": lambda v: v["src:evidence:schedule-2-line-3"],
+        "line18-tax-before-credits": lambda v: _sum(v["out:1040:income-tax"], v["out:1040:additional-tax"]),
+        "line19-child-credit": lambda v: v["src:evidence:schedule-8812-line-14"],
+        "line20-schedule3": lambda v: v["src:evidence:schedule-3-line-8"],
+        "line21-total-credits": lambda v: _sum(v["out:1040:child-dependent-credit"],
+                                               v["out:1040:other-nonrefundable-credits"]),
+        "line22-tax-after-credits": lambda v: max(D("0"), v["out:1040:tax-before-credits"] -
+                                                  v["out:1040:total-credits"]),
+        "line23-schedule2": lambda v: v["src:evidence:schedule-2-line-21"],
+        "line24-total-tax": lambda v: _sum(v["out:1040:tax-after-credits"], v["out:1040:other-taxes"]),
     }
 
 
@@ -411,6 +421,10 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
         "src:evidence:1040-line-25c": "not_applicable",
         "src:evidence:1040-line-26": "not_applicable",
         "src:evidence:1040-line-32": "not_applicable",
+        "src:evidence:schedule-2-line-3": "not_applicable",
+        "src:evidence:schedule-8812-line-14": "not_applicable",
+        "src:evidence:schedule-3-line-8": "not_applicable",
+        "src:evidence:schedule-2-line-21": "not_applicable",
     }
     if tax_year == 2025:
         sources["src:evidence:schedule-1a"] = "not_applicable"
