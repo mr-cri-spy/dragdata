@@ -1,0 +1,103 @@
+import csv
+import json
+from pathlib import Path
+
+from dragdata.foundry_export import export
+from dragdata.foundry_native import PLAN_FILENAME
+from dragdata.foundry_preflight import validate_export
+
+
+def read_rows(path: Path):
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def write_rows(path: Path, rows):
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def test_dependency_binding_has_one_row_per_resolved_arc_endpoint_pair(tmp_path):
+    export(tmp_path)
+    links = read_rows(tmp_path / "links.csv")
+    bindings = read_rows(tmp_path / "objects_DependencyBinding.csv")
+
+    assert links
+    assert len(bindings) == len(links)
+    by_id = {row["version_id"]: row for row in bindings}
+    assert len(by_id) == len(bindings)
+
+    for link in links:
+        binding = by_id[link["link_row_id"]]
+        assert binding["link_version_id"] == link["link_version_id"]
+        assert binding["source_object_type"] == link["source_object_type"]
+        assert binding["source_version_id"] == link["source_version_id"]
+        assert binding["target_object_type"] == link["target_object_type"]
+        assert binding["target_version_id"] == link["target_version_id"]
+        assert binding["valid_from"] == link["valid_from"]
+        assert binding["system_recorded_at"] == link["system_recorded_at"]
+
+
+def test_native_plan_expands_every_shorthand_endpoint_and_is_not_deployed(tmp_path):
+    export(tmp_path)
+    plan = json.loads((tmp_path / PLAN_FILENAME).read_text(encoding="utf-8"))
+    pairs = plan["concreteLinkPairs"]
+
+    assert plan["status"] == "LOCAL_PLAN_ONLY_NOT_DEPLOYED"
+    assert plan["deployment"]["foundryTenantValidated"] is False
+    assert plan["deployment"]["ontologyAsCodeGenerated"] is False
+    assert pairs
+    assert len({pair["apiName"] for pair in pairs}) == len(pairs)
+    assert len({pair["backingDataset"] for pair in pairs}) == len(pairs)
+    for pair in pairs:
+        assert "|" not in pair["sourceObjectType"]
+        assert "|" not in pair["targetObjectType"]
+        assert pair["sourceObjectType"] != "*"
+        assert pair["targetObjectType"] != "*"
+        backing = tmp_path / pair["backingDataset"]
+        assert backing.is_file()
+
+
+def test_preflight_blocks_dangling_dependency_binding_endpoint(tmp_path):
+    export(tmp_path)
+    path = tmp_path / "objects_DependencyBinding.csv"
+    rows = read_rows(path)
+    rows[0]["source_version_id"] = "missing-object-version"
+    write_rows(path, rows)
+
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(
+        error["code"] in {
+            "dependency_binding_link_mismatch",
+            "dependency_binding_dangling_endpoint",
+        }
+        for error in report["errors"]
+    )
+
+
+def test_preflight_blocks_missing_native_link_backing_dataset(tmp_path):
+    export(tmp_path)
+    plan = json.loads((tmp_path / PLAN_FILENAME).read_text(encoding="utf-8"))
+    target = tmp_path / plan["concreteLinkPairs"][0]["backingDataset"]
+    target.unlink()
+
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(
+        error["code"] == "missing_native_link_backing_dataset"
+        for error in report["errors"]
+    )
+
+
+def test_preflight_reports_binding_counts_without_row_values(tmp_path):
+    export(tmp_path)
+    report = validate_export(tmp_path)
+
+    assert report["status"] == "READY_FOR_REVIEW"
+    assert report["counts"]["dependency_bindings"] == report["counts"]["link_rows"]
+    assert report["counts"]["native_link_pairs"] > 0
+    assert report["counts"]["native_link_backing_rows"] == report["counts"]["link_rows"]
+    assert "SYNTHETIC-MFJ" not in str(report)
