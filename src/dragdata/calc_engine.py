@@ -36,6 +36,77 @@ def _sum(*vals: Decimal) -> Decimal:
 
 # Implementations keyed by (calc_id, year). The formula *text* lives in the graph;
 # these functions are its executable twin and are tested against it.
+
+def _mfj_tax_computation_worksheet(amount: Decimal, year: int) -> Decimal:
+    """IRS MFJ Tax Computation Worksheet for 2024/2025; input must be >= $100,000."""
+    if amount < D("100000"):
+        raise ValueError("IRS Tax Table is required below $100,000")
+    if year == 2024:
+        bands = (
+            (D("201050"), D("0.22"), D("9894.00")),
+            (D("383900"), D("0.24"), D("13915.00")),
+            (D("487450"), D("0.32"), D("44627.00")),
+            (D("731200"), D("0.35"), D("59250.50")),
+        )
+        final_rate, final_subtraction = D("0.37"), D("73874.50")
+    elif year == 2025:
+        bands = (
+            (D("206700"), D("0.22"), D("10172.00")),
+            (D("394600"), D("0.24"), D("14306.00")),
+            (D("501050"), D("0.32"), D("45874.00")),
+            (D("751600"), D("0.35"), D("60905.50")),
+        )
+        final_rate, final_subtraction = D("0.37"), D("75937.50")
+    else:
+        raise ValueError(f"Unsupported tax year: {year}")
+    for ceiling, rate, subtraction in bands:
+        if amount <= ceiling:
+            return _whole(amount * rate - subtraction)
+    return _whole(amount * final_rate - final_subtraction)
+
+
+def _line16_tax(v: dict[str, Decimal], year: int) -> Decimal:
+    """IRS Qualified Dividends and Capital Gain Tax Worksheet, supported MFJ path.
+
+    Requires Schedule D lines 15 and 16 evidence, and an explicit not-applicable
+    declaration for alternative worksheet triggers. Tax Table cases below
+    $100,000 ordinary taxable income are blocked rather than approximated.
+    """
+    taxable = v["out:1040:taxable-income"]
+    qualified_dividends = v["out:1040:qualified-dividends"]
+    schedule_d_15 = v["src:evidence:schedule-d-line15"]
+    schedule_d_16 = v["src:evidence:capital-gain"]
+    if schedule_d_15 <= 0 or schedule_d_16 <= 0:
+        schedule_d_net_gain = D("0")
+    else:
+        schedule_d_net_gain = min(schedule_d_15, schedule_d_16)
+    preferential_income = qualified_dividends + schedule_d_net_gain
+    ordinary_taxable_income = max(D("0"), taxable - preferential_income)
+    if ordinary_taxable_income < D("100000") or taxable < D("100000"):
+        raise ValueError("IRS Tax Table is required below $100,000; line 16 is unsupported for this case")
+
+    zero_rate_ceiling = D("94050") if year == 2024 else D("96700")
+    twenty_rate_ceiling = D("583750") if year == 2024 else D("600050")
+
+    line_7 = min(taxable, zero_rate_ceiling)
+    line_8 = min(ordinary_taxable_income, line_7)
+    line_9 = line_7 - line_8
+    line_10 = min(taxable, preferential_income)
+    line_12 = max(D("0"), line_10 - line_9)
+    line_14 = min(taxable, twenty_rate_ceiling)
+    line_15 = ordinary_taxable_income + line_9
+    line_16 = max(D("0"), line_14 - line_15)
+    line_17 = min(line_12, line_16)
+    line_18 = line_17 * D("0.15")
+    line_19 = line_9 + line_17
+    line_20 = max(D("0"), line_10 - line_19)
+    line_21 = line_20 * D("0.20")
+    line_22 = _mfj_tax_computation_worksheet(ordinary_taxable_income, year)
+    line_23 = line_18 + line_21 + line_22
+    line_24 = _mfj_tax_computation_worksheet(taxable, year)
+    return min(_whole(line_23), line_24)
+
+
 def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
     agi_key = "out:1040:agi-repeated" if year == 2025 else "out:1040:agi"
 
@@ -85,6 +156,7 @@ def _impls(year: int) -> dict[str, Callable[[dict[str, Decimal]], Decimal]]:
         "schedule-1a": lambda v: v["src:evidence:schedule-1a"],
         "total-deductions": lambda v: _sum(*(v[k] for k in v)),
         "taxable-income": lambda v: max(D("0"), v[agi_key] - v["out:1040:total-deductions"]),
+        "line16-tax": lambda v: _line16_tax(v, year),
     }
 
 
@@ -201,7 +273,16 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
         out_edge = next(d for _, t, d in g.out_edges(calc_node, data=True) if d["relationship"] == "PRODUCES")
         in_vals = {i: values.get(i) for i in spec.inputs}
         missing = [i for i, v in in_vals.items() if v is None]
-        if missing:
+        line16_unsupported = (cid == "line16-tax" and (
+            in_vals.get("src:evidence:line16-alternate-methods") not in (None, D("0")) or
+            (in_vals.get("out:1040:taxable-income") is not None and
+             in_vals.get("out:1040:qualified-dividends") is not None and
+             in_vals.get("src:evidence:schedule-d-line15") is not None and
+             in_vals.get("src:evidence:capital-gain") is not None and
+             in_vals["out:1040:taxable-income"] - in_vals["out:1040:qualified-dividends"] -
+             max(D("0"), min(in_vals["src:evidence:schedule-d-line15"], in_vals["src:evidence:capital-gain"])) < D("100000"))
+        ))
+        if missing or line16_unsupported:
             values[spec.output] = None
             status, value = "BLOCKED", None
         else:
@@ -215,7 +296,8 @@ def run_case(case: dict[str, Any], as_of: datetime | None = None,
             value=str(value) if value is not None else None, status=status,
             source_reference=node["source_reference"], verification_status=node["verification_status"],
             conditional=bool(out_edge.get("conditional")), condition=out_edge.get("condition", ""),
-            blocked_by=_root_causes(missing, runs)))
+            blocked_by=(_root_causes(missing, runs) if missing else
+                        (["unsupported:line16-alternate-tax-method-or-tax-table"] if line16_unsupported else []))))
 
     for name, val in (case.get("direct_outputs") or {}).items():
         values.setdefault(name, D(str(val)))
@@ -309,6 +391,8 @@ def synthetic_case(tax_year: int, drop: tuple[str, ...] = ()) -> dict[str, Any]:
         "src:evidence:medical": [20000],
         "src:evidence:charity": [5000],
         "src:evidence:capital-gain": [4000],
+        "src:evidence:schedule-d-line15": [4000],
+        "src:evidence:line16-alternate-methods": "not_applicable",
         "src:evidence:qbi": "not_applicable",
         # Declared absent, not defaulted: without these the run blocks at total income / AGI.
         "src:evidence:1040-lines-1b-1h": "not_applicable",
