@@ -138,3 +138,47 @@ def test_missing_one_w2_box_blocks_only_its_dependent_path(
     assert runs[blocked_calc]["blocked_by"] == [missing_source]
     assert _out(result, runs[blocked_calc]["output_field"])["value"] is None
     assert _out(result, unaffected_output)["status"] == "COMPUTED"
+
+
+
+@pytest.mark.parametrize(("tax_year", "expected"), [(2024, "28145"), (2025, "25007")])
+def test_form1040_line16_qualified_dividends_capital_gain_worksheet(tax_year, expected):
+    result = run_case(synthetic_case(tax_year))
+    assert _out(result, "out:1040:income-tax") == {
+        "printed_line": "16", "value": expected, "status": "COMPUTED"
+    }
+    run = next(item for item in result["runs"] if item["calc_id"] == "line16-tax")
+    assert run["rule_version"] == f"line16-tax@{tax_year}"
+    assert run["source_reference"].startswith("https://www.irs.gov/")
+    assert run["inputs"]["src:evidence:schedule-d-line15"] == "4000"
+
+
+@pytest.mark.parametrize("tax_year", [2024, 2025])
+def test_line16_blocks_when_alternate_tax_method_evidence_is_missing(tax_year):
+    case = synthetic_case(tax_year)
+    case["sources"].pop("src:evidence:line16-alternate-methods")
+    result = run_case(case)
+    assert _out(result, "out:1040:income-tax")["status"] == "BLOCKED"
+    assert _out(result, "out:1040:income-tax")["value"] is None
+    assert any(item["node"] == "src:evidence:line16-alternate-methods"
+               for item in result["missing_evidence"])
+
+
+@pytest.mark.parametrize("tax_year", [2024, 2025])
+def test_line16_blocks_when_an_alternate_tax_method_applies(tax_year):
+    case = synthetic_case(tax_year)
+    case["sources"]["src:evidence:line16-alternate-methods"] = [1]
+    result = run_case(case)
+    assert _out(result, "out:1040:income-tax")["status"] == "BLOCKED"
+    assert result["runs"][-1]["status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("tax_year", [2024, 2025])
+def test_line16_blocks_when_ordinary_income_requires_tax_table(tax_year):
+    case = synthetic_case(tax_year)
+    case["sources"]["src:evidence:capital-gain"] = [70000]
+    case["sources"]["src:evidence:schedule-d-line15"] = [70000]
+    result = run_case(case)
+    assert _out(result, "out:1040:income-tax")["status"] == "BLOCKED"
+    run = next(item for item in result["runs"] if item["calc_id"] == "line16-tax")
+    assert "unsupported:line16-alternate-tax-method-or-tax-table" in run["blocked_by"]
