@@ -1,5 +1,16 @@
 # Final release-readiness report — 2026-12-15
 
+## Current implementation update — after PRs #85 and #86
+
+This update supersedes the earlier baseline and Form 1040 scope statements below where they conflict.
+
+- **Current main:** `8719e08f6fca8f5970e87d9fdc9d0a48b91932fb` (PR #86, merged after PR #85).
+- **Post-merge CI:** run [49475836302](https://github.com/mr-cri-spy/dragdata/actions/runs/49475836302) passed all four jobs: tests, dependency audit, container build/smoke/Trivy, and browser UI acceptance.
+- **PR #85:** added a narrowly supported 2024/2025 MFJ Form 1040 line 16 calculation using the Qualified Dividends and Capital Gain Tax Worksheet path. Unsupported filing statuses, special worksheet cases, and Tax Table cases remain blocked.
+- **PR #86:** extended the synthetic Form 1040 graph through line 24. Lines 17, 19, 20 and 23 are **evidence totals** supplied from Schedule 2, Schedule 8812 and Schedule 3; lines 18, 21, 22 and 24 are deterministic arithmetic aggregations. The supporting schedules and eligibility determinations are not calculated.
+- **Synthetic test outputs:** line 24 is $28,145 for the 2024 baseline case and $25,007 for the 2025 baseline case. Separate synthetic bridge tests exercise nonzero schedule evidence. These are test fixtures, not taxpayer estimates.
+- **Current scope:** see [SUPPORTED_SCOPE_FORM1040.md](SUPPORTED_SCOPE_FORM1040.md), [CALCULATION_CATALOGUE.md](CALCULATION_CATALOGUE.md) and [CALCULATION_BOUNDARIES.md](CALCULATION_BOUNDARIES.md). The repository remains **not production-ready and not filing-ready**. Refund/amount-owed lines 34–38, full Schedule 2/3/8812 calculations, private evidence review, hosted acceptance, tenant deployment, authentication, tenant isolation and legal/tax-professional approval remain outstanding.
+
 **Verdict: not production-ready.** DragData is an engineering demonstrator that runs on synthetic and IRS-public data. With pull requests #72–#76 merged, it is suitable for synthetic reviewer demonstrations: reproducible Foundry export, type-checked code, a privacy gate, a runtime image without AGPL code, year-pinned IRS citations and browser-tested UI states. It is not suitable for real taxpayer data, tax reliance, a Foundry tenant or an unauthenticated public deployment beyond the synthetic demo. The reasons and the owner actions that would change this verdict are in sections 9 and 10.
 
 Everything below was run or read on 2026-12-14/15 (UTC). Where a statement depends on an owner action that has not happened, it says so.
@@ -20,7 +31,7 @@ Everything below was run or read on 2026-12-14/15 (UTC). Where a statement depen
 
 Local baseline on `734def7`: 284 tests passed, ruff clean on `src tests scripts`, `pip-audit` found no known vulnerabilities, the reviewer demo passed 15 of 15 checks and the earlier UI script passed. Not checked by CI before this work: type checking (19 `mypy` errors), repository privacy, `scripts/` lint, Foundry export reproducibility.
 
-## 2. Changes made (pull requests awaiting owner review)
+## 2. Historical changes made (PRs #72–#76; merged before the later Form 1040 work)
 
 | PR | Branch → head | Change | Local tests | CI |
 |---|---|---|---|---|
@@ -29,7 +40,7 @@ Local baseline on `734def7`: 284 tests passed, ruff clean on `src tests scripts`
 | [#74](https://github.com/mr-cri-spy/dragdata/pull/74) | `build/runtime-image-licence-and-build-info-2026-12-15` → `2b50649` | PyMuPDF moved to an optional `pdf` extra and asserted absent from the image; `/health` reports `build.commit`; CI checks both | 298 passed with PyMuPDF uninstalled | [49400944790](https://github.com/mr-cri-spy/dragdata/actions/runs/49400944790) passed |
 | [#75](https://github.com/mr-cri-spy/dragdata/pull/75) | `fix/tax-source-citations-2026-12-15` → `8f143cf` (stacked on #72) | Each dated rule cites its own year's `irs-prior` document; generated source register, year comparison and calculation-boundaries docs | 317 passed | [49403929913](https://github.com/mr-cri-spy/dragdata/actions/runs/49403929913) passed |
 | [#76](https://github.com/mr-cri-spy/dragdata/pull/76) | `fix/ui-error-loading-keyboard-2026-12-15` → `d0fc786` | Readable errors, stale-state reset, listbox keyboard support, `aria-busy`; 37 browser checks; new CI `ui` job; hosted procedure | 284 unit + 37 browser checks | [49403403938](https://github.com/mr-cri-spy/dragdata/actions/runs/49403403938) passed, including `ui` |
-| This PR | `docs/final-release-readiness-2026-12-15` | This report, production-readiness design, status, checklist and security updates | — | — |
+| Release-readiness report | `docs/final-release-readiness-2026-12-15` | Initial report, production-readiness design, status, checklist and security updates | — | — |
 
 **Combined verification.** `main` plus all five branches merged without conflicts in a scratch worktree. On that tree: 356 tests passed, ruff and `mypy` (27 files) clean, privacy scan PASS (186 tracked files), tax docs current, fresh Foundry export byte-identical to the committed one, preflight `READY_FOR_REVIEW`, reviewer demo 15 of 15, browser acceptance 37 of 37. Suggested merge order: #72, #75, #73, #74, #76, then this PR.
 
@@ -61,8 +72,8 @@ Limits: a pattern scan cannot recognise names or amounts copied from a private s
 
 ## 5. Tax calculation boundaries
 
-- **Supported scope:** Form 1040 lines 1a–15 and 25a for 2024 and 2025, for the built-in synthetic married-filing-jointly case only. Lines 16–24 (tax, credits, other taxes), payments other than 25a, refunds and amount owed are not computed (`SUPPORTED_SCOPE_FORM1040.md`).
-- **Per calculation:** `CALCULATION_BOUNDARIES.md` (#75) lists tax year, IRS source, formula, evidence and computed inputs, status, limitations and referencing tests for all 42 calculation versions. Missing evidence blocks downstream lines and names the root cause; it is never treated as zero.
+- **Supported scope:** Form 1040 lines 1a–24 and selected payment lines 25a–26 and 32–33 have varying support for 2024/2025 MFJ synthetic cases; see `SUPPORTED_SCOPE_FORM1040.md` for each line's status. Line 16 is a narrow worksheet implementation. Lines 17, 19, 20 and 23 are schedule evidence totals; lines 18, 21, 22 and 24 are deterministic aggregations. The underlying schedules are not executed.
+- **Per calculation:** `CALCULATION_BOUNDARIES.md` lists tax year, IRS source, formula, evidence and computed inputs, status, limitations and referencing tests for the current catalogue (58 calculation versions). Missing evidence blocks downstream lines and names the root cause; it is never treated as zero.
 - **Citations:** the audit found wrong-year and moving citations; #75 pins each dated rule to its own year's `irs-prior` document. No formula, parameter or status was changed.
 - **Parameters rechecked against primary sources:**
   - Standard deduction (MFJ): $29,200 for 2024; $31,500 for 2025.
@@ -113,7 +124,7 @@ Each item needs an owner decision, outside access or professional review. None c
 
 | # | Action | Responsible |
 |---|---|---|
-| 1 | Review and merge #72, #75, #73, #74, #76, then this PR. Re-run CI on `main` after each merge. | Repository owner (`mr-cri-spy`) |
+| 1 | PRs #72–#76 and #85–#86 are merged. Keep branch protection enabled and require the current `test`, `dependency-audit`, `container` and `ui` checks before future merges. | Repository administrator |
 | 2 | Enable branch protection on `main`; require `test`, `dependency-audit`, `container` and (after #76) `ui`. | Repository administrator |
 | 3 | Decide the PyMuPDF licence path and whether to add a repository licence. | Owner with legal counsel |
 | 4 | Record a risk decision on the 47 HIGH image findings without a fix (accept with re-scan cadence, or trial another base image). | Owner |
@@ -125,4 +136,4 @@ Each item needs an owner decision, outside access or professional review. None c
 | 10 | Approve or amend `PRODUCTION_READINESS_DESIGN.md` before any real taxpayer data; budget any paid services. | Owner and security reviewer |
 | 11 | If Cloud Run is used: add `--set-env-vars DRAGDATA_BUILD_COMMIT=$GITHUB_SHA` and decide authentication before dispatching the workflow. | Owner |
 
-No paid resource, cloud deployment, Foundry upload, private-data processing, repository-setting change, history rewrite or merge was performed in this work.
+No paid resource, cloud deployment, Foundry upload, private-data processing, repository-setting change or history rewrite was performed. PRs #85 and #86 were merged; their post-merge CI passed.
