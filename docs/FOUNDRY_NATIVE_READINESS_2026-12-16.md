@@ -88,7 +88,7 @@ References:
 
 ### 2.4 Translate action intent into real Foundry governance
 
-The current manifest's `requiredRole` and `submissionCriteria` are useful design inputs, not active Foundry permissions. Foundry action permissions determine who can view, edit and apply an action. Submission criteria can evaluate current-user attributes/group membership and action parameters. Read/write authorizations can further constrain marked data that an action can read or create.
+The current manifest's `requiredRole` and `submissionCriteria` are useful design inputs, not active Foundry permissions. Foundry action permissions determine who can view, edit and apply an action. Submission criteria can evaluate current-user attributes/group membership and action parameters. Palantir documents read/write authorizations as a beta feature that may not be available in every enrollment; where available, they can further constrain marked data an action can read or create. They must be treated as an additional control, not a baseline dependency.
 
 **Required adapter change:**
 - map DragData roles (`viewer`, `preparer`, `rule-editor`, `rule-approver`) to actual Foundry groups or equivalent tenant-managed identities;
@@ -96,7 +96,7 @@ The current manifest's `requiredRole` and `submissionCriteria` are useful design
 - enforce separation of duties using the tenant's real user identity, not a client-supplied username or free-text note;
 - preserve candidate → reviewed/approved append-only rule-version semantics;
 - keep calculation runs immutable and write new run objects rather than mutating prior results;
-- configure read/write authorizations and applicable markings/classification policies;
+- configure applicable action permissions, marking/classification policies and data access controls; evaluate read/write authorizations as an additional beta control only if enabled in the target enrollment;
 - verify that preparers cannot approve their own rule changes and that no action permits real taxpayer data in the pilot.
 
 Foundry read-time controls do not automatically secure arbitrary downstream handling of data returned to an external application. Any OSDK application must preserve markings/classification and prevent returned data from being copied into an ungoverned store or log.
@@ -104,7 +104,7 @@ Foundry read-time controls do not automatically secure arbitrary downstream hand
 References:
 - https://www.palantir.com/docs/foundry/action-types/permissions
 - https://www.palantir.com/docs/foundry/action-types/submission-criteria
-- https://www.palantir.com/docs/foundry/security/read-and-write-authorizations
+- https://www.palantir.com/docs/foundry/action-types/read-write-authorizations
 
 ### 2.5 Add a tenant-scoped OSDK application boundary
 
