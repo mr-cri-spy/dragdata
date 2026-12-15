@@ -53,4 +53,13 @@ The command checks W-2 box 1 totals against Form 1040 line 1a and W-2 box 2 tota
 
 The API currently uses synthetic values and in-memory graph construction. Persistence, authentication, production document upload and cloud deployment are not implemented yet.
 
-Run pytest and focused Ruff checks before pushing changes. Never use a real tax document as an automated test fixture in this public repository.
+Run the same checks as CI before pushing changes:
+
+    pytest -q
+    ruff check --select E4,E7,E9,F src tests scripts
+    mypy                                   # configured in pyproject.toml; checks src/dragdata
+    python scripts/privacy_scan.py --tree  # credentials, SSN/EIN/ITIN shapes, private file types
+
+`python scripts/privacy_scan.py --all-refs` scans every blob reachable from any local ref, for a history review. Fetch every branch and pull-request head first (`git fetch origin '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/*/head:refs/remotes/pr/*/head'`). Neither mode prints matched values, and neither can recognise names or amounts copied from a private sample.
+
+Never use a real tax document as an automated test fixture in this public repository.

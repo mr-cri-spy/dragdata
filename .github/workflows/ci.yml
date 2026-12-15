@@ -37,7 +37,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Static checks
-        run: ruff check --select E4,E7,E9,F src tests
+        run: ruff check --select E4,E7,E9,F src tests scripts
+      - name: Type checks
+        run: mypy
+      - name: Privacy scan of the tracked tree
+        # Credentials, taxpayer-identifier shapes and private file types; the report holds no values.
+        run: python scripts/privacy_scan.py --tree
 
   dependency-audit:
     runs-on: ubuntu-latest
@@ -146,6 +151,15 @@ jobs:
                             vuln.get("InstalledVersion"), "->", vuln.get("FixedVersion"), vuln.get("VulnerabilityID"),
                             vuln.get("PkgPath", ""), (vuln.get("PkgIdentifier") or {}).get("PURL", ""),
                             (vuln.get("Layer") or {}).get("DiffID", "")[:19])
+          # Findings with no published fix, grouped by package and vendor status, for the owner's risk decision.
+          unfixed = collections.Counter()
+          for result in report.get("Results", []):
+              for vuln in result.get("Vulnerabilities") or []:
+                  if vuln.get("Severity") in ("HIGH", "CRITICAL") and not vuln.get("FixedVersion"):
+                      unfixed[(vuln.get("PkgName"), vuln.get("InstalledVersion"), vuln.get("Status") or "unknown")] += 1
+          print("HIGH/CRITICAL without a published fix, by package (count, package, installed version, status):")
+          for (name, version, status), count in sorted(unfixed.items(), key=lambda kv: (-kv[1], kv[0])):
+              print(f"  {count:3d}  {name}  {version}  {status}")
           PY
           # Gate: fail on HIGH or CRITICAL findings that have a fix available.
           /tmp/trivy image --scanners vuln --no-progress --severity HIGH,CRITICAL --ignore-unfixed \

@@ -168,10 +168,11 @@ class TemporalKnowledgeGraph:
         writes are validated first and then applied together.
         """
         is_node = isinstance(replacement, NodeVersion)
-        collection = self.nodes if is_node else self.edges
+        # Typed as Any: a correction applies to nodes or edges alike, and both share these fields.
+        collection: list[Any] = self.nodes if is_node else self.edges
         idx = next((i for i, item in enumerate(collection) if item.version_id == version_id), None)
         if idx is None:
-            other = self.edges if is_node else self.nodes
+            other: list[Any] = self.edges if is_node else self.nodes
             if any(item.version_id == version_id for item in other):
                 raise TypeError(f"{version_id} and its replacement must both be nodes or both be edges")
             raise KeyError(version_id)
@@ -312,7 +313,8 @@ def compare_years(kg: TemporalKnowledgeGraph, start: str, years: Iterable[int],
                                         "arcs are not compared"})
             arc_sets[a], arc_sets[b] = {}, {}
         for full_key in sorted(set(arc_sets[a]) | set(arc_sets[b])):
-            ea, eb = arc_sets[a].get(full_key), arc_sets[b].get(full_key)
+            # A missing arc is an empty dict (falsy, like None before), so every branch below is typed.
+            ea, eb = arc_sets[a].get(full_key, {}), arc_sets[b].get(full_key, {})
             key, rel = full_key.split("|", 1)
             if ea and not eb:
                 changes.append({"relationship": rel, "type": "arc_removed", "arc": key, "rule_version": ea.get("rule_version")})

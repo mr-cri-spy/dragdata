@@ -25,7 +25,7 @@ import math
 import os
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 DEFAULT_RATE_PER_MINUTE = 120
 DEFAULT_BURST = 60
@@ -45,7 +45,7 @@ JSON_CSP = (b"content-security-policy", b"default-src 'none'; frame-ancestors 'n
 
 
 def _send_json_factory(send):
-    async def send_json(status: int, detail: str, extra: list[tuple[bytes, bytes]] = ()) -> None:
+    async def send_json(status: int, detail: str, extra: Sequence[tuple[bytes, bytes]] = ()) -> None:
         body = json.dumps({"detail": detail}, separators=(",", ":")).encode()
         await send({
             "type": "http.response.start",
