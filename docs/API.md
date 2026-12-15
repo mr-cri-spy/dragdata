@@ -6,7 +6,7 @@ Request bodies larger than 64 KiB are refused with HTTP 413 before they are read
 
 | Method and path | Purpose | Main errors |
 |---|---|---|
-| `GET /health` | Liveness | |
+| `GET /health` | Liveness, plus `build.version` and `build.commit`: the source commit from `DRAGDATA_BUILD_COMMIT` (set by `docker build --build-arg BUILD_COMMIT=<sha>`) or Render's `RENDER_GIT_COMMIT`, otherwise `unknown` | |
 | `GET /v2/years` | Catalogued years and version counts | |
 | `GET /v2/lineage/{id}?tax_year&direction&as_of&flow_only` | Downstream or upstream paths with rule version and IRS source per arc | 404 unknown for that year; 422 nothing recorded at `as_of` |
 | `GET /v2/compare/{id}?years=2024&years=2025` | Difference between two years | 404 unknown id; 422 years |

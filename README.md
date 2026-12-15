@@ -32,6 +32,7 @@ Try:
     curl 'localhost:8000/v2/lineage/src:w2:box1?tax_year=2025'
     curl 'localhost:8000/v2/compare/src:evidence:state-local-taxes?years=2024&years=2025'
     curl 'localhost:8000/v2/calculate/synthetic?tax_year=2025&drop=src:evidence:state-local-taxes'
+    pip install -e ".[pdf]"   # optional PyMuPDF extra (AGPL-3.0 or commercial), only for reconcile_package
     python -m dragdata.reconcile_package --from-dir /private/FROM --to-dir /private/TO   # local only
     python -m dragdata.foundry_export --out foundry/datasets
 
@@ -43,7 +44,7 @@ Try:
     uvicorn dragdata.api:app --host 127.0.0.1 --port 8000     # terminal 1
     python scripts/reviewer_demo.py                           # terminal 2: 15 checked steps
 
-See the [demo guide](docs/DEMO_GUIDE.md), [API reference](docs/API.md), [recorded transcript](docs/DEMO_TRANSCRIPT.md) and [acceptance checklist](docs/ACCEPTANCE_CHECKLIST.md). This repository has no license file, and the `pymupdf` dependency is AGPL-3.0 or commercial; see [security and privacy](docs/SECURITY_PRIVACY.md).
+See the [demo guide](docs/DEMO_GUIDE.md), [API reference](docs/API.md), [recorded transcript](docs/DEMO_TRANSCRIPT.md) and [acceptance checklist](docs/ACCEPTANCE_CHECKLIST.md). This repository has no license file. `pymupdf` is AGPL-3.0 or commercial; it is an optional `pdf` extra used only by the local private reconciliation, and the API and container image do not include it. See [security and privacy](docs/SECURITY_PRIVACY.md).
 
 ## What is in the repository
 

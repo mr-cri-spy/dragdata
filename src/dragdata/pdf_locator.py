@@ -16,7 +16,14 @@ import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-import pymupdf
+try:
+    import pymupdf
+except ImportError as exc:  # pragma: no cover - exercised in a subprocess test
+    raise ImportError(
+        "The private PDF locator needs PyMuPDF, which is licensed AGPL-3.0 or commercially. "
+        "It is an optional extra: install it with `pip install -e \".[pdf]\"` once the licence "
+        "decision in docs/SECURITY_PRIVACY.md has been made."
+    ) from exc
 
 LINE_LABEL = re.compile(r"^([0-9]{1,2}[a-z]?)$")
 MONEY = re.compile(r"^\$?-?\(?[\d,]+(?:\.\d{1,2})?\)?\*?$")

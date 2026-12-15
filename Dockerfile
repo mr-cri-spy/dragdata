@@ -14,6 +14,11 @@ RUN apt-get update \
 COPY pyproject.toml README.md ./
 COPY src ./src
 
+# The source commit reported by /health. CI passes --build-arg BUILD_COMMIT=<sha>; hosts that
+# set their own variable (Render's RENDER_GIT_COMMIT) are used when this stays "unknown".
+ARG BUILD_COMMIT=unknown
+ENV DRAGDATA_BUILD_COMMIT=${BUILD_COMMIT}
+
 # The base image bundles pip 24.0 and setuptools 79.0.1, which carry published
 # advisories (fixed in pip 26.2 and setuptools 84.1); upgrade them before installing.
 # pip is then removed: the API never uses it at runtime, and its vendored code
