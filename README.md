@@ -16,6 +16,8 @@ Start with the [final release-readiness report](docs/FINAL_RELEASE_READINESS_REP
 
 ## v0.3 highlights
 
+- **Form 1040 tax and total-tax bridge (2024/2025 MFJ synthetic path).** Line 16 has a narrow worksheet implementation; lines 17, 19, 20 and 23 are evidence totals from Schedule 2, Schedule 8812 and Schedule 3; lines 18, 21, 22 and 24 are deterministic aggregations. Supporting schedule calculations remain out of scope. See [supported Form 1040 scope](docs/SUPPORTED_SCOPE_FORM1040.md).
+
 - **IRS-wide ontology and agent architecture evaluation.** Research-backed source/authority model, bitemporal ontology, safe agent workflow, vendor-neutral platform strategy and reproducible multi-LLM review protocol. See [the architecture evaluation](docs/IRS_ONTOLOGY_MULTI_LLM_EVALUATION.md).
 - **Portable OKF knowledge bundle.** The versioned JSON interchange layer preserves temporal node/edge versions, provenance, rule references and graph properties with canonical serialization, SHA-256 integrity validation and round-trip import. It carries metadata only; no source-document bytes or taxpayer documents. The Draft 2020-12 schema is packaged at `src/dragdata/schemas/okf-bundle-0.3.0.schema.json`. See [OKF bundle v0.3](docs/OKF_BUNDLE_V0.3.md).
 
