@@ -227,7 +227,7 @@ Until the tenant-dependent tests pass, do not claim:
 - the local preflight is equivalent to Foundry indexing or access-control validation;
 - production taxpayer data is approved for Foundry.
 
-**Current truthful status:** Foundry-oriented export and local structural preflight are implemented. The next step is an offline native-adapter expansion, followed by a synthetic-only tenant pilot when access is granted.
+**Current truthful status:** the offline temporal relationship adapter, exact-version dependency bindings, concrete link expansion, pair-specific validation projections, action governance contract, OSDK application contract, 12-view Workshop acceptance matrix, SuperRepo bootstrap sequence and deployment evidence template are implemented or documented. The actual Ontology-as-code source must be compiled against the types imported from the target enrollment; no Foundry tenant, deployed Ontology, OSDK, configured actions or Workshop module exists yet. The next milestone is an authorised synthetic-only tenant pilot.
 
 ## 8. Palantir documentation reviewed
 
