@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-16 after Foundry documentation PR #113 and offline adapter PR #114 were merged; PR #114 head passed all four jobs in quality run #410.
+Last updated: 2026-12-16 after Foundry documentation PR #113, offline adapter PR #114 and the governance-contract follow-up. PR #114 passed all four jobs in quality run #410.
 
 ## Current release state
 
