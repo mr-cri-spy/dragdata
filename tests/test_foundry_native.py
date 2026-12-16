@@ -108,9 +108,16 @@ def test_preflight_reports_binding_counts_without_row_values(tmp_path):
 def test_preflight_blocks_dangling_endpoint_in_pair_backing_row(tmp_path):
     export(tmp_path)
     plan = json.loads((tmp_path / PLAN_FILENAME).read_text(encoding="utf-8"))
-    path = tmp_path / plan["concreteLinkPairs"][0]["backingDataset"]
+    populated_pair = next(
+        (
+            pair for pair in plan["concreteLinkPairs"]
+            if read_rows(tmp_path / pair["backingDataset"])
+        ),
+        None,
+    )
+    assert populated_pair is not None
+    path = tmp_path / populated_pair["backingDataset"]
     rows = read_rows(path)
-    assert rows
     rows[0]["source_version_id"] = "missing-object-version"
     write_rows(path, rows)
 
