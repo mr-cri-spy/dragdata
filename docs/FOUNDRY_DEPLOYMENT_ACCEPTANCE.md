@@ -39,11 +39,12 @@ diff -r /tmp/dragdata-foundry foundry/datasets      # must print nothing
 | `calculation_runs_synthetic` | 111 |  |  |
 ## 2. Raw and clean datasets
 
-- [ ] Upload the 53 CSV files (17 object datasets, `links.csv`, `calculation_runs_synthetic.csv` and 34 pair-specific `native_link_backings/` projection CSVs) plus `ontology.json` and `native_ontology_plan.json` to `dragdata/raw`; record each dataset's resource ID and transaction ID. The plan is a local integration contract, not a deployable Ontology definition.
-- [ ] Clean transform casts every column to its ontology type. Expected result: no nulls introduced by casting, because the preflight already parsed every typed cell.
+- [ ] Upload the 19 root CSV datasets (17 object datasets, `links.csv` and `calculation_runs_synthetic.csv`) plus `ontology.json` and `native_ontology_plan.json` to `dragdata/raw`; record each dataset's resource ID and transaction ID. The plan is a local integration contract, not a deployable Ontology definition.
+- [ ] Keep the 34 `native_link_backings/` pair-projection CSVs as supplementary validation artifacts (or place them in a separate validation staging path). They are not extra Ontology object types and are not the datasource configured as the object-backed link.
+- [ ] Clean transforms cast the 17 root object datasets to their declared ontology property types. The 34 pair-projection CSVs are checked separately against `links.csv` and the typed `DependencyBinding` FK properties; they are not separate object-type datasets.
 - [ ] `source_publication_date` stays a string (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`).
 - [ ] Clean-layer checks reject `valid_to < valid_from`, `superseded_at <= system_recorded_at`, unknown `verification_status` values and duplicate primary keys, the same rules as the preflight and the SHACL shapes.
-- [ ] Clean row counts equal the 19 root-dataset counts in section 1. The 34 pair-specific projection CSVs are auxiliary relationship-validation extracts: their combined 835 rows must match `links.csv` exactly, as checked by the local preflight; do not count them as additional graph edges.
+- [ ] Clean row counts equal the 19 root-dataset counts in section 1. The 34 pair-specific projection CSVs contain 835 rows in total and must match `links.csv` exactly, as checked by the local preflight; do not count them as additional graph edges.
 
 ## 3. Ontology
 
