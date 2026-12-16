@@ -46,10 +46,13 @@ def _endpoint_types(expression: str, object_types: set[str]) -> list[str]:
 
 
 def _lower_camel(value: str) -> str:
-    parts = re.findall(r"[A-Za-z0-9]+", value)
+    """Convert snake, kebab, Pascal or camel case to conventional lowerCamelCase."""
+    separated = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", value)
+    separated = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", separated)
+    parts = re.findall(r"[A-Za-z0-9]+", separated)
     if not parts:
         raise ValueError("Cannot build an API name from an empty value")
-    return parts[0].lower() + "".join(part[:1].upper() + part[1:] for part in parts[1:])
+    return parts[0].lower() + "".join(part[:1].upper() + part[1:].lower() for part in parts[1:])
 
 
 def foreign_key_property(side: str, object_type: str) -> str:
