@@ -353,6 +353,24 @@ def _native_adapter_errors(
         for row_number, row in enumerate(backing_rows, start=2):
             if row.get("version_id", "") != row.get("link_row_id", ""):
                 errors.append({"code": "native_link_backing_primary_key_mismatch", "row": row_number})
+            for key_field, type_field in (
+                ("source_version_id", "source_object_type"),
+                ("target_version_id", "target_object_type"),
+            ):
+                endpoint_key = row.get(key_field, "")
+                endpoint_type = row.get(type_field, "")
+                if endpoint_key not in owner:
+                    errors.append({
+                        "code": "native_link_backing_dangling_endpoint",
+                        "endpoint": key_field,
+                        "row": row_number,
+                    })
+                elif owner[endpoint_key] != endpoint_type:
+                    errors.append({
+                        "code": "native_link_backing_endpoint_type_mismatch",
+                        "endpoint": key_field,
+                        "row": row_number,
+                    })
             expected = expected_by_id.get(row.get("link_row_id", ""))
             if expected is None:
                 errors.append({"code": "native_link_backing_row_unknown", "row": row_number})
