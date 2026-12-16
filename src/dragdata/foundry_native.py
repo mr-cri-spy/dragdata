@@ -17,7 +17,7 @@ PLAN_FILENAME = "native_ontology_plan.json"
 BACKING_DIRNAME = "native_link_backings"
 
 LINK_BACKING_COLUMNS = [
-    "link_row_id", "link_version_id", "link_logical_id", "link_type", "relationship",
+    "version_id", "link_row_id", "link_version_id", "link_logical_id", "link_type", "relationship",
     "source_object_type", "source_version_id", "source_logical_id",
     "target_object_type", "target_version_id", "target_logical_id", "tax_year",
     "rule_version", "conditional", "condition", "valid_from", "valid_to",
@@ -85,6 +85,7 @@ def concrete_link_pairs(spec: dict[str, Any]) -> list[dict[str, Any]]:
                     "cardinality": str(link.get("cardinality", "")),
                     "backingDataset": f"{BACKING_DIRNAME}/{api_name}.csv",
                     "backingObjectType": "DependencyBinding",
+                    "backingObjectPrimaryKey": "version_id",
                     "sourceForeignKey": "source_version_id",
                     "targetForeignKey": "target_version_id",
                 })
@@ -203,7 +204,8 @@ def write_native_artifacts(
     pair_counts: dict[str, int] = {}
     for pair in plan["concreteLinkPairs"]:
         selected = [
-            row for row in link_rows
+            {**row, "version_id": row["link_row_id"]}
+            for row in link_rows
             if row.get("link_type") == pair["logicalLinkType"]
             and row.get("source_object_type") == pair["sourceObjectType"]
             and row.get("target_object_type") == pair["targetObjectType"]
