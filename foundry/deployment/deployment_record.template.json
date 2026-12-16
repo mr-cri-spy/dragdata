@@ -1,0 +1,79 @@
+{
+  "recordVersion": 1,
+  "status": "NOT_STARTED_NO_FOUNDRY_TENANT",
+  "classification": "SYNTHETIC_ONLY",
+  "project": {
+    "enrollmentUrl": null,
+    "projectPath": null,
+    "projectRid": null,
+    "ontologyRid": null,
+    "ownerApprovalReference": null
+  },
+  "source": {
+    "repository": "https://github.com/mr-cri-spy/dragdata",
+    "releaseCommit": null,
+    "releaseTag": null,
+    "adapterVersion": null,
+    "exportPreflightStatus": null,
+    "ciRunUrl": null
+  },
+  "datasets": [],
+  "ontology": {
+    "version": null,
+    "objectTypeCountExpected": 17,
+    "logicalLinkTypeCountExpected": 10,
+    "concreteLinkPairCountExpected": 34,
+    "objectBackedLinkCountValidated": 0,
+    "sideLinkCountExpected": 24
+  },
+  "functions": [],
+  "actions": [],
+  "workshop": {
+    "moduleRid": null,
+    "version": null,
+    "acceptedViews": [],
+    "evidenceReferences": []
+  },
+  "osdkApplications": [],
+  "security": {
+    "reviewerGroupsVerified": false,
+    "separationOfDutiesVerified": false,
+    "markingPolicyVerified": false,
+    "resourceRestrictionsVerified": false,
+    "operationRestrictionsVerified": false,
+    "secretManagerReference": null
+  },
+  "approvals": {
+    "approvedBy": null,
+    "approvedAt": null,
+    "reviewer": null,
+    "reviewedAt": null,
+    "legalPrivacyApprovalReference": null
+  },
+  "acceptance": {
+    "lineageMatchesReference": false,
+    "yearComparisonMatchesReference": false,
+    "printedLineResolutionMatchesReference": false,
+    "asOfTimeTravelMatchesReference": false,
+    "missingEvidenceBlocksOutputs": false,
+    "actionsPassRoleAndSodTests": false,
+    "osdkLeastPrivilegeVerified": false,
+    "workshopTwelveViewJourneyPassed": false,
+    "rollbackRehearsed": false
+  },
+  "rollback": {
+    "previousDatasetTransactions": [],
+    "previousOntologyVersion": null,
+    "previousFunctionVersions": [],
+    "previousActionVersions": [],
+    "previousWorkshopVersion": null,
+    "rehearsalEvidenceReference": null
+  },
+  "incidentOrLimitations": [],
+  "notes": [
+    "This is a blank evidence record, not proof that deployment has occurred.",
+    "Never place OAuth tokens, client secrets, private taxpayer data, or document contents in this file.",
+    "Use secret-manager references only; keep all secret material outside Git.",
+    "Only synthetic and IRS-public records may be used in the pilot."
+  ]
+}
