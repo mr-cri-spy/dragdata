@@ -1559,6 +1559,126 @@
           "apiName": "condition",
           "type": "string",
           "description": "Condition associated with the relationship."
+        },
+        {
+          "apiName": "sourceCalculationVersionId",
+          "type": "string",
+          "description": "Foreign key to Calculation.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceCalculationRunVersionId",
+          "type": "string",
+          "description": "Foreign key to CalculationRun.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceDependencyVersionId",
+          "type": "string",
+          "description": "Foreign key to Dependency.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceEvidenceVersionId",
+          "type": "string",
+          "description": "Foreign key to Evidence.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceOutputFieldVersionId",
+          "type": "string",
+          "description": "Foreign key to OutputField.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceReconciliationResultVersionId",
+          "type": "string",
+          "description": "Foreign key to ReconciliationResult.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceRuleParameterVersionId",
+          "type": "string",
+          "description": "Foreign key to RuleParameter.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceRuleVersionVersionId",
+          "type": "string",
+          "description": "Foreign key to RuleVersion.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceSourceDocumentVersionId",
+          "type": "string",
+          "description": "Foreign key to SourceDocument.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceTaxCaseVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxCase.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceTaxConceptVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxConcept.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceTaxDocumentTypeVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxDocumentType.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceTaxFieldVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxField.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceTaxFormVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxForm.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceTaxRuleVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxRule.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "sourceTaxYearVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxYear.version_id for object-backed link source sides that use this endpoint type."
+        },
+        {
+          "apiName": "targetCalculationVersionId",
+          "type": "string",
+          "description": "Foreign key to Calculation.version_id for object-backed link target sides that use this endpoint type."
+        },
+        {
+          "apiName": "targetEvidenceVersionId",
+          "type": "string",
+          "description": "Foreign key to Evidence.version_id for object-backed link target sides that use this endpoint type."
+        },
+        {
+          "apiName": "targetOutputFieldVersionId",
+          "type": "string",
+          "description": "Foreign key to OutputField.version_id for object-backed link target sides that use this endpoint type."
+        },
+        {
+          "apiName": "targetRuleVersionVersionId",
+          "type": "string",
+          "description": "Foreign key to RuleVersion.version_id for object-backed link target sides that use this endpoint type."
+        },
+        {
+          "apiName": "targetSourceDocumentVersionId",
+          "type": "string",
+          "description": "Foreign key to SourceDocument.version_id for object-backed link target sides that use this endpoint type."
+        },
+        {
+          "apiName": "targetTaxFieldVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxField.version_id for object-backed link target sides that use this endpoint type."
+        },
+        {
+          "apiName": "targetTaxRuleVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxRule.version_id for object-backed link target sides that use this endpoint type."
+        },
+        {
+          "apiName": "targetTaxYearVersionId",
+          "type": "string",
+          "description": "Foreign key to TaxYear.version_id for object-backed link target sides that use this endpoint type."
         }
       ]
     }
