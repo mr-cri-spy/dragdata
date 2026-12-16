@@ -135,7 +135,7 @@ def walkthrough(base: str) -> None:
     step("15. Foundry ontology is a specification, not a deployment", base, "/v2/foundry/ontology",
          lambda p: {"status": p["status"], "object_types": len(p["objectTypes"]),
                     "link_types": len(p["linkTypes"])},
-         lambda s, p: s == 200 and p["status"].startswith("SPECIFICATION") and len(p["objectTypes"]) == 16)
+         lambda s, p: s == 200 and p["status"].startswith("SPECIFICATION") and len(p["objectTypes"]) == 17)
     step("Negative: tracing an unknown output is refused", base,
          "/v2/trace/evidence?output_field=out:1040:not-a-field", lambda p: p, lambda s, p: s == 404, EVIDENCE)
     step("Negative: a mistyped evidence id is refused", base, "/v2/calculate/synthetic?drop=src:typo",
