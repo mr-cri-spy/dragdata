@@ -9,8 +9,8 @@ def test_preflight_blocks_incomplete_ontology_backing_datasets(tmp_path):
     assert report["status"] == "READY_FOR_REVIEW"
     assert not any(error["code"] == "missing_backing_dataset" for error in report["errors"])
     assert not any(error["code"] == "missing_required_columns" for error in report["errors"])
-    assert report["counts"]["object_types_declared"] == 16
-    assert report["counts"]["object_datasets_present"] == 16
+    assert report["counts"]["object_types_declared"] == 17
+    assert report["counts"]["object_datasets_present"] == 17
 
 
 def test_preflight_detects_missing_links_dataset(tmp_path):

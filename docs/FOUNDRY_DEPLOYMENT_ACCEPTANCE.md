@@ -27,29 +27,30 @@ diff -r /tmp/dragdata-foundry foundry/datasets      # must print nothing
 
 | Dataset | Rows | Dataset | Rows |
 |---|---:|---|---:|
-| `objects_Calculation` | 107 | `objects_SourceDocument` | 12 |
-| `objects_CalculationRun` | 111 | `objects_TaxCase` | 2 |
-| `objects_Dependency` | 835 | `objects_TaxConcept` | 7 |
-| `objects_Evidence` | 63 | `objects_TaxDocumentType` | 5 |
-| `objects_OutputField` | 113 | `objects_TaxField` | 7 |
-| `objects_ReconciliationResult` | 2 | `objects_TaxForm` | 8 |
-| `objects_RuleParameter` | 14 | `objects_TaxRule` | 3 |
-| `objects_RuleVersion` | 107 | `objects_TaxYear` | 2 |
-| `links` | 835 | `calculation_runs_synthetic` | 111 |
-
+| `objects_Calculation` | 107 | `objects_CalculationRun` | 111 |
+| `objects_Dependency` | 835 | `objects_DependencyBinding` | 835 |
+| `objects_Evidence` | 63 | `objects_OutputField` | 113 |
+| `objects_ReconciliationResult` | 2 | `objects_RuleParameter` | 14 |
+| `objects_RuleVersion` | 107 | `objects_SourceDocument` | 12 |
+| `objects_TaxCase` | 2 | `objects_TaxConcept` | 7 |
+| `objects_TaxDocumentType` | 5 | `objects_TaxField` | 7 |
+| `objects_TaxForm` | 8 | `objects_TaxRule` | 3 |
+| `objects_TaxYear` | 2 | `links` | 835 |
+| `calculation_runs_synthetic` | 111 |  |  |
 ## 2. Raw and clean datasets
 
-- [ ] Upload the 18 CSV files (16 object datasets, `links.csv` and `calculation_runs_synthetic.csv`) and `ontology.json` to `dragdata/raw`; record each dataset's resource ID and transaction ID.
-- [ ] Clean transform casts every column to its ontology type. Expected result: no nulls introduced by casting, because the preflight already parsed every typed cell.
+- [ ] Upload the 19 root CSV datasets (17 object datasets, `links.csv` and `calculation_runs_synthetic.csv`) plus `ontology.json` and `native_ontology_plan.json` to `dragdata/raw`; record each dataset's resource ID and transaction ID. The plan is a local integration contract, not a deployable Ontology definition.
+- [ ] Keep the 34 `native_link_backings/` pair-projection CSVs as supplementary validation artifacts (or place them in a separate validation staging path). They are not extra Ontology object types and are not the datasource configured as the object-backed link.
+- [ ] Clean transforms cast the 17 root object datasets to their declared ontology property types. The 34 pair-projection CSVs are checked separately against `links.csv` and the typed `DependencyBinding` FK properties; they are not separate object-type datasets.
 - [ ] `source_publication_date` stays a string (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`).
 - [ ] Clean-layer checks reject `valid_to < valid_from`, `superseded_at <= system_recorded_at`, unknown `verification_status` values and duplicate primary keys, the same rules as the preflight and the SHACL shapes.
-- [ ] Clean row counts equal the raw row counts in section 1.
+- [ ] Clean row counts equal the 19 root-dataset counts in section 1. The 34 pair-specific projection CSVs contain 835 rows in total and must match `links.csv` exactly, as checked by the local preflight; do not count them as additional graph edges.
 
 ## 3. Ontology
 
-- [ ] 16 object types, each keyed on `version_id` with title `label`, backed by its clean dataset.
-- [ ] 10 link types created from `links` with the declared direction: `CONTAINS_FIELD`, `MAPS_TO`, `DEPENDS_ON`, `CALCULATED_BY`, `GOVERNED_BY`, `VALID_FOR`, `DERIVED_FROM`, `SUPPORTED_BY`, `EVIDENCED_BY`, `RECONCILED_AGAINST`. Every link endpoint resolves to an object version key.
-- [ ] The `Dependency` object type carries each arc's valid time, system time and provenance.
+- [ ] 17 object types, each keyed on `version_id` with title `label`, backed by its clean dataset: the 16 tax-domain types plus the internal `DependencyBinding` relationship-backing type. `DependencyBinding` is an implementation object, not a new tax-domain concept.
+- [ ] Expand the 10 logical relationship types (`CONTAINS_FIELD`, `MAPS_TO`, `DEPENDS_ON`, `CALCULATED_BY`, `GOVERNED_BY`, `VALID_FOR`, `DERIVED_FROM`, `SUPPORTED_BY`, `EVIDENCED_BY`, `RECONCILED_AGAINST`) into the 34 concrete source/target object-type pairs in `native_ontology_plan.json`. For each pair, use the type-specific source and target FK properties on `DependencyBinding` to create the two required many-to-one side links, then configure the object-backed link through that intermediary object. Treat the 34 `native_link_backings/` files as per-pair validation projections; the backing object dataset is `objects_DependencyBinding.csv`.
+- [ ] The `Dependency` object type carries the logical arc version's valid time, system time and provenance; each `DependencyBinding` row identifies the resolved source/target object versions for one relationship binding.
 - [ ] Every object view and link traversal filters by valid-time coverage and the as-of instant, as documented in `docs/FOUNDRY_ARCHITECTURE.md`, not by the `tax_year` column.
 
 ## 4. Functions, actions and Workshop
