@@ -1,6 +1,6 @@
 # Palantir Foundry Architecture
 
-## Status: specification + export artifacts. **Not deployed.**
+## Status: offline adapter + native integration contracts. **Not deployed.**
 
 No Foundry tenant is available to this project. The only Palantir item in the project mailbox is an *AIP Now* access request confirmation (26 Nov 2026), and it is still pending. Nothing here was run in Foundry, and no local graph is presented as a deployed Foundry ontology.
 
@@ -12,16 +12,20 @@ No Foundry tenant is available to this project. The only Palantir item in the pr
 
 No subscription has been purchased. That needs approval.
 
-The checked-in `ontology.json` is a DragData manifest, not a directly deployable Foundry Ontology definition. In particular, logical endpoint unions and wildcards must be expanded to concrete native link types, and action-role intent must be translated into tenant permissions/submission criteria. The detailed, current gap-closure plan is [FOUNDRY_NATIVE_READINESS_2026-12-16.md](FOUNDRY_NATIVE_READINESS_2026-12-16.md).
+The checked-in `ontology.json` is a DragData manifest, not a directly deployable Foundry Ontology definition. In particular, logical endpoint unions and wildcards must be expanded to concrete native link types, and action-role intent must be translated into tenant permissions/submission criteria. The detailed gap-closure plan is [FOUNDRY_NATIVE_READINESS_2026-12-16.md](FOUNDRY_NATIVE_READINESS_2026-12-16.md). See also the [action governance](FOUNDRY_ACTION_GOVERNANCE.md), [OSDK contract](FOUNDRY_OSDK_APPLICATION_CONTRACT.md), [Workshop acceptance](FOUNDRY_WORKSHOP_ACCEPTANCE.md) and [SuperRepo bootstrap](FOUNDRY_SUPERREPO_BOOTSTRAP.md) documents.
 
 > **2026-12-13 correction:** the committed `foundry/datasets/ontology.json` had fallen behind the source specification, so preflight on the committed folder returned `BLOCKED` (39 `invalid_verification_status` errors) while CI, which validates a fresh export, stayed green. The folder is regenerated and a test now checks it.
+
+## Current offline adapter status (16 December 2026)
+
+The native relationship adapter is now merged. The export includes 17 object datasets, 835 DependencyBinding rows, 24 type-specific endpoint FK properties, 34 concrete endpoint-type pairs and 34 pair-specific validation projections. These remain local build/validation artifacts; no Foundry tenant has been configured or accepted. The new governance, OSDK, Workshop and SuperRepo documents specify the next tenant work.
 
 ## What is ready
 
 | Artifact | Location | Produced by |
 |---|---|---|
-| Ontology spec: 16 object types, 10 link types, 5 actions with typed parameters and roles, 4 functions, 12 Workshop views | `src/dragdata/foundry/ontology.json` (`GET /v2/foundry/ontology`) | hand-authored, tested |
-| Backing datasets (generated): all 16 ontology-declared object datasets, `objects_Dependency.csv`, `objects_CalculationRun.csv`, `links.csv`, plus raw `calculation_runs_synthetic.csv` | `foundry/datasets/` | `python -m dragdata.foundry_export --out foundry/datasets` (full rebuild each run; checked-in generated object CSV parity is covered by tests) |
+| Ontology manifest: 17 object types (16 tax-domain types plus internal DependencyBinding), 10 logical link types expanded into 34 concrete pairs, 5 actions with typed parameters and roles, 4 functions, 12 Workshop views | `src/dragdata/foundry/ontology.json` (`GET /v2/foundry/ontology`) | hand-authored, tested |
+| Backing datasets (generated): all 17 ontology-declared object datasets, `objects_Dependency.csv`, `objects_CalculationRun.csv`, `links.csv`, plus raw `calculation_runs_synthetic.csv` | `foundry/datasets/` | `python -m dragdata.foundry_export --out foundry/datasets` (full rebuild each run; checked-in generated object CSV parity is covered by tests) |
 | Supplemental backing datasets added for `TaxCase`, `TaxForm`, `TaxDocumentType`, `SourceDocument`, `TaxConcept`, `ReconciliationResult` and `TaxRule` | `foundry/datasets/objects_*.csv` | deterministic synthetic/public seed rows in the exporter; `ReconciliationResult` rows remain `NOT_RUN` / `not_evaluated` examples |
 
 All exported rows are **synthetic or IRS-public**. Real-package reconciliation stays local; at most its `ReconciliationResult` statuses (check id + PASS/REVIEW) could be imported.
@@ -62,13 +66,13 @@ AND system_recorded_at <= as_of AND (superseded_at IS NULL OR as_of < superseded
 
 This is the same rule as `TemporalKnowledgeGraph.snapshot()`, and gives append-only history inside Foundry without needing time-travel on the dataset itself.
 
-Foundry supports both ordinary foreign-key/join-table links and **object-backed link types**. Object-backed links use an intermediary object to store metadata about the relationship and can expose that metadata in Object Explorer, Vertex and Workshop. DragData already exports `objects_Dependency.csv` and `links.csv`, but this is not yet a tenant-validated object-backed relationship: `objects_Dependency.csv` has one row per arc version with logical endpoint IDs, while exact endpoint-version pairs are in `links.csv`. The native adapter should add a version-resolved dependency projection (one row per arc-version/source-version/target-version) with exact foreign keys, then configure the projection as the backing object and create the two endpoint-to-backing-object links required by Foundry. Keep `links.csv` as a generic join-table fallback and parity check. This pattern must be validated in a real tenant before claiming native object-backed temporal links. See [the Foundry native-readiness plan](FOUNDRY_NATIVE_READINESS_2026-12-16.md).
+Foundry supports both ordinary foreign-key/join-table links and **object-backed link types**. Object-backed links use an intermediary object to store metadata about the relationship and can expose that metadata in Object Explorer, Vertex and Workshop. DragData already exports `objects_Dependency.csv` and `links.csv`, but this is not yet a tenant-validated object-backed relationship: `objects_Dependency.csv` has one row per arc version with logical endpoint IDs, while exact endpoint-version pairs are in `links.csv`. The native adapter now exports a version-resolved DependencyBinding object per arc-version/source-version/target-version combination (one row per arc-version/source-version/target-version) with exact foreign keys, then configure the projection as the backing object and create the two endpoint-to-backing-object links required by Foundry. Keep `links.csv` as a generic join-table fallback and parity check. This pattern must be validated in a real tenant before claiming native object-backed temporal links. See [the Foundry native-readiness plan](FOUNDRY_NATIVE_READINESS_2026-12-16.md).
 
 ## Pipeline
 
 1. **Raw.** Upload `foundry/datasets/*.csv` (synthetic) to a Project folder `dragdata/raw`.
 2. **Clean** (Pipeline Builder or a Python transform). Cast the exported columns listed above; derive any ontology property that is not exported; check `valid_to >= valid_from`; reject rows whose `verification_status` is not in the allowed set. These are the same constraints as the SHACL shapes.
-3. **Ontology.** Back each object type with its clean dataset, key it on `version_id`, and create the link types from `Dependency`.
+3. **Ontology.** Back all 17 object types, including the internal DependencyBinding intermediary, with their clean datasets, key it on `version_id`, and create the link types from `Dependency`.
 4. **Functions.** These can be TypeScript Functions on Objects or an external service via OSDK.
    - `lineage(logicalId, taxYear, direction, asOf)`.
    - `compareYears(logicalId, years)`: returns `arc_added`, `arc_removed`, `rule_changed`, `layout_changed`, `unchanged` and `node_property_changed`.
