@@ -16,8 +16,10 @@ not the wall clock. Rebuilding an unchanged catalog therefore gives byte-identic
 files. Pass ``--as-of`` to evaluate the runs at another knowledge time.
 
 Datasets produced: one ``objects_<Type>.csv`` per object type that has catalog
-rows, ``objects_Dependency.csv`` (reified arcs), ``links.csv`` (endpoints
-resolved to object version keys), ``objects_CalculationRun.csv`` and the raw
+rows, ``objects_Dependency.csv`` (reified arcs), ``objects_DependencyBinding.csv``
+(intermediary relationship objects with typed endpoint FKs), ``links.csv``
+(endpoints resolved to object version keys), 34 pair-specific projection CSVs,
+``native_ontology_plan.json``, ``objects_CalculationRun.csv`` and the raw
 ``calculation_runs_synthetic.csv``, plus ``ontology.json``.
 """
 from __future__ import annotations
@@ -362,7 +364,7 @@ def export(out_dir: Path, as_of: datetime | None = None) -> dict[str, int]:
     _write(out_dir / "objects_DependencyBinding.csv", bindings)
     counts["objects_DependencyBinding"] = len(bindings)
     pair_counts = write_native_artifacts(out_dir, ontology_spec(), links)
-    counts["native_link_backing_datasets"] = len(pair_counts)
+    counts["native_link_projection_datasets"] = len(pair_counts)
     _write(out_dir / "calculation_runs_synthetic.csv", runs)
     counts["calculation_runs_synthetic"] = len(runs)
     run_objs = calculation_run_objects(runs)
