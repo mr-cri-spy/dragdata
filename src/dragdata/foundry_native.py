@@ -186,16 +186,14 @@ def build_native_ontology_plan(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def dependency_binding_rows(link_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Reify each edge/version pair with typed foreign keys to its endpoint object types."""
-    source_fields = {
-        foreign_key_property("source", str(link["source_object_type"]))
-        for link in link_rows
-    }
-    target_fields = {
-        foreign_key_property("target", str(link["target_object_type"]))
-        for link in link_rows
-    }
+def dependency_binding_rows(
+    link_rows: list[dict[str, Any]],
+    spec: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Reify each edge/version pair with every typed FK declared for the manifest."""
+    pairs = concrete_link_pairs(spec)
+    source_fields = {pair["sourceForeignKey"] for pair in pairs}
+    target_fields = {pair["targetForeignKey"] for pair in pairs}
     rows: list[dict[str, Any]] = []
     for link in link_rows:
         row = {
