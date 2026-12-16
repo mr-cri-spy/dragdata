@@ -162,6 +162,7 @@
     {
       "apiName": "containsFIELDTaxDocumentTypeToOutputField",
       "backingDataset": "native_link_backings/containsFIELDTaxDocumentTypeToOutputField.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "ONE_TO_MANY",
       "logicalLinkType": "CONTAINS_FIELD",
@@ -173,6 +174,7 @@
     {
       "apiName": "containsFIELDTaxDocumentTypeToTaxField",
       "backingDataset": "native_link_backings/containsFIELDTaxDocumentTypeToTaxField.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "ONE_TO_MANY",
       "logicalLinkType": "CONTAINS_FIELD",
@@ -184,6 +186,7 @@
     {
       "apiName": "containsFIELDTaxFormToOutputField",
       "backingDataset": "native_link_backings/containsFIELDTaxFormToOutputField.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "ONE_TO_MANY",
       "logicalLinkType": "CONTAINS_FIELD",
@@ -195,6 +198,7 @@
     {
       "apiName": "containsFIELDTaxFormToTaxField",
       "backingDataset": "native_link_backings/containsFIELDTaxFormToTaxField.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "ONE_TO_MANY",
       "logicalLinkType": "CONTAINS_FIELD",
@@ -206,6 +210,7 @@
     {
       "apiName": "mapsTOOutputFieldToOutputField",
       "backingDataset": "native_link_backings/mapsTOOutputFieldToOutputField.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "MAPS_TO",
@@ -217,6 +222,7 @@
     {
       "apiName": "mapsTOTaxFieldToOutputField",
       "backingDataset": "native_link_backings/mapsTOTaxFieldToOutputField.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "MAPS_TO",
@@ -228,6 +234,7 @@
     {
       "apiName": "dependsONEvidenceToCalculation",
       "backingDataset": "native_link_backings/dependsONEvidenceToCalculation.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "DEPENDS_ON",
@@ -239,6 +246,7 @@
     {
       "apiName": "dependsONOutputFieldToCalculation",
       "backingDataset": "native_link_backings/dependsONOutputFieldToCalculation.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "DEPENDS_ON",
@@ -250,6 +258,7 @@
     {
       "apiName": "dependsONRuleParameterToCalculation",
       "backingDataset": "native_link_backings/dependsONRuleParameterToCalculation.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "DEPENDS_ON",
@@ -261,6 +270,7 @@
     {
       "apiName": "dependsONTaxFieldToCalculation",
       "backingDataset": "native_link_backings/dependsONTaxFieldToCalculation.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "DEPENDS_ON",
@@ -272,6 +282,7 @@
     {
       "apiName": "calculatedBYCalculationToOutputField",
       "backingDataset": "native_link_backings/calculatedBYCalculationToOutputField.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_ONE",
       "logicalLinkType": "CALCULATED_BY",
@@ -283,6 +294,7 @@
     {
       "apiName": "governedBYCalculationToRuleVersion",
       "backingDataset": "native_link_backings/governedBYCalculationToRuleVersion.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_ONE",
       "logicalLinkType": "GOVERNED_BY",
@@ -294,6 +306,7 @@
     {
       "apiName": "governedBYCalculationToTaxRule",
       "backingDataset": "native_link_backings/governedBYCalculationToTaxRule.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_ONE",
       "logicalLinkType": "GOVERNED_BY",
@@ -305,6 +318,7 @@
     {
       "apiName": "validFORCalculationToTaxYear",
       "backingDataset": "native_link_backings/validFORCalculationToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -316,6 +330,7 @@
     {
       "apiName": "validFORCalculationRunToTaxYear",
       "backingDataset": "native_link_backings/validFORCalculationRunToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -327,6 +342,7 @@
     {
       "apiName": "validFORDependencyToTaxYear",
       "backingDataset": "native_link_backings/validFORDependencyToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -338,6 +354,7 @@
     {
       "apiName": "validFOREvidenceToTaxYear",
       "backingDataset": "native_link_backings/validFOREvidenceToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -349,6 +366,7 @@
     {
       "apiName": "validFOROutputFieldToTaxYear",
       "backingDataset": "native_link_backings/validFOROutputFieldToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -360,6 +378,7 @@
     {
       "apiName": "validFORReconciliationResultToTaxYear",
       "backingDataset": "native_link_backings/validFORReconciliationResultToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -371,6 +390,7 @@
     {
       "apiName": "validFORRuleParameterToTaxYear",
       "backingDataset": "native_link_backings/validFORRuleParameterToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -382,6 +402,7 @@
     {
       "apiName": "validFORRuleVersionToTaxYear",
       "backingDataset": "native_link_backings/validFORRuleVersionToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -393,6 +414,7 @@
     {
       "apiName": "validFORSourceDocumentToTaxYear",
       "backingDataset": "native_link_backings/validFORSourceDocumentToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -404,6 +426,7 @@
     {
       "apiName": "validFORTaxCaseToTaxYear",
       "backingDataset": "native_link_backings/validFORTaxCaseToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -415,6 +438,7 @@
     {
       "apiName": "validFORTaxConceptToTaxYear",
       "backingDataset": "native_link_backings/validFORTaxConceptToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -426,6 +450,7 @@
     {
       "apiName": "validFORTaxDocumentTypeToTaxYear",
       "backingDataset": "native_link_backings/validFORTaxDocumentTypeToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -437,6 +462,7 @@
     {
       "apiName": "validFORTaxFieldToTaxYear",
       "backingDataset": "native_link_backings/validFORTaxFieldToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -448,6 +474,7 @@
     {
       "apiName": "validFORTaxFormToTaxYear",
       "backingDataset": "native_link_backings/validFORTaxFormToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -459,6 +486,7 @@
     {
       "apiName": "validFORTaxRuleToTaxYear",
       "backingDataset": "native_link_backings/validFORTaxRuleToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -470,6 +498,7 @@
     {
       "apiName": "validFORTaxYearToTaxYear",
       "backingDataset": "native_link_backings/validFORTaxYearToTaxYear.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "VALID_FOR",
@@ -481,6 +510,7 @@
     {
       "apiName": "derivedFROMCalculationRunToSourceDocument",
       "backingDataset": "native_link_backings/derivedFROMCalculationRunToSourceDocument.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "DERIVED_FROM",
@@ -492,6 +522,7 @@
     {
       "apiName": "supportedBYCalculationRunToEvidence",
       "backingDataset": "native_link_backings/supportedBYCalculationRunToEvidence.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "SUPPORTED_BY",
@@ -503,6 +534,7 @@
     {
       "apiName": "supportedBYOutputFieldToEvidence",
       "backingDataset": "native_link_backings/supportedBYOutputFieldToEvidence.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "SUPPORTED_BY",
@@ -514,6 +546,7 @@
     {
       "apiName": "evidencedBYEvidenceToSourceDocument",
       "backingDataset": "native_link_backings/evidencedBYEvidenceToSourceDocument.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "EVIDENCED_BY",
@@ -525,6 +558,7 @@
     {
       "apiName": "reconciledAGAINSTReconciliationResultToOutputField",
       "backingDataset": "native_link_backings/reconciledAGAINSTReconciliationResultToOutputField.csv",
+      "backingObjectPrimaryKey": "version_id",
       "backingObjectType": "DependencyBinding",
       "cardinality": "MANY_TO_MANY",
       "logicalLinkType": "RECONCILED_AGAINST",
