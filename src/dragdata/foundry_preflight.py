@@ -248,6 +248,8 @@ def _native_adapter_errors(
             if binding is None:
                 errors.append({"code": "dependency_binding_missing_link", "row": row_number})
                 continue
+            if row.get("version_id", "") != row.get("link_row_id", ""):
+                errors.append({"code": "native_link_backing_primary_key_mismatch", "row": row_number})
             for field in (
                 "link_version_id", "link_logical_id", "link_type",
                 "source_object_type", "source_version_id", "target_object_type",
@@ -301,7 +303,7 @@ def _native_adapter_errors(
 
     pair_fields = (
         "apiName", "logicalLinkType", "sourceObjectType", "targetObjectType",
-        "backingDataset", "backingObjectType", "sourceForeignKey",
+        "backingDataset", "backingObjectType", "backingObjectPrimaryKey", "sourceForeignKey",
         "targetForeignKey", "cardinality",
     )
     expected_keys = {
@@ -336,7 +338,7 @@ def _native_adapter_errors(
             continue
         backing_headers, backing_rows = _read_csv(backing_path)
         counts["native_link_backing_rows"] += len(backing_rows)
-        missing_columns = sorted(set(LINK_COLUMNS) - set(backing_headers))
+        missing_columns = sorted((set(LINK_COLUMNS) | {"version_id"}) - set(backing_headers))
         if missing_columns:
             errors.append({"code": "native_link_backing_missing_columns", "columns": missing_columns})
         expected_rows = [
