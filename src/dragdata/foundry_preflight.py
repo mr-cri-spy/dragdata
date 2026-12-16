@@ -355,10 +355,16 @@ def _native_adapter_errors(
     actual_keys: set[tuple[str, ...]] = set()
     used_projections: set[str] = set()
     for pair in pairs:
-        if not isinstance(pair, dict) or any(
-            not isinstance(pair.get(field), str) or not pair.get(field).strip()
-            for field in pair_fields
-        ):
+        if not isinstance(pair, dict):
+            errors.append({"code": "native_link_pair_invalid"})
+            continue
+        invalid_pair = False
+        for field in pair_fields:
+            value = pair.get(field)
+            if not isinstance(value, str) or not value.strip():
+                invalid_pair = True
+                break
+        if invalid_pair:
             errors.append({"code": "native_link_pair_invalid"})
             continue
         actual_keys.add(tuple(pair[field] for field in pair_fields))
