@@ -22,7 +22,7 @@ The recommended target is:
 | Asset | Current state | What the state means |
 |---|---|---|
 | Object types | 16 in `ontology.json` | A local schema specification, not deployed object types |
-| Link types | 10 in the manifest | Includes shorthand unions such as `TaxForm|TaxDocumentType` and a wildcard `*`; not yet expanded into concrete Foundry endpoint pairs |
+| Link types | 10 in the manifest | Includes shorthand unions such as `TaxForm\\|TaxDocumentType` and a wildcard `*`; not yet expanded into concrete Foundry endpoint pairs |
 | Actions | 5 in the manifest | Typed parameters, logical roles and textual submission criteria; not tenant permission configuration |
 | Functions | 4 contracts | Function signatures; no Foundry function deployment or OSDK binding has been generated in a tenant |
 | Workshop | 12 proposed views | View inventory only; no Workshop application has been built or accepted |
@@ -201,7 +201,7 @@ These activities require an authorised Foundry enrollment and a project-level pe
 4. Configure object types, properties, primary/title keys, cardinalities, ordinary links and object-backed links.
 5. Confirm Foundry indexing, property types, primary-key uniqueness and exact version-key relationships.
 6. Generate an OSDK for the selected Ontology resources and configure OAuth/resource restrictions.
-7. Configure action permissions, user/group submission criteria, read/write authorization and markings.
+7. Configure action permissions, user/group submission criteria and markings. Configure read/write authorizations only if that optional beta feature is enabled in the target enrollment.
 8. Build the Workshop views and exercise every read/write workflow.
 9. Test rollback and repeat deployment in the same enrollment.
 10. Record screenshots, object/link counts, build IDs, action audit events, access tests and any tenant-specific limitations.
