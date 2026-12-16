@@ -36,6 +36,10 @@ def test_dependency_binding_has_one_row_per_resolved_arc_endpoint_pair(tmp_path)
         assert binding["source_version_id"] == link["source_version_id"]
         assert binding["target_object_type"] == link["target_object_type"]
         assert binding["target_version_id"] == link["target_version_id"]
+        source_fk = f"source{link['source_object_type']}VersionId"
+        target_fk = f"target{link['target_object_type']}VersionId"
+        assert binding[source_fk] == link["source_version_id"]
+        assert binding[target_fk] == link["target_version_id"]
         assert binding["valid_from"] == link["valid_from"]
         assert binding["system_recorded_at"] == link["system_recorded_at"]
 
@@ -51,6 +55,9 @@ def test_native_plan_expands_every_shorthand_endpoint_and_is_not_deployed(tmp_pa
     assert pairs
     assert len({pair["apiName"] for pair in pairs}) == len(pairs)
     assert len({pair["projectionDataset"] for pair in pairs}) == len(pairs)
+    assert plan["relationshipBacking"]["backingDataset"] == "objects_DependencyBinding"
+    assert plan["relationshipBacking"]["sourceSideLinks"]
+    assert plan["relationshipBacking"]["targetSideLinks"]
     for pair in pairs:
         assert "|" not in pair["sourceObjectType"]
         assert "|" not in pair["targetObjectType"]
