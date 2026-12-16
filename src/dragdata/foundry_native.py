@@ -52,6 +52,13 @@ def _lower_camel(value: str) -> str:
     return parts[0].lower() + "".join(part[:1].upper() + part[1:] for part in parts[1:])
 
 
+def foreign_key_property(side: str, object_type: str) -> str:
+    """Return a type-specific FK property on the DependencyBinding backing object."""
+    if side not in {"source", "target"}:
+        raise ValueError("Foreign-key side must be source or target")
+    return f"{side}{object_type}VersionId"
+
+
 def concrete_link_pairs(spec: dict[str, Any]) -> list[dict[str, Any]]:
     """Expand union/wildcard link endpoints into deterministic type pairs."""
     declared = {
@@ -83,11 +90,16 @@ def concrete_link_pairs(spec: dict[str, Any]) -> list[dict[str, Any]]:
                     "sourceObjectType": source,
                     "targetObjectType": target,
                     "cardinality": str(link.get("cardinality", "")),
-                    "backingDataset": f"{BACKING_DIRNAME}/{api_name}.csv",
+                    "backingDataset": "objects_DependencyBinding",
+                    "projectionDataset": f"{BACKING_DIRNAME}/{api_name}.csv",
                     "backingObjectType": "DependencyBinding",
                     "backingObjectPrimaryKey": "version_id",
-                    "sourceForeignKey": "source_version_id",
-                    "targetForeignKey": "target_version_id",
+                    "sourceForeignKey": foreign_key_property("source", source),
+                    "sourcePrimaryKey": "version_id",
+                    "targetForeignKey": foreign_key_property("target", target),
+                    "targetPrimaryKey": "version_id",
+                    "sourceSideLinkApiName": _lower_camel(f"source{source}DependencyBinding"),
+                    "targetSideLinkApiName": _lower_camel(f"target{target}DependencyBinding"),
                 })
     return pairs
 
@@ -117,12 +129,18 @@ def build_native_ontology_plan(spec: dict[str, Any]) -> dict[str, Any]:
         ],
         "relationshipBacking": {
             "objectType": "DependencyBinding",
+            "backingDataset": "objects_DependencyBinding",
             "primaryKey": "version_id",
-            "sourceForeignKey": "source_version_id",
-            "targetForeignKey": "target_version_id",
+            "sourceForeignKeyProperties": sorted({
+                pair["sourceForeignKey"] for pair in pairs
+            }),
+            "targetForeignKeyProperties": sorted({
+                pair["targetForeignKey"] for pair in pairs
+            }),
             "purpose": (
-                "One immutable object per resolved arc-version/source-version/"
-                "target-version binding, preserving temporal and provenance metadata."
+                "One immutable intermediary object per resolved arc-version/source-version/"
+                "target-version binding. Type-specific source/target FK properties support "
+                "the two many-to-one side links required by Foundry object-backed links."
             ),
         },
         "concreteLinkPairs": pairs,
@@ -147,10 +165,18 @@ def build_native_ontology_plan(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def dependency_binding_rows(link_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Reify each resolved arc/version pair as a version-addressable backing object."""
+    """Reify each edge/version pair with typed foreign keys to its endpoint object types."""
+    source_fields = {
+        foreign_key_property("source", str(link["source_object_type"]))
+        for link in link_rows
+    }
+    target_fields = {
+        foreign_key_property("target", str(link["target_object_type"]))
+        for link in link_rows
+    }
     rows: list[dict[str, Any]] = []
     for link in link_rows:
-        rows.append({
+        row = {
             "version_id": link["link_row_id"],
             "logical_id": link["link_logical_id"],
             "label": (
@@ -185,7 +211,12 @@ def dependency_binding_rows(link_rows: list[dict[str, Any]]) -> list[dict[str, A
             "rule_version": link.get("rule_version", ""),
             "conditional": bool(link.get("conditional", False)),
             "condition": link.get("condition", ""),
-        })
+        }
+        for field in sorted(source_fields | target_fields):
+            row[field] = ""
+        row[foreign_key_property("source", str(link["source_object_type"]))] = link["source_version_id"]
+        row[foreign_key_property("target", str(link["target_object_type"]))] = link["target_version_id"]
+        rows.append(row)
     return rows
 
 
@@ -203,17 +234,28 @@ def write_native_artifacts(
 
     pair_counts: dict[str, int] = {}
     for pair in plan["concreteLinkPairs"]:
-        selected = [
-            {**row, "version_id": row["link_row_id"]}
-            for row in link_rows
-            if row.get("link_type") == pair["logicalLinkType"]
-            and row.get("source_object_type") == pair["sourceObjectType"]
-            and row.get("target_object_type") == pair["targetObjectType"]
-        ]
-        path = out_dir / pair["backingDataset"]
+        selected = []
+        for row in link_rows:
+            if (
+                row.get("link_type") == pair["logicalLinkType"]
+                and row.get("source_object_type") == pair["sourceObjectType"]
+                and row.get("target_object_type") == pair["targetObjectType"]
+            ):
+                selected.append({
+                    **row,
+                    "version_id": row["link_row_id"],
+                    pair["sourceForeignKey"]: row["source_version_id"],
+                    pair["targetForeignKey"]: row["target_version_id"],
+                })
+        path = out_dir / pair["projectionDataset"]
         path.parent.mkdir(parents=True, exist_ok=True)
+        fieldnames = [
+            *LINK_BACKING_COLUMNS,
+            pair["sourceForeignKey"],
+            pair["targetForeignKey"],
+        ]
         with path.open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=LINK_BACKING_COLUMNS, lineterminator="\r\n")
+            writer = csv.DictWriter(handle, fieldnames=fieldnames, lineterminator="\r\n")
             writer.writeheader()
             writer.writerows(selected)
         pair_counts[pair["apiName"]] = len(selected)
