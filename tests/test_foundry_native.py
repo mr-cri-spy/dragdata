@@ -226,3 +226,46 @@ def test_native_plan_uses_conventional_side_link_api_names(tmp_path):
     assert "targetTaxYearDependencyBinding" in target_names
     assert all(name[0].islower() for name in source_names | target_names)
     assert all(not name.islower() for name in source_names | target_names)
+
+
+def test_checked_in_native_projection_inventory_matches_the_plan():
+    from pathlib import Path
+
+    root = Path(__file__).parents[1] / "foundry" / "datasets"
+    plan = json.loads((root / PLAN_FILENAME).read_text(encoding="utf-8"))
+    expected = {
+        pair["projectionDataset"]
+        for pair in plan["concreteLinkPairs"]
+    }
+    actual = {
+        path.relative_to(root).as_posix()
+        for path in (root / "native_link_backings").glob("*.csv")
+    }
+
+    assert len(expected) == 34
+    assert actual == expected
+
+    for pair in plan["concreteLinkPairs"]:
+        rows = read_rows(root / pair["projectionDataset"])
+        assert all(row["version_id"] == row["link_row_id"] for row in rows)
+        assert all(
+            row[pair["sourceForeignKey"]] == row["source_version_id"]
+            and row[pair["targetForeignKey"]] == row["target_version_id"]
+            for row in rows
+        )
+
+
+def test_checked_in_native_plan_uses_lower_camel_side_link_names():
+    from pathlib import Path
+
+    root = Path(__file__).parents[1] / "foundry" / "datasets"
+    plan = json.loads((root / PLAN_FILENAME).read_text(encoding="utf-8"))
+    sides = [
+        *plan["relationshipBacking"]["sourceSideLinks"],
+        *plan["relationshipBacking"]["targetSideLinks"],
+    ]
+
+    assert len(plan["relationshipBacking"]["sourceSideLinks"]) == 16
+    assert len(plan["relationshipBacking"]["targetSideLinks"]) == 8
+    assert all(side["apiName"][0].islower() for side in sides)
+    assert all(any(ch.isupper() for ch in side["apiName"][1:]) for side in sides)
