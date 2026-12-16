@@ -50,16 +50,25 @@ def test_native_plan_expands_every_shorthand_endpoint_and_is_not_deployed(tmp_pa
     assert plan["deployment"]["ontologyAsCodeGenerated"] is False
     assert pairs
     assert len({pair["apiName"] for pair in pairs}) == len(pairs)
-    assert len({pair["backingDataset"] for pair in pairs}) == len(pairs)
+    assert len({pair["projectionDataset"] for pair in pairs}) == len(pairs)
     for pair in pairs:
         assert "|" not in pair["sourceObjectType"]
         assert "|" not in pair["targetObjectType"]
         assert pair["sourceObjectType"] != "*"
         assert pair["targetObjectType"] != "*"
-        backing = tmp_path / pair["backingDataset"]
-        assert backing.is_file()
-        rows = read_rows(backing)
+        assert pair["backingDataset"] == "objects_DependencyBinding"
+        assert pair["backingObjectType"] == "DependencyBinding"
+        assert pair["sourceForeignKey"] != "source_version_id"
+        assert pair["targetForeignKey"] != "target_version_id"
+        projection = tmp_path / pair["projectionDataset"]
+        assert projection.is_file()
+        rows = read_rows(projection)
         assert all(row["version_id"] == row["link_row_id"] for row in rows)
+        assert all(
+            row[pair["sourceForeignKey"]] == row["source_version_id"]
+            and row[pair["targetForeignKey"]] == row["target_version_id"]
+            for row in rows
+        )
 
 
 def test_preflight_blocks_dangling_dependency_binding_endpoint(tmp_path):
@@ -83,13 +92,13 @@ def test_preflight_blocks_dangling_dependency_binding_endpoint(tmp_path):
 def test_preflight_blocks_missing_native_link_backing_dataset(tmp_path):
     export(tmp_path)
     plan = json.loads((tmp_path / PLAN_FILENAME).read_text(encoding="utf-8"))
-    target = tmp_path / plan["concreteLinkPairs"][0]["backingDataset"]
+    target = tmp_path / plan["concreteLinkPairs"][0]["projectionDataset"]
     target.unlink()
 
     report = validate_export(tmp_path)
     assert report["status"] == "BLOCKED"
     assert any(
-        error["code"] == "missing_native_link_backing_dataset"
+        error["code"] == "missing_native_link_projection_dataset"
         for error in report["errors"]
     )
 
@@ -101,7 +110,7 @@ def test_preflight_reports_binding_counts_without_row_values(tmp_path):
     assert report["status"] == "READY_FOR_REVIEW"
     assert report["counts"]["dependency_bindings"] == report["counts"]["link_rows"]
     assert report["counts"]["native_link_pairs"] > 0
-    assert report["counts"]["native_link_backing_rows"] == report["counts"]["link_rows"]
+    assert report["counts"]["native_link_projection_rows"] == report["counts"]["link_rows"]
     assert "SYNTHETIC-MFJ" not in str(report)
 
 
@@ -111,12 +120,12 @@ def test_preflight_blocks_dangling_endpoint_in_pair_backing_row(tmp_path):
     populated_pair = next(
         (
             pair for pair in plan["concreteLinkPairs"]
-            if read_rows(tmp_path / pair["backingDataset"])
+            if read_rows(tmp_path / pair["projectionDataset"])
         ),
         None,
     )
     assert populated_pair is not None
-    path = tmp_path / populated_pair["backingDataset"]
+    path = tmp_path / populated_pair["projectionDataset"]
     rows = read_rows(path)
     rows[0]["source_version_id"] = "missing-object-version"
     write_rows(path, rows)
@@ -125,9 +134,9 @@ def test_preflight_blocks_dangling_endpoint_in_pair_backing_row(tmp_path):
     assert report["status"] == "BLOCKED"
     assert any(
         error["code"] in {
-            "native_link_backing_dangling_endpoint",
-            "native_link_backing_endpoint_type_mismatch",
-            "native_link_backing_endpoint_or_identity_mismatch",
+            "native_link_projection_dangling_endpoint",
+            "native_link_projection_endpoint_type_mismatch",
+            "native_link_projection_endpoint_or_identity_mismatch",
         }
         for error in report["errors"]
     )
@@ -137,7 +146,7 @@ def test_preflight_blocks_malformed_native_pair_field_types(tmp_path):
     export(tmp_path)
     path = tmp_path / PLAN_FILENAME
     plan = json.loads(path.read_text(encoding="utf-8"))
-    plan["concreteLinkPairs"][0]["backingDataset"] = []
+    plan["concreteLinkPairs"][0]["projectionDataset"] = []
     path.write_text(json.dumps(plan), encoding="utf-8")
 
     report = validate_export(tmp_path)
