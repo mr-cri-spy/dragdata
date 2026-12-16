@@ -299,21 +299,25 @@ def _native_adapter_errors(
         errors.append({"code": "native_link_pairs_invalid"})
         pairs = []
 
+    pair_fields = (
+        "apiName", "logicalLinkType", "sourceObjectType", "targetObjectType",
+        "backingDataset", "backingObjectType", "sourceForeignKey",
+        "targetForeignKey", "cardinality",
+    )
     expected_keys = {
-        (p["apiName"], p["logicalLinkType"], p["sourceObjectType"], p["targetObjectType"], p["backingDataset"])
-        for p in expected_pairs
+        tuple(str(pair[field]) for field in pair_fields)
+        for pair in expected_pairs
     }
-    actual_keys = set()
+    actual_keys: set[tuple[str, ...]] = set()
     used_datasets: set[str] = set()
     for pair in pairs:
-        if not isinstance(pair, dict):
+        if not isinstance(pair, dict) or any(
+            not isinstance(pair.get(field), str) or not pair.get(field).strip()
+            for field in pair_fields
+        ):
             errors.append({"code": "native_link_pair_invalid"})
             continue
-        key = (
-            pair.get("apiName"), pair.get("logicalLinkType"),
-            pair.get("sourceObjectType"), pair.get("targetObjectType"),
-            pair.get("backingDataset"),
-        )
+        key = tuple(pair[field] for field in pair_fields)
         actual_keys.add(key)
         source = str(pair.get("sourceObjectType", ""))
         target = str(pair.get("targetObjectType", ""))
@@ -341,18 +345,28 @@ def _native_adapter_errors(
             and row.get("source_object_type") == source
             and row.get("target_object_type") == target
         ]
-        expected_ids = {row.get("link_row_id", "") for row in expected_rows}
+        expected_by_id = {row.get("link_row_id", ""): row for row in expected_rows}
+        expected_ids = set(expected_by_id)
         actual_ids = {row.get("link_row_id", "") for row in backing_rows}
         if len(actual_ids) != len(backing_rows) or actual_ids != expected_ids:
             errors.append({"code": "native_link_backing_membership_mismatch"})
         for row_number, row in enumerate(backing_rows, start=2):
-            if (
-                row.get("link_type") != pair.get("logicalLinkType")
-                or row.get("source_object_type") != source
-                or row.get("target_object_type") != target
+            expected = expected_by_id.get(row.get("link_row_id", ""))
+            if expected is None:
+                errors.append({"code": "native_link_backing_row_unknown", "row": row_number})
+                continue
+            for field in (
+                "link_version_id", "link_logical_id", "link_type",
+                "source_object_type", "source_version_id",
+                "target_object_type", "target_version_id",
             ):
-                errors.append({"code": "native_link_backing_pair_mismatch", "row": row_number})
-                break
+                if row.get(field, "") != expected.get(field, ""):
+                    errors.append({
+                        "code": "native_link_backing_endpoint_or_identity_mismatch",
+                        "field": field,
+                        "row": row_number,
+                    })
+                    break
 
     if actual_keys != expected_keys:
         errors.append({"code": "native_link_pair_expansion_mismatch"})
@@ -519,7 +533,10 @@ def validate_export(out_dir: Path) -> dict[str, Any]:
         allowed_links = set(link_specs)
         all_keys = set().union(*object_keys.values()) if object_keys else set()
         def _allowed(endpoint: str) -> set[str]:
-            return set(object_keys) if endpoint.strip() == "*" else {t.strip() for t in endpoint.split("|")}
+            if endpoint.strip() == "*":
+                # Match concrete_link_pairs: the backing object is not a graph endpoint.
+                return set(object_keys) - {"DependencyBinding"}
+            return {t.strip() for t in endpoint.split("|")}
 
         errors.extend(_system_interval_errors(links, {"dataset": "links.csv"}))
         errors.extend(_publication_date_errors(links, {"dataset": "links.csv"}))
