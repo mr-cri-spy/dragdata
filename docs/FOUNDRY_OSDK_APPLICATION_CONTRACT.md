@@ -41,6 +41,13 @@ The exact resource IDs, ontology RID, available scopes and any endpoint requirem
 
 ## 3. Request/response contract
 
+The domain function signature in the current manifest includes:
+
+```typescript
+runCase(caseId: string, dropEvidence?: string[], asOf?: timestamp) -> CalculationRun[]
+```
+
+
 The first external service boundary should remain narrow and deterministic.
 
 ### Read operations
