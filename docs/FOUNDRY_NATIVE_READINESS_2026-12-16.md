@@ -177,11 +177,11 @@ The Foundry layer should orchestrate governed data access, operational review an
 | P0 | Add relationship intermediary and typed FKs | **Implemented** | 835 `DependencyBinding` rows; immutable primary keys; 24 typed endpoint FK properties; time/provenance retained |
 | P0 | Add object-backed side-link proposal | **Implemented offline** | Plan declares 16 source-side and 8 target-side many-to-one side-link proposals; tenant configuration and validation remain |
 | P0 | Extend local preflight | **Implemented** | Checks typed FK property declarations/values, exact endpoint versions, object ownership, pair expansion, projection membership and required keys |
-| P1 | Ontology-as-code / SuperRepo generation | **Not implemented** | Still requires a generator emitting Foundry-supported TypeScript/project files and validation with the actual Foundry toolchain |
-| P1 | Action security mapping | **Partially specified** | Roles and action intents are captured; actual groups, permissions, submission criteria and separation-of-duties tests require a tenant |
-| P1 | OSDK integration | **Not implemented** | OAuth client/resource restrictions, generated bindings, request/response schema, retry and idempotency require tenant resources and Developer Console |
-| P1 | Workshop acceptance | **Specified, not deployed** | 12 proposed views are documented; actual Workshop screens, access controls and action flows require tenant validation |
-| P2 | Versioned deployment and rollback | **Checklist specified** | Deployment transactions, approver, rollback rehearsal and tenant evidence still require a tenant |
+| P1 | Ontology-as-code / SuperRepo generation | **Bootstrap workflow specified; native source generation remains tenant-dependent** | Import the actual dataset-backed object types into a SuperRepo, then generate/compile the native TypeScript links against those imported resources. No tenant-generated imports or deployable SuperRepo is claimed |
+| P1 | Action security mapping | **Offline policy contract completed** | Action-by-action role, guard, SoD and negative-test requirements are documented. Actual groups, permissions, submission criteria and runtime tests require a tenant |
+| P1 | OSDK integration | **Offline application contract completed** | Restricted client/server split, resource/operation restrictions, request/response, idempotency, retry and audit requirements are documented. Developer Console application, OAuth and generated bindings require a tenant |
+| P1 | Workshop acceptance | **12-view acceptance contract completed; not deployed** | View-by-view resource, role, workflow, accessibility and evidence requirements are documented. Actual Workshop screens, access controls and action flows require a tenant |
+| P2 | Versioned deployment and rollback | **Evidence-record template completed** | Blank machine-readable deployment record and rollback fields are checked in. Transaction IDs, approver, rollback rehearsal and tenant evidence still require a tenant |
 
 The exporter and preflight are covered by CI. The latest implementation PR was merged after its four-job quality workflow passed. This is evidence of local code quality and generated-artifact consistency, not Foundry tenant compatibility.
 
