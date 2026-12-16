@@ -777,12 +777,22 @@
     "primaryKey": "version_id",
     "purpose": "One immutable intermediary object per resolved arc-version/source-version/target-version binding. Type-specific source/target FK properties support the two many-to-one side links required by Foundry object-backed links.",
     "sourceForeignKeyProperties": [
+      "sourceCalculationRunVersionId",
       "sourceCalculationVersionId",
+      "sourceDependencyVersionId",
       "sourceEvidenceVersionId",
       "sourceOutputFieldVersionId",
+      "sourceReconciliationResultVersionId",
       "sourceRuleParameterVersionId",
       "sourceRuleVersionVersionId",
-      "sourceTaxFieldVersionId"
+      "sourceSourceDocumentVersionId",
+      "sourceTaxCaseVersionId",
+      "sourceTaxConceptVersionId",
+      "sourceTaxDocumentTypeVersionId",
+      "sourceTaxFieldVersionId",
+      "sourceTaxFormVersionId",
+      "sourceTaxRuleVersionId",
+      "sourceTaxYearVersionId"
     ],
     "sourceSideLinks": [
       {
@@ -792,6 +802,22 @@
         "endpointObjectType": "Calculation",
         "endpointPrimaryKey": "version_id",
         "foreignKeyOnBackingObject": "sourceCalculationVersionId"
+      },
+      {
+        "apiName": "sourcecalculationrundependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "CalculationRun",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceCalculationRunVersionId"
+      },
+      {
+        "apiName": "sourcedependencydependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "Dependency",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceDependencyVersionId"
       },
       {
         "apiName": "sourceevidencedependencybinding",
@@ -810,6 +836,14 @@
         "foreignKeyOnBackingObject": "sourceOutputFieldVersionId"
       },
       {
+        "apiName": "sourcereconciliationresultdependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "ReconciliationResult",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceReconciliationResultVersionId"
+      },
+      {
         "apiName": "sourceruleparameterdependencybinding",
         "backingObjectType": "DependencyBinding",
         "cardinality": "MANY_TO_ONE",
@@ -826,18 +860,78 @@
         "foreignKeyOnBackingObject": "sourceRuleVersionVersionId"
       },
       {
+        "apiName": "sourcesourcedocumentdependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "SourceDocument",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceSourceDocumentVersionId"
+      },
+      {
+        "apiName": "sourcetaxcasedependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "TaxCase",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceTaxCaseVersionId"
+      },
+      {
+        "apiName": "sourcetaxconceptdependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "TaxConcept",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceTaxConceptVersionId"
+      },
+      {
+        "apiName": "sourcetaxdocumenttypedependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "TaxDocumentType",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceTaxDocumentTypeVersionId"
+      },
+      {
         "apiName": "sourcetaxfielddependencybinding",
         "backingObjectType": "DependencyBinding",
         "cardinality": "MANY_TO_ONE",
         "endpointObjectType": "TaxField",
         "endpointPrimaryKey": "version_id",
         "foreignKeyOnBackingObject": "sourceTaxFieldVersionId"
+      },
+      {
+        "apiName": "sourcetaxformdependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "TaxForm",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceTaxFormVersionId"
+      },
+      {
+        "apiName": "sourcetaxruledependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "TaxRule",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceTaxRuleVersionId"
+      },
+      {
+        "apiName": "sourcetaxyeardependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "TaxYear",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "sourceTaxYearVersionId"
       }
     ],
     "targetForeignKeyProperties": [
       "targetCalculationVersionId",
+      "targetEvidenceVersionId",
       "targetOutputFieldVersionId",
       "targetRuleVersionVersionId",
+      "targetSourceDocumentVersionId",
+      "targetTaxFieldVersionId",
+      "targetTaxRuleVersionId",
       "targetTaxYearVersionId"
     ],
     "targetSideLinks": [
@@ -848,6 +942,14 @@
         "endpointObjectType": "Calculation",
         "endpointPrimaryKey": "version_id",
         "foreignKeyOnBackingObject": "targetCalculationVersionId"
+      },
+      {
+        "apiName": "targetevidencedependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "Evidence",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "targetEvidenceVersionId"
       },
       {
         "apiName": "targetoutputfielddependencybinding",
@@ -864,6 +966,30 @@
         "endpointObjectType": "RuleVersion",
         "endpointPrimaryKey": "version_id",
         "foreignKeyOnBackingObject": "targetRuleVersionVersionId"
+      },
+      {
+        "apiName": "targetsourcedocumentdependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "SourceDocument",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "targetSourceDocumentVersionId"
+      },
+      {
+        "apiName": "targettaxfielddependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "TaxField",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "targetTaxFieldVersionId"
+      },
+      {
+        "apiName": "targettaxruledependencybinding",
+        "backingObjectType": "DependencyBinding",
+        "cardinality": "MANY_TO_ONE",
+        "endpointObjectType": "TaxRule",
+        "endpointPrimaryKey": "version_id",
+        "foreignKeyOnBackingObject": "targetTaxRuleVersionId"
       },
       {
         "apiName": "targettaxyeardependencybinding",
