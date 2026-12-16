@@ -199,3 +199,30 @@ def test_wildcard_manifest_link_rejects_dependency_binding_endpoint(tmp_path):
     report = validate_export(tmp_path)
     assert report["status"] == "BLOCKED"
     assert any(error["code"] == "link_source_type_mismatch" for error in report["errors"])
+
+
+def test_lower_camel_normalizes_separators_and_pascal_case():
+    from dragdata.foundry_native import _lower_camel
+
+    assert _lower_camel("CONTAINS_FIELD") == "containsField"
+    assert _lower_camel("sourceTaxDocumentTypeDependencyBinding") == "sourceTaxDocumentTypeDependencyBinding"
+    assert _lower_camel("TaxDocumentType") == "taxDocumentType"
+    assert _lower_camel("resolve-printed_line") == "resolvePrintedLine"
+
+
+def test_native_plan_uses_conventional_side_link_api_names(tmp_path):
+    export(tmp_path)
+    plan = json.loads((tmp_path / PLAN_FILENAME).read_text(encoding="utf-8"))
+
+    source_names = {
+        side["apiName"]
+        for side in plan["relationshipBacking"]["sourceSideLinks"]
+    }
+    target_names = {
+        side["apiName"]
+        for side in plan["relationshipBacking"]["targetSideLinks"]
+    }
+    assert "sourceTaxDocumentTypeDependencyBinding" in source_names
+    assert "targetTaxYearDependencyBinding" in target_names
+    assert all(name[0].islower() for name in source_names | target_names)
+    assert all(not name.islower() for name in source_names | target_names)
