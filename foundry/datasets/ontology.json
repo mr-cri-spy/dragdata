@@ -1,6 +1,6 @@
 {
   "ontologyApiName": "dragdata-tax",
-  "status": "SPECIFICATION — not deployed. No Foundry tenant is available to this project.",
+  "status": "SPECIFICATION \u2014 not deployed. No Foundry tenant is available to this project.",
   "objectTypes": [
     {
       "apiName": "TaxCase",
