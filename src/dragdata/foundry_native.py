@@ -245,7 +245,7 @@ def write_native_artifacts(
     spec: dict[str, Any],
     link_rows: list[dict[str, Any]],
 ) -> dict[str, int]:
-    """Write a native-link expansion plan and isolated pair-specific backing datasets."""
+    """Write a native-link plan and pair-specific validation projection CSVs."""
     plan = build_native_ontology_plan(spec)
     backing_dir = out_dir / BACKING_DIRNAME
     if backing_dir.exists():
