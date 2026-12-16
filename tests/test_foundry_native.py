@@ -58,6 +58,8 @@ def test_native_plan_expands_every_shorthand_endpoint_and_is_not_deployed(tmp_pa
         assert pair["targetObjectType"] != "*"
         backing = tmp_path / pair["backingDataset"]
         assert backing.is_file()
+        rows = read_rows(backing)
+        assert all(row["version_id"] == row["link_row_id"] for row in rows)
 
 
 def test_preflight_blocks_dangling_dependency_binding_endpoint(tmp_path):
