@@ -1,18 +1,18 @@
 # DragData — Palantir Foundry native integration readiness
 
 **Assessment date:** 2026-12-16  
-**Status:** design and export artifacts only; no authorised Foundry enrollment is available to this project. This document defines the changes needed to move from a Foundry-shaped export to a native, tenant-tested Foundry implementation.
+**Status:** offline adapter and reproducible synthetic export implemented; no authorised Foundry enrollment is available to this project. The implementation plan and typed relationship projections are ready for tenant validation, but no native Ontology, OSDK, actions or Workshop app have been deployed.
 
 ## Executive decision
 
-DragData has a useful Foundry integration foundation: 16 declared object types, 10 logical link types, 5 action specifications, 4 function contracts, 12 proposed Workshop views, generated CSV datasets, and a fail-closed local preflight. The generated export is synthetic / IRS-public only.
+DragData now has an offline Foundry adapter foundation: 17 local object types (16 tax-domain types plus the internal `DependencyBinding` intermediary), 10 logical link types expanded into 34 concrete endpoint-type pairs, 5 action specifications, 4 function contracts, 12 proposed Workshop views, generated synthetic CSV datasets and a fail-closed preflight. The current export contains 835 resolved relationship bindings and 34 pair-specific validation projections. The export is synthetic / IRS-public only.
 
-That is **not yet a native Foundry deployment**. The current `src/dragdata/foundry/ontology.json` is a DragData integration manifest. It is not itself a Foundry Ontology-as-code project, a SuperRepo, or a deployed Ontology. Its link endpoint unions and wildcard are shorthand that still need to be converted to concrete Foundry type pairs. The action roles and submission criteria are also specification text; they have not been configured or exercised as Foundry permissions.
+That is **not yet a native Foundry deployment**. The current `src/dragdata/foundry/ontology.json` remains a DragData integration manifest, not a Foundry Ontology-as-code project, SuperRepo or deployed Ontology. The offline plan expands its shorthand into 34 concrete endpoint-type pairs and declares type-specific FK properties plus the source/target many-to-one side-link proposals around `DependencyBinding`. These are local build candidates, not tenant-created link types. The action roles and submission criteria remain specification text; they have not been configured or exercised as Foundry permissions.
 
 The recommended target is:
 
 1. Keep the Python tax graph and deterministic calculation engine as the vendor-neutral source of tax calculation behaviour.
-2. Keep the current manifest as the canonical DragData-to-platform contract, but add a compiler/adapter that emits a Palantir-native implementation plan and, once a tenant and supported Foundry toolchain are available, Ontology-as-code / SuperRepo definitions.
+2. Keep the current manifest as the canonical DragData-to-platform contract. The offline adapter now emits a deterministic native integration plan, typed intermediary FKs, side-link proposals and pair-specific validation projections. A Foundry-native Ontology-as-code / SuperRepo generator and actual deployment still require the target tenant and supported Foundry toolchain.
 3. Represent metadata-bearing temporal relationships with Foundry object-backed links where the tenant configuration supports the intended pattern.
 4. Use Foundry's Object Data Layer and Workshop for governed exploration and review workflows; use OSDK/OAuth for an external or embedded application boundary.
 5. Prove the integration in a dedicated **synthetic-only development enrollment** before describing it as Foundry-ready.
@@ -21,12 +21,12 @@ The recommended target is:
 
 | Asset | Current state | What the state means |
 |---|---|---|
-| Object types | 16 in `ontology.json` | A local schema specification, not deployed object types |
-| Link types | 10 in the manifest | Includes shorthand unions such as `TaxForm\\|TaxDocumentType` and a wildcard `*`; not yet expanded into concrete Foundry endpoint pairs |
+| Object types | 17 in `ontology.json` | 16 tax-domain types plus internal `DependencyBinding`; local schema only, not deployed object types |
+| Link types | 10 logical types; 34 concrete endpoint-type pairs in `native_ontology_plan.json` | Local deterministic expansion; no native Foundry link types have been created |
 | Actions | 5 in the manifest | Typed parameters, logical roles and textual submission criteria; not tenant permission configuration |
 | Functions | 4 contracts | Function signatures; no Foundry function deployment or OSDK binding has been generated in a tenant |
 | Workshop | 12 proposed views | View inventory only; no Workshop application has been built or accepted |
-| Datasets | Generated object CSVs, `objects_Dependency.csv`, `objects_CalculationRun.csv`, `links.csv`, synthetic run data and `ontology.json` | A reproducible import candidate; not proof of successful Foundry indexing |
+| Datasets | 17 object datasets including 835-row `objects_DependencyBinding.csv`; `links.csv` (835 rows); `calculation_runs_synthetic.csv`; 34 pair-specific validation projection CSVs; `native_ontology_plan.json` and `ontology.json` | Reproducible synthetic export; projection files are validation extracts, not extra Ontology object types or proof of Foundry indexing |
 | Preflight | `READY_FOR_REVIEW` with zero local errors/warnings in the recorded release checks | Validates local export shape only; it does not call Foundry |
 | Data boundary | Synthetic and IRS-public only | Private PDFs and taxpayer values remain local and must not be uploaded |
 
@@ -51,36 +51,29 @@ Reference: https://www.palantir.com/docs/foundry/superrepo/core-concepts
 
 ### 2.2 Model temporal/provenance-rich arcs as object-backed links
 
-Palantir supports object-backed link types. The backing object can carry metadata about the relationship; Palantir documents that these links are viewable in Object Explorer, Vertex and Workshop. Creating one requires the two endpoint object types, a backing object type, and the required many-to-one links from each endpoint to the backing object.
+Palantir supports object-backed link types. The backing object can carry relationship metadata; creating one requires the endpoint object types, a backing object type, and the required many-to-one side links from each endpoint to the backing object.
 
-**DragData implication:** the existing `Dependency` object is a natural starting point, because it already carries relationship identity, temporal fields, rule version, provenance, condition and confidence. However, the current `objects_Dependency.csv` has one row per arc version and only logical endpoint IDs. The exact resolved endpoint-version keys are currently in `links.csv`, which has one row per arc/source-version/target-version combination.
+**Offline implementation completed:**
+- `DependencyBinding` is declared as an internal intermediary object with one immutable row per resolved arc-version/source-version/target-version binding (835 rows in the current synthetic export).
+- Its primary key is `version_id`, derived from the stable relationship-binding ID.
+- The manifest declares type-specific source and target FK properties on `DependencyBinding` (24 properties across the endpoint types in the current model). Each binding row populates only the source and target FK property for its concrete endpoint types.
+- The native plan proposes 16 source-side and 8 target-side many-to-one side links, all targeting `DependencyBinding` and using the endpoint `version_id` as the primary key.
+- The 34 files under `foundry/datasets/native_link_backings/` are pair-specific validation projections containing the correct typed FK columns. They are supplementary extracts, not 34 distinct Foundry backing object types and not the backing object dataset.
+- `objects_DependencyBinding.csv` is the single backing object dataset. `links.csv` remains the generic endpoint-resolved graph export and a cross-check.
 
-Before using `Dependency` as a native object-backed relationship, add a projection dataset (proposed name: `objects_DependencyBinding.csv`) with one row per resolved endpoint pair. It should preserve:
-- immutable binding primary key derived from the arc version plus source and target version IDs;
-- stable logical arc ID and original arc version ID;
-- exact `source_version_id` and `target_version_id` foreign keys;
-- relationship type, rule version, conditions and edge properties;
-- valid-time and system-time intervals;
-- source reference, publication date, jurisdiction, confidence and verification status.
+The preflight verifies binding identity, endpoint object ownership, typed FK consistency, time/provenance and projection membership. This is offline validation only. The proposed side links and object-backed link definitions must still be configured and tested in the actual Foundry enrollment, including cardinality and whether the chosen dataset/view arrangement is accepted by that enrollment.
 
-That projection lets Foundry link to the exact node versions rather than relying on a logical ID that may have multiple historical versions. For native object-backed relationships, the adapter may need to partition the projection into dedicated backing-object datasets/views by logical link family or concrete endpoint pair. Palantir's link documentation notes that a datasource already backing another link type cannot simply be reused for a second link type; do not assume one shared projection dataset can back every generated link. The existing `links.csv` can remain as a generic raw/join-table export or validation cross-check. The object-backed configuration and dataset partitioning must be verified in a tenant, particularly where one logical edge overlaps more than one endpoint version.
-
-Do not say that Foundry has no support for relationship metadata. Its documented object-backed link model is the more appropriate native pattern for DragData's temporal and provenance-bearing edges.
+Do not say that Foundry has no support for relationship metadata. Its documented object-backed link model is the intended native pattern for DragData's temporal and provenance-bearing edges.
 
 References:
 - https://www.palantir.com/docs/foundry/object-link-types/create-link-type
 - https://www.palantir.com/docs/foundry/object-link-types
 
-### 2.3 Replace shorthand link endpoints with concrete type pairs
+### 2.3 Expand shorthand link endpoints into concrete type pairs
 
-The DragData manifest currently contains union and wildcard endpoint declarations, for example:
-- `TaxForm|TaxDocumentType` → `TaxField|OutputField`;
-- `TaxField|OutputField|Evidence|RuleParameter` → `Calculation`;
-- `*` → `TaxYear`.
+**Offline implementation completed:** `concrete_link_pairs()` deterministically expands the 10 logical manifest link types into 34 concrete source/target object-type pairs. No union or wildcard remains in the generated pair declarations. Each pair has a stable API-name proposal, cardinality, backing-object mapping, typed source/target FK names, endpoint primary keys and source/target side-link API-name proposals.
 
-These are compact internal expressions. The native Foundry link configuration must be generated and validated as concrete endpoint relationships with the corresponding cardinality and backing data. The link creation workflow configures a pair of object types; the link API names and side names must also follow Foundry's naming rules.
-
-**Required adapter change:** expand each shorthand relation into an explicit, deterministic list of source/target object-type pairs. Generate stable lower-camel-case API names for the Foundry link sides, validate every endpoint against the declared object types, and generate a correctly filtered backing view/dataset for each link where required. Do not rely on wildcard endpoints. Interfaces may be evaluated as a future simplification, but the first tenant pilot should use explicit types unless the required interface capability is verified for the selected Foundry features.
+The generated plan is checked against the manifest by preflight. The 34 projection CSVs are filtered by logical link type and concrete source/target object type and are compared with the corresponding `links.csv` rows. This does not create Foundry link types; the concrete definitions and side-link proposals still need to be implemented using the selected enrollment's supported Ontology workflow. Interfaces may be evaluated later, but the first tenant pilot should validate explicit endpoint types.
 
 References:
 - https://www.palantir.com/docs/foundry/object-link-types/create-link-type
@@ -178,18 +171,19 @@ The Foundry layer should orchestrate governed data access, operational review an
 
 ## 4. Offline engineering work that can be completed without a tenant
 
-| Priority | Work item | Acceptance evidence |
-|---|---|---|
-| P0 | Add a manifest-to-native link expansion step | Every logical link expands to concrete endpoint pairs; no union or wildcard remains in native output |
-| P0 | Add `DependencyBinding` projection rows | Every row has an exact source and target version key; stable unique ID; valid/system time and provenance preserved |
-| P0 | Extend preflight for native mapping | Fail closed on unknown endpoint types, unsupported API names, missing backing datasets, duplicate keys, invalid FK references and missing time/provenance |
-| P1 | Add Ontology-as-code generation contract | Generated files have deterministic names/API IDs and are explicitly labelled tenant-build candidates, not deployed metadata |
-| P1 | Add action security mapping | Every action maps to an actual role/group intent, permission set, parameter contract, submission criteria and write scope |
-| P1 | Add OSDK integration contract | OAuth client/resource restriction checklist, exact request/response schema, timeout, retry and idempotency contract |
-| P1 | Add Workshop acceptance specification | Each of the 12 views has required object sets, links, actions, role visibility and acceptance steps |
-| P2 | Add versioned deployment and rollback manifest | Environment, project, branch, artifact version, deployment actor, approval and rollback evidence captured |
+| Priority | Work item | Current state | Acceptance evidence / remaining work |
+|---|---|---|---|
+| P0 | Expand manifest link endpoints | **Implemented** | 10 logical link types expand deterministically to 34 concrete endpoint-type pairs; no union/wildcard remains in the plan |
+| P0 | Add relationship intermediary and typed FKs | **Implemented** | 835 `DependencyBinding` rows; immutable primary keys; 24 typed endpoint FK properties; time/provenance retained |
+| P0 | Add object-backed side-link proposal | **Implemented offline** | Plan declares 16 source-side and 8 target-side many-to-one side-link proposals; tenant configuration and validation remain |
+| P0 | Extend local preflight | **Implemented** | Checks typed FK property declarations/values, exact endpoint versions, object ownership, pair expansion, projection membership and required keys |
+| P1 | Ontology-as-code / SuperRepo generation | **Not implemented** | Still requires a generator emitting Foundry-supported TypeScript/project files and validation with the actual Foundry toolchain |
+| P1 | Action security mapping | **Partially specified** | Roles and action intents are captured; actual groups, permissions, submission criteria and separation-of-duties tests require a tenant |
+| P1 | OSDK integration | **Not implemented** | OAuth client/resource restrictions, generated bindings, request/response schema, retry and idempotency require tenant resources and Developer Console |
+| P1 | Workshop acceptance | **Specified, not deployed** | 12 proposed views are documented; actual Workshop screens, access controls and action flows require tenant validation |
+| P2 | Versioned deployment and rollback | **Checklist specified** | Deployment transactions, approver, rollback rehearsal and tenant evidence still require a tenant |
 
-These tasks can be developed and tested offline. They still do not prove Foundry compatibility until the generated definitions are compiled/deployed in the real target enrollment.
+The exporter and preflight are covered by CI. The latest implementation PR was merged after its four-job quality workflow passed. This is evidence of local code quality and generated-artifact consistency, not Foundry tenant compatibility.
 
 ## 5. Tenant-dependent work
 

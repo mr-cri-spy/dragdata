@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-15 after PR #111, main quality run #369 and public hosted-acceptance run #1.
+Last updated: 2026-12-16 after Foundry documentation PR #113 and offline adapter PR #114 were merged; PR #114 head passed all four jobs in quality run #410.
 
 ## Current release state
 
@@ -10,7 +10,7 @@ Last updated: 2026-12-15 after PR #111, main quality run #369 and public hosted-
 - **Public hosted acceptance:** automated live-host checks passed in [workflow run #1](https://github.com/mr-cri-spy/dragdata/actions/runs/49539731713) against `https://dragdata-demo-5b2y.onrender.com`, confirming the exact deployed app commit `6d68431b3182881d80ed85ea2881d99289635173`. HTTP security/header, CSP, body-size, synthetic-only, missing-evidence, temporal-boundary and 2024/2025 comparison checks passed. Chromium desktop/mobile, keyboard, loading/error/missing-evidence and CSP checks passed. Manual full-graph interaction, other browsers, real iOS/Android, screen-reader, 200% zoom and slow-network checks remain; see `HOSTED_UI_ACCEPTANCE_PROCEDURE.md`.
 - **Open private evidence issue:** [#5](https://github.com/mr-cri-spy/dragdata/issues/5) remains open. Two 1099-B/Form 8949 transaction-date discrepancies still require authorized local broker-record review; no dates or private values belong in public records.
 - **Tax engine:** synthetic-only, 2024/2025 MFJ scope as documented in `SUPPORTED_SCOPE_FORM1040.md`. Supporting Schedules 1/2/3 and several credit/eligibility determinations remain evidence totals, not full schedule calculations. No qualified tax-professional review has taken place.
-- **Foundry:** synthetic export and local preflight are ready for review; no Foundry tenant, upload, native ontology deployment or Workshop acceptance exists. The [16 Dec native integration readiness plan](FOUNDRY_NATIVE_READINESS_2026-12-16.md) records the concrete adapter, object-backed relationship, Ontology-as-code/SuperRepo, OSDK, action-governance and tenant-acceptance gaps.
+- **Foundry:** the offline adapter is implemented and merged (PRs [#113](https://github.com/mr-cri-spy/dragdata/pull/113) and [#114](https://github.com/mr-cri-spy/dragdata/pull/114)). It exports 17 object datasets including 835 `DependencyBinding` rows, 34 concrete endpoint-type pair definitions, 24 typed endpoint FK properties and 34 pair-specific validation projection CSVs. PR #114 passed all four CI jobs in [quality run #410](https://github.com/mr-cri-spy/dragdata/actions/runs/49795888330). No Foundry tenant, upload, native Ontology deployment, native side-link configuration, OSDK, action permissions or Workshop acceptance exists. The [16 Dec native integration readiness plan](FOUNDRY_NATIVE_READINESS_2026-12-16.md) distinguishes completed offline work from the tenant-dependent gates.
 - **Security:** public synthetic-demo hardening is implemented, but production identity/RBAC, tenant isolation, encrypted durable evidence storage, managed secrets/rotation, audit/retention/deletion, backup/restore, incident response, threat model, independent testing and legal/privacy approval remain outstanding. The release image scan reported 47 HIGH findings with no published fixes, 61 MEDIUM, 68 LOW, 16 UNKNOWN and 0 CRITICAL. The CI gate fails on fixable HIGH/CRITICAL findings; owner disposition of unfixed findings is still required. `main` remains unprotected pending repository administrator action.
 - **PyMuPDF:** optional `pdf` extra for local private PDF reconciliation only; absent from the API runtime image (CI checks this). Its AGPLv3/commercial licensing path remains an owner/legal decision. Apache-2.0 for this repository does not relicense PyMuPDF.
 
@@ -30,7 +30,7 @@ The six-gate closure report is [SIX_WORKSTREAM_CLOSURE_2026-12-15.md](SIX_WORKST
 | 1 | Private broker evidence / Issue #5 | BLOCKED — authorized local reviewer | D1/D2 source comparison, private decision records and values-free public status |
 | 2 | Tax-professional review | BLOCKED — qualified professional | Written scoped review of formulas, sources, unsupported cases and limitations |
 | 3 | Production security | BLOCKED — owner + independent reviewer | Implement controls in `PRODUCTION_READINESS_DESIGN.md`, complete independent review, resolve Trivy risk and branch protection |
-| 4 | Palantir Foundry | BLOCKED — tenant + written approval | Authorized tenant, synthetic-only upload, ontology/actions/Workshop acceptance and rollback rehearsal |
+| 4 | Palantir Foundry | OFFLINE ADAPTER IMPLEMENTED; TENANT VALIDATION BLOCKED | Authorized tenant, synthetic-only upload, native Ontology and object-backed side-link configuration, actions/OSDK/Workshop acceptance and rollback rehearsal |
 | 5 | PyMuPDF licence | BLOCKED — owner + legal | Record AGPL-compliant use, commercial licence or validated replacement decision |
 | 6 | Public hosted acceptance | PARTIAL — automated hosted checks passed | Complete manual full-graph, cross-browser/device, screen-reader, 200% zoom and slow-network acceptance |
 
