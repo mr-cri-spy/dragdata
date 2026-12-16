@@ -241,4 +241,7 @@ Reviewed on 2026-12-16:
 - Action permissions: https://www.palantir.com/docs/foundry/action-types/permissions
 - Action submission criteria: https://www.palantir.com/docs/foundry/action-types/submission-criteria
 - Workshop: https://www.palantir.com/docs/foundry/workshop/overview
+- Workshop permissions: https://www.palantir.com/docs/foundry/workshop/concepts-permissions
+- Developer Console permissions: https://www.palantir.com/docs/foundry/developer-console/permissions
+- OSDK Maker intermediary links: https://github.com/palantir/osdk-ts/tree/main/packages/maker
 - Pipeline Builder datasets: https://www.palantir.com/docs/foundry/pipeline-builder/datasets-add
