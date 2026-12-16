@@ -27,17 +27,16 @@ diff -r /tmp/dragdata-foundry foundry/datasets      # must print nothing
 
 | Dataset | Rows | Dataset | Rows |
 |---|---:|---|---:|
-| `objects_Calculation` | 107 | `objects_SourceDocument` | 12 |
-| `objects_CalculationRun` | 111 | `objects_TaxCase` | 2 |
+| `objects_Calculation` | 107 | `objects_CalculationRun` | 111 |
 | `objects_Dependency` | 835 | `objects_DependencyBinding` | 835 |
-| `objects_TaxConcept` | 7 | `objects_TaxDocumentType` | 5 |
-| `objects_Evidence` | 63 | `objects_TaxField` | 7 |
-| `objects_OutputField` | 113 | `objects_TaxForm` | 8 |
+| `objects_Evidence` | 63 | `objects_OutputField` | 113 |
 | `objects_ReconciliationResult` | 2 | `objects_RuleParameter` | 14 |
-| `objects_RuleVersion` | 107 | `objects_TaxRule` | 3 |
-| `objects_TaxYear` | 2 | `objects_SourceDocument` | 12 |
-| `links` | 835 | `calculation_runs_synthetic` | 111 |
-
+| `objects_RuleVersion` | 107 | `objects_SourceDocument` | 12 |
+| `objects_TaxCase` | 2 | `objects_TaxConcept` | 7 |
+| `objects_TaxDocumentType` | 5 | `objects_TaxField` | 7 |
+| `objects_TaxForm` | 8 | `objects_TaxRule` | 3 |
+| `objects_TaxYear` | 2 | `links` | 835 |
+| `calculation_runs_synthetic` | 111 |  |  |
 ## 2. Raw and clean datasets
 
 - [ ] Upload the 53 CSV files (17 object datasets, `links.csv`, `calculation_runs_synthetic.csv` and 34 pair-specific `native_link_backings/` datasets) plus `ontology.json` and `native_ontology_plan.json` to `dragdata/raw`; record each dataset's resource ID and transaction ID. The plan is a local integration contract, not a deployable Ontology definition.
