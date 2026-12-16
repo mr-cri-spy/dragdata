@@ -12,6 +12,8 @@ No Foundry tenant is available to this project. The only Palantir item in the pr
 
 No subscription has been purchased. That needs approval.
 
+The checked-in `ontology.json` is a DragData manifest, not a directly deployable Foundry Ontology definition. In particular, logical endpoint unions and wildcards must be expanded to concrete native link types, and action-role intent must be translated into tenant permissions/submission criteria. The detailed, current gap-closure plan is [FOUNDRY_NATIVE_READINESS_2026-12-16.md](FOUNDRY_NATIVE_READINESS_2026-12-16.md).
+
 > **2026-12-13 correction:** the committed `foundry/datasets/ontology.json` had fallen behind the source specification, so preflight on the committed folder returned `BLOCKED` (39 `invalid_verification_status` errors) while CI, which validates a fresh export, stayed green. The folder is regenerated and a test now checks it.
 
 ## What is ready
@@ -60,7 +62,7 @@ AND system_recorded_at <= as_of AND (superseded_at IS NULL OR as_of < superseded
 
 This is the same rule as `TemporalKnowledgeGraph.snapshot()`, and gives append-only history inside Foundry without needing time-travel on the dataset itself.
 
-Foundry links do not carry properties. The Foundry convention for an edge with properties is an intermediary object. So the exporter writes `objects_Dependency.csv` (one row per arc version, keyed on `version_id`) as the backing dataset for a **`Dependency` object type** that carries the arc's time and provenance, and `links.csv` (endpoints already resolved to object version keys) backs the simple link types, filtered by `link_type`. This is the Foundry equivalent of the RDF arc reification.
+Foundry supports both ordinary foreign-key/join-table links and **object-backed link types**. Object-backed links use an intermediary object to store metadata about the relationship and can expose that metadata in Object Explorer, Vertex and Workshop. DragData already exports `objects_Dependency.csv` and `links.csv`, but this is not yet a tenant-validated object-backed relationship: `objects_Dependency.csv` has one row per arc version with logical endpoint IDs, while exact endpoint-version pairs are in `links.csv`. The native adapter should add a version-resolved dependency projection (one row per arc-version/source-version/target-version) with exact foreign keys, then configure the projection as the backing object and create the two endpoint-to-backing-object links required by Foundry. Keep `links.csv` as a generic join-table fallback and parity check. This pattern must be validated in a real tenant before claiming native object-backed temporal links. See [the Foundry native-readiness plan](FOUNDRY_NATIVE_READINESS_2026-12-16.md).
 
 ## Pipeline
 
@@ -108,9 +110,11 @@ The calculation engine stays in this repository and is exposed as a service. Fou
 ```
 pip install -e .
 python -m dragdata.foundry_export --out foundry/datasets
-# In Foundry: create Project "DragData" → upload foundry/datasets/*.csv → build clean datasets
-# Ontology Manager: create object/link/action types exactly as in ontology.json
-# Workshop: build the 12 views listed in ontology.json["workshopApp"]
+# In Foundry: create an approved synthetic-only Project; upload foundry/datasets/*.csv; build and validate clean datasets
+# Generate/deploy concrete Ontology-as-code definitions (or configure them in Ontology Manager from the native adapter plan)
+# Configure object-backed relationships, action permissions/submission criteria and OSDK resources in the tenant
+# Workshop: implement and acceptance-test the 12 proposed views; the manifest is a view plan, not a deployed app
+# Follow docs/FOUNDRY_NATIVE_READINESS_2026-12-16.md
 ```
 
 

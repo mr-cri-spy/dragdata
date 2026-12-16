@@ -1,0 +1,250 @@
+# DragData — Palantir Foundry native integration readiness
+
+**Assessment date:** 2026-12-16  
+**Status:** design and export artifacts only; no authorised Foundry enrollment is available to this project. This document defines the changes needed to move from a Foundry-shaped export to a native, tenant-tested Foundry implementation.
+
+## Executive decision
+
+DragData has a useful Foundry integration foundation: 16 declared object types, 10 logical link types, 5 action specifications, 4 function contracts, 12 proposed Workshop views, generated CSV datasets, and a fail-closed local preflight. The generated export is synthetic / IRS-public only.
+
+That is **not yet a native Foundry deployment**. The current `src/dragdata/foundry/ontology.json` is a DragData integration manifest. It is not itself a Foundry Ontology-as-code project, a SuperRepo, or a deployed Ontology. Its link endpoint unions and wildcard are shorthand that still need to be converted to concrete Foundry type pairs. The action roles and submission criteria are also specification text; they have not been configured or exercised as Foundry permissions.
+
+The recommended target is:
+
+1. Keep the Python tax graph and deterministic calculation engine as the vendor-neutral source of tax calculation behaviour.
+2. Keep the current manifest as the canonical DragData-to-platform contract, but add a compiler/adapter that emits a Palantir-native implementation plan and, once a tenant and supported Foundry toolchain are available, Ontology-as-code / SuperRepo definitions.
+3. Represent metadata-bearing temporal relationships with Foundry object-backed links where the tenant configuration supports the intended pattern.
+4. Use Foundry's Object Data Layer and Workshop for governed exploration and review workflows; use OSDK/OAuth for an external or embedded application boundary.
+5. Prove the integration in a dedicated **synthetic-only development enrollment** before describing it as Foundry-ready.
+
+## 1. Verified baseline in DragData
+
+| Asset | Current state | What the state means |
+|---|---|---|
+| Object types | 16 in `ontology.json` | A local schema specification, not deployed object types |
+| Link types | 10 in the manifest | Includes shorthand unions such as `TaxForm\\|TaxDocumentType` and a wildcard `*`; not yet expanded into concrete Foundry endpoint pairs |
+| Actions | 5 in the manifest | Typed parameters, logical roles and textual submission criteria; not tenant permission configuration |
+| Functions | 4 contracts | Function signatures; no Foundry function deployment or OSDK binding has been generated in a tenant |
+| Workshop | 12 proposed views | View inventory only; no Workshop application has been built or accepted |
+| Datasets | Generated object CSVs, `objects_Dependency.csv`, `objects_CalculationRun.csv`, `links.csv`, synthetic run data and `ontology.json` | A reproducible import candidate; not proof of successful Foundry indexing |
+| Preflight | `READY_FOR_REVIEW` with zero local errors/warnings in the recorded release checks | Validates local export shape only; it does not call Foundry |
+| Data boundary | Synthetic and IRS-public only | Private PDFs and taxpayer values remain local and must not be uploaded |
+
+Useful existing files:
+- `src/dragdata/foundry/ontology.json`
+- `src/dragdata/foundry_export.py`
+- `src/dragdata/foundry_preflight.py`
+- `foundry/datasets/`
+- `docs/FOUNDRY_ARCHITECTURE.md`
+- `docs/OKF_BUNDLE_V0.3.md`
+- `docs/PRODUCTION_READINESS_DESIGN.md`
+
+## 2. Important corrections from Palantir's current documentation
+
+### 2.1 Use Ontology-as-code / SuperRepo as the code-first delivery target
+
+Palantir documents SuperRepo as a pro-code development model. Ontology-as-code definitions are authored in TypeScript and materialized into real Ontology entities when a product is deployed to an enrollment. SuperRepo can generate OSDK bindings from those definitions, and its preview mode runs a local approximation of Ontology behaviour. A local preview is useful, but it is not a substitute for testing against the actual enrollment.
+
+**DragData implication:** do not represent the current JSON manifest as if it were a native Foundry import. Keep it as the vendor-neutral source contract, then implement a versioned generator/adapter that produces the native Ontology-as-code component and the associated SuperRepo structure after a tenant/toolchain is available. If a UI-first pilot is chosen, create/import the Ontology in Ontology Manager first and then import the resulting entities into a SuperRepo. Commit generated import metadata/lock files as required by the selected Foundry workflow.
+
+Reference: https://www.palantir.com/docs/foundry/superrepo/core-concepts
+
+### 2.2 Model temporal/provenance-rich arcs as object-backed links
+
+Palantir supports object-backed link types. The backing object can carry metadata about the relationship; Palantir documents that these links are viewable in Object Explorer, Vertex and Workshop. Creating one requires the two endpoint object types, a backing object type, and the required many-to-one links from each endpoint to the backing object.
+
+**DragData implication:** the existing `Dependency` object is a natural starting point, because it already carries relationship identity, temporal fields, rule version, provenance, condition and confidence. However, the current `objects_Dependency.csv` has one row per arc version and only logical endpoint IDs. The exact resolved endpoint-version keys are currently in `links.csv`, which has one row per arc/source-version/target-version combination.
+
+Before using `Dependency` as a native object-backed relationship, add a projection dataset (proposed name: `objects_DependencyBinding.csv`) with one row per resolved endpoint pair. It should preserve:
+- immutable binding primary key derived from the arc version plus source and target version IDs;
+- stable logical arc ID and original arc version ID;
+- exact `source_version_id` and `target_version_id` foreign keys;
+- relationship type, rule version, conditions and edge properties;
+- valid-time and system-time intervals;
+- source reference, publication date, jurisdiction, confidence and verification status.
+
+That projection lets Foundry link to the exact node versions rather than relying on a logical ID that may have multiple historical versions. For native object-backed relationships, the adapter may need to partition the projection into dedicated backing-object datasets/views by logical link family or concrete endpoint pair. Palantir's link documentation notes that a datasource already backing another link type cannot simply be reused for a second link type; do not assume one shared projection dataset can back every generated link. The existing `links.csv` can remain as a generic raw/join-table export or validation cross-check. The object-backed configuration and dataset partitioning must be verified in a tenant, particularly where one logical edge overlaps more than one endpoint version.
+
+Do not say that Foundry has no support for relationship metadata. Its documented object-backed link model is the more appropriate native pattern for DragData's temporal and provenance-bearing edges.
+
+References:
+- https://www.palantir.com/docs/foundry/object-link-types/create-link-type
+- https://www.palantir.com/docs/foundry/object-link-types
+
+### 2.3 Replace shorthand link endpoints with concrete type pairs
+
+The DragData manifest currently contains union and wildcard endpoint declarations, for example:
+- `TaxForm|TaxDocumentType` → `TaxField|OutputField`;
+- `TaxField|OutputField|Evidence|RuleParameter` → `Calculation`;
+- `*` → `TaxYear`.
+
+These are compact internal expressions. The native Foundry link configuration must be generated and validated as concrete endpoint relationships with the corresponding cardinality and backing data. The link creation workflow configures a pair of object types; the link API names and side names must also follow Foundry's naming rules.
+
+**Required adapter change:** expand each shorthand relation into an explicit, deterministic list of source/target object-type pairs. Generate stable lower-camel-case API names for the Foundry link sides, validate every endpoint against the declared object types, and generate a correctly filtered backing view/dataset for each link where required. Do not rely on wildcard endpoints. Interfaces may be evaluated as a future simplification, but the first tenant pilot should use explicit types unless the required interface capability is verified for the selected Foundry features.
+
+References:
+- https://www.palantir.com/docs/foundry/object-link-types/create-link-type
+- https://www.palantir.com/docs/foundry/interfaces/interface-overview
+
+### 2.4 Translate action intent into real Foundry governance
+
+The current manifest's `requiredRole` and `submissionCriteria` are useful design inputs, not active Foundry permissions. Foundry action permissions determine who can view, edit and apply an action. Submission criteria can evaluate current-user attributes/group membership and action parameters. Palantir documents read/write authorizations as a beta feature that may not be available in every enrollment; where available, they can further constrain marked data an action can read or create. They must be treated as an additional control, not a baseline dependency.
+
+**Required adapter change:**
+- map DragData roles (`viewer`, `preparer`, `rule-editor`, `rule-approver`) to actual Foundry groups or equivalent tenant-managed identities;
+- configure separate action permissions and submission criteria for each action;
+- enforce separation of duties using the tenant's real user identity, not a client-supplied username or free-text note;
+- preserve candidate → reviewed/approved append-only rule-version semantics;
+- keep calculation runs immutable and write new run objects rather than mutating prior results;
+- configure applicable action permissions, marking/classification policies and data access controls; evaluate read/write authorizations as an additional beta control only if enabled in the target enrollment;
+- verify that preparers cannot approve their own rule changes and that no action permits real taxpayer data in the pilot.
+
+Foundry read-time controls do not automatically secure arbitrary downstream handling of data returned to an external application. Any OSDK application must preserve markings/classification and prevent returned data from being copied into an ungoverned store or log.
+
+References:
+- https://www.palantir.com/docs/foundry/action-types/permissions
+- https://www.palantir.com/docs/foundry/action-types/submission-criteria
+- https://www.palantir.com/docs/foundry/action-types/read-write-authorizations
+
+### 2.5 Add a tenant-scoped OSDK application boundary
+
+Palantir's OSDK is generated from a selected subset of a tenant's Ontology. Developer Console configures the custom application, OAuth client and resource restrictions. OSDK provides typed access to selected object types, actions and functions.
+
+**Required adapter change:**
+- create a dedicated Developer Console application only after the development enrollment exists;
+- restrict it to the DragData object types, actions and functions it actually needs;
+- use the supported OAuth flow and managed service/user identity for the external calculation service;
+- keep the deterministic Python engine as the one calculation implementation;
+- define request/response schemas and idempotency/replay behaviour for `runCase`;
+- keep secrets out of the repository and datasets;
+- test user-level and service-user access separately.
+
+No OSDK package or generated bindings can be truthfully finalized before the target tenant and its actual Ontology resource API names are known.
+
+References:
+- https://www.palantir.com/docs/foundry/ontology-sdk
+- https://www.palantir.com/docs/foundry/developer-console/overview
+- https://www.palantir.com/docs/foundry/developer-console/application-restrictions
+
+### 2.6 Build the Workshop app on actual Ontology objects and actions
+
+Workshop reads from the Object Data Layer and uses Actions for writeback and Functions for business logic. The 12 views listed in the current manifest are a useful application plan, but they are not a built Workshop app.
+
+The first Workshop increment should include:
+1. Synthetic case overview and data classification.
+2. Document and evidence inventory.
+3. Temporal graph / dependency view.
+4. Upstream and downstream lineage.
+5. 2024-versus-2025 comparison.
+6. Rule and source register.
+7. Calculation runs and blocked dependencies.
+8. Missing-evidence workflow.
+9. Reconciliation status (synthetic examples only).
+10. Printed-line resolver.
+11. Provenance and IRS citation panel.
+12. Valid-time / system-time as-of exploration.
+
+For the pilot, every action must be synthetic-only. Confirm that each Workshop module can only see the object sets, actions and functions intended for that role.
+
+Reference: https://www.palantir.com/docs/foundry/workshop/overview
+
+## 3. Target integration architecture
+
+```text
+DragData domain contract + Python temporal graph
+                  |
+        Foundry adapter / compiler
+          |          |           |
+     object types  concrete    action/security
+     + properties  link pairs  mapping
+          |          |           |
+    Ontology-as-code / SuperRepo (tenant version)
+                  |
+      Foundry Project + Pipeline Builder
+       raw CSV -> clean/typed datasets
+                  |
+        Foundry Ontology / Object Data Layer
+                  |
+      Workshop <-> Actions / Functions
+                  |
+          OSDK / OAuth boundary
+                  |
+      DragData Python calculation service
+                  |
+        append-only CalculationRun result
+```
+
+The Foundry layer should orchestrate governed data access, operational review and user experience. It should not fork or reimplement tax formulas in a second codebase. The deterministic Python engine remains the single source of executable calculation behaviour until an explicit architecture decision changes that boundary.
+
+## 4. Offline engineering work that can be completed without a tenant
+
+| Priority | Work item | Acceptance evidence |
+|---|---|---|
+| P0 | Add a manifest-to-native link expansion step | Every logical link expands to concrete endpoint pairs; no union or wildcard remains in native output |
+| P0 | Add `DependencyBinding` projection rows | Every row has an exact source and target version key; stable unique ID; valid/system time and provenance preserved |
+| P0 | Extend preflight for native mapping | Fail closed on unknown endpoint types, unsupported API names, missing backing datasets, duplicate keys, invalid FK references and missing time/provenance |
+| P1 | Add Ontology-as-code generation contract | Generated files have deterministic names/API IDs and are explicitly labelled tenant-build candidates, not deployed metadata |
+| P1 | Add action security mapping | Every action maps to an actual role/group intent, permission set, parameter contract, submission criteria and write scope |
+| P1 | Add OSDK integration contract | OAuth client/resource restriction checklist, exact request/response schema, timeout, retry and idempotency contract |
+| P1 | Add Workshop acceptance specification | Each of the 12 views has required object sets, links, actions, role visibility and acceptance steps |
+| P2 | Add versioned deployment and rollback manifest | Environment, project, branch, artifact version, deployment actor, approval and rollback evidence captured |
+
+These tasks can be developed and tested offline. They still do not prove Foundry compatibility until the generated definitions are compiled/deployed in the real target enrollment.
+
+## 5. Tenant-dependent work
+
+These activities require an authorised Foundry enrollment and a project-level permission grant. Do not buy a subscription or incur cost without owner approval.
+
+1. Provision a dedicated development project and confirm Project Editor, Ontology Manager, Workshop and Developer Console access.
+2. Import or deploy the generated Ontology-as-code component using the supported Foundry workflow.
+3. Upload the synthetic CSV files and build raw/clean datasets in Pipeline Builder.
+4. Configure object types, properties, primary/title keys, cardinalities, ordinary links and object-backed links.
+5. Confirm Foundry indexing, property types, primary-key uniqueness and exact version-key relationships.
+6. Generate an OSDK for the selected Ontology resources and configure OAuth/resource restrictions.
+7. Configure action permissions, user/group submission criteria and markings. Configure read/write authorizations only if that optional beta feature is enabled in the target enrollment.
+8. Build the Workshop views and exercise every read/write workflow.
+9. Test rollback and repeat deployment in the same enrollment.
+10. Record screenshots, object/link counts, build IDs, action audit events, access tests and any tenant-specific limitations.
+
+## 6. Foundry acceptance tests
+
+A Foundry pilot is accepted only when all of the following pass on the same identified tenant/build:
+
+- All expected object types index with the intended primary/title keys and property types.
+- Every link resolves to the intended source and target object versions; no dangling or silently dropped endpoints.
+- Relationship metadata is visible through the selected object-backed link configuration.
+- Valid-time and system-time filters produce the same selected node/arc versions as the Python reference snapshot for agreed 2024/2025 fixtures.
+- A correction creates a new version and preserves the old relationship/assertion; historical as-of queries reproduce the expected earlier state.
+- Missing synthetic evidence blocks dependent outputs; it never becomes numeric zero.
+- Action submission fails for the wrong role, a self-approval attempt, an invalid source URL, an unapproved rule status or a non-synthetic case.
+- OSDK reads and writes are limited to the approved ontology resources and the intended user/service identities.
+- Workshop users can complete the agreed 12-view reviewer journey; unauthorized roles cannot see or apply restricted actions.
+- Repeated deploy and rollback leave a known, inspectable ontology and dataset state.
+
+## 7. What we must not claim yet
+
+Until the tenant-dependent tests pass, do not claim:
+- DragData is deployed in Palantir Foundry;
+- the current JSON manifest is directly deployable as a native Foundry Ontology;
+- the 12 Workshop views exist;
+- the action role strings enforce Foundry permissions;
+- the OSDK integration or OAuth client exists;
+- the object-backed temporal relationship pattern has been exercised in a tenant;
+- the local preflight is equivalent to Foundry indexing or access-control validation;
+- production taxpayer data is approved for Foundry.
+
+**Current truthful status:** Foundry-oriented export and local structural preflight are implemented. The next step is an offline native-adapter expansion, followed by a synthetic-only tenant pilot when access is granted.
+
+## 8. Palantir documentation reviewed
+
+Reviewed on 2026-12-16:
+- SuperRepo / Ontology-as-code: https://www.palantir.com/docs/foundry/superrepo/core-concepts
+- SuperRepo overview and programmatic deployment: https://www.palantir.com/docs/foundry/superrepo/overview
+- Link types and object-backed links: https://www.palantir.com/docs/foundry/object-link-types/create-link-type
+- Ontology SDK: https://www.palantir.com/docs/foundry/ontology-sdk
+- Developer Console: https://www.palantir.com/docs/foundry/developer-console/overview
+- Application restrictions: https://www.palantir.com/docs/foundry/developer-console/application-restrictions
+- Action permissions: https://www.palantir.com/docs/foundry/action-types/permissions
+- Action submission criteria: https://www.palantir.com/docs/foundry/action-types/submission-criteria
+- Workshop: https://www.palantir.com/docs/foundry/workshop/overview
+- Pipeline Builder datasets: https://www.palantir.com/docs/foundry/pipeline-builder/datasets-add
