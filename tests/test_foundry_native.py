@@ -101,3 +101,72 @@ def test_preflight_reports_binding_counts_without_row_values(tmp_path):
     assert report["counts"]["native_link_pairs"] > 0
     assert report["counts"]["native_link_backing_rows"] == report["counts"]["link_rows"]
     assert "SYNTHETIC-MFJ" not in str(report)
+
+
+def test_preflight_blocks_dangling_endpoint_in_pair_backing_row(tmp_path):
+    export(tmp_path)
+    plan = json.loads((tmp_path / PLAN_FILENAME).read_text(encoding="utf-8"))
+    path = tmp_path / plan["concreteLinkPairs"][0]["backingDataset"]
+    rows = read_rows(path)
+    assert rows
+    rows[0]["source_version_id"] = "missing-object-version"
+    write_rows(path, rows)
+
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(
+        error["code"] == "native_link_backing_endpoint_or_identity_mismatch"
+        for error in report["errors"]
+    )
+
+
+def test_preflight_blocks_malformed_native_pair_field_types(tmp_path):
+    export(tmp_path)
+    path = tmp_path / PLAN_FILENAME
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    plan["concreteLinkPairs"][0]["backingDataset"] = []
+    path.write_text(json.dumps(plan), encoding="utf-8")
+
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(error["code"] == "native_link_pair_invalid" for error in report["errors"])
+
+
+def test_preflight_blocks_native_pair_foreign_key_and_cardinality_changes(tmp_path):
+    export(tmp_path)
+    path = tmp_path / PLAN_FILENAME
+    original = json.loads(path.read_text(encoding="utf-8"))
+
+    plan = json.loads(json.dumps(original))
+    plan["concreteLinkPairs"][0]["sourceForeignKey"] = "target_version_id"
+    path.write_text(json.dumps(plan), encoding="utf-8")
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(error["code"] == "native_link_pair_expansion_mismatch" for error in report["errors"])
+
+    plan = json.loads(json.dumps(original))
+    plan["concreteLinkPairs"][0]["cardinality"] = "ONE_TO_ONE"
+    path.write_text(json.dumps(plan), encoding="utf-8")
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(error["code"] == "native_link_pair_expansion_mismatch" for error in report["errors"])
+
+
+def test_wildcard_manifest_link_rejects_dependency_binding_endpoint(tmp_path):
+    import csv
+
+    export(tmp_path)
+    path = tmp_path / "links.csv"
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    target = next(row for row in rows if row["link_type"] == "VALID_FOR")
+    binding_rows = read_rows(tmp_path / "objects_DependencyBinding.csv")
+    target["source_version_id"] = binding_rows[0]["version_id"]
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]), lineterminator="\\r\\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+    report = validate_export(tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(error["code"] == "link_source_type_mismatch" for error in report["errors"])
