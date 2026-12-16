@@ -248,8 +248,6 @@ def _native_adapter_errors(
             if binding is None:
                 errors.append({"code": "dependency_binding_missing_link", "row": row_number})
                 continue
-            if row.get("version_id", "") != row.get("link_row_id", ""):
-                errors.append({"code": "native_link_backing_primary_key_mismatch", "row": row_number})
             for field in (
                 "link_version_id", "link_logical_id", "link_type",
                 "source_object_type", "source_version_id", "target_object_type",
@@ -353,6 +351,8 @@ def _native_adapter_errors(
         if len(actual_ids) != len(backing_rows) or actual_ids != expected_ids:
             errors.append({"code": "native_link_backing_membership_mismatch"})
         for row_number, row in enumerate(backing_rows, start=2):
+            if row.get("version_id", "") != row.get("link_row_id", ""):
+                errors.append({"code": "native_link_backing_primary_key_mismatch", "row": row_number})
             expected = expected_by_id.get(row.get("link_row_id", ""))
             if expected is None:
                 errors.append({"code": "native_link_backing_row_unknown", "row": row_number})
