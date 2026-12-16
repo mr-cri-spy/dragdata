@@ -2,6 +2,16 @@
 
 **Status: not started. No Foundry tenant is available, and nothing has been uploaded or deployed.** This checklist is for the owner and a Foundry administrator once a tenant and written approval exist. Tick a box only when its evidence is recorded in the final section.
 
+## Related design contracts
+
+Use these documents when configuring the tenant:
+- [SuperRepo bootstrap](FOUNDRY_SUPERREPO_BOOTSTRAP.md)
+- [Action governance and separation-of-duties tests](FOUNDRY_ACTION_GOVERNANCE.md)
+- [OSDK and OAuth application contract](FOUNDRY_OSDK_APPLICATION_CONTRACT.md)
+- [12-view Workshop acceptance](FOUNDRY_WORKSHOP_ACCEPTANCE.md)
+
+The blank [deployment evidence template](../foundry/deployment/deployment_record.template.json) is a record structure, not evidence that a deployment has happened.
+
 ## 0. Approvals and access (owner)
 
 - [ ] Written approval to use a named Foundry enrollment (AIP Now or a developer tier). No paid subscription is bought without it.
@@ -78,6 +88,8 @@ Compare each Foundry answer with the repository API on the same commit.
 - [ ] Foundry Project path, dataset resource and transaction IDs, ontology version, function and action versions, Workshop app version.
 - [ ] Screenshots of the section 5 journey, checked for personal data before sharing.
 - [ ] Reviewer sign-off with name and date.
+- [ ] A completed copy of `foundry/deployment/deployment_record.template.json` records the tenant, Project, release commit, dataset transactions, Ontology version, action/function versions, Workshop version, OSDK application restrictions, approvals, acceptance results and rollback references.
+- [ ] The evidence record contains identifiers and secret-manager references only; no tokens, OAuth client secrets, private taxpayer information or document contents.
 
 ## 7. Rollback
 
