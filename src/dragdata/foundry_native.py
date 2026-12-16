@@ -137,6 +137,28 @@ def build_native_ontology_plan(spec: dict[str, Any]) -> dict[str, Any]:
             "targetForeignKeyProperties": sorted({
                 pair["targetForeignKey"] for pair in pairs
             }),
+            "sourceSideLinks": [
+                {
+                    "apiName": _lower_camel(f"source{object_type}DependencyBinding"),
+                    "endpointObjectType": object_type,
+                    "backingObjectType": "DependencyBinding",
+                    "foreignKeyOnBackingObject": foreign_key_property("source", object_type),
+                    "endpointPrimaryKey": "version_id",
+                    "cardinality": "MANY_TO_ONE",
+                }
+                for object_type in sorted({pair["sourceObjectType"] for pair in pairs})
+            ],
+            "targetSideLinks": [
+                {
+                    "apiName": _lower_camel(f"target{object_type}DependencyBinding"),
+                    "endpointObjectType": object_type,
+                    "backingObjectType": "DependencyBinding",
+                    "foreignKeyOnBackingObject": foreign_key_property("target", object_type),
+                    "endpointPrimaryKey": "version_id",
+                    "cardinality": "MANY_TO_ONE",
+                }
+                for object_type in sorted({pair["targetObjectType"] for pair in pairs})
+            ],
             "purpose": (
                 "One immutable intermediary object per resolved arc-version/source-version/"
                 "target-version binding. Type-specific source/target FK properties support "
