@@ -358,7 +358,7 @@ def export(out_dir: Path, as_of: datetime | None = None) -> dict[str, int]:
     deps = dependency_rows(kg)
     _write(out_dir / "objects_Dependency.csv", deps)
     counts["objects_Dependency"] = len(deps)
-    bindings = dependency_binding_rows(links)
+    bindings = dependency_binding_rows(links, ontology_spec())
     _write(out_dir / "objects_DependencyBinding.csv", bindings)
     counts["objects_DependencyBinding"] = len(bindings)
     pair_counts = write_native_artifacts(out_dir, ontology_spec(), links)
