@@ -41,7 +41,7 @@ def test_foundry_tenant_contracts_match_the_manifest_and_remain_unclaimed():
     for action in ontology["actionTypes"]:
         assert action["apiName"] in action_doc
     for view in ontology["workshopApp"]["views"]:
-        assert view.split(". ", 1)[-1] in workshop_doc
+        assert view.partition(" ")[2] in workshop_doc
     for function_name in ("lineage", "compareYears", "resolvePrintedLine", "runCase"):
         assert function_name in osdk_doc
 
