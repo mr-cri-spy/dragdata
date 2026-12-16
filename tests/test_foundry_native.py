@@ -165,7 +165,7 @@ def test_wildcard_manifest_link_rejects_dependency_binding_endpoint(tmp_path):
     binding_rows = read_rows(tmp_path / "objects_DependencyBinding.csv")
     target["source_version_id"] = binding_rows[0]["version_id"]
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]), lineterminator="\\r\\n")
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]), lineterminator="\r\n")
         writer.writeheader()
         writer.writerows(rows)
 
