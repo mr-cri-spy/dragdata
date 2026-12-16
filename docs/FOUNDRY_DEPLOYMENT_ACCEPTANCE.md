@@ -43,7 +43,7 @@ diff -r /tmp/dragdata-foundry foundry/datasets      # must print nothing
 - [ ] Clean transform casts every column to its ontology type. Expected result: no nulls introduced by casting, because the preflight already parsed every typed cell.
 - [ ] `source_publication_date` stays a string (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`).
 - [ ] Clean-layer checks reject `valid_to < valid_from`, `superseded_at <= system_recorded_at`, unknown `verification_status` values and duplicate primary keys, the same rules as the preflight and the SHACL shapes.
-- [ ] Clean row counts equal the raw row counts in section 1.
+- [ ] Clean row counts equal the 19 root-dataset counts in section 1. The 34 pair-specific projection CSVs are auxiliary relationship-validation extracts: their combined 835 rows must match `links.csv` exactly, as checked by the local preflight; do not count them as additional graph edges.
 
 ## 3. Ontology
 
