@@ -20,7 +20,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from .foundry_native import PLAN_FILENAME, concrete_link_pairs
+from .foundry_native import PLAN_FILENAME, concrete_link_pairs, foreign_key_property
 
 TEMPORAL_COLUMNS = {"valid_from", "valid_to", "system_recorded_at", "superseded_at"}
 REQUIRED_TEMPORAL_VALUES = {"valid_from", "system_recorded_at"}
@@ -214,9 +214,34 @@ def _native_adapter_errors(
     owner: dict[str, str],
     link_rows: list[dict[str, str]],
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Validate exact-version relationship bindings and concrete per-pair datasets."""
+    """Validate typed intermediary-object FKs and concrete relationship projections."""
     errors: list[dict[str, Any]] = []
-    counts = {"dependency_bindings": 0, "native_link_pairs": 0, "native_link_backing_rows": 0}
+    counts = {
+        "dependency_bindings": 0,
+        "native_link_pairs": 0,
+        "native_link_projection_rows": 0,
+    }
+
+    try:
+        expected_pairs = concrete_link_pairs(spec)
+    except (TypeError, ValueError):
+        errors.append({"code": "invalid_manifest_link_endpoint"})
+        expected_pairs = []
+
+    object_specs = {
+        str(item.get("apiName")): item
+        for item in spec.get("objectTypes", [])
+        if isinstance(item, dict) and item.get("apiName")
+    }
+    binding_spec = object_specs.get("DependencyBinding", {})
+    binding_properties = {
+        str(prop.get("apiName")): str(prop.get("type"))
+        for prop in binding_spec.get("properties", [])
+        if isinstance(prop, dict) and prop.get("apiName")
+    }
+    source_fk_fields = {pair["sourceForeignKey"] for pair in expected_pairs}
+    target_fk_fields = {pair["targetForeignKey"] for pair in expected_pairs}
+    expected_fk_fields = source_fk_fields | target_fk_fields
 
     binding_path = out_dir / "objects_DependencyBinding.csv"
     if not binding_path.is_file():
@@ -230,10 +255,14 @@ def _native_adapter_errors(
             "source_object_type", "source_version_id", "target_object_type",
             "target_version_id", "valid_from", "valid_to", "system_recorded_at",
             "superseded_at", "source_reference", "confidence", "verification_status",
-        }
+        } | expected_fk_fields
         missing = sorted(required - set(headers))
         if missing:
             errors.append({"code": "dependency_binding_missing_columns", "columns": missing})
+        undeclared = sorted(field for field in expected_fk_fields if binding_properties.get(field) != "string")
+        if undeclared:
+            errors.append({"code": "dependency_binding_fk_property_undeclared", "properties": undeclared})
+
         by_id = {row.get("version_id", ""): row for row in bindings if row.get("version_id")}
         if len(by_id) != len(bindings):
             errors.append({"code": "dependency_binding_duplicate_or_missing_key"})
@@ -243,6 +272,7 @@ def _native_adapter_errors(
                 "binding_count": len(bindings),
                 "link_count": len(link_rows),
             })
+
         for row_number, link in enumerate(link_rows, start=2):
             binding = by_id.get(link.get("link_row_id", ""))
             if binding is None:
@@ -261,15 +291,34 @@ def _native_adapter_errors(
                         "row": row_number,
                     })
                     break
+
             source_key = binding.get("source_version_id", "")
             target_key = binding.get("target_version_id", "")
-            if source_key not in owner or target_key not in owner:
-                errors.append({"code": "dependency_binding_dangling_endpoint", "row": row_number})
-                continue
-            if owner[source_key] != binding.get("source_object_type"):
+            source_type = binding.get("source_object_type", "")
+            target_type = binding.get("target_object_type", "")
+            if source_key not in owner:
+                errors.append({"code": "dependency_binding_dangling_source_endpoint", "row": row_number})
+            elif owner[source_key] != source_type:
                 errors.append({"code": "dependency_binding_source_type_mismatch", "row": row_number})
-            if owner[target_key] != binding.get("target_object_type"):
+            if target_key not in owner:
+                errors.append({"code": "dependency_binding_dangling_target_endpoint", "row": row_number})
+            elif owner[target_key] != target_type:
                 errors.append({"code": "dependency_binding_target_type_mismatch", "row": row_number})
+
+            source_fk = foreign_key_property("source", source_type) if source_type else ""
+            target_fk = foreign_key_property("target", target_type) if target_type else ""
+            if source_fk not in binding_properties or binding.get(source_fk, "") != source_key:
+                errors.append({"code": "dependency_binding_source_fk_mismatch", "row": row_number})
+            if target_fk not in binding_properties or binding.get(target_fk, "") != target_key:
+                errors.append({"code": "dependency_binding_target_fk_mismatch", "row": row_number})
+            for field in source_fk_fields - ({source_fk} if source_fk else set()):
+                if binding.get(field, ""):
+                    errors.append({"code": "dependency_binding_unexpected_source_fk", "row": row_number})
+                    break
+            for field in target_fk_fields - ({target_fk} if target_fk else set()):
+                if binding.get(field, ""):
+                    errors.append({"code": "dependency_binding_unexpected_target_fk", "row": row_number})
+                    break
 
     plan_path = out_dir / PLAN_FILENAME
     if not plan_path.is_file():
@@ -280,18 +329,11 @@ def _native_adapter_errors(
     except (OSError, json.JSONDecodeError):
         errors.append({"code": "invalid_native_ontology_plan"})
         return errors, counts
-
     if not isinstance(plan, dict):
         errors.append({"code": "invalid_native_ontology_plan"})
         return errors, counts
 
-    try:
-        expected_pairs = concrete_link_pairs(spec)
-    except (TypeError, ValueError):
-        errors.append({"code": "invalid_manifest_link_endpoint"})
-        expected_pairs = []
-
-    pairs = plan.get("concreteLinkPairs", []) if isinstance(plan, dict) else []
+    pairs = plan.get("concreteLinkPairs", [])
     counts["native_link_pairs"] = len(pairs) if isinstance(pairs, list) else 0
     if plan.get("status") != "LOCAL_PLAN_ONLY_NOT_DEPLOYED":
         errors.append({"code": "native_plan_deployment_status_invalid"})
@@ -301,15 +343,17 @@ def _native_adapter_errors(
 
     pair_fields = (
         "apiName", "logicalLinkType", "sourceObjectType", "targetObjectType",
-        "backingDataset", "backingObjectType", "backingObjectPrimaryKey", "sourceForeignKey",
-        "targetForeignKey", "cardinality",
+        "backingDataset", "projectionDataset", "backingObjectType",
+        "backingObjectPrimaryKey", "sourceForeignKey", "sourcePrimaryKey",
+        "targetForeignKey", "targetPrimaryKey", "sourceSideLinkApiName",
+        "targetSideLinkApiName", "cardinality",
     )
     expected_keys = {
         tuple(str(pair[field]) for field in pair_fields)
         for pair in expected_pairs
     }
     actual_keys: set[tuple[str, ...]] = set()
-    used_datasets: set[str] = set()
+    used_projections: set[str] = set()
     for pair in pairs:
         if not isinstance(pair, dict) or any(
             not isinstance(pair.get(field), str) or not pair.get(field).strip()
@@ -317,63 +361,66 @@ def _native_adapter_errors(
         ):
             errors.append({"code": "native_link_pair_invalid"})
             continue
-        key = tuple(pair[field] for field in pair_fields)
-        actual_keys.add(key)
-        source = str(pair.get("sourceObjectType", ""))
-        target = str(pair.get("targetObjectType", ""))
-        dataset = str(pair.get("backingDataset", ""))
-        if not source or not target or "|" in source or "|" in target or "*" in source or "*" in target:
+        actual_keys.add(tuple(pair[field] for field in pair_fields))
+        source = pair["sourceObjectType"]
+        target = pair["targetObjectType"]
+        dataset = pair["backingDataset"]
+        projection = pair["projectionDataset"]
+        if "|" in source or "|" in target or "*" in source or "*" in target:
             errors.append({"code": "native_link_endpoint_not_concrete"})
         if source not in object_keys or target not in object_keys:
             errors.append({"code": "native_link_endpoint_unknown"})
-        if dataset in used_datasets or not dataset or Path(dataset).is_absolute() or ".." in Path(dataset).parts:
-            errors.append({"code": "native_link_backing_dataset_invalid"})
+        if (
+            dataset != "objects_DependencyBinding"
+            or pair["backingObjectType"] != "DependencyBinding"
+            or pair["backingObjectPrimaryKey"] != "version_id"
+            or pair["sourcePrimaryKey"] != "version_id"
+            or pair["targetPrimaryKey"] != "version_id"
+        ):
+            errors.append({"code": "native_link_backing_object_mapping_invalid"})
+        if pair["sourceForeignKey"] != foreign_key_property("source", source):
+            errors.append({"code": "native_link_source_fk_mapping_invalid"})
+        if pair["targetForeignKey"] != foreign_key_property("target", target):
+            errors.append({"code": "native_link_target_fk_mapping_invalid"})
+        if Path(projection).is_absolute() or ".." in Path(projection).parts or projection in used_projections:
+            errors.append({"code": "native_link_projection_dataset_invalid"})
             continue
-        used_datasets.add(dataset)
-        backing_path = out_dir / dataset
-        if not backing_path.is_file():
-            errors.append({"code": "missing_native_link_backing_dataset"})
+        used_projections.add(projection)
+        projection_path = out_dir / projection
+        if not projection_path.is_file():
+            errors.append({"code": "missing_native_link_projection_dataset"})
             continue
-        backing_headers, backing_rows = _read_csv(backing_path)
-        counts["native_link_backing_rows"] += len(backing_rows)
-        missing_columns = sorted((set(LINK_COLUMNS) | {"version_id"}) - set(backing_headers))
+        projection_headers, projection_rows = _read_csv(projection_path)
+        counts["native_link_projection_rows"] += len(projection_rows)
+        missing_columns = sorted(
+            (set(LINK_COLUMNS) | {
+                "version_id", pair["sourceForeignKey"], pair["targetForeignKey"]
+            }) - set(projection_headers)
+        )
         if missing_columns:
-            errors.append({"code": "native_link_backing_missing_columns", "columns": missing_columns})
+            errors.append({
+                "code": "native_link_projection_missing_columns",
+                "columns": missing_columns,
+            })
+
         expected_rows = [
             row for row in link_rows
-            if row.get("link_type") == pair.get("logicalLinkType")
+            if row.get("link_type") == pair["logicalLinkType"]
             and row.get("source_object_type") == source
             and row.get("target_object_type") == target
         ]
         expected_by_id = {row.get("link_row_id", ""): row for row in expected_rows}
         expected_ids = set(expected_by_id)
-        actual_ids = {row.get("link_row_id", "") for row in backing_rows}
-        if len(actual_ids) != len(backing_rows) or actual_ids != expected_ids:
-            errors.append({"code": "native_link_backing_membership_mismatch"})
-        for row_number, row in enumerate(backing_rows, start=2):
+        actual_ids = {row.get("link_row_id", "") for row in projection_rows}
+        if len(actual_ids) != len(projection_rows) or actual_ids != expected_ids:
+            errors.append({"code": "native_link_projection_membership_mismatch"})
+
+        for row_number, row in enumerate(projection_rows, start=2):
             if row.get("version_id", "") != row.get("link_row_id", ""):
-                errors.append({"code": "native_link_backing_primary_key_mismatch", "row": row_number})
-            for key_field, type_field in (
-                ("source_version_id", "source_object_type"),
-                ("target_version_id", "target_object_type"),
-            ):
-                endpoint_key = row.get(key_field, "")
-                endpoint_type = row.get(type_field, "")
-                if endpoint_key not in owner:
-                    errors.append({
-                        "code": "native_link_backing_dangling_endpoint",
-                        "endpoint": key_field,
-                        "row": row_number,
-                    })
-                elif owner[endpoint_key] != endpoint_type:
-                    errors.append({
-                        "code": "native_link_backing_endpoint_type_mismatch",
-                        "endpoint": key_field,
-                        "row": row_number,
-                    })
+                errors.append({"code": "native_link_projection_primary_key_mismatch", "row": row_number})
             expected = expected_by_id.get(row.get("link_row_id", ""))
             if expected is None:
-                errors.append({"code": "native_link_backing_row_unknown", "row": row_number})
+                errors.append({"code": "native_link_projection_row_unknown", "row": row_number})
                 continue
             for field in (
                 "link_version_id", "link_logical_id", "link_type",
@@ -382,16 +429,91 @@ def _native_adapter_errors(
             ):
                 if row.get(field, "") != expected.get(field, ""):
                     errors.append({
-                        "code": "native_link_backing_endpoint_or_identity_mismatch",
+                        "code": "native_link_projection_endpoint_or_identity_mismatch",
                         "field": field,
                         "row": row_number,
                     })
                     break
+            if row.get(pair["sourceForeignKey"], "") != row.get("source_version_id", ""):
+                errors.append({"code": "native_link_projection_source_fk_mismatch", "row": row_number})
+            if row.get(pair["targetForeignKey"], "") != row.get("target_version_id", ""):
+                errors.append({"code": "native_link_projection_target_fk_mismatch", "row": row_number})
+            for key_field, type_field in (
+                ("source_version_id", "source_object_type"),
+                ("target_version_id", "target_object_type"),
+            ):
+                endpoint_key = row.get(key_field, "")
+                endpoint_type = row.get(type_field, "")
+                if endpoint_key not in owner:
+                    errors.append({
+                        "code": "native_link_projection_dangling_endpoint",
+                        "endpoint": key_field,
+                        "row": row_number,
+                    })
+                elif owner[endpoint_key] != endpoint_type:
+                    errors.append({
+                        "code": "native_link_projection_endpoint_type_mismatch",
+                        "endpoint": key_field,
+                        "row": row_number,
+                    })
+
+    relationship_backing = plan.get("relationshipBacking", {})
+    expected_source_side_links = {
+        tuple(sorted({
+            ("apiName", pair["sourceSideLinkApiName"]),
+            ("endpointObjectType", pair["sourceObjectType"]),
+            ("foreignKeyOnBackingObject", pair["sourceForeignKey"]),
+            ("backingObjectType", "DependencyBinding"),
+            ("cardinality", "MANY_TO_ONE"),
+        }))
+        for pair in expected_pairs
+    }
+    expected_target_side_links = {
+        tuple(sorted({
+            ("apiName", pair["targetSideLinkApiName"]),
+            ("endpointObjectType", pair["targetObjectType"]),
+            ("foreignKeyOnBackingObject", pair["targetForeignKey"]),
+            ("backingObjectType", "DependencyBinding"),
+            ("cardinality", "MANY_TO_ONE"),
+        }))
+        for pair in expected_pairs
+    }
+    if not isinstance(relationship_backing, dict):
+        errors.append({"code": "native_relationship_backing_invalid"})
+    else:
+        if (
+            relationship_backing.get("objectType") != "DependencyBinding"
+            or relationship_backing.get("backingDataset") != "objects_DependencyBinding"
+            or relationship_backing.get("primaryKey") != "version_id"
+        ):
+            errors.append({"code": "native_relationship_backing_mapping_invalid"})
+        for side, expected_side_links in (
+            ("sourceSideLinks", expected_source_side_links),
+            ("targetSideLinks", expected_target_side_links),
+        ):
+            declared_links = relationship_backing.get(side, [])
+            if not isinstance(declared_links, list):
+                errors.append({"code": "native_relationship_side_links_invalid", "side": side})
+                continue
+            actual_side_links = {
+                tuple(sorted({
+                    (key, str(link.get(key, "")))
+                    for key in (
+                        "apiName", "endpointObjectType", "foreignKeyOnBackingObject",
+                        "backingObjectType", "cardinality",
+                    )
+                }))
+                for link in declared_links if isinstance(link, dict)
+            }
+            if actual_side_links != expected_side_links:
+                errors.append({"code": "native_relationship_side_link_expansion_mismatch", "side": side})
 
     if actual_keys != expected_keys:
         errors.append({"code": "native_link_pair_expansion_mismatch"})
     if len(actual_keys) != len(pairs):
         errors.append({"code": "native_link_pair_duplicate"})
+    if len(used_projections) != len(pairs):
+        errors.append({"code": "native_link_projection_duplicate"})
     return errors, counts
 
 
