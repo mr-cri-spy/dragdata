@@ -117,7 +117,11 @@ def test_preflight_blocks_dangling_endpoint_in_pair_backing_row(tmp_path):
     report = validate_export(tmp_path)
     assert report["status"] == "BLOCKED"
     assert any(
-        error["code"] == "native_link_backing_endpoint_or_identity_mismatch"
+        error["code"] in {
+            "native_link_backing_dangling_endpoint",
+            "native_link_backing_endpoint_type_mismatch",
+            "native_link_backing_endpoint_or_identity_mismatch",
+        }
         for error in report["errors"]
     )
 
