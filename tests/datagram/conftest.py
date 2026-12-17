@@ -22,7 +22,7 @@ from dragdata.datagram.mount import install_datagram
 from dragdata.datagram.samples import generate
 
 H = {"x-datagram-client": "web"}
-PASSWORD = "correct-horse-battery"
+PASSWORD = "example-test-password"
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "NEEDS_REVIEW", "PARTIALLY_COMPLETED"}
 
 

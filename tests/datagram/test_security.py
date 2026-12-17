@@ -98,14 +98,14 @@ def test_logout_revokes_session_and_bad_logins_are_throttled(dg):
     c.post("/api/dg/auth/logout", headers=H)
     assert c.get("/api/dg/auth/me").status_code == 401
     anon = TestClient(dg.app)
-    codes = [anon.post("/api/dg/auth/login", json={"email": "nobody@example.com", "password": "wrong-password"},
+    codes = [anon.post("/api/dg/auth/login", json={"email": "nobody@example.com", "password": "wrong-example-pw"},
                        headers=H).status_code for _ in range(10)]
     assert codes[:8] == [401] * 8 and codes[-1] == 429
 
 
 def test_session_cookie_flags(dg):
     c = TestClient(dg.app)
-    r = c.post("/api/dg/auth/login", json={"email": "admin@example.com", "password": "correct-horse-battery"},
+    r = c.post("/api/dg/auth/login", json={"email": "admin@example.com", "password": "example-test-password"},
                headers=H)
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie

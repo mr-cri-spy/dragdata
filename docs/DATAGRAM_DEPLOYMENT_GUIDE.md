@@ -17,7 +17,7 @@ uvicorn dragdata.api:app --port 8765
 ```
 
 The defaults use SQLite in `./.datagram/` and local signed-token storage. Run the tests against
-Postgres with `DATAGRAM_TEST_DATABASE_URL=postgresql://user:pass@localhost/db pytest tests/datagram`.
+Postgres with `DATAGRAM_TEST_DATABASE_URL=postgresql://<user>:<password>@localhost/<db> pytest tests/datagram`.
 
 ## Free staging stack (what is deployed)
 

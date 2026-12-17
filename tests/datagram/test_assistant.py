@@ -48,7 +48,7 @@ def test_workspace_key_is_encrypted_owner_only_and_never_returned(dg):
     outsider = dg.new_user("out@example.com")
     assert outsider.get("/api/dg/assistant/status", params={"workspace_id": ws}).status_code == 404
     assert dg.client.put(f"/api/dg/workspaces/{ws}/assistant/key", headers=H,
-                         json={"api_key": "not-a-key"}).status_code == 422
+                         json={"api_key": "not-a-key-example"}).status_code == 422
     r = dg.client.delete(f"/api/dg/workspaces/{ws}/assistant/key", headers=H).json()
     assert r["mode"] == "guide"
 
