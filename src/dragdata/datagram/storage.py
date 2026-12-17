@@ -85,7 +85,8 @@ class S3ObjectStore:
         amz_date = when.strftime("%Y%m%dT%H%M%SZ")
         date = when.strftime("%Y%m%d")
         scope = f"{date}/{self.region}/s3/aws4_request"
-        path = f"/{_quote(self.bucket)}/{_quote(key, safe='-_.~/')}"
+        # Path-style addressing (Neon, R2, MinIO); an empty bucket means a virtual-hosted endpoint.
+        path = (f"/{_quote(self.bucket)}" if self.bucket else "") + f"/{_quote(key, safe='-_.~/')}"
         query = {
             "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
             "X-Amz-Credential": f"{self._access}/{scope}",

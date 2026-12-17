@@ -155,7 +155,7 @@ def infer_kind(values: list) -> str:
         elif parse_number(v) is not None:
             counts["decimal"] += 1
         elif parse_date(v):
-            counts["datetime" if "T" in parse_date(v) else "date"] += 1  # type: ignore[operator]
+            counts["datetime" if "T" in parse_date(v) else "date"] += 1
         elif isinstance(v, str) and _EMAIL.match(v.strip()):
             counts["email"] += 1
         elif isinstance(v, str) and _URL.match(v.strip()):

@@ -55,13 +55,12 @@ def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
             raw = raw[:len(header)]
             if any(e.strip() for e in extra):
                 out.warnings.append(f"Line {line_no}: {len(extra)} extra value(s) kept as _overflow")
-                row = dict(zip(header, raw))
-                row["_overflow"] = "|".join(extra)
-                rows.append(row)
+                over: dict[str, str | None] = dict(zip(header, raw))
+                over["_overflow"] = "|".join(extra)
+                rows.append(over)
                 locs.append({"line": line_no})
                 continue
-        row = {h: (raw[i] if i < len(raw) else None) for i, h in enumerate(header)}
-        rows.append(row)
+        rows.append({h: (raw[i] if i < len(raw) else None) for i, h in enumerate(header)})
         locs.append({"line": line_no})
     if ragged:
         out.warnings.append(f"{ragged} row(s) had a different number of fields than the header")

@@ -36,10 +36,10 @@ def node_view(o, types: dict) -> dict:
             "sources": o.source_count, "status": o.status}
 
 
-def edge_view(l, ltypes: dict) -> dict:
-    lt = ltypes.get(l.link_type_id, {})
-    return {"id": l.id, "source": l.source_id, "target": l.target_id, "type_id": l.link_type_id,
-            "label": lt.get("via_property") or lt.get("name"), "name": lt.get("name"), "evidence": len(l.evidence or [])}
+def edge_view(lk, ltypes: dict) -> dict:
+    lt = ltypes.get(lk.link_type_id, {})
+    return {"id": lk.id, "source": lk.source_id, "target": lk.target_id, "type_id": lk.link_type_id,
+            "label": lt.get("via_property") or lt.get("name"), "name": lt.get("name"), "evidence": len(lk.evidence or [])}
 
 
 def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int, as_of: datetime | None,
@@ -142,7 +142,7 @@ def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
     links = conn.execute(sa.select(T.links).where(T.links.c.workspace_id == ws, T.links.c.status == "active",
                                                   sa.or_(T.links.c.source_id == oid, T.links.c.target_id == oid))
                          .limit(500)).all()
-    other_ids = {l.target_id if l.source_id == oid else l.source_id for l in links}
+    other_ids = {lk.target_id if lk.source_id == oid else lk.source_id for lk in links}
     others = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(other_ids)))} if other_ids else {}
     files = {r.id: dict(r) for r in conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.format,
                                                            T.files.c.created_at, T.files.c.status)
@@ -173,12 +173,12 @@ def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
                    "merged_into": o.merged_into, "key_property": t.get("key_property"),
                    "title_property": t.get("title_property")},
         "type": {"id": t.get("id"), "name": t.get("name"), "properties": t.get("properties", [])},
-        "links": [{"id": l.id, "direction": "out" if l.source_id == oid else "in",
-                   "link_type": ltypes.get(l.link_type_id, {}).get("name"),
-                   "via": ltypes.get(l.link_type_id, {}).get("via_property"),
-                   "other": node_view(others[l.target_id if l.source_id == oid else l.source_id], types)
-                   if (l.target_id if l.source_id == oid else l.source_id) in others else None,
-                   "evidence": (l.evidence or [])[:5]} for l in links],
+        "links": [{"id": lk.id, "direction": "out" if lk.source_id == oid else "in",
+                   "link_type": ltypes.get(lk.link_type_id, {}).get("name"),
+                   "via": ltypes.get(lk.link_type_id, {}).get("via_property"),
+                   "other": node_view(others[lk.target_id if lk.source_id == oid else lk.source_id], types)
+                   if (lk.target_id if lk.source_id == oid else lk.source_id) in others else None,
+                   "evidence": (lk.evidence or [])[:5]} for lk in links],
         "property_sources": by_prop,
         "source_files": [{**files[f], "assertions": n} for f, n in source_files.most_common() if f in files],
         "versions": [dict(v) for v in versions],
@@ -222,7 +222,7 @@ def lineage(conn: Connection, ws: str, oid: str, prop: str | None = None) -> dic
                         "rationale": m["rationale"], "status": m["status"]} if m else
             {"column": a["source_column"], "transform": a["transform"], "kind": "document" if not rec else None},
             "asserted_at": a["created_at"]})
-    dependents = [l for l in detail["links"]]
+    dependents = [lk for lk in detail["links"]]
     return {"object": detail["object"], "chains": chains, "dependents": dependents}
 
 
@@ -246,17 +246,17 @@ def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: 
     out_links = conn.execute(sa.select(T.links).where(T.links.c.source_id == merged)).all()
     in_links = conn.execute(sa.select(T.links).where(T.links.c.target_id == merged)).all()
     moved_links, disabled_links = [], []
-    for l in [*out_links, *in_links]:
-        src = survivor if l.source_id == merged else l.source_id
-        tgt = survivor if l.target_id == merged else l.target_id
-        dup = conn.execute(sa.select(T.links.c.id).where(T.links.c.link_type_id == l.link_type_id,
+    for lk in [*out_links, *in_links]:
+        src = survivor if lk.source_id == merged else lk.source_id
+        tgt = survivor if lk.target_id == merged else lk.target_id
+        dup = conn.execute(sa.select(T.links.c.id).where(T.links.c.link_type_id == lk.link_type_id,
                                                          T.links.c.source_id == src, T.links.c.target_id == tgt)).scalar()
         if dup or src == tgt:
-            conn.execute(T.links.update().where(T.links.c.id == l.id).values(status="merged"))
-            disabled_links.append(l.id)
+            conn.execute(T.links.update().where(T.links.c.id == lk.id).values(status="merged"))
+            disabled_links.append(lk.id)
         else:
-            conn.execute(T.links.update().where(T.links.c.id == l.id).values(source_id=src, target_id=tgt))
-            moved_links.append({"id": l.id, "source": l.source_id, "target": l.target_id})
+            conn.execute(T.links.update().where(T.links.c.id == lk.id).values(source_id=src, target_id=tgt))
+            moved_links.append({"id": lk.id, "source": lk.source_id, "target": lk.target_id})
     conn.execute(T.assertions.update().where(T.assertions.c.object_id == merged).values(object_id=survivor))
     conn.execute(T.records.update().where(T.records.c.object_id == merged).values(object_id=survivor))
     conn.execute(T.objects.update().where(T.objects.c.id == merged).values(status="merged", merged_into=survivor,
@@ -285,8 +285,8 @@ def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
                                           T.records.c.id.in_(sa.select(T.assertions.c.record_id)
                                                              .where(T.assertions.c.id.in_(ids[:5000]))))
                  .values(object_id=m.merged_id))
-    for l in undo.get("moved_links", []):
-        conn.execute(T.links.update().where(T.links.c.id == l["id"]).values(source_id=l["source"], target_id=l["target"]))
+    for lk in undo.get("moved_links", []):
+        conn.execute(T.links.update().where(T.links.c.id == lk["id"]).values(source_id=lk["source"], target_id=lk["target"]))
     for lid in undo.get("disabled_links", []):
         conn.execute(T.links.update().where(T.links.c.id == lid).values(status="active"))
     conn.execute(T.objects.update().where(T.objects.c.id == m.merged_id).values(status="active", merged_into=None,
@@ -308,8 +308,8 @@ def export_graph(conn: Connection, ws: str, fmt: str) -> tuple[str, str]:
         for o in objs:
             g.add_node(o.id, type=types.get(o.object_type_id, {}).get("name", ""), title=o.title, key=o.key_value,
                        properties=json.dumps(o.properties, default=str))
-        for l in links:
-            g.add_edge(l.source_id, l.target_id, key=l.id, type=ltypes.get(l.link_type_id, {}).get("name", ""))
+        for lk in links:
+            g.add_edge(lk.source_id, lk.target_id, key=lk.id, type=ltypes.get(lk.link_type_id, {}).get("name", ""))
         import io
         buf = io.BytesIO()
         nx.write_graphml(g, buf)
@@ -321,8 +321,8 @@ def export_graph(conn: Connection, ws: str, fmt: str) -> tuple[str, str]:
                            "via": t["via_property"]} for t in ltypes.values()],
            "objects": [{"id": o.id, "type_id": o.object_type_id, "key": o.key_value, "title": o.title,
                         "properties": o.properties} for o in objs],
-           "links": [{"id": l.id, "type_id": l.link_type_id, "source": l.source_id, "target": l.target_id}
-                     for l in links]}
+           "links": [{"id": lk.id, "type_id": lk.link_type_id, "source": lk.source_id, "target": lk.target_id}
+                     for lk in links]}
     return json.dumps(jsonable(doc), indent=1), "application/json"
 
 

@@ -819,7 +819,7 @@ def build_router(rt: Runtime) -> APIRouter:
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
         return {"object_types": [{**dict(t), "object_count": counts.get(t["id"], 0)} for t in types],
-                "link_types": [{**dict(l), "link_count": lcounts.get(l["id"], 0)} for l in ltypes],
+                "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0)} for lk in ltypes],
                 "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
 
     @router.patch("/workspaces/{ws}/ontology/types/{tid}")

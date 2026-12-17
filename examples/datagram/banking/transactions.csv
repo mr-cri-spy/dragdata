@@ -1,4 +1,0 @@
-Transaction_ID,Account_ID,Account_Name,Transaction_Date,Channel
-500,1001,John Smith,2026-12-01,Branch
-501,1002,Priya Nair,2026-12-02,Online
-502,1001,John Smith,2026-12-05,Online
