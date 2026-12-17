@@ -1,3 +1,12 @@
+# Stage 1: build the DataGram web app (React + TypeScript) into src/dragdata/static/app.
+# Node exists only in this stage; the runtime image stays Python-only.
+FROM node:22-slim AS web
+WORKDIR /build/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -13,6 +22,7 @@ RUN apt-get update \
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY --from=web /build/src/dragdata/static/app ./src/dragdata/static/app
 
 # The source commit reported by /health. CI passes --build-arg BUILD_COMMIT=<sha>; hosts that
 # set their own variable (Render's RENDER_GIT_COMMIT) are used when this stays "unknown".
