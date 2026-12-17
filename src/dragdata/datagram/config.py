@@ -49,6 +49,9 @@ class Settings:
     ai_provider: str
     ai_api_key: str = field(repr=False, default="")
     ai_model: str = ""
+    anthropic_api_key: str = field(repr=False, default="")
+    assistant_model: str = "claude-opus-5-5"
+    secrets_key: str = field(repr=False, default="")
     ai_base_url: str = ""
 
 
@@ -87,5 +90,8 @@ def load_settings() -> Settings:
         ai_provider=os.environ.get("DATAGRAM_AI_PROVIDER", "").strip().lower(),
         ai_api_key=os.environ.get("DATAGRAM_AI_API_KEY", "").strip(),
         ai_model=os.environ.get("DATAGRAM_AI_MODEL", "").strip(),
+        anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
+        assistant_model=os.environ.get("DATAGRAM_ASSISTANT_MODEL", "").strip() or "claude-opus-5-5",
+        secrets_key=os.environ.get("DATAGRAM_SECRETS_KEY", "").strip(),
         ai_base_url=os.environ.get("DATAGRAM_AI_BASE_URL", "").strip(),
     )

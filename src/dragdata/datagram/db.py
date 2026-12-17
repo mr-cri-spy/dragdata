@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 metadata = sa.MetaData()
 
 
@@ -63,6 +63,15 @@ workspaces = sa.Table(
     sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
     sa.Column("settings", sa.JSON, nullable=False, default=dict),
     _ts("created_at"), _ts("deleted_at", True))
+
+workspace_secrets = sa.Table(
+    "workspace_secrets", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("name", sa.String(60), primary_key=True),
+    sa.Column("ciphertext", sa.Text, nullable=False),
+    sa.Column("hint", sa.String(12), nullable=False, default=""),
+    sa.Column("set_by", sa.String(40), sa.ForeignKey("users.id"), nullable=True),
+    _ts("set_at"))
 
 memberships = sa.Table(
     "workspace_memberships", metadata,

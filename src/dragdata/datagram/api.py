@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import EXTRACTION_VERSION
 from . import db as T
+from . import assistant as A
 from . import graphops as G
 from .ai import ask_question, provider_status
 from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_verify, hash_password,
@@ -28,6 +29,22 @@ from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
+class AssistantChat(BaseModel):
+    workspace_id: str | None = Field(default=None, max_length=40)
+    page: str = Field(default="", max_length=40)
+    messages: list[ChatMessage] = Field(min_length=1, max_length=40)
+    share_summary: bool = False
+
+
+class AssistantKey(BaseModel):
+    api_key: str = Field(min_length=20, max_length=300, pattern=r"^sk-ant-[A-Za-z0-9_\-]+$")
 
 
 class LoginBody(BaseModel):
@@ -1192,6 +1209,72 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(404, "Unknown domain pack") from exc
             audit(conn, ws, user, "domain_pack.imported", pack, res)
         return res
+
+    # ---------------------------------------------------------------- Pip, the assistant
+    pip_throttle = A.Throttle()
+
+    @router.get("/assistant/status")
+    def assistant_status(workspace_id: str | None = Query(default=None, max_length=40),
+                         page: str = Query(default="", max_length=40), user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            if workspace_id:
+                ws_guard(conn, workspace_id, user)
+            status = A.key_status(conn, settings, workspace_id)
+            status["tips"] = A.guide_tips(A.workspace_summary(conn, workspace_id) if workspace_id else None, page)
+        return status
+
+    @router.post("/assistant/chat")
+    def assistant_chat(body: AssistantChat, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            if body.workspace_id:
+                ws_guard(conn, body.workspace_id, user)
+            if A.key_status(conn, settings, body.workspace_id)["mode"] == "claude" and not pip_throttle.allow(user["id"]):
+                raise HTTPException(429, "Pip needs a short break: too many messages in the last few minutes")
+            try:
+                out = A.chat(conn, settings, body.workspace_id, [m.model_dump() for m in body.messages], body.page,
+                             body.share_summary)
+            except A.AssistantError as exc:
+                raise HTTPException(502, str(exc)) from exc
+        if out["mode"] == "claude" and body.workspace_id:
+            with engine.begin() as conn:
+                audit(conn, body.workspace_id, user, "assistant.claude_call", None,
+                      {"shared": out["shared"], "source": out.get("source"), "model": out.get("model")})
+        return out
+
+    @router.put("/workspaces/{ws}/assistant/key")
+    def put_assistant_key(ws: str, body: AssistantKey, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            status = A.save_key(conn, settings, ws, user["id"], body.api_key.strip())
+            audit(conn, ws, user, "assistant.key_saved", None, {})
+        return status
+
+    @router.delete("/workspaces/{ws}/assistant/key")
+    def delete_assistant_key(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            A.delete_key(conn, ws)
+            audit(conn, ws, user, "assistant.key_removed", None, {})
+            return A.key_status(conn, settings, ws)
+
+    # ---------------------------------------------------------------- synthetic sample packs
+    @router.get("/samples")
+    def samples(user: dict = Depends(current_user)) -> dict:
+        from .samples import PACKS
+        about = {"batch1": "Customers CSV, orders workbook, order lines JSON and a service agreement PDF",
+                 "batch2": "A customer update with one changed city and a near-duplicate, payments JSONL, review notes DOCX",
+                 "banking": "Accounts, transactions and transaction items (Account 1001 to Product ABC)"}
+        return {"items": [{"id": p, "description": about[p], "url": f"/api/dg/samples/{p}.zip"} for p in PACKS]}
+
+    @router.get("/samples/{pack}.zip")
+    def sample_zip(pack: str, user: dict = Depends(current_user)) -> Response:
+        from .samples import pack_zip
+        try:
+            data = pack_zip(pack)
+        except KeyError as exc:
+            raise HTTPException(404, "Unknown sample pack") from exc
+        return Response(data, media_type="application/zip",
+                        headers={"content-disposition": f'attachment; filename="datagram-{pack}.zip"'})
 
     @router.get("/formats")
     def formats() -> dict:
