@@ -22,7 +22,7 @@ explainable graph in minutes, with a human in control of every uncertain decisio
 
 - On **Uploads**, drag all four batch 1 files in together: `customers.csv`, `orders.xlsx`, `products.json`, `service_agreement.pdf`.
 - Point at each file's rail: *stored → extracting → profiling → schema discovery → mapping → entity resolution → graph updating → validating → completed*. These are real backend stages streamed live, not an animation.
-- Open a file's timeline: "the workbook had a title row and a formula total row. DataGram found the real header and noted the formula, and the PDF's text layer was read page by page."
+- Open **Quality**: "the workbook had a title row and a formula total row. DataGram found the real header and recorded both as extraction notes, and the PDF's text layer was read page by page." A file's timeline shows the stages it went through.
 
 ## 3. It worked out the model by itself, and explains why (2 minutes)
 
@@ -32,8 +32,8 @@ explainable graph in minutes, with a human in control of every uncertain decisio
 ## 4. One graph across all files (3 minutes)
 
 - **Graph:** search *Acme*, then Focus. Acme Corporation is connected to its orders (from Excel), its order lines and products (from JSON), and the service agreement PDF, which mentions Acme, so DataGram linked the document to it.
-- Click the customer: the **Inspector** shows "4 source files". Open **Lineage**: each value traces back to its file and row (for example city → `customers.csv` → mapping → property). "Every value is traceable."
-- **Path from here** on Acme Corporation, then pick a product such as *Premium Support*: the shortest chain through orders and order lines is highlighted.
+- Click the customer: the **Inspector** lists the source files behind its values, and the service agreement appears as a linked document. Open **Lineage**: each value traces back to its file and row (for example city → `customers.csv` → mapping → property). "Every value is traceable."
+- **Path from here** on Acme Corporation, then pick a product such as *Premium Support*: the shortest chain is highlighted. Because the service agreement mentions both, the shortest path usually runs through that document; a product the PDF does not mention shows the route through orders and order lines.
 
 ## 5. Incremental update, conflicts and duplicates (3 minutes)
 
@@ -50,7 +50,7 @@ explainable graph in minutes, with a human in control of every uncertain decisio
 
 ## 7. Pip and privacy (1 minute)
 
-- Click the bird. "Pip explains the product and suggests the next step from the workspace's state. With a Claude key it becomes a conversation, but it only sees workspace type names and counts if I tick the box, and never row values."
+- Click the bird. "Pip explains the product and suggests the next step from the workspace's state. With a Claude key it becomes a conversation. Claude sees what I type and which page I'm on; the workspace summary (type names and counts, no row values) is only shared if I tick the box."
 
 ## 8. It's a platform, not a one-off (1 minute)
 
@@ -61,5 +61,5 @@ explainable graph in minutes, with a human in control of every uncertain decisio
 ## If something goes wrong
 
 - Slow first load: the free tier is waking up. Wait for it, or reload.
-- A file shows FAILED: open it. The stage and reason are shown, and **Retry** is on the same row.
+- A file shows FAILED: open it. The stage and reason are shown, and **Retry** is on the same row. If the upload itself failed its size or checksum check there is no Retry: upload the file again.
 - Be honest about the limits: it is a staging demo on free infrastructure, with no SSO, no OCR yet, and a single region. See `DATAGRAM_PRODUCTION_GAPS.md`.

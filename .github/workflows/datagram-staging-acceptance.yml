@@ -52,8 +52,16 @@ jobs:
                       body = json.load(r)
                   got = str((body.get("build") or {}).get("commit", ""))
                   print(f"health={body.get('status')} mode={body.get('mode')} commit={got[:12]}")
-                  newer = bool(got) and got != want and subprocess.run(
-                      ["git", "merge-base", "--is-ancestor", want, got], capture_output=True).returncode == 0
+                  def contains(commit):
+                      return subprocess.run(["git", "merge-base", "--is-ancestor", want, commit],
+                                            capture_output=True).returncode == 0
+                  newer = False
+                  if got and got != want:
+                      newer = contains(got)
+                      if not newer and subprocess.run(["git", "cat-file", "-e", got + "^{commit}"],
+                                                      capture_output=True).returncode != 0:
+                          subprocess.run(["git", "fetch", "--quiet", "origin", os.environ["GITHUB_REF_NAME"]])
+                          newer = contains(got)
                   if body.get("status") == "ok" and body.get("mode") == "datagram" and (got == want or newer):
                       print(f"staging serves {got}" + (" (a later commit that contains this one)" if newer else ""))
                       break
