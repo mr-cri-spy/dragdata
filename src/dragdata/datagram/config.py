@@ -1,0 +1,97 @@
+"""Runtime settings for DataGram, read from the environment once at startup."""
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    enabled: bool
+    database_url: str
+    storage_backend: str  # "local" or "s3"
+    local_storage_dir: Path
+    s3_endpoint: str
+    s3_region: str
+    s3_bucket: str
+    s3_access_key: str
+    s3_secret_key: str
+    session_secret: str
+    max_file_bytes: int
+    max_files_per_request: int
+    workspace_quota_bytes: int
+    max_rows_per_file: int
+    allow_signup: bool
+    cookie_secure: bool
+    bootstrap_email: str
+    bootstrap_password: str
+    bootstrap_name: str
+    worker_enabled: bool
+    ai_provider: str
+    ai_api_key: str = field(repr=False, default="")
+    ai_model: str = ""
+    anthropic_api_key: str = field(repr=False, default="")
+    assistant_model: str = "claude-opus-5-5"
+    secrets_key: str = field(repr=False, default="")
+    ai_base_url: str = ""
+
+
+def load_settings() -> Settings:
+    backend = os.environ.get("DATAGRAM_STORAGE", "local").strip().lower()
+    if backend not in {"local", "s3"}:
+        raise ValueError("DATAGRAM_STORAGE must be 'local' or 's3'")
+    secret = os.environ.get("DATAGRAM_SESSION_SECRET", "").strip()
+    if not secret:
+        # Sessions are stored server-side by token digest; this secret signs local storage
+        # upload tokens. A random per-process value is safe for local development only.
+        secret = secrets.token_urlsafe(32)
+    return Settings(
+        enabled=_bool("DATAGRAM_ENABLED"),
+        database_url=os.environ.get("DATABASE_URL", "").strip()
+        or os.environ.get("DATAGRAM_DATABASE_URL", "").strip()
+        or "sqlite:///./.datagram/datagram.db",
+        storage_backend=backend,
+        local_storage_dir=Path(os.environ.get("DATAGRAM_LOCAL_STORAGE_DIR", "./.datagram/objects")),
+        s3_endpoint=os.environ.get("DATAGRAM_S3_ENDPOINT", "").strip().rstrip("/"),
+        s3_region=os.environ.get("DATAGRAM_S3_REGION", "us-east-1").strip(),
+        s3_bucket=os.environ.get("DATAGRAM_S3_BUCKET", "").strip(),
+        s3_access_key=os.environ.get("DATAGRAM_S3_ACCESS_KEY_ID", "").strip(),
+        s3_secret_key=os.environ.get("DATAGRAM_S3_SECRET_ACCESS_KEY", "").strip(),
+        session_secret=secret,
+        max_file_bytes=_int("DATAGRAM_MAX_FILE_BYTES", 25 * 1024 * 1024),
+        max_files_per_request=_int("DATAGRAM_MAX_FILES_PER_REQUEST", 100),
+        workspace_quota_bytes=_int("DATAGRAM_WORKSPACE_QUOTA_BYTES", 250 * 1024 * 1024),
+        max_rows_per_file=_int("DATAGRAM_MAX_ROWS_PER_FILE", 50_000),
+        allow_signup=_bool("DATAGRAM_ALLOW_SIGNUP"),
+        cookie_secure=_bool("DATAGRAM_COOKIE_SECURE", True),
+        bootstrap_email=os.environ.get("DATAGRAM_BOOTSTRAP_EMAIL", "").strip().lower(),
+        bootstrap_password=os.environ.get("DATAGRAM_BOOTSTRAP_PASSWORD", ""),
+        bootstrap_name=os.environ.get("DATAGRAM_BOOTSTRAP_NAME", "Administrator"),
+        worker_enabled=_bool("DATAGRAM_WORKER", True),
+        ai_provider=os.environ.get("DATAGRAM_AI_PROVIDER", "").strip().lower(),
+        ai_api_key=os.environ.get("DATAGRAM_AI_API_KEY", "").strip(),
+        ai_model=os.environ.get("DATAGRAM_AI_MODEL", "").strip(),
+        anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
+        assistant_model=os.environ.get("DATAGRAM_ASSISTANT_MODEL", "").strip() or "claude-opus-5-5",
+        secrets_key=os.environ.get("DATAGRAM_SECRETS_KEY", "").strip(),
+        ai_base_url=os.environ.get("DATAGRAM_AI_BASE_URL", "").strip(),
+    )

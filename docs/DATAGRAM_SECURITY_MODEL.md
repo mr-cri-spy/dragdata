@@ -1,0 +1,45 @@
+# DataGram security model
+
+This describes a **staging demonstration** for synthetic data. It is not a production security
+certification. The gaps are listed in `DATAGRAM_PRODUCTION_GAPS.md`.
+
+## Identity and sessions
+
+- Passwords are hashed with **scrypt** (per-user salt) and must be at least 10 characters. Unknown emails still run a dummy verification, so timing does not reveal which accounts exist.
+- A login returns a random 256-bit token in the `dg_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on staging). The database stores only the token's **SHA-256 digest**, and sessions expire after 12 hours. Logging out deletes the session row (tested).
+- Failed logins are throttled per email and per client: 8 failures in 10 minutes gives HTTP 429 (tested).
+- Self sign-up is **off** by default (`DATAGRAM_ALLOW_SIGNUP=false`). Accounts come from the bootstrap administrator or `POST /api/dg/admin/users`.
+
+## Request integrity
+
+- Every state-changing request (POST, PUT, PATCH, DELETE) must carry `X-DataGram-Client: web`, a custom header that a cross-site form cannot set. This works together with SameSite cookies as CSRF protection (tested).
+- The app's existing security middleware still applies: security headers, a per-client rate limit, and request-body size limits. Only `/api/dg/local-store/` (the local-storage upload path, unused on staging) gets a per-path limit equal to the per-file maximum. The limit was raised for that path only, not turned off.
+- The SPA is served with its own Content Security Policy: `default-src 'none'`, scripts from self only, `connect-src` limited to self and the object-storage origin, `frame-ancestors 'none'`.
+
+## Authorisation and tenant isolation
+
+- Roles per workspace: **viewer** (read, export) < **editor** (upload, review, merge, edit ontology) < **owner** (members, delete, assistant key). Administrators manage users.
+- Every workspace route resolves membership first. **Non-members get 404, not 403**, so workspace IDs cannot be probed. Every query is filtered by `workspace_id`, including look-ups by object, file and dataset ID. An ID from another workspace returns 404 even through the attacker's own workspace (tested on 19 read routes and 4 write routes, plus path, link and search).
+
+## Files
+
+- Uploads use presigned URLs that expire after 10 minutes and are scoped to one object key (`ws/<workspace>/files/<file>/<name>`). Credentials never reach the browser.
+- **Finalize** reads the object back and checks its size and SHA-256 against what the client declared. On a mismatch the object is deleted and the file is rejected. Only the user who started the upload can finalize it (tested).
+- Before anything is stored: an extension and content-type allow-list, the per-file size limit (25 MB), files per request (100), and the workspace quota (250 MB). After that: a zip-bomb guard (200 MB uncompressed, ratio 100), detection of encrypted Office files, a row limit (50,000 per file), and `defusedxml` for XML.
+- Downloads use signed GET URLs that expire after 2 minutes, served with `Content-Disposition: attachment`.
+- CSV exports neutralise spreadsheet formula injection: cells starting with `= + - @` and tab or CR are prefixed (tested).
+- Local-store tokens are HMAC-signed and bound to method and key. A forged signature, or a PUT token used for a GET, gets 403 (tested).
+
+## Secrets
+
+- All secrets come from environment variables set in the hosting dashboard: database URL, storage keys, session secret, secrets key, bootstrap password and the optional Anthropic key. None are in git, frontend JavaScript or logs.
+- A workspace owner's own Anthropic key is encrypted with Fernet, using a key derived from `DATAGRAM_SECRETS_KEY`. It is write-only from the browser: the API returns only "set", "readable" and the last four characters (tested).
+
+## AI and data leaving the system
+
+- **Ask** is deterministic and runs locally. An external AI summary needs a configured provider, the workspace's `external_ai` setting, **and** a per-request opt-in.
+- **Pip** works without any key (guide mode). With a key, Claude receives the product brief, the page name and the user's own messages. Workspace type names, property names and counts are added **only** when the user ticks "share workspace summary" for that message. Row values and document text are never sent (tested). Each Claude call is audited, and calls are throttled to 20 per user per 10 minutes.
+
+## Audit
+
+Uploads, finalizes, retries, reprocessing, deletes, merges and undos, review decisions, ontology edits, exports, member changes, assistant key changes and Claude calls are written to `audit_events` with actor and time. Workspace members can read the log.

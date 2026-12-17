@@ -16,3 +16,8 @@ TO_Account/
 *.pem
 *.key
 *.egg-info/
+.datagram/
+frontend/node_modules/
+frontend/dist/
+examples/datagram/
+src/dragdata/static/app/

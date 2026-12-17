@@ -1,0 +1,289 @@
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeftRight, GitBranch, GitMerge, Link2, Network, Pencil, Undo2 } from "lucide-react";
+import { get, post, qs, type NodeView } from "../api";
+import { PageHead } from "../components/Shell";
+import { Async, Badge, Empty, Field, Modal, SourceChip, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { show, stamp, when } from "../format";
+import { useSession } from "../state";
+
+interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; active: boolean; asserted_at: string }
+interface Conflict { property: string; values: { value: unknown; sources: { file_id: string; filename: string; location: unknown; assertion_id: string }[] }[] }
+export interface ObjectDetail {
+  object: Omit<NodeView, "conflicts"> & { properties: Record<string, unknown>; conflicts: Conflict[]; version: number; created_at: string; updated_at: string; merged_into: string | null; key_property: string | null; title_property: string | null };
+  type: { id: string; name: string; properties: { name: string; type: string }[] };
+  links: { id: string; direction: "in" | "out"; link_type: string; via: string | null; other: NodeView; evidence: unknown[] }[];
+  property_sources: Record<string, PropSource[]>;
+  source_files: { id: string; filename: string; format: string; created_at: string; status: string; assertions: number }[];
+  versions: { version: number; properties: Record<string, unknown>; changed: string[] | Record<string, unknown> | null; reason: string | null; created_at: string; job_id: string | null }[];
+  merged_from: { id: string; merged_id: string; actor: string | null; created_at: string; undone_at?: string | null }[];
+  merges: { id: string; survivor_id: string; merged_id: string; actor: string | null; created_at: string; undone_at?: string | null }[];
+}
+
+function EditProperty({ ws, oid, props, initial, onDone, onClose }: { ws: string; oid: string; props: string[]; initial?: string; onDone: () => void; onClose: () => void }) {
+  const [prop, setProp] = useState(initial ?? props[0] ?? "");
+  const [value, setValue] = useState("");
+  const [note, setNote] = useState("");
+  const { run, busy } = useAction();
+  return (
+    <Modal title="Edit a property" onClose={onClose} footer={
+      <>
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn primary" disabled={busy || !prop} onClick={() => run(() => post(`/workspaces/${ws}/objects/${oid}/properties`, { property: prop, value, note }), "Property updated").then((r) => { if (r) { onDone(); onClose(); } })}>Save</button>
+      </>
+    }>
+      <Field label="Property">
+        <input className="input" list="prop-names" value={prop} onChange={(e) => setProp(e.target.value)} />
+        <datalist id="prop-names">{props.map((p) => <option key={p} value={p} />)}</datalist>
+      </Field>
+      <Field label="New value"><input className="input" value={value} onChange={(e) => setValue(e.target.value)} /></Field>
+      <Field label="Reason (recorded in the audit log)"><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+      <p className="small muted">Your edit is added as a manual assertion. The values from source files stay on record and remain visible in lineage.</p>
+    </Modal>
+  );
+}
+
+function PickObject({ ws, typeId, exclude, onPick, label }: { ws: string; typeId?: string; exclude: string; onPick: (n: NodeView) => void; label: string }) {
+  const [q, setQ] = useState("");
+  const [res, setRes] = useState<NodeView[] | null>(null);
+  const search = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const r = await get<{ items: NodeView[] }>(`/workspaces/${ws}/objects${qs({ q, type_id: typeId, size: 20 })}`);
+    setRes(r.items.filter((x) => x.id !== exclude));
+  };
+  return (
+    <div className="stack tight">
+      <form className="row" onSubmit={search}>
+        <input className="input grow" placeholder={label} value={q} onChange={(e) => setQ(e.target.value)} aria-label={label} />
+        <button className="btn">Search</button>
+      </form>
+      {res && (res.length === 0 ? <p className="small muted">No matching objects.</p> : (
+        <div className="stack tight" style={{ maxHeight: 240, overflow: "auto" }}>
+          {res.map((n) => (
+            <button key={n.id} className="btn" style={{ justifyContent: "space-between" }} onClick={() => onPick(n)}>
+              <span className="truncate">{n.title}</span><TypeChip name={n.type} />
+            </button>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+type ETab = "properties" | "links" | "sources" | "history";
+export function EntityPage() {
+  const { ws = "", oid = "" } = useParams();
+  const nav = useNavigate();
+  const { workspaces } = useSession();
+  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const state = useApi<ObjectDetail>(`/workspaces/${ws}/objects/${oid}`, [ws, oid]);
+  const [tab, setTab] = useState<ETab>("properties");
+  const [editing, setEditing] = useState<string | null | undefined>(undefined);
+  const [merging, setMerging] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [linkName, setLinkName] = useState("related to");
+  const [openSources, setOpenSources] = useState<string | null>(null);
+  const { run, busy } = useAction();
+
+  return (
+    <Async state={state}>
+      {(d) => {
+        const o = d.object;
+        const conflicts = new Map((o.conflicts ?? []).map((c) => [c.property, c]));
+        const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})]));
+        return (
+          <>
+            <PageHead
+              title={o.title || o.key || "Object"}
+              sub={<span className="row wrap"><TypeChip name={o.type} />{o.key && <span className="mono xs">{o.key_property}: {o.key}</span>}<span className="xs faint">version {o.version}, updated {when(o.updated_at)}</span>{o.stub && <Badge>Referenced by other records but not yet seen in its own source</Badge>}{o.status !== "active" && <Badge tone="warn">{o.status}</Badge>}</span>}
+              actions={
+                <>
+                  <Link className="btn" to={`/w/${ws}/graph?focus=${oid}`}><Network /> In graph</Link>
+                  <Link className="btn" to={`/w/${ws}/lineage/${oid}`}><GitBranch /> Lineage</Link>
+                  {canEdit && <button className="btn" onClick={() => setEditing(null)}><Pencil /> Edit property</button>}
+                  {canEdit && <button className="btn" onClick={() => setLinking(true)}><Link2 /> Link</button>}
+                  {canEdit && <button className="btn" onClick={() => setMerging(true)}><GitMerge /> Merge</button>}
+                </>
+              }
+            />
+            {o.merged_into && (
+              <div className="note-box" style={{ marginBottom: 16 }}>
+                This object was merged into <Link to={`/w/${ws}/objects/${o.merged_into}`}>another object</Link>.
+              </div>
+            )}
+            {o.conflicts?.length > 0 && (
+              <div className="note-box" style={{ marginBottom: 16 }}>
+                Sources disagree on {o.conflicts.map((c) => c.property).join(", ")}. <Link to={`/w/${ws}/reviews`}>Resolve in the review queue</Link>.
+              </div>
+            )}
+            <Tabs label="Object sections" value={tab} onChange={setTab} tabs={[
+              { id: "properties", label: "Properties" },
+              { id: "links", label: `Links (${d.links.length})` },
+              { id: "sources", label: `Source files (${d.source_files.length})` },
+              { id: "history", label: "Versions and merges" },
+            ]} />
+            {tab === "properties" && (
+              <div className="panel">
+                {propNames.length === 0 ? <Empty title="No properties" /> : propNames.map((p) => {
+                  const srcs = d.property_sources[p] ?? [];
+                  const active = srcs.filter((s) => s.active);
+                  const conflict = conflicts.get(p);
+                  return (
+                    <div key={p} className={`prop-row ${conflict ? "conflict" : ""}`} data-testid="prop-row">
+                      <div className="prop-name">
+                        {p}
+                        {p === o.key_property && <> <Badge>key</Badge></>}
+                      </div>
+                      <div className="stack tight">
+                        <div className="row between wrap">
+                          <span className="prop-val">{show(o.properties?.[p])}</span>
+                          <span className="row">
+                            {srcs.length > 0 && (
+                              <button className="btn sm ghost" onClick={() => setOpenSources(openSources === p ? null : p)} aria-expanded={openSources === p}>
+                                {active.length} source{active.length === 1 ? "" : "s"}
+                              </button>
+                            )}
+                            {canEdit && <button className="btn sm ghost icon" aria-label={`Edit ${p}`} onClick={() => setEditing(p)}><Pencil size={13} /></button>}
+                          </span>
+                        </div>
+                        {conflict && (
+                          <div className="stack tight">
+                            {conflict.values.map((v, i) => (
+                              <div key={i} className="row wrap small">
+                                <span style={{ fontWeight: 500 }}>{show(v.value)}</span>
+                                {v.sources.map((s) => <SourceChip key={s.assertion_id} filename={s.filename} location={s.location} />)}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {!conflict && active.length > 0 && openSources !== p && (
+                          <div className="row wrap">{active.slice(0, 2).map((s, i) => <SourceChip key={i} filename={s.filename ?? "manual edit"} location={s.location} />)}</div>
+                        )}
+                        {openSources === p && (
+                          <table className="data" style={{ marginTop: 4 }}>
+                            <thead><tr><th>Value</th><th>From</th><th>Column</th><th>Transform</th><th>State</th><th>When</th></tr></thead>
+                            <tbody>
+                              {srcs.map((s, i) => (
+                                <tr key={i}>
+                                  <td>{show(s.value)}</td>
+                                  <td>{s.filename ? <SourceChip filename={s.filename} location={s.location} /> : <span className="small">manual or review</span>}</td>
+                                  <td className="mono xs">{s.column ?? "–"}</td>
+                                  <td className="mono xs">{s.transform ?? "–"}</td>
+                                  <td>{s.active ? <Badge tone="ok">active</Badge> : <Badge>history</Badge>}</td>
+                                  <td className="nowrap xs muted">{stamp(s.asserted_at)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {tab === "links" && (
+              <div className="panel">
+                {d.links.length === 0 ? <Empty title="No links" /> : (
+                  <div className="table-wrap"><table className="data">
+                    <thead><tr><th>Direction</th><th>Relationship</th><th>Other object</th><th>Type</th><th>Via</th><th className="num">Evidence</th></tr></thead>
+                    <tbody>
+                      {d.links.map((l) => (
+                        <tr key={l.id} className="clickable" onClick={() => nav(`/w/${ws}/objects/${l.other.id}`)}>
+                          <td className="muted small">{l.direction === "out" ? "outgoing" : "incoming"}</td>
+                          <td>{l.link_type}</td>
+                          <td><Link to={`/w/${ws}/objects/${l.other.id}`} onClick={(e) => e.stopPropagation()}>{l.other.title}</Link></td>
+                          <td><TypeChip name={l.other.type} /></td>
+                          <td className="mono xs">{l.via ?? "–"}</td>
+                          <td className="num">{l.evidence?.length ?? 0}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table></div>
+                )}
+              </div>
+            )}
+            {tab === "sources" && (
+              <div className="panel">
+                {d.source_files.length === 0 ? <Empty title="No source files"><p>This object has only manual or referenced values.</p></Empty> : (
+                  <table className="data">
+                    <thead><tr><th>File</th><th>Format</th><th className="num">Active assertions</th><th>Status</th><th>Uploaded</th></tr></thead>
+                    <tbody>
+                      {d.source_files.map((f) => (
+                        <tr key={f.id}>
+                          <td><Link to={`/w/${ws}/datasets?file=${f.id}`}>{f.filename}</Link></td>
+                          <td className="mono xs">{f.format}</td>
+                          <td className="num">{f.assertions}</td>
+                          <td><Badge>{f.status.toLowerCase()}</Badge></td>
+                          <td className="nowrap muted">{stamp(f.created_at)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
+            {tab === "history" && (
+              <div className="grid-2">
+                <div className="panel">
+                  <div className="panel-head"><h2>Versions</h2></div>
+                  {d.versions.length === 0 ? <Empty title="No versions" /> : (
+                    <table className="data">
+                      <thead><tr><th>Version</th><th>Reason</th><th>Changed</th><th>When</th></tr></thead>
+                      <tbody>
+                        {[...d.versions].reverse().map((v) => (
+                          <tr key={v.version}>
+                            <td>v{v.version}</td>
+                            <td className="small">{v.reason ?? "–"}</td>
+                            <td className="small mono xs">{Array.isArray(v.changed) ? v.changed.join(", ") : v.changed ? Object.keys(v.changed).join(", ") : "–"}</td>
+                            <td className="nowrap muted xs">{stamp(v.created_at)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+                <div className="panel">
+                  <div className="panel-head"><h2>Merges</h2></div>
+                  {[...d.merged_from, ...d.merges].length === 0 ? <Empty title="No merges involve this object" /> : (
+                    <table className="data">
+                      <thead><tr><th>Merge</th><th>By</th><th>When</th><th /></tr></thead>
+                      <tbody>
+                        {[...d.merged_from, ...d.merges].filter((m, i, a) => a.findIndex((x) => x.id === m.id) === i).map((m) => (
+                          <tr key={m.id}>
+                            <td className="small">{"survivor_id" in m && m.survivor_id !== oid ? <>Merged into <Link to={`/w/${ws}/objects/${m.survivor_id}`}>survivor</Link></> : <>Absorbed <Link to={`/w/${ws}/objects/${m.merged_id}`}>{m.merged_id}</Link></>}{m.undone_at && <> <Badge>undone</Badge></>}</td>
+                            <td className="small">{m.actor ?? "–"}</td>
+                            <td className="nowrap muted xs">{stamp(m.created_at)}</td>
+                            <td>{canEdit && !m.undone_at && <button className="btn sm" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/merges/${m.id}/undo`), "Merge undone").then(state.reload)}><Undo2 size={13} /> Undo</button>}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            )}
+            {editing !== undefined && <EditProperty ws={ws} oid={oid} props={propNames} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
+            {merging && (
+              <Modal title={`Merge another ${o.type} into this one`} onClose={() => setMerging(false)}>
+                <p className="small muted">The other object's evidence and links move here. You can undo the merge from the history tab.</p>
+                <PickObject ws={ws} typeId={o.type_id} exclude={oid} label={`Find a ${o.type}`} onPick={(n) => {
+                  run(() => post(`/workspaces/${ws}/objects/${oid}/merge`, { other_id: n.id }), `Merged ${n.title}`).then((r) => { if (r) { setMerging(false); state.reload(); } });
+                }} />
+              </Modal>
+            )}
+            {linking && (
+              <Modal title="Create a relationship" onClose={() => setLinking(false)}>
+                <Field label="Relationship name"><input className="input" value={linkName} onChange={(e) => setLinkName(e.target.value)} /></Field>
+                <p className="small muted"><ArrowLeftRight size={12} /> From {o.title} to the object you pick.</p>
+                <PickObject ws={ws} exclude={oid} label="Find the target object" onPick={(n) => {
+                  run(() => post(`/workspaces/${ws}/links`, { source_id: oid, target_id: n.id, name: linkName }), `Linked to ${n.title}`).then((r) => { if (r) { setLinking(false); state.reload(); } });
+                }} />
+              </Modal>
+            )}
+          </>
+        );
+      }}
+    </Async>
+  );
+}

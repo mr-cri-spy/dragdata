@@ -1,0 +1,192 @@
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { Check, Pencil, X } from "lucide-react";
+import { patch } from "../api";
+import { PageHead } from "../components/Shell";
+import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { num, stamp } from "../format";
+import { useOnEvents, useSession } from "../state";
+import { MappingTable, type Mapping } from "./Datasets";
+
+export interface ObjectType {
+  id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
+  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null }[]; version: number; object_count: number;
+}
+interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number }
+interface OntologyData { object_types: ObjectType[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
+interface Action { id: string; name: string; required_role: string; allowed: boolean; audit_action: string; rollback: string; times_used: number }
+
+function TypeCard({ t, ws, canEdit, onChanged }: { t: ObjectType; ws: string; canEdit: boolean; onChanged: () => void }) {
+  const { run, busy } = useAction();
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(t.name);
+  const save = (body: Record<string, unknown>, ok: string) => run(() => patch(`/workspaces/${ws}/ontology/types/${t.id}`, body), ok).then(onChanged);
+  return (
+    <section className="panel" aria-label={`Object type ${t.name}`} data-testid="object-type">
+      <div className="panel-head">
+        <div className="row wrap">
+          {renaming ? (
+            <form className="row" onSubmit={(e) => { e.preventDefault(); save({ name }, "Type renamed").then(() => setRenaming(false)); }}>
+              <input className="input" value={name} onChange={(e) => setName(e.target.value)} aria-label="Type name" />
+              <button className="btn sm primary" disabled={busy || !name.trim()}>Save</button>
+              <button type="button" className="btn sm" onClick={() => setRenaming(false)}>Cancel</button>
+            </form>
+          ) : (
+            <>
+              <h3><TypeChip name={t.name} /></h3>
+              <StatusPill state={t.status} />
+              <span className="xs faint">v{t.version}, {t.origin}</span>
+            </>
+          )}
+        </div>
+        <Link className="small nowrap" to={`/w/${ws}/graph?types=${t.id}`}>{num(t.object_count)} objects</Link>
+      </div>
+      <div className="panel-body stack tight">
+        {t.description && <p className="small muted">{t.description}</p>}
+        <dl className="kv">
+          <dt>Identity key</dt><dd className="mono xs">{t.key_property ?? "none (matched by title)"}</dd>
+          <dt>Title property</dt>
+          <dd>
+            {canEdit ? (
+              <select className="input" style={{ height: 26 }} value={t.title_property ?? ""} onChange={(e) => save({ title_property: e.target.value }, "Title property changed")} aria-label={`Title property for ${t.name}`}>
+                {!t.title_property && <option value="">Not set</option>}
+                {t.properties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+              </select>
+            ) : <span className="mono xs">{t.title_property ?? "–"}</span>}
+          </dd>
+        </dl>
+        <div className="table-wrap" style={{ border: "1px solid var(--line)", borderRadius: 4, maxHeight: 220 }}>
+          <table className="data">
+            <thead><tr><th>Property</th><th>Type</th><th>From columns</th></tr></thead>
+            <tbody>
+              {t.properties.map((p) => (
+                <tr key={p.name}>
+                  <td>{p.name}{p.semantic && <> <Badge tone="prov">{p.semantic}</Badge></>}</td>
+                  <td className="mono xs muted">{p.type}</td>
+                  <td className="mono xs muted truncate" style={{ maxWidth: 180 }}>{(p.sources ?? []).join(", ") || "–"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {canEdit && !renaming && (
+          <div className="row wrap">
+            {t.status !== "approved" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "approved" }, `${t.name} approved`)}><Check size={13} /> Approve</button>}
+            {t.status !== "rejected" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "rejected" }, `${t.name} rejected`)}><X size={13} /> Reject</button>}
+            <button className="btn sm ghost" onClick={() => { setName(t.name); setRenaming(true); }}><Pencil size={13} /> Rename</button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+type OTab = "types" | "links" | "mappings" | "versions" | "actions";
+export function Ontology() {
+  const { ws = "" } = useParams();
+  const { workspaces } = useSession();
+  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const state = useApi<OntologyData>(`/workspaces/${ws}/ontology`, [ws]);
+  const actions = useApi<{ role: string; items: Action[] }>(`/workspaces/${ws}/actions`, [ws]);
+  useOnEvents(state.reload, 1500);
+  const [tab, setTab] = useState<OTab>("types");
+
+  return (
+    <>
+      <PageHead title="Ontology" sub="Object types, link types and field mappings that DataGram proposed from your data. Approve, correct or reject them; every change is versioned." />
+      <Async state={state}>
+        {(d) => {
+          const names = new Map(d.object_types.map((t) => [t.id, t.name]));
+          return (
+            <>
+              <Tabs label="Ontology sections" value={tab} onChange={setTab} tabs={[
+                { id: "types", label: `Object types (${d.object_types.length})` },
+                { id: "links", label: `Link types (${d.link_types.length})` },
+                { id: "mappings", label: `Mappings (${d.mappings.length})` },
+                { id: "versions", label: "Version history" },
+                { id: "actions", label: "Actions" },
+              ]} />
+              {tab === "types" && (d.object_types.length === 0 ? <div className="panel"><Empty title="No object types yet"><p>Upload files and DataGram will propose types from their columns.</p></Empty></div> : (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: 16 }}>
+                  {d.object_types.map((t) => <TypeCard key={t.id} t={t} ws={ws} canEdit={canEdit} onChanged={state.reload} />)}
+                </div>
+              ))}
+              {tab === "links" && (
+                <div className="panel">
+                  {d.link_types.length === 0 ? <Empty title="No link types yet" /> : (
+                    <div className="table-wrap"><table className="data">
+                      <thead><tr><th>Link</th><th>From</th><th>To</th><th>Via</th><th className="num">Links</th><th>Why</th><th>Status</th></tr></thead>
+                      <tbody>
+                        {d.link_types.map((l) => (
+                          <tr key={l.id}>
+                            <td style={{ fontWeight: 500 }}>{l.name}</td>
+                            <td><TypeChip name={names.get(l.source_type_id)} /></td>
+                            <td><TypeChip name={names.get(l.target_type_id)} /></td>
+                            <td className="mono xs">{l.via_property ?? "–"}</td>
+                            <td className="num">{num(l.link_count)}</td>
+                            <td className="small" style={{ maxWidth: 380 }}>{l.rationale ?? "–"}</td>
+                            <td><StatusPill state={l.status} /></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table></div>
+                  )}
+                </div>
+              )}
+              {tab === "mappings" && <div className="panel"><MappingTable mappings={d.mappings} ws={ws} onChanged={state.reload} showDataset /></div>}
+              {tab === "versions" && (
+                <div className="panel">
+                  {d.versions.length === 0 ? <Empty title="No ontology changes recorded" /> : (
+                    <div className="table-wrap"><table className="data">
+                      <thead><tr><th>Version</th><th>Change</th><th>By</th><th>When</th></tr></thead>
+                      <tbody>
+                        {d.versions.map((v) => (
+                          <tr key={v.version}>
+                            <td className="nowrap">v{v.version}</td>
+                            <td className="small">
+                              <span className="mono xs">{String(v.change.op ?? "change")}</span>{" "}
+                              {String(v.change.type ?? v.change.name ?? v.change.column ?? "")}
+                              <details className="more"><summary>Details</summary><pre>{JSON.stringify(v.change, null, 2)}</pre></details>
+                            </td>
+                            <td className="small">{v.actor ?? "pipeline"}</td>
+                            <td className="nowrap muted">{stamp(v.created_at)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table></div>
+                  )}
+                </div>
+              )}
+              {tab === "actions" && (
+                <div className="panel">
+                  <Async state={actions}>
+                    {(a) => (
+                      <>
+                        <div className="panel-head"><span className="small muted">Actions anyone can take on this ontology, with who may take them and how to undo them. Your role: <Badge>{a.role}</Badge></span></div>
+                        <div className="table-wrap"><table className="data">
+                          <thead><tr><th>Action</th><th>Needs role</th><th>You can</th><th>Audit record</th><th>Rollback</th><th className="num">Used</th></tr></thead>
+                          <tbody>
+                            {a.items.map((x) => (
+                              <tr key={x.id}>
+                                <td style={{ fontWeight: 500 }}>{x.name}</td>
+                                <td><Badge>{x.required_role}</Badge></td>
+                                <td>{x.allowed ? <Badge tone="ok">Yes</Badge> : <Badge>No</Badge>}</td>
+                                <td className="mono xs">{x.audit_action}</td>
+                                <td className="small">{x.rollback}</td>
+                                <td className="num">{x.times_used}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table></div>
+                      </>
+                    )}
+                  </Async>
+                </div>
+              )}
+            </>
+          );
+        }}
+      </Async>
+    </>
+  );
+}

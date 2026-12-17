@@ -14,3 +14,9 @@ data/raw
 *.pdf
 *.sqlite3
 *.db
+frontend/node_modules
+frontend/dist
+frontend/e2e/output
+src/dragdata/static/app
+.datagram
+examples/datagram

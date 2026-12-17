@@ -1,0 +1,1283 @@
+"""DataGram HTTP API, mounted under ``/api/dg`` when ``DATAGRAM_ENABLED=true``."""
+from __future__ import annotations
+
+import asyncio
+import csv
+import hashlib
+import io
+import json
+import re
+from datetime import datetime
+from typing import Literal
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
+from . import EXTRACTION_VERSION
+from . import db as T
+from . import assistant as A
+from . import graphops as G
+from .ai import ask_question, provider_status
+from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_verify, hash_password,
+                   require_csrf, require_role, token_digest, user_from_request, verify_password)
+from .extract import FORMATS, detect_format
+from .pipeline import ACTIVE_STATES, TERMINAL, emit, jsonable, recompute_objects
+from .runtime import Runtime
+from .storage import LocalObjectStore, StorageError
+
+SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
+class AssistantChat(BaseModel):
+    workspace_id: str | None = Field(default=None, max_length=40)
+    page: str = Field(default="", max_length=40)
+    messages: list[ChatMessage] = Field(min_length=1, max_length=40)
+    share_summary: bool = False
+
+
+class AssistantKey(BaseModel):
+    api_key: str = Field(min_length=20, max_length=300, pattern=r"^sk-ant-[A-Za-z0-9_\-]+$")
+
+
+class LoginBody(BaseModel):
+    email: str = Field(max_length=320)
+    password: str = Field(max_length=200)
+
+
+class SignupBody(LoginBody):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class NewUserBody(SignupBody):
+    is_admin: bool = False
+
+
+class WorkspaceBody(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+
+
+class WorkspacePatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    settings: dict | None = None
+
+
+class MemberBody(BaseModel):
+    email: str = Field(max_length=320)
+    role: Literal["viewer", "editor", "owner"]
+
+
+class BatchBody(BaseModel):
+    name: str = Field(default="", max_length=200)
+
+
+class UploadFile(BaseModel):
+    filename: str = Field(min_length=1, max_length=300)
+    size: int = Field(ge=0)
+    content_type: str = Field(default="application/octet-stream", max_length=120)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    dataset_name: str | None = Field(default=None, max_length=200)
+
+
+class UploadInit(BaseModel):
+    batch_id: str | None = Field(default=None, max_length=40)
+    files: list[UploadFile] = Field(min_length=1, max_length=200)
+
+
+class TypePatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+    status: Literal["approved", "rejected", "proposed", "auto_approved"] | None = None
+    title_property: str | None = Field(default=None, max_length=120)
+
+
+class MappingPatch(BaseModel):
+    property_name: str | None = Field(default=None, min_length=1, max_length=120)
+    status: Literal["approved", "rejected"] | None = None
+
+
+class PropertyEdit(BaseModel):
+    property: str = Field(min_length=1, max_length=120)
+    value: str | float | int | bool | None
+    note: str = Field(default="", max_length=500)
+
+
+class LinkBody(BaseModel):
+    source_id: str = Field(max_length=40)
+    target_id: str = Field(max_length=40)
+    name: str = Field(default="related to", min_length=1, max_length=120)
+
+
+class MergeBody(BaseModel):
+    other_id: str = Field(max_length=40)
+
+
+class ResolveBody(BaseModel):
+    decision: Literal["approve", "reject"]
+    value_index: int | None = None
+    survivor_id: str | None = None
+    note: str = Field(default="", max_length=500)
+
+
+class AskBody(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    use_ai: bool = False
+
+
+def build_router(rt: Runtime) -> APIRouter:
+    router = APIRouter(prefix="/api/dg", tags=["DataGram"])
+    engine, store, settings = rt.engine, rt.store, rt.settings
+    throttle = LoginThrottle()
+
+    def audit(conn, ws: str | None, user: dict | None, action: str, target: str | None = None, detail=None):
+        conn.execute(T.audit_events.insert().values(
+            workspace_id=ws, actor_id=user["id"] if user else None, action=action, target=target,
+            detail=jsonable(detail or {}), created_at=T.now()))
+
+    def current_user(request: Request) -> dict:
+        require_csrf(request)
+        return user_from_request(engine, request)
+
+    def admin_user(user: dict = Depends(current_user)) -> dict:
+        if not user["is_admin"]:
+            raise HTTPException(403, "Administrator only")
+        return user
+
+    def public_user(u: dict) -> dict:
+        return {"id": u["id"], "email": u["email"], "name": u["name"], "is_admin": u["is_admin"]}
+
+    def ws_guard(conn, ws: str, user: dict, minimum: str = "viewer") -> str:
+        return require_role(conn, ws, user, minimum)
+
+    # ---------------------------------------------------------------- auth
+    @router.post("/auth/login")
+    def login(body: LoginBody, request: Request, response: Response) -> dict:
+        require_csrf(request)
+        email = body.email.strip().lower()
+        client = request.client.host if request.client else "?"
+        if throttle.blocked(f"e:{email}", f"c:{client}"):
+            raise HTTPException(429, "Too many failed sign-in attempts; try again later")
+        with engine.begin() as conn:
+            u = conn.execute(sa.select(T.users).where(T.users.c.email == email)).mappings().first()
+            if u is None:
+                dummy_verify()
+            if u is None or not u["is_active"] or not verify_password(body.password, u["password_hash"]):
+                throttle.fail(f"e:{email}", f"c:{client}")
+                audit(conn, None, None, "auth.login_failed", None, {"email_hash": hashlib.sha256(email.encode()).hexdigest()[:16]})
+                raise HTTPException(401, "Email or password is incorrect")
+            token = create_session(conn, u["id"], request.headers.get("user-agent", ""))
+            audit(conn, None, dict(u), "auth.login")
+        throttle.reset(f"e:{email}")
+        response.set_cookie(COOKIE, token, max_age=SESSION_HOURS * 3600, httponly=True, secure=settings.cookie_secure,
+                            samesite="lax", path="/")
+        return {"user": public_user(dict(u))}
+
+    @router.post("/auth/signup")
+    def signup(body: SignupBody, request: Request, response: Response) -> dict:
+        require_csrf(request)
+        if not settings.allow_signup:
+            raise HTTPException(403, "Self sign-up is disabled; ask an administrator for an account")
+        email = body.email.strip().lower()
+        if "@" not in email:
+            raise HTTPException(422, "Enter a valid email")
+        try:
+            pw = hash_password(body.password)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        with engine.begin() as conn:
+            if conn.execute(sa.select(T.users.c.id).where(T.users.c.email == email)).first():
+                raise HTTPException(409, "An account with this email exists")
+            uid = T.new_id("usr")
+            conn.execute(T.users.insert().values(id=uid, email=email, name=body.name.strip(), password_hash=pw,
+                                                 is_admin=False, is_active=True, created_at=T.now()))
+            token = create_session(conn, uid, request.headers.get("user-agent", ""))
+            audit(conn, None, {"id": uid}, "auth.signup")
+        response.set_cookie(COOKIE, token, max_age=SESSION_HOURS * 3600, httponly=True, secure=settings.cookie_secure,
+                            samesite="lax", path="/")
+        return {"user": {"id": uid, "email": email, "name": body.name.strip(), "is_admin": False}}
+
+    @router.post("/auth/logout")
+    def logout(request: Request, response: Response) -> dict:
+        require_csrf(request)
+        token = request.cookies.get(COOKIE)
+        if token:
+            with engine.begin() as conn:
+                conn.execute(T.sessions.update().where(T.sessions.c.token_hash == token_digest(token))
+                             .values(revoked_at=T.now()))
+        response.delete_cookie(COOKIE, path="/")
+        return {"ok": True}
+
+    @router.get("/auth/me")
+    def me(user: dict = Depends(current_user)) -> dict:
+        return {"user": public_user(user), "signup_enabled": settings.allow_signup}
+
+    @router.get("/auth/config")
+    def auth_config() -> dict:
+        return {"signup_enabled": settings.allow_signup}
+
+    # ---------------------------------------------------------------- admin
+    @router.get("/admin/users")
+    def list_users(user: dict = Depends(admin_user)) -> dict:
+        with engine.connect() as conn:
+            rows = conn.execute(sa.select(T.users.c.id, T.users.c.email, T.users.c.name, T.users.c.is_admin,
+                                          T.users.c.is_active, T.users.c.created_at, T.users.c.last_login_at)
+                                .order_by(T.users.c.created_at)).mappings().all()
+        return {"items": [dict(r) for r in rows]}
+
+    @router.post("/admin/users")
+    def create_user(body: NewUserBody, user: dict = Depends(admin_user)) -> dict:
+        email = body.email.strip().lower()
+        try:
+            pw = hash_password(body.password)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        with engine.begin() as conn:
+            if conn.execute(sa.select(T.users.c.id).where(T.users.c.email == email)).first():
+                raise HTTPException(409, "An account with this email exists")
+            uid = T.new_id("usr")
+            conn.execute(T.users.insert().values(id=uid, email=email, name=body.name, password_hash=pw,
+                                                 is_admin=body.is_admin, is_active=True, created_at=T.now()))
+            audit(conn, None, user, "admin.user_created", uid, {"is_admin": body.is_admin})
+        return {"id": uid, "email": email}
+
+    @router.get("/system/health")
+    def system_health(user: dict = Depends(current_user)) -> dict:
+        db_ok = True
+        try:
+            with engine.connect() as conn:
+                conn.execute(sa.text("SELECT 1"))
+                version = conn.execute(sa.select(sa.func.max(T.schema_migrations.c.version))).scalar()
+        except Exception:
+            db_ok, version = False, None
+        return {"database": {"ok": db_ok, "dialect": engine.dialect.name, "schema_version": version},
+                "storage": store.health(), "worker": rt.worker.status() if rt.worker else {"alive": False},
+                "ai": provider_status(settings), "extraction_version": EXTRACTION_VERSION,
+                "limits": {"max_file_bytes": settings.max_file_bytes, "workspace_quota_bytes": settings.workspace_quota_bytes,
+                           "max_rows_per_file": settings.max_rows_per_file,
+                           "max_files_per_request": settings.max_files_per_request},
+                "formats": FORMATS}
+
+    # ---------------------------------------------------------------- workspaces
+    @router.get("/workspaces")
+    def list_workspaces(user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            rows = conn.execute(sa.select(T.workspaces, T.memberships.c.role).select_from(
+                T.workspaces.join(T.memberships, T.memberships.c.workspace_id == T.workspaces.c.id))
+                .where(T.memberships.c.user_id == user["id"], T.workspaces.c.deleted_at.is_(None))
+                .order_by(T.workspaces.c.created_at.desc())).mappings().all()
+            out = []
+            for r in rows:
+                counts = {
+                    "files": conn.execute(sa.select(sa.func.count()).select_from(T.files).where(
+                        T.files.c.workspace_id == r["id"], T.files.c.deleted_at.is_(None))).scalar(),
+                    "objects": conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(
+                        T.objects.c.workspace_id == r["id"], T.objects.c.status == "active")).scalar(),
+                    "links": conn.execute(sa.select(sa.func.count()).select_from(T.links).where(
+                        T.links.c.workspace_id == r["id"], T.links.c.status == "active")).scalar(),
+                }
+                out.append({"id": r["id"], "name": r["name"], "description": r["description"], "role": r["role"],
+                            "created_at": r["created_at"], "settings": r["settings"], **counts})
+        return {"items": out}
+
+    @router.post("/workspaces")
+    def create_workspace(body: WorkspaceBody, user: dict = Depends(current_user)) -> dict:
+        wid = T.new_id("ws")
+        with engine.begin() as conn:
+            conn.execute(T.workspaces.insert().values(
+                id=wid, name=body.name.strip(), description=body.description, created_by=user["id"],
+                settings={"auto_apply_deterministic": True, "external_ai": False}, created_at=T.now()))
+            conn.execute(T.memberships.insert().values(workspace_id=wid, user_id=user["id"], role="owner",
+                                                       created_at=T.now()))
+            audit(conn, wid, user, "workspace.created", wid, {"name": body.name})
+        return {"id": wid, "name": body.name}
+
+    @router.get("/workspaces/{ws}")
+    def get_workspace(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            role = ws_guard(conn, ws, user)
+            w = conn.execute(sa.select(T.workspaces).where(T.workspaces.c.id == ws)).mappings().first()
+        return {**dict(w), "role": role}
+
+    @router.patch("/workspaces/{ws}")
+    def patch_workspace(ws: str, body: WorkspacePatch, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            values = {k: v for k, v in body.model_dump().items() if v is not None}
+            if "settings" in values:
+                allowed = {"auto_apply_deterministic", "external_ai"}
+                cur = conn.execute(sa.select(T.workspaces.c.settings).where(T.workspaces.c.id == ws)).scalar() or {}
+                values["settings"] = {**cur, **{k: bool(v) for k, v in values["settings"].items() if k in allowed}}
+            if values:
+                conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(**values))
+            audit(conn, ws, user, "workspace.updated", ws, values)
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}")
+    def delete_workspace(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            keys = list(conn.execute(sa.select(T.files.c.storage_key).where(T.files.c.workspace_id == ws)).scalars())
+            conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(deleted_at=T.now()))
+            audit(conn, ws, user, "workspace.deleted", ws, {"files": len(keys)})
+        for k in keys:
+            try:
+                store.delete(k)
+            except StorageError:
+                pass
+        with engine.begin() as conn:
+            conn.execute(T.workspaces.delete().where(T.workspaces.c.id == ws))
+        return {"ok": True, "deleted_files": len(keys)}
+
+    @router.get("/workspaces/{ws}/members")
+    def members(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            rows = conn.execute(sa.select(T.users.c.id, T.users.c.email, T.users.c.name, T.memberships.c.role)
+                                .select_from(T.memberships.join(T.users, T.users.c.id == T.memberships.c.user_id))
+                                .where(T.memberships.c.workspace_id == ws)).mappings().all()
+        return {"items": [dict(r) for r in rows]}
+
+    @router.post("/workspaces/{ws}/members")
+    def add_member(ws: str, body: MemberBody, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            uid = conn.execute(sa.select(T.users.c.id).where(T.users.c.email == body.email.strip().lower())).scalar()
+            if uid is None:
+                raise HTTPException(404, "No user with that email; an administrator must create the account first")
+            conn.execute(T.memberships.delete().where(T.memberships.c.workspace_id == ws, T.memberships.c.user_id == uid))
+            conn.execute(T.memberships.insert().values(workspace_id=ws, user_id=uid, role=body.role, created_at=T.now()))
+            audit(conn, ws, user, "workspace.member_set", uid, {"role": body.role})
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}/members/{uid}")
+    def remove_member(ws: str, uid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            if uid == user["id"]:
+                raise HTTPException(422, "Owners cannot remove themselves")
+            conn.execute(T.memberships.delete().where(T.memberships.c.workspace_id == ws, T.memberships.c.user_id == uid))
+            audit(conn, ws, user, "workspace.member_removed", uid)
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/overview")
+    def overview(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+
+            def count(table, *where):
+                return conn.execute(sa.select(sa.func.count()).select_from(table).where(table.c.workspace_id == ws, *where)).scalar()
+            storage = conn.execute(sa.select(sa.func.coalesce(sa.func.sum(T.files.c.size_bytes), 0)).where(
+                T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None), T.files.c.duplicate_of.is_(None))).scalar()
+            recent = conn.execute(sa.select(T.job_events).where(T.job_events.c.workspace_id == ws)
+                                  .order_by(T.job_events.c.id.desc()).limit(12)).mappings().all()
+            stats = G.graph_stats(conn, ws)
+            return {
+                "datasets": count(T.datasets), "files": count(T.files, T.files.c.deleted_at.is_(None)),
+                "objects": stats["objects"], "links": stats["links"], "stubs": stats["stubs"],
+                "object_types": count(T.object_types), "link_types": count(T.link_types),
+                "records": count(T.records),
+                "failed_jobs": count(T.jobs, T.jobs.c.state == "FAILED"),
+                "active_jobs": count(T.jobs, T.jobs.c.state.in_(ACTIVE_STATES)),
+                "pending_reviews": count(T.review_tasks, T.review_tasks.c.status == "open"),
+                "conflicted_objects": count(T.objects, T.objects.c.status == "active",
+                                            sa.cast(T.objects.c.conflicts, sa.String) != "[]"),
+                "storage_bytes": int(storage), "quota_bytes": settings.workspace_quota_bytes,
+                "objects_by_type": stats["objects_by_type"], "links_by_type": stats["links_by_type"],
+                "recent_events": [dict(r) for r in recent],
+            }
+
+    # ---------------------------------------------------------------- uploads
+    @router.post("/workspaces/{ws}/batches")
+    def create_batch(ws: str, body: BatchBody, user: dict = Depends(current_user)) -> dict:
+        bid = T.new_id("bat")
+        name = body.name.strip() or f"Upload {datetime.now().strftime('%d %b %Y %H:%M')}"
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            conn.execute(T.batches.insert().values(id=bid, workspace_id=ws, name=name, created_by=user["id"],
+                                                   created_at=T.now()))
+        return {"id": bid, "name": name}
+
+    @router.get("/workspaces/{ws}/batches")
+    def list_batches(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            rows = conn.execute(sa.select(T.batches).where(T.batches.c.workspace_id == ws)
+                                .order_by(T.batches.c.created_at.desc()).limit(100)).mappings().all()
+            counts = conn.execute(sa.select(T.files.c.batch_id, T.files.c.status, sa.func.count())
+                                  .where(T.files.c.workspace_id == ws).group_by(T.files.c.batch_id, T.files.c.status)).all()
+        by = {}
+        for b, s, n in counts:
+            by.setdefault(b, {})[s] = n
+        return {"items": [{**dict(r), "status_counts": by.get(r["id"], {})} for r in rows]}
+
+    @router.post("/workspaces/{ws}/uploads")
+    def init_upload(ws: str, body: UploadInit, user: dict = Depends(current_user)) -> dict:
+        if len(body.files) > settings.max_files_per_request:
+            raise HTTPException(422, f"At most {settings.max_files_per_request} files per request")
+        out = []
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            if body.batch_id and conn.execute(sa.select(T.batches.c.id).where(
+                    T.batches.c.id == body.batch_id, T.batches.c.workspace_id == ws)).first() is None:
+                raise HTTPException(404, "Batch not found")
+            used = conn.execute(sa.select(sa.func.coalesce(sa.func.sum(T.files.c.size_bytes), 0)).where(
+                T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None), T.files.c.duplicate_of.is_(None),
+                T.files.c.status.notin_(["FAILED", "CANCELLED", "CREATED"]))).scalar()
+            for f in body.files:
+                name = SAFE_NAME.sub("_", f.filename.replace("\\", "/").split("/")[-1]).strip() or "file"
+                fmt = detect_format(name)
+                fid = T.new_id("fil")
+                base = {"client_name": f.filename, "file_id": fid, "filename": name}
+                if fmt is None:
+                    out.append({**base, "status": "REJECTED", "error": "Unsupported file type. Supported: "
+                                + ", ".join(sorted({e for m in FORMATS.values() for e in m["extensions"]}))})
+                    continue
+                if f.size == 0:
+                    out.append({**base, "status": "REJECTED", "error": "The file is empty"})
+                    continue
+                if f.size > settings.max_file_bytes:
+                    out.append({**base, "status": "REJECTED",
+                                "error": f"File is larger than the {settings.max_file_bytes // (1024 * 1024)} MB limit"})
+                    continue
+                if used + f.size > settings.workspace_quota_bytes:
+                    out.append({**base, "status": "REJECTED", "error": "Workspace storage quota would be exceeded"})
+                    continue
+                dup = conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(
+                    T.files.c.workspace_id == ws, T.files.c.sha256 == f.sha256, T.files.c.deleted_at.is_(None),
+                    T.files.c.status.notin_(["FAILED", "CANCELLED", "CREATED", "UPLOADED", "DUPLICATE"]))).first()
+                prev_same_name = conn.execute(sa.select(T.files.c.id).where(
+                    T.files.c.workspace_id == ws, T.files.c.filename == name, T.files.c.deleted_at.is_(None),
+                    T.files.c.duplicate_of.is_(None), T.files.c.status.in_(
+                        ["COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW"])).order_by(T.files.c.created_at.desc())).scalar()
+                key = f"ws/{ws}/files/{fid}/{name}"
+                values = dict(id=fid, workspace_id=ws, batch_id=body.batch_id, filename=name, format=fmt,
+                              content_type=f.content_type[:120], size_bytes=f.size, declared_sha256=f.sha256,
+                              storage_key=key, uploaded_by=user["id"], dataset_name=f.dataset_name, summary={},
+                              created_at=T.now(), updated_at=T.now())
+                if dup:
+                    conn.execute(T.files.insert().values(**values, status="DUPLICATE", sha256=f.sha256,
+                                                         duplicate_of=dup.id))
+                    conn.execute(T.job_events.insert().values(
+                        workspace_id=ws, file_id=fid, state="DUPLICATE", created_at=T.now(),
+                        message=f"{name} has the same content as {dup.filename}; not processed again",
+                        detail={"duplicate_of": dup.id}))
+                    out.append({**base, "status": "DUPLICATE", "duplicate_of": dup.id,
+                                "message": f"Identical content already uploaded as {dup.filename}"})
+                    continue
+                if prev_same_name and prev_same_name != fid:
+                    values["supersedes"] = prev_same_name
+                conn.execute(T.files.insert().values(**values, status="CREATED"))
+                signed = store.presign_put(key, f.content_type)
+                used += f.size
+                conn.execute(T.job_events.insert().values(
+                    workspace_id=ws, file_id=fid, state="CREATED", created_at=T.now(),
+                    message=f"{name}: upload authorised ({f.size} bytes)",
+                    detail={"supersedes": values.get("supersedes")}))
+                out.append({**base, "status": "CREATED", "format": fmt, "supersedes": values.get("supersedes"),
+                            "upload": {"method": signed.method, "url": signed.url, "headers": signed.headers,
+                                       "expires_in": signed.expires_in}})
+            audit(conn, ws, user, "upload.authorised", body.batch_id,
+                  {"files": [(o["filename"], o["status"]) for o in out]})
+        return {"items": out}
+
+    def _file(conn, ws: str, fid: str):
+        f = conn.execute(sa.select(T.files).where(T.files.c.id == fid, T.files.c.workspace_id == ws,
+                                                  T.files.c.deleted_at.is_(None))).first()
+        if f is None:
+            raise HTTPException(404, "File not found")
+        return f
+
+    def _queue(conn, ws: str, fid: str) -> str:
+        active = conn.execute(sa.select(T.jobs.c.id).where(T.jobs.c.file_id == fid,
+                                                           T.jobs.c.state.in_(ACTIVE_STATES))).scalar()
+        if active:
+            raise HTTPException(409, "This file is already being processed")
+        jid = T.new_id("job")
+        conn.execute(T.jobs.insert().values(id=jid, workspace_id=ws, file_id=fid, kind="ingest", state="QUEUED",
+                                            attempts=0, max_attempts=3, cancel_requested=False, stats={},
+                                            created_at=T.now()))
+        return jid
+
+    @router.post("/workspaces/{ws}/files/{fid}/finalize")
+    def finalize(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            f = _file(conn, ws, fid)
+            if f.status not in ("CREATED", "UPLOADED"):
+                raise HTTPException(409, f"File is already {f.status}")
+            if f.uploaded_by != user["id"]:
+                raise HTTPException(403, "Only the uploader can finalize this upload")
+        emit(engine, ws, None, fid, "UPLOADED", f"{f.filename}: upload received; verifying", job_state=False)
+        try:
+            data = store.read(f.storage_key, settings.max_file_bytes)
+        except FileNotFoundError as exc:
+            emit(engine, ws, None, fid, "CREATED", f"{f.filename}: no uploaded object found yet", job_state=False)
+            raise HTTPException(409, "The upload has not reached storage") from exc
+        except StorageError as exc:
+            emit(engine, ws, None, fid, "FAILED", f"{f.filename}: {exc}", job_state=False)
+            store.delete(f.storage_key)
+            raise HTTPException(422, str(exc)) from exc
+        digest = hashlib.sha256(data).hexdigest()
+        if len(data) != f.size_bytes or digest != f.declared_sha256:
+            store.delete(f.storage_key)
+            with engine.begin() as conn:
+                conn.execute(T.files.update().where(T.files.c.id == fid).values(
+                    status="FAILED", error="Size or checksum mismatch: the stored object was discarded"))
+            emit(engine, ws, None, fid, "FAILED", f"{f.filename}: size or checksum mismatch", job_state=False)
+            raise HTTPException(422, "Size or checksum mismatch")
+        with engine.begin() as conn:
+            conn.execute(T.files.update().where(T.files.c.id == fid).values(sha256=digest, status="STORED",
+                                                                           updated_at=T.now()))
+            conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, state="STORED", created_at=T.now(),
+                                                      message=f"{f.filename}: stored privately (sha256 {digest[:12]}…)",
+                                                      detail={"sha256": digest, "bytes": len(data)}))
+            jid = _queue(conn, ws, fid)
+            conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED"))
+            conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED",
+                                                      created_at=T.now(), message=f"{f.filename}: queued for processing",
+                                                      detail={}))
+            audit(conn, ws, user, "upload.finalized", fid, {"sha256": digest})
+        if rt.worker:
+            rt.worker.notify()
+        return {"file_id": fid, "job_id": jid, "status": "QUEUED", "sha256": digest}
+
+    @router.post("/workspaces/{ws}/files/{fid}/cancel")
+    def cancel(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            f = _file(conn, ws, fid)
+            job = conn.execute(sa.select(T.jobs).where(T.jobs.c.file_id == fid, T.jobs.c.state.in_(ACTIVE_STATES))).first()
+            if job is None and f.status in ("CREATED", "UPLOADED"):
+                conn.execute(T.files.update().where(T.files.c.id == fid).values(status="CANCELLED"))
+                conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, state="CANCELLED",
+                                                          created_at=T.now(), message=f"{f.filename}: upload cancelled", detail={}))
+                cancelled_now = True
+            elif job is None:
+                raise HTTPException(409, "Nothing to cancel")
+            elif job.state == "QUEUED":
+                conn.execute(T.jobs.update().where(T.jobs.c.id == job.id).values(state="CANCELLED", finished_at=T.now(),
+                                                                                cancel_requested=True))
+                conn.execute(T.files.update().where(T.files.c.id == fid).values(status="CANCELLED"))
+                conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, job_id=job.id, state="CANCELLED",
+                                                          created_at=T.now(), message=f"{f.filename}: cancelled before processing", detail={}))
+                cancelled_now = True
+            else:
+                conn.execute(T.jobs.update().where(T.jobs.c.id == job.id).values(cancel_requested=True))
+                cancelled_now = False
+            audit(conn, ws, user, "file.cancel", fid)
+        return {"ok": True, "cancelled": cancelled_now, "note": None if cancelled_now else
+                "Cancellation requested; the job stops at the next stage boundary"}
+
+    @router.post("/workspaces/{ws}/files/{fid}/retry")
+    def retry(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+        return _requeue(ws, fid, user, ("FAILED", "CANCELLED"), "file.retry")
+
+    @router.post("/workspaces/{ws}/files/{fid}/reprocess")
+    def reprocess(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+        return _requeue(ws, fid, user, ("COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW", "FAILED", "CANCELLED"),
+                        "file.reprocess")
+
+    def _requeue(ws, fid, user, allowed, action) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            f = _file(conn, ws, fid)
+            if f.status not in allowed:
+                raise HTTPException(409, f"Cannot {action.split('.')[1]} a file that is {f.status}")
+            if not f.sha256:
+                raise HTTPException(409, "The upload never completed; upload the file again")
+            jid = _queue(conn, ws, fid)
+            conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED", error=None))
+            conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED",
+                                                      created_at=T.now(), message=f"{f.filename}: queued ({action.split('.')[1]})",
+                                                      detail={}))
+            audit(conn, ws, user, action, fid)
+        if rt.worker:
+            rt.worker.notify()
+        return {"job_id": jid}
+
+    @router.delete("/workspaces/{ws}/files/{fid}")
+    def delete_file(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            f = _file(conn, ws, fid)
+            touched = set(conn.execute(sa.select(T.assertions.c.object_id).where(T.assertions.c.file_id == fid)).scalars())
+            conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
+            conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
+            conn.execute(T.records.delete().where(T.records.c.file_id == fid))
+            conn.execute(T.files.update().where(T.files.c.id == fid).values(deleted_at=T.now(), status="DELETED"))
+            recompute_objects(conn, ws, touched, None, f"file {f.filename} deleted")
+            audit(conn, ws, user, "file.deleted", fid, {"objects_affected": len(touched)})
+        store.delete(f.storage_key)
+        return {"ok": True, "objects_affected": len(touched)}
+
+    @router.get("/workspaces/{ws}/files")
+    def list_files(ws: str, batch_id: str | None = None, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            q = sa.select(T.files).where(T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None))
+            if batch_id:
+                q = q.where(T.files.c.batch_id == batch_id)
+            rows = conn.execute(q.order_by(T.files.c.created_at.desc()).limit(500)).mappings().all()
+        return {"items": [{k: v for k, v in dict(r).items() if k != "storage_key"} for r in rows]}
+
+    @router.get("/workspaces/{ws}/files/{fid}")
+    def get_file(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            f = _file(conn, ws, fid)
+            jobs = conn.execute(sa.select(T.jobs).where(T.jobs.c.file_id == fid).order_by(T.jobs.c.created_at.desc())).mappings().all()
+            events = conn.execute(sa.select(T.job_events).where(T.job_events.c.file_id == fid)
+                                  .order_by(T.job_events.c.id)).mappings().all()
+            dss = conn.execute(sa.select(T.datasets.c.id, T.datasets.c.name, T.datasets.c.kind, T.datasets.c.row_count)
+                               .where(T.datasets.c.file_id == fid)).mappings().all()
+        return {"file": {k: v for k, v in f._mapping.items() if k != "storage_key"},
+                "jobs": [dict(j) for j in jobs], "events": [dict(e) for e in events], "datasets": [dict(d) for d in dss]}
+
+    @router.get("/workspaces/{ws}/files/{fid}/download")
+    def download(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user)
+            f = _file(conn, ws, fid)
+            if not f.sha256 or f.duplicate_of:
+                raise HTTPException(409, "No stored copy for this file")
+            audit(conn, ws, user, "file.download_url", fid)
+        signed = store.presign_get(f.storage_key, f.filename, 120)
+        return {"url": signed.url, "expires_in": signed.expires_in}
+
+    @router.get("/workspaces/{ws}/jobs")
+    def list_jobs(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            rows = conn.execute(sa.select(T.jobs, T.files.c.filename).select_from(
+                T.jobs.join(T.files, T.files.c.id == T.jobs.c.file_id)).where(T.jobs.c.workspace_id == ws)
+                .order_by(T.jobs.c.created_at.desc()).limit(200)).mappings().all()
+        return {"items": [dict(r) for r in rows]}
+
+    @router.get("/workspaces/{ws}/events")
+    def events(ws: str, after: int = 0, limit: int = Query(200, le=500), user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            rows = conn.execute(sa.select(T.job_events).where(T.job_events.c.workspace_id == ws, T.job_events.c.id > after)
+                                .order_by(T.job_events.c.id).limit(limit)).mappings().all()
+        return {"items": [dict(r) for r in rows]}
+
+    @router.get("/workspaces/{ws}/events/stream")
+    async def event_stream(ws: str, request: Request, after: int = 0) -> StreamingResponse:
+        user = await run_in_threadpool(user_from_request, engine, request)
+
+        def check():
+            with engine.connect() as conn:
+                ws_guard(conn, ws, user)
+                if after == 0:
+                    return conn.execute(sa.select(sa.func.coalesce(sa.func.max(T.job_events.c.id), 0))
+                                        .where(T.job_events.c.workspace_id == ws)).scalar()
+                return after
+        start = await run_in_threadpool(check)
+
+        def fetch(last: int):
+            with engine.connect() as conn:
+                return [dict(r) for r in conn.execute(sa.select(T.job_events).where(
+                    T.job_events.c.workspace_id == ws, T.job_events.c.id > last).order_by(T.job_events.c.id).limit(200)).mappings()]
+
+        async def gen():
+            last = start
+            idle = 0.0
+            yield f"event: ready\ndata: {json.dumps({'after': last})}\n\n"
+            for _ in range(2400):  # ~30 minutes, then the browser reconnects
+                if await request.is_disconnected():
+                    break
+                rows = await run_in_threadpool(fetch, last)
+                for r in rows:
+                    last = r["id"]
+                    yield f"id: {r['id']}\nevent: job\ndata: {json.dumps(jsonable(r))}\n\n"
+                idle = 0 if rows else idle + 0.75
+                if idle >= 15:
+                    idle = 0
+                    yield ": keep-alive\n\n"
+                await asyncio.sleep(0.75)
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"cache-control": "no-store", "x-accel-buffering": "no"})
+
+    # Local development storage (the S3 backend signs URLs on the bucket instead).
+    if isinstance(store, LocalObjectStore):
+        @router.put("/local-store/{token}", include_in_schema=False)
+        async def local_put(token: str, request: Request) -> dict:
+            try:
+                payload = store.verify_token(token, "PUT")
+            except StorageError as exc:
+                raise HTTPException(403, str(exc)) from exc
+            buf = bytearray()
+            async for chunk in request.stream():
+                buf.extend(chunk)
+                if len(buf) > settings.max_file_bytes:
+                    raise HTTPException(413, "Object larger than allowed")
+            await run_in_threadpool(store.write, payload["k"], bytes(buf), "")
+            return {"ok": True}
+
+        @router.get("/local-store/{token}", include_in_schema=False)
+        def local_get(token: str) -> Response:
+            try:
+                payload = store.verify_token(token, "GET")
+            except StorageError as exc:
+                raise HTTPException(403, str(exc)) from exc
+            data = store.read(payload["k"], settings.max_file_bytes)
+            name = re.sub(r"[^A-Za-z0-9._ -]", "_", payload.get("f", "download"))
+            return Response(data, media_type="application/octet-stream",
+                            headers={"content-disposition": f'attachment; filename="{name}"'})
+
+    # ---------------------------------------------------------------- datasets
+    @router.get("/workspaces/{ws}/datasets")
+    def list_datasets(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            rows = conn.execute(sa.select(T.datasets.c.id, T.datasets.c.name, T.datasets.c.kind, T.datasets.c.row_count,
+                                          T.datasets.c.columns, T.datasets.c.quality, T.datasets.c.schema_version,
+                                          T.datasets.c.updated_at, T.datasets.c.file_id, T.datasets.c.object_type_id,
+                                          T.files.c.filename, T.object_types.c.name.label("object_type"))
+                                .select_from(T.datasets.outerjoin(T.files, T.files.c.id == T.datasets.c.file_id)
+                                             .outerjoin(T.object_types, T.object_types.c.id == T.datasets.c.object_type_id))
+                                .where(T.datasets.c.workspace_id == ws, sa.or_(T.files.c.deleted_at.is_(None),
+                                                                              T.datasets.c.file_id.is_(None)))
+                                .order_by(T.datasets.c.updated_at.desc())).mappings().all()
+        return {"items": [dict(r) for r in rows]}
+
+    def _dataset(conn, ws, did):
+        d = conn.execute(sa.select(T.datasets).where(T.datasets.c.id == did, T.datasets.c.workspace_id == ws)).mappings().first()
+        if d is None:
+            raise HTTPException(404, "Dataset not found")
+        return d
+
+    @router.get("/workspaces/{ws}/datasets/{did}")
+    def get_dataset(ws: str, did: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            d = _dataset(conn, ws, did)
+            maps = conn.execute(sa.select(T.mappings, T.object_types.c.name.label("object_type")).select_from(
+                T.mappings.outerjoin(T.object_types, T.object_types.c.id == T.mappings.c.object_type_id))
+                .where(T.mappings.c.dataset_id == did)).mappings().all()
+            versions = conn.execute(sa.select(T.schema_versions).where(T.schema_versions.c.dataset_id == did)
+                                    .order_by(T.schema_versions.c.version)).mappings().all()
+            f = conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.sha256, T.files.c.created_at)
+                             .where(T.files.c.id == d["file_id"])).mappings().first()
+        return {"dataset": dict(d), "mappings": [dict(m) for m in maps], "schema_versions": [dict(v) for v in versions],
+                "file": dict(f) if f else None}
+
+    @router.get("/workspaces/{ws}/datasets/{did}/rows")
+    def dataset_rows(ws: str, did: str, page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=500),
+                     q: str = Query("", max_length=200), sort: str = Query("", max_length=200),
+                     direction: Literal["asc", "desc"] = "asc", filter_column: str = Query("", max_length=200),
+                     filter_value: str = Query("", max_length=200), user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            d = _dataset(conn, ws, did)
+            rows = conn.execute(sa.select(T.records.c.id, T.records.c.row_number, T.records.c.location, T.records.c.data,
+                                          T.records.c.normalized, T.records.c.object_id)
+                                .where(T.records.c.dataset_id == did).order_by(T.records.c.row_number)
+                                .limit(settings.max_rows_per_file + 10)).mappings().all()
+        items = [dict(r) for r in rows]
+        if q:
+            ql = q.lower()
+            items = [r for r in items if ql in json.dumps(r["data"], default=str).lower()]
+        if filter_column and filter_value:
+            fv = filter_value.lower()
+            items = [r for r in items if fv in str(r["data"].get(filter_column, "")).lower()]
+        if sort and any(c["name"] == sort for c in d["columns"]):
+            def k(r):
+                v = r["normalized"].get(sort)
+                return (v is None, (0, v) if isinstance(v, (int, float)) else (1, str(v)))
+            items.sort(key=k, reverse=direction == "desc")
+        total = len(items)
+        start = (page - 1) * size
+        return {"total": total, "page": page, "size": size, "columns": d["columns"], "items": items[start:start + size]}
+
+    @router.get("/workspaces/{ws}/datasets/{did}/export.csv")
+    def export_dataset(ws: str, did: str, user: dict = Depends(current_user)) -> Response:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user)
+            d = _dataset(conn, ws, did)
+            rows = conn.execute(sa.select(T.records.c.data).where(T.records.c.dataset_id == did)
+                                .order_by(T.records.c.row_number)).scalars().all()
+            audit(conn, ws, user, "dataset.exported", did, {"rows": len(rows)})
+        buf = io.StringIO()
+        cols = [c["name"] for c in d["columns"]]
+        w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+        w.writeheader()
+        for r in rows:
+            # Neutralise spreadsheet formula injection in exported cells.
+            w.writerow({k: ("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v) for k, v in r.items()})
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", d["name"])[:80]
+        return Response(buf.getvalue(), media_type="text/csv",
+                        headers={"content-disposition": f'attachment; filename="{safe}.csv"'})
+
+    # ---------------------------------------------------------------- ontology
+    @router.get("/workspaces/{ws}/ontology")
+    def ontology(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            types = conn.execute(sa.select(T.object_types).where(T.object_types.c.workspace_id == ws)
+                                 .order_by(T.object_types.c.created_at)).mappings().all()
+            counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
+                T.objects.c.workspace_id == ws, T.objects.c.status == "active").group_by(T.objects.c.object_type_id)).all())
+            ltypes = conn.execute(sa.select(T.link_types).where(T.link_types.c.workspace_id == ws)).mappings().all()
+            lcounts = dict(conn.execute(sa.select(T.links.c.link_type_id, sa.func.count()).where(
+                T.links.c.workspace_id == ws, T.links.c.status == "active").group_by(T.links.c.link_type_id)).all())
+            maps = conn.execute(sa.select(T.mappings, T.datasets.c.name.label("dataset")).select_from(
+                T.mappings.join(T.datasets, T.datasets.c.id == T.mappings.c.dataset_id))
+                .where(T.mappings.c.workspace_id == ws)).mappings().all()
+            versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
+                                    .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
+        return {"object_types": [{**dict(t), "object_count": counts.get(t["id"], 0)} for t in types],
+                "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0)} for lk in ltypes],
+                "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
+
+    @router.patch("/workspaces/{ws}/ontology/types/{tid}")
+    def patch_type(ws: str, tid: str, body: TypePatch, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == tid, T.object_types.c.workspace_id == ws)).mappings().first()
+            if t is None:
+                raise HTTPException(404, "Object type not found")
+            values = {k: v for k, v in body.model_dump().items() if v is not None}
+            if "title_property" in values and values["title_property"] not in {p["name"] for p in t["properties"]}:
+                raise HTTPException(422, "Unknown property")
+            if values:
+                values["version"] = t["version"] + 1
+                values["updated_at"] = T.now()
+                conn.execute(T.object_types.update().where(T.object_types.c.id == tid).values(**values))
+                from .pipeline import _record_ontology_change
+                _record_ontology_change(conn, ws, {"op": "update_object_type", "type": t["name"],
+                                                   "changes": {k: v for k, v in values.items() if k not in ("updated_at",)}},
+                                        actor=user["email"])
+                if "title_property" in values:
+                    ids = set(conn.execute(sa.select(T.objects.c.id).where(T.objects.c.object_type_id == tid)).scalars())
+                    recompute_objects(conn, ws, ids, None, "title property changed")
+            audit(conn, ws, user, "ontology.type_updated", tid, values)
+        return {"ok": True}
+
+    @router.patch("/workspaces/{ws}/ontology/mappings/{mid}")
+    def patch_mapping(ws: str, mid: str, body: MappingPatch, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            m = conn.execute(sa.select(T.mappings).where(T.mappings.c.id == mid, T.mappings.c.workspace_id == ws)).mappings().first()
+            if m is None:
+                raise HTTPException(404, "Mapping not found")
+            values = {k: v for k, v in body.model_dump().items() if v is not None}
+            conn.execute(T.mappings.update().where(T.mappings.c.id == mid).values(**values))
+            if body.property_name and m["kind"] in ("property", "key"):
+                # Correcting a mapping renames the property on evidence from that dataset only.
+                rec_ids = sa.select(T.records.c.id).where(T.records.c.dataset_id == m["dataset_id"])
+                conn.execute(T.assertions.update().where(T.assertions.c.record_id.in_(rec_ids),
+                                                         T.assertions.c.source_column == m["source_column"])
+                             .values(property=body.property_name))
+                ids = set(conn.execute(sa.select(T.assertions.c.object_id).where(
+                    T.assertions.c.record_id.in_(rec_ids))).scalars())
+                t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == m["object_type_id"])).mappings().first()
+                if t:
+                    props = [p for p in t["properties"] if p["name"] != m["property_name"] or len(p.get("sources", [])) > 1]
+                    if not any(p["name"] == body.property_name for p in props):
+                        props.append({"name": body.property_name, "type": "text", "sources": [m["source_column"]]})
+                    conn.execute(T.object_types.update().where(T.object_types.c.id == t["id"]).values(
+                        properties=jsonable(props), version=t["version"] + 1))
+                recompute_objects(conn, ws, ids, None, f"mapping corrected: {m['source_column']} -> {body.property_name}")
+            from .pipeline import _record_ontology_change
+            _record_ontology_change(conn, ws, {"op": "update_mapping", "column": m["source_column"], "changes": values},
+                                    actor=user["email"])
+            audit(conn, ws, user, "ontology.mapping_updated", mid, values)
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- objects & graph
+    @router.get("/workspaces/{ws}/objects")
+    def list_objects(ws: str, type_id: str | None = None, q: str = Query("", max_length=200),
+                     page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+                     include_stubs: bool = True, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            base = sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active")
+            if type_id:
+                base = base.where(T.objects.c.object_type_id == type_id)
+            if not include_stubs:
+                base = base.where(T.objects.c.is_stub.is_(False))
+            if q:
+                like = f"%{q.lower()}%"
+                base = base.where(sa.or_(sa.func.lower(T.objects.c.title).like(like),
+                                         sa.func.lower(T.objects.c.key_value).like(like),
+                                         sa.func.lower(sa.cast(T.objects.c.properties, sa.String)).like(like)))
+            total = conn.execute(sa.select(sa.func.count()).select_from(base.subquery())).scalar()
+            rows = conn.execute(base.order_by(T.objects.c.title).offset((page - 1) * size).limit(size)).all()
+            types = G._type_map(conn, ws)
+        return {"total": total, "items": [{**G.node_view(r, types), "properties": r.properties,
+                                           "updated_at": r.updated_at} for r in rows]}
+
+    @router.get("/workspaces/{ws}/objects/{oid}")
+    def get_object(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            d = G.object_detail(conn, ws, oid)
+        if d is None:
+            raise HTTPException(404, "Object not found")
+        return d
+
+    @router.get("/workspaces/{ws}/objects/{oid}/lineage")
+    def object_lineage(ws: str, oid: str, property: str | None = None, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            d = G.lineage(conn, ws, oid, property)
+        if not d:
+            raise HTTPException(404, "Object not found")
+        return d
+
+    @router.post("/workspaces/{ws}/objects/{oid}/properties")
+    def edit_property(ws: str, oid: str, body: PropertyEdit, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            o = conn.execute(sa.select(T.objects).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws,
+                                                        T.objects.c.status == "active")).first()
+            if o is None:
+                raise HTTPException(404, "Object not found")
+            t = conn.execute(sa.select(T.object_types.c.properties, T.object_types.c.key_property)
+                             .where(T.object_types.c.id == o.object_type_id)).first()
+            if body.property not in {p["name"] for p in t.properties}:
+                raise HTTPException(422, "This property is not defined on the object type")
+            if body.property == t.key_property:
+                raise HTTPException(422, "The identity key cannot be edited; merge objects instead")
+            conn.execute(T.assertions.insert().values(
+                id=T.new_id("as"), workspace_id=ws, object_id=oid, original_object_id=oid, property=body.property,
+                value=jsonable(body.value), record_id=None, file_id=None, source_column=None, transform="manual_edit",
+                location={"actor": user["email"], "note": body.note}, active=True, created_at=T.now()))
+            conn.execute(T.assertions.update().where(T.assertions.c.object_id == oid, T.assertions.c.property == body.property,
+                                                     T.assertions.c.transform != "manual_edit").values(active=False))
+            recompute_objects(conn, ws, {oid}, None, f"edited by {user['email']}")
+            audit(conn, ws, user, "action.update_property", oid, {"property": body.property, "note": body.note})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/links")
+    def create_link(ws: str, body: LinkBody, user: dict = Depends(current_user)) -> dict:
+        from .pipeline import ensure_link_type
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            objs = {r.id: r for r in conn.execute(sa.select(T.objects).where(
+                T.objects.c.workspace_id == ws, T.objects.c.id.in_([body.source_id, body.target_id]),
+                T.objects.c.status == "active"))}
+            if len(objs) != 2:
+                raise HTTPException(404, "Both objects must exist in this workspace")
+            s, t = objs[body.source_id], objs[body.target_id]
+            lt = ensure_link_type(conn, ws, s.object_type_id, t.object_type_id, f"manual:{body.name}", body.name,
+                                  f"Created manually by {user['email']}", status="approved")
+            lid = f"lnk_{G._h(lt, s.id, t.id)}"
+            if conn.execute(sa.select(T.links.c.id).where(T.links.c.id == lid)).first():
+                raise HTTPException(409, "This link already exists")
+            conn.execute(T.links.insert().values(id=lid, workspace_id=ws, link_type_id=lt, source_id=s.id, target_id=t.id,
+                                                 status="active", evidence=[{"actor": user["email"], "manual": True}],
+                                                 created_at=T.now(), updated_at=T.now()))
+            audit(conn, ws, user, "action.create_link", lid, {"name": body.name})
+        return {"id": lid}
+
+    @router.post("/workspaces/{ws}/objects/{oid}/merge")
+    def merge(ws: str, oid: str, body: MergeBody, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            try:
+                res = G.merge_objects(conn, ws, oid, body.other_id, user["id"])
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            audit(conn, ws, user, "action.merge", oid, res)
+        return res
+
+    @router.post("/workspaces/{ws}/merges/{mid}/undo")
+    def unmerge(ws: str, mid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            try:
+                res = G.undo_merge(conn, ws, mid)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            audit(conn, ws, user, "action.unmerge", mid, res)
+        return res
+
+    @router.get("/workspaces/{ws}/merges")
+    def list_merges(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            rows = conn.execute(sa.select(T.merges).where(T.merges.c.workspace_id == ws)
+                                .order_by(T.merges.c.created_at.desc())).mappings().all()
+        return {"items": [{k: v for k, v in dict(r).items() if k != "undo"} for r in rows]}
+
+    @router.get("/workspaces/{ws}/graph")
+    def graph(ws: str, types: str = Query("", max_length=2000), limit: int = Query(250, ge=1, le=600),
+              as_of: datetime | None = None, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            return G.graph_view(conn, ws, [t for t in types.split(",") if t] or None, limit, as_of)
+
+    @router.get("/workspaces/{ws}/graph/neighbors/{oid}")
+    def graph_neighbors(ws: str, oid: str, depth: int = Query(1, ge=1, le=3), user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            if conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).first() is None:
+                raise HTTPException(404, "Object not found")
+            return G.neighbors(conn, ws, oid, depth)
+
+    @router.get("/workspaces/{ws}/graph/path")
+    def graph_path(ws: str, source: str, target: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            return G.shortest_path(conn, ws, source, target)
+
+    @router.get("/workspaces/{ws}/graph/stats")
+    def stats(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            return G.graph_stats(conn, ws)
+
+    @router.get("/workspaces/{ws}/graph/export")
+    def graph_export(ws: str, format: Literal["json", "graphml"] = "json", user: dict = Depends(current_user)) -> Response:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user)
+            body, media = G.export_graph(conn, ws, format)
+            audit(conn, ws, user, "graph.exported", ws, {"format": format})
+        return Response(body, media_type=media, headers={
+            "content-disposition": f'attachment; filename="datagram-{ws}.{"graphml" if format == "graphml" else "json"}"'})
+
+    # ---------------------------------------------------------------- review queue
+    @router.get("/workspaces/{ws}/reviews")
+    def reviews(ws: str, status: str = "open", user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == ws)
+            if status != "all":
+                q = q.where(T.review_tasks.c.status == status)
+            rows = conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(300)).mappings().all()
+            items = []
+            types = G._type_map(conn, ws)
+            for r in rows:
+                item = dict(r)
+                ids = r["payload"].get("object_ids") or ([r["payload"]["object_id"]] if r["payload"].get("object_id") else [])
+                if ids:
+                    objs = conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(ids))).all()
+                    item["objects"] = [{**G.node_view(o, types), "properties": o.properties} for o in objs]
+                items.append(item)
+        return {"items": items}
+
+    @router.post("/workspaces/{ws}/reviews/{rid}/resolve")
+    def resolve(ws: str, rid: str, body: ResolveBody, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            r = conn.execute(sa.select(T.review_tasks).where(T.review_tasks.c.id == rid, T.review_tasks.c.workspace_id == ws)).mappings().first()
+            if r is None:
+                raise HTTPException(404, "Review task not found")
+            if r["status"] != "open":
+                raise HTTPException(409, "This task is already resolved")
+            result: dict = {"decision": body.decision, "note": body.note}
+            if body.decision == "approve" and r["kind"] == "duplicate":
+                a, b = r["payload"]["object_ids"]
+                survivor = body.survivor_id or a
+                if survivor not in (a, b):
+                    raise HTTPException(422, "Survivor must be one of the two objects")
+                other = b if survivor == a else a
+                try:
+                    result["merge"] = G.merge_objects(conn, ws, survivor, other, user["id"], rid)
+                except (LookupError, ValueError) as exc:
+                    raise HTTPException(409, str(exc)) from exc
+            elif body.decision == "approve" and r["kind"] == "conflict":
+                values = r["payload"]["values"]
+                if body.value_index is None or not 0 <= body.value_index < len(values):
+                    raise HTTPException(422, "Choose which value is correct")
+                chosen = values[body.value_index]
+                keep = {s["assertion_id"] for s in chosen["sources"]}
+                oid, prop = r["payload"]["object_id"], r["payload"]["property"]
+                conn.execute(T.assertions.update().where(T.assertions.c.object_id == oid, T.assertions.c.property == prop,
+                                                         T.assertions.c.id.notin_(keep)).values(active=False))
+                conn.execute(T.assertions.insert().values(
+                    id=T.new_id("as"), workspace_id=ws, object_id=oid, original_object_id=oid, property=prop,
+                    value=jsonable(chosen["value"]), record_id=None, file_id=None, source_column=None,
+                    transform="review_decision", location={"review_task": rid, "actor": user["email"]}, active=True,
+                    created_at=T.now()))
+                recompute_objects(conn, ws, {oid}, None, f"conflict resolved by {user['email']}")
+                result["chosen"] = chosen["value"]
+            conn.execute(T.review_tasks.update().where(T.review_tasks.c.id == rid).values(
+                status="approved" if body.decision == "approve" else "rejected", resolution=jsonable(result),
+                resolved_by=user["id"], resolved_at=T.now()))
+            audit(conn, ws, user, f"review.{body.decision}", rid, {"kind": r["kind"]})
+        return {"ok": True, **jsonable(result)}
+
+    # ---------------------------------------------------------------- search & ask
+    @router.get("/workspaces/{ws}/search")
+    def search(ws: str, q: str = Query(min_length=1, max_length=200), user: dict = Depends(current_user)) -> dict:
+        like = f"%{q.lower()}%"
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            types = G._type_map(conn, ws)
+            objs = conn.execute(sa.select(T.objects).where(
+                T.objects.c.workspace_id == ws, T.objects.c.status == "active",
+                sa.or_(sa.func.lower(T.objects.c.title).like(like), sa.func.lower(T.objects.c.key_value).like(like),
+                       sa.func.lower(sa.cast(T.objects.c.properties, sa.String)).like(like))).limit(50)).all()
+            dss = conn.execute(sa.select(T.datasets.c.id, T.datasets.c.name, T.datasets.c.row_count).where(
+                T.datasets.c.workspace_id == ws, sa.func.lower(T.datasets.c.name).like(like)).limit(20)).mappings().all()
+            fls = conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.status).where(
+                T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None),
+                sa.func.lower(T.files.c.filename).like(like)).limit(20)).mappings().all()
+            onto = [t for t in types.values() if q.lower() in t["name"].lower()
+                    or any(q.lower() in p["name"].lower() for p in t["properties"])]
+            blocks = conn.execute(sa.select(T.doc_blocks.c.id, T.doc_blocks.c.file_id, T.doc_blocks.c.object_id,
+                                            T.doc_blocks.c.location, T.doc_blocks.c.text, T.files.c.filename)
+                                  .select_from(T.doc_blocks.join(T.files, T.files.c.id == T.doc_blocks.c.file_id))
+                                  .where(T.doc_blocks.c.workspace_id == ws, sa.func.lower(T.doc_blocks.c.text).like(like))
+                                  .limit(20)).mappings().all()
+            recs = conn.execute(sa.select(T.records.c.id, T.records.c.dataset_id, T.records.c.row_number,
+                                          T.records.c.object_id, T.records.c.data, T.datasets.c.name.label("dataset"))
+                                .select_from(T.records.join(T.datasets, T.datasets.c.id == T.records.c.dataset_id))
+                                .where(T.records.c.workspace_id == ws,
+                                       sa.func.lower(sa.cast(T.records.c.data, sa.String)).like(like)).limit(20)).mappings().all()
+        def snip(text):
+            i = text.lower().find(q.lower())
+            return text[max(0, i - 90): i + len(q) + 90]
+        return {"query": q,
+                "objects": [{**G.node_view(o, types), "properties": o.properties} for o in objs],
+                "datasets": [dict(d) for d in dss], "files": [dict(f) for f in fls],
+                "ontology": [{"id": t["id"], "name": t["name"], "properties": [p["name"] for p in t["properties"]]} for t in onto],
+                "documents": [{**dict(b), "text": snip(b["text"])} for b in blocks],
+                "records": [dict(r) for r in recs]}
+
+    @router.post("/workspaces/{ws}/ask")
+    def ask(ws: str, body: AskBody, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            wsrow = conn.execute(sa.select(T.workspaces.c.settings).where(T.workspaces.c.id == ws)).scalar() or {}
+            return ask_question(conn, ws, body.question, settings, allow_external=bool(wsrow.get("external_ai")) and body.use_ai)
+
+    # ---------------------------------------------------------------- actions, audit, packs
+    @router.get("/workspaces/{ws}/actions")
+    def actions(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            role = ws_guard(conn, ws, user)
+            counts = dict(conn.execute(sa.select(T.audit_events.c.action, sa.func.count()).where(
+                T.audit_events.c.workspace_id == ws).group_by(T.audit_events.c.action)).all())
+        catalogue = [
+            ("approve_match", "Approve an entity match", "editor", "review.approve", "Merges the two objects; reversible with Undo merge"),
+            ("reject_match", "Reject an entity match", "editor", "review.reject", "Records the decision; objects stay separate"),
+            ("merge_objects", "Merge duplicate objects", "editor", "action.merge", "Moves evidence and links to the survivor; reversible"),
+            ("undo_merge", "Undo a merge", "editor", "action.unmerge", "Restores the merged object, its evidence and links"),
+            ("resolve_conflict", "Choose a value for a conflict", "editor", "review.approve", "Other values stay as inactive history"),
+            ("update_property", "Update a permitted property", "editor", "action.update_property", "Adds a manual assertion; source evidence is kept"),
+            ("create_link", "Create a relationship", "editor", "action.create_link", "Typed manual link with the actor recorded"),
+            ("correct_mapping", "Correct a field mapping", "editor", "ontology.mapping_updated", "Renames the property on that dataset's evidence"),
+            ("reprocess_file", "Reprocess a file", "editor", "file.reprocess", "Deterministic identities: no duplicates are created"),
+            ("export_dataset", "Export a dataset", "viewer", "dataset.exported", "CSV with formula-injection protection"),
+            ("export_graph", "Export the graph", "viewer", "graph.exported", "JSON or GraphML"),
+            ("delete_file", "Delete a file and its evidence", "owner", "file.deleted", "Removes stored bytes, records and assertions"),
+        ]
+        from .auth import ROLES
+        return {"role": role, "items": [{"id": i, "name": n, "required_role": r, "allowed": ROLES[role] >= ROLES[r],
+                                          "audit_action": a, "rollback": rb, "times_used": counts.get(a, 0)}
+                                         for i, n, r, a, rb in catalogue]}
+
+    @router.get("/workspaces/{ws}/audit")
+    def audit_log(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            rows = conn.execute(sa.select(T.audit_events, T.users.c.email).select_from(
+                T.audit_events.outerjoin(T.users, T.users.c.id == T.audit_events.c.actor_id))
+                .where(T.audit_events.c.workspace_id == ws).order_by(T.audit_events.c.id.desc()).limit(300)).mappings().all()
+        return {"items": [dict(r) for r in rows]}
+
+    @router.get("/domain-packs")
+    def domain_packs(user: dict = Depends(current_user)) -> dict:
+        from .domain_packs import list_packs
+        return {"items": list_packs()}
+
+    @router.post("/workspaces/{ws}/domain-packs/{pack}/import")
+    def import_pack(ws: str, pack: str, user: dict = Depends(current_user)) -> dict:
+        from .domain_packs import import_pack as do_import
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            try:
+                res = do_import(conn, ws, pack)
+            except KeyError as exc:
+                raise HTTPException(404, "Unknown domain pack") from exc
+            audit(conn, ws, user, "domain_pack.imported", pack, res)
+        return res
+
+    # ---------------------------------------------------------------- Pip, the assistant
+    pip_throttle = A.Throttle()
+
+    @router.get("/assistant/status")
+    def assistant_status(workspace_id: str | None = Query(default=None, max_length=40),
+                         page: str = Query(default="", max_length=40), user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            if workspace_id:
+                ws_guard(conn, workspace_id, user)
+            status = A.key_status(conn, settings, workspace_id)
+            status["tips"] = A.guide_tips(A.workspace_summary(conn, workspace_id) if workspace_id else None, page)
+        return status
+
+    @router.post("/assistant/chat")
+    def assistant_chat(body: AssistantChat, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            if body.workspace_id:
+                ws_guard(conn, body.workspace_id, user)
+            if A.key_status(conn, settings, body.workspace_id)["mode"] == "claude" and not pip_throttle.allow(user["id"]):
+                raise HTTPException(429, "Pip needs a short break: too many messages in the last few minutes")
+            try:
+                out = A.chat(conn, settings, body.workspace_id, [m.model_dump() for m in body.messages], body.page,
+                             body.share_summary)
+            except A.AssistantError as exc:
+                raise HTTPException(502, str(exc)) from exc
+        if out["mode"] == "claude" and body.workspace_id:
+            with engine.begin() as conn:
+                audit(conn, body.workspace_id, user, "assistant.claude_call", None,
+                      {"shared": out["shared"], "source": out.get("source"), "model": out.get("model")})
+        return out
+
+    @router.put("/workspaces/{ws}/assistant/key")
+    def put_assistant_key(ws: str, body: AssistantKey, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            status = A.save_key(conn, settings, ws, user["id"], body.api_key.strip())
+            audit(conn, ws, user, "assistant.key_saved", None, {})
+        return status
+
+    @router.delete("/workspaces/{ws}/assistant/key")
+    def delete_assistant_key(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            A.delete_key(conn, ws)
+            audit(conn, ws, user, "assistant.key_removed", None, {})
+            return A.key_status(conn, settings, ws)
+
+    # ---------------------------------------------------------------- synthetic sample packs
+    @router.get("/samples")
+    def samples(user: dict = Depends(current_user)) -> dict:
+        from .samples import PACKS
+        about = {"batch1": "Customers CSV, orders workbook, order lines JSON and a service agreement PDF",
+                 "batch2": "A customer update with one changed city and a near-duplicate, payments JSONL, review notes DOCX",
+                 "banking": "Accounts, transactions and transaction items (Account 1001 to Product ABC)"}
+        return {"items": [{"id": p, "description": about[p], "url": f"/api/dg/samples/{p}.zip"} for p in PACKS]}
+
+    @router.get("/samples/{pack}.zip")
+    def sample_zip(pack: str, user: dict = Depends(current_user)) -> Response:
+        from .samples import pack_zip
+        try:
+            data = pack_zip(pack)
+        except KeyError as exc:
+            raise HTTPException(404, "Unknown sample pack") from exc
+        return Response(data, media_type="application/zip",
+                        headers={"content-disposition": f'attachment; filename="datagram-{pack}.zip"'})
+
+    @router.get("/formats")
+    def formats() -> dict:
+        return {"items": FORMATS, "terminal_states": sorted(TERMINAL), "pipeline": list(ACTIVE_STATES)}
+
+    return router

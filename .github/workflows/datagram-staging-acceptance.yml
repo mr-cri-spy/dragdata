@@ -1,0 +1,115 @@
+name: datagram-staging-acceptance
+
+# Visits the deployed DataGram staging service from outside and drives the real UI.
+# Public checks always run. The signed-in browser run needs two repository secrets:
+# DATAGRAM_STAGING_EMAIL and DATAGRAM_STAGING_PASSWORD (an account on the staging service).
+on:
+  push:
+    branches:
+      - claude/project-thread-ik1pub
+    paths:
+      - "frontend/**"
+      - "src/dragdata/**"
+      - "Dockerfile"
+      - ".github/workflows/datagram-staging-acceptance.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: datagram-staging-acceptance
+  cancel-in-progress: true
+
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HOST: https://datagram-staging.onrender.com
+      EXPECTED_COMMIT: ${{ github.sha }}
+      DG_EMAIL: ${{ secrets.DATAGRAM_STAGING_EMAIL }}
+      DG_PASSWORD: ${{ secrets.DATAGRAM_STAGING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Wait until staging serves this commit
+        run: |
+          python - <<'PY'
+          import json, os, time, urllib.request
+          url = os.environ["HOST"] + "/health"
+          want = os.environ["EXPECTED_COMMIT"]
+          deadline = time.time() + 20 * 60
+          while True:
+              try:
+                  with urllib.request.urlopen(url, timeout=90) as r:
+                      body = json.load(r)
+                  got = str((body.get("build") or {}).get("commit", ""))
+                  print(f"health={body.get('status')} mode={body.get('mode')} commit={got[:12]}")
+                  if body.get("status") == "ok" and body.get("mode") == "datagram" and got == want:
+                      break
+              except Exception as exc:  # cold start or deploy in progress
+                  print(f"waiting: {exc}")
+              if time.time() > deadline:
+                  raise SystemExit(f"staging never served commit {want}")
+              time.sleep(20)
+          PY
+      - name: Public checks (no sign-in)
+        run: |
+          python - <<'PY'
+          import os, urllib.error, urllib.request
+          host = os.environ["HOST"]
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *a, **k):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect)
+          try:
+              opener.open(host + "/", timeout=60)
+              raise SystemExit("/ should redirect to /app/")
+          except urllib.error.HTTPError as e:
+              assert e.code in (302, 307) and e.headers["location"].endswith("/app/"), (e.code, e.headers["location"])
+          with urllib.request.urlopen(host + "/app/", timeout=60) as r:
+              html = r.read().decode()
+              csp = r.headers["content-security-policy"]
+          assert "<div id=\"root\">" in html or "id=\"root\"" in html, "SPA shell missing"
+          assert "default-src 'none'" in csp and "script-src 'self'" in csp, csp
+          for path in ("/api/dg/workspaces", "/api/dg/auth/me"):
+              try:
+                  urllib.request.urlopen(host + path, timeout=60)
+                  raise SystemExit(f"{path} answered without a session")
+              except urllib.error.HTTPError as e:
+                  assert e.code == 401, (path, e.code)
+          req = urllib.request.Request(host + "/api/dg/workspaces", data=b"{}", method="POST",
+                                       headers={"content-type": "application/json"})
+          try:
+              urllib.request.urlopen(req, timeout=60)
+              raise SystemExit("POST without the client header was accepted")
+          except urllib.error.HTTPError as e:
+              assert e.code == 403, e.code
+          print("public checks passed: redirect, SPA + CSP, 401 without session, 403 without client header")
+          PY
+      - name: Install app and generate synthetic sample files
+        if: env.DG_EMAIL != '' && env.DG_PASSWORD != ''
+        run: |
+          python -m pip install -e .
+          python scripts/make_datagram_demo_data.py --out examples/datagram
+      - name: Browser acceptance against staging
+        if: env.DG_EMAIL != '' && env.DG_PASSWORD != ''
+        working-directory: frontend
+        env:
+          BASE_URL: https://datagram-staging.onrender.com
+          SHOTS: ${{ github.workspace }}/staging-shots
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+          npx playwright install --with-deps chromium
+          node e2e/acceptance.mjs
+      - name: Upload staging screenshots
+        if: always() && env.DG_EMAIL != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: datagram-staging-screenshots
+          path: staging-shots
+          if-no-files-found: ignore
