@@ -1,0 +1,166 @@
+"""Durable, database-backed job worker.
+
+Jobs live in ``ingestion_jobs``. A worker claims one by writing its id and a lease expiry in a
+conditional UPDATE, renews the lease with heartbeats while it runs, and clears it when done.
+If the process stops (deploy, crash, free-tier spin-down) the lease expires and the next
+worker that starts picks the job up again. A job in a terminal state is never claimed, so
+completed work does not run twice, and jobs of one workspace run one at a time.
+
+For the free demo this worker runs as a thread inside the API process. The same claim
+protocol works unchanged for a separate worker service (``python -m dragdata.datagram.worker``).
+"""
+from __future__ import annotations
+
+import logging
+import os
+import socket
+import threading
+import time
+import traceback
+from datetime import timedelta
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Engine
+
+from . import db as T
+from .pipeline import ACTIVE_STATES, emit, process_job
+from .storage import ObjectStore
+
+log = logging.getLogger("datagram.worker")
+LEASE_SECONDS = 90
+
+
+class Worker:
+    def __init__(self, engine: Engine, store: ObjectStore, max_file_bytes: int, max_rows: int,
+                 poll_seconds: float = 1.0) -> None:
+        self.engine = engine
+        self.store = store
+        self.max_file_bytes = max_file_bytes
+        self.max_rows = max_rows
+        self.poll = poll_seconds
+        self.owner = f"{socket.gethostname()}:{os.getpid()}:{id(self) % 10000}"
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.current_job: str | None = None
+        self.started_at = time.time()
+        self.processed = 0
+
+    # -- lifecycle -------------------------------------------------------
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run, name="datagram-worker", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 5) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread:
+            self._thread.join(timeout)
+
+    def notify(self) -> None:
+        self._wake.set()
+
+    def status(self) -> dict:
+        return {"owner": self.owner, "alive": bool(self._thread and self._thread.is_alive()),
+                "current_job": self.current_job, "processed": self.processed, "lease_seconds": LEASE_SECONDS,
+                "mode": "embedded thread (demo); see docs for the dedicated worker route"}
+
+    # -- claiming --------------------------------------------------------
+    def claim(self) -> str | None:
+        now = T.now()
+        with self.engine.begin() as conn:
+            busy_ws = set(conn.execute(sa.select(T.jobs.c.workspace_id).where(
+                T.jobs.c.state.in_(ACTIVE_STATES[1:]), T.jobs.c.lease_expires_at > now)).scalars())
+            candidates = conn.execute(sa.select(T.jobs.c.id, T.jobs.c.workspace_id, T.jobs.c.state,
+                                                T.jobs.c.attempts, T.jobs.c.max_attempts)
+                                      .where(T.jobs.c.state.in_(ACTIVE_STATES),
+                                             sa.or_(T.jobs.c.lease_expires_at.is_(None), T.jobs.c.lease_expires_at < now))
+                                      .order_by(T.jobs.c.created_at).limit(20)).all()
+        for c in candidates:
+            if c.workspace_id in busy_ws:
+                continue
+            if c.state != "QUEUED" and c.attempts >= c.max_attempts:
+                self._give_up(c.id, c.workspace_id)
+                continue
+            with self.engine.begin() as conn:
+                res = conn.execute(T.jobs.update().where(
+                    T.jobs.c.id == c.id, T.jobs.c.state.in_(ACTIVE_STATES),
+                    sa.or_(T.jobs.c.lease_expires_at.is_(None), T.jobs.c.lease_expires_at < now))
+                    .values(lease_owner=self.owner, lease_expires_at=now + timedelta(seconds=LEASE_SECONDS),
+                            heartbeat_at=now))
+            if res.rowcount == 1:
+                if c.state != "QUEUED":
+                    emit(self.engine, c.workspace_id, c.id, None, "QUEUED",
+                         f"Recovered unfinished job after an interrupted run (was {c.state})",
+                         {"recovered_from": c.state, "attempts": c.attempts}, job_state=False)
+                return c.id
+        return None
+
+    def _give_up(self, job_id: str, ws: str) -> None:
+        with self.engine.begin() as conn:
+            fid = conn.execute(sa.select(T.jobs.c.file_id).where(T.jobs.c.id == job_id)).scalar()
+            conn.execute(T.jobs.update().where(T.jobs.c.id == job_id).values(
+                state="FAILED", error="Gave up after repeated interrupted attempts", finished_at=T.now(),
+                lease_owner=None, lease_expires_at=None))
+        emit(self.engine, ws, job_id, fid, "FAILED", "Gave up after repeated interrupted attempts")
+
+    def _heartbeat(self, job_id: str, done: threading.Event) -> None:
+        while not done.wait(LEASE_SECONDS / 3):
+            with self.engine.begin() as conn:
+                conn.execute(T.jobs.update().where(T.jobs.c.id == job_id, T.jobs.c.lease_owner == self.owner)
+                             .values(lease_expires_at=T.now() + timedelta(seconds=LEASE_SECONDS),
+                                     heartbeat_at=T.now()))
+
+    def run_one(self) -> str | None:
+        job_id = self.claim()
+        if not job_id:
+            return None
+        self.current_job = job_id
+        done = threading.Event()
+        hb = threading.Thread(target=self._heartbeat, args=(job_id, done), daemon=True)
+        hb.start()
+        try:
+            process_job(self.engine, self.store, job_id, self.max_file_bytes, self.max_rows)
+        except Exception as exc:  # unexpected: leave state for retry after lease expiry
+            log.error("job %s failed unexpectedly: %s", job_id, traceback.format_exc(limit=5))
+            with self.engine.begin() as conn:
+                row = conn.execute(sa.select(T.jobs).where(T.jobs.c.id == job_id)).first()
+                final = row.attempts >= row.max_attempts
+                conn.execute(T.jobs.update().where(T.jobs.c.id == job_id).values(
+                    state="FAILED" if final else "QUEUED", error=f"{type(exc).__name__}: {str(exc)[:300]}",
+                    lease_owner=None, lease_expires_at=None,
+                    finished_at=T.now() if final else None))
+            emit(self.engine, row.workspace_id, job_id, row.file_id, "FAILED" if final else "QUEUED",
+                 f"Processing error ({type(exc).__name__}); " + ("no retries left" if final else "will retry"))
+        finally:
+            done.set()
+            self.current_job = None
+            self.processed += 1
+        return job_id
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                did = self.run_one()
+            except Exception:
+                log.error("worker loop error: %s", traceback.format_exc(limit=5))
+                did = None
+            if not did:
+                self._wake.wait(self.poll)
+                self._wake.clear()
+
+
+def main() -> None:  # pragma: no cover - dedicated worker entry point
+    from .config import load_settings
+    from .runtime import build_runtime
+
+    rt = build_runtime(load_settings(), start_worker=False)
+    w = Worker(rt.engine, rt.store, rt.settings.max_file_bytes, rt.settings.max_rows_per_file)
+    log.info("dedicated worker %s started", w.owner)
+    w._run()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

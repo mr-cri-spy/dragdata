@@ -1,0 +1,342 @@
+"""Durable schema for DataGram Core (PostgreSQL in deployment, SQLite for local development).
+
+The relational tables are the system of record. NetworkX graphs are built from them on demand
+for algorithms (paths, neighbourhoods); nothing lives only in memory.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Engine
+
+SCHEMA_VERSION = 1
+metadata = sa.MetaData()
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:20]}"
+
+
+def _ts(name: str, nullable: bool = False) -> sa.Column:
+    return sa.Column(name, sa.DateTime(timezone=True), nullable=nullable)
+
+
+def _id() -> sa.Column:
+    return sa.Column("id", sa.String(40), primary_key=True)
+
+
+def _ws() -> sa.Column:
+    return sa.Column("workspace_id", sa.String(40),
+                     sa.ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+
+
+schema_migrations = sa.Table(
+    "dg_schema_migrations", metadata,
+    sa.Column("version", sa.Integer, primary_key=True), _ts("applied_at"))
+
+users = sa.Table(
+    "users", metadata, _id(),
+    sa.Column("email", sa.String(320), nullable=False, unique=True),
+    sa.Column("name", sa.String(200), nullable=False),
+    sa.Column("password_hash", sa.String(300), nullable=False),
+    sa.Column("is_admin", sa.Boolean, nullable=False, default=False),
+    sa.Column("is_active", sa.Boolean, nullable=False, default=True),
+    _ts("created_at"), _ts("last_login_at", True))
+
+sessions = sa.Table(
+    "sessions", metadata, _id(),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
+    _ts("created_at"), _ts("expires_at"), _ts("revoked_at", True),
+    sa.Column("user_agent", sa.String(300)))
+
+workspaces = sa.Table(
+    "workspaces", metadata, _id(),
+    sa.Column("name", sa.String(200), nullable=False),
+    sa.Column("description", sa.Text, nullable=False, default=""),
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
+    sa.Column("settings", sa.JSON, nullable=False, default=dict),
+    _ts("created_at"), _ts("deleted_at", True))
+
+memberships = sa.Table(
+    "workspace_memberships", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"),
+              primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("role", sa.String(20), nullable=False),  # owner | editor | viewer
+    _ts("created_at"))
+
+batches = sa.Table(
+    "ingestion_batches", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(200), nullable=False),
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
+    _ts("created_at"))
+
+files = sa.Table(
+    "file_assets", metadata, _id(), _ws(),
+    sa.Column("batch_id", sa.String(40), sa.ForeignKey("ingestion_batches.id"), index=True),
+    sa.Column("filename", sa.String(300), nullable=False),
+    sa.Column("format", sa.String(20), nullable=False),
+    sa.Column("content_type", sa.String(120), nullable=False, default="application/octet-stream"),
+    sa.Column("size_bytes", sa.BigInteger, nullable=False),
+    sa.Column("declared_sha256", sa.String(64)),
+    sa.Column("sha256", sa.String(64), index=True),
+    sa.Column("storage_key", sa.String(500), nullable=False),
+    sa.Column("status", sa.String(30), nullable=False),
+    sa.Column("error", sa.Text),
+    sa.Column("duplicate_of", sa.String(40)),
+    sa.Column("supersedes", sa.String(40)),
+    sa.Column("dataset_name", sa.String(200)),
+    sa.Column("uploaded_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
+    sa.Column("extraction_version", sa.String(40)),
+    sa.Column("summary", sa.JSON, nullable=False, default=dict),
+    _ts("created_at"), _ts("updated_at"), _ts("deleted_at", True))
+
+jobs = sa.Table(
+    "ingestion_jobs", metadata, _id(), _ws(),
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("kind", sa.String(20), nullable=False, default="ingest"),
+    sa.Column("state", sa.String(30), nullable=False, index=True),
+    sa.Column("attempts", sa.Integer, nullable=False, default=0),
+    sa.Column("max_attempts", sa.Integer, nullable=False, default=3),
+    sa.Column("lease_owner", sa.String(80)),
+    _ts("lease_expires_at", True), _ts("heartbeat_at", True),
+    sa.Column("cancel_requested", sa.Boolean, nullable=False, default=False),
+    sa.Column("error", sa.Text),
+    sa.Column("stats", sa.JSON, nullable=False, default=dict),
+    _ts("created_at"), _ts("started_at", True), _ts("finished_at", True))
+
+job_events = sa.Table(
+    "job_events", metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True), _ws(),
+    sa.Column("job_id", sa.String(40), index=True),
+    sa.Column("file_id", sa.String(40), index=True),
+    sa.Column("state", sa.String(30), nullable=False),
+    sa.Column("message", sa.String(500), nullable=False),
+    sa.Column("detail", sa.JSON, nullable=False, default=dict),
+    _ts("created_at"))
+
+datasets = sa.Table(
+    "datasets", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(300), nullable=False),
+    sa.Column("kind", sa.String(20), nullable=False),  # table | document
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="SET NULL")),
+    sa.Column("source_part", sa.String(200)),  # sheet name, table index, JSON path
+    sa.Column("object_type_id", sa.String(40)),
+    sa.Column("row_count", sa.Integer, nullable=False, default=0),
+    sa.Column("columns", sa.JSON, nullable=False, default=list),
+    sa.Column("profile", sa.JSON, nullable=False, default=dict),
+    sa.Column("quality", sa.JSON, nullable=False, default=list),
+    sa.Column("schema_version", sa.Integer, nullable=False, default=1),
+    _ts("created_at"), _ts("updated_at"))
+
+schema_versions = sa.Table(
+    "dataset_schema_versions", metadata, _id(), _ws(),
+    sa.Column("dataset_id", sa.String(40), sa.ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("columns", sa.JSON, nullable=False),
+    sa.Column("file_id", sa.String(40)),
+    _ts("created_at"))
+
+object_types = sa.Table(
+    "ontology_object_types", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("concept", sa.String(120), nullable=False),
+    sa.Column("key_property", sa.String(120)),
+    sa.Column("title_property", sa.String(120)),
+    sa.Column("description", sa.Text, nullable=False, default=""),
+    sa.Column("status", sa.String(20), nullable=False),  # auto_approved | approved | proposed | rejected
+    sa.Column("origin", sa.String(20), nullable=False, default="discovered"),
+    sa.Column("properties", sa.JSON, nullable=False, default=list),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "concept", name="uq_object_type_concept"))
+
+link_types = sa.Table(
+    "ontology_link_types", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(160), nullable=False),
+    sa.Column("source_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("target_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("via_property", sa.String(120)),
+    sa.Column("status", sa.String(20), nullable=False),
+    sa.Column("rationale", sa.Text, nullable=False, default=""),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", "source_type_id", "target_type_id", name="uq_link_type"))
+
+mappings = sa.Table(
+    "schema_mappings", metadata, _id(), _ws(),
+    sa.Column("dataset_id", sa.String(40), sa.ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("source_column", sa.String(200), nullable=False),
+    sa.Column("kind", sa.String(20), nullable=False),  # key | property | link | ignored
+    sa.Column("object_type_id", sa.String(40)),
+    sa.Column("property_name", sa.String(120)),
+    sa.Column("link_type_id", sa.String(40)),
+    sa.Column("transform", sa.String(120), nullable=False, default="identity"),
+    sa.Column("rationale", sa.Text, nullable=False, default=""),
+    sa.Column("evidence", sa.JSON, nullable=False, default=dict),
+    sa.Column("status", sa.String(20), nullable=False),
+    _ts("created_at"))
+
+ontology_changes = sa.Table(
+    "ontology_versions", metadata, _id(), _ws(),
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("change", sa.JSON, nullable=False),
+    sa.Column("actor", sa.String(80), nullable=False),
+    _ts("created_at"))
+
+objects = sa.Table(
+    "graph_objects", metadata, _id(), _ws(),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("key_value", sa.String(300), nullable=False),
+    sa.Column("title", sa.String(400), nullable=False),
+    sa.Column("properties", sa.JSON, nullable=False, default=dict),
+    sa.Column("conflicts", sa.JSON, nullable=False, default=list),
+    sa.Column("status", sa.String(20), nullable=False, default="active"),
+    sa.Column("merged_into", sa.String(40)),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("source_count", sa.Integer, nullable=False, default=0),
+    sa.Column("is_stub", sa.Boolean, nullable=False, default=False),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "object_type_id", "key_value", name="uq_object_identity"))
+
+object_versions = sa.Table(
+    "graph_object_versions", metadata, _id(), _ws(),
+    sa.Column("object_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("properties", sa.JSON, nullable=False),
+    sa.Column("changed", sa.JSON, nullable=False, default=dict),
+    sa.Column("job_id", sa.String(40)),
+    sa.Column("reason", sa.String(200), nullable=False, default=""),
+    _ts("created_at"))
+
+links = sa.Table(
+    "graph_links", metadata, _id(), _ws(),
+    sa.Column("link_type_id", sa.String(40), sa.ForeignKey("ontology_link_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("target_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("status", sa.String(20), nullable=False, default="active"),
+    sa.Column("evidence", sa.JSON, nullable=False, default=list),
+    sa.Column("job_id", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("link_type_id", "source_id", "target_id", name="uq_link"))
+
+records = sa.Table(
+    "extracted_records", metadata, _id(), _ws(),
+    sa.Column("dataset_id", sa.String(40), sa.ForeignKey("datasets.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("row_number", sa.Integer, nullable=False),
+    sa.Column("location", sa.JSON, nullable=False),
+    sa.Column("data", sa.JSON, nullable=False),
+    sa.Column("normalized", sa.JSON, nullable=False),
+    sa.Column("object_id", sa.String(40), index=True),
+    sa.Column("job_id", sa.String(40)),
+    _ts("created_at"))
+
+assertions = sa.Table(
+    "source_assertions", metadata, _id(), _ws(),
+    sa.Column("object_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("original_object_id", sa.String(40), nullable=False),
+    sa.Column("property", sa.String(120), nullable=False),
+    sa.Column("value", sa.JSON),
+    sa.Column("record_id", sa.String(40), sa.ForeignKey("extracted_records.id", ondelete="CASCADE")),
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"), index=True),
+    sa.Column("source_column", sa.String(200)),
+    sa.Column("transform", sa.String(120), nullable=False, default="identity"),
+    sa.Column("location", sa.JSON, nullable=False, default=dict),
+    sa.Column("active", sa.Boolean, nullable=False, default=True),
+    sa.Column("job_id", sa.String(40)),
+    _ts("created_at"))
+
+doc_blocks = sa.Table(
+    "document_blocks", metadata, _id(), _ws(),
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("object_id", sa.String(40)),
+    sa.Column("location", sa.JSON, nullable=False),
+    sa.Column("text", sa.Text, nullable=False),
+    _ts("created_at"))
+
+review_tasks = sa.Table(
+    "review_tasks", metadata, _id(), _ws(),
+    sa.Column("kind", sa.String(30), nullable=False),  # duplicate | conflict | mapping | scanned
+    sa.Column("status", sa.String(20), nullable=False, index=True),
+    sa.Column("title", sa.String(400), nullable=False),
+    sa.Column("fingerprint", sa.String(120), nullable=False),
+    sa.Column("payload", sa.JSON, nullable=False, default=dict),
+    sa.Column("resolution", sa.JSON),
+    sa.Column("resolved_by", sa.String(40)),
+    _ts("created_at"), _ts("resolved_at", True),
+    sa.UniqueConstraint("workspace_id", "fingerprint", name="uq_review_fingerprint"))
+
+merges = sa.Table(
+    "entity_merges", metadata, _id(), _ws(),
+    sa.Column("survivor_id", sa.String(40), nullable=False),
+    sa.Column("merged_id", sa.String(40), nullable=False),
+    sa.Column("actor", sa.String(40), nullable=False),
+    sa.Column("undo", sa.JSON, nullable=False),
+    sa.Column("review_task_id", sa.String(40)),
+    _ts("created_at"), _ts("undone_at", True))
+
+audit_events = sa.Table(
+    "audit_events", metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("workspace_id", sa.String(40), index=True),
+    sa.Column("actor_id", sa.String(40)),
+    sa.Column("action", sa.String(80), nullable=False),
+    sa.Column("target", sa.String(120)),
+    sa.Column("detail", sa.JSON, nullable=False, default=dict),
+    _ts("created_at"))
+
+sa.Index("ix_records_ds_row", records.c.dataset_id, records.c.row_number)
+sa.Index("ix_assert_obj_prop", assertions.c.object_id, assertions.c.property)
+sa.Index("ix_objects_title", objects.c.workspace_id, objects.c.title)
+sa.Index("ix_events_ws_id", job_events.c.workspace_id, job_events.c.id)
+
+
+def make_engine(url: str) -> Engine:
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+    if url.startswith("sqlite"):
+        from pathlib import Path
+
+        path = url.split("///", 1)[-1]
+        if path and path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        engine = sa.create_engine(url, connect_args={"check_same_thread": False})
+
+        @sa.event.listens_for(engine, "connect")
+        def _pragmas(dbapi_conn, _):  # pragma: no cover - trivial
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA foreign_keys=ON")
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.close()
+        return engine
+    return sa.create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_recycle=300)
+
+
+def migrate(engine: Engine) -> None:
+    """Create tables that do not exist and record the schema version (idempotent)."""
+    metadata.create_all(engine)
+    with engine.begin() as conn:
+        have = conn.execute(sa.select(schema_migrations.c.version)).scalars().all()
+        if SCHEMA_VERSION not in have:
+            conn.execute(schema_migrations.insert().values(version=SCHEMA_VERSION, applied_at=now()))

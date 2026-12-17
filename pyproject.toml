@@ -8,7 +8,10 @@ version = "0.1.0"
 description = "A time-aware, explainable tax knowledge graph demonstrator"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "pydantic>=2.8,<3", "networkx>=3.3,<4", "rdflib>=7,<8", "pypdf>=5,<7"]
+dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "pydantic>=2.8,<3", "networkx>=3.3,<4", "rdflib>=7,<8", "pypdf>=5,<7",
+  # DataGram Core: durable storage and multi-format extraction (all MIT/BSD-licensed).
+  "sqlalchemy>=2.0.36,<3", "psycopg[binary]>=3.2,<4", "openpyxl>=3.1,<4", "xlrd>=2.0,<3", "python-docx>=1.1,<2",
+  "defusedxml>=0.7,<1"]
 
 [project.optional-dependencies]
 dev = ["pytest>=9.0.3,<10", "httpx>=0.27,<1", "ruff>=0.6,<1", "pyshacl>=0.25,<1", "jsonschema>=4.22,<5", "mypy>=1.11,<3", "pyyaml>=6,<7"]
@@ -16,12 +19,14 @@ dev = ["pytest>=9.0.3,<10", "httpx>=0.27,<1", "ruff>=0.6,<1", "pyshacl>=0.25,<1"
 # PyMuPDF is AGPL-3.0 or commercial. Only the local private PDF locator needs it, so it is
 # kept out of the API, the test suite and the container image. See docs/SECURITY_PRIVACY.md.
 pdf = ["pymupdf>=1.24.3"]
+# Optional Parquet extraction for DataGram (Apache-2.0). Not in the default image: pyarrow is large.
+parquet = ["pyarrow>=17"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-dragdata = ["static/*.html", "mappings/2025/*.json", "foundry/*.json", "ontology/*.ttl", "schemas/*.json", "mappings/*.json", "irs_tables/*.csv", "irs_tables/*.json"]
+dragdata = ["static/*.html", "static/app/*", "static/app/assets/*", "mappings/2025/*.json", "foundry/*.json", "ontology/*.ttl", "schemas/*.json", "mappings/*.json", "irs_tables/*.csv", "irs_tables/*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

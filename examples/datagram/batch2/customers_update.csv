@@ -1,0 +1,9 @@
+Customer_ID,Name,Contact,Email,City,Segment
+C001,Northwind Traders,Karan Pillai,karan@northwind.example,Delhi,Mid-market
+C002,Bluefin Logistics,Sameer Pillai,sameer@bluefin.example,Ahmedabad,SMB
+C003,Orbit Analytics,Tara Kapoor,tara@orbit.example,Kochi,Enterprise
+C004,Acme Corporation,Meera Reddy,meera@acme.example,Delhi,SMB
+C005,Lotus Health Systems,Divya Pillai,divya@lotus.example,Chennai,Mid-market
+C006,Saffron Retail,Vikram Menon,vikram@saffron.example,Hyderabad,SMB
+C021,Vertex Robotics,Ira Sen,ira@vertex.example,Pune,Mid-market
+C022,Acme Corp.,Meera Reddy,meera@acme.example,Delhi,SMB

@@ -53,16 +53,27 @@ class BodySizeLimitMiddleware:
     and refused as soon as they pass the cap, so they are never fully buffered.
     """
 
-    def __init__(self, app, max_bytes: int = DEFAULT_MAX_BODY_BYTES) -> None:
+    def __init__(self, app, max_bytes: int = DEFAULT_MAX_BODY_BYTES,
+                 path_limits: Mapping[str, int] | None = None) -> None:
         if max_bytes <= 0:
             raise ValueError("max_bytes must be positive")
         self.app = app
         self.max_bytes = max_bytes
+        # Explicit, larger caps for named path prefixes only (DataGram's signed local-storage
+        # upload route). Every other route keeps the default cap.
+        self.path_limits = dict(path_limits or {})
+
+    def _limit_for(self, path: str) -> int:
+        for prefix, limit in self.path_limits.items():
+            if path.startswith(prefix):
+                return limit
+        return self.max_bytes
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        max_bytes = self._limit_for(scope.get("path", ""))
 
         for name, value in scope.get("headers", ()):
             if name == b"content-length":
@@ -73,8 +84,8 @@ class BodySizeLimitMiddleware:
                 if declared is None or declared < 0:
                     await _send_json(send, 400, "Invalid Content-Length header")
                     return
-                if declared > self.max_bytes:
-                    await _send_json(send, 413, BodyTooLarge(self.max_bytes).detail)
+                if declared > max_bytes:
+                    await _send_json(send, 413, BodyTooLarge(max_bytes).detail)
                     return
 
         received = 0
@@ -85,8 +96,8 @@ class BodySizeLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
-                    raise BodyTooLarge(self.max_bytes)
+                if received > max_bytes:
+                    raise BodyTooLarge(max_bytes)
             return message
 
         async def tracking_send(message) -> None:

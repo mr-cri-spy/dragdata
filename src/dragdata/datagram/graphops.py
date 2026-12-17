@@ -1,0 +1,340 @@
+"""Read models and governed actions over the persistent graph.
+
+Every query is scoped by ``workspace_id`` first; callers pass a workspace they have already
+authorized. NetworkX is used for path finding on a bounded projection loaded from SQL.
+"""
+from __future__ import annotations
+
+import json
+from collections import Counter, defaultdict, deque
+from datetime import datetime
+
+import networkx as nx
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+from . import db as T
+from .pipeline import _h, jsonable, recompute_objects
+
+MAX_GRAPH_NODES = 600
+
+
+def _type_map(conn: Connection, ws: str) -> dict[str, dict]:
+    return {r["id"]: dict(r) for r in conn.execute(
+        sa.select(T.object_types).where(T.object_types.c.workspace_id == ws)).mappings()}
+
+
+def _link_type_map(conn: Connection, ws: str) -> dict[str, dict]:
+    return {r["id"]: dict(r) for r in conn.execute(
+        sa.select(T.link_types).where(T.link_types.c.workspace_id == ws)).mappings()}
+
+
+def node_view(o, types: dict) -> dict:
+    t = types.get(o.object_type_id, {})
+    return {"id": o.id, "type_id": o.object_type_id, "type": t.get("name", "Object"), "title": o.title,
+            "key": o.key_value, "stub": bool(o.is_stub), "conflicts": len(o.conflicts or []),
+            "sources": o.source_count, "status": o.status}
+
+
+def edge_view(l, ltypes: dict) -> dict:
+    lt = ltypes.get(l.link_type_id, {})
+    return {"id": l.id, "source": l.source_id, "target": l.target_id, "type_id": l.link_type_id,
+            "label": lt.get("via_property") or lt.get("name"), "name": lt.get("name"), "evidence": len(l.evidence or [])}
+
+
+def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int, as_of: datetime | None,
+               seed: str | None = None) -> dict:
+    types = _type_map(conn, ws)
+    ltypes = _link_type_map(conn, ws)
+    q = sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active")
+    if type_ids:
+        q = q.where(T.objects.c.object_type_id.in_(type_ids))
+    if as_of:
+        q = q.where(T.objects.c.created_at <= as_of)
+    total = conn.execute(sa.select(sa.func.count()).select_from(q.subquery())).scalar()
+    limit = min(limit, MAX_GRAPH_NODES)
+    # Prefer well-connected, non-stub objects so the first view is meaningful.
+    deg = (sa.select(T.links.c.source_id.label("oid")).where(T.links.c.workspace_id == ws)
+           .union_all(sa.select(T.links.c.target_id.label("oid")).where(T.links.c.workspace_id == ws))).subquery()
+    degree = sa.select(deg.c.oid, sa.func.count().label("d")).group_by(deg.c.oid).subquery()
+    rows = conn.execute(q.add_columns(sa.func.coalesce(degree.c.d, 0).label("deg"))
+                        .outerjoin(degree, degree.c.oid == T.objects.c.id)
+                        .order_by(sa.desc("deg"), T.objects.c.created_at).limit(limit)).all()
+    ids = {r.id for r in rows}
+    lq = sa.select(T.links).where(T.links.c.workspace_id == ws, T.links.c.status == "active",
+                                  T.links.c.source_id.in_(ids), T.links.c.target_id.in_(ids))
+    if as_of:
+        lq = lq.where(T.links.c.created_at <= as_of)
+    edges = conn.execute(lq).all() if ids else []
+    return {"nodes": [node_view(r, types) for r in rows], "edges": [edge_view(e, ltypes) for e in edges],
+            "total_objects": total, "truncated": total > len(rows),
+            "types": [{"id": t["id"], "name": t["name"]} for t in types.values()]}
+
+
+def neighbors(conn: Connection, ws: str, oid: str, depth: int = 1, limit: int = 200) -> dict:
+    types = _type_map(conn, ws)
+    ltypes = _link_type_map(conn, ws)
+    seen = {oid}
+    frontier = {oid}
+    edges: dict[str, object] = {}
+    for _ in range(max(1, min(depth, 3))):
+        if not frontier or len(seen) >= limit:
+            break
+        rows = conn.execute(sa.select(T.links).where(
+            T.links.c.workspace_id == ws, T.links.c.status == "active",
+            sa.or_(T.links.c.source_id.in_(frontier), T.links.c.target_id.in_(frontier))).limit(limit * 2)).all()
+        nxt = set()
+        for e in rows:
+            edges[e.id] = e
+            for end in (e.source_id, e.target_id):
+                if end not in seen and len(seen) < limit:
+                    seen.add(end)
+                    nxt.add(end)
+        frontier = nxt
+    objs = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id.in_(seen))).all()
+    present = {o.id for o in objs}
+    return {"center": oid, "nodes": [node_view(o, types) for o in objs],
+            "edges": [edge_view(e, ltypes) for e in edges.values() if e.source_id in present and e.target_id in present]}
+
+
+def shortest_path(conn: Connection, ws: str, src: str, dst: str, max_edges: int = 50000) -> dict:
+    g = nx.Graph()
+    for e in conn.execute(sa.select(T.links.c.id, T.links.c.source_id, T.links.c.target_id)
+                          .where(T.links.c.workspace_id == ws, T.links.c.status == "active").limit(max_edges)):
+        g.add_edge(e.source_id, e.target_id, id=e.id)
+    if src not in g or dst not in g:
+        return {"found": False, "nodes": [], "edges": []}
+    try:
+        path = nx.shortest_path(g, src, dst)
+    except nx.NetworkXNoPath:
+        return {"found": False, "nodes": [], "edges": []}
+    types = _type_map(conn, ws)
+    ltypes = _link_type_map(conn, ws)
+    objs = {o.id: o for o in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(path)))}
+    edge_ids = [g.edges[a, b]["id"] for a, b in zip(path, path[1:])]
+    edges = {e.id: e for e in conn.execute(sa.select(T.links).where(T.links.c.id.in_(edge_ids)))}
+    return {"found": True, "nodes": [node_view(objs[p], types) for p in path],
+            "edges": [edge_view(edges[i], ltypes) for i in edge_ids]}
+
+
+def graph_stats(conn: Connection, ws: str) -> dict:
+    types = _type_map(conn, ws)
+    by_type = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count())
+                                .where(T.objects.c.workspace_id == ws, T.objects.c.status == "active")
+                                .group_by(T.objects.c.object_type_id)).all())
+    ltypes = _link_type_map(conn, ws)
+    by_link = dict(conn.execute(sa.select(T.links.c.link_type_id, sa.func.count())
+                                .where(T.links.c.workspace_id == ws, T.links.c.status == "active")
+                                .group_by(T.links.c.link_type_id)).all())
+    stubs = conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(
+        T.objects.c.workspace_id == ws, T.objects.c.is_stub.is_(True), T.objects.c.status == "active")).scalar()
+    return {"objects_by_type": [{"type_id": k, "type": types.get(k, {}).get("name"), "count": v} for k, v in by_type.items()],
+            "links_by_type": [{"link_type_id": k, "name": ltypes.get(k, {}).get("name"), "count": v} for k, v in by_link.items()],
+            "objects": sum(by_type.values()), "links": sum(by_link.values()), "stubs": stubs}
+
+
+def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
+    o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid)).first()
+    if o is None:
+        return None
+    types = _type_map(conn, ws)
+    ltypes = _link_type_map(conn, ws)
+    links = conn.execute(sa.select(T.links).where(T.links.c.workspace_id == ws, T.links.c.status == "active",
+                                                  sa.or_(T.links.c.source_id == oid, T.links.c.target_id == oid))
+                         .limit(500)).all()
+    other_ids = {l.target_id if l.source_id == oid else l.source_id for l in links}
+    others = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(other_ids)))} if other_ids else {}
+    files = {r.id: dict(r) for r in conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.format,
+                                                           T.files.c.created_at, T.files.c.status)
+                                                 .where(T.files.c.workspace_id == ws)).mappings()}
+    assertions = conn.execute(sa.select(T.assertions).where(T.assertions.c.object_id == oid)
+                              .order_by(T.assertions.c.created_at.desc()).limit(2000)).mappings().all()
+    by_prop: dict[str, list] = defaultdict(list)
+    source_files = Counter()
+    for a in assertions:
+        f = files.get(a["file_id"], {})
+        if a["active"]:
+            source_files[a["file_id"]] += 1
+        if len(by_prop[a["property"]]) < 25:
+            by_prop[a["property"]].append({
+                "value": a["value"], "file_id": a["file_id"], "filename": f.get("filename"),
+                "location": a["location"], "column": a["source_column"], "transform": a["transform"],
+                "record_id": a["record_id"], "active": a["active"], "asserted_at": a["created_at"]})
+    versions = conn.execute(sa.select(T.object_versions).where(T.object_versions.c.object_id == oid)
+                            .order_by(T.object_versions.c.version.desc()).limit(50)).mappings().all()
+    merged_from = conn.execute(sa.select(T.objects.c.id, T.objects.c.title, T.objects.c.key_value)
+                               .where(T.objects.c.merged_into == oid)).mappings().all()
+    merges = conn.execute(sa.select(T.merges).where(T.merges.c.workspace_id == ws, T.merges.c.undone_at.is_(None),
+                                                    sa.or_(T.merges.c.survivor_id == oid, T.merges.c.merged_id == oid))).mappings().all()
+    t = types.get(o.object_type_id, {})
+    return {
+        "object": {**node_view(o, types), "properties": o.properties, "conflicts": o.conflicts,
+                   "version": o.version, "created_at": o.created_at, "updated_at": o.updated_at,
+                   "merged_into": o.merged_into, "key_property": t.get("key_property"),
+                   "title_property": t.get("title_property")},
+        "type": {"id": t.get("id"), "name": t.get("name"), "properties": t.get("properties", [])},
+        "links": [{"id": l.id, "direction": "out" if l.source_id == oid else "in",
+                   "link_type": ltypes.get(l.link_type_id, {}).get("name"),
+                   "via": ltypes.get(l.link_type_id, {}).get("via_property"),
+                   "other": node_view(others[l.target_id if l.source_id == oid else l.source_id], types)
+                   if (l.target_id if l.source_id == oid else l.source_id) in others else None,
+                   "evidence": (l.evidence or [])[:5]} for l in links],
+        "property_sources": by_prop,
+        "source_files": [{**files[f], "assertions": n} for f, n in source_files.most_common() if f in files],
+        "versions": [dict(v) for v in versions],
+        "merged_from": [dict(m) for m in merged_from],
+        "merges": [dict(m) for m in merges],
+    }
+
+
+def lineage(conn: Connection, ws: str, oid: str, prop: str | None = None) -> dict:
+    """File -> source location -> extracted record -> mapping -> property -> object -> links."""
+    detail = object_detail(conn, ws, oid)
+    if detail is None:
+        return {}
+    q = sa.select(T.assertions).where(T.assertions.c.object_id == oid)
+    if prop:
+        q = q.where(T.assertions.c.property == prop)
+    rows = conn.execute(q.order_by(T.assertions.c.created_at).limit(400)).mappings().all()
+    rec_ids = {r["record_id"] for r in rows if r["record_id"]}
+    recs = {r["id"]: dict(r) for r in conn.execute(sa.select(
+        T.records.c.id, T.records.c.dataset_id, T.records.c.row_number, T.records.c.location, T.records.c.data)
+        .where(T.records.c.id.in_(rec_ids))).mappings()} if rec_ids else {}
+    ds_ids = {r["dataset_id"] for r in recs.values()}
+    dss = {r["id"]: dict(r) for r in conn.execute(sa.select(T.datasets.c.id, T.datasets.c.name)
+                                                  .where(T.datasets.c.id.in_(ds_ids))).mappings()} if ds_ids else {}
+    files = {r["id"]: dict(r) for r in conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.sha256,
+                                                              T.files.c.created_at, T.files.c.status)
+                                                    .where(T.files.c.workspace_id == ws)).mappings()}
+    maps = conn.execute(sa.select(T.mappings).where(T.mappings.c.dataset_id.in_(ds_ids))).mappings().all() if ds_ids else []
+    map_by = {(m["dataset_id"], m["source_column"]): dict(m) for m in maps}
+    chains = []
+    for a in rows:
+        rec = recs.get(a["record_id"])
+        ds = dss.get(rec["dataset_id"]) if rec else None
+        m = map_by.get((rec["dataset_id"], a["source_column"])) if rec else None
+        chains.append({
+            "property": a["property"], "value": a["value"], "active": a["active"],
+            "file": files.get(a["file_id"]), "location": a["location"],
+            "record": {"id": rec["id"], "row_number": rec["row_number"], "raw": rec["data"]} if rec else None,
+            "dataset": ds,
+            "mapping": {"column": m["source_column"], "kind": m["kind"], "transform": m["transform"],
+                        "rationale": m["rationale"], "status": m["status"]} if m else
+            {"column": a["source_column"], "transform": a["transform"], "kind": "document" if not rec else None},
+            "asserted_at": a["created_at"]})
+    dependents = [l for l in detail["links"]]
+    return {"object": detail["object"], "chains": chains, "dependents": dependents}
+
+
+# ---------------------------------------------------------------------------
+# Governed actions: merge / unmerge
+# ---------------------------------------------------------------------------
+
+def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: str,
+                  review_task_id: str | None = None) -> dict:
+    if survivor == merged:
+        raise ValueError("Cannot merge an object into itself")
+    a = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == survivor)).first()
+    b = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == merged)).first()
+    if a is None or b is None:
+        raise LookupError("Object not found")
+    if a.status != "active" or b.status != "active":
+        raise ValueError("Both objects must be active")
+    if a.object_type_id != b.object_type_id:
+        raise ValueError("Only objects of the same type can be merged")
+    moved_assertions = list(conn.execute(sa.select(T.assertions.c.id).where(T.assertions.c.object_id == merged)).scalars())
+    out_links = conn.execute(sa.select(T.links).where(T.links.c.source_id == merged)).all()
+    in_links = conn.execute(sa.select(T.links).where(T.links.c.target_id == merged)).all()
+    moved_links, disabled_links = [], []
+    for l in [*out_links, *in_links]:
+        src = survivor if l.source_id == merged else l.source_id
+        tgt = survivor if l.target_id == merged else l.target_id
+        dup = conn.execute(sa.select(T.links.c.id).where(T.links.c.link_type_id == l.link_type_id,
+                                                         T.links.c.source_id == src, T.links.c.target_id == tgt)).scalar()
+        if dup or src == tgt:
+            conn.execute(T.links.update().where(T.links.c.id == l.id).values(status="merged"))
+            disabled_links.append(l.id)
+        else:
+            conn.execute(T.links.update().where(T.links.c.id == l.id).values(source_id=src, target_id=tgt))
+            moved_links.append({"id": l.id, "source": l.source_id, "target": l.target_id})
+    conn.execute(T.assertions.update().where(T.assertions.c.object_id == merged).values(object_id=survivor))
+    conn.execute(T.records.update().where(T.records.c.object_id == merged).values(object_id=survivor))
+    conn.execute(T.objects.update().where(T.objects.c.id == merged).values(status="merged", merged_into=survivor,
+                                                                          updated_at=T.now()))
+    mid = T.new_id("mrg")
+    conn.execute(T.merges.insert().values(
+        id=mid, workspace_id=ws, survivor_id=survivor, merged_id=merged, actor=actor,
+        undo=jsonable({"assertions": moved_assertions, "moved_links": moved_links, "disabled_links": disabled_links}),
+        review_task_id=review_task_id, created_at=T.now()))
+    recompute_objects(conn, ws, {survivor}, None, f"merged {b.title} into {a.title}")
+    return {"merge_id": mid, "survivor": survivor, "merged": merged, "moved_links": len(moved_links),
+            "moved_assertions": len(moved_assertions)}
+
+
+def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
+    m = conn.execute(sa.select(T.merges).where(T.merges.c.workspace_id == ws, T.merges.c.id == merge_id)).first()
+    if m is None:
+        raise LookupError("Merge not found")
+    if m.undone_at:
+        raise ValueError("This merge was already undone")
+    undo = m.undo
+    ids = undo.get("assertions", [])
+    for i in range(0, len(ids), 500):
+        conn.execute(T.assertions.update().where(T.assertions.c.id.in_(ids[i:i + 500])).values(object_id=m.merged_id))
+    conn.execute(T.records.update().where(T.records.c.object_id == m.survivor_id,
+                                          T.records.c.id.in_(sa.select(T.assertions.c.record_id)
+                                                             .where(T.assertions.c.id.in_(ids[:5000]))))
+                 .values(object_id=m.merged_id))
+    for l in undo.get("moved_links", []):
+        conn.execute(T.links.update().where(T.links.c.id == l["id"]).values(source_id=l["source"], target_id=l["target"]))
+    for lid in undo.get("disabled_links", []):
+        conn.execute(T.links.update().where(T.links.c.id == lid).values(status="active"))
+    conn.execute(T.objects.update().where(T.objects.c.id == m.merged_id).values(status="active", merged_into=None,
+                                                                               updated_at=T.now()))
+    conn.execute(T.merges.update().where(T.merges.c.id == merge_id).values(undone_at=T.now()))
+    recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone")
+    return {"merge_id": merge_id, "restored": m.merged_id}
+
+
+def export_graph(conn: Connection, ws: str, fmt: str) -> tuple[str, str]:
+    types = _type_map(conn, ws)
+    ltypes = _link_type_map(conn, ws)
+    objs = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active")
+                        .limit(100000)).all()
+    links = conn.execute(sa.select(T.links).where(T.links.c.workspace_id == ws, T.links.c.status == "active")
+                         .limit(200000)).all()
+    if fmt == "graphml":
+        g = nx.MultiDiGraph()
+        for o in objs:
+            g.add_node(o.id, type=types.get(o.object_type_id, {}).get("name", ""), title=o.title, key=o.key_value,
+                       properties=json.dumps(o.properties, default=str))
+        for l in links:
+            g.add_edge(l.source_id, l.target_id, key=l.id, type=ltypes.get(l.link_type_id, {}).get("name", ""))
+        import io
+        buf = io.BytesIO()
+        nx.write_graphml(g, buf)
+        return buf.getvalue().decode(), "application/graphml+xml"
+    doc = {"format": "datagram-graph/1", "workspace_id": ws,
+           "object_types": [{"id": t["id"], "name": t["name"], "key_property": t["key_property"],
+                             "properties": t["properties"]} for t in types.values()],
+           "link_types": [{"id": t["id"], "name": t["name"], "source": t["source_type_id"], "target": t["target_type_id"],
+                           "via": t["via_property"]} for t in ltypes.values()],
+           "objects": [{"id": o.id, "type_id": o.object_type_id, "key": o.key_value, "title": o.title,
+                        "properties": o.properties} for o in objs],
+           "links": [{"id": l.id, "type_id": l.link_type_id, "source": l.source_id, "target": l.target_id}
+                     for l in links]}
+    return json.dumps(jsonable(doc), indent=1), "application/json"
+
+
+def bfs_ids(adj: dict, start: str, limit: int) -> list[str]:
+    seen, q = {start}, deque([start])
+    while q and len(seen) < limit:
+        for n in adj.get(q.popleft(), ()):
+            if n not in seen:
+                seen.add(n)
+                q.append(n)
+    return list(seen)
+
+
+__all__ = ["graph_view", "neighbors", "shortest_path", "graph_stats", "object_detail", "lineage",
+           "merge_objects", "undo_merge", "export_graph", "_h"]

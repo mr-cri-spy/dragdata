@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, model_validator
 
 from .engine import aggregate_wages, demo_rule_catalog, select_rule
@@ -23,7 +23,13 @@ app = FastAPI(
     description="Time-aware, explainable tax graph demonstrator using synthetic data only.",
 )
 # Refuse oversized bodies before they are buffered (default 64 KiB; DRAGDATA_MAX_BODY_BYTES).
-app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes_from_env())
+# DataGram (off unless DATAGRAM_ENABLED=true) uploads to object storage through signed URLs;
+# only its development local-storage route gets a larger, explicit cap.
+from .datagram.config import load_settings as _dg_settings  # noqa: E402
+
+_DG = _dg_settings()
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes_from_env(),
+                   path_limits={"/api/dg/local-store/": _DG.max_file_bytes} if _DG.enabled else None)
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
 # Finite and bounded: NaN/Infinity would otherwise surface as `null` results.
@@ -50,8 +56,16 @@ PAGE_CSP = {page: html_page_csp(page.read_text(encoding="utf-8"))
             for page in (STATIC_INDEX, STATIC_REVIEW_WORKSPACE)}
 
 
-@app.get("/", include_in_schema=False)
-def home() -> FileResponse:
+@app.get("/", include_in_schema=False, response_model=None)
+def home() -> FileResponse | RedirectResponse:
+    if _DG.enabled:
+        return RedirectResponse("/app/")
+    return FileResponse(STATIC_INDEX, headers={"content-security-policy": PAGE_CSP[STATIC_INDEX]})
+
+
+@app.get("/tax-demo", include_in_schema=False)
+def tax_demo() -> FileResponse:
+    """The original synthetic tax demonstrator page (also served at / when DataGram is off)."""
     return FileResponse(STATIC_INDEX, headers={"content-security-policy": PAGE_CSP[STATIC_INDEX]})
 
 
@@ -81,7 +95,8 @@ def review_workspace() -> FileResponse:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "project": "dragdata", "mode": "synthetic_demo",
+    return {"status": "ok", "project": "dragdata",
+            "mode": "datagram" if _DG.enabled else "synthetic_demo",
             "build": {"version": app.version, "commit": build_commit()}}
 
 
@@ -373,6 +388,11 @@ def v2_foundry_ontology() -> dict:
 # and query strings removed from access logs. See docs/SECURITY_PRIVACY.md.
 # ---------------------------------------------------------------------------
 from .http_security import install_access_log_redaction, install_http_security  # noqa: E402
+
+# DataGram Core (generic data intelligence). Mounted only when DATAGRAM_ENABLED=true.
+from .datagram.mount import install_datagram  # noqa: E402
+
+install_datagram(app, _DG)
 
 install_http_security(app)
 install_access_log_redaction()

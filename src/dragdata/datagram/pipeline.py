@@ -1,0 +1,818 @@
+"""The ingestion pipeline: extraction -> profiling -> schema discovery -> mapping ->
+entity resolution -> graph update -> validation.
+
+Every state change is written to ``ingestion_jobs`` and ``job_events`` in its own short
+transaction so the UI sees real progress. The graph update itself runs in one transaction:
+if the process dies part-way, nothing half-written remains and the job is retried after its
+lease expires. Identities are deterministic, so a retry or a reprocess produces the same
+objects instead of duplicates.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import difflib
+import hashlib
+import json
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection, Engine
+
+from . import EXTRACTION_VERSION
+from . import db as T
+from .discovery import TablePlan, plan_table, property_name
+from .extract import Extraction, ExtractionError, Table, detect_format, extract
+from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings
+from .storage import ObjectStore
+
+TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "NEEDS_REVIEW", "PARTIALLY_COMPLETED"}
+ACTIVE_STATES = ("QUEUED", "EXTRACTING", "PROFILING", "SCHEMA_DISCOVERY", "MAPPING",
+                 "ENTITY_RESOLUTION", "GRAPH_UPDATING", "VALIDATING")
+STAGES = ["CREATED", "UPLOADED", "STORED", "QUEUED", *ACTIVE_STATES[1:], "COMPLETED"]
+DOCUMENT_CONCEPT = "document"
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _h(*parts: str, n: int = 20) -> str:
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:n]
+
+
+def type_id_for(ws: str, concept: str) -> str:
+    return f"ot_{_h(ws, concept)}"
+
+
+def object_id_for(ws: str, type_id: str, key: str) -> str:
+    return f"obj_{_h(ws, type_id, key)}"
+
+
+def link_type_id_for(ws: str, src: str, tgt: str, via: str) -> str:
+    return f"lt_{_h(ws, src, tgt, via)}"
+
+
+def jsonable(value):
+    if isinstance(value, dict):
+        return {str(k): jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(v) for v in value]
+    if isinstance(value, (dt.date, dt.datetime, dt.time)):
+        return value.isoformat()
+    if isinstance(value, float) and value != value:
+        return None
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+# ---------------------------------------------------------------------------
+# Events and state
+# ---------------------------------------------------------------------------
+
+def emit(engine: Engine, ws: str, job_id: str | None, file_id: str | None, state: str, message: str,
+         detail: dict | None = None, job_state: bool = True) -> None:
+    with engine.begin() as conn:
+        conn.execute(T.job_events.insert().values(
+            workspace_id=ws, job_id=job_id, file_id=file_id, state=state, message=message[:500],
+            detail=jsonable(detail or {}), created_at=T.now()))
+        if job_id and job_state:
+            conn.execute(T.jobs.update().where(T.jobs.c.id == job_id).values(state=state, heartbeat_at=T.now()))
+        if file_id:
+            conn.execute(T.files.update().where(T.files.c.id == file_id).values(status=state, updated_at=T.now()))
+
+
+def _check_cancel(engine: Engine, job_id: str) -> None:
+    with engine.connect() as conn:
+        flag = conn.execute(sa.select(T.jobs.c.cancel_requested).where(T.jobs.c.id == job_id)).scalar()
+    if flag:
+        raise Cancelled()
+
+
+# ---------------------------------------------------------------------------
+# Ontology helpers
+# ---------------------------------------------------------------------------
+
+def _record_ontology_change(conn: Connection, ws: str, change: dict, actor: str = "system") -> None:
+    current = conn.execute(sa.select(sa.func.max(T.ontology_changes.c.version))
+                           .where(T.ontology_changes.c.workspace_id == ws)).scalar() or 0
+    conn.execute(T.ontology_changes.insert().values(
+        id=T.new_id("ov"), workspace_id=ws, version=current + 1, change=jsonable(change), actor=actor,
+        created_at=T.now()))
+
+
+def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property: str | None,
+                       title_property: str | None, properties: list[dict], origin: str,
+                       status: str = "auto_approved", description: str = "") -> str:
+    tid = type_id_for(ws, concept)
+    row = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == tid)).mappings().first()
+    if row is None:
+        conn.execute(T.object_types.insert().values(
+            id=tid, workspace_id=ws, name=pascal(concept), concept=concept, key_property=key_property,
+            title_property=title_property, description=description, status=status, origin=origin,
+            properties=jsonable(properties), version=1, created_at=T.now(), updated_at=T.now()))
+        _record_ontology_change(conn, ws, {"op": "create_object_type", "type": pascal(concept),
+                                           "origin": origin, "status": status,
+                                           "properties": [p["name"] for p in properties]})
+        return tid
+    existing = {p["name"]: p for p in row["properties"]}
+    added = []
+    for p in properties:
+        if p["name"] not in existing:
+            existing[p["name"]] = p
+            added.append(p["name"])
+        else:
+            sources = set(existing[p["name"]].get("sources", [])) | set(p.get("sources", []))
+            existing[p["name"]] = {**existing[p["name"]], "sources": sorted(sources)}
+    values: dict = {"properties": jsonable(list(existing.values())), "updated_at": T.now()}
+    if key_property and not row["key_property"]:
+        values["key_property"] = key_property
+    if title_property and not row["title_property"]:
+        values["title_property"] = title_property
+    if added:
+        values["version"] = row["version"] + 1
+        _record_ontology_change(conn, ws, {"op": "add_properties", "type": row["name"], "properties": added})
+    conn.execute(T.object_types.update().where(T.object_types.c.id == tid).values(**values))
+    return tid
+
+
+def ensure_link_type(conn: Connection, ws: str, src: str, tgt: str, via: str, name: str, rationale: str,
+                     status: str = "auto_approved") -> str:
+    lid = link_type_id_for(ws, src, tgt, via)
+    if conn.execute(sa.select(T.link_types.c.id).where(T.link_types.c.id == lid)).first() is None:
+        conn.execute(T.link_types.insert().values(
+            id=lid, workspace_id=ws, name=name, source_type_id=src, target_type_id=tgt, via_property=via,
+            status=status, rationale=rationale, created_at=T.now()))
+        _record_ontology_change(conn, ws, {"op": "create_link_type", "name": name, "via": via})
+    return lid
+
+
+# ---------------------------------------------------------------------------
+# Graph write context: batches inserts for one job inside one transaction
+# ---------------------------------------------------------------------------
+
+@dataclass
+class GraphWriter:
+    conn: Connection
+    ws: str
+    job_id: str
+    file_id: str
+    filename: str
+    stats: dict = field(default_factory=lambda: defaultdict(int))
+    known: dict[str, dict] = field(default_factory=dict)  # object id -> {"is_stub": bool}
+    touched: set[str] = field(default_factory=set)
+    created: set[str] = field(default_factory=set)
+    link_rows: dict[tuple, dict] = field(default_factory=dict)
+    record_rows: list[dict] = field(default_factory=list)
+    assertion_rows: list[dict] = field(default_factory=list)
+
+    def preload(self, type_id: str, keys: set[str]) -> None:
+        missing = [object_id_for(self.ws, type_id, k) for k in keys]
+        missing = [m for m in missing if m not in self.known]
+        for i in range(0, len(missing), 500):
+            chunk = missing[i:i + 500]
+            for oid, stub, merged in self.conn.execute(
+                    sa.select(T.objects.c.id, T.objects.c.is_stub, T.objects.c.merged_into)
+                    .where(T.objects.c.id.in_(chunk))):
+                info = {"is_stub": stub, "exists": True}
+                if merged:
+                    info["redirect"] = _resolve_owner_object(self.conn, self.ws, oid)
+                self.known[oid] = info
+
+    def object(self, type_id: str, key: str, title: str, stub: bool) -> str:
+        oid = object_id_for(self.ws, type_id, key)
+        info = self.known.get(oid)
+        if info is None:
+            row = self.conn.execute(sa.select(T.objects.c.is_stub, T.objects.c.merged_into)
+                                    .where(T.objects.c.id == oid)).first()
+            if row is not None:
+                info = {"is_stub": row.is_stub, "exists": True}
+                if row.merged_into:
+                    info["redirect"] = _resolve_owner_object(self.conn, self.ws, oid)
+                self.known[oid] = info
+        if info is not None and info.get("redirect"):
+            self.touched.add(info["redirect"])
+            return info["redirect"]
+        if info is None:
+            self.conn.execute(T.objects.insert().values(
+                id=oid, workspace_id=self.ws, object_type_id=type_id, key_value=key[:300], title=title[:400],
+                properties={}, conflicts=[], status="active", version=0, source_count=0, is_stub=stub,
+                created_at=T.now(), updated_at=T.now()))
+            self.known[oid] = {"is_stub": stub, "exists": True}
+            self.created.add(oid)
+            self.stats["stubs_created" if stub else "objects_created"] += 1
+        elif info["is_stub"] and not stub:
+            self.conn.execute(T.objects.update().where(T.objects.c.id == oid).values(is_stub=False))
+            info["is_stub"] = False
+            self.stats["stubs_enriched"] += 1
+        self.touched.add(oid)
+        return oid
+
+    def link(self, link_type_id: str, src: str, tgt: str, evidence: dict) -> None:
+        if src == tgt:
+            return
+        key = (link_type_id, src, tgt)
+        row = self.link_rows.setdefault(key, {"evidence": []})
+        if len(row["evidence"]) < 20:
+            row["evidence"].append(evidence)
+
+    def flush(self) -> None:
+        for i in range(0, len(self.record_rows), 1000):
+            self.conn.execute(T.records.insert(), self.record_rows[i:i + 1000])
+        for i in range(0, len(self.assertion_rows), 1000):
+            self.conn.execute(T.assertions.insert(), self.assertion_rows[i:i + 1000])
+        if self.link_rows:
+            ids = [f"lnk_{_h(*k)}" for k in self.link_rows]
+            existing = {}
+            for i in range(0, len(ids), 500):
+                for r in self.conn.execute(sa.select(T.links.c.id, T.links.c.evidence)
+                                           .where(T.links.c.id.in_(ids[i:i + 500]))):
+                    existing[r.id] = r.evidence
+            inserts = []
+            for (lt, src, tgt), row in self.link_rows.items():
+                lid = f"lnk_{_h(lt, src, tgt)}"
+                if lid in existing:
+                    seen = {json.dumps(e, sort_keys=True) for e in existing[lid]}
+                    merged = existing[lid] + [e for e in row["evidence"]
+                                              if json.dumps(e, sort_keys=True) not in seen]
+                    if len(merged) != len(existing[lid]):
+                        self.conn.execute(T.links.update().where(T.links.c.id == lid)
+                                          .values(evidence=jsonable(merged[:50]), updated_at=T.now()))
+                    continue
+                inserts.append({"id": lid, "workspace_id": self.ws, "link_type_id": lt, "source_id": src,
+                                "target_id": tgt, "status": "active", "evidence": jsonable(row["evidence"]),
+                                "job_id": self.job_id, "created_at": T.now(), "updated_at": T.now()})
+            for i in range(0, len(inserts), 1000):
+                self.conn.execute(T.links.insert(), inserts[i:i + 1000])
+            self.stats["links_created"] += len(inserts)
+        self.record_rows, self.assertion_rows = [], []
+
+
+def _assert(w: GraphWriter, oid: str, prop: str, value, record_id: str | None, column: str | None,
+            transform: str, location: dict) -> None:
+    w.assertion_rows.append({
+        "id": T.new_id("as"), "workspace_id": w.ws, "object_id": oid, "original_object_id": oid,
+        "property": prop, "value": jsonable(value), "record_id": record_id, "file_id": w.file_id,
+        "source_column": column, "transform": transform, "location": jsonable(location), "active": True,
+        "job_id": w.job_id, "created_at": T.now()})
+
+
+# ---------------------------------------------------------------------------
+# Tables
+# ---------------------------------------------------------------------------
+
+def _existing_concepts(conn: Connection, ws: str) -> set[str]:
+    return set(conn.execute(sa.select(T.object_types.c.concept).where(T.object_types.c.workspace_id == ws)).scalars())
+
+
+def _resolve_owner_object(conn: Connection, ws: str, owner_id: str) -> str:
+    """Follow merges so evidence for a merged-away identity lands on the survivor."""
+    seen = set()
+    current = owner_id
+    while current not in seen:
+        seen.add(current)
+        nxt = conn.execute(sa.select(T.objects.c.merged_into).where(T.objects.c.id == current)).scalar()
+        if not nxt:
+            return current
+        current = nxt
+    return current
+
+
+def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], plan: TablePlan,
+                 dataset_id: str) -> None:
+    conn, ws = w.conn, w.ws
+    kinds = {c: p["type"] for c, p in kind_profiles.items()}
+    props = []
+    for m in plan.mappings:
+        if m.kind in ("key", "property"):
+            props.append({"name": m.property_name, "type": kinds.get(m.column, "text"), "sources": [m.column],
+                          "semantic": kind_profiles[m.column].get("semantic", [])})
+    type_id = ensure_object_type(
+        conn, ws, plan.concept, key_property=property_name(plan.key_column) if plan.key_column else None,
+        title_property=property_name(plan.title_column) if plan.title_column else None, properties=props,
+        origin="discovered", description=f"Discovered from {table.name}")
+    conn.execute(T.datasets.update().where(T.datasets.c.id == dataset_id).values(object_type_id=type_id))
+
+    link_targets: dict[str, tuple[str, str]] = {}
+    for m in plan.mappings:
+        if m.kind == "link":
+            tprops = [{"name": property_name(m.column), "type": "text", "sources": [m.column]}]
+            tgt = ensure_object_type(conn, ws, m.concept, key_property=property_name(m.column), title_property=None,
+                                     properties=tprops, origin="referenced",
+                                     description=f"Referenced by {m.column} in {table.name}")
+            lt = ensure_link_type(conn, ws, type_id, tgt, m.column, f"{pascal(plan.concept)} → {pascal(m.concept)}",
+                                  m.rationale)
+            link_targets[m.concept] = (tgt, lt)
+        elif m.kind == "linked_property":
+            ensure_object_type(conn, ws, m.concept, key_property=None, title_property=plan.linked_titles.get(m.concept),
+                               properties=[{"name": m.property_name, "type": kinds.get(m.column, "text"),
+                                            "sources": [m.column]}], origin="referenced")
+
+    for m in plan.mappings:
+        conn.execute(T.mappings.insert().values(
+            id=T.new_id("map"), workspace_id=ws, dataset_id=dataset_id, source_column=m.column, kind=m.kind,
+            object_type_id=type_id_for(ws, m.concept), property_name=m.property_name,
+            link_type_id=link_targets.get(m.concept, (None, None))[1] if m.kind == "link" else None,
+            transform=m.transform, rationale=m.rationale, evidence=jsonable(m.evidence), status="auto_approved",
+            created_at=T.now()))
+
+    # Preload identities touched by this table in one round trip per type.
+    own_keys: set[str] = set()
+    ref_keys: dict[str, set[str]] = defaultdict(set)
+    for row in table.rows:
+        if plan.key_column:
+            k = normalize_key(row.get(plan.key_column))
+            if k:
+                own_keys.add(k)
+        for m in plan.mappings:
+            if m.kind == "link":
+                k = normalize_key(row.get(m.column))
+                if k:
+                    ref_keys[m.concept].add(k)
+    w.preload(type_id, own_keys)
+    for concept, keys in ref_keys.items():
+        w.preload(type_id_for(ws, concept), keys)
+
+    title_col = plan.title_column
+    missing_keys = 0
+    for idx, (row, loc) in enumerate(zip(table.rows, table.locations), start=1):
+        normalized = {c: normalize_value(v, kinds.get(c, "text")) for c, v in row.items()}
+        rec_id = T.new_id("rec")
+        location = {"file": w.filename, **loc}
+        if plan.key_column:
+            key = normalize_key(row.get(plan.key_column))
+        else:
+            key = "row:" + _h(json.dumps(jsonable(normalized), sort_keys=True), n=16)
+        oid = None
+        if key:
+            raw_title = row.get(title_col) if title_col else None
+            title = str(raw_title).strip() if raw_title not in (None, "") else str(row.get(plan.key_column) or key)
+            oid = w.object(type_id, key, title, stub=False)
+        else:
+            missing_keys += 1
+        w.record_rows.append({"id": rec_id, "workspace_id": ws, "dataset_id": dataset_id, "file_id": w.file_id,
+                              "row_number": idx, "location": jsonable(location), "data": jsonable(row),
+                              "normalized": jsonable(normalized), "object_id": oid, "job_id": w.job_id,
+                              "created_at": T.now()})
+        linked_objects: dict[str, str] = {}
+        for m in plan.mappings:
+            if m.kind == "link":
+                tkey = normalize_key(row.get(m.column))
+                if not tkey:
+                    continue
+                tgt_type, lt = link_targets[m.concept]
+                tid = w.object(tgt_type, tkey, str(row.get(m.column)).strip(), stub=True)
+                linked_objects[m.concept] = tid
+                _assert(w, tid, property_name(m.column), normalize_value(row.get(m.column), "text"), rec_id, m.column,
+                        "normalize_key", location)
+                if oid:
+                    w.link(lt, oid, tid, {"file_id": w.file_id, "record_id": rec_id, "column": m.column,
+                                          "location": location})
+        if oid:
+            for m in plan.mappings:
+                if m.kind in ("key", "property"):
+                    _assert(w, oid, m.property_name, normalized.get(m.column), rec_id, m.column, m.transform, location)
+        for m in plan.mappings:
+            if m.kind == "linked_property" and m.concept in linked_objects:
+                _assert(w, linked_objects[m.concept], m.property_name, normalized.get(m.column), rec_id, m.column,
+                        m.transform, location)
+        if len(w.record_rows) >= 1000:
+            w.flush()
+    w.stats["rows"] += len(table.rows)
+    w.stats["rows_without_key"] += missing_keys
+    w.flush()
+
+
+# ---------------------------------------------------------------------------
+# Documents
+# ---------------------------------------------------------------------------
+
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-_/.]{1,60}[A-Za-z0-9]|[A-Za-z0-9]{2}")
+
+
+def mention_index(conn: Connection, ws: str, only_ids: set[str] | None = None) -> tuple[dict, list]:
+    """Keys that are distinctive enough to find in free text, and multi-word titles."""
+    q = sa.select(T.objects.c.id, T.objects.c.key_value, T.objects.c.title, T.objects.c.object_type_id).where(
+        T.objects.c.workspace_id == ws, T.objects.c.status == "active",
+        T.objects.c.object_type_id != type_id_for(ws, DOCUMENT_CONCEPT))
+    keys: dict[str, list] = defaultdict(list)
+    titles: list = []
+    for r in conn.execute(q):
+        if only_ids is not None and r.id not in only_ids:
+            continue
+        k = r.key_value
+        if len(k) >= 3 and (re.search(r"\d", k) and re.search(r"[a-z]", k) or (k.isdigit() and len(k) >= 4)
+                            or (len(k) >= 6 and not k.isalpha())):
+            keys[k].append((r.id, r.object_type_id))
+        t = (r.title or "").strip()
+        if len(t.split()) >= 2 and len(t) >= 6 and t.casefold() != k:
+            titles.append((t, r.id, r.object_type_id))
+    return keys, titles[:3000]
+
+
+def find_mentions(text: str, keys: dict, titles: list) -> list[tuple[str, str, str]]:
+    found = []
+    seen = set()
+    for tok in _TOKEN.findall(text):
+        k = tok.casefold().strip(".")
+        for oid, tid in keys.get(k, ()):
+            if oid not in seen:
+                seen.add(oid)
+                found.append((oid, tid, tok))
+    low = text.casefold()
+    for title, oid, tid in titles:
+        if oid in seen:
+            continue
+        pos = low.find(title.casefold())
+        if pos >= 0:
+            before = low[pos - 1] if pos > 0 else " "
+            after = low[pos + len(title)] if pos + len(title) < len(low) else " "
+            if not before.isalnum() and not after.isalnum():
+                seen.add(oid)
+                found.append((oid, tid, title))
+    return found
+
+
+def link_mentions(conn: Connection, ws: str, doc_blocks: list[tuple[str, str, dict, str]], keys: dict,
+                  titles: list, job_id: str) -> int:
+    """doc_blocks: (document object id, file id, location, text). Returns links created."""
+    doc_type = type_id_for(ws, DOCUMENT_CONCEPT)
+    w = GraphWriter(conn, ws, job_id, "", "")
+    for doc_oid, file_id, loc, text in doc_blocks:
+        for oid, tid, matched in find_mentions(text, keys, titles):
+            lt = ensure_link_type(conn, ws, doc_type, tid, "mentions", "Document mentions " + _type_name(conn, tid),
+                                  "The document text contains this object's identifier or full name")
+            i = max(text.find(matched), 0)
+            snippet = text[max(0, i - 80): i + len(matched) + 80]
+            w.link(lt, doc_oid, oid, {"file_id": file_id, "location": loc, "matched": matched, "snippet": snippet})
+    w.flush()
+    return w.stats["links_created"]
+
+
+def _type_name(conn: Connection, tid: str) -> str:
+    return conn.execute(sa.select(T.object_types.c.name).where(T.object_types.c.id == tid)).scalar() or "Object"
+
+
+def ingest_document(w: GraphWriter, extraction: Extraction, file_row) -> str:
+    conn, ws = w.conn, w.ws
+    meta = extraction.metadata
+    props = [{"name": n, "type": t, "sources": ["document metadata"]} for n, t in
+             [("filename", "text"), ("format", "text"), ("classification", "text"), ("pages", "integer"),
+              ("title", "text"), ("author", "text"), ("wordCount", "integer"), ("sha256", "text")]]
+    type_id = ensure_object_type(conn, ws, DOCUMENT_CONCEPT, key_property="filename", title_property="title",
+                                 properties=props, origin="system", description="Uploaded documents")
+    key = normalize_key(file_row.filename) or file_row.id
+    oid = w.object(type_id, key, meta.get("title") or file_row.filename, stub=False)
+    words = sum(len(b.text.split()) for b in extraction.blocks)
+    loc = {"file": file_row.filename}
+    values = {"filename": file_row.filename, "format": file_row.format,
+              "classification": meta.get("classification"), "pages": meta.get("pages"),
+              "title": meta.get("title"), "author": meta.get("author"), "wordCount": words,
+              "sha256": file_row.sha256}
+    for k, v in values.items():
+        _assert(w, oid, k, v, None, None, "document_metadata", loc)
+    blocks = []
+    for b in extraction.blocks:
+        blocks.append({"id": T.new_id("blk"), "workspace_id": ws, "file_id": w.file_id, "object_id": oid,
+                       "location": jsonable(b.location), "text": b.text[:20000], "created_at": T.now()})
+    for i in range(0, len(blocks), 1000):
+        conn.execute(T.doc_blocks.insert(), blocks[i:i + 1000])
+    w.flush()
+    keys, titles = mention_index(conn, ws)
+    created = link_mentions(conn, ws, [(oid, w.file_id, b.location, b.text) for b in extraction.blocks],
+                            keys, titles, w.job_id)
+    w.stats["mentions_linked"] += created
+    w.stats["links_created"] += created
+    w.stats["text_blocks"] += len(extraction.blocks)
+    return oid
+
+
+# ---------------------------------------------------------------------------
+# Property recomputation, conflicts and duplicate suggestions
+# ---------------------------------------------------------------------------
+
+def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: str | None, reason: str) -> dict:
+    """Derive each object's current properties from its active assertions.
+
+    The most recent assertion wins as the displayed value. When active sources disagree, the
+    object keeps a visible conflict and a review task is opened; nothing is discarded.
+    """
+    stats = {"objects_updated": 0, "conflicts": 0}
+    ids = sorted(object_ids)
+    names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
+    for i in range(0, len(ids), 300):
+        chunk = ids[i:i + 300]
+        objs = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(chunk)))}
+        rows = conn.execute(sa.select(T.assertions).where(T.assertions.c.object_id.in_(chunk),
+                                                          T.assertions.c.active.is_(True))
+                            .order_by(T.assertions.c.created_at, T.assertions.c.id)).mappings().all()
+        by_obj: dict[str, list] = defaultdict(list)
+        for r in rows:
+            by_obj[r["object_id"]].append(r)
+        for oid in chunk:
+            obj = objs.get(oid)
+            if obj is None:
+                continue
+            props: dict = {}
+            values: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+            files = set()
+            for a in by_obj.get(oid, []):
+                files.add(a["file_id"])
+                if a["value"] is None:
+                    props.setdefault(a["property"], None)
+                    continue
+                props[a["property"]] = a["value"]
+                vkey = json.dumps(a["value"], sort_keys=True)
+                values[a["property"]][vkey].append({"file_id": a["file_id"], "filename": names.get(a["file_id"]),
+                                                    "location": a["location"], "assertion_id": a["id"]})
+            conflicts = []
+            for prop, variants in values.items():
+                if len(variants) > 1:
+                    conflicts.append({"property": prop, "values": [
+                        {"value": json.loads(v), "sources": srcs[:5]} for v, srcs in variants.items()]})
+            title = obj.title
+            tp = conn.execute(sa.select(T.object_types.c.title_property)
+                              .where(T.object_types.c.id == obj.object_type_id)).scalar()
+            if tp and props.get(tp) not in (None, ""):
+                title = str(props[tp])
+            elif not obj.is_stub and props.get("name"):
+                title = str(props["name"])
+            changed = {k: {"from": obj.properties.get(k), "to": v} for k, v in props.items()
+                       if obj.properties.get(k) != v}
+            changed.update({k: {"from": v, "to": None} for k, v in obj.properties.items() if k not in props})
+            if changed or conflicts != obj.conflicts or title != obj.title:
+                version = obj.version + 1
+                conn.execute(T.objects.update().where(T.objects.c.id == oid).values(
+                    properties=jsonable(props), conflicts=jsonable(conflicts), title=title[:400], version=version,
+                    source_count=len(files), updated_at=T.now()))
+                if changed:
+                    conn.execute(T.object_versions.insert().values(
+                        id=T.new_id("ver"), workspace_id=ws, object_id=oid, version=version,
+                        properties=jsonable(props), changed=jsonable(changed), job_id=job_id, reason=reason,
+                        created_at=T.now()))
+                stats["objects_updated"] += 1
+            for c in conflicts:
+                fp = f"conflict:{oid}:{c['property']}:{_h(json.dumps(c['values'], sort_keys=True, default=str), n=12)}"
+                if _open_task(conn, ws, "conflict", fp, f"Conflicting {c['property']} for {title}",
+                              {"object_id": oid, "property": c["property"], "values": c["values"]}):
+                    stats["conflicts"] += 1
+    return stats
+
+
+def _open_task(conn: Connection, ws: str, kind: str, fingerprint: str, title: str, payload: dict) -> bool:
+    exists = conn.execute(sa.select(T.review_tasks.c.id).where(T.review_tasks.c.workspace_id == ws,
+                                                               T.review_tasks.c.fingerprint == fingerprint)).first()
+    if exists:
+        return False
+    conn.execute(T.review_tasks.insert().values(
+        id=T.new_id("rv"), workspace_id=ws, kind=kind, status="open", title=title[:400], fingerprint=fingerprint,
+        payload=jsonable(payload), created_at=T.now()))
+    return True
+
+
+def _distinctive_title(title: str, key: str) -> bool:
+    """A title worth fuzzy-matching: has real words and is not just the identifier."""
+    if title.strip().casefold() == key:
+        return False
+    words = re.findall(r"[a-z]{3,}", title.casefold())
+    letters = sum(ch.isalpha() for ch in title)
+    return bool(words) and letters >= 0.5 * len(title.replace(" ", ""))
+
+
+def _norm_title(s: str) -> str:
+    s = re.sub(r"[^a-z0-9 ]+", " ", s.casefold())
+    s = re.sub(r"\b(inc|ltd|llc|corp|corporation|co|limited|plc|pvt|the|mr|mrs|ms|dr)\b", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str], threshold: float = 0.86) -> int:
+    """Flag likely duplicates for human review. Never merges automatically."""
+    if not candidate_ids:
+        return 0
+    new = conn.execute(sa.select(T.objects.c.id, T.objects.c.object_type_id, T.objects.c.title,
+                                 T.objects.c.key_value, T.objects.c.properties)
+                       .where(T.objects.c.id.in_(list(candidate_ids)[:3000]), T.objects.c.is_stub.is_(False),
+                              T.objects.c.status == "active")).all()
+    by_type: dict[str, list] = defaultdict(list)
+    for r in new:
+        by_type[r.object_type_id].append(r)
+    flagged = 0
+    for tid, rows in by_type.items():
+        if tid == type_id_for(ws, DOCUMENT_CONCEPT):
+            continue
+        pool = conn.execute(sa.select(T.objects.c.id, T.objects.c.title, T.objects.c.key_value, T.objects.c.properties)
+                            .where(T.objects.c.object_type_id == tid, T.objects.c.status == "active",
+                                   T.objects.c.is_stub.is_(False)).limit(20000)).all()
+        blocks: dict[str, list] = defaultdict(list)
+        for p in pool:
+            nt = _norm_title(p.title)
+            if len(nt) >= 4 and _distinctive_title(p.title, p.key_value):
+                blocks[nt[:3]].append((nt, p))
+        for r in rows:
+            nt = _norm_title(r.title)
+            if len(nt) < 4 or not _distinctive_title(r.title, r.key_value):
+                continue
+            for other_nt, other in blocks.get(nt[:3], []):
+                if other.id == r.id:
+                    continue
+                score = difflib.SequenceMatcher(None, nt, other_nt).ratio()
+                if score < threshold:
+                    continue
+                shared = sorted(k for k, v in (r.properties or {}).items()
+                                if v not in (None, "") and (other.properties or {}).get(k) == v
+                                and k not in ("name",))
+                a, b = sorted([r.id, other.id])
+                fp = f"duplicate:{a}:{b}"
+                if _open_task(conn, ws, "duplicate", fp, f"Possible duplicate: {r.title} / {other.title}",
+                              {"object_ids": [a, b], "score": round(score, 3), "shared_properties": shared,
+                               "method": "normalized title similarity (SequenceMatcher)",
+                               "titles": {r.id: r.title, other.id: other.title},
+                               "keys": {r.id: r.key_value, other.id: other.key_value}}):
+                    flagged += 1
+    return flagged
+
+
+# ---------------------------------------------------------------------------
+# Job execution
+# ---------------------------------------------------------------------------
+
+def _profiles(table: Table) -> dict[str, dict]:
+    return {c: profile_column(c, [r.get(c) for r in table.rows]) for c in table.columns}
+
+
+def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes: int, max_rows: int) -> str:
+    with engine.connect() as conn:
+        job = conn.execute(sa.select(T.jobs).where(T.jobs.c.id == job_id)).first()
+        file_row = conn.execute(sa.select(T.files).where(T.files.c.id == job.file_id)).first()
+    ws, fid = job.workspace_id, file_row.id
+    with engine.begin() as conn:
+        conn.execute(T.jobs.update().where(T.jobs.c.id == job_id).values(
+            started_at=T.now(), attempts=job.attempts + 1, error=None))
+    try:
+        emit(engine, ws, job_id, fid, "EXTRACTING", f"Extracting {file_row.filename}",
+             {"attempt": job.attempts + 1, "format": file_row.format})
+        data = store.read(file_row.storage_key, max_file_bytes)
+        if hashlib.sha256(data).hexdigest() != file_row.sha256:
+            raise ExtractionError("CHECKSUM_MISMATCH", "Stored object no longer matches its recorded checksum")
+        fmt = file_row.format or detect_format(file_row.filename) or ""
+        extraction = extract(fmt, data, file_row.filename, max_rows)
+        emit(engine, ws, job_id, fid, "EXTRACTING", "Extraction finished",
+             {"tables": [{"name": t.name, "rows": len(t.rows), "columns": len(t.columns)} for t in extraction.tables],
+              "text_blocks": len(extraction.blocks), "warnings": extraction.warnings, "metadata": extraction.metadata})
+        _check_cancel(engine, job_id)
+
+        emit(engine, ws, job_id, fid, "PROFILING", "Profiling columns and data quality")
+        profiles = [_profiles(t) for t in extraction.tables]
+        _check_cancel(engine, job_id)
+
+        emit(engine, ws, job_id, fid, "SCHEMA_DISCOVERY", "Discovering keys, types and relationships")
+        with engine.connect() as conn:
+            concepts = _existing_concepts(conn, ws)
+        plans = []
+        for t, prof in zip(extraction.tables, profiles):
+            plan = plan_table(t.name, t.columns, prof, concepts)
+            concepts.add(plan.concept)
+            concepts.update(plan.link_concepts())
+            plans.append(plan)
+        emit(engine, ws, job_id, fid, "SCHEMA_DISCOVERY", "Ontology proposal ready", {"proposals": [
+            {"table": t.name, "object_type": p.type_name, "key": p.key_column, "title": p.title_column,
+             "links": [pascal(c) for c in p.link_concepts()], "rationale": p.rationale}
+            for t, p in zip(extraction.tables, plans)]})
+        _check_cancel(engine, job_id)
+        emit(engine, ws, job_id, fid, "MAPPING", "Mapping columns to object properties",
+             {"mappings": sum(len(p.mappings) for p in plans)})
+
+        emit(engine, ws, job_id, fid, "ENTITY_RESOLUTION", "Resolving identities against the existing graph")
+        _check_cancel(engine, job_id)
+        emit(engine, ws, job_id, fid, "GRAPH_UPDATING", "Writing objects, links and evidence")
+        with engine.begin() as conn:
+            # Reprocessing replaces this file's own evidence; identities are deterministic.
+            conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
+            conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
+            conn.execute(T.records.delete().where(T.records.c.file_id == fid))
+            old_ds = conn.execute(sa.select(T.datasets).where(T.datasets.c.file_id == fid)).mappings().all()
+            old_by_part = {d["source_part"] or d["name"]: d for d in old_ds}
+            w = GraphWriter(conn, ws, job_id, fid, file_row.filename)
+            dataset_ids = []
+            for t, prof, plan in zip(extraction.tables, profiles, plans):
+                cols = list(prof.values())
+                quality = quality_findings(cols, plan.key_column, len(t.rows))
+                if t.notes:
+                    quality += [{"severity": "info", "column": None, "code": "EXTRACTION_NOTE", "message": n}
+                                for n in t.notes]
+                prev = old_by_part.get(t.part or t.name)
+                ds_name = t.name if not file_row.dataset_name else (
+                    file_row.dataset_name if len(extraction.tables) == 1 else f"{file_row.dataset_name} / {t.part or t.name}")
+                column_meta = [{"name": c, "type": prof[c]["type"]} for c in t.columns]
+                if prev:
+                    ds_id = prev["id"]
+                    version = prev["schema_version"] + (1 if prev["columns"] != column_meta else 0)
+                    conn.execute(T.datasets.update().where(T.datasets.c.id == ds_id).values(
+                        name=ds_name, row_count=len(t.rows), columns=column_meta, profile=jsonable(prof),
+                        quality=jsonable(quality), schema_version=version, updated_at=T.now()))
+                    conn.execute(T.mappings.delete().where(T.mappings.c.dataset_id == ds_id))
+                else:
+                    ds_id = T.new_id("ds")
+                    version = 1
+                    conn.execute(T.datasets.insert().values(
+                        id=ds_id, workspace_id=ws, name=ds_name, kind="table", file_id=fid, source_part=t.part or t.name,
+                        row_count=len(t.rows), columns=column_meta, profile=jsonable(prof),
+                        quality=jsonable(quality), schema_version=1, created_at=T.now(), updated_at=T.now()))
+                if not prev or version != prev["schema_version"]:
+                    conn.execute(T.schema_versions.insert().values(
+                        id=T.new_id("sv"), workspace_id=ws, dataset_id=ds_id, version=version, columns=column_meta,
+                        file_id=fid, created_at=T.now()))
+                dataset_ids.append(ds_id)
+                ingest_table(w, t, prof, plan, ds_id)
+            doc_oid = None
+            if extraction.blocks or file_row.format in ("pdf", "docx", "txt", "md"):
+                doc_oid = ingest_document(w, extraction, file_row)
+                if not extraction.tables:
+                    prev = old_by_part.get("document")
+                    if prev is None:
+                        conn.execute(T.datasets.insert().values(
+                            id=T.new_id("ds"), workspace_id=ws, name=file_row.filename, kind="document", file_id=fid,
+                            source_part="document", object_type_id=type_id_for(ws, DOCUMENT_CONCEPT),
+                            row_count=len(extraction.blocks), columns=[], profile={}, quality=[],
+                            schema_version=1, created_at=T.now(), updated_at=T.now()))
+            # Supersede older versions of the same file name in this workspace.
+            if file_row.supersedes:
+                conn.execute(T.assertions.update().where(T.assertions.c.file_id == file_row.supersedes)
+                             .values(active=False))
+                affected_old = set(conn.execute(sa.select(T.assertions.c.object_id)
+                                                .where(T.assertions.c.file_id == file_row.supersedes)).scalars())
+                w.touched |= affected_old
+                conn.execute(T.files.update().where(T.files.c.id == file_row.supersedes).values(status="SUPERSEDED"))
+            # New identities may be mentioned in documents uploaded earlier.
+            if w.created and not doc_oid:
+                keys, titles = mention_index(conn, ws, only_ids=w.created)
+                if keys or titles:
+                    blocks = conn.execute(sa.select(T.doc_blocks.c.object_id, T.doc_blocks.c.file_id,
+                                                    T.doc_blocks.c.location, T.doc_blocks.c.text)
+                                          .where(T.doc_blocks.c.workspace_id == ws).limit(20000)).all()
+                    n = link_mentions(conn, ws, [(b.object_id, b.file_id, b.location, b.text) for b in blocks],
+                                      keys, titles, job_id)
+                    w.stats["mentions_linked"] += n
+                    w.stats["links_created"] += n
+            w.touched = {_resolve_owner_object(conn, ws, o) for o in w.touched}
+            rstats = recompute_objects(conn, ws, w.touched, job_id, f"ingested {file_row.filename}")
+            w.stats["objects_updated"] = max(rstats["objects_updated"] - w.stats["objects_created"] - w.stats["stubs_created"], 0)
+            w.stats["conflicts"] = rstats["conflicts"]
+            w.stats["objects_touched"] = len(w.touched)
+        _check_cancel(engine, job_id)
+
+        emit(engine, ws, job_id, fid, "VALIDATING", "Validating graph integrity and flagging duplicates")
+        with engine.begin() as conn:
+            dupes = suggest_duplicates(conn, ws, w.touched)
+            w.stats["duplicates_flagged"] = dupes
+            if extraction.needs_review:
+                _open_task(conn, ws, "extraction", f"extraction:{fid}", f"{file_row.filename}: needs review",
+                           {"file_id": fid, "reason": extraction.needs_review})
+            orphan_links = conn.execute(sa.select(sa.func.count()).select_from(T.links).where(
+                T.links.c.workspace_id == ws, T.links.c.source_id == T.links.c.target_id)).scalar()
+        stats = {**dict(w.stats), "warnings": extraction.warnings, "self_links": orphan_links,
+                 "tables": len(extraction.tables)}
+        final = "NEEDS_REVIEW" if extraction.needs_review else (
+            "PARTIALLY_COMPLETED" if extraction.warnings and w.stats.get("rows_without_key") else "COMPLETED")
+        with engine.begin() as conn:
+            conn.execute(T.jobs.update().where(T.jobs.c.id == job_id).values(
+                state=final, stats=jsonable(stats), finished_at=T.now(), lease_owner=None, lease_expires_at=None))
+            conn.execute(T.files.update().where(T.files.c.id == fid).values(
+                extraction_version=EXTRACTION_VERSION, summary=jsonable(stats), error=extraction.needs_review))
+        emit(engine, ws, job_id, fid, final, _summary(file_row.filename, stats), stats)
+        return final
+    except Cancelled:
+        _finish_failed(engine, ws, job_id, fid, "CANCELLED", "Cancelled by user", retry=False)
+        return "CANCELLED"
+    except ExtractionError as exc:
+        _finish_failed(engine, ws, job_id, fid, "FAILED", f"{exc.code}: {exc.message}", retry=False)
+        return "FAILED"
+    except FileNotFoundError:
+        _finish_failed(engine, ws, job_id, fid, "FAILED", "STORAGE_MISSING: the uploaded object was not found",
+                       retry=False)
+        return "FAILED"
+
+
+def _summary(name: str, s: dict) -> str:
+    parts = [f"{s.get('rows', 0)} rows"] if s.get("rows") else []
+    parts.append(f"{s.get('objects_created', 0)} new objects")
+    if s.get("stubs_enriched"):
+        parts.append(f"{s['stubs_enriched']} referenced objects enriched")
+    if s.get("objects_updated"):
+        parts.append(f"{s['objects_updated']} existing objects updated")
+    parts.append(f"{s.get('links_created', 0)} new links")
+    if s.get("conflicts"):
+        parts.append(f"{s['conflicts']} conflicts")
+    if s.get("duplicates_flagged"):
+        parts.append(f"{s['duplicates_flagged']} possible duplicates for review")
+    return f"{name}: " + ", ".join(parts)
+
+
+def _finish_failed(engine: Engine, ws: str, job_id: str, fid: str, state: str, message: str, retry: bool) -> None:
+    with engine.begin() as conn:
+        conn.execute(T.jobs.update().where(T.jobs.c.id == job_id).values(
+            state=state, error=message, finished_at=T.now(), lease_owner=None, lease_expires_at=None))
+        conn.execute(T.files.update().where(T.files.c.id == fid).values(error=message))
+    emit(engine, ws, job_id, fid, state, message, {"error": message})

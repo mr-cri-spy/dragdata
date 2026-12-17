@@ -1,0 +1,20 @@
+[
+ {
+  "Transaction_ID": 500,
+  "Product_Code": "ABC",
+  "Product_Name": "Fixed Deposit ABC",
+  "Amount": 2500
+ },
+ {
+  "Transaction_ID": 501,
+  "Product_Code": "XYZ",
+  "Product_Name": "Recurring Deposit XYZ",
+  "Amount": 1200
+ },
+ {
+  "Transaction_ID": 502,
+  "Product_Code": "ABC",
+  "Product_Name": "Fixed Deposit ABC",
+  "Amount": 4000
+ }
+]
