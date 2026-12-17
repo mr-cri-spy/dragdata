@@ -1,0 +1,64 @@
+# DataGram architecture
+
+DataGram turns a pile of business files into one connected, explainable knowledge graph. It has a
+generic **core** (ingest, discover, resolve, persist, explain) and **domain packs** that add
+industry knowledge on top. The IRS tax model is the first pack.
+
+```
+ Browser (React + TS, /app/)            FastAPI process (dragdata.api:app)                    Managed services
+ ─────────────────────────              ─────────────────────────────────────────            ────────────────
+ drop N files ──1 init──────────────▶  /api/dg/workspaces/{ws}/uploads  (validate, quota) ─▶ Postgres: file_assets
+              ◀─ presigned PUT URLs ─
+ PUT bytes ─────────────2─────────────────────────────────────────────────────────────────▶ S3-compatible bucket
+ finalize ──────────────3──────────▶  /files/{id}/finalize: read back, verify size+SHA-256 ─▶ ingestion_jobs (QUEUED)
+ live status ◀── SSE ──4──────────── /events/stream (job_events, 0.75 s poll)
+                                      Worker thread (or `python -m dragdata.datagram.worker`)
+                                        claim job with a lease (conditional UPDATE, 90 s)
+                                        heartbeat ─ recover expired leases ─ max 3 attempts
+                                        EXTRACTING → PROFILING → SCHEMA_DISCOVERY → MAPPING
+                                        → ENTITY_RESOLUTION → GRAPH_UPDATING → VALIDATING
+                                        → COMPLETED | NEEDS_REVIEW | PARTIALLY_COMPLETED | FAILED
+ graph, search, ask, lineage ◀──────  graphops / ai (deterministic) ◀─────────────────────── Postgres
+ Pip companion ◀────────────────────  assistant: guide mode, or Claude (opt-in, server-side key)
+```
+
+## Modules (`src/dragdata/datagram/`)
+
+| Module | Responsibility |
+|---|---|
+| `config.py` | All settings from environment variables; no secrets in code |
+| `db.py` | SQLAlchemy Core schema (25 tables), `migrate()` = `create_all` + `dg_schema_migrations` version row; Postgres (psycopg3) or SQLite |
+| `storage.py` | `S3ObjectStore`: hand-written SigV4 query presigning, checked against AWS's published test vector. `LocalObjectStore`: HMAC-signed tokens, for development and tests |
+| `extract/` | Format detection, a zip-bomb guard, and extractors for CSV, XLSX, XLS, JSON, JSONL, PDF, DOCX, TXT, MD and Parquet. Each produces `Table`s with row locations and/or document `Block`s with page and paragraph locations |
+| `profiling.py` | Column profiles: inferred kind, null rate, uniqueness, semantic tags (identifier, monetary, temporal, categorical), normalisation |
+| `discovery.py` | `plan_table`: concept and type name, key and title columns, and per-column mapping (key, property, link, linked property, ignored), each **with a written rationale** |
+| `pipeline.py` | Runs one file through every stage inside one graph transaction. Handles cancellation checks, reprocess clean-up, supersede, document mention linking, recompute, and duplicate suggestions |
+| `worker.py` | Durable DB-backed job runner: leases, heartbeat thread, recovery, retries, one active job per workspace |
+| `graphops.py` | Graph view (≤600 nodes by degree, as-of filter), neighbours, shortest path (NetworkX), stats, object detail, lineage, reversible merge/undo, export (JSON, GraphML) |
+| `ai.py` | Deterministic natural-language "ask" (paths, counts, conflicts, neighbourhoods). An optional external summary is opt-in per workspace |
+| `assistant.py` | Pip: guide tips built from workspace state, and an optional Claude chat with an encrypted per-workspace key |
+| `domain_packs.py` | The IRS tax pack, which imports the 2025 snapshot with provenance. It is idempotent |
+| `auth.py` | scrypt passwords, sessions stored by SHA-256 digest, login throttle, CSRF header, roles |
+| `api.py` / `mount.py` | 68 routes under `/api/dg`; SPA at `/app/` with its own CSP; worker lifecycle |
+| `samples.py` | Deterministic synthetic sample packs (generated, not committed) |
+
+## Identity and resolution model
+
+- **Stable IDs** are SHA-256 prefixes of workspace, type and normalised key: `ot_` object types, `obj_` objects, `lt_` link types, `lnk_` links. Reprocessing the same file therefore never creates duplicates.
+- **Assertions, not overwrites.** Every value comes from a `source_assertions` row that points at its file, dataset, row or page. An object's properties are recomputed from active assertions. The latest value wins, and when sources disagree the object gets a `conflicts` entry and a review task.
+- **Cross-file links.** A column that holds another type's key becomes a link (`Order.customer_id → Customer`). If the target does not exist yet, a **stub** is created and filled in when its file arrives (incremental updates).
+- **Linked properties.** Columns such as `account_name` next to `account_id` are attributed to the linked object, not the row's own object.
+- **Fuzzy duplicates** are found with difflib on normalised titles (threshold 0.86, blocked by first three characters, distinctive titles only). They are **always** sent to review and never auto-merged. Merges store an undo payload and are fully reversible.
+- **Documents** become `Document` objects. Mentions of known keys or multi-word titles become evidence-backed links, including retroactively when the mentioned object arrives later.
+
+## Persistence
+
+Everything durable is in Postgres: users, sessions, workspaces, batches, files, jobs, events, datasets and schema versions, the ontology and its versions, objects and object versions, links, records, assertions, document blocks, reviews, merges and audit. File bytes are in object storage. Nothing permanent is written to the container's filesystem, so a free-tier restart or redeploy loses nothing.
+
+## Deployment shape (staging)
+
+There is one free Render web service (Docker, Singapore) running the API, the SPA and the embedded worker. It uses Neon free Postgres plus Neon object storage in `aws-ap-southeast-1`. Browser uploads go straight to object storage through presigned URLs, so large files never pass through the API's request body. See `DATAGRAM_DEPLOYMENT_GUIDE.md`.
+
+## Platform path
+
+Every capability is an API first. The same core can back a dedicated worker service, a queue (Redis/Upstash), connectors (databases, Drive), more domain packs (banking, insurance, healthcare), and an SDK. Those are listed in `DATAGRAM_PRODUCTION_GAPS.md` rather than claimed.
