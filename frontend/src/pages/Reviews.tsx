@@ -1,0 +1,172 @@
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { Check, X } from "lucide-react";
+import { post, type NodeView } from "../api";
+import { PageHead } from "../components/Shell";
+import { Async, Badge, Empty, SourceChip, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { show, when } from "../format";
+import { useOnEvents, useSession } from "../state";
+
+interface Review {
+  id: string; kind: "duplicate" | "conflict" | "extraction"; status: string; title: string; created_at: string;
+  payload: Record<string, unknown>; resolution?: Record<string, unknown> | null;
+  objects?: (NodeView & { properties: Record<string, unknown> })[];
+}
+
+function Duplicate({ r, ws, canEdit, onDone }: { r: Review; ws: string; canEdit: boolean; onDone: () => void }) {
+  const ids = (r.payload.object_ids as string[]) ?? [];
+  const objs = ids.map((id) => r.objects?.find((o) => o.id === id)).filter(Boolean) as NonNullable<Review["objects"]>;
+  const [survivor, setSurvivor] = useState(ids[0]);
+  const [note, setNote] = useState("");
+  const { run, busy } = useAction();
+  const shared = (r.payload.shared_properties as string[] | Record<string, unknown> | undefined) ?? [];
+  const sharedNames = Array.isArray(shared) ? shared : Object.keys(shared);
+  const keys = Array.from(new Set(objs.flatMap((o) => Object.keys(o.properties ?? {}))));
+  const score = Number(r.payload.score ?? 0);
+  return (
+    <div className="stack">
+      <div className="row wrap small">
+        <Badge tone="info">Match score {Math.round(score * (score <= 1 ? 100 : 1))}{score <= 1 ? "%" : ""}</Badge>
+        {r.payload.method != null && <span className="muted">Method: <span className="mono xs">{String(r.payload.method)}</span></span>}
+        {sharedNames.length > 0 && <span className="muted">Agree on {sharedNames.join(", ")}</span>}
+      </div>
+      <div className="side-by-side">
+        {objs.map((o) => (
+          <label key={o.id} className="choice" data-testid="dup-candidate">
+            <div className="row between">
+              <span className="row">
+                {canEdit && r.status === "open" && <input type="radio" name={`surv-${r.id}`} checked={survivor === o.id} onChange={() => setSurvivor(o.id)} aria-label={`Keep ${o.title}`} />}
+                <strong style={{ fontWeight: 500 }}>{o.title}</strong>
+              </span>
+              <Link className="xs" to={`/w/${ws}/objects/${o.id}`}>Open</Link>
+            </div>
+            <div className="row" style={{ margin: "4px 0 8px" }}><TypeChip name={o.type} />{o.key && <span className="mono xs faint">{o.key}</span>}<span className="xs faint">{o.sources} sources</span></div>
+            <dl className="kv">
+              {keys.map((k) => {
+                const v = o.properties?.[k];
+                const other = objs.find((x) => x.id !== o.id)?.properties?.[k];
+                const same = show(v) === show(other);
+                return (
+                  <div key={k} style={{ display: "contents" }}>
+                    <dt>{k}</dt>
+                    <dd style={{ color: same ? undefined : "var(--warn)" }}>{show(v)}</dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </label>
+        ))}
+      </div>
+      {canEdit && r.status === "open" && (
+        <div className="row wrap">
+          <input className="input grow" style={{ maxWidth: 360 }} placeholder="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} aria-label="Decision note" />
+          <button className="btn primary" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision: "approve", survivor_id: survivor, note }), "Merged. You can undo it from the object's history.").then(onDone)}>
+            <Check size={14} /> Same entity, merge
+          </button>
+          <button className="btn" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision: "reject", note }), "Kept separate").then(onDone)}>
+            <X size={14} /> Different, keep both
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Conflict({ r, ws, canEdit, onDone }: { r: Review; ws: string; canEdit: boolean; onDone: () => void }) {
+  const values = (r.payload.values as { value: unknown; sources: { filename: string; location: unknown; assertion_id: string }[] }[]) ?? [];
+  const [choice, setChoice] = useState<number | null>(null);
+  const { run, busy } = useAction();
+  const obj = r.objects?.[0];
+  return (
+    <div className="stack">
+      <p className="small muted">
+        {obj ? <Link to={`/w/${ws}/objects/${obj.id}`}>{obj.title}</Link> : "An object"} has {values.length} different values for <strong>{String(r.payload.property)}</strong>. Choose the one you trust; the others stay as history.
+      </p>
+      <div className="stack tight">
+        {values.map((v, i) => (
+          <label key={i} className="choice" data-testid="conflict-value">
+            <div className="row wrap">
+              {canEdit && r.status === "open" && <input type="radio" name={`c-${r.id}`} checked={choice === i} onChange={() => setChoice(i)} />}
+              <strong style={{ fontWeight: 500 }}>{show(v.value)}</strong>
+              {v.sources.map((s) => <SourceChip key={s.assertion_id} filename={s.filename} location={s.location} />)}
+            </div>
+          </label>
+        ))}
+      </div>
+      {canEdit && r.status === "open" && (
+        <div className="row">
+          <button className="btn primary" disabled={busy || choice === null} onClick={() => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision: "approve", value_index: choice }), "Value chosen").then(onDone)}>Use this value</button>
+          <button className="btn" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision: "reject" }), "Left unresolved").then(onDone)}>Dismiss</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Extraction({ r, ws, canEdit, onDone }: { r: Review; ws: string; canEdit: boolean; onDone: () => void }) {
+  const { run, busy } = useAction();
+  return (
+    <div className="stack">
+      <p className="small">{String(r.payload.reason ?? "The extractor flagged this file for a person to check.")}</p>
+      <div className="row">
+        <Link className="btn" to={`/w/${ws}/uploads`}>See the file's timeline</Link>
+        {canEdit && r.status === "open" && <>
+          <button className="btn primary" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision: "approve" }), "Accepted").then(onDone)}>Accept extraction</button>
+          <button className="btn" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision: "reject" }), "Rejected").then(onDone)}>Reject</button>
+        </>}
+      </div>
+    </div>
+  );
+}
+
+export function Reviews() {
+  const { ws = "" } = useParams();
+  const { workspaces } = useSession();
+  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const [status, setStatus] = useState<"open" | "all">("open");
+  const [kind, setKind] = useState<"all" | "duplicate" | "conflict" | "extraction">("all");
+  const state = useApi<{ items: Review[] }>(`/workspaces/${ws}/reviews?status=${status}`, [ws, status]);
+  useOnEvents(state.reload, 1500);
+
+  return (
+    <>
+      <PageHead title="Review queue" sub="Decisions DataGram will not make on its own: possible duplicates, conflicting values and files that need a person to check." />
+      <div className="row between wrap" style={{ marginBottom: 4 }}>
+        <Tabs label="Review kind" value={kind} onChange={setKind} tabs={[
+          { id: "all", label: "All" }, { id: "duplicate", label: "Duplicates" }, { id: "conflict", label: "Conflicts" }, { id: "extraction", label: "Extraction issues" },
+        ]} />
+        <div className="seg" role="group" aria-label="Status">
+          <button aria-pressed={status === "open"} onClick={() => setStatus("open")}>Open</button>
+          <button aria-pressed={status === "all"} onClick={() => setStatus("all")}>All</button>
+        </div>
+      </div>
+      <Async state={state}>
+        {(d) => {
+          const items = d.items.filter((r) => kind === "all" || r.kind === kind);
+          if (!items.length) return <div className="panel"><Empty title={status === "open" ? "Nothing waiting for a decision" : "No review tasks yet"}><p>Possible duplicates and conflicting values show up here as files are processed.</p></Empty></div>;
+          return (
+            <div className="stack">
+              {items.map((r) => (
+                <section key={r.id} className="panel" data-testid="review" data-kind={r.kind} aria-label={r.title}>
+                  <div className="panel-head">
+                    <div className="row wrap">
+                      <Badge tone={r.kind === "duplicate" ? "info" : r.kind === "conflict" ? "warn" : "bad"}>{r.kind}</Badge>
+                      <h3>{r.title}</h3>
+                    </div>
+                    <div className="row"><StatusPill state={r.status} /><span className="xs faint">{when(r.created_at)}</span></div>
+                  </div>
+                  <div className="panel-body">
+                    {r.kind === "duplicate" && <Duplicate r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
+                    {r.kind === "conflict" && <Conflict r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
+                    {r.kind === "extraction" && <Extraction r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
+                    {r.status !== "open" && r.resolution && <p className="xs faint" style={{ marginTop: 8 }}>Resolution: {JSON.stringify(r.resolution)}</p>}
+                  </div>
+                </section>
+              ))}
+            </div>
+          );
+        }}
+      </Async>
+    </>
+  );
+}

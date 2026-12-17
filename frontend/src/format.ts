@@ -1,0 +1,70 @@
+export function bytes(n: number | null | undefined): string {
+  if (n == null) return "–";
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+}
+
+export function num(n: number | null | undefined): string {
+  if (n == null) return "–";
+  return n.toLocaleString();
+}
+
+export function pct(n: number | null | undefined): string {
+  if (n == null) return "–";
+  return `${(n * 100).toFixed(n < 0.1 && n > 0 ? 1 : 0)}%`;
+}
+
+function parse(ts: string): Date {
+  // Server timestamps are UTC; some come without a zone suffix.
+  return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`);
+}
+
+export function when(ts: string | null | undefined): string {
+  if (!ts) return "–";
+  const d = parse(ts);
+  const diff = (Date.now() - d.getTime()) / 1000;
+  if (diff < 45) return "just now";
+  if (diff < 3600) return `${Math.round(diff / 60)} min ago`;
+  if (diff < 86400) return `${Math.round(diff / 3600)} h ago`;
+  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+export function clock(ts: string | null | undefined): string {
+  if (!ts) return "";
+  return parse(ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+export function stamp(ts: string | null | undefined): string {
+  if (!ts) return "–";
+  return parse(ts).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+export function show(v: unknown): string {
+  if (v === null || v === undefined || v === "") return "–";
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
+}
+
+export function title(s: string): string {
+  return s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+export function stateLabel(s: string): string {
+  return title(s.toLowerCase());
+}
+
+// Stable, theme-safe hues per object type so graph nodes and table chips agree.
+const PALETTE = ["#3b7be0", "#14a090", "#c2701b", "#8a5cd6", "#d04a73", "#4f9b2f", "#2c9fc4", "#b8861b", "#6b7d99", "#c0503c"];
+export function typeColor(key: string | null | undefined): string {
+  if (!key) return "#7d8a9d";
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  return PALETTE[h % PALETTE.length];
+}
