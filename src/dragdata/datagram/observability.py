@@ -103,7 +103,12 @@ def ops_metrics(engine: Engine, worker: dict | None = None) -> dict:
 
     def in_last(hours: int, states: set[str]) -> int:
         edge = now - timedelta(hours=hours)
-        return sum(1 for j in recent if j.state in states and (_utc(j.finished_at) or _utc(j.created_at)) >= edge)
+        count = 0
+        for j in recent:
+            ref = _utc(j.finished_at) or _utc(j.created_at)
+            if j.state in states and ref is not None and ref >= edge:
+                count += 1
+        return count
 
     timeline = []
     start = since.replace(minute=since.minute - since.minute % BUCKET_MINUTES, second=0, microsecond=0)
