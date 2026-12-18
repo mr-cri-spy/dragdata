@@ -20,6 +20,7 @@ def test_metrics_need_the_token_and_carry_no_content(dg_with):
     assert r.status_code == 200, r.text
     m = r.json()
     assert m["jobs"]["completed_24h"] == 4 and m["jobs"]["failed_24h"] == 0
+    assert m["database"]["up"] == 1  # numeric, so a Grafana threshold can alert on it
     assert m["totals"]["objects"] > 0 and m["timeline"] and m["stage_seconds_p95"]
     # Aggregates only: no filenames, values, workspace ids or emails.
     for leak in ("customers.csv", "Acme", "C004", ws, "@"):
