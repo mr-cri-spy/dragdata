@@ -87,3 +87,36 @@ def test_sample_packs_download(dg):
     r = dg.client.get("/api/dg/samples/batch1.zip")
     assert r.status_code == 200 and r.content[:2] == b"PK"
     assert TestClient(dg.app).get("/api/dg/samples/batch1.zip").status_code == 401
+
+
+def test_claude_error_falls_back_to_guide_mode_with_reason(dg, monkeypatch):
+    import anthropic
+    import httpx
+
+    from dragdata.datagram import assistant as A
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+
+    def bad(**kw):
+        body = {"type": "error", "error": {"type": "invalid_request_error",
+                                           "message": "Your credit balance is too low."}}
+        raise anthropic.BadRequestError("bad", response=httpx.Response(400, request=req, json=body), body=body)
+
+    plain_calls = []
+
+    def plain(**kw):
+        plain_calls.append(kw)
+        bad(**kw)
+
+    fake = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=bad)),
+                           messages=SimpleNamespace(create=plain))
+    monkeypatch.setattr(A, "_client", lambda key: fake)
+    ws = dg.workspace()
+    dg.client.put(f"/api/dg/workspaces/{ws}/assistant/key", headers=H, json={"api_key": KEY})
+    r = dg.client.post("/api/dg/assistant/chat", headers=H, json={
+        "workspace_id": ws, "page": "uploads", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    # Retried once without the fallback beta, then answered in guide mode with the API's reason.
+    assert len(plain_calls) == 1 and "fallbacks" not in plain_calls[0]
+    assert body["mode"] == "guide" and "credit balance is too low" in body["notice"]
+    assert KEY not in r.text

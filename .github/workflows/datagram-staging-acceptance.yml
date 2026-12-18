@@ -32,14 +32,17 @@ jobs:
       DG_PASSWORD: ${{ secrets.DATAGRAM_STAGING_PASSWORD }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: pip
-      - name: Wait until staging serves this commit
+      - name: Wait until staging serves this commit (or a later one on this branch)
         run: |
+          git fetch --quiet origin "${GITHUB_REF_NAME}" || true
           python - <<'PY'
-          import json, os, time, urllib.request
+          import json, os, subprocess, time, urllib.request
           url = os.environ["HOST"] + "/health"
           want = os.environ["EXPECTED_COMMIT"]
           deadline = time.time() + 20 * 60
@@ -49,7 +52,18 @@ jobs:
                       body = json.load(r)
                   got = str((body.get("build") or {}).get("commit", ""))
                   print(f"health={body.get('status')} mode={body.get('mode')} commit={got[:12]}")
-                  if body.get("status") == "ok" and body.get("mode") == "datagram" and got == want:
+                  def contains(commit):
+                      return subprocess.run(["git", "merge-base", "--is-ancestor", want, commit],
+                                            capture_output=True).returncode == 0
+                  newer = False
+                  if got and got != want:
+                      newer = contains(got)
+                      if not newer and subprocess.run(["git", "cat-file", "-e", got + "^{commit}"],
+                                                      capture_output=True).returncode != 0:
+                          subprocess.run(["git", "fetch", "--quiet", "origin", os.environ["GITHUB_REF_NAME"]])
+                          newer = contains(got)
+                  if body.get("status") == "ok" and body.get("mode") == "datagram" and (got == want or newer):
+                      print(f"staging serves {got}" + (" (a later commit that contains this one)" if newer else ""))
                       break
               except Exception as exc:  # cold start or deploy in progress
                   print(f"waiting: {exc}")

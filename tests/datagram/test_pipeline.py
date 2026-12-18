@@ -46,6 +46,11 @@ def test_brief_example_cross_file_entity_resolution(dg):
     assert product["title"] == "Fixed Deposit ABC" and product["stub"] is True  # known only by reference
     path = dg.client.get(f"/api/dg/workspaces/{ws}/graph/path", params={"source": acct["id"], "target": product["id"]}).json()
     assert path["found"] and [n["type"] for n in path["nodes"]] == ["Account", "Transaction", "Product"]
+    # every hop is explained from stored evidence: which file, which row, which column
+    assert len(path["steps"]) == 2
+    first = path["steps"][0]["proofs"][0]
+    assert first["file"] == "transactions.csv" and first["column"] and first["where"].startswith("line ")
+    assert "transactions.csv" in first["text"] and "points to" in first["text"]
 
 
 def test_demo_batches_ontology_links_conflicts_and_duplicates(dg):
@@ -143,6 +148,13 @@ def test_merge_and_undo_are_reversible(dg):
     merged = dg.client.get(f"/api/dg/workspaces/{ws}/objects/{survivor}").json()
     assert merged["merged_from"][0]["id"] == other
     assert {f["filename"] for f in merged["source_files"]} >= {"customers.csv", "customers_update.csv"}
+    # The person chose the survivor: it keeps its own name and key, and the merged identity's
+    # name and key are kept as history rather than raised as new conflicts.
+    assert merged["object"]["title"] == "Acme Corporation"
+    assert merged["object"]["properties"]["customerId"] == "C004"
+    open_tasks = dg.client.get(f"/api/dg/workspaces/{ws}/reviews").json()["items"]
+    assert not [t for t in open_tasks if t["kind"] == "conflict" and t["payload"].get("object_id") == survivor
+                and t["payload"]["property"] in ("customerId", "name")]
     # New evidence for the merged identity lands on the survivor.
     dg.upload(ws, [("acme_extra.csv", b"Customer_ID,Name,Tier\nC022,Acme Corp.,Gold\n")])
     assert dg.client.get(f"/api/dg/workspaces/{ws}/objects/{survivor}").json()["object"]["properties"]["tier"] == "Gold"
@@ -150,6 +162,8 @@ def test_merge_and_undo_are_reversible(dg):
     assert dg.client.post(f"/api/dg/workspaces/{ws}/merges/{mid}/undo", headers=H).status_code == 200
     restored = dg.client.get(f"/api/dg/workspaces/{ws}/objects/{other}").json()
     assert restored["object"]["status"] == "active"
+    reopened = dg.client.get(f"/api/dg/workspaces/{ws}/reviews").json()["items"]
+    assert any(t["id"] == task["id"] for t in reopened)  # the duplicate question is back in the queue
     assert len(dg.client.get(f"/api/dg/workspaces/{ws}/objects/{survivor}").json()["links"]) == links_before
 
 

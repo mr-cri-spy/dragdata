@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import hashlib
+import hmac
 import io
 import json
 import re
@@ -265,6 +266,21 @@ def build_router(rt: Runtime) -> APIRouter:
                            "max_rows_per_file": settings.max_rows_per_file,
                            "max_files_per_request": settings.max_files_per_request},
                 "formats": FORMATS}
+
+    @router.get("/system/metrics", include_in_schema=False)
+    def system_metrics(request: Request) -> dict:
+        """Aggregate, content-free operational metrics for an external monitor.
+
+        Off unless DATAGRAM_METRICS_TOKEN is set; then only a matching bearer token is accepted.
+        """
+        expected = settings.metrics_token
+        given = request.headers.get("authorization", "")
+        if not expected or len(expected) < 24:
+            raise HTTPException(404, "Not found")
+        if not hmac.compare_digest(given.encode(), f"Bearer {expected}".encode()):
+            raise HTTPException(401, "A valid metrics token is required")
+        from .observability import ops_metrics
+        return ops_metrics(engine, rt.worker.status() if rt.worker else None)
 
     # ---------------------------------------------------------------- workspaces
     @router.get("/workspaces")

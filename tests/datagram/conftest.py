@@ -122,3 +122,18 @@ def dg(tmp_path):
     d.login()
     yield d
     d.rt.engine.dispose()
+
+
+@pytest.fixture
+def dg_with(tmp_path):
+    """A DataGram instance with settings overrides, e.g. dg_with(metrics_token=...)."""
+    made = []
+
+    def make(**overrides):
+        d = DG(tmp_path, **overrides)
+        d.login()
+        made.append(d)
+        return d
+    yield make
+    for d in made:
+        d.rt.engine.dispose()
