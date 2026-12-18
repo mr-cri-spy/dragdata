@@ -132,6 +132,8 @@ def _where(loc: dict | None) -> str:
         parts.append(f"row {loc['row']}")
     if loc.get("line") is not None:
         parts.append(f"line {loc['line']}")
+    if loc.get("path"):
+        parts.append(f"at {loc['path']}")
     if loc.get("paragraph") is not None:
         parts.append(f"paragraph {loc['paragraph']}")
     return ", ".join(parts)
@@ -159,7 +161,7 @@ def explain_hops(conn: Connection, ws: str, nodes: list[dict], hops: list, ltype
             else:
                 col = ev.get("column")
                 text = (f"{fname}{', ' + where if where else ''}: the {col} column of {src.get('title', 'this record')}"
-                        f" holds {tgt.get('key') or tgt.get('title', 'the key')}") if col else f"{fname} {where}".strip()
+                        f" points to {tgt.get('title') or tgt.get('key') or 'it'}") if col else f"{fname} {where}".strip()
             proofs.append({"file": fname, "where": where, "column": ev.get("column"), "matched": ev.get("matched"),
                            "snippet": (ev.get("snippet") or "")[:240] or None, "text": text})
         steps.append({"from": a.get("title"), "to": b.get("title"), "link": lt.get("name") or lt.get("via_property"),
