@@ -46,6 +46,11 @@ def test_brief_example_cross_file_entity_resolution(dg):
     assert product["title"] == "Fixed Deposit ABC" and product["stub"] is True  # known only by reference
     path = dg.client.get(f"/api/dg/workspaces/{ws}/graph/path", params={"source": acct["id"], "target": product["id"]}).json()
     assert path["found"] and [n["type"] for n in path["nodes"]] == ["Account", "Transaction", "Product"]
+    # every hop is explained from stored evidence: which file, which row, which column
+    assert len(path["steps"]) == 2
+    first = path["steps"][0]["proofs"][0]
+    assert first["file"] == "transactions.csv" and first["column"] and first["where"].startswith("line ")
+    assert "transactions.csv" in first["text"] and "1001" in first["text"]
 
 
 def test_demo_batches_ontology_links_conflicts_and_duplicates(dg):

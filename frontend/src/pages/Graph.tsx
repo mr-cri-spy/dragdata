@@ -8,6 +8,11 @@ import { Badge, ErrorBox, Loading, TypeChip, useApi, useToast } from "../compone
 import { num, show, typeColor } from "../format";
 import { useOnEvents } from "../state";
 
+interface PathStep {
+  from: string; to: string; link: string; evidence_count: number;
+  proofs: { file: string; where: string; column: string | null; matched: string | null; snippet: string | null; text: string }[];
+}
+interface PathInfo { summary: string; steps: PathStep[] }
 interface GraphData { nodes: NodeView[]; edges: EdgeView[]; total_objects: number; truncated: boolean; types: { id: string; name: string }[] }
 export function conflictCount(c: unknown): number {
   return Array.isArray(c) ? c.length : Number(c) || 0;
@@ -75,7 +80,7 @@ export function GraphPage() {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<{ kind: "node"; id: string } | { kind: "edge"; data: Record<string, unknown> } | null>(null);
   const [pathStart, setPathStart] = useState<{ id: string; label: string } | null>(null);
-  const [pathInfo, setPathInfo] = useState<string | null>(null);
+  const [pathInfo, setPathInfo] = useState<PathInfo | null>(null);
   const [counts, setCounts] = useState({ nodes: 0, edges: 0 });
   const box = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
@@ -193,11 +198,11 @@ export function GraphPage() {
   const findPath = async (targetId: string) => {
     if (!pathStart || !cy.current) return;
     try {
-      const r = await get<{ found: boolean; nodes: NodeView[]; edges: EdgeView[] }>(`/workspaces/${ws}/graph/path${qs({ source: pathStart.id, target: targetId })}`);
+      const r = await get<{ found: boolean; nodes: NodeView[]; edges: EdgeView[]; steps?: PathStep[] }>(`/workspaces/${ws}/graph/path${qs({ source: pathStart.id, target: targetId })}`);
       const c = cy.current;
       c.elements().removeClass("path dim");
       if (!r.found) {
-        setPathInfo("No path connects these two objects.");
+        setPathInfo({ summary: "No path connects these two objects.", steps: [] });
         return;
       }
       const existing = new Set(c.elements().map((e) => e.id()));
@@ -205,7 +210,7 @@ export function GraphPage() {
       const ids = new Set([...r.nodes.map((n) => n.id), ...r.edges.map((e) => e.id)]);
       c.elements().forEach((el) => { if (ids.has(el.id())) el.addClass("path"); else el.addClass("dim"); });
       c.animate({ fit: { eles: c.elements(".path"), padding: 60 } }, { duration: 200 });
-      setPathInfo(`Path of ${r.edges.length} hop${r.edges.length === 1 ? "" : "s"}: ${r.nodes.map((n) => n.title).join(" to ")}`);
+      setPathInfo({ summary: `${r.edges.length} hop${r.edges.length === 1 ? "" : "s"} from ${r.nodes[0]?.title} to ${r.nodes[r.nodes.length - 1]?.title}. Here is why each link exists.`, steps: r.steps ?? [] });
       refreshCounts();
     } catch (e) {
       toast((e as Error).message, true);
@@ -286,7 +291,7 @@ export function GraphPage() {
           <Inspector
             ws={ws} selected={selected} pathStart={pathStart} pathInfo={pathInfo}
             onExpand={(id) => expand(id)}
-            onPathStart={(id, label) => { setPathStart({ id, label }); setPathInfo(`Start: ${label}. Now select a target object.`); }}
+            onPathStart={(id, label) => { setPathStart({ id, label }); setPathInfo({ summary: `Start: ${label}. Now select a target object.`, steps: [] }); }}
             onPathTo={findPath}
           />
         </aside>
@@ -297,7 +302,7 @@ export function GraphPage() {
 
 function Inspector({ ws, selected, pathStart, pathInfo, onExpand, onPathStart, onPathTo }: {
   ws: string; selected: { kind: "node"; id: string } | { kind: "edge"; data: Record<string, unknown> } | null;
-  pathStart: { id: string; label: string } | null; pathInfo: string | null;
+  pathStart: { id: string; label: string } | null; pathInfo: PathInfo | null;
   onExpand: (id: string) => void; onPathStart: (id: string, label: string) => void; onPathTo: (id: string) => void;
 }) {
   const nodeId = selected?.kind === "node" ? selected.id : null;
@@ -305,7 +310,7 @@ function Inspector({ ws, selected, pathStart, pathInfo, onExpand, onPathStart, o
   return (
     <>
       <div className="panel-head"><h2>Inspector</h2></div>
-      {pathInfo && <div className="panel-body" style={{ borderBottom: "1px solid var(--line)" }}><p className="small"><Route size={13} /> {pathInfo}</p></div>}
+      {pathInfo && <PathExplanation info={pathInfo} />}
       {!selected && (
         <div className="panel-body">
           <p className="small muted">Select a node or link. Double-click a node to load its neighbours. Turn types on and off in the legend.</p>
@@ -353,5 +358,31 @@ function Inspector({ ws, selected, pathStart, pathInfo, onExpand, onPathStart, o
         )
       )}
     </>
+  );
+}
+
+function PathExplanation({ info }: { info: PathInfo }) {
+  return (
+    <div className="panel-body path-why" style={{ borderBottom: "1px solid var(--line)" }}>
+      <p className="small"><Route size={13} /> {info.summary}</p>
+      {info.steps.length > 0 && (
+        <ol className="path-steps" data-testid="path-steps">
+          {info.steps.map((s, i) => (
+            <li key={i}>
+              <div className="small"><strong>{s.from}</strong> <span className="muted">{s.link}</span> <strong>{s.to}</strong></div>
+              {s.proofs.map((p, j) => (
+                <div key={j} className="xs path-proof">
+                  {p.text}
+                  {p.snippet && <blockquote className="xs muted">{p.snippet}</blockquote>}
+                </div>
+              ))}
+              {s.evidence_count > s.proofs.length && (
+                <div className="xs faint">and {s.evidence_count - s.proofs.length} more source record(s)</div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
