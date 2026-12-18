@@ -292,6 +292,9 @@ def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
     conn.execute(T.objects.update().where(T.objects.c.id == m.merged_id).values(status="active", merged_into=None,
                                                                                updated_at=T.now()))
     conn.execute(T.merges.update().where(T.merges.c.id == merge_id).values(undone_at=T.now()))
+    if m.review_task_id:  # the duplicate question is open again, so it goes back to the queue
+        conn.execute(T.review_tasks.update().where(T.review_tasks.c.id == m.review_task_id)
+                     .values(status="open", resolved_at=None, resolution=None))
     recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone")
     return {"merge_id": merge_id, "restored": m.merged_id}
 

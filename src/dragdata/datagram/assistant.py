@@ -216,6 +216,14 @@ class Throttle:
             return True
 
 
+def _api_message(exc) -> str:
+    """The API's own error text (never includes the key), trimmed for display."""
+    body = getattr(exc, "body", None)
+    err = body.get("error") if isinstance(body, dict) else None
+    msg = err.get("message") if isinstance(err, dict) else None
+    return str(msg or getattr(exc, "message", "") or "unknown error")[:200]
+
+
 def _client(api_key: str):
     import anthropic
     return anthropic.Anthropic(api_key=api_key, timeout=45.0, max_retries=1)
@@ -246,23 +254,34 @@ def chat(conn, settings: Settings, ws: str | None, messages: list[dict], page: s
     else:
         context.append("The user did not share workspace details for this message; do not guess them.")
     import anthropic
+    request = dict(
+        model=settings.assistant_model,
+        max_tokens=2000,
+        system=[{"type": "text", "text": PRODUCT_BRIEF, "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": "\n\n".join(context)}],
+        output_config={"effort": "low"},
+        messages=turns,
+    )
+    client = _client(api_key)
     try:
-        resp = _client(api_key).beta.messages.create(
-            model=settings.assistant_model,
-            max_tokens=2000,
-            system=[{"type": "text", "text": PRODUCT_BRIEF, "cache_control": {"type": "ephemeral"}},
-                    {"type": "text", "text": "\n\n".join(context)}],
-            output_config={"effort": "low"},
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            messages=turns,
-        )
+        try:
+            resp = client.beta.messages.create(**request, betas=["server-side-fallback-2026-07-01"],
+                                               fallbacks="default")
+        except anthropic.BadRequestError as exc:
+            # Some accounts cannot use the fallback beta; the plain request is still valid.
+            log.warning("assistant: Claude rejected the fallback request (%s); retrying without it",
+                        _api_message(exc))
+            resp = client.messages.create(**request)
     except anthropic.AuthenticationError as exc:
         raise AssistantError("The Anthropic key was rejected. A workspace owner can replace it in Settings.") from exc
     except anthropic.RateLimitError as exc:
         raise AssistantError("Claude is rate limited right now; try again in a minute.") from exc
     except anthropic.APIStatusError as exc:
-        raise AssistantError(f"Claude returned an error ({exc.status_code}).") from exc
+        reason = _api_message(exc)
+        log.warning("assistant: Claude returned %s: %s", exc.status_code, reason)
+        # Keep Pip useful: answer in guide mode and say plainly why Claude was not used.
+        return {"mode": "guide", "reply": (tips[0]["text"] if tips else ""), "tips": tips, "shared": [],
+                "notice": f"Claude was not available ({exc.status_code}: {reason}). Pip answered in guide mode."}
     except anthropic.APIConnectionError as exc:
         raise AssistantError("Could not reach Claude from the server.") from exc
     if resp.stop_reason == "refusal":
