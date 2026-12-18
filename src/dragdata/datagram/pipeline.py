@@ -508,6 +508,18 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
         rows = conn.execute(sa.select(T.assertions).where(T.assertions.c.object_id.in_(chunk),
                                                           T.assertions.c.active.is_(True))
                             .order_by(T.assertions.c.created_at, T.assertions.c.id)).mappings().all()
+        # Values that arrived through a person's merge decision are history for the survivor: its own
+        # sources keep the displayed value, and identity aliases (key, title) are not raised as conflicts.
+        merged_in: set[str] = set()
+        for undo in conn.execute(sa.select(T.merges.c.undo).where(T.merges.c.survivor_id.in_(chunk),
+                                                                  T.merges.c.undone_at.is_(None))).scalars():
+            merged_in.update((undo or {}).get("assertions", []))
+        rows = sorted(rows, key=lambda r: r["id"] not in merged_in)
+        open_conflicts: dict[str, list] = defaultdict(list)
+        for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
+                T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "conflict",
+                T.review_tasks.c.status == "open")).all():
+            open_conflicts[str((task.payload or {}).get("object_id"))].append(task)
         by_obj: dict[str, list] = defaultdict(list)
         for r in rows:
             by_obj[r["object_id"]].append(r)
@@ -527,8 +539,14 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                 vkey = json.dumps(a["value"], sort_keys=True)
                 values[a["property"]][vkey].append({"file_id": a["file_id"], "filename": names.get(a["file_id"]),
                                                     "location": a["location"], "assertion_id": a["id"]})
+            tprops = conn.execute(sa.select(T.object_types.c.key_property, T.object_types.c.title_property)
+                                  .where(T.object_types.c.id == obj.object_type_id)).first()
+            identity = {"name", *(p for p in (tprops or ()) if p)}
             conflicts = []
             for prop, variants in values.items():
+                if prop in identity and merged_in:
+                    variants = {v: s for v, s in variants.items()
+                                if not all(x["assertion_id"] in merged_in for x in s)}
                 if len(variants) > 1:
                     conflicts.append({"property": prop, "values": [
                         {"value": json.loads(v), "sources": srcs[:5]} for v, srcs in variants.items()]})
@@ -553,6 +571,12 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                         properties=jsonable(props), changed=jsonable(changed), job_id=job_id, reason=reason,
                         created_at=T.now()))
                 stats["objects_updated"] += 1
+            live = {c["property"] for c in conflicts}
+            for task in open_conflicts.get(oid, []):
+                if (task.payload or {}).get("property") not in live:
+                    conn.execute(T.review_tasks.update().where(T.review_tasks.c.id == task.id).values(
+                        status="superseded", resolved_at=T.now(),
+                        resolution=jsonable({"reason": f"no longer conflicting after {reason}"})))
             for c in conflicts:
                 fp = f"conflict:{oid}:{c['property']}:{_h(json.dumps(c['values'], sort_keys=True, default=str), n=12)}"
                 if _open_task(conn, ws, "conflict", fp, f"Conflicting {c['property']} for {title}",

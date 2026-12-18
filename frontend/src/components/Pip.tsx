@@ -103,10 +103,11 @@ export function Pip({ ws, refresh = 0 }: { ws?: string; refresh?: number }) {
     setBusy(true);
     setErr(null);
     try {
-      const r = await post<{ mode: string; reply: string; tips: Tip[]; shared: string[] }>("/assistant/chat", {
+      const r = await post<{ mode: string; reply: string; tips: Tip[]; shared: string[]; notice?: string }>("/assistant/chat", {
         workspace_id: ws ?? null, page, messages: next.slice(-20), share_summary: status?.mode === "claude" && share,
       });
       setMsgs([...next, { role: "assistant", content: r.reply }]);
+      setErr(r.notice ?? null);
       if (r.tips?.length && status) setStatus({ ...status, tips: r.tips });
     } catch (e2) {
       setErr((e2 as Error).message);

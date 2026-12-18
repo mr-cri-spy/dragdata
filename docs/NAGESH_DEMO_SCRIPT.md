@@ -32,7 +32,7 @@ explainable graph in minutes, with a human in control of every uncertain decisio
 ## 4. One graph across all files (3 minutes)
 
 - **Graph:** search *Acme*, then Focus. Acme Corporation is connected to its orders (from Excel), its order lines and products (from JSON), and the service agreement PDF, which mentions Acme, so DataGram linked the document to it.
-- Click the customer: the **Inspector** lists the source files behind its values, and the service agreement appears as a linked document. Open **Lineage**: each value traces back to its file and row (for example city → `customers.csv` → mapping → property). "Every value is traceable."
+- Click the customer: the **Inspector** lists the source files behind its values (customers.csv and orders.xlsx after batch 1; 4 files once batch 2 is in), and the service agreement appears as a linked document. Open **Lineage**: each value traces back to its file and row (for example city → `customers.csv` → mapping → property). "Every value is traceable."
 - **Path from here** on Acme Corporation, then pick a product such as *Premium Support*: the shortest chain is highlighted. Because the service agreement mentions both, the shortest path usually runs through that document; a product the PDF does not mention shows the route through orders and order lines.
 
 ## 5. Incremental update, conflicts and duplicates (3 minutes)
