@@ -22,7 +22,7 @@ Start with the [six-workstream audit](docs/AUDIT_2026-12-15_SIX_WORKSTREAMS.md) 
 - **Sources checked against the IRS PDFs.** Schedules A, B, 2, 3 and 8812 and the Form 1040 instructions were read on 2026-12-15; [source verification](docs/SOURCE_VERIFICATION_2026-12-15.md) lists each file's SHA-256 and the lines checked. No formula has had qualified tax-professional review.
 
 - **IRS-wide ontology and agent architecture evaluation.** Research-backed source/authority model, bitemporal ontology, safe agent workflow, vendor-neutral platform strategy and reproducible multi-LLM review protocol. See [the architecture evaluation](docs/IRS_ONTOLOGY_MULTI_LLM_EVALUATION.md).
-- **Portable OKF knowledge bundle.** The versioned JSON interchange layer preserves temporal node/edge versions, provenance, rule references and graph properties with canonical serialization, SHA-256 integrity validation and round-trip import. It carries metadata only; no source-document bytes or taxpayer documents. The Draft 2020-12 schema is packaged at `src/dragdata/schemas/okf-bundle-0.3.0.schema.json`. See [OKF bundle v0.3](docs/OKF_BUNDLE_V0.3.md).
+- **Portable DataGram knowledge bundle (formerly "OKF bundle"; not Google's Markdown OKF).** The versioned JSON interchange layer preserves temporal node/edge versions, provenance, rule references and graph properties with canonical serialization, SHA-256 integrity validation and round-trip import. It carries metadata only; no source-document bytes or taxpayer documents. The Draft 2020-12 schema is packaged at `src/dragdata/schemas/okf-bundle-0.3.0.schema.json`. See [knowledge bundle v0.3](docs/OKF_BUNDLE_V0.3.md).
 
 ## v0.2 highlights
 

@@ -1,4 +1,12 @@
-# DragData OKF portable knowledge bundle v0.3
+# DataGram knowledge bundle v0.3 (formerly "OKF bundle")
+
+> **Name change.** This JSON envelope was called the "OKF bundle". It is **not** the Open Knowledge
+> Format (OKF), which is a directory of Markdown files with YAML front matter. To avoid confusion it is
+> now called the **DataGram knowledge bundle**. Nothing about the format changed: the identifier
+> `org.dragdata.okf-bundle`, version `0.3.0`, the JSON Schema file name and the module
+> `dragdata.okf_bundle` stay the same for compatibility. A real OKF v0.3 export of a DataGram workspace
+> is available from `GET /api/dg/workspaces/{ws}/ontology/export?format=okf` (see
+> `docs/DATAGRAM_SEMANTIC_EXPORTS_AND_MCP.md`).
 
 ## Purpose
 
