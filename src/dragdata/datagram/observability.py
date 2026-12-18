@@ -122,7 +122,7 @@ def ops_metrics(engine: Engine, worker: dict | None = None) -> dict:
     return {
         "generated_at": now.isoformat(),
         "uptime_seconds": round(time.time() - STARTED),
-        "database": {"ok": True, "latency_ms": db_ms},
+        "database": {"ok": True, "up": 1, "latency_ms": db_ms},
         "worker": {"alive": bool((worker or {}).get("alive")), **{k: v for k, v in (worker or {}).items()
                                                                    if isinstance(v, (int, float, bool))}},
         "totals": totals,
