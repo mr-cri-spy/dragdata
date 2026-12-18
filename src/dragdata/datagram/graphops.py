@@ -113,8 +113,58 @@ def shortest_path(conn: Connection, ws: str, src: str, dst: str, max_edges: int 
     objs = {o.id: o for o in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(path)))}
     edge_ids = [g.edges[a, b]["id"] for a, b in zip(path, path[1:])]
     edges = {e.id: e for e in conn.execute(sa.select(T.links).where(T.links.c.id.in_(edge_ids)))}
-    return {"found": True, "nodes": [node_view(objs[p], types) for p in path],
-            "edges": [edge_view(edges[i], ltypes) for i in edge_ids]}
+    nodes = [node_view(objs[p], types) for p in path]
+    hops = [edges[i] for i in edge_ids]
+    return {"found": True, "nodes": nodes, "edges": [edge_view(e, ltypes) for e in hops],
+            "steps": explain_hops(conn, ws, nodes, hops, ltypes)}
+
+
+def _where(loc: dict | None) -> str:
+    loc = loc or {}
+    parts = []
+    if loc.get("sheet"):
+        parts.append(f"sheet {loc['sheet']}")
+    if loc.get("table") is not None:
+        parts.append(f"table {loc['table']}")
+    if loc.get("page") is not None:
+        parts.append(f"page {loc['page']}")
+    if loc.get("row") is not None:
+        parts.append(f"row {loc['row']}")
+    if loc.get("line") is not None:
+        parts.append(f"line {loc['line']}")
+    if loc.get("paragraph") is not None:
+        parts.append(f"paragraph {loc['paragraph']}")
+    return ", ".join(parts)
+
+
+def explain_hops(conn: Connection, ws: str, nodes: list[dict], hops: list, ltypes: dict) -> list[dict]:
+    """Why each hop of a path exists, in plain words, from the link's stored evidence.
+
+    Deterministic: no model is involved, so the explanation is exactly what the data says."""
+    file_ids = {ev.get("file_id") for lk in hops for ev in (lk.evidence or []) if ev.get("file_id")}
+    names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename)
+                              .where(T.files.c.workspace_id == ws, T.files.c.id.in_(file_ids))).all()) if file_ids else {}
+    by_id = {n["id"]: n for n in nodes}
+    steps = []
+    for a, lk in zip(nodes, hops):
+        b = by_id.get(lk.target_id if lk.source_id == a["id"] else lk.source_id, {})
+        src, tgt = by_id.get(lk.source_id, {}), by_id.get(lk.target_id, {})
+        lt = ltypes.get(lk.link_type_id, {})
+        proofs = []
+        for ev in (lk.evidence or [])[:3]:
+            fname = names.get(ev.get("file_id")) or (ev.get("location") or {}).get("file") or "an uploaded file"
+            where = _where(ev.get("location"))
+            if ev.get("matched"):
+                text = f"{fname}{' (' + where + ')' if where else ''} mentions \u201c{ev['matched']}\u201d"
+            else:
+                col = ev.get("column")
+                text = (f"{fname}{', ' + where if where else ''}: the {col} column of {src.get('title', 'this record')}"
+                        f" holds {tgt.get('key') or tgt.get('title', 'the key')}") if col else f"{fname} {where}".strip()
+            proofs.append({"file": fname, "where": where, "column": ev.get("column"), "matched": ev.get("matched"),
+                           "snippet": (ev.get("snippet") or "")[:240] or None, "text": text})
+        steps.append({"from": a.get("title"), "to": b.get("title"), "link": lt.get("name") or lt.get("via_property"),
+                      "evidence_count": len(lk.evidence or []), "proofs": proofs})
+    return steps
 
 
 def graph_stats(conn: Connection, ws: str) -> dict:

@@ -435,3 +435,10 @@ dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 600px) { .pip { right: 10px; bottom: 10px; } .pip-bubble { max-width: 230px; } }
 
 .clamp-3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Explainable path: one entry per hop, each with the rows that prove it */
+ol.path-steps { list-style: none; margin: 10px 0 0; padding: 0 0 0 14px; border-left: 2px solid var(--accent); display: grid; gap: 10px; }
+ol.path-steps > li { position: relative; }
+ol.path-steps > li::before { content: ""; position: absolute; left: -20px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.path-proof { margin-top: 3px; color: var(--text-2); overflow-wrap: anywhere; }
+.path-proof blockquote { margin: 3px 0 0; padding-left: 8px; border-left: 2px solid var(--line); }
