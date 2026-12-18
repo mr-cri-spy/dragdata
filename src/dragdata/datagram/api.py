@@ -1051,6 +1051,23 @@ def build_router(rt: Runtime) -> APIRouter:
         return Response(body, media_type=media, headers={
             "content-disposition": f'attachment; filename="datagram-{ws}.{"graphml" if format == "graphml" else "json"}"'})
 
+    @router.get("/workspaces/{ws}/ontology/export")
+    def ontology_export(ws: str, format: Literal["ttl", "okf"] = "ttl", instances: bool = False,
+                        user: dict = Depends(current_user)) -> Response:
+        """Open-standard projections: OWL + SHACL as Turtle (optionally with instances), or an OKF bundle."""
+        from . import semantic_export as SX
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user)
+            if format == "okf":
+                body: str | bytes = SX.okf_zip(SX.okf_bundle(conn, ws))
+                media, ext = "application/zip", "okf.zip"
+            else:
+                body = SX.ontology_turtle(conn, ws, instances=instances)
+                media, ext = "text/turtle", "ttl"
+            audit(conn, ws, user, "ontology.exported", ws, {"format": format, "instances": instances})
+        return Response(body, media_type=media,
+                        headers={"content-disposition": f'attachment; filename="datagram-{ws}.{ext}"'})
+
     # ---------------------------------------------------------------- review queue
     @router.get("/workspaces/{ws}/reviews")
     def reviews(ws: str, status: str = "open", user: dict = Depends(current_user)) -> dict:
