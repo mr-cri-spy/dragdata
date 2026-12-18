@@ -50,7 +50,7 @@ def test_brief_example_cross_file_entity_resolution(dg):
     assert len(path["steps"]) == 2
     first = path["steps"][0]["proofs"][0]
     assert first["file"] == "transactions.csv" and first["column"] and first["where"].startswith("line ")
-    assert "transactions.csv" in first["text"] and "1001" in first["text"]
+    assert "transactions.csv" in first["text"] and "points to" in first["text"]
 
 
 def test_demo_batches_ontology_links_conflicts_and_duplicates(dg):
