@@ -19,6 +19,7 @@ def test_sample_scenario_detects_all_six_exception_classes():
         "unmatched_payment",
     }
     assert all(0 <= case["priority_score"] <= 100 for case in cases)
+    assert any(case["priority"] == "high" for case in cases)
     assert all(case["evidence"] for case in cases)
     assert all(set(case["score_factors"]) == {"value", "age", "exception_risk", "evidence"} for case in cases)
 
