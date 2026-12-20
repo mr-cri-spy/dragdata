@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from xml.etree.ElementTree import Element
 
 from defusedxml import ElementTree as ET
 
@@ -17,11 +18,11 @@ class TallyXmlError(ValueError):
     """Raised when an XML file is not a usable TallyPrime voucher export."""
 
 
-def _tag(element: ET.Element) -> str:
+def _tag(element: Element) -> str:
     return str(element.tag).rsplit("}", 1)[-1].upper()
 
 
-def _direct_text(element: ET.Element, names: set[str]) -> str:
+def _direct_text(element: Element, names: set[str]) -> str:
     for child in list(element):
         if _tag(child) in names and child.text:
             value = child.text.strip()
@@ -30,7 +31,7 @@ def _direct_text(element: ET.Element, names: set[str]) -> str:
     return ""
 
 
-def _text(element: ET.Element, *names: str) -> str:
+def _text(element: Element, *names: str) -> str:
     wanted = {name.upper() for name in names}
     direct = _direct_text(element, wanted)
     if direct:
@@ -70,11 +71,11 @@ def _iso_date(value: str) -> str:
         return ""
 
 
-def _voucher_type(voucher: ET.Element) -> str:
+def _voucher_type(voucher: Element) -> str:
     return (_text(voucher, "VOUCHERTYPENAME") or voucher.attrib.get("VCHTYPE", "")).strip()
 
 
-def _ledger_entries(voucher: ET.Element) -> list[ET.Element]:
+def _ledger_entries(voucher: Element) -> list[Element]:
     # Tally exports use one of these list names depending on the export shape.
     return [
         child for child in list(voucher)
@@ -82,7 +83,7 @@ def _ledger_entries(voucher: ET.Element) -> list[ET.Element]:
     ]
 
 
-def _party_name(voucher: ET.Element, entries: list[ET.Element]) -> str:
+def _party_name(voucher: Element, entries: list[Element]) -> str:
     party = _text(voucher, "PARTYLEDGERNAME", "PARTYNAME", "BASICBUYERNAME")
     if party:
         return party
@@ -94,7 +95,7 @@ def _party_name(voucher: ET.Element, entries: list[ET.Element]) -> str:
     return ""
 
 
-def _party_entries(party: str, entries: list[ET.Element]) -> list[ET.Element]:
+def _party_entries(party: str, entries: list[Element]) -> list[Element]:
     matched = [
         entry for entry in entries
         if _text(entry, "ISPARTYLEDGER").casefold() in {"yes", "true", "1"}
@@ -103,7 +104,7 @@ def _party_entries(party: str, entries: list[ET.Element]) -> list[ET.Element]:
     return matched
 
 
-def _voucher_amount(voucher: ET.Element, party_entries: list[ET.Element]) -> Decimal:
+def _voucher_amount(voucher: Element, party_entries: list[Element]) -> Decimal:
     amounts = [_decimal(_text(entry, "AMOUNT")) for entry in party_entries]
     total = sum(amounts, Decimal("0"))
     if total:
@@ -123,7 +124,7 @@ def _voucher_amount(voucher: ET.Element, party_entries: list[ET.Element]) -> Dec
     return abs(sum(inventory_amounts, Decimal("0")))
 
 
-def _identity(voucher: ET.Element, voucher_type: str, number: str, day: str, index: int) -> str:
+def _identity(voucher: Element, voucher_type: str, number: str, day: str, index: int) -> str:
     stable = _text(voucher, "GUID", "MASTERID", "ALTERID")
     if stable:
         return stable[:120]
@@ -132,7 +133,7 @@ def _identity(voucher: ET.Element, voucher_type: str, number: str, day: str, ind
 
 
 def _voucher_rows(
-    vouchers: list[ET.Element], max_rows: int
+    vouchers: list[Element], max_rows: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     invoice_rows: list[dict[str, Any]] = []
     order_rows: list[dict[str, Any]] = []
@@ -198,7 +199,7 @@ def _voucher_rows(
             if amount <= 0:
                 skipped_unmapped += 1
                 continue
-            allocations: list[ET.Element] = []
+            allocations: list[Element] = []
             for entry in party_entries:
                 allocations.extend(
                     child for child in entry.iter()
