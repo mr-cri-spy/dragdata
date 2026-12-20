@@ -8,6 +8,7 @@ type RecordType = "order" | "delivery" | "invoice" | "payment";
 interface ExtractedTable {
   name: string;
   part: string;
+  record_type_hint?: RecordType;
   columns: string[];
   row_count: number;
   rows: Record<string, unknown>[];
@@ -59,7 +60,7 @@ const FIELDS: Record<RecordType, FieldSpec[]> = {
     { key: "pod_ref", label: "Proof-of-delivery reference", required: true, aliases: ["pod", "pod ref", "pod number", "proof of delivery", "acknowledgement no", "customer acknowledgement"] },
   ],
   invoice: [
-    { key: "external_id", label: "Unique source row ID (optional)", aliases: ["record id", "document id", "row id", "source row id", "internal id"] },
+    { key: "external_id", label: "Unique source row ID (optional)", aliases: ["record id", "document id", "row id", "source row id", "internal id", "tally voucher id"] },
     { key: "invoice_number", label: "Invoice number", required: true, aliases: ["invoice number", "invoice no", "invoice #", "bill number", "bill no", "tax invoice number", "document number"] },
     { key: "order_ref", label: "Sales order reference", aliases: ["order ref", "sales order", "sales order id", "so number", "so no", "order number"] },
     { key: "customer", label: "Customer", aliases: ["customer name", "buyer", "account name", "client"] },
@@ -70,7 +71,7 @@ const FIELDS: Record<RecordType, FieldSpec[]> = {
     { key: "due_date", label: "Due date", aliases: ["due date", "payment due date", "pay by", "credit due date"] },
   ],
   payment: [
-    { key: "external_id", label: "Payment record ID", required: true, aliases: ["payment id", "transaction id", "receipt id", "bank row id", "utr", "reference id"] },
+    { key: "external_id", label: "Payment record ID", required: true, aliases: ["payment id", "transaction id", "receipt id", "bank row id", "utr", "reference id", "tally voucher id"] },
     { key: "payment_ref", label: "Payment reference", aliases: ["payment ref", "receipt number", "receipt no", "utr", "bank reference", "transaction reference"] },
     { key: "invoice_ref", label: "Invoice reference", aliases: ["invoice ref", "invoice number", "invoice no", "bill reference", "against invoice"] },
     { key: "order_ref", label: "Sales order reference", aliases: ["order ref", "sales order", "so number", "order number"] },
@@ -176,8 +177,8 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
 
   const chooseFile = async (chosen: File) => {
     const extension = chosen.name.toLowerCase().split(".").pop();
-    if (!["csv", "tsv", "xlsx", "xlsm", "xls"].includes(extension ?? "")) {
-      await run(async () => { throw new Error("Choose a CSV, TSV, XLSX, XLSM or XLS file."); });
+    if (!["csv", "tsv", "xlsx", "xlsm", "xls", "xml"].includes(extension ?? "")) {
+      await run(async () => { throw new Error("Choose a CSV, TSV, XLSX, XLSM, XLS or TallyPrime XML file."); });
       return;
     }
     if (chosen.size === 0) {
@@ -188,17 +189,24 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
     setPreview(null);
     setMapping({});
     setOpen(true);
+    const isTallyXml = extension === "xml";
     const result = await run(
       () => postFile<FilePreview>(
-        `/workspaces/${ws}/cashflow/files/preview?filename=${encodeURIComponent(chosen.name)}`, chosen
+        `/workspaces/${ws}/cashflow/${isTallyXml ? "tally/preview" : "files/preview"}?filename=${encodeURIComponent(chosen.name)}`, chosen
       ),
-      "File parsed. Review the suggested column mapping.",
+      isTallyXml
+        ? "TallyPrime XML export parsed. Review the suggested voucher mappings."
+        : "File parsed. Review the suggested column mapping.",
     );
     if (result) {
       setPreview(result);
       setTableIndex(0);
       const first = result.tables[0];
-      if (first) setMapping(suggestMappings(first.columns, FIELDS[recordType]));
+      if (first) {
+        const firstType = first.record_type_hint ?? recordType;
+        setRecordType(firstType);
+        setMapping(suggestMappings(first.columns, FIELDS[firstType]));
+      }
     }
   };
 
@@ -210,7 +218,11 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
   const changeTable = (index: number) => {
     setTableIndex(index);
     const next = preview?.tables[index];
-    if (next) setMapping(suggestMappings(next.columns, FIELDS[recordType]));
+    if (next) {
+      const nextType = next.record_type_hint ?? recordType;
+      setRecordType(nextType);
+      setMapping(suggestMappings(next.columns, FIELDS[nextType]));
+    }
   };
 
   const importMappedRows = async () => {
@@ -233,17 +245,17 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
       <div className="panel-head cf-import-heading">
         <div>
           <h2>Import company records</h2>
-          <p className="small muted">Map a CSV or Excel sheet into the CashFlow order-to-cash model.</p>
+          <p className="small muted">Map CSV / Excel data or a read-only TallyPrime XML voucher export into the CashFlow order-to-cash model.</p>
         </div>
         <button className="btn primary" disabled={!canEdit || busy} onClick={() => fileInput.current?.click()}>
-          <FileUp size={14} /> Choose CSV / Excel
+          <FileUp size={14} /> Choose CSV / Excel / Tally XML
         </button>
       </div>
       <input
         ref={fileInput}
         type="file"
-        accept=".csv,.tsv,.xlsx,.xlsm,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-        aria-label="Choose cash-flow CSV or Excel file"
+        accept=".csv,.tsv,.xlsx,.xlsm,.xls,.xml,text/csv,application/xml,text/xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+        aria-label="Choose cash-flow CSV, Excel or TallyPrime XML export"
         style={{ display: "none" }}
         onChange={(event) => {
           const chosen = event.target.files?.[0];
