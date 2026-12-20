@@ -100,8 +100,8 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
 
     @router.post("/workspaces/{ws}/cashflow/files/preview")
     async def preview_tabular_file(
-        ws: str, filename: str = Query(min_length=1, max_length=300),
-        request: Request = None, user: dict = Depends(current_user)
+        ws: str, request: Request, filename: str = Query(min_length=1, max_length=300),
+        user: dict = Depends(current_user)
     ) -> dict:
         with rt.engine.connect() as conn:
             guard(conn, ws, user)
