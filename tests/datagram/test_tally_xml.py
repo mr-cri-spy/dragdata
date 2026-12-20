@@ -122,3 +122,23 @@ def test_tally_sales_order_uses_inventory_amount_when_party_total_is_absent():
     table = result["tables"][0]
     assert table["record_type_hint"] == "order"
     assert table["rows"][0]["PO Amount"] == "20000.00"
+
+
+def test_duplicate_invoice_numbers_keep_distinct_tally_source_ids():
+    xml = b"""<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA>
+      <TALLYMESSAGE><VOUCHER VCHTYPE="Sales">
+        <DATE>20261201</DATE><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+        <VOUCHERNUMBER>SI-DUP</VOUCHERNUMBER><PARTYLEDGERNAME>Customer A</PARTYLEDGERNAME>
+        <ALLLEDGERENTRIES.LIST><LEDGERNAME>Customer A</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-500</AMOUNT></ALLLEDGERENTRIES.LIST>
+      </VOUCHER></TALLYMESSAGE>
+      <TALLYMESSAGE><VOUCHER VCHTYPE="Sales">
+        <DATE>20261201</DATE><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+        <VOUCHERNUMBER>SI-DUP</VOUCHERNUMBER><PARTYLEDGERNAME>Customer A</PARTYLEDGERNAME>
+        <ALLLEDGERENTRIES.LIST><LEDGERNAME>Customer A</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-500</AMOUNT></ALLLEDGERENTRIES.LIST>
+      </VOUCHER></TALLYMESSAGE>
+    </DATA></BODY></ENVELOPE>"""
+    result = preview_tally_xml(xml, "duplicates.xml")
+    invoices = result["tables"][0]["rows"]
+    assert len(invoices) == 2
+    assert {row["Invoice Number"] for row in invoices} == {"SI-DUP"}
+    assert len({row["Tally Voucher ID"] for row in invoices}) == 2
