@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FileText, RefreshCw, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FileText, FileUp, RefreshCw, Wallet } from "lucide-react";
 import { post } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, useAction, useApi } from "../components/ui";
@@ -65,6 +65,7 @@ export function CashFlow() {
   const [status, setStatus] = useState("active");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
   const summary = useApi<CashFlowSummary>(`/workspaces/${ws}/cashflow/summary`, [ws]);
   const exceptionPath = `/workspaces/${ws}/cashflow/exceptions?status=${status}`;
   const cases = useApi<{ items: CashFlowCase[] }>(exceptionPath, [ws, status]);
@@ -79,6 +80,26 @@ export function CashFlow() {
 
   const loadDemo = async () => {
     const result = await run(() => post(`/workspaces/${ws}/cashflow/demo/load`), "Synthetic scenario analysed");
+    if (result) {
+      summary.reload();
+      cases.reload();
+    }
+  };
+
+  const importRecords = async (file: File) => {
+    const result = await run(async () => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(await file.text());
+      } catch {
+        throw new Error("Choose a valid JSON file.");
+      }
+      if (!parsed || typeof parsed !== "object" || !("records" in parsed)
+        || !Array.isArray((parsed as { records?: unknown }).records)) {
+        throw new Error('The JSON file must contain a top-level "records" array.');
+      }
+      return post("/workspaces/" + ws + "/cashflow/records/import", parsed);
+    }, "Records imported and analysed");
     if (result) {
       summary.reload();
       cases.reload();
@@ -106,7 +127,28 @@ export function CashFlow() {
       <PageHead
         title="CashFlow Intelligence"
         sub="Order-to-cash exception detection for B2B manufacturers, industrial suppliers and distributors."
-        actions={<button className="btn" onClick={() => { summary.reload(); cases.reload(); }}><RefreshCw size={14} /> Refresh</button>}
+        actions={
+          <>
+            <button className="btn" disabled={!canEdit || busy} onClick={() => fileInput.current?.click()}>
+              <FileUp size={14} /> Import JSON records
+            </button>
+            <button className="btn" onClick={() => { summary.reload(); cases.reload(); }}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </>
+        }
+      />
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".json,application/json"
+        aria-label="Import normalised CashFlow JSON records"
+        style={{ display: "none" }}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) void importRecords(file);
+          event.target.value = "";
+        }}
       />
       <div className="cashflow-intro">
         <div className="cashflow-intro-mark"><Wallet size={21} /></div>
