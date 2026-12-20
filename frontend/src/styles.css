@@ -442,3 +442,69 @@ ol.path-steps > li { position: relative; }
 ol.path-steps > li::before { content: ""; position: absolute; left: -20px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
 .path-proof { margin-top: 3px; color: var(--text-2); overflow-wrap: anywhere; }
 .path-proof blockquote { margin: 3px 0 0; padding-left: 8px; border-left: 2px solid var(--line); }
+
+/* ------------------------------------------------------------------ CashFlow Intelligence */
+.cashflow-intro {
+  display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 14px;
+  padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--r-panel); background: var(--surface);
+}
+.cashflow-intro-mark, .cashflow-empty-icon {
+  display: grid; place-items: center; width: 42px; height: 42px; border-radius: 11px;
+  color: var(--accent); background: var(--accent-soft);
+}
+.cashflow-intro strong { font-size: var(--t-md); font-weight: 600; }
+.cashflow-intro p { margin-top: 3px; color: var(--text-2); font-size: var(--t-sm); }
+.cashflow-intro-tag { display: inline-flex; gap: 7px; align-items: center; color: var(--text-2); font-size: var(--t-xs); white-space: nowrap; }
+.cashflow-intro-tag .dot { width: 7px; height: 7px; color: var(--ok); }
+.cashflow-demo-note { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; color: var(--text-2); font-size: var(--t-sm); }
+.cashflow-workspace { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(360px, .92fr); align-items: start; gap: var(--s4); }
+.cashflow-queue, .cashflow-detail { min-width: 0; }
+.cashflow-queue-head { align-items: center; }
+.cashflow-queue-head select { max-width: 185px; }
+.cashflow-case-list { max-height: 720px; overflow: auto; }
+.cashflow-case-row {
+  display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 13px 15px; text-align: left; border: 0; border-bottom: 1px solid var(--line);
+  background: transparent; color: var(--text); cursor: pointer;
+}
+.cashflow-case-row:last-child { border-bottom: 0; }
+.cashflow-case-row:hover { background: var(--surface-2); }
+.cashflow-case-row.selected { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.cashflow-case-main { display: grid; gap: 3px; min-width: 0; }
+.cashflow-case-title { font-size: var(--t-sm); font-weight: 600; }
+.cashflow-case-meta, .cashflow-case-kind { color: var(--text-2); font-size: var(--t-xs); }
+.cashflow-case-kind { color: var(--text-3); }
+.cashflow-case-value { display: grid; justify-items: end; gap: 5px; white-space: nowrap; }
+.cashflow-case-value strong { font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.cashflow-detail .panel-head h2 { margin-top: 3px; font-size: var(--t-md); }
+.cashflow-exposure { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-bottom: 13px; border-bottom: 1px solid var(--line); }
+.cashflow-exposure > div { display: grid; gap: 3px; }
+.cashflow-exposure strong { font-size: 23px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cashflow-exposure strong small { margin-left: 3px; color: var(--text-3); font-size: var(--t-xs); font-weight: 400; }
+.cashflow-score { display: grid; gap: 7px; }
+.cashflow-score-line { display: grid; grid-template-columns: 105px minmax(50px, 1fr) 46px; gap: 8px; align-items: center; font-size: var(--t-xs); }
+.cashflow-score-line .bar { height: 6px; }
+.cashflow-explain h3, .cashflow-section-title { margin-bottom: 5px; font-size: var(--t-sm); font-weight: 600; }
+.cashflow-explain p { color: var(--text-2); font-size: var(--t-sm); line-height: 1.5; }
+.cashflow-evidence-list { display: grid; gap: 8px; }
+.cashflow-evidence { padding: 10px 11px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--surface-2); }
+.cashflow-evidence .row { gap: 8px; }
+.cashflow-evidence strong { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-xs); font-weight: 600; }
+.cashflow-evidence-fields { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 7px; color: var(--text-2); font-size: var(--t-xs); }
+.cashflow-evidence-fields b { color: var(--text-3); font-weight: 500; }
+.cashflow-actions { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.cashflow-empty { display: grid; justify-items: center; gap: 10px; padding: 42px 20px; text-align: center; }
+.cashflow-empty h2 { font-size: var(--t-lg); }
+.cashflow-empty p { max-width: 620px; color: var(--text-2); font-size: var(--t-sm); }
+@media (max-width: 1100px) {
+  .cashflow-workspace { grid-template-columns: minmax(0, 1fr); }
+  .cashflow-case-list { max-height: 520px; }
+}
+@media (max-width: 700px) {
+  .cashflow-intro { grid-template-columns: 42px minmax(0, 1fr); }
+  .cashflow-intro-tag { grid-column: 2; }
+  .cashflow-case-row { align-items: flex-start; }
+  .cashflow-case-value strong { font-size: var(--t-xs); }
+  .cashflow-exposure strong { font-size: 19px; }
+  .cashflow-score-line { grid-template-columns: 88px minmax(35px, 1fr) 42px; }
+}
