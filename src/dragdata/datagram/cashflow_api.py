@@ -174,12 +174,13 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                 target="cashflow", detail={"inserted": inserted, "updated": updated,
                                            "cases_created": cases_created}, created_at=T.now()))
             record_count = len(stored)
+            synthetic = bool(stored) and all(row["origin"] == "synthetic" for row in stored)
         return {
             "records_inserted": inserted,
             "records_updated": updated,
             "records_total": record_count,
             "cases_created": cases_created,
-            "synthetic": False,
+            "synthetic": synthetic,
             "message": "Normalised records imported and re-analysed. No external accounting system was changed.",
         }
 
@@ -267,7 +268,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
         return {"id": case_id, "status": target, "ok": True}
 
 
-def conn_origin_is_synthetic(cases: list[dict], rt: Runtime, ws: str) -> bool:
+def conn_origin_is_synthetic(_cases: list[dict], rt: Runtime, ws: str) -> bool:
     with rt.engine.connect() as conn:
         origins = conn.execute(sa.select(sa.distinct(T.cashflow_records.c.origin)).where(
             T.cashflow_records.c.workspace_id == ws)).scalars().all()
