@@ -508,3 +508,57 @@ ol.path-steps > li::before { content: ""; position: absolute; left: -20px; top: 
   .cashflow-exposure strong { font-size: 19px; }
   .cashflow-score-line { grid-template-columns: 88px minmax(35px, 1fr) 42px; }
 }
+
+
+/* ------------------------------------------------------------------ CashFlow guided tabular import */
+.cf-import-panel { overflow: hidden; }
+.cf-import-heading { align-items: center; }
+.cf-import-heading h2 { font-size: var(--t-md); }
+.cf-import-heading p { margin-top: 3px; }
+.cf-import-footnote { padding: 0 16px 13px; }
+.cf-import-wizard { display: grid; gap: 15px; padding: 0 16px 16px; }
+.cf-import-fileline { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.cf-import-fileline > span { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; font-size: var(--t-sm); }
+.cf-import-fileline strong { overflow-wrap: anywhere; }
+.cf-import-loading { display: flex; align-items: center; gap: 9px; padding: 12px 16px; color: var(--text-2); font-size: var(--t-sm); }
+.cf-import-step { display: grid; gap: 11px; padding-top: 13px; border-top: 1px solid var(--line); }
+.cf-import-step-title { display: flex; gap: 10px; align-items: center; }
+.cf-import-step-title > span { display: grid; place-items: center; width: 25px; height: 25px; flex: 0 0 auto; border-radius: 50%; background: var(--surface-2); color: var(--text-2); font-size: var(--t-xs); font-weight: 600; }
+.cf-import-step-title > div { display: grid; gap: 2px; }
+.cf-import-step-title strong { font-size: var(--t-sm); font-weight: 600; }
+.cf-import-step-title small { color: var(--text-3); font-size: var(--t-xs); }
+.cf-import-table-select { max-width: 420px; }
+.cf-mapping-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; }
+.cf-map-field { min-width: 0; }
+.cf-map-field > span { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cf-map-field em { color: var(--warn); font-size: 10px; font-style: normal; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+.cf-import-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.cf-import-stats > div { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--surface-2); }
+.cf-import-stats strong { font-size: var(--t-lg); font-variant-numeric: tabular-nums; }
+.cf-import-stats span { color: var(--text-3); font-size: var(--t-xs); }
+.cf-import-stats .bad strong { color: var(--bad); }
+.cf-import-stats .good strong { color: var(--ok); }
+.cf-import-warning { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--r-ctl); color: var(--text-2); background: var(--surface-2); font-size: var(--t-xs); }
+.cf-import-warning svg { flex: 0 0 auto; margin-top: 1px; color: var(--warn); }
+.cf-import-skip { display: flex; align-items: flex-start; gap: 8px; color: var(--text-2); font-size: var(--t-xs); cursor: pointer; }
+.cf-import-skip input { margin-top: 2px; }
+.cf-import-preview-table { max-height: 250px; }
+.cf-import-preview-table .data { min-width: 560px; }
+.cf-import-footer { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding-top: 13px; border-top: 1px solid var(--line); }
+.cf-import-footer > span { max-width: 560px; }
+.cf-import-footer .row { flex-shrink: 0; }
+.cf-import-loading .spin, .cf-import-footer .spin { animation: cf-import-spin 1s linear infinite; }
+@keyframes cf-import-spin { to { transform: rotate(360deg); } }
+@media (max-width: 900px) {
+  .cf-mapping-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .cf-import-heading { align-items: flex-start; flex-direction: column; }
+  .cf-import-heading > button { width: 100%; justify-content: center; }
+  .cf-mapping-grid { grid-template-columns: minmax(0, 1fr); }
+  .cf-import-stats { gap: 6px; }
+  .cf-import-stats > div { padding: 8px; }
+  .cf-import-stats strong { font-size: var(--t-md); }
+  .cf-import-footer { align-items: stretch; flex-direction: column; }
+  .cf-import-footer .row { justify-content: flex-end; }
+}
