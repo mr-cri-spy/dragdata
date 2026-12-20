@@ -62,3 +62,12 @@ def test_linked_receipt_is_not_added_twice_to_invoice_paid_amount():
 def test_fully_allocated_receipt_prevents_false_overdue_invoice_case():
     cases = analyse_records([_invoice(), _receipt(100000)], AS_OF)
     assert not any(case["kind"] in {"overdue_invoice", "short_payment"} for case in cases)
+
+
+def test_partial_receipt_export_does_not_understate_invoice_cumulative_paid_amount():
+    # The invoice snapshot contains cumulative receipts, while this file contains
+    # only one of several receipts. Use the larger total, never their sum.
+    cases = analyse_records([_invoice(paid_amount=50000), _receipt(20000)], AS_OF)
+    short_payment = next(case for case in cases if case["kind"] == "short_payment")
+    assert short_payment["exposure"] == 50000
+    assert len(short_payment["evidence"]) == 2
