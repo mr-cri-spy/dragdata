@@ -19,6 +19,7 @@ import { Reviews } from "./pages/Reviews";
 import { Integrations } from "./pages/Integrations";
 import { Admin } from "./pages/Admin";
 import { Activity } from "./pages/Activity";
+import { CashFlow } from "./pages/CashFlow";
 
 function WorkspaceArea({ children }: { children: ReactNode }) {
   const { ws = "" } = useParams();
@@ -82,6 +83,7 @@ export function App() {
                 <Route path="/workspaces" element={<Workspaces />} />
                 <Route path="/w/:ws" element={<Navigate to="overview" replace />} />
                 <Route path="/w/:ws/overview" element={W(<Overview />)} />
+                <Route path="/w/:ws/cashflow" element={W(<CashFlow />)} />
                 <Route path="/w/:ws/uploads" element={W(<Uploads />)} />
                 <Route path="/w/:ws/datasets" element={W(<Datasets />)} />
                 <Route path="/w/:ws/datasets/:did" element={W(<DatasetDetail />)} />
