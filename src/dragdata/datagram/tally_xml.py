@@ -209,7 +209,7 @@ def _voucher_rows(
                         **customer_order,
                         "Payment Amount": _money(allocated_amount),
                         "Payment Date": day,
-                        "Bank Reference": _text(voucher, "BANKALLOCATIONS.LIST", "UTRNUMBER"),
+                        "Bank Reference": _text(voucher, "UTRNUMBER", "BANKREFERENCENO"),
                     })
             else:
                 payment_rows.append({
