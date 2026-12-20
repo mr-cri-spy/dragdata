@@ -143,7 +143,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
     for delivery in deliveries:
         attrs = delivery.get("attributes") or {}
         order_ref = str(attrs.get("order_ref") or "").strip()
-        if not order_ref or order_ref.casefold() in invoice_order_refs:
+        if not order_ref or not attrs.get("pod_ref") or order_ref.casefold() in invoice_order_refs:
             continue
         order = orders.get(order_ref)
         amount = _number(attrs.get("delivered_amount"))
