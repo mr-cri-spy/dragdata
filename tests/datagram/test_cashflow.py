@@ -136,3 +136,13 @@ def test_cashflow_canonical_json_import_is_idempotent_and_reanalyses(dg):
     assert summary["records"] == 12
     assert summary["open_cases"] == 6
     assert summary["synthetic_demo"] is False
+
+
+def test_cashflow_example_json_is_available_to_workspace_members(dg):
+    ws = dg.workspace("CashFlow example")
+    response = dg.client.get("/api/dg/workspaces/" + ws + "/cashflow/records/example", headers=H)
+    assert response.status_code == 200
+    assert "cashflow-records-example.json" in response.headers["content-disposition"]
+    body = response.json()
+    assert len(body["records"]) == 12
+    assert all(record["origin"] == "synthetic" for record in body["records"])
