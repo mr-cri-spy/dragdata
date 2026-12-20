@@ -105,3 +105,34 @@ def test_delivery_without_proof_of_delivery_is_not_flagged_as_billable():
     delivery["attributes"].pop("pod_ref")
     cases = analyse_records(records, date(2026, 12, 20))
     assert not any(case["kind"] == "delivered_not_invoiced" for case in cases)
+
+
+
+def test_cashflow_canonical_json_import_is_idempotent_and_reanalyses(dg):
+    ws = dg.workspace("CashFlow imported records")
+    payload = {
+        "records": [
+            {key: item[key] for key in ("record_type", "external_id", "source_file", "attributes")}
+            for item in sample_records(date(2026, 12, 20))
+        ]
+    }
+    first = dg.client.post(
+        f"/api/dg/workspaces/{ws}/cashflow/records/import", json=payload, headers=H
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["records_inserted"] == 12
+    assert first.json()["records_updated"] == 0
+    assert first.json()["cases_created"] == 6
+
+    second = dg.client.post(
+        f"/api/dg/workspaces/{ws}/cashflow/records/import", json=payload, headers=H
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["records_inserted"] == 0
+    assert second.json()["records_updated"] == 12
+    assert second.json()["cases_created"] == 0
+
+    summary = dg.client.get(f"/api/dg/workspaces/{ws}/cashflow/summary", headers=H).json()
+    assert summary["records"] == 12
+    assert summary["open_cases"] == 6
+    assert summary["synthetic_demo"] is False
