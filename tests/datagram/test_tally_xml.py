@@ -79,16 +79,20 @@ def test_tally_xml_preview_maps_sales_orders_invoices_and_receipts_read_only():
     assert invoice["rows"][0]["Tally Voucher ID"] == "invoice-guid-001"
     assert invoice["rows"][0]["Invoice Amount"] == "50000.00"
     assert invoice["rows"][0]["Customer"] == "Acme Components"
+    assert invoice["locations"][0] == {"sheet": "Tally Vouchers", "row": 1}
 
     order = next(table for table in result["tables"] if table["record_type_hint"] == "order")
     assert order["rows"][0]["Order Reference"] == "SO-001"
     assert order["rows"][0]["PO Reference"] == "PO-9001"
     assert order["rows"][0]["PO Amount"] == "75000.00"
+    assert order["locations"][0] == {"sheet": "Tally Vouchers", "row": 2}
 
     receipt = next(table for table in result["tables"] if table["record_type_hint"] == "payment")
     assert receipt["rows"][0]["Invoice Reference"] == "SI-001"
     assert receipt["rows"][0]["Payment Amount"] == "20000.00"
     assert receipt["rows"][0]["Bank Reference"] == "UTR-9988"
+    assert receipt["locations"][0] == {"sheet": "Tally Vouchers", "row": 3}
+    assert receipt["locations"][1] == {"sheet": "Tally Vouchers", "row": 3}
     assert receipt["rows"][1]["Invoice Reference"] == ""
     assert receipt["rows"][1]["Payment Amount"] == "5000.00"
     assert "not allocated to an invoice" in " ".join(result["warnings"])
