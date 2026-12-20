@@ -7,11 +7,14 @@ from typing import Any, Literal
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from pathlib import PurePath
 from pydantic import BaseModel, Field
 
 from . import db as T
 from .auth import require_csrf, require_role, user_from_request
 from .cashflow import analyse_records, sample_records
+from .extract import ExtractionError, detect_format, extract
+from .pipeline import jsonable
 from .runtime import Runtime
 
 
@@ -95,6 +98,52 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                                 .limit(limit)).mappings().all()
         return {"items": [dict(row) for row in rows]}
 
+    @router.post("/workspaces/{ws}/cashflow/files/preview")
+    async def preview_tabular_file(
+        ws: str, request: Request, filename: str = Query(min_length=1, max_length=300),
+        user: dict = Depends(current_user)
+    ) -> dict:
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user)
+        safe_name = PurePath(filename.replace("\\", "/")).name
+        fmt = detect_format(safe_name)
+        if fmt not in {"csv", "xlsx", "xls"}:
+            raise HTTPException(415, "Choose a CSV, XLSX, XLSM or XLS file")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > rt.settings.max_file_bytes:
+            raise HTTPException(413, "The file exceeds this workspace upload limit")
+        content = await request.body()
+        if not content:
+            raise HTTPException(422, "The selected file is empty")
+        if len(content) > rt.settings.max_file_bytes:
+            raise HTTPException(413, "The file exceeds this workspace upload limit")
+        max_rows = min(5000, rt.settings.max_rows_per_file)
+        try:
+            result = extract(fmt, content, safe_name, max_rows=max_rows)
+        except ExtractionError as exc:
+            status = 413 if exc.code == "RESOURCE_LIMIT" else 422
+            raise HTTPException(status, exc.message) from exc
+        except Exception as exc:
+            raise HTTPException(422, "The selected file could not be parsed") from exc
+        return {
+            "filename": safe_name,
+            "format": fmt,
+            "row_limit": max_rows,
+            "warnings": result.warnings,
+            "tables": [
+                {
+                    "name": table.name,
+                    "part": table.part,
+                    "columns": table.columns,
+                    "row_count": len(table.rows),
+                    "rows": jsonable(table.rows),
+                    "locations": jsonable(table.locations),
+                    "notes": table.notes,
+                }
+                for table in result.tables
+            ],
+        }
+
     @router.get("/workspaces/{ws}/cashflow/records/example")
     def example_records(ws: str, user: dict = Depends(current_user)) -> JSONResponse:
         with rt.engine.connect() as conn:
@@ -121,23 +170,23 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
     def import_records(ws: str, body: CashFlowImportBody, user: dict = Depends(current_user)) -> dict:
         inserted = 0
         updated = 0
-        for item in body.records:
-            if not item.external_id.strip() or not item.source_file.strip():
+        for record_input in body.records:
+            if not record_input.external_id.strip() or not record_input.source_file.strip():
                 raise HTTPException(422, "Record IDs and source filenames cannot be blank")
 
         with rt.engine.begin() as conn:
             guard(conn, ws, user, "editor")
-            for item in body.records:
-                external_id = item.external_id.strip()
-                source_file = item.source_file.strip()
+            for record_input in body.records:
+                external_id = record_input.external_id.strip()
+                source_file = record_input.source_file.strip()
                 existing = conn.execute(sa.select(T.cashflow_records.c.id).where(
                     T.cashflow_records.c.workspace_id == ws,
-                    T.cashflow_records.c.record_type == item.record_type,
+                    T.cashflow_records.c.record_type == record_input.record_type,
                     T.cashflow_records.c.external_id == external_id)).scalar()
                 values = {
                     "source_file": source_file,
-                    "origin": item.origin,
-                    "attributes": item.attributes,
+                    "origin": record_input.origin,
+                    "attributes": record_input.attributes,
                 }
                 if existing:
                     conn.execute(T.cashflow_records.update().where(
@@ -145,7 +194,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                     updated += 1
                 else:
                     conn.execute(T.cashflow_records.insert().values(
-                        id=T.new_id("cfr"), workspace_id=ws, record_type=item.record_type,
+                        id=T.new_id("cfr"), workspace_id=ws, record_type=record_input.record_type,
                         external_id=external_id, created_at=T.now(), **values))
                     inserted += 1
 

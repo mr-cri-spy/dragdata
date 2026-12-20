@@ -5,6 +5,7 @@ import { post } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, useAction, useApi } from "../components/ui";
 import { useSession } from "../state";
+import { CashFlowImportWizard } from "./CashFlowImportWizard";
 
 type CaseStatus = "open" | "in_review" | "resolved" | "dismissed";
 type CaseKind = "delivered_not_invoiced" | "overdue_invoice" | "short_payment" | "duplicate_invoice" | "po_mismatch" | "unmatched_payment";
@@ -23,6 +24,7 @@ interface CashFlowSummary {
 }
 interface Evidence {
   source_file: string;
+  source_location?: Record<string, unknown> | null;
   record_type: string;
   record_id: string;
   fields: Record<string, unknown>;
@@ -161,6 +163,11 @@ export function CashFlow() {
         </div>
         <div className="cashflow-intro-tag"><span className="dot" /> Evidence-first workflow</div>
       </div>
+      <CashFlowImportWizard
+        ws={ws}
+        canEdit={canEdit}
+        onImported={() => { summary.reload(); cases.reload(); }}
+      />
       <Async state={summary}>
         {(s) => (
           <div className="stack loose">
@@ -297,6 +304,12 @@ export function CashFlow() {
                                   <strong><FileText size={14} /> {ev.source_file}</strong>
                                   <span className="mono xs">{ev.record_id}</span>
                                 </div>
+                                {ev.source_location && (
+                                  <div className="xs muted">
+                                    {ev.source_location.sheet ? String(ev.source_location.sheet) + " · " : ""}
+                                    {(ev.source_location.row ?? ev.source_location.line) != null ? (ev.source_location.sheet ? "Row " : "Line ") + String(ev.source_location.row ?? ev.source_location.line) : ""}
+                                  </div>
+                                )}
                                 <div className="cashflow-evidence-fields">
                                   {Object.entries(ev.fields).map(([key, value]) => (
                                     <span key={key}><b>{pretty(key)}</b> {String(value ?? "—")}</span>

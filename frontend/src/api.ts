@@ -72,6 +72,29 @@ export async function request<T = unknown>(
   return data as T;
 }
 
+export async function postFile<T>(path: string, file: File): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(API + path, {
+      method: "POST",
+      headers: { Accept: "application/json", "X-DataGram-Client": "web" },
+      credentials: "same-origin",
+      body: file,
+    });
+  } catch {
+    throw new ApiError(0, "Cannot reach the server. Check your connection.");
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = text; }
+  }
+  if (!res.ok) {
+    if (res.status === 401) unauthorizedListeners.forEach((fn) => fn());
+    throw new ApiError(res.status, detailMessage(data, res.status));
+  }
+  return data as T;
+}
 export const get = <T,>(p: string, signal?: AbortSignal) => request<T>("GET", p, undefined, { signal });
 export const post = <T,>(p: string, body?: unknown) => request<T>("POST", p, body ?? {});
 export const patch = <T,>(p: string, body: unknown) => request<T>("PATCH", p, body);

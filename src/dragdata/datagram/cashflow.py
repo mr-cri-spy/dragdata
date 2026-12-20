@@ -48,6 +48,7 @@ def _evidence(record: dict[str, Any], *fields: str) -> dict[str, Any]:
     attrs = record.get("attributes") or {}
     return {
         "source_file": record.get("source_file", "Unknown source"),
+        "source_location": attrs.get("_source_location"),
         "record_type": record.get("record_type", "record"),
         "record_id": record.get("external_id", ""),
         "fields": {field: attrs.get(field) for field in fields if field in attrs},

@@ -42,18 +42,22 @@ Bands are high (70+), medium (45–69) and low (below 45). The score ranks work 
 
 - Workspace-scoped database tables for normalised cash-flow records, exceptions and case events.
 - Deterministic exception detection for the six classes above.
-- Source filename, record ID and relevant field evidence on every generated case.
+- Source filename, record ID, source sheet and row location, and relevant field evidence on every generated case.
 - Workspace summary and filterable exception APIs.
 - Human workflow transitions: open → in review → resolved or dismissed, with reopen support.
 - Audit entries and case-event notes for transitions.
 - A dedicated CashFlow Intelligence UI with exposure metrics, priority breakdown, source evidence and reviewer actions.
-- A canonical JSON import endpoint and in-app JSON import control for mapped orders, deliveries, invoices and payments.
+- A canonical JSON import endpoint and advanced JSON import control for pre-mapped records.
+- A guided CSV/TSV/XLSX/XLSM/XLS import wizard that previews the file, supports multi-sheet workbooks, suggests column mappings, validates required fields and duplicate row IDs, and shows a sample before import.
+- A bounded tabular preview (up to 5,000 rows per selected table) using DataGram's existing hardened extractors; source file and sheet/row location are retained on imported records.
 - A synthetic Indian B2B demo scenario so the workflow can be explored without uploading real customer or bank data.
 
 ## Explicit limitations
 
 - The demo loader creates synthetic data only. No live Tally, Zoho Books, SAP, Oracle, bank, GST portal, email or WhatsApp connector is included in this slice.
-- The JSON importer accepts records already mapped to the canonical schema. There is not yet a guided CSV/XLSX column-mapping workflow or direct ERP/bank connector.
+- Each import maps one selected table or worksheet to one record type. Multi-tab workbooks can be imported one sheet at a time; automatic cross-sheet joins are not included yet.
+- The guided mapper does not infer accounting semantics from arbitrary column names with certainty. Review all suggested mappings and preview values before import. Files over the configured file-size limit or 5,000 rows per table are refused by the preview path.
+- The importer records source filename and sheet/row location, but it does not yet store the original uploaded binary in CashFlow's own evidence store or link the records to DataGram Core file-asset lineage.
 - No collection email, invoice, credit note, payment allocation or ERP mutation is executed by the system.
 - No AI model is required for detection or ranking. AI-assisted explanation and action drafting should be introduced only after source-grounded evidence and policy controls are in place.
 - Marking a case resolved is a human workflow status, not proof that cash was received. Verified collection reporting needs reconciliation against bank and ledger evidence.
@@ -61,7 +65,7 @@ Bands are high (70+), medium (45–69) and low (below 45). The score ranks work 
 
 ## Next build sequence
 
-1. Add canonical CSV/XLSX templates and mapping review for sales orders, delivery challans, invoices and bank statements.
+1. Add downloadable canonical CSV/XLSX templates and multi-file batch mapping for sales orders, delivery challans, invoices and bank statements.
 2. Connect cases to DataGram graph objects and file/row lineage rather than storing evidence only inside the cash-flow case.
 3. Add reconciliation matching with explicit tolerances, partial allocations, credit notes and dispute states.
 4. Add role-based assignment, approvals and controlled draft communications. Any external action must require explicit approval and idempotency.
