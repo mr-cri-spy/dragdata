@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from datetime import date
+from io import BytesIO
+
+from openpyxl import Workbook
 
 from dragdata.datagram.cashflow import analyse_records, sample_records
 
@@ -153,3 +156,67 @@ def test_cashflow_example_json_is_available_to_workspace_members(dg):
     assert imported.json()["synthetic"] is True
     summary = dg.client.get("/api/dg/workspaces/" + ws + "/cashflow/summary", headers=H).json()
     assert summary["synthetic_demo"] is True
+
+
+
+def test_cashflow_tabular_preview_parses_csv_and_retains_row_locations(dg):
+    ws = dg.workspace("CSV preview")
+    csv_data = (
+        "Invoice Number,Customer,Invoice Amount,Due Date\\n"
+        "INV-7001,Meridian Components,125000,2026-11-30\\n"
+        "INV-7002,Northstar Pumps,84000,2026-12-15\\n"
+    ).encode("utf-8")
+    response = dg.client.post(
+        f"/api/dg/workspaces/{ws}/cashflow/files/preview?filename=invoices.csv",
+        content=csv_data,
+        headers={**H, "content-type": "text/csv"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["format"] == "csv"
+    assert body["tables"][0]["columns"] == ["Invoice Number", "Customer", "Invoice Amount", "Due Date"]
+    assert body["tables"][0]["row_count"] == 2
+    assert body["tables"][0]["rows"][0]["Invoice Number"] == "INV-7001"
+    assert body["tables"][0]["locations"][0]["line"] == 2
+
+
+def test_cashflow_tabular_preview_supports_multiple_excel_sheets(dg):
+    ws = dg.workspace("Excel preview")
+    workbook = Workbook()
+    invoices = workbook.active
+    invoices.title = "Invoices"
+    invoices.append(["Invoice Number", "Customer", "Invoice Amount"])
+    invoices.append(["INV-7101", "Veda Industrial", 95000])
+    payments = workbook.create_sheet("Payments")
+    payments.append(["Payment ID", "Invoice Number", "Amount"])
+    payments.append(["PAY-7101", "INV-7101", 95000])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    response = dg.client.post(
+        f"/api/dg/workspaces/{ws}/cashflow/files/preview?filename=finance.xlsx",
+        content=buffer.getvalue(),
+        headers={**H, "content-type": "application/octet-stream"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["format"] == "xlsx"
+    assert [table["part"] for table in body["tables"]] == ["Invoices", "Payments"]
+    assert body["tables"][0]["locations"][0] == {"sheet": "Invoices", "row": 2}
+    assert body["tables"][1]["rows"][0]["Payment ID"] == "PAY-7101"
+
+
+def test_cashflow_tabular_preview_rejects_unsupported_files_and_non_members(dg):
+    ws = dg.workspace("File preview access")
+    unsupported = dg.client.post(
+        f"/api/dg/workspaces/{ws}/cashflow/files/preview?filename=contracts.pdf",
+        content=b"not a spreadsheet",
+        headers=H,
+    )
+    assert unsupported.status_code == 415
+    stranger = dg.new_user("preview-stranger@example.com")
+    denied = stranger.post(
+        f"/api/dg/workspaces/{ws}/cashflow/files/preview?filename=data.csv",
+        content=b"id\\n1",
+        headers=H,
+    )
+    assert denied.status_code == 404
