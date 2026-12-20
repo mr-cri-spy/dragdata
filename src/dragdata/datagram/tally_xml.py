@@ -167,6 +167,7 @@ def _voucher_rows(
         customer_order = {
             "Customer": party,
             "Tally Voucher ID": identity,
+            "_source_voucher_row": index,
         }
 
         if "sales order" in kind_fold:
@@ -301,14 +302,20 @@ def preview_tally_xml(data: bytes, filename: str, max_rows: int = 5000) -> dict[
     ]
     for name, record_type, columns, rows in specs:
         if rows:
+            locations = []
+            preview_rows = []
+            for row_index, row in enumerate(rows, start=1):
+                source_row = int(row.pop("_source_voucher_row", row_index))
+                locations.append({"sheet": "Tally Vouchers", "row": source_row})
+                preview_rows.append(row)
             tables.append({
                 "name": f"{filename.rsplit('.', 1)[0]} / {name}",
                 "part": name,
                 "record_type_hint": record_type,
                 "columns": columns,
-                "row_count": len(rows),
-                "rows": rows,
-                "locations": [{"sheet": "Tally Vouchers", "row": i + 1} for i in range(len(rows))],
+                "row_count": len(preview_rows),
+                "rows": preview_rows,
+                "locations": locations,
                 "notes": ["Read-only TallyPrime voucher export. DataGram will not alter Tally records."],
             })
     if not tables:
