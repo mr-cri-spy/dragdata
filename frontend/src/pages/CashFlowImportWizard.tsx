@@ -154,6 +154,10 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
       if (recordType === "invoice" && !present(attributes.invoice_number)) attributes.invoice_number = externalId;
       if (recordType === "payment" && !present(attributes.payment_ref)) attributes.payment_ref = externalId;
       attributes._source_location = table.locations[index] ?? { row: index + 2 };
+      attributes._source_columns = Object.fromEntries(
+        fields.filter((field) => Boolean(mapping[field.key])).map((field) => [field.key, mapping[field.key]])
+      );
+      attributes._mapping_status = "user_confirmed";
       records.push({
         record_type: recordType,
         external_id: externalId,

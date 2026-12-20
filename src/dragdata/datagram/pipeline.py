@@ -531,13 +531,17 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             values: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
             files = set()
             for a in by_obj.get(oid, []):
-                files.add(a["file_id"])
+                location = a["location"] or {}
+                source_ref = a["file_id"] or location.get("file") or location.get("source_file")
+                if source_ref:
+                    files.add(str(source_ref))
                 if a["value"] is None:
                     props.setdefault(a["property"], None)
                     continue
                 props[a["property"]] = a["value"]
                 vkey = json.dumps(a["value"], sort_keys=True)
-                values[a["property"]][vkey].append({"file_id": a["file_id"], "filename": names.get(a["file_id"]),
+                values[a["property"]][vkey].append({"file_id": a["file_id"],
+                                                    "filename": names.get(a["file_id"]) or location.get("file"),
                                                     "location": a["location"], "assertion_id": a["id"]})
             tprops = conn.execute(sa.select(T.object_types.c.key_property, T.object_types.c.title_property)
                                   .where(T.object_types.c.id == obj.object_type_id)).first()

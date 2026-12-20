@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from . import db as T
 from .auth import require_csrf, require_role, user_from_request
 from .cashflow import analyse_records, sample_records
+from .cashflow_ontology import project_cashflow_ontology
 from .extract import ExtractionError, detect_format, extract
 from .pipeline import jsonable
 from .runtime import Runtime
@@ -45,6 +46,14 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
 
     def guard(conn, ws: str, user: dict, minimum: str = "viewer") -> str:
         return require_role(conn, ws, user, minimum)
+
+    def sync_ontology(conn, ws: str) -> dict:
+        records = conn.execute(sa.select(T.cashflow_records).where(
+            T.cashflow_records.c.workspace_id == ws)).mappings().all()
+        exceptions = conn.execute(sa.select(T.cashflow_exceptions).where(
+            T.cashflow_exceptions.c.workspace_id == ws)).mappings().all()
+        return project_cashflow_ontology(conn, ws, [dict(row) for row in records],
+                                         [dict(row) for row in exceptions])
 
     @router.get("/workspaces/{ws}/cashflow/summary")
     def summary(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -244,10 +253,12 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                         **values, status="open", created_at=T.now(), updated_at=T.now()))
                     cases_created += 1
 
+            ontology_projection = sync_ontology(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.records_imported",
                 target="cashflow", detail={"inserted": inserted, "updated": updated,
-                                           "cases_created": cases_created}, created_at=T.now()))
+                                           "cases_created": cases_created,
+                                           "ontology_projection": ontology_projection}, created_at=T.now()))
             record_count = len(stored)
             synthetic = bool(stored) and all(row["origin"] == "synthetic" for row in stored)
         return {
@@ -256,7 +267,8 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
             "records_total": record_count,
             "cases_created": cases_created,
             "synthetic": synthetic,
-            "message": "Normalised records imported and re-analysed. No external accounting system was changed.",
+            "ontology_projection": ontology_projection,
+            "message": "Records imported, analysed and projected into the workspace ontology. No external accounting system was changed.",
         }
 
     @router.post("/workspaces/{ws}/cashflow/demo/load")
@@ -297,14 +309,28 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                         **values, status="open", created_at=T.now(), updated_at=T.now()))
                     created += 1
 
+            ontology_projection = sync_ontology(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.demo_loaded",
                 target="cashflow", detail={"records_added": added, "cases_created": created,
-                                           "synthetic": True}, created_at=T.now()))
+                                           "synthetic": True,
+                                           "ontology_projection": ontology_projection}, created_at=T.now()))
             total_cases = conn.execute(sa.select(sa.func.count()).select_from(T.cashflow_exceptions).where(
                 T.cashflow_exceptions.c.workspace_id == ws)).scalar() or 0
         return {"records_added": added, "cases_created": created, "total_cases": total_cases,
-                "synthetic": True, "message": "Synthetic demo records loaded; no ERP or bank system was changed."}
+                "synthetic": True, "ontology_projection": ontology_projection,
+                "message": "Synthetic demo records loaded and projected into the ontology; no ERP or bank system was changed."}
+
+    @router.post("/workspaces/{ws}/cashflow/ontology/rebuild")
+    def rebuild_ontology(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.begin() as conn:
+            guard(conn, ws, user, "editor")
+            projection = sync_ontology(conn, ws)
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=user["id"], action="cashflow.ontology_rebuilt",
+                target="cashflow", detail={"ontology_projection": projection}, created_at=T.now()))
+        return {"ok": True, "ontology_projection": projection,
+                "message": "CashFlow records and exceptions have been re-projected into the workspace ontology."}
 
     @router.post("/workspaces/{ws}/cashflow/exceptions/{case_id}/transition")
     def transition(
@@ -337,10 +363,13 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                 id=T.new_id("cfe"), workspace_id=ws, exception_id=case_id, actor_id=user["id"],
                 action=body.action, note=body.note.strip(),
                 detail={"from": current, "to": target}, created_at=now))
+            ontology_projection = sync_ontology(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.case_transition", target=case_id,
-                detail={"action": body.action, "from": current, "to": target}, created_at=now))
-        return {"id": case_id, "status": target, "ok": True}
+                detail={"action": body.action, "from": current, "to": target,
+                        "ontology_projection": ontology_projection}, created_at=now))
+        return {"id": case_id, "status": target, "ok": True,
+                "ontology_projection": ontology_projection}
 
     return router
 

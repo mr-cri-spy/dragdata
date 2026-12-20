@@ -28,6 +28,21 @@ function Step({ k, children, cls = "" }: { k: string; children: ReactNode; cls?:
     </div>
   );
 }
+
+function sourceFileName(c: Chain): string | null {
+  const location = c.location && typeof c.location === "object"
+    ? c.location as Record<string, unknown> : {};
+  return c.file?.filename ?? (typeof location.file === "string" ? location.file : null);
+}
+
+function sourceRecordLabel(c: Chain): string | null {
+  const location = c.location && typeof c.location === "object"
+    ? c.location as Record<string, unknown> : {};
+  const externalId = location.external_id;
+  if (!externalId) return null;
+  const kind = typeof location.record_type === "string" ? location.record_type : "source";
+  return `${kind} · ${String(externalId)}`;
+}
 const Arrow = () => <div className="chain-arrow" aria-hidden><ChevronRight size={16} /></div>;
 
 function Picker() {
@@ -107,7 +122,7 @@ export function Lineage() {
                     <div key={i} style={{ padding: 12, borderBottom: "1px solid var(--line)", opacity: c.active ? 1 : 0.6 }} data-testid="lineage-chain">
                       <div className="chain">
                         <Step k="File" cls="file">
-                          {c.file ? <span className="truncate" style={{ display: "block" }}>{c.file.filename}</span> : <span className="muted">Manual or review decision</span>}
+                          {sourceFileName(c) ? <span className="truncate" style={{ display: "block" }}>{sourceFileName(c)}</span> : <span className="muted">Manual or derived assertion</span>}
                           {c.file?.sha256 && <div className="mono xs faint truncate">{c.file.sha256.slice(0, 16)}</div>}
                         </Step>
                         <Arrow />
@@ -119,11 +134,11 @@ export function Lineage() {
                         <Step k={c.record ? `Raw record, row ${c.record.row_number}` : "Raw record"}>
                           {c.record ? (
                             <details className="more"><summary className="small">{c.mapping?.column ? <>{c.mapping.column}: <span className="mono">{show(c.record.raw?.[c.mapping.column])}</span></> : "Show row"}</summary><pre>{JSON.stringify(c.record.raw, null, 2)}</pre></details>
-                          ) : <span className="muted">–</span>}
+                          ) : <span className="muted">{sourceRecordLabel(c) ?? "No extracted Core row; source identity is shown above"}</span>}
                         </Step>
                         <Arrow />
                         <Step k="Mapping">
-                          {c.mapping?.kind && <Badge>{c.mapping.kind}</Badge>} {c.mapping?.transform && <span className="mono xs">{c.mapping.transform}</span>}
+                          {c.mapping?.kind && <Badge>{c.mapping.kind}</Badge>} {c.mapping?.column && <span className="mono xs">{c.mapping.column}</span>} {c.mapping?.transform && <span className="mono xs">{c.mapping.transform}</span>}
                           {c.mapping?.rationale && <div className="xs muted clamp-3" style={{ marginTop: 2 }} title={c.mapping.rationale}>{c.mapping.rationale}</div>}
                         </Step>
                         <Arrow />

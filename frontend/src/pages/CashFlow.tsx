@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, Download, FileText, FileUp, RefreshCw, Wallet } from "lucide-react";
 import { post } from "../api";
 import { PageHead } from "../components/Shell";
@@ -168,6 +168,11 @@ export function CashFlow() {
         canEdit={canEdit}
         onImported={() => { summary.reload(); cases.reload(); }}
       />
+      <div className="row wrap" style={{ marginBottom: 12 }}>
+        <Link className="btn" to={`/w/${ws}/graph`}>Explore ontology graph</Link>
+        <Link className="btn" to={`/w/${ws}/ontology`}>Inspect ontology model</Link>
+        <Link className="btn" to={`/w/${ws}/lineage`}>Trace source lineage</Link>
+      </div>
       <Async state={summary}>
         {(s) => (
           <div className="stack loose">
