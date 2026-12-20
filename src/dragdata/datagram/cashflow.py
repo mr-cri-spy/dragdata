@@ -240,7 +240,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
                 _evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref")
                 for payment in linked_receipts
             )
-            payment_basis = "the invoice paid amount and linked receipt records, without adding overlapping totals"
+            payment_basis = "the larger of invoice-reported paid amount and linked receipt allocations (not their sum)"
             add_case(
                 "short_payment",
                 f"Short payment · {number}",
