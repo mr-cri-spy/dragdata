@@ -129,7 +129,7 @@ def _identity(voucher: Element, voucher_type: str, number: str, day: str, index:
     if stable:
         return stable[:120]
     reference = number or f"row-{index}"
-    return f"{voucher_type}:{reference}:{day or 'undated'}"[:120]
+    return f"{voucher_type}:{reference}:{day or 'undated'}:{index}"[:120]
 
 
 def _voucher_rows(
@@ -187,7 +187,7 @@ def _voucher_rows(
                 **customer_order,
                 "Invoice Amount": _money(amount),
                 "Invoice Date": day,
-                "Due Date": _text(voucher, "DUEDATE", "BILLDUEDATE"),
+                "Due Date": _iso_date(_text(voucher, "DUEDATE", "BILLDUEDATE")),
                 "Order Reference": _text(voucher, "ORDERNO", "ORDERREF"),
                 "PO Reference": _text(voucher, "BUYERORDERNO", "POREF"),
             })
