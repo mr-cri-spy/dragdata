@@ -307,7 +307,7 @@ export function CashFlow() {
                                 {ev.source_location && (
                                   <div className="xs muted">
                                     {ev.source_location.sheet ? String(ev.source_location.sheet) + " · " : ""}
-                                    {ev.source_location.row != null ? "Row " + String(ev.source_location.row) : ""}
+                                    {(ev.source_location.row ?? ev.source_location.line) != null ? (ev.source_location.sheet ? "Row " : "Line ") + String(ev.source_location.row ?? ev.source_location.line) : ""}
                                   </div>
                                 )}
                                 <div className="cashflow-evidence-fields">
