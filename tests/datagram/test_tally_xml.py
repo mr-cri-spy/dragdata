@@ -179,3 +179,37 @@ def test_tally_standard_ledger_entries_list_shape_maps_sales_invoice():
     assert invoice["Invoice Number"] == "SI-STANDARD-1"
     assert invoice["Invoice Amount"] == "21546.00"
     assert invoice["Customer"] == "Acme Components"
+
+
+def test_tally_standard_ledger_entries_receipt_splits_bill_allocation():
+    xml = b"""<ENVELOPE>
+      <HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER>
+      <BODY><DATA><TALLYMESSAGE><VOUCHER>
+        <DATE>20261212</DATE>
+        <VOUCHERTYPENAME>Receipt</VOUCHERTYPENAME>
+        <VOUCHERNUMBER>RC-STANDARD-1</VOUCHERNUMBER>
+        <PARTYLEDGERNAME>Acme Components</PARTYLEDGERNAME>
+        <LEDGERENTRIES.LIST>
+          <LEDGERNAME>Acme Components</LEDGERNAME>
+          <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+          <ISPARTYLEDGER>Yes</ISPARTYLEDGER>
+          <AMOUNT>25000.00</AMOUNT>
+          <BILLALLOCATIONS.LIST>
+            <NAME>SI-001</NAME><BILLTYPE>Agst Ref</BILLTYPE><AMOUNT>20000.00</AMOUNT>
+          </BILLALLOCATIONS.LIST>
+        </LEDGERENTRIES.LIST>
+        <LEDGERENTRIES.LIST>
+          <LEDGERNAME>HDFC Bank</LEDGERNAME>
+          <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+          <AMOUNT>-25000.00</AMOUNT>
+        </LEDGERENTRIES.LIST>
+      </VOUCHER></TALLYMESSAGE></DATA></BODY>
+    </ENVELOPE>"""
+    result = preview_tally_xml(xml, "receipts.xml")
+    receipts = result["tables"][0]
+    assert receipts["record_type_hint"] == "payment"
+    assert receipts["rows"][0]["Invoice Reference"] == "SI-001"
+    assert receipts["rows"][0]["Payment Amount"] == "20000.00"
+    assert receipts["rows"][1]["Invoice Reference"] == ""
+    assert receipts["rows"][1]["Payment Amount"] == "5000.00"
+    assert receipts["locations"][0] == receipts["locations"][1]
