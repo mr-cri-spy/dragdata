@@ -5,6 +5,7 @@ import { post } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, useAction, useApi } from "../components/ui";
 import { useSession } from "../state";
+import { CashFlowImportWizard } from "./CashFlowImportWizard";
 
 type CaseStatus = "open" | "in_review" | "resolved" | "dismissed";
 type CaseKind = "delivered_not_invoiced" | "overdue_invoice" | "short_payment" | "duplicate_invoice" | "po_mismatch" | "unmatched_payment";
@@ -161,6 +162,11 @@ export function CashFlow() {
         </div>
         <div className="cashflow-intro-tag"><span className="dot" /> Evidence-first workflow</div>
       </div>
+      <CashFlowImportWizard
+        ws={ws}
+        canEdit={canEdit}
+        onImported={() => { summary.reload(); cases.reload(); }}
+      />
       <Async state={summary}>
         {(s) => (
           <div className="stack loose">
