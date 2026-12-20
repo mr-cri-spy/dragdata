@@ -59,7 +59,7 @@ const FIELDS: Record<RecordType, FieldSpec[]> = {
     { key: "pod_ref", label: "Proof-of-delivery reference", required: true, aliases: ["pod", "pod ref", "pod number", "proof of delivery", "acknowledgement no", "customer acknowledgement"] },
   ],
   invoice: [
-    { key: "external_id", label: "Invoice record ID", required: true, aliases: ["invoice id", "record id", "document id", "row id"] },
+    { key: "external_id", label: "Unique source row ID (optional)", aliases: ["record id", "document id", "row id", "source row id", "internal id"] },
     { key: "invoice_number", label: "Invoice number", required: true, aliases: ["invoice number", "invoice no", "invoice #", "bill number", "bill no", "tax invoice number", "document number"] },
     { key: "order_ref", label: "Sales order reference", aliases: ["order ref", "sales order", "sales order id", "so number", "so no", "order number"] },
     { key: "customer", label: "Customer", aliases: ["customer name", "buyer", "account name", "client"] },
@@ -129,7 +129,11 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
         const column = mapping[field.key];
         if (column) values[field.key] = row[column];
       }
-      const externalId = asText(values.external_id);
+      let externalId = asText(values.external_id);
+      if (!externalId && recordType === "invoice" && present(values.invoice_number)) {
+        const location = table.locations[index] ?? { row: index + 2 };
+        externalId = ["invoice-row", preview?.filename ?? file?.name ?? "file", String(location.sheet ?? ""), String(location.row ?? index + 2), asText(values.invoice_number)].join(":");
+      }
       const missingRequired = requiredFields.some((field) => !present(values[field.key]));
       const identity = externalId.toLocaleLowerCase();
       if (!externalId || missingRequired || (identity && seen.has(identity))) {
