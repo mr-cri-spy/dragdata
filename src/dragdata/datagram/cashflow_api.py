@@ -170,23 +170,23 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
     def import_records(ws: str, body: CashFlowImportBody, user: dict = Depends(current_user)) -> dict:
         inserted = 0
         updated = 0
-        for item in body.records:
-            if not item.external_id.strip() or not item.source_file.strip():
+        for record_input in body.records:
+            if not record_input.external_id.strip() or not record_input.source_file.strip():
                 raise HTTPException(422, "Record IDs and source filenames cannot be blank")
 
         with rt.engine.begin() as conn:
             guard(conn, ws, user, "editor")
             for item in body.records:
-                external_id = item.external_id.strip()
-                source_file = item.source_file.strip()
+                external_id = record_input.external_id.strip()
+                source_file = record_input.source_file.strip()
                 existing = conn.execute(sa.select(T.cashflow_records.c.id).where(
                     T.cashflow_records.c.workspace_id == ws,
                     T.cashflow_records.c.record_type == item.record_type,
                     T.cashflow_records.c.external_id == external_id)).scalar()
                 values = {
                     "source_file": source_file,
-                    "origin": item.origin,
-                    "attributes": item.attributes,
+                    "origin": record_input.origin,
+                    "attributes": record_input.attributes,
                 }
                 if existing:
                     conn.execute(T.cashflow_records.update().where(
