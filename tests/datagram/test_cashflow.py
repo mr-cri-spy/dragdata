@@ -162,9 +162,9 @@ def test_cashflow_example_json_is_available_to_workspace_members(dg):
 def test_cashflow_tabular_preview_parses_csv_and_retains_row_locations(dg):
     ws = dg.workspace("CSV preview")
     csv_data = (
-        "Invoice Number,Customer,Invoice Amount,Due Date\\n"
-        "INV-7001,Meridian Components,125000,2026-11-30\\n"
-        "INV-7002,Northstar Pumps,84000,2026-12-15\\n"
+        "Invoice Number,Customer,Invoice Amount,Due Date\n"
+        "INV-7001,Meridian Components,125000,2026-11-30\n"
+        "INV-7002,Northstar Pumps,84000,2026-12-15\n"
     ).encode("utf-8")
     response = dg.client.post(
         f"/api/dg/workspaces/{ws}/cashflow/files/preview?filename=invoices.csv",
@@ -216,7 +216,7 @@ def test_cashflow_tabular_preview_rejects_unsupported_files_and_non_members(dg):
     stranger = dg.new_user("preview-stranger@example.com")
     denied = stranger.post(
         f"/api/dg/workspaces/{ws}/cashflow/files/preview?filename=data.csv",
-        content=b"id\\n1",
+        content=b"id\n1",
         headers=H,
     )
     assert denied.status_code == 404
