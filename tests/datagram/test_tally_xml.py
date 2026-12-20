@@ -146,3 +146,36 @@ def test_duplicate_invoice_numbers_keep_distinct_tally_source_ids():
     assert len(invoices) == 2
     assert {row["Invoice Number"] for row in invoices} == {"SI-DUP"}
     assert len({row["Tally Voucher ID"] for row in invoices}) == 2
+
+
+def test_tally_standard_ledger_entries_list_shape_maps_sales_invoice():
+    xml = b"""<ENVELOPE>
+      <HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER>
+      <BODY><DATA><TALLYMESSAGE><VOUCHER>
+        <DATE>20261201</DATE>
+        <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+        <VOUCHERNUMBER>SI-STANDARD-1</VOUCHERNUMBER>
+        <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>
+        <LEDGERENTRIES.LIST>
+          <LEDGERNAME>Acme Components</LEDGERNAME>
+          <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+          <ISPARTYLEDGER>Yes</ISPARTYLEDGER>
+          <AMOUNT>-21546.00</AMOUNT>
+          <BILLALLOCATIONS.LIST>
+            <NAME>SI-STANDARD-1</NAME>
+            <BILLTYPE>New Ref</BILLTYPE>
+            <AMOUNT>-21546.00</AMOUNT>
+          </BILLALLOCATIONS.LIST>
+        </LEDGERENTRIES.LIST>
+        <LEDGERENTRIES.LIST>
+          <LEDGERNAME>Sales</LEDGERNAME>
+          <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+          <AMOUNT>21546.00</AMOUNT>
+        </LEDGERENTRIES.LIST>
+      </VOUCHER></TALLYMESSAGE></DATA></BODY>
+    </ENVELOPE>"""
+    result = preview_tally_xml(xml, "daybook.xml")
+    invoice = result["tables"][0]["rows"][0]
+    assert invoice["Invoice Number"] == "SI-STANDARD-1"
+    assert invoice["Invoice Amount"] == "21546.00"
+    assert invoice["Customer"] == "Acme Components"
