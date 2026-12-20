@@ -108,7 +108,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                     T.cashflow_exceptions.c.fingerprint == item["fingerprint"])).scalar()
                 values = {key: item[key] for key in (
                     "kind", "title", "customer", "reference", "order_ref", "exposure", "age_days",
-                    "priority_score", "priority", "evidence", "explanation", "recommendation")}
+                    "priority_score", "priority", "score_factors", "evidence", "explanation", "recommendation")}
                 if existing:
                     conn.execute(T.cashflow_exceptions.update().where(
                         T.cashflow_exceptions.c.id == existing).values(**values, updated_at=T.now()))
