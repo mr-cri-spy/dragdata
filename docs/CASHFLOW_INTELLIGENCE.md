@@ -18,7 +18,7 @@ The product should preserve the source document and source-row identity at each 
 
 | Exception | Deterministic trigger | Exposure basis |
 |---|---|---|
-| Delivered, not invoiced | Delivery has a POD and sales order but no linked invoice | Delivered value |
+| Delivered, not invoiced | Delivery has a POD reference and sales order but no linked invoice | Delivered value |
 | Overdue invoice | Invoice has an open balance, no allocated payment, and due date is before the analysis date | Open invoice balance |
 | Short payment | Allocated payment is positive but lower than invoice value | Remaining invoice balance |
 | PO mismatch | Invoice value differs from linked PO value by more than the configured tolerance | Absolute difference |
