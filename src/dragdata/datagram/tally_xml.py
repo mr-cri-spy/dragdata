@@ -151,7 +151,11 @@ def _voucher_rows(
     for index, voucher in enumerate(vouchers, start=1):
         if index > max_rows:
             raise TallyXmlError(f"The export contains more than {max_rows} vouchers")
-        if any(_text(voucher, flag).casefold() in {"yes", "true", "1"} for flag in ("ISCANCELLED", "ISDELETED")):
+        action = voucher.attrib.get("ACTION", "").strip().casefold()
+        if action in {"cancel", "delete"} or any(
+            _text(voucher, flag).casefold() in {"yes", "true", "1"}
+            for flag in ("ISCANCELLED", "ISDELETED")
+        ):
             skipped_cancelled += 1
             continue
 
