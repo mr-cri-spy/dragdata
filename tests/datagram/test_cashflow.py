@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import date
 
 from dragdata.datagram.cashflow import analyse_records, sample_records
-from conftest import H
+
+H = {"x-datagram-client": "web"}
 
 
 def test_sample_scenario_detects_all_six_exception_classes():
