@@ -24,6 +24,7 @@ interface CashFlowSummary {
 }
 interface Evidence {
   source_file: string;
+  source_location?: Record<string, unknown> | null;
   record_type: string;
   record_id: string;
   fields: Record<string, unknown>;
@@ -303,6 +304,12 @@ export function CashFlow() {
                                   <strong><FileText size={14} /> {ev.source_file}</strong>
                                   <span className="mono xs">{ev.record_id}</span>
                                 </div>
+                                {ev.source_location && (
+                                  <div className="xs muted">
+                                    {ev.source_location.sheet ? String(ev.source_location.sheet) + " · " : ""}
+                                    {ev.source_location.row != null ? "Row " + String(ev.source_location.row) : ""}
+                                  </div>
+                                )}
                                 <div className="cashflow-evidence-fields">
                                   {Object.entries(ev.fields).map(([key, value]) => (
                                     <span key={key}><b>{pretty(key)}</b> {String(value ?? "—")}</span>
