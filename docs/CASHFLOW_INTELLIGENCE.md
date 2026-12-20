@@ -27,6 +27,12 @@ The product should preserve the source document and source-row identity at each 
 
 These are review candidates, not legal conclusions or an instruction to automatically issue invoices, collect debt, or alter accounting records.
 
+## Receipt-to-invoice allocation
+
+Payment records with an `invoice_ref` matching an invoice number are grouped case-insensitively and used to calculate the invoice's allocated paid amount. When linked receipt rows exist, their total is used instead of adding it to the invoice's own `paid_amount` field, avoiding double-counting when both exports contain the same collection. When no linked receipt rows exist, the invoice-level `paid_amount` remains the fallback. Linked receipt records are included in short-payment evidence; receipts without a matching invoice remain unmatched-receipt cases.
+
+This is a source-data reconciliation rule, not bank confirmation. A receipt voucher or allocation in Tally should still be checked against bank and ledger evidence before reporting a cash collection.
+
 ## Explainable priority score
 
 The first implementation uses a deterministic 0–100 triage score:
