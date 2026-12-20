@@ -194,7 +194,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                     updated += 1
                 else:
                     conn.execute(T.cashflow_records.insert().values(
-                        id=T.new_id("cfr"), workspace_id=ws, record_type=item.record_type,
+                        id=T.new_id("cfr"), workspace_id=ws, record_type=record_input.record_type,
                         external_id=external_id, created_at=T.now(), **values))
                     inserted += 1
 
