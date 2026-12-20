@@ -228,6 +228,8 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
             )
         elif balance > 1 and paid <= 0 and due and due < as_of:
             evidence = [_evidence(invoice, "invoice_number", "invoice_amount", "due_date", "invoice_date", "order_ref")]
+            if order:
+                evidence.append(_evidence(order, "po_ref", "po_amount", "customer"))
             add_case(
                 "overdue_invoice",
                 f"Overdue invoice · {number}",
@@ -289,7 +291,7 @@ def sample_records(as_of: date | None = None) -> list[dict[str, Any]]:
         {"record_type": "invoice", "external_id": "INV-2201", "source_file": "sales_invoices.csv", "origin": "synthetic",
          "attributes": {"invoice_number": "INV-2201", "order_ref": "SO-4001", "customer": "Meridian Components",
                         "po_ref": "PO-8841", "invoice_amount": 485000, "paid_amount": 0,
-                        "invoice_date": ago(56), "due_date": ago(45)}},
+                        "invoice_date": ago(90), "due_date": ago(54)}},
         {"record_type": "invoice", "external_id": "INV-2202", "source_file": "sales_invoices.csv", "origin": "synthetic",
          "attributes": {"invoice_number": "INV-2202", "order_ref": "SO-4002", "customer": "Northstar Pumps",
                         "po_ref": "PO-8842", "invoice_amount": 235000, "paid_amount": 165000,
