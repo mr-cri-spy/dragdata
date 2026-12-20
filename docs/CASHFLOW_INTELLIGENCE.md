@@ -27,6 +27,53 @@ The product should preserve the source document and source-row identity at each 
 
 These are review candidates, not legal conclusions or an instruction to automatically issue invoices, collect debt, or alter accounting records.
 
+## TallyPrime export preparation
+
+The supported path in this release is **export from TallyPrime → upload into DataGram → review the preview → confirm import**. It does not connect to a running company or send any write request to Tally.
+
+For a controlled test:
+1. Open the intended TallyPrime company and take a normal company backup before working with exports. Use a test company or a narrow date range first.
+2. For accounting transactions, open **Alt+G → Day Book** (or Gateway of Tally → Day Book), then **Alt+F2** and set the From/To period. Use **Alt+F12 (Range)** only when you need to restrict the selected transactions. Sales Order vouchers may be in a separate Sales Order register/report; export that register separately when needed.
+3. From the selected report, press **Alt+E → Current**. In the Export screen choose **C (Configure)**. Set **File Format = XML (Data Interchange)**, **Type of Vouchers = All Vouchers**, and enable Narration or other voucher details only when needed for the pilot. Set the output folder and file name (for example, `DayBook.xml`), return to the Export screen, and press **E (Send)**.
+4. Export a small date range containing at least one sales invoice and one receipt allocated to that invoice. If Sales Orders are used, export that register as a separate XML file. Upload each export separately and inspect every generated table before importing.
+5. In DataGram CashFlow, choose **Import company records → Choose CSV / Excel / Tally XML**, select the exported `.xml` file and inspect the generated tables. Import invoices, orders and receipts as separate reviewed tables. Check the source-row references and amounts before confirming.
+
+TallyPrime supports XML and other export formats for transactions and vouchers. Its official export guide recommends saving/closing open documents and taking a backup before exporting. The exact voucher/report configuration can vary by selected report and company setup; do not assume every company emits identical XML fields.
+
+**Privacy for a real sample:** do not upload an entire customer company dataset for initial validation. Use a test company or the smallest date range that exercises the workflow. Before sharing any sample outside the company's approved environment, replace customer names, addresses, GSTIN/PAN, bank references, narrations and account identifiers with consistent synthetic values. Preserve the relationships between invoice references and receipt allocations so reconciliation can still be tested.
+
+Useful TallyHelp references:
+- Export Data in TallyPrime: https://help.tallysolutions.com/tally-prime/data-exchange-tally-prime/export-data-in-tally/
+- Import Data FAQ (XML transaction export steps): https://help.tallysolutions.com/tally-prime/data-exchange-tally-prime/import-data-faq/
+- XML Integration: https://help.tallysolutions.com/xml-integration/
+- Sample XML: https://help.tallysolutions.com/sample-xml/
+
+## Receipt-to-invoice allocation
+
+Payment records with an `invoice_ref` matching an invoice number are grouped case-insensitively and used to calculate the invoice's allocated paid amount. The engine compares the sum of linked receipt rows with the invoice's cumulative `paid_amount` and uses the larger figure; it never adds both because exports may contain overlapping payment history, and receipt exports may be partial. Linked receipt records are included in short-payment evidence; receipts without a matching invoice remain unmatched-receipt cases.
+
+This is a source-data reconciliation rule, not bank confirmation. A receipt voucher or allocation in Tally should still be checked against bank and ledger evidence before reporting a cash collection.
+
+## CashFlow semantic ontology and graph
+
+Every confirmed CashFlow import is now projected into DataGram Core's workspace-scoped ontology and property graph. The operational CashFlow tables remain the analysis write model; the graph is the connected semantic read model used by the existing Graph, Ontology, object-detail and Lineage screens.
+
+The domain model contains these principal object types:
+
+- **Customer**, **Purchase Order**, **Sales Order**, **Delivery** and **Proof of Delivery** for the commercial lifecycle.
+- **Sales Invoice** and **Invoice Number** as separate concepts. Invoice source identity is preserved on the invoice object, while the shared invoice-number node makes duplicates visible without collapsing distinct vouchers.
+- **Payment Receipt** and **Bank Reference** for receipt evidence and allocation references.
+- **Source Record** as the source-row/voucher evidence anchor.
+- **CashFlow Exception** as a first-class reviewable graph object with its score, exposure, status, explanation and recommendation.
+
+Relationships are explicit and typed: a sales order has a customer and references a purchase order; a delivery fulfils an order and carries a POD reference; an invoice bills an order, references its PO and has an invoice-number identity; a receipt references an invoice number and bank reference. A receipt is linked directly to a Sales Invoice only when its invoice-number reference resolves to exactly one invoice record. Duplicate or ambiguous invoice numbers are never guessed; the receipt remains linked to the shared invoice-number identity for human reconciliation.
+
+Every projected property assertion includes the imported source filename, original sheet/row or XML voucher row when available, record type, external record ID and mapped source column. Source Record nodes connect those assertions to business objects, while exception nodes connect to their supporting source records and affected entities. The projection is deterministic and idempotent: stable workspace/type/key identities prevent duplicate nodes; changed assertions are retained as inactive history; stale CashFlow edges are superseded; and the existing graph conflict/review mechanisms remain in control. Fuzzy names are not silently merged.
+
+Use **CashFlow → Explore ontology graph** to inspect the connected network, **Inspect ontology model** to review the types and relationships, and **Trace source lineage** to follow a value back to the imported file and row. The editor-only POST /api/dg/workspaces/{ws}/cashflow/ontology/rebuild endpoint can rebuild the projection for records imported before this graph projection was introduced.
+
+This is a semantic projection of the reviewed import, not a claim that the source file itself has been independently verified. A Tally receipt allocation is not proof of bank settlement; a POD reference is not the POD document; and an exception remains a review candidate until a person resolves it with adequate evidence. The projection preserves source values and links but does not infer currency when the import does not provide it.
+
 ## Explainable priority score
 
 The first implementation uses a deterministic 0–100 triage score:
@@ -49,15 +96,17 @@ Bands are high (70+), medium (45–69) and low (below 45). The score ranks work 
 - A dedicated CashFlow Intelligence UI with exposure metrics, priority breakdown, source evidence and reviewer actions.
 - A canonical JSON import endpoint and advanced JSON import control for pre-mapped records.
 - A guided CSV/TSV/XLSX/XLSM/XLS import wizard that previews the file, supports multi-sheet workbooks, suggests column mappings, validates required fields and duplicate row IDs, and shows a sample before import.
+- A read-only TallyPrime XML voucher-export path for sales orders, sales invoices and receipt vouchers. The export is parsed locally by DataGram's upload endpoint, then follows the same review-and-confirm import workflow; receipt allocations are split into invoice-level payment records when Tally includes bill allocations.
 - A bounded tabular preview (up to 5,000 rows per selected table) using DataGram's existing hardened extractors; source file and sheet/row location are retained on imported records.
 - A synthetic Indian B2B demo scenario so the workflow can be explored without uploading real customer or bank data.
 
 ## Explicit limitations
 
-- The demo loader creates synthetic data only. No live Tally, Zoho Books, SAP, Oracle, bank, GST portal, email or WhatsApp connector is included in this slice.
-- Each import maps one selected table or worksheet to one record type. Multi-tab workbooks can be imported one sheet at a time; automatic cross-sheet joins are not included yet.
-- The guided mapper does not infer accounting semantics from arbitrary column names with certainty. Review all suggested mappings and preview values before import. Files over the configured file-size limit or 5,000 rows per table are refused by the preview path.
-- The importer records source filename and sheet/row location, but it does not yet store the original uploaded binary in CashFlow's own evidence store or link the records to DataGram Core file-asset lineage.
+- The demo loader creates synthetic data only. TallyPrime support in this slice is file-based XML export import, not a live connector. No live Tally gateway, Zoho Books, SAP, Oracle, bank, GST portal, email or WhatsApp connector is included.
+- CSV/Excel imports map one selected table or worksheet to one record type. Tally XML exports may produce separate invoice, order and receipt tables; review and import each table separately. After confirmation, the ontology projection joins those records across imports through exact order, PO, invoice-number, customer and receipt references. Ambiguous references remain unresolved rather than being auto-merged.
+- The guided mapper does not infer accounting semantics from arbitrary column names with certainty. Review all suggested mappings and preview values before import. Tally XML mapping recognises standard voucher type labels and common party-ledger and bill-allocation structures; unusual TDL/custom XML shapes may need a dedicated adapter. Files over the configured file-size limit or 5,000 rows per table are refused by the preview path.
+- The importer retains source filename and sheet/row or voucher-row location in CashFlow records and projects that provenance into DataGram Core object lineage. The original uploaded binary is not yet copied into DataGram Core's file-asset evidence store.
+- TallyPrime XML import is read-only and requires the user to export vouchers from TallyPrime and upload the XML file. The current slice does not connect to a running Tally instance, request data over HTTP/ODBC, or perform any Tally/ERP write.
 - No collection email, invoice, credit note, payment allocation or ERP mutation is executed by the system.
 - No AI model is required for detection or ranking. AI-assisted explanation and action drafting should be introduced only after source-grounded evidence and policy controls are in place.
 - Marking a case resolved is a human workflow status, not proof that cash was received. Verified collection reporting needs reconciliation against bank and ledger evidence.
@@ -69,7 +118,7 @@ Bands are high (70+), medium (45–69) and low (below 45). The score ranks work 
 2. Connect cases to DataGram graph objects and file/row lineage rather than storing evidence only inside the cash-flow case.
 3. Add reconciliation matching with explicit tolerances, partial allocations, credit notes and dispute states.
 4. Add role-based assignment, approvals and controlled draft communications. Any external action must require explicit approval and idempotency.
-5. Integrate one accounting system only after validating it with two design partners.
+5. After validating the file-based Tally workflow with two design partners, decide whether a live TallyPrime connector is needed. Any hosted-to-local connection must use a customer-controlled secure gateway/bridge with company-level authorisation, allowlisted read operations, timeouts and audit logs; never expose the raw Tally listener directly to the public internet.
 6. Measure validated outcomes: invoice cycle time, overdue balance, unmatched receipt ageing, dispute resolution time, analyst hours and bank-confirmed collections.
 
 ## Pilot measurement

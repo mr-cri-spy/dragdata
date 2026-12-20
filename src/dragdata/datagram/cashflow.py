@@ -97,6 +97,12 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
             by_invoice_number[number].append(invoice)
     duplicate_numbers = {number for number, group in by_invoice_number.items() if len(group) > 1}
     valid_invoice_refs = set(by_invoice_number)
+    payments_by_invoice: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for payment in payments:
+        payment_attrs = payment.get("attributes") or {}
+        invoice_ref = str(payment_attrs.get("invoice_ref") or "").strip().casefold()
+        if invoice_ref:
+            payments_by_invoice[invoice_ref].append(payment)
     invoice_order_refs = {
         str((r.get("attributes") or {}).get("order_ref") or "").strip().casefold()
         for r in invoices
@@ -192,7 +198,18 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
         order_ref = str(attrs.get("order_ref") or "").strip()
         order = orders.get(order_ref)
         amount = _number(attrs.get("invoice_amount"))
-        paid = _number(attrs.get("paid_amount"))
+        linked_receipts = payments_by_invoice.get(normal_number, [])
+        receipt_paid = sum(
+            _number((payment.get("attributes") or {}).get("payment_amount"))
+            for payment in linked_receipts
+        )
+        invoice_paid = _number(attrs.get("paid_amount"))
+        # Both sources may overlap: invoice paid_amount is usually cumulative,
+        # while the uploaded receipt export may be a full history or a subset.
+        # Use the larger aggregate rather than adding them, which avoids
+        # double-counting but does not understate an invoice when only some
+        # receipt vouchers were included in the export.
+        paid = max(invoice_paid, receipt_paid)
         balance = max(0.0, amount - paid)
         due = _day(attrs.get("due_date"))
         invoice_date = attrs.get("invoice_date")
@@ -219,11 +236,16 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
 
         if balance > 1 and paid > 0:
             evidence = [_evidence(invoice, "invoice_number", "invoice_amount", "paid_amount", "due_date", "order_ref")]
+            evidence.extend(
+                _evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref")
+                for payment in linked_receipts
+            )
+            payment_basis = "the larger of invoice-reported paid amount and linked receipt allocations (not their sum)"
             add_case(
                 "short_payment",
                 f"Short payment · {number}",
                 customer, number, order_ref, balance, _age(due, as_of), evidence,
-                f"₹{paid:,.0f} has been allocated against ₹{amount:,.0f}; ₹{balance:,.0f} remains open.",
+                f"₹{paid:,.0f} is recorded against ₹{amount:,.0f} using {payment_basis}; ₹{balance:,.0f} remains open.",
                 "Match the remittance advice and deductions, then route any unsupported short-pay reason to the account owner.",
                 [str(invoice.get("external_id"))],
             )
