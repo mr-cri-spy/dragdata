@@ -33,9 +33,9 @@ The supported path in this release is **export from TallyPrime → upload into D
 
 For a controlled test:
 1. Open the intended TallyPrime company and take a normal company backup before working with exports. Use a test company or a narrow date range first.
-2. Open the relevant voucher register/report. For accounting transactions, TallyHelp documents **Alt+G → Day Book**, then **Alt+F2** to set the period. Use the relevant Sales Order register/report separately when the order vouchers are not in the Day Book view.
-3. Open **Alt+E → Export** (or the current voucher/report export shortcut), then **Configure**. Choose **XML (Data Interchange)** as the file format and include the voucher details needed for customer, voucher number, date, ledger amount and bill allocations.
-4. Export a small date range containing at least one sales invoice and one receipt allocated to that invoice. Include a sales order if the company uses Tally sales-order vouchers.
+2. For accounting transactions, open **Alt+G → Day Book** (or Gateway of Tally → Day Book), then **Alt+F2** and set the From/To period. Use **Alt+F12 (Range)** only when you need to restrict the selected transactions. Sales Order vouchers may be in a separate Sales Order register/report; export that register separately when needed.
+3. From the selected report, press **Alt+E → Current**. In the Export screen choose **C (Configure)**. Set **File Format = XML (Data Interchange)**, **Type of Vouchers = All Vouchers**, and enable Narration or other voucher details only when needed for the pilot. Set the output folder and file name (for example, `DayBook.xml`), return to the Export screen, and press **E (Send)**.
+4. Export a small date range containing at least one sales invoice and one receipt allocated to that invoice. If Sales Orders are used, export that register as a separate XML file. Upload each export separately and inspect every generated table before importing.
 5. In DataGram CashFlow, choose **Import company records → Choose CSV / Excel / Tally XML**, select the exported `.xml` file and inspect the generated tables. Import invoices, orders and receipts as separate reviewed tables. Check the source-row references and amounts before confirming.
 
 TallyPrime supports XML and other export formats for transactions and vouchers. Its official export guide recommends saving/closing open documents and taking a backup before exporting. The exact voucher/report configuration can vary by selected report and company setup; do not assume every company emits identical XML fields.
