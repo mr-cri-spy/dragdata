@@ -16,6 +16,7 @@ from .cashflow import analyse_records, sample_records
 from .extract import ExtractionError, detect_format, extract
 from .pipeline import jsonable
 from .runtime import Runtime
+from .tally_xml import TallyXmlError, preview_tally_xml
 
 
 class TransitionBody(BaseModel):
@@ -143,6 +144,31 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                 for table in result.tables
             ],
         }
+
+    @router.post("/workspaces/{ws}/cashflow/tally/preview")
+    async def preview_tally_export(
+        ws: str, request: Request, filename: str = Query(min_length=1, max_length=300),
+        user: dict = Depends(current_user)
+    ) -> dict:
+        """Preview a read-only TallyPrime XML voucher export; never connects to Tally."""
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user)
+        safe_name = PurePath(filename.replace("\\", "/")).name
+        if not safe_name.lower().endswith(".xml"):
+            raise HTTPException(415, "Choose a TallyPrime XML export (.xml)")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > rt.settings.max_file_bytes:
+            raise HTTPException(413, "The file exceeds this workspace upload limit")
+        content = await request.body()
+        if not content:
+            raise HTTPException(422, "The selected Tally XML file is empty")
+        if len(content) > rt.settings.max_file_bytes:
+            raise HTTPException(413, "The file exceeds this workspace upload limit")
+        max_rows = min(5000, rt.settings.max_rows_per_file)
+        try:
+            return preview_tally_xml(content, safe_name, max_rows=max_rows)
+        except TallyXmlError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @router.get("/workspaces/{ws}/cashflow/records/example")
     def example_records(ws: str, user: dict = Depends(current_user)) -> JSONResponse:
