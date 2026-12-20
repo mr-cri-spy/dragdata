@@ -56,9 +56,6 @@ const KIND_LABEL: Record<CaseKind, string> = {
 const money = (value: number) => new Intl.NumberFormat("en-IN", {
   style: "currency", currency: "INR", maximumFractionDigits: 0,
 }).format(value || 0);
-const dateLabel = (value: string) => value ? new Date(value).toLocaleDateString("en-IN", {
-  day: "2-digit", month: "short", year: "numeric",
-}) : "—";
 const pretty = (value: string) => value.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
 export function CashFlow() {
