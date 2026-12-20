@@ -45,15 +45,15 @@ const RECORD_TYPES: { value: RecordType; label: string }[] = [
 const FIELDS: Record<RecordType, FieldSpec[]> = {
   order: [
     { key: "external_id", label: "Order ID", required: true, aliases: ["order id", "sales order", "sales order id", "so number", "so no", "order number", "order no", "order ref"] },
-    { key: "order_ref", label: "Order reference", aliases: ["order ref", "sales order ref", "so reference"] },
+    { key: "order_ref", label: "Order reference", aliases: ["order ref", "order reference", "sales order ref", "so reference"] },
     { key: "customer", label: "Customer", aliases: ["customer name", "buyer", "account name", "client"] },
-    { key: "po_ref", label: "Customer PO reference", aliases: ["po number", "po no", "purchase order", "purchase order number", "customer po"] },
+    { key: "po_ref", label: "Customer PO reference", aliases: ["po number", "po no", "po reference", "purchase order", "purchase order number", "customer po"] },
     { key: "po_amount", label: "PO amount (₹)", aliases: ["po amount", "po value", "order value", "purchase order amount", "total amount"] },
     { key: "order_date", label: "Order date", aliases: ["order date", "po date", "sales date"] },
   ],
   delivery: [
     { key: "external_id", label: "Delivery note ID", required: true, aliases: ["delivery id", "delivery note", "delivery note number", "challan no", "challan number", "dn number", "dn no", "dispatch id"] },
-    { key: "order_ref", label: "Sales order reference", required: true, aliases: ["order ref", "sales order", "sales order id", "so number", "so no", "order number"] },
+    { key: "order_ref", label: "Sales order reference", required: true, aliases: ["order ref", "order reference", "sales order", "sales order id", "so number", "so no", "order number"] },
     { key: "customer", label: "Customer", aliases: ["customer name", "buyer", "account name", "client"] },
     { key: "delivered_amount", label: "Delivered value (₹)", required: true, aliases: ["delivered amount", "delivery value", "dispatch value", "amount delivered", "total amount"] },
     { key: "delivery_date", label: "Delivery date", aliases: ["delivery date", "delivered on", "dispatch date"] },
@@ -64,7 +64,7 @@ const FIELDS: Record<RecordType, FieldSpec[]> = {
     { key: "invoice_number", label: "Invoice number", required: true, aliases: ["invoice number", "invoice no", "invoice #", "bill number", "bill no", "tax invoice number", "document number"] },
     { key: "order_ref", label: "Sales order reference", aliases: ["order ref", "sales order", "sales order id", "so number", "so no", "order number"] },
     { key: "customer", label: "Customer", aliases: ["customer name", "buyer", "account name", "client"] },
-    { key: "po_ref", label: "Customer PO reference", aliases: ["po number", "po no", "purchase order", "customer po"] },
+    { key: "po_ref", label: "Customer PO reference", aliases: ["po number", "po no", "po reference", "purchase order", "customer po"] },
     { key: "invoice_amount", label: "Invoice amount (₹)", required: true, aliases: ["invoice amount", "invoice value", "bill amount", "total invoice", "grand total", "total amount", "taxable plus tax"] },
     { key: "paid_amount", label: "Amount paid (₹)", aliases: ["paid amount", "amount received", "amount paid", "allocated payment", "received amount"] },
     { key: "invoice_date", label: "Invoice date", aliases: ["invoice date", "bill date", "document date"] },
@@ -74,11 +74,11 @@ const FIELDS: Record<RecordType, FieldSpec[]> = {
     { key: "external_id", label: "Payment record ID", required: true, aliases: ["payment id", "transaction id", "receipt id", "bank row id", "utr", "reference id", "tally voucher id"] },
     { key: "payment_ref", label: "Payment reference", aliases: ["payment ref", "receipt number", "receipt no", "utr", "bank reference", "transaction reference"] },
     { key: "invoice_ref", label: "Invoice reference", aliases: ["invoice ref", "invoice number", "invoice no", "bill reference", "against invoice"] },
-    { key: "order_ref", label: "Sales order reference", aliases: ["order ref", "sales order", "so number", "order number"] },
+    { key: "order_ref", label: "Sales order reference", aliases: ["order ref", "order reference", "sales order", "so number", "order number"] },
     { key: "customer", label: "Customer / remitter", aliases: ["customer name", "remitter", "payer", "account name", "client"] },
     { key: "payment_amount", label: "Payment amount (₹)", required: true, aliases: ["payment amount", "amount received", "credit amount", "deposit", "amount", "credit"] },
     { key: "payment_date", label: "Payment date", aliases: ["payment date", "value date", "transaction date", "credit date"] },
-    { key: "bank_ref", label: "Bank reference / UTR", aliases: ["bank ref", "utr number", "utr", "bank narration", "transaction reference"] },
+    { key: "bank_ref", label: "Bank reference / UTR", aliases: ["bank ref", "bank reference", "utr number", "utr", "bank narration", "transaction reference"] },
   ],
 };
 
