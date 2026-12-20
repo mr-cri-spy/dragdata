@@ -203,11 +203,13 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
             _number((payment.get("attributes") or {}).get("payment_amount"))
             for payment in linked_receipts
         )
-        # When invoice-linked receipt rows are present, use those allocations as
-        # the payment evidence for this analysis. Otherwise fall back to the
-        # invoice's own paid_amount field. Do not add both: exports often carry
-        # the same payment in both places.
-        paid = receipt_paid if receipt_paid > 0 else _number(attrs.get("paid_amount"))
+        invoice_paid = _number(attrs.get("paid_amount"))
+        # Both sources may overlap: invoice paid_amount is usually cumulative,
+        # while the uploaded receipt export may be a full history or a subset.
+        # Use the larger aggregate rather than adding them, which avoids
+        # double-counting but does not understate an invoice when only some
+        # receipt vouchers were included in the export.
+        paid = max(invoice_paid, receipt_paid)
         balance = max(0.0, amount - paid)
         due = _day(attrs.get("due_date"))
         invoice_date = attrs.get("invoice_date")
@@ -238,7 +240,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
                 _evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref")
                 for payment in linked_receipts
             )
-            payment_basis = "linked receipt records" if receipt_paid > 0 else "the invoice record"
+            payment_basis = "the invoice paid amount and linked receipt records, without adding overlapping totals"
             add_case(
                 "short_payment",
                 f"Short payment · {number}",
