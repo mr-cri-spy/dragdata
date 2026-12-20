@@ -109,7 +109,18 @@ def _voucher_amount(voucher: ET.Element, party_entries: list[ET.Element]) -> Dec
     if total:
         return abs(total)
     direct = _decimal(_direct_text(voucher, {"AMOUNT"}))
-    return abs(direct)
+    if direct:
+        return abs(direct)
+    # Sales-order exports can carry the value on inventory entries rather than
+    # a party ledger posting. Use the signed total of those item lines as a
+    # best-effort amount; never sum all ledger entries, which would double count
+    # the debit and credit sides of a voucher.
+    inventory_amounts = [
+        _decimal(_text(entry, "AMOUNT"))
+        for entry in list(voucher)
+        if _tag(entry) == "ALLINVENTORYENTRIES.LIST"
+    ]
+    return abs(sum(inventory_amounts, Decimal("0")))
 
 
 def _identity(voucher: ET.Element, voucher_type: str, number: str, day: str, index: int) -> str:
@@ -198,10 +209,12 @@ def _voucher_rows(
                 if _text(allocation, "NAME") and abs(_decimal(_text(allocation, "AMOUNT"))) > 0
             ]
             if meaningful_allocations:
+                allocated_total = Decimal("0")
                 for allocation_index, allocation in enumerate(meaningful_allocations, start=1):
                     allocated_amount = abs(_decimal(_text(allocation, "AMOUNT")))
                     if allocated_amount <= 0:
                         continue
+                    allocated_total += allocated_amount
                     payment_rows.append({
                         "Payment ID": f"{identity}:{allocation_index}"[:120],
                         "Payment Reference": number or identity,
@@ -211,6 +224,20 @@ def _voucher_rows(
                         "Payment Date": day,
                         "Bank Reference": _text(voucher, "UTRNUMBER", "BANKREFERENCENO"),
                     })
+                unallocated = amount - allocated_total
+                if unallocated > Decimal("0.01"):
+                    payment_rows.append({
+                        "Payment ID": f"{identity}:unallocated"[:120],
+                        "Payment Reference": number or identity,
+                        "Invoice Reference": "",
+                        **customer_order,
+                        "Payment Amount": _money(unallocated),
+                        "Payment Date": day,
+                        "Bank Reference": _text(voucher, "UTRNUMBER", "BANKREFERENCENO"),
+                    })
+                    warnings.append(
+                        f"Receipt {number or identity} has {_money(unallocated)} not allocated to an invoice"
+                    )
             else:
                 payment_rows.append({
                     "Payment ID": identity,
