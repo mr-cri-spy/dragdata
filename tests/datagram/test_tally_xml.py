@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import pytest
+
+from dragdata.datagram.tally_xml import TallyXmlError, preview_tally_xml
+
+
+TALLY_EXPORT = b"""<?xml version="1.0" encoding="UTF-8"?>
+<ENVELOPE>
+  <HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER>
+  <BODY><DATA>
+    <TALLYMESSAGE>
+      <VOUCHER REMOTEID="invoice-guid-001" VCHTYPE="Sales">
+        <DATE>20261201</DATE>
+        <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+        <VOUCHERNUMBER>SI-001</VOUCHERNUMBER>
+        <PARTYLEDGERNAME>Acme Components</PARTYLEDGERNAME>
+        <ALLLEDGERENTRIES.LIST>
+          <LEDGERNAME>Acme Components</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-50000</AMOUNT>
+        </ALLLEDGERENTRIES.LIST>
+        <ALLLEDGERENTRIES.LIST>
+          <LEDGERNAME>Sales</LEDGERNAME><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>50000</AMOUNT>
+        </ALLLEDGERENTRIES.LIST>
+      </VOUCHER>
+    </TALLYMESSAGE>
+    <TALLYMESSAGE>
+      <VOUCHER REMOTEID="order-guid-001" VCHTYPE="Sales Order">
+        <DATE>20261125</DATE>
+        <VOUCHERTYPENAME>Sales Order</VOUCHERTYPENAME>
+        <VOUCHERNUMBER>SO-001</VOUCHERNUMBER>
+        <PARTYLEDGERNAME>Acme Components</PARTYLEDGERNAME>
+        <BUYERORDERNO>PO-9001</BUYERORDERNO>
+        <ALLLEDGERENTRIES.LIST>
+          <LEDGERNAME>Acme Components</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-75000</AMOUNT>
+        </ALLLEDGERENTRIES.LIST>
+      </VOUCHER>
+    </TALLYMESSAGE>
+    <TALLYMESSAGE>
+      <VOUCHER REMOTEID="receipt-guid-001" VCHTYPE="Receipt">
+        <DATE>20261212</DATE>
+        <VOUCHERTYPENAME>Receipt</VOUCHERTYPENAME>
+        <VOUCHERNUMBER>RC-001</VOUCHERNUMBER>
+        <PARTYLEDGERNAME>Acme Components</PARTYLEDGERNAME>
+        <UTRNUMBER>UTR-9988</UTRNUMBER>
+        <ALLLEDGERENTRIES.LIST>
+          <LEDGERNAME>Acme Components</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-20000</AMOUNT>
+          <BILLALLOCATIONS.LIST><NAME>SI-001</NAME><AMOUNT>-20000</AMOUNT></BILLALLOCATIONS.LIST>
+        </ALLLEDGERENTRIES.LIST>
+      </VOUCHER>
+    </TALLYMESSAGE>
+    <TALLYMESSAGE>
+      <VOUCHER VCHTYPE="Payment">
+        <DATE>20261213</DATE><VOUCHERTYPENAME>Payment</VOUCHERTYPENAME><VOUCHERNUMBER>PM-001</VOUCHERNUMBER>
+        <PARTYLEDGERNAME>Acme Components</PARTYLEDGERNAME>
+        <ALLLEDGERENTRIES.LIST><LEDGERNAME>Acme Components</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>1000</AMOUNT></ALLLEDGERENTRIES.LIST>
+      </VOUCHER>
+    </TALLYMESSAGE>
+    <TALLYMESSAGE>
+      <VOUCHER VCHTYPE="Sales" ACTION="Cancel">
+        <ISCANCELLED>Yes</ISCANCELLED>
+        <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERNUMBER>SI-CANCEL</VOUCHERNUMBER>
+        <PARTYLEDGERNAME>Acme Components</PARTYLEDGERNAME>
+        <ALLLEDGERENTRIES.LIST><LEDGERNAME>Acme Components</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-1000</AMOUNT></ALLLEDGERENTRIES.LIST>
+      </VOUCHER>
+    </TALLYMESSAGE>
+  </DATA></BODY>
+</ENVELOPE>
+"""
+
+
+def test_tally_xml_preview_maps_sales_orders_invoices_and_receipts_read_only():
+    result = preview_tally_xml(TALLY_EXPORT, "company-vouchers.xml")
+
+    assert result["format"] == "tally-xml"
+    assert {table["record_type_hint"] for table in result["tables"]} == {"order", "invoice", "payment"}
+
+    invoice = next(table for table in result["tables"] if table["record_type_hint"] == "invoice")
+    assert invoice["rows"][0]["Invoice Number"] == "SI-001"
+    assert invoice["rows"][0]["Tally Voucher ID"] == "invoice-guid-001"
+    assert invoice["rows"][0]["Invoice Amount"] == "50000.00"
+    assert invoice["rows"][0]["Customer"] == "Acme Components"
+
+    order = next(table for table in result["tables"] if table["record_type_hint"] == "order")
+    assert order["rows"][0]["Order Reference"] == "SO-001"
+    assert order["rows"][0]["PO Reference"] == "PO-9001"
+    assert order["rows"][0]["PO Amount"] == "75000.00"
+
+    receipt = next(table for table in result["tables"] if table["record_type_hint"] == "payment")
+    assert receipt["rows"][0]["Invoice Reference"] == "SI-001"
+    assert receipt["rows"][0]["Payment Amount"] == "20000.00"
+    assert receipt["rows"][0]["Bank Reference"] == "UTR-9988"
+    assert "cancelled or deleted" in " ".join(result["warnings"])
+
+
+def test_tally_xml_preview_rejects_non_tally_and_malicious_xml():
+    with pytest.raises(TallyXmlError, match="ENVELOPE"):
+        preview_tally_xml(b"<not-tally/>", "wrong.xml")
+
+    malicious = b"""<!DOCTYPE ENVELOPE [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+    <ENVELOPE><BODY>&xxe;</BODY></ENVELOPE>"""
+    with pytest.raises(TallyXmlError, match="safe XML"):
+        preview_tally_xml(malicious, "unsafe.xml")
+
+
+def test_tally_xml_preview_enforces_voucher_row_limit():
+    with pytest.raises(TallyXmlError, match="more than 1 vouchers"):
+        preview_tally_xml(TALLY_EXPORT, "too-many.xml", max_rows=1)
