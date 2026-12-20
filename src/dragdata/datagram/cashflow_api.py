@@ -176,12 +176,12 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
 
         with rt.engine.begin() as conn:
             guard(conn, ws, user, "editor")
-            for item in body.records:
+            for record_input in body.records:
                 external_id = record_input.external_id.strip()
                 source_file = record_input.source_file.strip()
                 existing = conn.execute(sa.select(T.cashflow_records.c.id).where(
                     T.cashflow_records.c.workspace_id == ws,
-                    T.cashflow_records.c.record_type == item.record_type,
+                    T.cashflow_records.c.record_type == record_input.record_type,
                     T.cashflow_records.c.external_id == external_id)).scalar()
                 values = {
                     "source_file": source_file,
