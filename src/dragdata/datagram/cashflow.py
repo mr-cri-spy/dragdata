@@ -1,0 +1,314 @@
+"""Deterministic order-to-cash exception detection and prioritisation.
+
+This module deliberately contains no LLM calls. Every case is derived from normalised source
+records, carries source-document evidence, and exposes the scoring factors used to prioritise it.
+"""
+from __future__ import annotations
+
+import hashlib
+from collections import defaultdict
+from datetime import date, timedelta
+from typing import Any
+
+
+RISK_POINTS = {
+    "delivered_not_invoiced": 22,
+    "overdue_invoice": 20,
+    "short_payment": 18,
+    "duplicate_invoice": 19,
+    "po_mismatch": 17,
+    "unmatched_payment": 14,
+}
+
+
+def _day(value: Any) -> date | None:
+    if isinstance(value, date):
+        return value
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def _number(value: Any) -> float:
+    try:
+        return max(0.0, float(str(value or 0).replace(",", "").replace("₹", "").strip()))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _age(start: Any, as_of: date) -> int:
+    day = _day(start)
+    return max(0, (as_of - day).days) if day else 0
+
+
+def _evidence(record: dict[str, Any], *fields: str) -> dict[str, Any]:
+    attrs = record.get("attributes") or {}
+    return {
+        "source_file": record.get("source_file", "Unknown source"),
+        "record_type": record.get("record_type", "record"),
+        "record_id": record.get("external_id", ""),
+        "fields": {field: attrs.get(field) for field in fields if field in attrs},
+    }
+
+
+def _priority(kind: str, exposure: float, age_days: int, evidence_count: int) -> tuple[int, str, dict[str, int]]:
+    if exposure < 25_000:
+        value_points = 5
+    elif exposure < 100_000:
+        value_points = 10
+    elif exposure < 500_000:
+        value_points = 20
+    else:
+        value_points = 30
+    age_points = min(25, age_days // 3)
+    risk_points = RISK_POINTS[kind]
+    evidence_points = min(20, evidence_count * 7)
+    score = min(100, value_points + age_points + risk_points + evidence_points)
+    band = "high" if score >= 70 else "medium" if score >= 45 else "low"
+    factors = {
+        "value": value_points,
+        "age": age_points,
+        "exception_risk": risk_points,
+        "evidence": evidence_points,
+    }
+    return score, band, factors
+
+
+def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) -> list[dict[str, Any]]:
+    """Return explainable cash-flow cases from normalised source records."""
+    as_of = as_of or date.today()
+    orders = {
+        (r.get("attributes") or {}).get("order_ref", r.get("external_id")): r
+        for r in records if r.get("record_type") == "order"
+    }
+    deliveries = [r for r in records if r.get("record_type") == "delivery"]
+    invoices = [r for r in records if r.get("record_type") == "invoice"]
+    payments = [r for r in records if r.get("record_type") == "payment"]
+
+    by_invoice_number: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for invoice in invoices:
+        attrs = invoice.get("attributes") or {}
+        number = str(attrs.get("invoice_number") or invoice.get("external_id") or "").strip().casefold()
+        if number:
+            by_invoice_number[number].append(invoice)
+    duplicate_numbers = {number for number, group in by_invoice_number.items() if len(group) > 1}
+    valid_invoice_refs = set(by_invoice_number)
+    invoice_order_refs = {
+        str((r.get("attributes") or {}).get("order_ref") or "").strip().casefold()
+        for r in invoices
+    }
+
+    cases: list[dict[str, Any]] = []
+
+    def add_case(
+        kind: str,
+        title: str,
+        customer: str,
+        reference: str,
+        order_ref: str,
+        exposure: float,
+        age_days: int,
+        evidence: list[dict[str, Any]],
+        explanation: str,
+        recommendation: str,
+        fingerprint_refs: list[str],
+    ) -> None:
+        exposure = round(max(0.0, exposure), 2)
+        if exposure <= 0:
+            return
+        score, band, factors = _priority(kind, exposure, max(0, age_days), len(evidence))
+        fingerprint_source = "|".join([kind, *sorted(fingerprint_refs)])
+        fingerprint = hashlib.sha256(fingerprint_source.encode("utf-8")).hexdigest()
+        cases.append({
+            "fingerprint": fingerprint,
+            "kind": kind,
+            "title": title,
+            "customer": customer or "Unknown customer",
+            "reference": reference,
+            "order_ref": order_ref,
+            "exposure": exposure,
+            "age_days": max(0, age_days),
+            "priority_score": score,
+            "priority": band,
+            "score_factors": factors,
+            "evidence": evidence,
+            "explanation": explanation,
+            "recommendation": recommendation,
+        })
+
+    # A delivery with proof of delivery but no invoice linked to its order is billable exposure.
+    for delivery in deliveries:
+        attrs = delivery.get("attributes") or {}
+        order_ref = str(attrs.get("order_ref") or "").strip()
+        if not order_ref or not attrs.get("pod_ref") or order_ref.casefold() in invoice_order_refs:
+            continue
+        order = orders.get(order_ref)
+        amount = _number(attrs.get("delivered_amount"))
+        customer = str(attrs.get("customer") or (order or {}).get("attributes", {}).get("customer") or "")
+        evidence = [_evidence(delivery, "delivery_ref", "order_ref", "delivered_amount", "delivery_date", "pod_ref")]
+        if order:
+            evidence.append(_evidence(order, "po_ref", "po_amount", "customer"))
+        add_case(
+            "delivered_not_invoiced",
+            f"Delivered value not invoiced · {order_ref}",
+            customer, str(attrs.get("delivery_ref") or delivery.get("external_id") or ""),
+            order_ref, amount, _age(attrs.get("delivery_date"), as_of), evidence,
+            "Delivery evidence exists, but no invoice is linked to this sales order in the records analysed.",
+            "Confirm the delivery and purchase-order match, then prepare the customer invoice for review.",
+            [str(delivery.get("external_id")), order_ref],
+        )
+
+    # Duplicate invoice numbers are treated as one control exception, not two recoverable amounts.
+    for number, group in by_invoice_number.items():
+        if number not in duplicate_numbers:
+            continue
+        first = group[0]
+        attrs = first.get("attributes") or {}
+        amount = max(_number((row.get("attributes") or {}).get("invoice_amount")) for row in group)
+        evidence = [_evidence(row, "invoice_number", "invoice_amount", "order_ref", "invoice_date")
+                    for row in group]
+        add_case(
+            "duplicate_invoice",
+            f"Possible duplicate invoice · {attrs.get('invoice_number') or number}",
+            str(attrs.get("customer") or ""), str(attrs.get("invoice_number") or number),
+            str(attrs.get("order_ref") or ""), amount,
+            max((_age((row.get("attributes") or {}).get("invoice_date"), as_of) for row in group), default=0),
+            evidence,
+            f"The same invoice number appears in {len(group)} source records. The amount is shown once to avoid double-counting exposure.",
+            "Compare the source documents and ledger posting; retain one valid invoice record and document the duplicate decision.",
+            [str(row.get("external_id")) for row in group],
+        )
+
+    for invoice in invoices:
+        attrs = invoice.get("attributes") or {}
+        number = str(attrs.get("invoice_number") or invoice.get("external_id") or "")
+        normal_number = number.strip().casefold()
+        if normal_number in duplicate_numbers:
+            continue
+        order_ref = str(attrs.get("order_ref") or "").strip()
+        order = orders.get(order_ref)
+        amount = _number(attrs.get("invoice_amount"))
+        paid = _number(attrs.get("paid_amount"))
+        balance = max(0.0, amount - paid)
+        due = _day(attrs.get("due_date"))
+        invoice_date = attrs.get("invoice_date")
+        customer = str(attrs.get("customer") or "")
+
+        if order:
+            order_attrs = order.get("attributes") or {}
+            po_amount = _number(order_attrs.get("po_amount"))
+            difference = abs(amount - po_amount)
+            tolerance = max(500.0, po_amount * 0.01)
+            if po_amount > 0 and difference > tolerance:
+                evidence = [
+                    _evidence(invoice, "invoice_number", "invoice_amount", "order_ref", "po_ref"),
+                    _evidence(order, "po_ref", "po_amount", "customer"),
+                ]
+                add_case(
+                    "po_mismatch",
+                    f"Purchase-order mismatch · {number}",
+                    customer, number, order_ref, difference, _age(invoice_date, as_of), evidence,
+                    f"Invoice amount ₹{amount:,.0f} differs from the linked PO amount ₹{po_amount:,.0f} by ₹{difference:,.0f}.",
+                    "Check approved PO changes, tax/freight treatment and invoice lines before requesting payment.",
+                    [str(invoice.get("external_id")), str(order.get("external_id"))],
+                )
+
+        if balance > 1 and paid > 0:
+            evidence = [_evidence(invoice, "invoice_number", "invoice_amount", "paid_amount", "due_date", "order_ref")]
+            add_case(
+                "short_payment",
+                f"Short payment · {number}",
+                customer, number, order_ref, balance, _age(due, as_of), evidence,
+                f"₹{paid:,.0f} has been allocated against ₹{amount:,.0f}; ₹{balance:,.0f} remains open.",
+                "Match the remittance advice and deductions, then route any unsupported short-pay reason to the account owner.",
+                [str(invoice.get("external_id"))],
+            )
+        elif balance > 1 and paid <= 0 and due and due < as_of:
+            evidence = [_evidence(invoice, "invoice_number", "invoice_amount", "due_date", "invoice_date", "order_ref")]
+            if order:
+                evidence.append(_evidence(order, "po_ref", "po_amount", "customer"))
+            add_case(
+                "overdue_invoice",
+                f"Overdue invoice · {number}",
+                customer, number, order_ref, balance, _age(due, as_of), evidence,
+                f"Invoice ₹{amount:,.0f} has no allocated payment and passed its due date.",
+                "Verify delivery acceptance and open disputes, then prepare an evidence-backed collection follow-up.",
+                [str(invoice.get("external_id"))],
+            )
+
+    for payment in payments:
+        attrs = payment.get("attributes") or {}
+        invoice_ref = str(attrs.get("invoice_ref") or "").strip()
+        if invoice_ref and invoice_ref.casefold() in valid_invoice_refs:
+            continue
+        amount = _number(attrs.get("payment_amount"))
+        evidence = [_evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref")]
+        add_case(
+            "unmatched_payment",
+            f"Unmatched receipt · {attrs.get('payment_ref') or payment.get('external_id')}",
+            str(attrs.get("customer") or ""), invoice_ref or str(attrs.get("payment_ref") or ""),
+            str(attrs.get("order_ref") or ""), amount, _age(attrs.get("payment_date"), as_of), evidence,
+            "A bank receipt is present, but its invoice reference does not match an invoice number in the analysed records.",
+            "Match the bank narration, customer remittance and open receivables before allocating the receipt.",
+            [str(payment.get("external_id"))],
+        )
+
+    return sorted(cases, key=lambda item: (-item["priority_score"], -item["exposure"], item["kind"]))
+
+
+def sample_records(as_of: date | None = None) -> list[dict[str, Any]]:
+    """Small, clearly synthetic Indian B2B order-to-cash scenario for product demonstrations."""
+    today = as_of or date.today()
+
+    def ago(days: int) -> str:
+        return (today - timedelta(days=days)).isoformat()
+
+    def ahead(days: int) -> str:
+        return (today + timedelta(days=days)).isoformat()
+
+    return [
+        {"record_type": "order", "external_id": "SO-4001", "source_file": "sales_orders.xlsx", "origin": "synthetic",
+         "attributes": {"order_ref": "SO-4001", "customer": "Meridian Components", "po_ref": "PO-8841",
+                        "po_amount": 485000, "order_date": ago(60)}},
+        {"record_type": "order", "external_id": "SO-4002", "source_file": "sales_orders.xlsx", "origin": "synthetic",
+         "attributes": {"order_ref": "SO-4002", "customer": "Northstar Pumps", "po_ref": "PO-8842",
+                        "po_amount": 235000, "order_date": ago(24)}},
+        {"record_type": "order", "external_id": "SO-4003", "source_file": "sales_orders.xlsx", "origin": "synthetic",
+         "attributes": {"order_ref": "SO-4003", "customer": "Veda Industrial", "po_ref": "PO-8843",
+                        "po_amount": 98000, "order_date": ago(16)}},
+        {"record_type": "order", "external_id": "SO-4004", "source_file": "sales_orders.xlsx", "origin": "synthetic",
+         "attributes": {"order_ref": "SO-4004", "customer": "Apex Motion", "po_ref": "PO-8844",
+                        "po_amount": 74000, "order_date": ago(12)}},
+        {"record_type": "order", "external_id": "SO-4005", "source_file": "sales_orders.xlsx", "origin": "synthetic",
+         "attributes": {"order_ref": "SO-4005", "customer": "Orion Industrial", "po_ref": "PO-8845",
+                        "po_amount": 360000, "order_date": ago(18)}},
+        {"record_type": "delivery", "external_id": "DN-4005", "source_file": "delivery_challans.pdf", "origin": "synthetic",
+         "attributes": {"delivery_ref": "DN-4005", "order_ref": "SO-4005", "customer": "Orion Industrial",
+                        "delivered_amount": 360000, "delivery_date": ago(16), "pod_ref": "POD-4005"}},
+        {"record_type": "invoice", "external_id": "INV-2201", "source_file": "sales_invoices.csv", "origin": "synthetic",
+         "attributes": {"invoice_number": "INV-2201", "order_ref": "SO-4001", "customer": "Meridian Components",
+                        "po_ref": "PO-8841", "invoice_amount": 485000, "paid_amount": 0,
+                        "invoice_date": ago(90), "due_date": ago(54)}},
+        {"record_type": "invoice", "external_id": "INV-2202", "source_file": "sales_invoices.csv", "origin": "synthetic",
+         "attributes": {"invoice_number": "INV-2202", "order_ref": "SO-4002", "customer": "Northstar Pumps",
+                        "po_ref": "PO-8842", "invoice_amount": 235000, "paid_amount": 165000,
+                        "invoice_date": ago(18), "due_date": ahead(8)}},
+        {"record_type": "invoice", "external_id": "INV-2203", "source_file": "sales_invoices.csv", "origin": "synthetic",
+         "attributes": {"invoice_number": "INV-2203", "order_ref": "SO-4003", "customer": "Veda Industrial",
+                        "po_ref": "PO-8843", "invoice_amount": 128000, "paid_amount": 0,
+                        "invoice_date": ago(9), "due_date": ahead(25)}},
+        {"record_type": "invoice", "external_id": "INV-2204-A", "source_file": "sales_invoices.csv", "origin": "synthetic",
+         "attributes": {"invoice_number": "INV-2204", "order_ref": "SO-4004", "customer": "Apex Motion",
+                        "po_ref": "PO-8844", "invoice_amount": 74000, "paid_amount": 0,
+                        "invoice_date": ago(8), "due_date": ahead(20)}},
+        {"record_type": "invoice", "external_id": "INV-2204-B", "source_file": "invoice_archive.pdf", "origin": "synthetic",
+         "attributes": {"invoice_number": "INV-2204", "order_ref": "SO-4004", "customer": "Apex Motion",
+                        "po_ref": "PO-8844", "invoice_amount": 74000, "paid_amount": 0,
+                        "invoice_date": ago(8), "due_date": ahead(20)}},
+        {"record_type": "payment", "external_id": "PAY-9001", "source_file": "bank_statement.xlsx", "origin": "synthetic",
+         "attributes": {"payment_ref": "PAY-9001", "invoice_ref": "INV-UNKNOWN-77", "customer": "Apex Motion",
+                        "payment_amount": 89000, "payment_date": ago(5), "bank_ref": "UTR-AX-882901"}},
+    ]

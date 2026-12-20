@@ -1,0 +1,277 @@
+"""Workspace-scoped API for DataGram CashFlow Intelligence."""
+from __future__ import annotations
+
+from datetime import date
+from typing import Any, Literal
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from . import db as T
+from .auth import require_csrf, require_role, user_from_request
+from .cashflow import analyse_records, sample_records
+from .runtime import Runtime
+
+
+class TransitionBody(BaseModel):
+    action: Literal["start_review", "resolve", "dismiss", "reopen"]
+    note: str = Field(default="", max_length=2000)
+
+
+class CashFlowRecordInput(BaseModel):
+    record_type: Literal["order", "delivery", "invoice", "payment"]
+    external_id: str = Field(min_length=1, max_length=120)
+    source_file: str = Field(min_length=1, max_length=300)
+    origin: Literal["imported", "synthetic"] = "imported"
+    attributes: dict[str, Any] = Field(default_factory=dict, max_length=100)
+
+
+class CashFlowImportBody(BaseModel):
+    records: list[CashFlowRecordInput] = Field(min_length=1, max_length=5000)
+
+
+def build_cashflow_router(rt: Runtime) -> APIRouter:
+    router = APIRouter(prefix="/api/dg", tags=["DataGram CashFlow"])
+
+    def current_user(request: Request) -> dict:
+        require_csrf(request)
+        return user_from_request(rt.engine, request)
+
+    def guard(conn, ws: str, user: dict, minimum: str = "viewer") -> str:
+        return require_role(conn, ws, user, minimum)
+
+    @router.get("/workspaces/{ws}/cashflow/summary")
+    def summary(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user)
+            rows = conn.execute(sa.select(T.cashflow_exceptions).where(
+                T.cashflow_exceptions.c.workspace_id == ws)).mappings().all()
+            record_count = conn.execute(sa.select(sa.func.count()).select_from(T.cashflow_records).where(
+                T.cashflow_records.c.workspace_id == ws)).scalar() or 0
+            source_count = conn.execute(sa.select(sa.func.count(sa.distinct(T.cashflow_records.c.source_file))).where(
+                T.cashflow_records.c.workspace_id == ws)).scalar() or 0
+        cases = [dict(row) for row in rows]
+        active = [row for row in cases if row["status"] in ("open", "in_review")]
+        resolved = [row for row in cases if row["status"] == "resolved"]
+        by_type: dict[str, int] = {}
+        for row in active:
+            by_type[row["kind"]] = by_type.get(row["kind"], 0) + 1
+        return {
+            "open_cases": len(active),
+            "high_priority": sum(1 for row in active if row["priority"] == "high"),
+            "in_review": sum(1 for row in active if row["status"] == "in_review"),
+            "resolved_cases": len(resolved),
+            "open_exposure": round(sum(float(row["exposure"]) for row in active), 2),
+            "resolved_exposure": round(sum(float(row["exposure"]) for row in resolved), 2),
+            "records": int(record_count),
+            "source_documents": int(source_count),
+            "synthetic_demo": bool(record_count and conn_origin_is_synthetic(cases, rt, ws)),
+            "by_type": by_type,
+        }
+
+    @router.get("/workspaces/{ws}/cashflow/exceptions")
+    def exceptions(
+        ws: str,
+        status: str | None = Query(default=None, max_length=20),
+        kind: str | None = Query(default=None, max_length=50),
+        limit: int = Query(default=150, ge=1, le=500),
+        user: dict = Depends(current_user),
+    ) -> dict:
+        if status and status not in {"active", "open", "in_review", "resolved", "dismissed"}:
+            raise HTTPException(422, "Unsupported exception status")
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user)
+            query = sa.select(T.cashflow_exceptions).where(T.cashflow_exceptions.c.workspace_id == ws)
+            if status == "active":
+                query = query.where(T.cashflow_exceptions.c.status.in_(("open", "in_review")))
+            elif status:
+                query = query.where(T.cashflow_exceptions.c.status == status)
+            if kind:
+                query = query.where(T.cashflow_exceptions.c.kind == kind)
+            rows = conn.execute(query.order_by(T.cashflow_exceptions.c.priority_score.desc(),
+                                               T.cashflow_exceptions.c.exposure.desc())
+                                .limit(limit)).mappings().all()
+        return {"items": [dict(row) for row in rows]}
+
+    @router.get("/workspaces/{ws}/cashflow/records/example")
+    def example_records(ws: str, user: dict = Depends(current_user)) -> JSONResponse:
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user)
+        records = sample_records()
+        payload = {
+            "records": [
+                {
+                    "record_type": item["record_type"],
+                    "external_id": item["external_id"],
+                    "source_file": item["source_file"],
+                    "origin": "synthetic",
+                    "attributes": item["attributes"],
+                }
+                for item in records
+            ]
+        }
+        return JSONResponse(
+            content=payload,
+            headers={"content-disposition": 'attachment; filename="cashflow-records-example.json"'},
+        )
+
+    @router.post("/workspaces/{ws}/cashflow/records/import")
+    def import_records(ws: str, body: CashFlowImportBody, user: dict = Depends(current_user)) -> dict:
+        inserted = 0
+        updated = 0
+        for item in body.records:
+            if not item.external_id.strip() or not item.source_file.strip():
+                raise HTTPException(422, "Record IDs and source filenames cannot be blank")
+
+        with rt.engine.begin() as conn:
+            guard(conn, ws, user, "editor")
+            for item in body.records:
+                external_id = item.external_id.strip()
+                source_file = item.source_file.strip()
+                existing = conn.execute(sa.select(T.cashflow_records.c.id).where(
+                    T.cashflow_records.c.workspace_id == ws,
+                    T.cashflow_records.c.record_type == item.record_type,
+                    T.cashflow_records.c.external_id == external_id)).scalar()
+                values = {
+                    "source_file": source_file,
+                    "origin": item.origin,
+                    "attributes": item.attributes,
+                }
+                if existing:
+                    conn.execute(T.cashflow_records.update().where(
+                        T.cashflow_records.c.id == existing).values(**values))
+                    updated += 1
+                else:
+                    conn.execute(T.cashflow_records.insert().values(
+                        id=T.new_id("cfr"), workspace_id=ws, record_type=item.record_type,
+                        external_id=external_id, created_at=T.now(), **values))
+                    inserted += 1
+
+            stored = conn.execute(sa.select(T.cashflow_records).where(
+                T.cashflow_records.c.workspace_id == ws)).mappings().all()
+            analysed = analyse_records([dict(row) for row in stored], date.today())
+            cases_created = 0
+            for item in analysed:
+                existing = conn.execute(sa.select(T.cashflow_exceptions.c.id).where(
+                    T.cashflow_exceptions.c.workspace_id == ws,
+                    T.cashflow_exceptions.c.fingerprint == item["fingerprint"])).scalar()
+                values = {key: item[key] for key in (
+                    "kind", "title", "customer", "reference", "order_ref", "exposure", "age_days",
+                    "priority_score", "priority", "score_factors", "evidence", "explanation", "recommendation")}
+                if existing:
+                    conn.execute(T.cashflow_exceptions.update().where(
+                        T.cashflow_exceptions.c.id == existing).values(**values, updated_at=T.now()))
+                else:
+                    conn.execute(T.cashflow_exceptions.insert().values(
+                        id=T.new_id("cfx"), workspace_id=ws, fingerprint=item["fingerprint"],
+                        **values, status="open", created_at=T.now(), updated_at=T.now()))
+                    cases_created += 1
+
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=user["id"], action="cashflow.records_imported",
+                target="cashflow", detail={"inserted": inserted, "updated": updated,
+                                           "cases_created": cases_created}, created_at=T.now()))
+            record_count = len(stored)
+            synthetic = bool(stored) and all(row["origin"] == "synthetic" for row in stored)
+        return {
+            "records_inserted": inserted,
+            "records_updated": updated,
+            "records_total": record_count,
+            "cases_created": cases_created,
+            "synthetic": synthetic,
+            "message": "Normalised records imported and re-analysed. No external accounting system was changed.",
+        }
+
+    @router.post("/workspaces/{ws}/cashflow/demo/load")
+    def load_demo(ws: str, user: dict = Depends(current_user)) -> dict:
+        added = 0
+        with rt.engine.begin() as conn:
+            guard(conn, ws, user, "editor")
+            for item in sample_records():
+                exists = conn.execute(sa.select(T.cashflow_records.c.id).where(
+                    T.cashflow_records.c.workspace_id == ws,
+                    T.cashflow_records.c.record_type == item["record_type"],
+                    T.cashflow_records.c.external_id == item["external_id"])).first()
+                if exists:
+                    continue
+                conn.execute(T.cashflow_records.insert().values(
+                    id=T.new_id("cfr"), workspace_id=ws, record_type=item["record_type"],
+                    external_id=item["external_id"], source_file=item["source_file"], origin="synthetic",
+                    attributes=item["attributes"], created_at=T.now()))
+                added += 1
+
+            stored = conn.execute(sa.select(T.cashflow_records).where(
+                T.cashflow_records.c.workspace_id == ws)).mappings().all()
+            analysed = analyse_records([dict(row) for row in stored], date.today())
+            created = 0
+            for item in analysed:
+                existing = conn.execute(sa.select(T.cashflow_exceptions.c.id).where(
+                    T.cashflow_exceptions.c.workspace_id == ws,
+                    T.cashflow_exceptions.c.fingerprint == item["fingerprint"])).scalar()
+                values = {key: item[key] for key in (
+                    "kind", "title", "customer", "reference", "order_ref", "exposure", "age_days",
+                    "priority_score", "priority", "score_factors", "evidence", "explanation", "recommendation")}
+                if existing:
+                    conn.execute(T.cashflow_exceptions.update().where(
+                        T.cashflow_exceptions.c.id == existing).values(**values, updated_at=T.now()))
+                else:
+                    conn.execute(T.cashflow_exceptions.insert().values(
+                        id=T.new_id("cfx"), workspace_id=ws, fingerprint=item["fingerprint"],
+                        **values, status="open", created_at=T.now(), updated_at=T.now()))
+                    created += 1
+
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=user["id"], action="cashflow.demo_loaded",
+                target="cashflow", detail={"records_added": added, "cases_created": created,
+                                           "synthetic": True}, created_at=T.now()))
+            total_cases = conn.execute(sa.select(sa.func.count()).select_from(T.cashflow_exceptions).where(
+                T.cashflow_exceptions.c.workspace_id == ws)).scalar() or 0
+        return {"records_added": added, "cases_created": created, "total_cases": total_cases,
+                "synthetic": True, "message": "Synthetic demo records loaded; no ERP or bank system was changed."}
+
+    @router.post("/workspaces/{ws}/cashflow/exceptions/{case_id}/transition")
+    def transition(
+        ws: str, case_id: str, body: TransitionBody, user: dict = Depends(current_user)
+    ) -> dict:
+        with rt.engine.begin() as conn:
+            guard(conn, ws, user, "editor")
+            case = conn.execute(sa.select(T.cashflow_exceptions).where(
+                T.cashflow_exceptions.c.workspace_id == ws,
+                T.cashflow_exceptions.c.id == case_id)).mappings().first()
+            if case is None:
+                raise HTTPException(404, "Cash-flow exception not found")
+            current = case["status"]
+            next_status = {
+                "start_review": ("open", "in_review"),
+                "resolve": (("open", "in_review"), "resolved"),
+                "dismiss": (("open", "in_review"), "dismissed"),
+                "reopen": (("resolved", "dismissed"), "open"),
+            }[body.action]
+            allowed_from, target = next_status
+            allowed = (current == allowed_from) if isinstance(allowed_from, str) else current in allowed_from
+            if not allowed:
+                raise HTTPException(409, f"Cannot {body.action.replace('_', ' ')} a case in {current} state")
+            now = T.now()
+            conn.execute(T.cashflow_exceptions.update().where(
+                T.cashflow_exceptions.c.id == case_id).values(
+                    status=target, resolved_at=now if target == "resolved" else None,
+                    resolved_by=user["id"] if target == "resolved" else None, updated_at=now))
+            conn.execute(T.cashflow_events.insert().values(
+                id=T.new_id("cfe"), workspace_id=ws, exception_id=case_id, actor_id=user["id"],
+                action=body.action, note=body.note.strip(),
+                detail={"from": current, "to": target}, created_at=now))
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=user["id"], action="cashflow.case_transition", target=case_id,
+                detail={"action": body.action, "from": current, "to": target}, created_at=now))
+        return {"id": case_id, "status": target, "ok": True}
+
+    return router
+
+
+def conn_origin_is_synthetic(_cases: list[dict], rt: Runtime, ws: str) -> bool:
+    with rt.engine.connect() as conn:
+        origins = conn.execute(sa.select(sa.distinct(T.cashflow_records.c.origin)).where(
+            T.cashflow_records.c.workspace_id == ws)).scalars().all()
+    return bool(origins) and all(origin == "synthetic" for origin in origins)
