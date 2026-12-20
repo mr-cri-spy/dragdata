@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FileText, FileUp, RefreshCw, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, Download, FileText, FileUp, RefreshCw, Wallet } from "lucide-react";
 import { post } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, useAction, useApi } from "../components/ui";
@@ -129,6 +129,9 @@ export function CashFlow() {
         sub="Order-to-cash exception detection for B2B manufacturers, industrial suppliers and distributors."
         actions={
           <>
+            <a className="btn" href={"/api/dg/workspaces/" + ws + "/cashflow/records/example"}>
+              <Download size={14} /> Example JSON
+            </a>
             <button className="btn" disabled={!canEdit || busy} onClick={() => fileInput.current?.click()}>
               <FileUp size={14} /> Import JSON records
             </button>
