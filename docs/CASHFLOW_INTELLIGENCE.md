@@ -49,15 +49,17 @@ Bands are high (70+), medium (45–69) and low (below 45). The score ranks work 
 - A dedicated CashFlow Intelligence UI with exposure metrics, priority breakdown, source evidence and reviewer actions.
 - A canonical JSON import endpoint and advanced JSON import control for pre-mapped records.
 - A guided CSV/TSV/XLSX/XLSM/XLS import wizard that previews the file, supports multi-sheet workbooks, suggests column mappings, validates required fields and duplicate row IDs, and shows a sample before import.
+- A read-only TallyPrime XML voucher-export path for sales orders, sales invoices and receipt vouchers. The export is parsed locally by DataGram's upload endpoint, then follows the same review-and-confirm import workflow; receipt allocations are split into invoice-level payment records when Tally includes bill allocations.
 - A bounded tabular preview (up to 5,000 rows per selected table) using DataGram's existing hardened extractors; source file and sheet/row location are retained on imported records.
 - A synthetic Indian B2B demo scenario so the workflow can be explored without uploading real customer or bank data.
 
 ## Explicit limitations
 
-- The demo loader creates synthetic data only. No live Tally, Zoho Books, SAP, Oracle, bank, GST portal, email or WhatsApp connector is included in this slice.
-- Each import maps one selected table or worksheet to one record type. Multi-tab workbooks can be imported one sheet at a time; automatic cross-sheet joins are not included yet.
-- The guided mapper does not infer accounting semantics from arbitrary column names with certainty. Review all suggested mappings and preview values before import. Files over the configured file-size limit or 5,000 rows per table are refused by the preview path.
+- The demo loader creates synthetic data only. TallyPrime support in this slice is file-based XML export import, not a live connector. No live Tally gateway, Zoho Books, SAP, Oracle, bank, GST portal, email or WhatsApp connector is included.
+- CSV/Excel imports map one selected table or worksheet to one record type. Tally XML exports may produce separate invoice, order and receipt tables; review and import each table separately. Automatic cross-type joins are not included yet.
+- The guided mapper does not infer accounting semantics from arbitrary column names with certainty. Review all suggested mappings and preview values before import. Tally XML mapping recognises standard voucher type labels and common party-ledger and bill-allocation structures; unusual TDL/custom XML shapes may need a dedicated adapter. Files over the configured file-size limit or 5,000 rows per table are refused by the preview path.
 - The importer records source filename and sheet/row location, but it does not yet store the original uploaded binary in CashFlow's own evidence store or link the records to DataGram Core file-asset lineage.
+- TallyPrime XML import is read-only and requires the user to export vouchers from TallyPrime and upload the XML file. The current slice does not connect to a running Tally instance, request data over HTTP/ODBC, or perform any Tally/ERP write.
 - No collection email, invoice, credit note, payment allocation or ERP mutation is executed by the system.
 - No AI model is required for detection or ranking. AI-assisted explanation and action drafting should be introduced only after source-grounded evidence and policy controls are in place.
 - Marking a case resolved is a human workflow status, not proof that cash was received. Verified collection reporting needs reconciliation against bank and ledger evidence.
@@ -69,7 +71,7 @@ Bands are high (70+), medium (45–69) and low (below 45). The score ranks work 
 2. Connect cases to DataGram graph objects and file/row lineage rather than storing evidence only inside the cash-flow case.
 3. Add reconciliation matching with explicit tolerances, partial allocations, credit notes and dispute states.
 4. Add role-based assignment, approvals and controlled draft communications. Any external action must require explicit approval and idempotency.
-5. Integrate one accounting system only after validating it with two design partners.
+5. After validating the file-based Tally workflow with two design partners, decide whether a live TallyPrime connector is needed. Any hosted-to-local connection must use a customer-controlled secure gateway/bridge with company-level authorisation, allowlisted read operations, timeouts and audit logs; never expose the raw Tally listener directly to the public internet.
 6. Measure validated outcomes: invoice cycle time, overdue balance, unmatched receipt ageing, dispute resolution time, analyst hours and bank-confirmed collections.
 
 ## Pilot measurement
