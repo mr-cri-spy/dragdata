@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 metadata = sa.MetaData()
 
 
@@ -312,6 +312,51 @@ audit_events = sa.Table(
     sa.Column("target", sa.String(120)),
     sa.Column("detail", sa.JSON, nullable=False, default=dict),
     _ts("created_at"))
+
+
+cashflow_records = sa.Table(
+    "cashflow_records", metadata, _id(), _ws(),
+    sa.Column("record_type", sa.String(30), nullable=False),
+    sa.Column("external_id", sa.String(120), nullable=False),
+    sa.Column("source_file", sa.String(300), nullable=False),
+    sa.Column("origin", sa.String(20), nullable=False, default="imported"),
+    sa.Column("attributes", sa.JSON, nullable=False, default=dict),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "record_type", "external_id", name="uq_cashflow_record_identity"))
+
+cashflow_exceptions = sa.Table(
+    "cashflow_exceptions", metadata, _id(), _ws(),
+    sa.Column("fingerprint", sa.String(64), nullable=False),
+    sa.Column("kind", sa.String(50), nullable=False, index=True),
+    sa.Column("title", sa.String(300), nullable=False),
+    sa.Column("customer", sa.String(200), nullable=False, default=""),
+    sa.Column("reference", sa.String(120), nullable=False, default=""),
+    sa.Column("order_ref", sa.String(120), nullable=False, default=""),
+    sa.Column("exposure", sa.Float, nullable=False, default=0),
+    sa.Column("age_days", sa.Integer, nullable=False, default=0),
+    sa.Column("priority_score", sa.Integer, nullable=False, default=0),
+    sa.Column("priority", sa.String(12), nullable=False, default="low"),
+    sa.Column("evidence", sa.JSON, nullable=False, default=list),
+    sa.Column("explanation", sa.Text, nullable=False, default=""),
+    sa.Column("recommendation", sa.Text, nullable=False, default=""),
+    sa.Column("status", sa.String(20), nullable=False, default="open", index=True),
+    sa.Column("resolved_by", sa.String(40), sa.ForeignKey("users.id")),
+    _ts("created_at"), _ts("updated_at"), _ts("resolved_at", True),
+    sa.UniqueConstraint("workspace_id", "fingerprint", name="uq_cashflow_exception_fingerprint"))
+
+cashflow_events = sa.Table(
+    "cashflow_events", metadata, _id(), _ws(),
+    sa.Column("exception_id", sa.String(40), sa.ForeignKey("cashflow_exceptions.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("actor_id", sa.String(40), sa.ForeignKey("users.id")),
+    sa.Column("action", sa.String(40), nullable=False),
+    sa.Column("note", sa.Text, nullable=False, default=""),
+    sa.Column("detail", sa.JSON, nullable=False, default=dict),
+    _ts("created_at"))
+
+sa.Index("ix_cashflow_priority", cashflow_exceptions.c.workspace_id, cashflow_exceptions.c.status,
+         cashflow_exceptions.c.priority_score)
+sa.Index("ix_cashflow_records_type", cashflow_records.c.workspace_id, cashflow_records.c.record_type)
 
 sa.Index("ix_records_ds_row", records.c.dataset_id, records.c.row_number)
 sa.Index("ix_assert_obj_prop", assertions.c.object_id, assertions.c.property)
