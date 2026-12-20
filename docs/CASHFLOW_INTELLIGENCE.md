@@ -1,0 +1,72 @@
+# DataGram CashFlow Intelligence
+
+## Product wedge
+
+CashFlow Intelligence is DataGram's first focused business solution: an evidence-first order-to-cash exception workflow for B2B manufacturers, industrial suppliers and distributors.
+
+It is not positioned as a generic enterprise ontology clone. The initial business outcome is to help finance and operations teams find, explain and resolve exceptions between purchase order, sales order, delivery proof, invoice and bank receipt.
+
+## Workflow model
+
+The core relationship chain is:
+
+`Customer → Purchase Order → Sales Order → Delivery / POD → Invoice / Credit Note → Payment → Reconciliation Case`
+
+The product should preserve the source document and source-row identity at each step. A case is not considered verified cash recovery merely because a user marks the case resolved.
+
+## First six exception classes
+
+| Exception | Deterministic trigger | Exposure basis |
+|---|---|---|
+| Delivered, not invoiced | Delivery has a POD and sales order but no linked invoice | Delivered value |
+| Overdue invoice | Invoice has an open balance, no allocated payment, and due date is before the analysis date | Open invoice balance |
+| Short payment | Allocated payment is positive but lower than invoice value | Remaining invoice balance |
+| PO mismatch | Invoice value differs from linked PO value by more than the configured tolerance | Absolute difference |
+| Possible duplicate invoice | Same invoice number appears in multiple source records | One invoice amount, never the sum of duplicate copies |
+| Unmatched receipt | Bank receipt's invoice reference does not match an invoice number in the analysed records | Receipt amount pending allocation |
+
+These are review candidates, not legal conclusions or an instruction to automatically issue invoices, collect debt, or alter accounting records.
+
+## Explainable priority score
+
+The first implementation uses a deterministic 0–100 triage score:
+
+- Value: 5, 10, 20 or 30 points based on exposure bands.
+- Age: up to 25 points, adding one point for each three days aged.
+- Exception risk: 14–22 points by exception class.
+- Evidence: up to 20 points based on the number of linked source records.
+
+Bands are high (70+), medium (45–69) and low (below 45). The score ranks work for a human reviewer. It is not a probability of payment, a credit score, or an estimate of recoverability. The score factors are stored alongside each case.
+
+## What is implemented in this first build
+
+- Workspace-scoped database tables for normalised cash-flow records, exceptions and case events.
+- Deterministic exception detection for the six classes above.
+- Source filename, record ID and relevant field evidence on every generated case.
+- Workspace summary and filterable exception APIs.
+- Human workflow transitions: open → in review → resolved or dismissed, with reopen support.
+- Audit entries and case-event notes for transitions.
+- A dedicated CashFlow Intelligence UI with exposure metrics, priority breakdown, source evidence and reviewer actions.
+- A synthetic Indian B2B demo scenario so the workflow can be explored without uploading real customer or bank data.
+
+## Explicit limitations
+
+- The demo loader creates synthetic data only. No live Tally, Zoho Books, SAP, Oracle, bank, GST portal, email or WhatsApp connector is included in this slice.
+- There is not yet a general CSV/XLSX-to-cash-flow canonical mapper. The normalised record schema is the contract for the next ingestion milestone.
+- No collection email, invoice, credit note, payment allocation or ERP mutation is executed by the system.
+- No AI model is required for detection or ranking. AI-assisted explanation and action drafting should be introduced only after source-grounded evidence and policy controls are in place.
+- Marking a case resolved is a human workflow status, not proof that cash was received. Verified collection reporting needs reconciliation against bank and ledger evidence.
+- The current UI is a workspace feature on top of DataGram Core; production rollout still requires the existing DataGram security, hosting, backup, observability and scale work to be completed.
+
+## Next build sequence
+
+1. Add canonical CSV/XLSX templates and mapping review for sales orders, delivery challans, invoices and bank statements.
+2. Connect cases to DataGram graph objects and file/row lineage rather than storing evidence only inside the cash-flow case.
+3. Add reconciliation matching with explicit tolerances, partial allocations, credit notes and dispute states.
+4. Add role-based assignment, approvals and controlled draft communications. Any external action must require explicit approval and idempotency.
+5. Integrate one accounting system only after validating it with two design partners.
+6. Measure validated outcomes: invoice cycle time, overdue balance, unmatched receipt ageing, dispute resolution time, analyst hours and bank-confirmed collections.
+
+## Pilot measurement
+
+A pilot should compare a defined baseline period against the same operating period after use. Report detected exposure, cases reviewed, false positives, time to resolve and bank-confirmed cash collected separately. Do not add "identified exposure" to "cash recovered".
