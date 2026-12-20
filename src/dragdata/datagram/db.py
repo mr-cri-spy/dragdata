@@ -336,6 +336,7 @@ cashflow_exceptions = sa.Table(
     sa.Column("age_days", sa.Integer, nullable=False, default=0),
     sa.Column("priority_score", sa.Integer, nullable=False, default=0),
     sa.Column("priority", sa.String(12), nullable=False, default="low"),
+    sa.Column("score_factors", sa.JSON, nullable=False, default=dict),
     sa.Column("evidence", sa.JSON, nullable=False, default=list),
     sa.Column("explanation", sa.Text, nullable=False, default=""),
     sa.Column("recommendation", sa.Text, nullable=False, default=""),
