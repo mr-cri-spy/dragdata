@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from datetime import date
+
+from dragdata.datagram.cashflow import analyse_records, sample_records
+from conftest import H
+
+
+def test_sample_scenario_detects_all_six_exception_classes():
+    cases = analyse_records(sample_records(date(2026, 12, 20)), date(2026, 12, 20))
+    kinds = {case["kind"] for case in cases}
+    assert kinds == {
+        "delivered_not_invoiced",
+        "overdue_invoice",
+        "short_payment",
+        "po_mismatch",
+        "duplicate_invoice",
+        "unmatched_payment",
+    }
+    assert all(0 <= case["priority_score"] <= 100 for case in cases)
+    assert all(case["evidence"] for case in cases)
+    assert all(set(case["score_factors"]) == {"value", "age", "exception_risk", "evidence"} for case in cases)
+
+
+def test_duplicate_invoice_exposure_is_counted_once():
+    cases = analyse_records(sample_records(date(2026, 12, 20)), date(2026, 12, 20))
+    duplicate = next(case for case in cases if case["kind"] == "duplicate_invoice")
+    assert duplicate["exposure"] == 74000
+    assert len(duplicate["evidence"]) == 2
+
+
+def test_cashflow_workspace_demo_and_human_review_transitions(dg):
+    ws = dg.workspace("CashFlow demo")
+    load = dg.client.post(f"/api/dg/workspaces/{ws}/cashflow/demo/load", headers=H)
+    assert load.status_code == 200, load.text
+    assert load.json()["synthetic"] is True
+    assert load.json()["records_added"] == 12
+    assert load.json()["total_cases"] == 6
+
+    summary = dg.client.get(f"/api/dg/workspaces/{ws}/cashflow/summary", headers=H)
+    assert summary.status_code == 200, summary.text
+    assert summary.json()["open_cases"] == 6
+    assert summary.json()["synthetic_demo"] is True
+    assert summary.json()["open_exposure"] > 0
+
+    cases = dg.client.get(f"/api/dg/workspaces/{ws}/cashflow/exceptions", headers=H).json()["items"]
+    case = cases[0]
+    start = dg.client.post(
+        f"/api/dg/workspaces/{ws}/cashflow/exceptions/{case['id']}/transition",
+        json={"action": "start_review", "note": "Assigned to finance"},
+        headers=H,
+    )
+    assert start.status_code == 200, start.text
+    assert start.json()["status"] == "in_review"
+
+    resolve = dg.client.post(
+        f"/api/dg/workspaces/{ws}/cashflow/exceptions/{case['id']}/transition",
+        json={"action": "resolve", "note": "Reconciled against ledger"},
+        headers=H,
+    )
+    assert resolve.status_code == 200, resolve.text
+    assert resolve.json()["status"] == "resolved"
+
+    refreshed = dg.client.get(f"/api/dg/workspaces/{ws}/cashflow/summary", headers=H).json()
+    assert refreshed["resolved_cases"] == 1
+    assert refreshed["in_review"] == 0
+
+
+def test_cashflow_routes_enforce_workspace_membership(dg):
+    ws = dg.workspace("Private finance workspace")
+    stranger = dg.new_user("stranger@example.com")
+    response = stranger.get(f"/api/dg/workspaces/{ws}/cashflow/summary", headers=H)
+    assert response.status_code == 404
+
+
+def test_cashflow_transition_rejects_invalid_state_change(dg):
+    ws = dg.workspace("Transition guard")
+    dg.client.post(f"/api/dg/workspaces/{ws}/cashflow/demo/load", headers=H)
+    cases = dg.client.get(f"/api/dg/workspaces/{ws}/cashflow/exceptions", headers=H).json()["items"]
+    case = cases[0]
+    invalid = dg.client.post(
+        f"/api/dg/workspaces/{ws}/cashflow/exceptions/{case['id']}/transition",
+        json={"action": "resolve", "note": ""},
+        headers=H,
+    )
+    assert invalid.status_code == 200
+    again = dg.client.post(
+        f"/api/dg/workspaces/{ws}/cashflow/exceptions/{case['id']}/transition",
+        json={"action": "resolve", "note": ""},
+        headers=H,
+    )
+    assert again.status_code == 409
