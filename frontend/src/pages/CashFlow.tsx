@@ -69,9 +69,7 @@ export function CashFlow() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const summary = useApi<CashFlowSummary>(`/workspaces/${ws}/cashflow/summary`, [ws]);
-  const exceptionPath = status === "active"
-    ? `/workspaces/${ws}/cashflow/exceptions`
-    : `/workspaces/${ws}/cashflow/exceptions?status=${status}`;
+  const exceptionPath = `/workspaces/${ws}/cashflow/exceptions?status=${status}`;
   const cases = useApi<{ items: CashFlowCase[] }>(exceptionPath, [ws, status]);
   const { run, busy } = useAction();
   const items = cases.data?.items ?? [];
