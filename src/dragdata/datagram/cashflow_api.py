@@ -267,6 +267,8 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                 detail={"action": body.action, "from": current, "to": target}, created_at=now))
         return {"id": case_id, "status": target, "ok": True}
 
+    return router
+
 
 def conn_origin_is_synthetic(_cases: list[dict], rt: Runtime, ws: str) -> bool:
     with rt.engine.connect() as conn:
