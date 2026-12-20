@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import db as T
@@ -23,6 +24,7 @@ class CashFlowRecordInput(BaseModel):
     record_type: Literal["order", "delivery", "invoice", "payment"]
     external_id: str = Field(min_length=1, max_length=120)
     source_file: str = Field(min_length=1, max_length=300)
+    origin: Literal["imported", "synthetic"] = "imported"
     attributes: dict[str, Any] = Field(default_factory=dict, max_length=100)
 
 
@@ -93,6 +95,28 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                                 .limit(limit)).mappings().all()
         return {"items": [dict(row) for row in rows]}
 
+    @router.get("/workspaces/{ws}/cashflow/records/example")
+    def example_records(ws: str, user: dict = Depends(current_user)) -> JSONResponse:
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user)
+        records = sample_records()
+        payload = {
+            "records": [
+                {
+                    "record_type": item["record_type"],
+                    "external_id": item["external_id"],
+                    "source_file": item["source_file"],
+                    "origin": "synthetic",
+                    "attributes": item["attributes"],
+                }
+                for item in records
+            ]
+        }
+        return JSONResponse(
+            content=payload,
+            headers={"content-disposition": 'attachment; filename="cashflow-records-example.json"'},
+        )
+
     @router.post("/workspaces/{ws}/cashflow/records/import")
     def import_records(ws: str, body: CashFlowImportBody, user: dict = Depends(current_user)) -> dict:
         inserted = 0
@@ -112,7 +136,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                     T.cashflow_records.c.external_id == external_id)).scalar()
                 values = {
                     "source_file": source_file,
-                    "origin": "imported",
+                    "origin": item.origin,
                     "attributes": item.attributes,
                 }
                 if existing:
