@@ -281,6 +281,8 @@ def preview_tally_xml(data: bytes, filename: str, max_rows: int = 5000) -> dict[
     if not vouchers:
         raise TallyXmlError("No voucher records were found. Export vouchers from TallyPrime as XML.")
     invoices, orders, payments, warnings = _voucher_rows(vouchers, max_rows)
+    if max(len(invoices), len(orders), len(payments)) > max_rows:
+        raise TallyXmlError(f"The export produces more than {max_rows} normalized records in one voucher type")
     tables: list[dict[str, Any]] = []
 
     specs = [
