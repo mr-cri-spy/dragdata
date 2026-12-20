@@ -47,12 +47,13 @@ Bands are high (70+), medium (45–69) and low (below 45). The score ranks work 
 - Human workflow transitions: open → in review → resolved or dismissed, with reopen support.
 - Audit entries and case-event notes for transitions.
 - A dedicated CashFlow Intelligence UI with exposure metrics, priority breakdown, source evidence and reviewer actions.
+- A canonical JSON import endpoint and in-app JSON import control for mapped orders, deliveries, invoices and payments.
 - A synthetic Indian B2B demo scenario so the workflow can be explored without uploading real customer or bank data.
 
 ## Explicit limitations
 
 - The demo loader creates synthetic data only. No live Tally, Zoho Books, SAP, Oracle, bank, GST portal, email or WhatsApp connector is included in this slice.
-- There is not yet a general CSV/XLSX-to-cash-flow canonical mapper. The normalised record schema is the contract for the next ingestion milestone.
+- The JSON importer accepts records already mapped to the canonical schema. There is not yet a guided CSV/XLSX column-mapping workflow or direct ERP/bank connector.
 - No collection email, invoice, credit note, payment allocation or ERP mutation is executed by the system.
 - No AI model is required for detection or ranking. AI-assisted explanation and action drafting should be introduced only after source-grounded evidence and policy controls are in place.
 - Marking a case resolved is a human workflow status, not proof that cash was received. Verified collection reporting needs reconciliation against bank and ledger evidence.
