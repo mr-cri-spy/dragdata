@@ -142,7 +142,7 @@ TYPE_DEFS: dict[str, dict[str, Any]] = {
     "source_record": {
         "name": "Source Record", "key": "identity", "title": "external_id",
         "description": "An immutable identity anchor for a row or voucher imported into CashFlow.",
-        "properties": [("record_type", "text", ["categorical"]), ("external_id", "text", ["identifier"]),
+        "properties": [("identity", "text", ["identifier"]), ("record_type", "text", ["categorical"]), ("external_id", "text", ["identifier"]),
                        ("source_file", "text", ["source_document"]), ("origin", "text", ["categorical"]),
                        ("source_location", "json", ["provenance"]), ("source_columns", "json", ["provenance"]),
                        ("mapping_status", "text", ["review_status"])],
@@ -252,6 +252,18 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
 
     link_cache: dict[str, str] = {}
     managed_link_types = {_relation_type(conn, ws, key, link_cache) for key in RELATIONS}
+    for concept in TYPE_DEFS:
+        if concept in {"source_record", "cashflow_exception"}:
+            continue
+        relation_key = "evidence_" + concept
+        via = "evidences " + TYPE_DEFS[concept]["name"].lower()
+        lid = ensure_link_type(
+            conn, ws, type_id_for(ws, "source_record"), type_id_for(ws, concept), via,
+            "Evidence for " + TYPE_DEFS[concept]["name"],
+            "This imported source record asserts values on the linked semantic object.",
+            status="approved")
+        link_cache[relation_key] = lid
+        managed_link_types.add(lid)
     expected_edges: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     desired_assertions: dict[str, dict[str, Any]] = {}
     current_projection_ids = {str(r["id"]) for r in records} | {str(e["id"]) for e in exceptions}
@@ -328,15 +340,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
             src_oid = source_nodes.get((record_type or "", external_id or ""))
             if src_oid:
                 rel = "evidence_" + concept
-                src_tid = type_id_for(ws, "source_record")
-                dst_tid = type_id_for(ws, concept)
-                via = "evidences " + TYPE_DEFS[concept]["name"].lower()
-                lid = ensure_link_type(conn, ws, src_tid, dst_tid, via,
-                                       "Evidence for " + TYPE_DEFS[concept]["name"],
-                                       "This imported source record asserts values on the linked semantic object.",
-                                       status="approved")
-                link_cache[rel] = lid
-                managed_link_types.add(lid)
+                lid = link_cache[rel]
                 add_link_custom(lid, src_oid, oid, {
                     "source_record_id": source_record_id, "source_file": source_file,
                     "record_type": record_type, "external_id": external_id,
@@ -393,6 +397,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
             external_id, False, affected, stats)
         source_nodes[(record_type, external_id)] = source_oid
         source_props = {
+            "identity": record_type + ":" + (_key(external_id) or external_id),
             "record_type": record_type, "external_id": external_id, "source_file": source_file,
             "origin": record.get("origin") or "imported", "source_location": source_location,
             "source_columns": source_columns, "mapping_status": attrs.get("_mapping_status") or "imported",
