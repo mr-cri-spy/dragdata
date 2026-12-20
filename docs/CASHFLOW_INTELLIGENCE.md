@@ -27,6 +27,27 @@ The product should preserve the source document and source-row identity at each 
 
 These are review candidates, not legal conclusions or an instruction to automatically issue invoices, collect debt, or alter accounting records.
 
+## TallyPrime export preparation
+
+The supported path in this release is **export from TallyPrime → upload into DataGram → review the preview → confirm import**. It does not connect to a running company or send any write request to Tally.
+
+For a controlled test:
+1. Open the intended TallyPrime company and take a normal company backup before working with exports. Use a test company or a narrow date range first.
+2. Open the relevant voucher register/report. For accounting transactions, TallyHelp documents **Alt+G → Day Book**, then **Alt+F2** to set the period. Use the relevant Sales Order register/report separately when the order vouchers are not in the Day Book view.
+3. Open **Alt+E → Export** (or the current voucher/report export shortcut), then **Configure**. Choose **XML (Data Interchange)** as the file format and include the voucher details needed for customer, voucher number, date, ledger amount and bill allocations.
+4. Export a small date range containing at least one sales invoice and one receipt allocated to that invoice. Include a sales order if the company uses Tally sales-order vouchers.
+5. In DataGram CashFlow, choose **Import company records → Choose CSV / Excel / Tally XML**, select the exported `.xml` file and inspect the generated tables. Import invoices, orders and receipts as separate reviewed tables. Check the source-row references and amounts before confirming.
+
+TallyPrime supports XML and other export formats for transactions and vouchers. Its official export guide recommends saving/closing open documents and taking a backup before exporting. The exact voucher/report configuration can vary by selected report and company setup; do not assume every company emits identical XML fields.
+
+**Privacy for a real sample:** do not upload an entire customer company dataset for initial validation. Use a test company or the smallest date range that exercises the workflow. Before sharing any sample outside the company's approved environment, replace customer names, addresses, GSTIN/PAN, bank references, narrations and account identifiers with consistent synthetic values. Preserve the relationships between invoice references and receipt allocations so reconciliation can still be tested.
+
+Useful TallyHelp references:
+- Export Data in TallyPrime: https://help.tallysolutions.com/tally-prime/data-exchange-tally-prime/export-data-in-tally/
+- Import Data FAQ (XML transaction export steps): https://help.tallysolutions.com/tally-prime/data-exchange-tally-prime/import-data-faq/
+- XML Integration: https://help.tallysolutions.com/xml-integration/
+- Sample XML: https://help.tallysolutions.com/sample-xml/
+
 ## Receipt-to-invoice allocation
 
 Payment records with an `invoice_ref` matching an invoice number are grouped case-insensitively and used to calculate the invoice's allocated paid amount. When linked receipt rows exist, their total is used instead of adding it to the invoice's own `paid_amount` field, avoiding double-counting when both exports contain the same collection. When no linked receipt rows exist, the invoice-level `paid_amount` remains the fallback. Linked receipt records are included in short-payment evidence; receipts without a matching invoice remain unmatched-receipt cases.
