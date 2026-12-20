@@ -7,11 +7,14 @@ from typing import Any, Literal
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from pathlib import PurePath
 from pydantic import BaseModel, Field
 
 from . import db as T
 from .auth import require_csrf, require_role, user_from_request
 from .cashflow import analyse_records, sample_records
+from .extract import ExtractionError, detect_format, extract
+from .pipeline import jsonable
 from .runtime import Runtime
 
 
@@ -94,6 +97,52 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                                                T.cashflow_exceptions.c.exposure.desc())
                                 .limit(limit)).mappings().all()
         return {"items": [dict(row) for row in rows]}
+
+    @router.post("/workspaces/{ws}/cashflow/files/preview")
+    async def preview_tabular_file(
+        ws: str, filename: str = Query(min_length=1, max_length=300),
+        request: Request = None, user: dict = Depends(current_user)
+    ) -> dict:
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user)
+        safe_name = PurePath(filename.replace("\\", "/")).name
+        fmt = detect_format(safe_name)
+        if fmt not in {"csv", "xlsx", "xls"}:
+            raise HTTPException(415, "Choose a CSV, XLSX, XLSM or XLS file")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > rt.settings.max_file_bytes:
+            raise HTTPException(413, "The file exceeds this workspace upload limit")
+        content = await request.body()
+        if not content:
+            raise HTTPException(422, "The selected file is empty")
+        if len(content) > rt.settings.max_file_bytes:
+            raise HTTPException(413, "The file exceeds this workspace upload limit")
+        max_rows = min(5000, rt.settings.max_rows_per_file)
+        try:
+            result = extract(fmt, content, safe_name, max_rows=max_rows)
+        except ExtractionError as exc:
+            status = 413 if exc.code == "RESOURCE_LIMIT" else 422
+            raise HTTPException(status, exc.message) from exc
+        except Exception as exc:
+            raise HTTPException(422, "The selected file could not be parsed") from exc
+        return {
+            "filename": safe_name,
+            "format": fmt,
+            "row_limit": max_rows,
+            "warnings": result.warnings,
+            "tables": [
+                {
+                    "name": table.name,
+                    "part": table.part,
+                    "columns": table.columns,
+                    "row_count": len(table.rows),
+                    "rows": jsonable(table.rows),
+                    "locations": jsonable(table.locations),
+                    "notes": table.notes,
+                }
+                for table in result.tables
+            ],
+        }
 
     @router.get("/workspaces/{ws}/cashflow/records/example")
     def example_records(ws: str, user: dict = Depends(current_user)) -> JSONResponse:
