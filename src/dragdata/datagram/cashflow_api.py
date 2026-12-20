@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -17,6 +17,17 @@ from .runtime import Runtime
 class TransitionBody(BaseModel):
     action: Literal["start_review", "resolve", "dismiss", "reopen"]
     note: str = Field(default="", max_length=2000)
+
+
+class CashFlowRecordInput(BaseModel):
+    record_type: Literal["order", "delivery", "invoice", "payment"]
+    external_id: str = Field(min_length=1, max_length=120)
+    source_file: str = Field(min_length=1, max_length=300)
+    attributes: dict[str, Any] = Field(default_factory=dict, max_length=100)
+
+
+class CashFlowImportBody(BaseModel):
+    records: list[CashFlowRecordInput] = Field(min_length=1, max_length=5000)
 
 
 def build_cashflow_router(rt: Runtime) -> APIRouter:
@@ -81,6 +92,72 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                                                T.cashflow_exceptions.c.exposure.desc())
                                 .limit(limit)).mappings().all()
         return {"items": [dict(row) for row in rows]}
+
+    @router.post("/workspaces/{ws}/cashflow/records/import")
+    def import_records(ws: str, body: CashFlowImportBody, user: dict = Depends(current_user)) -> dict:
+        inserted = 0
+        updated = 0
+        for item in body.records:
+            if not item.external_id.strip() or not item.source_file.strip():
+                raise HTTPException(422, "Record IDs and source filenames cannot be blank")
+
+        with rt.engine.begin() as conn:
+            guard(conn, ws, user, "editor")
+            for item in body.records:
+                external_id = item.external_id.strip()
+                source_file = item.source_file.strip()
+                existing = conn.execute(sa.select(T.cashflow_records.c.id).where(
+                    T.cashflow_records.c.workspace_id == ws,
+                    T.cashflow_records.c.record_type == item.record_type,
+                    T.cashflow_records.c.external_id == external_id)).scalar()
+                values = {
+                    "source_file": source_file,
+                    "origin": "imported",
+                    "attributes": item.attributes,
+                }
+                if existing:
+                    conn.execute(T.cashflow_records.update().where(
+                        T.cashflow_records.c.id == existing).values(**values))
+                    updated += 1
+                else:
+                    conn.execute(T.cashflow_records.insert().values(
+                        id=T.new_id("cfr"), workspace_id=ws, record_type=item.record_type,
+                        external_id=external_id, created_at=T.now(), **values))
+                    inserted += 1
+
+            stored = conn.execute(sa.select(T.cashflow_records).where(
+                T.cashflow_records.c.workspace_id == ws)).mappings().all()
+            analysed = analyse_records([dict(row) for row in stored], date.today())
+            cases_created = 0
+            for item in analysed:
+                existing = conn.execute(sa.select(T.cashflow_exceptions.c.id).where(
+                    T.cashflow_exceptions.c.workspace_id == ws,
+                    T.cashflow_exceptions.c.fingerprint == item["fingerprint"])).scalar()
+                values = {key: item[key] for key in (
+                    "kind", "title", "customer", "reference", "order_ref", "exposure", "age_days",
+                    "priority_score", "priority", "score_factors", "evidence", "explanation", "recommendation")}
+                if existing:
+                    conn.execute(T.cashflow_exceptions.update().where(
+                        T.cashflow_exceptions.c.id == existing).values(**values, updated_at=T.now()))
+                else:
+                    conn.execute(T.cashflow_exceptions.insert().values(
+                        id=T.new_id("cfx"), workspace_id=ws, fingerprint=item["fingerprint"],
+                        **values, status="open", created_at=T.now(), updated_at=T.now()))
+                    cases_created += 1
+
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=user["id"], action="cashflow.records_imported",
+                target="cashflow", detail={"inserted": inserted, "updated": updated,
+                                           "cases_created": cases_created}, created_at=T.now()))
+            record_count = len(stored)
+        return {
+            "records_inserted": inserted,
+            "records_updated": updated,
+            "records_total": record_count,
+            "cases_created": cases_created,
+            "synthetic": False,
+            "message": "Normalised records imported and re-analysed. No external accounting system was changed.",
+        }
 
     @router.post("/workspaces/{ws}/cashflow/demo/load")
     def load_demo(ws: str, user: dict = Depends(current_user)) -> dict:
