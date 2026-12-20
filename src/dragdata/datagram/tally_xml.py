@@ -125,7 +125,13 @@ def _voucher_amount(voucher: Element, party_entries: list[Element]) -> Decimal:
 
 
 def _identity(voucher: Element, voucher_type: str, number: str, day: str, index: int) -> str:
-    stable = _text(voucher, "GUID", "MASTERID", "ALTERID")
+    # TallyPrime commonly emits stable voucher identifiers as XML attributes
+    # (REMOTEID / VCHKEY / MASTERID), but some export shapes use child elements.
+    stable = next(
+        (value.strip() for key, value in voucher.attrib.items()
+         if key.upper() in {"REMOTEID", "GUID", "VCHKEY", "MASTERID", "ALTERID"} and value.strip()),
+        "",
+    ) or _text(voucher, "GUID", "REMOTEID", "VCHKEY", "MASTERID", "ALTERID")
     if stable:
         return stable[:120]
     reference = number or f"row-{index}"
