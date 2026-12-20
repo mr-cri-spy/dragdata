@@ -39,6 +39,9 @@ def test_cashflow_workspace_demo_and_human_review_transitions(dg):
     assert load.json()["records_added"] == 12
     assert load.json()["total_cases"] == 6
 
+    active_cases = dg.client.get("/api/dg/workspaces/" + ws + "/cashflow/exceptions?status=active", headers=H).json()["items"]
+    assert len(active_cases) == 6
+
     summary = dg.client.get(f"/api/dg/workspaces/{ws}/cashflow/summary", headers=H)
     assert summary.status_code == 200, summary.text
     assert summary.json()["open_cases"] == 6
@@ -66,6 +69,8 @@ def test_cashflow_workspace_demo_and_human_review_transitions(dg):
     refreshed = dg.client.get(f"/api/dg/workspaces/{ws}/cashflow/summary", headers=H).json()
     assert refreshed["resolved_cases"] == 1
     assert refreshed["in_review"] == 0
+    remaining_active = dg.client.get("/api/dg/workspaces/" + ws + "/cashflow/exceptions?status=active", headers=H).json()["items"]
+    assert len(remaining_active) == 5
 
 
 def test_cashflow_routes_enforce_workspace_membership(dg):
@@ -92,3 +97,11 @@ def test_cashflow_transition_rejects_invalid_state_change(dg):
         headers=H,
     )
     assert again.status_code == 409
+
+
+def test_delivery_without_proof_of_delivery_is_not_flagged_as_billable():
+    records = sample_records(date(2026, 12, 20))
+    delivery = next(row for row in records if row["record_type"] == "delivery")
+    delivery["attributes"].pop("pod_ref")
+    cases = analyse_records(records, date(2026, 12, 20))
+    assert not any(case["kind"] == "delivered_not_invoiced" for case in cases)
