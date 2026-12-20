@@ -146,3 +146,10 @@ def test_cashflow_example_json_is_available_to_workspace_members(dg):
     body = response.json()
     assert len(body["records"]) == 12
     assert all(record["origin"] == "synthetic" for record in body["records"])
+    imported = dg.client.post(
+        "/api/dg/workspaces/" + ws + "/cashflow/records/import", json=body, headers=H
+    )
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["synthetic"] is True
+    summary = dg.client.get("/api/dg/workspaces/" + ws + "/cashflow/summary", headers=H).json()
+    assert summary["synthetic_demo"] is True
