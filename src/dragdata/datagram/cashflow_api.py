@@ -66,12 +66,14 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
         limit: int = Query(default=150, ge=1, le=500),
         user: dict = Depends(current_user),
     ) -> dict:
-        if status and status not in {"open", "in_review", "resolved", "dismissed"}:
+        if status and status not in {"active", "open", "in_review", "resolved", "dismissed"}:
             raise HTTPException(422, "Unsupported exception status")
         with rt.engine.connect() as conn:
             guard(conn, ws, user)
             query = sa.select(T.cashflow_exceptions).where(T.cashflow_exceptions.c.workspace_id == ws)
-            if status:
+            if status == "active":
+                query = query.where(T.cashflow_exceptions.c.status.in_(("open", "in_review")))
+            elif status:
                 query = query.where(T.cashflow_exceptions.c.status == status)
             if kind:
                 query = query.where(T.cashflow_exceptions.c.kind == kind)
