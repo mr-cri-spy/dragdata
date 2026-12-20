@@ -43,7 +43,7 @@ TALLY_EXPORT = b"""<?xml version="1.0" encoding="UTF-8"?>
         <PARTYLEDGERNAME>Acme Components</PARTYLEDGERNAME>
         <UTRNUMBER>UTR-9988</UTRNUMBER>
         <ALLLEDGERENTRIES.LIST>
-          <LEDGERNAME>Acme Components</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-20000</AMOUNT>
+          <LEDGERNAME>Acme Components</LEDGERNAME><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>-25000</AMOUNT>
           <BILLALLOCATIONS.LIST><NAME>SI-001</NAME><AMOUNT>-20000</AMOUNT></BILLALLOCATIONS.LIST>
         </ALLLEDGERENTRIES.LIST>
       </VOUCHER>
@@ -89,6 +89,9 @@ def test_tally_xml_preview_maps_sales_orders_invoices_and_receipts_read_only():
     assert receipt["rows"][0]["Invoice Reference"] == "SI-001"
     assert receipt["rows"][0]["Payment Amount"] == "20000.00"
     assert receipt["rows"][0]["Bank Reference"] == "UTR-9988"
+    assert receipt["rows"][1]["Invoice Reference"] == ""
+    assert receipt["rows"][1]["Payment Amount"] == "5000.00"
+    assert "not allocated to an invoice" in " ".join(result["warnings"])
     assert "cancelled or deleted" in " ".join(result["warnings"])
 
 
@@ -105,3 +108,17 @@ def test_tally_xml_preview_rejects_non_tally_and_malicious_xml():
 def test_tally_xml_preview_enforces_voucher_row_limit():
     with pytest.raises(TallyXmlError, match="more than 1 vouchers"):
         preview_tally_xml(TALLY_EXPORT, "too-many.xml", max_rows=1)
+
+
+def test_tally_sales_order_uses_inventory_amount_when_party_total_is_absent():
+    xml = b"""<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA>
+      <TALLYMESSAGE><VOUCHER VCHTYPE="Sales Order">
+        <DATE>20261201</DATE><VOUCHERTYPENAME>Sales Order</VOUCHERTYPENAME>
+        <VOUCHERNUMBER>SO-INV-1</VOUCHERNUMBER><PARTYLEDGERNAME>Veda Industrial</PARTYLEDGERNAME>
+        <ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Component A</STOCKITEMNAME><AMOUNT>12000</AMOUNT></ALLINVENTORYENTRIES.LIST>
+        <ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Component B</STOCKITEMNAME><AMOUNT>8000</AMOUNT></ALLINVENTORYENTRIES.LIST>
+      </VOUCHER></TALLYMESSAGE></DATA></BODY></ENVELOPE>"""
+    result = preview_tally_xml(xml, "orders.xml")
+    table = result["tables"][0]
+    assert table["record_type_hint"] == "order"
+    assert table["rows"][0]["PO Amount"] == "20000.00"
