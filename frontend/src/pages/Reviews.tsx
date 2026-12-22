@@ -24,12 +24,14 @@ function Duplicate({ r, ws, canEdit, onDone }: { r: Review; ws: string; canEdit:
   const sharedNames = Array.isArray(shared) ? shared : Object.keys(shared);
   const keys = Array.from(new Set(objs.flatMap((o) => Object.keys(o.properties ?? {}))));
   const score = Number(r.payload.score ?? 0);
+  const reasons = (r.payload.reasons as string[] | undefined) ?? [];
   return (
     <div className="stack">
       <div className="row wrap small">
         <Badge tone="info">Match score {Math.round(score * (score <= 1 ? 100 : 1))}{score <= 1 ? "%" : ""}</Badge>
-        {r.payload.method != null && <span className="muted">Method: <span className="mono xs">{String(r.payload.method)}</span></span>}
-        {sharedNames.length > 0 && <span className="muted">Agree on {sharedNames.join(", ")}</span>}
+        {reasons.length > 0
+          ? <>{reasons.map((x) => <Badge key={x} tone={x.startsWith("Different") ? "warn" : ""}>{x}</Badge>)}</>
+          : sharedNames.length > 0 && <span className="muted">Agree on {sharedNames.join(", ")}</span>}
       </div>
       <div className="side-by-side">
         {objs.map((o) => (

@@ -10,7 +10,6 @@ objects instead of duplicates.
 from __future__ import annotations
 
 import datetime as dt
-import difflib
 import hashlib
 import json
 import re
@@ -23,6 +22,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import EXTRACTION_VERSION
 from . import db as T
 from .discovery import TablePlan, plan_table, property_name
+from .duplicates import Matcher
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
 from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings
 from .storage import ObjectStore
@@ -615,56 +615,32 @@ def _distinctive_title(title: str, key: str) -> bool:
     return bool(words) and letters >= 0.5 * len(title.replace(" ", ""))
 
 
-def _norm_title(s: str) -> str:
-    s = re.sub(r"[^a-z0-9 ]+", " ", s.casefold())
-    s = re.sub(r"\b(inc|ltd|llc|corp|corporation|co|limited|plc|pvt|the|mr|mrs|ms|dr)\b", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+MAX_COMPARED = 20_000  # newest objects of a type that are compared with each other
 
 
-def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str], threshold: float = 0.86) -> int:
-    """Flag likely duplicates for human review. Never merges automatically."""
+def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> int:
+    """Flag likely duplicates among the given objects for human review. Never merges automatically."""
     if not candidate_ids:
         return 0
-    new = conn.execute(sa.select(T.objects.c.id, T.objects.c.object_type_id, T.objects.c.title,
-                                 T.objects.c.key_value, T.objects.c.properties)
-                       .where(T.objects.c.id.in_(list(candidate_ids)[:3000]), T.objects.c.is_stub.is_(False),
-                              T.objects.c.status == "active")).all()
-    by_type: dict[str, list] = defaultdict(list)
-    for r in new:
-        by_type[r.object_type_id].append(r)
+    o, t = T.objects, T.object_types
     flagged = 0
-    for tid, rows in by_type.items():
+    for tid, key_property in conn.execute(sa.select(t.c.id, t.c.key_property).where(t.c.workspace_id == ws)).all():
         if tid == type_id_for(ws, DOCUMENT_CONCEPT):
             continue
-        pool = conn.execute(sa.select(T.objects.c.id, T.objects.c.title, T.objects.c.key_value, T.objects.c.properties)
-                            .where(T.objects.c.object_type_id == tid, T.objects.c.status == "active",
-                                   T.objects.c.is_stub.is_(False)).limit(20000)).all()
-        blocks: dict[str, list] = defaultdict(list)
-        for p in pool:
-            nt = _norm_title(p.title)
-            if len(nt) >= 4 and _distinctive_title(p.title, p.key_value):
-                blocks[nt[:3]].append((nt, p))
-        for r in rows:
-            nt = _norm_title(r.title)
-            if len(nt) < 4 or not _distinctive_title(r.title, r.key_value):
-                continue
-            for other_nt, other in blocks.get(nt[:3], []):
-                if other.id == r.id:
-                    continue
-                score = difflib.SequenceMatcher(None, nt, other_nt).ratio()
-                if score < threshold:
-                    continue
-                shared = sorted(k for k, v in (r.properties or {}).items()
-                                if v not in (None, "") and (other.properties or {}).get(k) == v
-                                and k not in ("name",))
-                a, b = sorted([r.id, other.id])
-                fp = f"duplicate:{a}:{b}"
-                if _open_task(conn, ws, "duplicate", fp, f"Possible duplicate: {r.title} / {other.title}",
-                              {"object_ids": [a, b], "score": round(score, 3), "shared_properties": shared,
-                               "method": "normalized title similarity (SequenceMatcher)",
-                               "titles": {r.id: r.title, other.id: other.title},
-                               "keys": {r.id: r.key_value, other.id: other.key_value}}):
-                    flagged += 1
+        rows = [r for r in conn.execute(sa.select(o.c.id, o.c.title, o.c.key_value, o.c.properties).where(
+            o.c.object_type_id == tid, o.c.status == "active", o.c.is_stub.is_(False))
+            .order_by(o.c.updated_at.desc()).limit(MAX_COMPARED)) if _distinctive_title(r.title, r.key_value)]
+        by_id = {r.id: r for r in rows}
+        if not candidate_ids & by_id.keys():
+            continue
+        matcher = Matcher(((r.id, r.title, r.properties or {}) for r in rows), ignore=[key_property] if key_property else [])
+        for m in matcher.matches(candidate_ids):
+            a, b = by_id[m.a], by_id[m.b]
+            shared = [x.removeprefix("Same ") for x in m.reasons[1:] if x.startswith("Same ")]
+            flagged += _open_task(conn, ws, "duplicate", f"duplicate:{a.id}:{b.id}", f"Possible duplicate: {a.title} / {b.title}", {
+                "object_ids": [a.id, b.id], "score": round(m.probability, 3), "shared_properties": shared,
+                "reasons": m.reasons, "method": "name and property evidence",
+                "titles": {a.id: a.title, b.id: b.title}, "keys": {a.id: a.key_value, b.id: b.key_value}})
     return flagged
 
 
