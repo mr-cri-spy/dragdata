@@ -1,0 +1,235 @@
+"""Workspace-scoped API for configurable actions and their run history."""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any, Literal
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from . import actions as AX
+from . import db as T
+from . import interfaces as I
+from . import measures as M
+from . import webhooks as W
+from .auth import require_csrf, require_role, user_from_request
+from .pipeline import jsonable
+from .runtime import Runtime
+from .visibility import HIDDEN, View, guard
+
+
+class RunBody(BaseModel):
+    object_id: str = Field(max_length=40)
+    parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
+    note: str = Field(default="", max_length=500)
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)
+
+
+class WebhookBody(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    url: str = Field(min_length=9, max_length=1000)
+    events: list[Literal["action.applied", "action.undone", "cashflow.follow_up"]] = Field(min_length=1, max_length=3)
+
+
+def build_actions_router(rt: Runtime) -> APIRouter:
+    router = APIRouter(prefix="/api/dg", tags=["DataGram actions"], dependencies=[Depends(guard(rt.engine))])
+
+    def current_user(request: Request) -> dict:
+        require_csrf(request)
+        return user_from_request(rt.engine, request)
+
+    @contextmanager
+    def change() -> Iterator[sa.Connection]:
+        """One transaction: a refused action leaves nothing behind."""
+        try:
+            with rt.engine.begin() as conn:
+                yield conn
+        except AX.ActionError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        except W.WebhookError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except sa.exc.IntegrityError as exc:
+            raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
+
+    def audit(conn, ws: str, user: dict, action: str, target: str, detail: dict) -> None:
+        conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=user["id"], action=action, target=target,
+                                                    detail=jsonable(detail), created_at=T.now()))
+
+    @router.get("/workspaces/{ws}/action-types")
+    def action_types(ws: str, object_type_id: str | None = Query(default=None, max_length=40),
+                     user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            role = require_role(conn, ws, user, "viewer")
+            return {"role": role, "items": AX.list_action_types(conn, ws, object_type_id)}
+
+    @router.put("/workspaces/{ws}/action-types")
+    def save(ws: str, body: AX.ActionDefinition, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            aid = AX.save_action_type(conn, ws, body, user)
+            audit(conn, ws, user, "action_type.saved", aid, {"name": body.name})
+        return {"id": aid}
+
+    @router.delete("/workspaces/{ws}/action-types/{aid}")
+    def retire(ws: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """Retire an action. Its history stays, and its applied runs can still be undone."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            if not conn.execute(T.action_types.update().where(
+                    T.action_types.c.workspace_id == ws, T.action_types.c.id == aid,
+                    T.action_types.c.status == "active").values(status="retired", updated_at=T.now())).rowcount:
+                raise HTTPException(404, "Action not found")
+            audit(conn, ws, user, "action_type.retired", aid, {})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/action-types/{name}/runs")
+    def submit(ws: str, name: str, body: RunBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            role = require_role(conn, ws, user, "editor")
+            run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user,
+                            role=role, view=View.load(conn, ws, role), note=body.note, idempotency_key=body.idempotency_key)
+            if not run["repeated"]:
+                audit(conn, ws, user, f"action_run.{run['status']}", run["id"], {"action": name, "object_id": body.object_id})
+        return jsonable(run)
+
+    @router.get("/workspaces/{ws}/action-runs")
+    def runs(ws: str, object_id: str | None = Query(default=None, max_length=40),
+             user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            return {"items": jsonable(AX.list_runs(conn, ws, view, object_id))}
+
+    @router.post("/workspaces/{ws}/action-runs/{rid}/undo")
+    def undo(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            role = require_role(conn, ws, user, "editor")
+            view = View.load(conn, ws, role)
+            run = AX.undo_run(conn, ws, rid, user, role)
+            if not view.allows_effects(conn, run):
+                raise HTTPException(403, HIDDEN)  # and the undo is rolled back
+            audit(conn, ws, user, "action_run.undone", rid, {"action": run["action_name"]})
+        return jsonable(run)
+
+    # ---------------------------------------------------------------- metrics and rules
+    @router.get("/workspaces/{ws}/measures")
+    def measures(ws: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            return {"items": jsonable(M.list_measures(conn, ws, view))}
+
+    # ---------------------------------------------------------------- interfaces
+    @router.get("/workspaces/{ws}/ontology/interfaces/suggestion")
+    def suggest_interface(ws: str, user: dict = Depends(current_user)) -> dict:
+        """A starting point read off the property names, or null. It holds no values."""
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "viewer")
+            return {"suggestion": I.suggest(conn, ws)}
+
+    @router.put("/workspaces/{ws}/ontology/interfaces")
+    def save_interface(ws: str, body: I.InterfaceDefinition, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            iid = I.save(conn, ws, body, user)
+            audit(conn, ws, user, "interface.saved", iid, {"name": body.name})
+        return {"id": iid}
+
+    @router.delete("/workspaces/{ws}/ontology/interfaces/{name}")
+    def delete_interface(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            I.delete(conn, ws, name, user)
+            audit(conn, ws, user, "interface.deleted", name, {})
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/measures/suggestions")
+    def suggestions(ws: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            return {"items": jsonable(M.suggest(conn, ws, view))}
+
+    @router.get("/workspaces/{ws}/measures/{name}")
+    def measure(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        """One measure with up to 200 of the objects behind its value."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            found = M.list_measures(conn, ws, view, name, sample=200)
+            if not found:
+                raise HTTPException(404, "Metric or rule not found")
+            return jsonable(found[0])
+
+    @router.put("/workspaces/{ws}/measures")
+    def save_measure(ws: str, body: M.MeasureDefinition, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"))
+            mid = M.save(conn, ws, body, user, view)
+            audit(conn, ws, user, f"{body.kind}.saved", mid, {"name": body.name})
+        return {"id": mid}
+
+    @router.delete("/workspaces/{ws}/measures/{name}")
+    def delete_measure(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            if not conn.execute(T.measures.delete().where(T.measures.c.workspace_id == ws,
+                                                          T.measures.c.name == name)).rowcount:
+                raise HTTPException(404, "Metric or rule not found")
+            audit(conn, ws, user, "measure.deleted", name, {})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- webhooks (owners only)
+    @router.get("/workspaces/{ws}/webhooks")
+    def webhooks(ws: str, user: dict = Depends(current_user)) -> dict:
+        d = T.webhook_deliveries
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            hooks = conn.execute(sa.select(T.webhooks.c.id, T.webhooks.c.name, T.webhooks.c.url, T.webhooks.c.events,
+                                           T.webhooks.c.created_at).where(T.webhooks.c.workspace_id == ws)
+                                 .order_by(T.webhooks.c.created_at)).mappings().all()
+            sent = conn.execute(sa.select(d.c.id, d.c.webhook_id, d.c.event, d.c.status, d.c.attempts, d.c.last_status,
+                                          d.c.last_error, d.c.created_at, d.c.next_attempt_at, d.c.delivered_at).where(
+                d.c.workspace_id == ws).order_by(d.c.created_at.desc()).limit(50)).mappings().all()
+        return jsonable({"items": [dict(h) for h in hooks], "deliveries": [dict(s) for s in sent]})
+
+    @router.post("/workspaces/{ws}/webhooks")
+    def add_webhook(ws: str, body: WebhookBody, user: dict = Depends(current_user)) -> dict:
+        """The signing secret is returned here once and never again."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            made = W.create(conn, rt.settings, ws, body.name, body.url, list(body.events), user)
+            audit(conn, ws, user, "webhook.created", made["id"], {"name": body.name, "events": body.events})
+        return made
+
+    def own_webhook(conn, ws: str, wid: str) -> None:
+        if conn.execute(sa.select(T.webhooks.c.id).where(T.webhooks.c.workspace_id == ws,
+                                                         T.webhooks.c.id == wid)).first() is None:
+            raise HTTPException(404, "Webhook not found")
+
+    @router.delete("/workspaces/{ws}/webhooks/{wid}")
+    def delete_webhook(ws: str, wid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_webhook(conn, ws, wid)
+            conn.execute(T.webhook_deliveries.delete().where(T.webhook_deliveries.c.webhook_id == wid))
+            conn.execute(T.webhooks.delete().where(T.webhooks.c.id == wid))
+            audit(conn, ws, user, "webhook.deleted", wid, {})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/webhooks/{wid}/test")
+    def test_webhook(ws: str, wid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_webhook(conn, ws, wid)
+            return {"id": W.queue_test(conn, ws, wid)}
+
+    @router.post("/workspaces/{ws}/webhook-deliveries/{mid}/retry")
+    def retry(ws: str, mid: str, user: dict = Depends(current_user)) -> dict:
+        d = T.webhook_deliveries
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            if not conn.execute(d.update().where(d.c.workspace_id == ws, d.c.id == mid, d.c.status == "failed").values(
+                    status="pending", attempts=0, next_attempt_at=T.now())).rowcount:
+                raise HTTPException(409, "Only a failed delivery can be sent again")
+        return {"ok": True}
+
+    return router

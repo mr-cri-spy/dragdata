@@ -185,6 +185,39 @@ RELATIONS: dict[str, tuple[str, str, str, str, str]] = {
 }
 
 
+# Which imported field supplies each projected property. ``_source_columns`` is keyed by imported
+# field, so lineage needs this to name the customer's own column ("Voucher Amount") for a property.
+_SHARED_FIELDS = {"customer": {"identity": "customer_id", "name": "customer", "customer_id": "customer_id"},
+                  "sales_order": {"reference": "order_ref"}, "purchase_order": {"reference": "po_ref"},
+                  "proof_of_delivery": {"reference": "pod_ref"}, "bank_reference": {"reference": "bank_ref"}}
+PROPERTY_FIELDS: dict[str, dict[str, dict[str, str]]] = {
+    "order": {"sales_order": {"reference": "order_ref", "po_reference": "po_ref"},
+              "purchase_order": {"reference": "po_ref", "amount": "po_amount"}},
+    "delivery": {"delivery": {"reference": "delivery_ref", "pod_reference": "pod_ref"}},
+    "invoice": {"sales_invoice": {"source_identity": "external_id", "amount": "invoice_amount",
+                                  "order_reference": "order_ref", "po_reference": "po_ref"},
+                "invoice_number": {"number": "invoice_number"}},
+    "payment": {"payment_receipt": {"source_identity": "external_id", "payment_reference": "payment_ref",
+                                    "invoice_reference": "invoice_ref", "order_reference": "order_ref",
+                                    "amount": "payment_amount", "bank_reference": "bank_ref"},
+                "invoice_number": {"number": "invoice_ref"}},
+}
+
+
+def _source_field(record_type: str | None, concept: str, prop: str, source_columns: dict[str, str]) -> str:
+    """The customer's column for a projected property, or the imported field name when unmapped."""
+    fields = PROPERTY_FIELDS.get(record_type or "", {}).get(concept) or _SHARED_FIELDS.get(concept, {})
+    field = fields.get(prop, prop)
+    if concept == "customer" and prop == "identity" and field not in source_columns:
+        field = "customer"  # without a customer ID the identity is the customer name
+    return source_columns.get(field) or field
+
+
+def _type_name(label: str) -> str:
+    """"Proof of Delivery" -> "ProofOfDelivery", keeping inner capitals such as "CashFlow"."""
+    return "".join(word[:1].upper() + word[1:] for word in label.split())
+
+
 def _property_definitions(concept: str) -> list[dict[str, Any]]:
     return [{"name": name, "type": kind, "semantic": semantic, "sources": ["CashFlow domain model"]}
             for name, kind, semantic in TYPE_DEFS[concept]["properties"]]
@@ -248,7 +281,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
         ensure_object_type(
             conn, ws, concept, key_property=definition["key"], title_property=definition["title"],
             properties=_property_definitions(concept), origin=ORIGIN, status="approved",
-            description=definition["description"])
+            description=definition["description"], name=_type_name(definition["name"]))
 
     link_cache: dict[str, str] = {}
     managed_link_types = {_relation_type(conn, ws, key, link_cache) for key in RELATIONS}
@@ -271,7 +304,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
     record_entities: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
     customer_nodes: dict[str, str] = {}
     invoice_objects: dict[str, list[str]] = defaultdict(list)
-    payment_context: list[tuple[dict[str, Any], str, str | None]] = []
+    payment_context: list[tuple[dict[str, Any], str, str]] = []
 
     def add_assertion(oid: str, projection_id: str, property_name: str, value: Any, *,
                       source_file: str | None, source_record_id: str | None,
@@ -331,7 +364,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
             return None
         oid = _ensure_node(conn, ws, concept, normal, title or normal, stub, affected, stats)
         for prop, value in props.items():
-            column = (source_columns or {}).get(prop) or prop
+            column = _source_field(record_type, concept, prop, source_columns or {})
             add_assertion(oid, projection_id, prop, value, source_file=source_file,
                           source_record_id=source_record_id, record_type=record_type,
                           external_id=external_id, source_location=source_location,
@@ -594,9 +627,9 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
         for item in evidence_items:
             record_type = str(item.get("record_type") or "")
             external_id = str(item.get("record_id") or "")
-            source_oid = source_nodes.get((record_type, external_id))
-            if source_oid:
-                add_link("exception_source", exc_oid, source_oid, {
+            evidence_oid = source_nodes.get((record_type, external_id))
+            if evidence_oid:
+                add_link("exception_source", exc_oid, evidence_oid, {
                     "source_record_id": next((str(r.get("id")) for r in records
                                               if r.get("record_type") == record_type
                                               and str(r.get("external_id")) == external_id), None),

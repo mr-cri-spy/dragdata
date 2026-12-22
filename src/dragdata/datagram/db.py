@@ -11,12 +11,17 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 9
 metadata = sa.MetaData()
 
 
 def now() -> datetime:
     return datetime.now(UTC)
+
+
+def aware(t: datetime) -> datetime:
+    """UTC with a time zone. SQLite returns naive datetimes; they are always UTC here."""
+    return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
 
 
 def new_id(prefix: str) -> str:
@@ -303,6 +308,100 @@ merges = sa.Table(
     sa.Column("review_task_id", sa.String(40)),
     _ts("created_at"), _ts("undone_at", True))
 
+action_types = sa.Table(
+    "action_types", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("title", sa.String(120), nullable=False),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("status", sa.String(20), nullable=False, default="active"),  # active | retired
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_action_type_name"))
+
+action_runs = sa.Table(
+    "action_runs", metadata, _id(), _ws(),
+    sa.Column("action_type_id", sa.String(40), sa.ForeignKey("action_types.id", ondelete="SET NULL")),
+    sa.Column("action_name", sa.String(60), nullable=False),
+    sa.Column("action_version", sa.Integer, nullable=False),
+    sa.Column("object_id", sa.String(40), index=True),
+    sa.Column("parameters", sa.JSON, nullable=False, default=dict),
+    sa.Column("status", sa.String(20), nullable=False),  # waiting | applied | rejected | undone
+    sa.Column("submitted_by", sa.String(320), nullable=False),
+    sa.Column("submitted_by_id", sa.String(40)),
+    sa.Column("via", sa.String(20), nullable=False),  # app | agent
+    sa.Column("decided_by", sa.String(40)),
+    sa.Column("review_task_id", sa.String(40)),
+    sa.Column("effects", sa.JSON, nullable=False, default=list),
+    sa.Column("note", sa.Text, nullable=False, default=""),
+    sa.Column("idempotency_key", sa.String(120)),
+    _ts("created_at"), _ts("decided_at", True), _ts("undone_at", True),
+    sa.UniqueConstraint("workspace_id", "idempotency_key", name="uq_action_run_key"))
+
+measures = sa.Table(
+    "measures", metadata, _id(), _ws(),
+    sa.Column("kind", sa.String(20), nullable=False),  # metric | rule
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("title", sa.String(120), nullable=False),
+    sa.Column("object_type_id", sa.String(40), nullable=False),  # an object type or an interface
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_measure_name"))
+
+interfaces = sa.Table(
+    "ontology_interfaces", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_interface_name"))
+
+webhooks = sa.Table(
+    "webhooks", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("url", sa.String(1000), nullable=False),
+    sa.Column("events", sa.JSON, nullable=False, default=list),
+    sa.Column("ciphertext", sa.Text, nullable=False),  # signing secret, encrypted
+    sa.Column("active", sa.Boolean, nullable=False, default=True),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"))
+
+agent_tokens = sa.Table(
+    "agent_tokens", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("token_hash", sa.String(64), nullable=False, unique=True),  # SHA-256; the token is never stored
+    sa.Column("hint", sa.String(8), nullable=False),
+    sa.Column("scopes", sa.JSON, nullable=False, default=list),  # read | propose
+    sa.Column("created_by", sa.String(40), nullable=False),
+    _ts("created_at"), _ts("expires_at"), _ts("revoked_at", nullable=True), _ts("last_used_at", nullable=True),
+    sa.Column("calls", sa.Integer, nullable=False, default=0))
+
+property_visibility = sa.Table(
+    "property_visibility", metadata, _id(), _ws(),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("property", sa.String(120), nullable=False),
+    sa.Column("visible_to", sa.String(10), nullable=False),  # editor | owner: the lowest role that sees the values
+    _ts("created_at"),
+    sa.UniqueConstraint("object_type_id", "property", name="uq_property_visibility"))
+
+webhook_deliveries = sa.Table(
+    "webhook_deliveries", metadata, _id(), _ws(),
+    sa.Column("webhook_id", sa.String(40), sa.ForeignKey("webhooks.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("event", sa.String(40), nullable=False),
+    sa.Column("payload", sa.JSON, nullable=False),
+    sa.Column("status", sa.String(20), nullable=False),  # pending | delivered | failed
+    sa.Column("attempts", sa.Integer, nullable=False, default=0),
+    sa.Column("last_status", sa.Integer),
+    sa.Column("last_error", sa.Text, nullable=False, default=""),
+    _ts("next_attempt_at"), _ts("created_at"), _ts("delivered_at", True),
+    sa.Index("ix_webhook_due", "status", "next_attempt_at"))
+
 audit_events = sa.Table(
     "audit_events", metadata,
     sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
@@ -354,6 +453,14 @@ cashflow_events = sa.Table(
     sa.Column("note", sa.Text, nullable=False, default=""),
     sa.Column("detail", sa.JSON, nullable=False, default=dict),
     _ts("created_at"))
+
+cashflow_checks = sa.Table(
+    "cashflow_checks", metadata, _id(), _ws(),
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id")),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "version", name="uq_cashflow_checks_version"))
 
 sa.Index("ix_cashflow_priority", cashflow_exceptions.c.workspace_id, cashflow_exceptions.c.status,
          cashflow_exceptions.c.priority_score)

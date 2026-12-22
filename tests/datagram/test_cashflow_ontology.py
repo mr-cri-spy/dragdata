@@ -100,6 +100,14 @@ def test_cashflow_import_projects_connected_graph_and_source_lineage(dg):
     assert chain["mapping"]["column"] == "Voucher Amount"
     assert chain["location"]["external_id"] == "TALLY-VOUCHER-INV-1"
 
+    # Every projected property names the customer's own column, or the imported field when unmapped.
+    for obj_type, prop, column in [("PaymentReceipt", "amount", "Receipt Amount"), ("SalesOrder", "reference", "Sales Order No"),
+                                   ("PurchaseOrder", "amount", "PO Total"), ("PaymentReceipt", "bank_reference", "bank_ref"),
+                                   ("Customer", "identity", "customer")]:
+        node = next(n for n in graph["nodes"] if n["type"] == obj_type)
+        chains = dg.client.get(f"/api/dg/workspaces/{ws}/objects/{node['id']}/lineage?property={prop}", headers=H).json()["chains"]
+        assert column in {c["mapping"]["column"] for c in chains}, (obj_type, prop)
+
     before = _stats(dg, ws)
     repeated = _import(dg, ws, records)
     assert repeated.status_code == 200, repeated.text
@@ -162,3 +170,28 @@ def test_cashflow_ontology_rebuild_is_workspace_scoped_and_editor_only(dg):
     stranger = dg.new_user("ontology-rebuild-stranger@example.com")
     denied = stranger.post(f"/api/dg/workspaces/{ws}/cashflow/ontology/rebuild", headers=H)
     assert denied.status_code == 404
+
+
+def test_projection_repairs_derived_type_names_but_keeps_editor_names(dg):
+    """Workspaces projected before the naming fix hold "Sales_invoice"; a rebuild repairs it."""
+    import sqlalchemy as sa
+
+    from dragdata.datagram import db as T
+
+    ws = dg.workspace("CashFlow type names")
+    assert dg.client.post(f"/api/dg/workspaces/{ws}/cashflow/demo/load", headers=H).status_code == 200
+
+    def rename(concept, name):
+        with dg.rt.engine.begin() as conn:
+            conn.execute(T.object_types.update().where(
+                T.object_types.c.workspace_id == ws, T.object_types.c.concept == concept).values(name=name))
+
+    rename("sales_invoice", "Sales_invoice")
+    rename("delivery", "Dispatch")
+    assert dg.client.post(f"/api/dg/workspaces/{ws}/cashflow/ontology/rebuild", headers=H).status_code == 200
+    with dg.rt.engine.connect() as conn:
+        names = dict(conn.execute(sa.select(T.object_types.c.concept, T.object_types.c.name).where(
+            T.object_types.c.workspace_id == ws)).all())
+    assert names["sales_invoice"] == "SalesInvoice"
+    assert names["proof_of_delivery"] == "ProofOfDelivery"
+    assert names["delivery"] == "Dispatch"

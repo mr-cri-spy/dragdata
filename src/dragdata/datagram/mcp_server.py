@@ -4,7 +4,9 @@ Run it next to the database, scoped to exactly one workspace::
 
     DATABASE_URL=postgresql://... python -m dragdata.datagram.mcp_server --workspace ws_123
 
-It speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line), so Claude
+The web app serves the same tools over HTTPS with scoped tokens: see ``agent_access.py``.
+
+This module speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line), so Claude
 Desktop, Claude Code, Cursor and other MCP clients can launch it as a local server. It has no
 dependencies beyond DataGram's own.
 
@@ -30,12 +32,19 @@ from sqlalchemy.engine import Engine
 
 from .. import __version__
 from . import db as T
+from . import actions as AX
 from . import graphops as G
+from . import interfaces as I
+from . import measures as M
 from . import semantic_export as SX
 from .ai import ask_question
 from .config import Settings, load_settings
 from .pipeline import _h, _open_task, jsonable
+from .visibility import View
 
+# Since 2026-07-28 there is no handshake: every request carries its version and capabilities.
+MODERN_VERSIONS = ("2026-07-28",)
+META = "io.modelcontextprotocol/"
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_RESULT_CHARS = 60_000
 SERVER_INFO = {"name": "datagram", "title": "DataGram knowledge graph", "version": __version__}
@@ -60,7 +69,7 @@ TOOLS: list[dict] = [
     {"name": "datagram_search", "title": "Search objects",
      "description": "Find objects whose title, key or property values contain the text. Optionally filter by type name.",
      "inputSchema": _schema({"query": {**_STR, "minLength": 1, "maxLength": 200},
-                             "type": {**_STR, "description": "Object type name, e.g. Customer"},
+                             "type": {**_STR, "description": "Object type or interface name, e.g. Customer or Party"},
                              "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, ["query"]),
      "annotations": _RO},
     {"name": "datagram_get_object", "title": "Get object",
@@ -93,17 +102,43 @@ TOOLS: list[dict] = [
      "annotations": _RO},
     {"name": "datagram_propose_change", "title": "Propose a change",
      "description": "Suggest a correction (a property value, a merge, a new link, an ontology change) for a person "
-                    "to review. It is added to the review queue and changes nothing by itself.",
+                    "to review. It is added to the review queue and changes nothing by itself. When a person approves "
+                    "it, set_property, merge_objects and add_link are applied; ontology and other are advice only.",
      "inputSchema": _schema({
          "title": {**_STR, "minLength": 3, "maxLength": 200},
          "change": {"type": "string", "enum": ["set_property", "merge_objects", "add_link", "ontology", "other"]},
          "rationale": {**_STR, "minLength": 10, "maxLength": 2000,
                        "description": "Why, citing the sources (file, row or page) you relied on"},
          "object_id": _STR, "property": _STR, "value": {"description": "Proposed value, if any"},
-         "related_object_id": _STR}, ["title", "change", "rationale"]),
+         "related_object_id": {**_STR, "description": "The other object of a merge or a link. A merge keeps object_id"},
+         "link_name": {**_STR, "maxLength": 100, "description": "What the new link means, e.g. supplies"}},
+         ["title", "change", "rationale"]),
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
+                     "openWorldHint": False}},
+    {"name": "datagram_measures", "title": "Metrics and rules",
+     "description": "Get the metrics and rules this workspace has defined, with their current results. Use these "
+                    "numbers instead of adding up objects yourself. Pass a name to also get the objects behind it.",
+     "inputSchema": _schema({"name": {**_STR, "description": "One metric or rule, by name"}}),
+     "annotations": _RO},
+    {"name": "datagram_actions", "title": "List actions",
+     "description": "List the business actions this workspace has defined, with the object type each applies to, "
+                    "its input schema and the checks that must pass. Prefer these over datagram_propose_change.",
+     "inputSchema": _schema({"type": {**_STR, "description": "Only actions for this object type name"}}),
+     "annotations": _RO},
+    {"name": "datagram_submit_action", "title": "Submit an action",
+     "description": "Fill in one of the workspace's actions for an object. Inputs and checks are validated now; a "
+                    "person then approves or rejects it, and nothing changes before that.",
+     "inputSchema": _schema({"action": {**_STR, "description": "The action's name from datagram_actions"},
+                             "object_id": _STR,
+                             "parameters": {"type": "object", "description": "Values matching the action's input schema"},
+                             "rationale": {**_STR, "minLength": 10, "maxLength": 500,
+                                           "description": "Why, citing the sources you relied on"}},
+                            ["action", "object_id", "rationale"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
                      "openWorldHint": False}},
 ]
+
+WRITE_TOOLS = frozenset(t["name"] for t in TOOLS if not t["annotations"]["readOnlyHint"])
 
 
 class ToolError(Exception):
@@ -111,11 +146,13 @@ class ToolError(Exception):
 
 
 class DataGramMCP:
-    def __init__(self, engine: Engine, workspace_id: str, settings: Settings | None = None, actor: str = "mcp-agent"):
+    def __init__(self, engine: Engine, workspace_id: str, settings: Settings | None = None, actor: str = "mcp-agent",
+                 read_only: bool = False):
         self.engine = engine
         self.ws = workspace_id
         self.settings = settings or load_settings()
         self.actor = actor
+        self.tools = [t for t in TOOLS if not (read_only and t["name"] in WRITE_TOOLS)]
         with engine.connect() as conn:
             if conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == workspace_id)).first() is None:
                 raise SystemExit(f"Workspace {workspace_id!r} not found")
@@ -124,13 +161,16 @@ class DataGramMCP:
             "datagram_get_object": self.get_object, "datagram_neighbors": self.neighbors,
             "datagram_path": self.path, "datagram_lineage": self.lineage, "datagram_ask": self.ask,
             "datagram_reviews": self.reviews, "datagram_export_ontology": self.export,
-            "datagram_propose_change": self.propose}
+            "datagram_propose_change": self.propose, "datagram_measures": self.measures,
+            "datagram_actions": self.actions,
+            "datagram_submit_action": self.submit_action}
 
     # ------------------------------------------------------------------ tools
     def ontology(self, _: dict) -> dict:
         with self.engine.connect() as conn:
             types = G._type_map(conn, self.ws)
             ltypes = G._link_type_map(conn, self.ws)
+            shapes = I.list_interfaces(conn, self.ws)
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active")
                 .group_by(T.objects.c.object_type_id)).all())
@@ -139,6 +179,9 @@ class DataGramMCP:
                                   "objects": counts.get(t["id"], 0),
                                   "properties": [{"name": p["name"], "type": p.get("type")} for p in t["properties"]]}
                                  for t in types.values() if t["status"] != "rejected"],
+                "interfaces": [{"name": i["name"], "description": i["description"], "properties": i["properties"],
+                                "types": {types[x["object_type_id"]]["name"]: x["properties"] for x in i["implementations"]}}
+                               for i in shapes if i["problem"] is None],
                 "link_types": [{"name": lt["name"], "from": types.get(lt["source_type_id"], {}).get("name"),
                                 "to": types.get(lt["target_type_id"], {}).get("name"), "via": lt["via_property"],
                                 "why": lt["rationale"]} for lt in ltypes.values() if lt["status"] != "rejected"]}
@@ -148,21 +191,25 @@ class DataGramMCP:
         like = f"%{q}%"
         with self.engine.connect() as conn:
             types = G._type_map(conn, self.ws)
+            view = View.load(conn, self.ws)
             stmt = sa.select(T.objects).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active",
                 sa.or_(sa.func.lower(T.objects.c.title).like(like), sa.func.lower(T.objects.c.key_value).like(like),
                        sa.func.lower(sa.cast(T.objects.c.properties, sa.String)).like(like)))
             if a.get("type"):
                 tid = next((t["id"] for t in types.values() if t["name"].lower() == str(a["type"]).lower()), None)
-                if tid is None:
+                shape = None if tid else I.named(conn, self.ws, str(a["type"]))
+                if tid is None and shape is None:
                     raise ToolError(f"Unknown object type {a['type']!r}; call datagram_ontology for the list")
-                stmt = stmt.where(T.objects.c.object_type_id == tid)
-            rows = conn.execute(stmt.order_by(T.objects.c.title).limit(int(a.get("limit") or 20))).all()
-        return {"query": a["query"], "results": [{**G.node_view(r, types), "properties": r.properties} for r in rows]}
+                stmt = stmt.where(T.objects.c.object_type_id.in_(shape.type_ids if shape else [tid]))
+            stmt, limit = stmt.order_by(T.objects.c.title), int(a.get("limit") or 20)
+            rows = view.hits(conn, stmt, q, limit)
+        return {"query": a["query"], "results": [
+            {**G.node_view(r, types), "properties": view.props(r.object_type_id, r.properties)} for r in rows]}
 
     def get_object(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            d = G.object_detail(conn, self.ws, a["object_id"])
+            d = G.object_detail(conn, self.ws, a["object_id"], View.load(conn, self.ws))
         if d is None:
             raise ToolError("Object not found in this workspace")
         d.pop("versions", None)
@@ -181,7 +228,7 @@ class DataGramMCP:
 
     def lineage(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            d = G.lineage(conn, self.ws, a["object_id"], a.get("property"))
+            d = G.lineage(conn, self.ws, a["object_id"], a.get("property"), View.load(conn, self.ws))
         if not d:
             raise ToolError("Object not found in this workspace")
         for c in d["chains"]:
@@ -192,14 +239,16 @@ class DataGramMCP:
     def ask(self, a: dict) -> dict:
         with self.engine.connect() as conn:
             # Never sends workspace data to an external model from here: the agent is the model.
-            return ask_question(conn, self.ws, a["question"], self.settings, allow_external=False)
+            return ask_question(conn, self.ws, a["question"], self.settings, allow_external=False,
+                                view=View.load(conn, self.ws))
 
     def reviews(self, a: dict) -> dict:
         with self.engine.connect() as conn:
             q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == self.ws)
             if (a.get("status") or "open") == "open":
                 q = q.where(T.review_tasks.c.status == "open")
-            rows = conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(50)).mappings().all()
+            view = View.load(conn, self.ws)
+            rows = view.tasks(conn, conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(50)).mappings().all())
         return {"items": [{"id": r["id"], "kind": r["kind"], "status": r["status"], "title": r["title"],
                            "payload": r["payload"]} for r in rows]}
 
@@ -212,13 +261,18 @@ class DataGramMCP:
             return {"format": "turtle", "turtle": SX.ontology_turtle(conn, self.ws)}
 
     def propose(self, a: dict) -> dict:
-        payload = {k: a.get(k) for k in ("change", "rationale", "object_id", "property", "value", "related_object_id")
+        payload = {k: a.get(k) for k in ("change", "rationale", "object_id", "property", "value", "related_object_id",
+                                         "link_name")
                    if a.get(k) is not None}
         payload["proposed_by"] = self.actor
         with self.engine.begin() as conn:
             for key in ("object_id", "related_object_id"):
                 if a.get(key):
                     self._require(conn, a[key])
+            try:
+                AX.check_proposal(conn, self.ws, payload, View.load(conn, self.ws))
+            except AX.ActionError as exc:
+                raise ToolError(str(exc)) from exc
             fp = "proposal:" + _h(json.dumps(jsonable(payload), sort_keys=True), n=24)
             created = _open_task(conn, self.ws, "agent_proposal", fp, str(a["title"])[:400], jsonable(payload))
             task = conn.execute(sa.select(T.review_tasks.c.id).where(
@@ -229,6 +283,40 @@ class DataGramMCP:
                     detail=jsonable({"actor": self.actor, "change": a["change"]}), created_at=T.now()))
         return {"review_task_id": task, "created": created, "status": "open",
                 "note": "Proposed only. A workspace editor decides in the review queue; the graph is unchanged."}
+
+    def measures(self, a: dict) -> dict:
+        with self.engine.connect() as conn:
+            items = M.list_measures(conn, self.ws, View.load(conn, self.ws), a.get("name"), sample=50 if a.get("name") else 0)
+        if a.get("name") and not items:
+            raise ToolError(f"There is no metric or rule named {a['name']!r}")
+        return {"measures": [{**m, "summary": M.say(m)} for m in items]}
+
+    def actions(self, a: dict) -> dict:
+        with self.engine.connect() as conn:
+            items = AX.list_action_types(conn, self.ws)
+        want = str(a.get("type") or "").lower()
+        return {"actions": [{"name": d["name"], "title": d["title"], "description": d["description"],
+                             "object_type": d["object_type"], "input_schema": AX.parameter_schema(d),
+                             "checks": [c["message"] for c in d["checks"]]}
+                            for d in items if not want or str(d["object_type"]).lower() == want]}
+
+    def submit_action(self, a: dict) -> dict:
+        params = a.get("parameters") or {}
+        if not isinstance(params, dict):
+            raise ToolError("parameters must be an object")
+        try:
+            with self.engine.begin() as conn:
+                run = AX.submit(conn, self.ws, str(a["action"]), str(a["object_id"]), params, submitted_by=self.actor,
+                                user=None, role=None, view=View.load(conn, self.ws), note=str(a["rationale"])[:500])
+                if not run["repeated"]:
+                    conn.execute(T.audit_events.insert().values(
+                        workspace_id=self.ws, actor_id=None, action="mcp.action_submitted", target=run["id"],
+                        detail=jsonable({"actor": self.actor, "action": a["action"]}), created_at=T.now()))
+        except AX.ActionError as exc:
+            raise ToolError(str(exc)) from exc
+        return {"run_id": run["id"], "review_task_id": run["review_task_id"], "status": run["status"],
+                "created": not run["repeated"],
+                "note": "Waiting for a person to approve it in the review queue; the graph is unchanged."}
 
     def _require(self, conn, oid: str) -> None:
         if conn.execute(sa.select(T.objects.c.id).where(T.objects.c.workspace_id == self.ws,
@@ -242,6 +330,8 @@ class DataGramMCP:
         method = msg.get("method")
         if mid is None:  # notifications (initialized, cancelled, ...) need no answer
             return None
+        if is_modern(msg):
+            return self._handle_modern(mid, msg)
         try:
             if method == "initialize":
                 asked = (msg.get("params") or {}).get("protocolVersion")
@@ -251,7 +341,7 @@ class DataGramMCP:
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": self.tools}
             elif method == "tools/call":
                 result = self.call_tool((msg.get("params") or {}).get("name"),
                                         (msg.get("params") or {}).get("arguments") or {})
@@ -261,20 +351,70 @@ class DataGramMCP:
             return _error(mid, -32603, f"Internal error: {type(exc).__name__}")
         return {"jsonrpc": "2.0", "id": mid, "result": result}
 
+    def _handle_modern(self, mid, msg: dict) -> dict:
+        """Protocol 2026-07-28 and later: each request stands alone, and results say what they are."""
+        params = msg.get("params") or {}
+        meta = params.get("_meta")
+        version = meta.get(META + "protocolVersion") if isinstance(meta, dict) else None
+        if not isinstance(version, str) or not isinstance(meta.get(META + "clientCapabilities"), dict):
+            return _error(mid, -32602, f"params._meta needs {META}protocolVersion and {META}clientCapabilities")
+        if version not in MODERN_VERSIONS:
+            return unsupported_version(mid, version)
+        try:
+            if msg.get("method") == "server/discover":
+                result: dict = {"supportedVersions": [*MODERN_VERSIONS, *PROTOCOL_VERSIONS],
+                                "capabilities": {"tools": {}}, "instructions": INSTRUCTIONS}
+            elif msg.get("method") == "tools/list":
+                result = {"tools": self.tools}
+            elif msg.get("method") == "tools/call":
+                result = self.call_tool(params.get("name"), params.get("arguments") or {})
+            else:
+                return _error(mid, -32601, f"Method not found: {msg.get('method')}")
+        except Exception as exc:  # pragma: no cover - defensive: never crash the stdio loop
+            return _error(mid, -32603, f"Internal error: {type(exc).__name__}")
+        if msg["method"] != "tools/call":
+            result.update(ttlMs=300_000, cacheScope="private")  # the tool list depends on who asks
+        return {"jsonrpc": "2.0", "id": mid,
+                "result": {"resultType": "complete", **result, "_meta": {META + "serverInfo": SERVER_INFO}}}
+
     def call_tool(self, name: str | None, args: dict) -> dict:
-        handler = self.handlers.get(name or "")
-        if handler is None:
+        handler = self.handlers.get(name) if isinstance(name, str) else None
+        spec = next((t for t in self.tools if t["name"] == name), None)
+        if handler is None or spec is None:
             return _tool_result({"error": f"Unknown tool {name!r}"}, error=True)
-        spec = next(t for t in TOOLS if t["name"] == name)
+        if not isinstance(args, dict):
+            return _tool_result({"error": "arguments must be an object"}, error=True)
         missing = [k for k in spec["inputSchema"]["required"] if args.get(k) in (None, "")]
         unknown = [k for k in args if k not in spec["inputSchema"]["properties"]]
         if missing or unknown:
             return _tool_result({"error": f"Missing {missing}" if missing else f"Unknown arguments {unknown}"},
                                 error=True)
+        for key, value in args.items():
+            wrong = _invalid(value, spec["inputSchema"]["properties"][key])
+            if wrong and value is not None:
+                return _tool_result({"error": f"{key} {wrong}"}, error=True)
         try:
             return _tool_result(handler(args))
         except ToolError as exc:
             return _tool_result({"error": str(exc)}, error=True)
+
+
+_JSON_TYPES: dict[str, tuple[type, ...]] = {"string": (str,), "integer": (int,), "number": (int, float),
+                                            "boolean": (bool,), "object": (dict,), "array": (list,)}
+
+
+def _invalid(value: Any, schema: dict) -> str | None:
+    """Why the value breaks the limits its tool declares, or None. Covers the keywords TOOLS uses."""
+    kind = schema.get("type")
+    if kind and (not isinstance(value, _JSON_TYPES[kind]) or (isinstance(value, bool) and kind != "boolean")):
+        return f"must be of type {kind}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"must be one of {schema['enum']}"
+    if isinstance(value, str) and not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 4000):
+        return f"must have {schema.get('minLength', 0)} to {schema.get('maxLength', 4000)} characters"
+    if isinstance(value, (int, float)) and not (schema.get("minimum", value) <= value <= schema.get("maximum", value)):
+        return f"must be from {schema.get('minimum', 'any')} to {schema.get('maximum', 'any')}"
+    return None
 
 
 def _tool_result(data: Any, error: bool = False) -> dict:
@@ -284,6 +424,17 @@ def _tool_result(data: Any, error: bool = False) -> dict:
     out: dict = {"content": [{"type": "text", "text": text}], "isError": error}
     if not error and isinstance(data, dict) and len(text) <= MAX_RESULT_CHARS:
         out["structuredContent"] = jsonable(data)
+    return out
+
+
+def is_modern(msg: dict) -> bool:
+    meta = (msg.get("params") or {}).get("_meta")
+    return msg.get("method") == "server/discover" or (isinstance(meta, dict) and META + "protocolVersion" in meta)
+
+
+def unsupported_version(mid, asked: str) -> dict:
+    out = _error(mid, -32022, "Unsupported protocol version")
+    out["error"]["data"] = {"supported": [*MODERN_VERSIONS, *PROTOCOL_VERSIONS], "requested": asked[:40]}
     return out
 
 
@@ -319,7 +470,13 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - process e
     args = p.parse_args(argv)
     settings = load_settings()
     engine = T.make_engine(settings.database_url)
-    serve(DataGramMCP(engine, args.workspace, settings, args.actor))
+    try:
+        server = DataGramMCP(engine, args.workspace, settings, args.actor)
+    except sa.exc.DBAPIError as exc:
+        # Without DATABASE_URL the settings fall back to an empty local SQLite file.
+        raise SystemExit("Cannot read a DataGram database: set DATABASE_URL to the one the web app uses "
+                         f"({type(exc.orig).__name__})") from None
+    serve(server)
 
 
 if __name__ == "__main__":  # pragma: no cover

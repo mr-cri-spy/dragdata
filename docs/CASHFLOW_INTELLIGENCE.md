@@ -76,7 +76,7 @@ This is a semantic projection of the reviewed import, not a claim that the sourc
 
 ## Explainable priority score
 
-The first implementation uses a deterministic 0–100 triage score:
+The score is a deterministic 0–100 triage score. These are the default values:
 
 - Value: 5, 10, 20 or 30 points based on exposure bands.
 - Age: up to 25 points, adding one point for each three days aged.
@@ -85,13 +85,43 @@ The first implementation uses a deterministic 0–100 triage score:
 
 Bands are high (70+), medium (45–69) and low (below 45). The score ranks work for a human reviewer. It is not a probability of payment, a credit score, or an estimate of recoverability. The score factors are stored alongside each case.
 
+## Changing the checks
+
+Every member can open **Checks** on the CashFlow page. Owners can change them:
+
+- Switch each check on or off, and set its risk points (0 to 25).
+- Set the wait after a delivery, the extra days after a due date, the smallest balance worth a case,
+  and the allowed difference from a purchase order.
+- Set the amounts that split the value points, and where medium and high priority begin.
+
+**See the effect** shows how many cases would open and clear before anything is saved. Each save is a
+new version with its author, and earlier versions are kept. A save made from an out-of-date copy is refused.
+With nothing saved, the defaults apply and give the same results as before.
+
+How each check reads and matches the records is still fixed code. New kinds of check need a code change.
+
+## Cases that are no longer true
+
+Each import, and each change to the checks, runs all checks again. If an open or in-review case is no
+longer found, for example because the invoice has been paid, it becomes **Cleared** and leaves the open
+total. If it is found again it reopens as the same case. Resolved and dismissed cases stay as a person
+left them. The case history shows each of these steps.
+
+## Follow-ups
+
+**Write follow-up** on a case fills in a message from the case's own figures, without AI. An editor or
+owner can change it, then copy it or send it. Sending passes the text and the case to every webhook that
+accepts CashFlow follow-ups ([how webhooks work](DATAGRAM_ACTIONS.md#webhooks)). DataGram does not send email
+itself, and nothing leaves until a person presses send. If an owner has hidden a CashFlow field from
+viewers, sending is refused, because the message would reveal it.
+
 ## What is implemented in this first build
 
 - Workspace-scoped database tables for normalised cash-flow records, exceptions and case events.
 - Deterministic exception detection for the six classes above.
 - Source filename, record ID, source sheet and row location, and relevant field evidence on every generated case.
 - Workspace summary and filterable exception APIs.
-- Human workflow transitions: open → in review → resolved or dismissed, with reopen support.
+- Human workflow transitions: open → in review → resolved or dismissed, with reopen support. Cases the checks no longer find become cleared.
 - Audit entries and case-event notes for transitions.
 - A dedicated CashFlow Intelligence UI with exposure metrics, priority breakdown, source evidence and reviewer actions.
 - A canonical JSON import endpoint and advanced JSON import control for pre-mapped records.
@@ -107,7 +137,7 @@ Bands are high (70+), medium (45–69) and low (below 45). The score ranks work 
 - The guided mapper does not infer accounting semantics from arbitrary column names with certainty. Review all suggested mappings and preview values before import. Tally XML mapping recognises standard voucher type labels and common party-ledger and bill-allocation structures; unusual TDL/custom XML shapes may need a dedicated adapter. Files over the configured file-size limit or 5,000 rows per table are refused by the preview path.
 - The importer retains source filename and sheet/row or voucher-row location in CashFlow records and projects that provenance into DataGram Core object lineage. The original uploaded binary is not yet copied into DataGram Core's file-asset evidence store.
 - TallyPrime XML import is read-only and requires the user to export vouchers from TallyPrime and upload the XML file. The current slice does not connect to a running Tally instance, request data over HTTP/ODBC, or perform any Tally/ERP write.
-- No collection email, invoice, credit note, payment allocation or ERP mutation is executed by the system.
+- DataGram sends no email and creates no invoice, credit note, payment allocation or ERP change. It only passes a follow-up that a person approved to a webhook the owner connected.
 - No AI model is required for detection or ranking. AI-assisted explanation and action drafting should be introduced only after source-grounded evidence and policy controls are in place.
 - Marking a case resolved is a human workflow status, not proof that cash was received. Verified collection reporting needs reconciliation against bank and ledger evidence.
 - The current UI is a workspace feature on top of DataGram Core; production rollout still requires the existing DataGram security, hosting, backup, observability and scale work to be completed.

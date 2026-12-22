@@ -10,16 +10,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-
-RISK_POINTS = {
-    "delivered_not_invoiced": 22,
-    "overdue_invoice": 20,
-    "short_payment": 18,
-    "duplicate_invoice": 19,
-    "po_mismatch": 17,
-    "unmatched_payment": 14,
-}
-
+from .cashflow_settings import Checks
 
 def _day(value: Any) -> date | None:
     if isinstance(value, date):
@@ -55,20 +46,13 @@ def _evidence(record: dict[str, Any], *fields: str) -> dict[str, Any]:
     }
 
 
-def _priority(kind: str, exposure: float, age_days: int, evidence_count: int) -> tuple[int, str, dict[str, int]]:
-    if exposure < 25_000:
-        value_points = 5
-    elif exposure < 100_000:
-        value_points = 10
-    elif exposure < 500_000:
-        value_points = 20
-    else:
-        value_points = 30
+def _priority(checks: Checks, kind: str, exposure: float, age_days: int, evidence_count: int) -> tuple[int, str, dict[str, int]]:
+    value_points = (5, 10, 20, 30)[sum(exposure >= step for step in checks.ranking.value_steps)]
     age_points = min(25, age_days // 3)
-    risk_points = RISK_POINTS[kind]
+    risk_points = getattr(checks, kind).risk_points
     evidence_points = min(20, evidence_count * 7)
     score = min(100, value_points + age_points + risk_points + evidence_points)
-    band = "high" if score >= 70 else "medium" if score >= 45 else "low"
+    band = "high" if score >= checks.ranking.high_from else "medium" if score >= checks.ranking.medium_from else "low"
     factors = {
         "value": value_points,
         "age": age_points,
@@ -78,9 +62,11 @@ def _priority(kind: str, exposure: float, age_days: int, evidence_count: int) ->
     return score, band, factors
 
 
-def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) -> list[dict[str, Any]]:
+def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
+                    checks: Checks | None = None) -> list[dict[str, Any]]:
     """Return explainable cash-flow cases from normalised source records."""
     as_of = as_of or date.today()
+    checks = checks or Checks()
     orders = {
         (r.get("attributes") or {}).get("order_ref", r.get("external_id")): r
         for r in records if r.get("record_type") == "order"
@@ -124,9 +110,9 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
         fingerprint_refs: list[str],
     ) -> None:
         exposure = round(max(0.0, exposure), 2)
-        if exposure <= 0:
+        if exposure <= 0 or not getattr(checks, kind).enabled:
             return
-        score, band, factors = _priority(kind, exposure, max(0, age_days), len(evidence))
+        score, band, factors = _priority(checks, kind, exposure, max(0, age_days), len(evidence))
         fingerprint_source = "|".join([kind, *sorted(fingerprint_refs)])
         fingerprint = hashlib.sha256(fingerprint_source.encode("utf-8")).hexdigest()
         cases.append({
@@ -151,6 +137,9 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
         attrs = delivery.get("attributes") or {}
         order_ref = str(attrs.get("order_ref") or "").strip()
         if not order_ref or not attrs.get("pod_ref") or order_ref.casefold() in invoice_order_refs:
+            continue
+        # A delivery without a readable date is still shown, because its age is unknown rather than zero.
+        if _day(attrs.get("delivery_date")) and _age(attrs.get("delivery_date"), as_of) < checks.delivered_not_invoiced.wait_days:
             continue
         order = orders.get(order_ref)
         amount = _number(attrs.get("delivered_amount"))
@@ -219,7 +208,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
             order_attrs = order.get("attributes") or {}
             po_amount = _number(order_attrs.get("po_amount"))
             difference = abs(amount - po_amount)
-            tolerance = max(500.0, po_amount * 0.01)
+            tolerance = max(checks.po_mismatch.tolerance_amount, po_amount * checks.po_mismatch.tolerance_percent / 100)
             if po_amount > 0 and difference > tolerance:
                 evidence = [
                     _evidence(invoice, "invoice_number", "invoice_amount", "order_ref", "po_ref"),
@@ -234,7 +223,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
                     [str(invoice.get("external_id")), str(order.get("external_id"))],
                 )
 
-        if balance > 1 and paid > 0:
+        if balance > checks.short_payment.minimum_balance and paid > 0:
             evidence = [_evidence(invoice, "invoice_number", "invoice_amount", "paid_amount", "due_date", "order_ref")]
             evidence.extend(
                 _evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref")
@@ -249,7 +238,8 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None) ->
                 "Match the remittance advice and deductions, then route any unsupported short-pay reason to the account owner.",
                 [str(invoice.get("external_id"))],
             )
-        elif balance > 1 and paid <= 0 and due and due < as_of:
+        elif (balance > checks.overdue_invoice.minimum_balance and paid <= 0 and due
+              and due + timedelta(days=checks.overdue_invoice.grace_days) < as_of):
             evidence = [_evidence(invoice, "invoice_number", "invoice_amount", "due_date", "invoice_date", "order_ref")]
             if order:
                 evidence.append(_evidence(order, "po_ref", "po_amount", "customer"))

@@ -1,0 +1,180 @@
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { Plus, Sparkles, Trash2 } from "lucide-react";
+import { del, put, type NodeView } from "../api";
+import { PageHead } from "../components/Shell";
+import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
+import { show } from "../format";
+import { useOnEvents, useSession } from "../state";
+import type { Interface } from "../components/interfaces";
+import type { ObjectType } from "./Ontology";
+
+interface Condition { property?: string | null; link_type_id?: string | null; op: string; value?: unknown; days_from_today?: number | null }
+interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; group_by?: string | null; severity: "low" | "medium" | "high" }
+interface Result { value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
+interface Measure extends Definition { id: string; object_type: string | null; version: number; result: Result | null; problem: string | null }
+interface Suggestion { definition: Definition; object_type: string; why: string; result: Result }
+interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
+
+const LEFT_OUT: Record<string, string> = { no_value: "with no value", not_a_number: "not a number", referenced_only: "only mentioned by other records" };
+const number = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
+const leftOut = (r: Result) => Object.entries(r.left_out).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? k}`).join(", ");
+const TONE = { low: "", medium: "warn", high: "bad" } as const;
+
+function Bars({ groups, hidden }: { groups: NonNullable<Result["groups"]>; hidden: number }) {
+  const top = Math.max(...groups.map((g) => Math.abs(Number(g.value) || 0)), 0) || 1;
+  return (
+    <table className="data"><tbody>
+      {groups.slice(0, 8).map((g) => (
+        <tr key={String(g.group)}>
+          <td className="small" style={{ width: "35%" }}>{g.group ?? "No value"}</td>
+          <td><div aria-hidden style={{ height: 8, borderRadius: 4, background: "var(--accent)", width: `${Math.max(2, (Math.abs(Number(g.value) || 0) / top) * 100)}%` }} /></td>
+          <td className="num" style={{ width: "25%" }}>{number(g.value)}</td>
+        </tr>
+      ))}
+      {groups.length + hidden > 8 && <tr><td colSpan={3} className="xs muted">{groups.length + hidden - 8} more groups</td></tr>}
+    </tbody></table>
+  );
+}
+
+function Behind({ ws, name, onClose }: { ws: string; name: string; onClose: () => void }) {
+  const state = useApi<Measure>(`/workspaces/${ws}/measures/${name}`, [ws, name]);
+  return (
+    <Modal title="Objects behind this number" onClose={onClose}>
+      <Async state={state}>{(m) => (
+        <div className="stack tight" data-testid="behind">
+          <p className="small muted">{m.result?.objects_used ?? 0} objects{(m.result?.objects_used ?? 0) > (m.result?.objects?.length ?? 0) && `, showing the first ${m.result?.objects?.length}`}. Open one to see the file and row each value came from.</p>
+          <div style={{ maxHeight: 380, overflow: "auto" }}><table className="data"><tbody>
+            {m.result?.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num">{number(o.value)}</td>}</tr>)}
+          </tbody></table></div>
+        </div>
+      )}</Async>
+    </Modal>
+  );
+}
+
+const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"]];
+const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["count_distinct", "Different values of"]];
+interface Row { subject: string; op: string; value: string; today: boolean }
+
+type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[] };
+
+function Define({ ws, types, links, onDone, onClose }: { ws: string; types: About[]; links: LinkType[]; onDone: () => void; onClose: () => void }) {
+  const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", property: "", groupBy: "", severity: "medium" });
+  const [rows, setRows] = useState<Row[]>([]);
+  const { run, busy } = useAction();
+  const type = types.find((t) => t.id === f.typeId);
+  const props = type?.properties ?? [];
+  const touching = links.filter((l) => l.status !== "rejected" && (l.source_type_id === f.typeId || l.target_type_id === f.typeId));
+  const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? "object";
+  const change = (i: number, c: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...c } : r)));
+  const filled = rows.filter((r) => r.subject);
+  const isRule = f.kind === "rule";
+  const name = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 60);
+  const ready = name.length >= 2 && f.title.length >= 3 && f.typeId && (isRule ? filled.length > 0 : f.aggregate === "count" || f.property);
+  const save = () => run(() => put(`/workspaces/${ws}/measures`, {
+    kind: f.kind, name, title: f.title, object_type_id: f.typeId, severity: f.severity,
+    ...(isRule ? {} : { aggregate: f.aggregate, property: f.aggregate === "count" ? null : f.property, group_by: f.groupBy || null }),
+    conditions: filled.map((r) => ({
+      ...(r.subject.startsWith("link:") ? { link_type_id: r.subject.slice(5) } : { property: r.subject }), op: r.op,
+      ...(r.op.startsWith("is_") ? {} : r.today ? { days_from_today: Number(r.value) || 0 } : { value: r.value }),
+    })),
+  }), "Saved").then((r) => { if (r) { onDone(); onClose(); } });
+  return (
+    <Modal title="New metric or rule" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !ready} onClick={save}>Save</button></>}>
+      <Field label="What do you want?"><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as "metric" | "rule" })}><option value="metric">A number to watch</option><option value="rule">A list of things that need attention</option></select></Field>
+      <Field label="Title"><input className="input" placeholder={isRule ? "Overdue invoices" : "Total open amount"} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
+      <Field label="About which objects?"><select className="input" value={f.typeId} onChange={(e) => { setF({ ...f, typeId: e.target.value, property: "", groupBy: "" }); setRows([]); }}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+      {!isRule && <div className="row wrap">
+        <Field label="Calculation"><select className="input" value={f.aggregate} onChange={(e) => setF({ ...f, aggregate: e.target.value })}>{AGG.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+        {f.aggregate !== "count" && <Field label="Of this property"><select className="input" value={f.property} onChange={(e) => setF({ ...f, property: e.target.value })}><option value="">Choose…</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>}
+        <Field label="Split by (optional)"><select className="input" value={f.groupBy} onChange={(e) => setF({ ...f, groupBy: e.target.value })}><option value="">Do not split</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>
+      </div>}
+      {isRule && <Field label="How serious is it?"><select className="input" value={f.severity} onChange={(e) => setF({ ...f, severity: e.target.value })}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></Field>}
+      <div className="field stack tight"><span>{isRule ? "When all of these are true" : "Only include objects where (optional)"}</span>
+        {rows.map((r, i) => (
+          <div key={i} className="row wrap">
+            <select className="input" style={{ width: 170 }} aria-label="Condition on" value={r.subject} onChange={(e) => change(i, { subject: e.target.value, ...(e.target.value.startsWith("link:") ? { op: "is_empty", today: false } : {}) })}>
+              <option value="">Choose…</option>
+              <optgroup label="Property">{props.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</optgroup>
+              {touching.length > 0 && <optgroup label="Number of links">{touching.map((l) => <option key={l.id} value={`link:${l.id}`}>{nameOf(l.source_type_id === f.typeId ? l.target_type_id : l.source_type_id)} ({l.name})</option>)}</optgroup>}
+            </select>
+            <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => change(i, { op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{r.subject.startsWith("link:") && v === "is_empty" ? "is none" : r.subject.startsWith("link:") && v === "is_set" ? "is one or more" : l}</option>)}</select>
+            {!r.op.startsWith("is_") && <>
+              <input className="input" style={{ width: 90 }} aria-label={r.today ? "Days from today" : "Value"} inputMode={r.today ? "numeric" : undefined} value={r.value} onChange={(e) => change(i, { value: e.target.value })} />
+              {!r.subject.startsWith("link:") && <label className="check xs"><input type="checkbox" checked={r.today} onChange={(e) => change(i, { today: e.target.checked, value: e.target.checked ? "0" : "" })} /> days from today</label>}
+            </>}
+            <button type="button" className="btn sm ghost icon" aria-label="Remove this condition" onClick={() => setRows(rows.filter((_, j) => j !== i))}><Trash2 size={13} /></button>
+          </div>
+        ))}
+        <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setRows([...rows, { subject: "", op: "eq", value: "", today: false }])}><Plus size={13} /> Add a condition</button>
+      </div>
+    </Modal>
+  );
+}
+
+export function Measures() {
+  const { ws = "" } = useParams();
+  const { workspaces } = useSession();
+  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const state = useApi<{ items: Measure[] }>(`/workspaces/${ws}/measures`, [ws]);
+  const ideas = useApi<{ items: Suggestion[] }>(canEdit ? `/workspaces/${ws}/measures/suggestions` : null, [ws, canEdit]);
+  const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[] }>(`/workspaces/${ws}/ontology`, [ws]);
+  const [defining, setDefining] = useState(false);
+  const [behind, setBehind] = useState<string | null>(null);
+  const { run, busy } = useAction();
+  const reload = () => { state.reload(); ideas.reload(); };
+  useOnEvents(reload, 3000);
+  const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
+  const about: About[] = [...types, ...(onto.data?.interfaces ?? []).filter((i) => !i.problem)];
+  const remove = (m: Measure) => canEdit && <button className="btn sm ghost icon" aria-label={`Delete ${m.title}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/measures/${m.name}`), "Deleted").then((r) => { if (r) reload(); })}><Trash2 size={13} /></button>;
+  return (
+    <>
+      <PageHead title="Metrics and rules" sub="Numbers to watch and lists that need attention. Each one leads back to its objects, and from there to the source rows. People, the ask box and AI agents all get the same number."
+        actions={canEdit && types.length > 0 && <button className="btn primary" onClick={() => setDefining(true)}><Plus /> New metric or rule</button>} />
+      <Async state={state}>{(d) => {
+        const metrics = d.items.filter((m) => m.kind === "metric"), rules = d.items.filter((m) => m.kind === "rule");
+        return (
+          <div className="stack loose">
+            {d.items.length === 0 && <div className="panel"><Empty title="No metrics or rules yet"><p>{types.length ? "Pick one of the ideas below, or define your own." : "Upload files first. DataGram then suggests metrics from your columns."}</p></Empty></div>}
+            {metrics.length > 0 && <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
+              {metrics.map((m) => (
+                <section key={m.id} className="panel" aria-label={m.title} data-testid="metric">
+                  <div className="panel-head"><h3>{m.title}</h3>{remove(m)}</div>
+                  <div className="panel-body stack tight">
+                    {m.result ? <>
+                      <div style={{ fontSize: 28, fontWeight: 600 }}>{number(m.result.value)}</div>
+                      <div className="row wrap small"><button className="btn sm" onClick={() => setBehind(m.name)}>From {m.result.objects_used} objects</button><TypeChip name={m.object_type} /></div>
+                      {leftOut(m.result) && <p className="xs muted">Left out: {leftOut(m.result)}</p>}
+                      {m.result.warning && <p className="small" style={{ color: "var(--warn)" }}>{m.result.warning}.</p>}
+                      {m.result.groups && m.result.groups.length > 0 && <Bars groups={m.result.groups} hidden={m.result.groups_hidden ?? 0} />}
+                    </> : <p className="small" style={{ color: "var(--warn)" }}>{m.problem}.</p>}
+                  </div>
+                </section>
+              ))}
+            </div>}
+            {rules.length > 0 && <div className="panel"><div className="panel-head"><h2>Rules</h2></div>
+              <div className="table-wrap"><table className="data" data-testid="rules">
+                <thead><tr><th>Rule</th><th>About</th><th>Seriousness</th><th>Needs attention</th><th /></tr></thead>
+                <tbody>{rules.map((m) => (
+                  <tr key={m.id}><td style={{ fontWeight: 500 }}>{m.title}</td><td><TypeChip name={m.object_type} /></td><td><Badge tone={TONE[m.severity]}>{m.severity}</Badge></td>
+                    <td>{m.result ? (m.result.value ? <button className="btn sm" onClick={() => setBehind(m.name)}>{number(m.result.value)} to look at</button> : <Badge tone="ok">None</Badge>) : <span className="small">{m.problem}.</span>}</td>
+                    <td>{remove(m)}</td></tr>
+                ))}</tbody>
+              </table></div></div>}
+            {ideas.data && ideas.data.items.length > 0 && <div className="panel">
+              <div className="panel-head"><div><h2 className="row"><Sparkles size={15} aria-hidden /> Ideas from your data</h2><p className="small muted">Worked out from your columns and links. No AI model is called and nothing is saved until you add it.</p></div></div>
+              <div className="table-wrap"><table className="data" data-testid="ideas"><thead><tr><th>Idea</th><th>Today</th><th>Why</th><th /></tr></thead><tbody>
+                {ideas.data.items.map((s) => (
+                  <tr key={s.definition.name}><td style={{ fontWeight: 500 }}>{s.definition.title}</td><td>{s.definition.group_by ? `${s.result.groups?.length ?? 0} groups` : number(s.result.value)}</td><td className="small muted">{s.why}</td>
+                    <td><button className="btn sm" aria-label={`Add ${s.definition.title}`} disabled={busy} onClick={() => run(() => put(`/workspaces/${ws}/measures`, s.definition), "Added").then((r) => { if (r) reload(); })}><Plus size={13} /> Add</button></td></tr>
+                ))}
+              </tbody></table></div></div>}
+          </div>
+        );
+      }}</Async>
+      {defining && <Define ws={ws} types={about} links={onto.data?.link_types ?? []} onDone={reload} onClose={() => setDefining(false)} />}
+      {behind && <Behind ws={ws} name={behind} onClose={() => setBehind(null)} />}
+    </>
+  );
+}

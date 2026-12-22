@@ -28,6 +28,7 @@ from sqlalchemy.engine import Connection
 
 from .. import __version__
 from . import db as T
+from .interfaces import list_interfaces
 
 DG = Namespace("https://dragdata.mashnu.ai/ontology/datagram#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
@@ -79,7 +80,8 @@ def _load(conn: Connection, ws: str) -> dict:
     changes = [dict(r) for r in conn.execute(
         sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
         .order_by(T.ontology_changes.c.version)).mappings()]
-    return {"workspace": dict(wsrow), "types": types, "links": links, "counts": counts,
+    return {"workspace": dict(wsrow), "types": types,
+            "interfaces": [i for i in list_interfaces(conn, ws) if i["problem"] is None], "links": links, "counts": counts,
             "datasets": datasets, "mappings": mappings, "changes": changes}
 
 
@@ -170,6 +172,25 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             g.add((c, DG.keyProperty, _prop_iri(ns, t, t["key_property"])))
         if t.get("title_property"):
             g.add((c, DG.titleProperty, _prop_iri(ns, t, t["title_property"])))
+
+    # An interface is a class above its types, and each of its properties sits above theirs.
+    for i in d["interfaces"]:
+        c = ns[f"interface.{_local(i['name'])}"]
+        g.add((c, RDF.type, OWL.Class))
+        g.add((c, RDFS.label, Literal(i["name"])))
+        g.add((c, DG.isInterface, Literal(True)))
+        if i["description"]:
+            g.add((c, RDFS.comment, Literal(i["description"])))
+        for p in i["properties"]:
+            piri = ns[f"interface.{_local(i['name'])}.{_local(p['name'])}"]
+            g.add((piri, RDF.type, OWL.DatatypeProperty))
+            g.add((piri, RDFS.label, Literal(p["name"])))
+            g.add((piri, RDFS.domain, c))
+        for x in i["implementations"]:
+            t = types[x["object_type_id"]]
+            g.add((_type_iri(ns, t), RDFS.subClassOf, c))
+            for shared, own in x["properties"].items():
+                g.add((_prop_iri(ns, t, own), RDFS.subPropertyOf, ns[f"interface.{_local(i['name'])}.{_local(shared)}"]))
 
     for lt in d["links"]:
         p = _link_iri(ns, lt, types)

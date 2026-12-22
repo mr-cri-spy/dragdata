@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
-  Activity, Boxes, CircleCheckBig, Database, GitBranch, Inbox, LayoutDashboard, Menu, Moon, Network,
+  Activity, Boxes, ChartColumn, CircleCheckBig, Database, GitBranch, Inbox, LayoutDashboard, Menu, Moon, Network,
   PlugZap, Search, Settings2, ShieldCheck, Sun, UploadCloud, Wallet,
 } from "lucide-react";
 import { get } from "../api";
@@ -115,6 +115,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <div className="nav-heading">Knowledge</div>
           {link("ontology", <Boxes />, "Ontology")}
           {link("graph", <Network />, "Graph")}
+          {link("measures", <ChartColumn />, "Metrics and rules")}
           {link("search", <Search />, "Search and ask")}
           {link("reviews", <Inbox />, "Review queue", counts && counts.pending_reviews > 0 ? <span className="nav-count alert">{counts.pending_reviews}</span> : null)}
           {link("lineage", <GitBranch />, "Lineage")}

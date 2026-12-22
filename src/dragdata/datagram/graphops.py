@@ -15,6 +15,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from .pipeline import _h, jsonable, recompute_objects
+from .visibility import View
 
 MAX_GRAPH_NODES = 600
 
@@ -42,15 +43,72 @@ def edge_view(lk, ltypes: dict) -> dict:
             "label": lt.get("via_property") or lt.get("name"), "name": lt.get("name"), "evidence": len(lk.evidence or [])}
 
 
+def _links_as_of(conn: Connection, ws: str, as_of: datetime) -> dict[str, tuple[str, str, bool]]:
+    """Endpoints and visibility that merges changed since ``as_of``: link id -> (source, target, active).
+
+    Merges and their undos are replayed backwards from now, so a link shows the objects it joined then.
+    """
+    events = []
+    for m in conn.execute(sa.select(T.merges).where(T.merges.c.workspace_id == ws, sa.or_(
+            T.merges.c.created_at > as_of, T.merges.c.undone_at > as_of))):
+        if T.aware(m.created_at) > as_of:
+            events.append((T.aware(m.created_at), "merge", m))
+        if m.undone_at and T.aware(m.undone_at) > as_of:
+            events.append((T.aware(m.undone_at), "undo", m))
+    out: dict[str, tuple[str, str, bool]] = {}
+    for _, kind, m in sorted(events, key=lambda e: e[0], reverse=True):
+        for lk in m.undo.get("moved_links", []):
+            s, t = lk["source"], lk["target"]
+            if kind == "undo":  # still merged before the undo
+                s, t = (m.survivor_id if x == m.merged_id else x for x in (s, t))
+            out[lk["id"]] = (s, t, True)
+        disabled = m.undo.get("disabled_links", [])
+        for i in range(0, len(disabled), 500):
+            for lk in conn.execute(sa.select(T.links).where(T.links.c.id.in_(disabled[i:i + 500]))):
+                s, t, _active = out.get(lk.id, (lk.source_id, lk.target_id, True))
+                out[lk.id] = (s, t, kind == "merge")
+    return out
+
+
+def _titles_as_of(conn: Connection, rows, types: dict, as_of: datetime) -> dict[str, str]:
+    """Titles from the latest version at ``as_of``, for objects that changed since."""
+    ids = [r.id for r in rows]
+    v = T.object_versions
+    changed = set(conn.execute(sa.select(v.c.object_id).where(v.c.object_id.in_(ids), v.c.created_at > as_of)).scalars())
+    then = {r.object_id: r.properties for r in conn.execute(sa.select(v.c.object_id, v.c.properties).where(
+        v.c.object_id.in_(changed), v.c.created_at <= as_of).order_by(v.c.version))}
+    titles = {}
+    for r in rows:
+        if r.id in changed:
+            props = then.get(r.id, {})
+            tp = types.get(r.object_type_id, {}).get("title_property")
+            titles[r.id] = str(props.get(tp) or props.get("name") or r.key_value or r.title)
+    return titles
+
+
 def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int, as_of: datetime | None,
                seed: str | None = None) -> dict:
+    """The graph now, or as DataGram knew it at ``as_of`` (system time).
+
+    Merges, manual links and property edits made later are rolled back. Files deleted since then
+    are gone for good, so their objects cannot be shown.
+    """
     types = _type_map(conn, ws)
     ltypes = _link_type_map(conn, ws)
-    q = sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active")
+    q = sa.select(T.objects).where(T.objects.c.workspace_id == ws)
     if type_ids:
         q = q.where(T.objects.c.object_type_id.in_(type_ids))
     if as_of:
-        q = q.where(T.objects.c.created_at <= as_of)
+        as_of = T.aware(as_of)
+        merged_then = sa.select(T.merges.c.merged_id).where(
+            T.merges.c.workspace_id == ws, T.merges.c.created_at <= as_of,
+            sa.or_(T.merges.c.undone_at.is_(None), T.merges.c.undone_at > as_of))
+        q = q.where(T.objects.c.created_at <= as_of,
+                    sa.or_(T.objects.c.status.in_(("active", "merged")),
+                           sa.and_(T.objects.c.status == "retired", T.objects.c.updated_at > as_of)),
+                    T.objects.c.id.not_in(merged_then))
+    else:
+        q = q.where(T.objects.c.status == "active")
     total = conn.execute(sa.select(sa.func.count()).select_from(q.subquery())).scalar()
     limit = min(limit, MAX_GRAPH_NODES)
     # Prefer well-connected, non-stub objects so the first view is meaningful.
@@ -61,12 +119,27 @@ def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int
                         .outerjoin(degree, degree.c.oid == T.objects.c.id)
                         .order_by(sa.desc("deg"), T.objects.c.created_at).limit(limit)).all()
     ids = {r.id for r in rows}
-    lq = sa.select(T.links).where(T.links.c.workspace_id == ws, T.links.c.status == "active",
-                                  T.links.c.source_id.in_(ids), T.links.c.target_id.in_(ids))
-    if as_of:
+    nodes = [node_view(r, types) for r in rows]
+    lq = sa.select(T.links).where(T.links.c.workspace_id == ws)
+    inside = sa.and_(T.links.c.source_id.in_(ids), T.links.c.target_id.in_(ids))
+    if not ids:
+        edges = []
+    elif as_of:
+        titles = _titles_as_of(conn, rows, types, as_of)
+        nodes = [{**n, "title": titles.get(n["id"], n["title"]), "status": "active"} for n in nodes]
+        moved = _links_as_of(conn, ws, as_of)
         lq = lq.where(T.links.c.created_at <= as_of)
-    edges = conn.execute(lq).all() if ids else []
-    return {"nodes": [node_view(r, types) for r in rows], "edges": [edge_view(e, ltypes) for e in edges],
+        live = sa.or_(T.links.c.status == "active", sa.and_(T.links.c.status.in_(("removed", "dormant")), T.links.c.updated_at > as_of))
+        edges = [edge_view(e, ltypes) for e in conn.execute(lq.where(live, inside)) if e.id not in moved]
+        moved_ids = list(moved)
+        for i in range(0, len(moved_ids), 500):
+            for e in conn.execute(lq.where(T.links.c.id.in_(moved_ids[i:i + 500]))):
+                s, t, active = moved[e.id]
+                if active and s in ids and t in ids:
+                    edges.append({**edge_view(e, ltypes), "source": s, "target": t})
+    else:
+        edges = [edge_view(e, ltypes) for e in conn.execute(lq.where(T.links.c.status == "active", inside))]
+    return {"nodes": nodes, "edges": edges,
             "total_objects": total, "truncated": total > len(rows),
             "types": [{"id": t["id"], "name": t["name"]} for t in types.values()]}
 
@@ -185,7 +258,7 @@ def graph_stats(conn: Connection, ws: str) -> dict:
             "objects": sum(by_type.values()), "links": sum(by_link.values()), "stubs": stubs}
 
 
-def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
+def object_detail(conn: Connection, ws: str, oid: str, view: View) -> dict | None:
     o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid)).first()
     if o is None:
         return None
@@ -204,6 +277,8 @@ def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
     by_prop: dict[str, list] = defaultdict(list)
     source_files = Counter()
     for a in assertions:
+        if view.hides(o.object_type_id, a["property"]):
+            continue
         f = files.get(a["file_id"], {})
         if a["active"]:
             source_files[a["file_id"]] += 1
@@ -220,7 +295,9 @@ def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
                                                     sa.or_(T.merges.c.survivor_id == oid, T.merges.c.merged_id == oid))).mappings().all()
     t = types.get(o.object_type_id, {})
     return {
-        "object": {**node_view(o, types), "properties": o.properties, "conflicts": o.conflicts,
+        "object": {**node_view(o, types), "properties": view.props(o.object_type_id, o.properties),
+                   "conflicts": view.conflicts(o.object_type_id, o.conflicts),
+                   "hidden_properties": sorted(view.hidden.get(o.object_type_id, ())),
                    "version": o.version, "created_at": o.created_at, "updated_at": o.updated_at,
                    "merged_into": o.merged_into, "key_property": t.get("key_property"),
                    "title_property": t.get("title_property")},
@@ -233,15 +310,16 @@ def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
                    "evidence": (lk.evidence or [])[:5]} for lk in links],
         "property_sources": by_prop,
         "source_files": [{**files[f], "assertions": n} for f, n in source_files.most_common() if f in files],
-        "versions": [dict(v) for v in versions],
+        "versions": [{**v, "properties": view.props(o.object_type_id, v["properties"]),
+                      "changed": view.props(o.object_type_id, v["changed"])} for v in versions],
         "merged_from": [dict(m) for m in merged_from],
         "merges": [dict(m) for m in merges],
     }
 
 
-def lineage(conn: Connection, ws: str, oid: str, prop: str | None = None) -> dict:
+def lineage(conn: Connection, ws: str, oid: str, prop: str | None, view: View) -> dict:
     """File -> source location -> extracted record -> mapping -> property -> object -> links."""
-    detail = object_detail(conn, ws, oid)
+    detail = object_detail(conn, ws, oid, view)
     if detail is None:
         return {}
     q = sa.select(T.assertions).where(T.assertions.c.object_id == oid)
@@ -261,14 +339,17 @@ def lineage(conn: Connection, ws: str, oid: str, prop: str | None = None) -> dic
     maps = conn.execute(sa.select(T.mappings).where(T.mappings.c.dataset_id.in_(ds_ids))).mappings().all() if ds_ids else []
     map_by = {(m["dataset_id"], m["source_column"]): dict(m) for m in maps}
     chains = []
+    type_id = detail["object"]["type_id"]
     for a in rows:
+        if view.hides(type_id, a["property"]):
+            continue
         rec = recs.get(a["record_id"])
         ds = dss.get(rec["dataset_id"]) if rec else None
         m = map_by.get((rec["dataset_id"], a["source_column"])) if rec else None
         chains.append({
             "property": a["property"], "value": a["value"], "active": a["active"],
             "file": files.get(a["file_id"]), "location": a["location"],
-            "record": {"id": rec["id"], "row_number": rec["row_number"], "raw": rec["data"]} if rec else None,
+            "record": {"id": rec["id"], "row_number": rec["row_number"], "raw": view.row(rec["dataset_id"], rec["data"])} if rec else None,
             "dataset": ds,
             "mapping": {"column": m["source_column"], "kind": m["kind"], "transform": m["transform"],
                         "rationale": m["rationale"], "status": m["status"]} if m else
@@ -295,8 +376,12 @@ def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: 
     if a.object_type_id != b.object_type_id:
         raise ValueError("Only objects of the same type can be merged")
     moved_assertions = list(conn.execute(sa.select(T.assertions.c.id).where(T.assertions.c.object_id == merged)).scalars())
-    out_links = conn.execute(sa.select(T.links).where(T.links.c.source_id == merged)).all()
-    in_links = conn.execute(sa.select(T.links).where(T.links.c.target_id == merged)).all()
+    # A link removed by an undo stays removed: it neither moves nor hides a live duplicate.
+    conn.execute(T.links.delete().where(T.links.c.status == "removed", sa.or_(T.links.c.source_id == survivor,
+                                                                              T.links.c.target_id == survivor)))
+    live = T.links.c.status != "removed"
+    out_links = conn.execute(sa.select(T.links).where(T.links.c.source_id == merged, live)).all()
+    in_links = conn.execute(sa.select(T.links).where(T.links.c.target_id == merged, live)).all()
     moved_links, disabled_links = [], []
     for lk in [*out_links, *in_links]:
         src = survivor if lk.source_id == merged else lk.source_id
@@ -340,10 +425,11 @@ def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
     for lk in undo.get("moved_links", []):
         conn.execute(T.links.update().where(T.links.c.id == lk["id"]).values(source_id=lk["source"], target_id=lk["target"]))
     for lid in undo.get("disabled_links", []):
-        conn.execute(T.links.update().where(T.links.c.id == lid).values(status="active"))
+        conn.execute(T.links.update().where(T.links.c.id == lid, T.links.c.status == "merged").values(status="active"))
     conn.execute(T.objects.update().where(T.objects.c.id == m.merged_id).values(status="active", merged_into=None,
                                                                                updated_at=T.now()))
     conn.execute(T.merges.update().where(T.merges.c.id == merge_id).values(undone_at=T.now()))
+    gone = conn.execute(sa.select(T.objects.c.status).where(T.objects.c.id == m.survivor_id)).scalar() == "retired"
     # The duplicate question is open again, so it goes back to the queue (also for merges made
     # from the object page rather than from the review).
     pair = {m.survivor_id, m.merged_id}
@@ -353,7 +439,7 @@ def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
         if task.id == m.review_task_id or set((task.payload or {}).get("object_ids") or []) == pair:
             conn.execute(T.review_tasks.update().where(T.review_tasks.c.id == task.id)
                          .values(status="open", resolved_at=None, resolution=None))
-    recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone")
+    recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone", {m.merged_id} if gone else None)
     return {"merge_id": merge_id, "restored": m.merged_id}
 
 

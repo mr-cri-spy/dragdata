@@ -10,7 +10,6 @@ objects instead of duplicates.
 from __future__ import annotations
 
 import datetime as dt
-import difflib
 import hashlib
 import json
 import re
@@ -23,6 +22,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import EXTRACTION_VERSION
 from . import db as T
 from .discovery import TablePlan, plan_table, property_name
+from .duplicates import Matcher
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
 from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings
 from .storage import ObjectStore
@@ -105,15 +105,17 @@ def _record_ontology_change(conn: Connection, ws: str, change: dict, actor: str 
 
 def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property: str | None,
                        title_property: str | None, properties: list[dict], origin: str,
-                       status: str = "auto_approved", description: str = "") -> str:
+                       status: str = "auto_approved", description: str = "", name: str | None = None) -> str:
+    """Create or extend an object type. ``name`` overrides the display name derived from ``concept``."""
     tid = type_id_for(ws, concept)
+    type_name = name or pascal(concept)
     row = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == tid)).mappings().first()
     if row is None:
         conn.execute(T.object_types.insert().values(
-            id=tid, workspace_id=ws, name=pascal(concept), concept=concept, key_property=key_property,
+            id=tid, workspace_id=ws, name=type_name, concept=concept, key_property=key_property,
             title_property=title_property, description=description, status=status, origin=origin,
             properties=jsonable(properties), version=1, created_at=T.now(), updated_at=T.now()))
-        _record_ontology_change(conn, ws, {"op": "create_object_type", "type": pascal(concept),
+        _record_ontology_change(conn, ws, {"op": "create_object_type", "type": type_name,
                                            "origin": origin, "status": status,
                                            "properties": [p["name"] for p in properties]})
         return tid
@@ -127,6 +129,10 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
             sources = set(existing[p["name"]].get("sources", [])) | set(p.get("sources", []))
             existing[p["name"]] = {**existing[p["name"]], "sources": sorted(sources)}
     values: dict = {"properties": jsonable(list(existing.values())), "updated_at": T.now()}
+    if row["name"] != type_name and row["name"] == pascal(concept):
+        # The type still carries the derived name; a name chosen by an editor is never overwritten.
+        values["name"] = type_name
+        _record_ontology_change(conn, ws, {"op": "rename_type", "type": row["name"], "to": type_name})
     if key_property and not row["key_property"]:
         values["key_property"] = key_property
     if title_property and not row["title_property"]:
@@ -140,12 +146,22 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
 
 def ensure_link_type(conn: Connection, ws: str, src: str, tgt: str, via: str, name: str, rationale: str,
                      status: str = "auto_approved") -> str:
+    """The link type for this column, created if new.
+
+    The id comes from the column, but ``Customer_ID`` in one file and ``customer_id`` or
+    ``Customer No`` in the next name the same relationship, so a type that already has this name
+    between these two object types is reused.
+    """
     lid = link_type_id_for(ws, src, tgt, via)
-    if conn.execute(sa.select(T.link_types.c.id).where(T.link_types.c.id == lid)).first() is None:
-        conn.execute(T.link_types.insert().values(
-            id=lid, workspace_id=ws, name=name, source_type_id=src, target_type_id=tgt, via_property=via,
-            status=status, rationale=rationale, created_at=T.now()))
-        _record_ontology_change(conn, ws, {"op": "create_link_type", "name": name, "via": via})
+    lt = T.link_types.c
+    known = conn.execute(sa.select(lt.id).where(lt.workspace_id == ws, sa.or_(lt.id == lid, sa.and_(
+        lt.name == name, lt.source_type_id == src, lt.target_type_id == tgt)))).scalars().all()
+    if known:
+        return lid if lid in known else known[0]
+    conn.execute(T.link_types.insert().values(
+        id=lid, workspace_id=ws, name=name, source_type_id=src, target_type_id=tgt, via_property=via,
+        status=status, rationale=rationale, created_at=T.now()))
+    _record_ontology_change(conn, ws, {"op": "create_link_type", "name": name, "via": via})
     return lid
 
 
@@ -162,6 +178,9 @@ class GraphWriter:
     filename: str
     stats: dict = field(default_factory=lambda: defaultdict(int))
     known: dict[str, dict] = field(default_factory=dict)  # object id -> {"is_stub": bool}
+    absent: set[str] = field(default_factory=set)         # looked up, and not in the database
+    object_rows: dict[str, dict] = field(default_factory=dict)  # new objects, not yet written
+    enriched: list[str] = field(default_factory=list)     # stored stubs that now have a row of their own
     touched: set[str] = field(default_factory=set)
     created: set[str] = field(default_factory=set)
     link_rows: dict[tuple, dict] = field(default_factory=dict)
@@ -175,16 +194,17 @@ class GraphWriter:
             chunk = missing[i:i + 500]
             for oid, stub, merged in self.conn.execute(
                     sa.select(T.objects.c.id, T.objects.c.is_stub, T.objects.c.merged_into)
-                    .where(T.objects.c.id.in_(chunk))):
+                    .where(T.objects.c.id.in_(chunk))).all():
                 info = {"is_stub": stub, "exists": True}
                 if merged:
                     info["redirect"] = _resolve_owner_object(self.conn, self.ws, oid)
                 self.known[oid] = info
+        self.absent.update(m for m in missing if m not in self.known)
 
     def object(self, type_id: str, key: str, title: str, stub: bool) -> str:
         oid = object_id_for(self.ws, type_id, key)
         info = self.known.get(oid)
-        if info is None:
+        if info is None and oid not in self.absent:
             row = self.conn.execute(sa.select(T.objects.c.is_stub, T.objects.c.merged_into)
                                     .where(T.objects.c.id == oid)).first()
             if row is not None:
@@ -196,15 +216,18 @@ class GraphWriter:
             self.touched.add(info["redirect"])
             return info["redirect"]
         if info is None:
-            self.conn.execute(T.objects.insert().values(
-                id=oid, workspace_id=self.ws, object_type_id=type_id, key_value=key[:300], title=title[:400],
-                properties={}, conflicts=[], status="active", version=0, source_count=0, is_stub=stub,
-                created_at=T.now(), updated_at=T.now()))
+            self.object_rows[oid] = {
+                "id": oid, "workspace_id": self.ws, "object_type_id": type_id, "key_value": key[:300],
+                "title": title[:400], "properties": {}, "conflicts": [], "status": "active", "version": 0,
+                "source_count": 0, "is_stub": stub, "created_at": T.now(), "updated_at": T.now()}
             self.known[oid] = {"is_stub": stub, "exists": True}
             self.created.add(oid)
             self.stats["stubs_created" if stub else "objects_created"] += 1
         elif info["is_stub"] and not stub:
-            self.conn.execute(T.objects.update().where(T.objects.c.id == oid).values(is_stub=False))
+            if oid in self.object_rows:
+                self.object_rows[oid]["is_stub"] = False
+            else:
+                self.enriched.append(oid)
             info["is_stub"] = False
             self.stats["stubs_enriched"] += 1
         self.touched.add(oid)
@@ -218,34 +241,46 @@ class GraphWriter:
         if len(row["evidence"]) < 20:
             row["evidence"].append(evidence)
 
-    def flush(self) -> None:
+    def flush(self, links: bool = True) -> None:
+        """Write what is waiting. Objects go first, because records, evidence and links point to them.
+
+        Links keep collecting evidence until the end of a table, so they are written once, not per batch.
+        """
+        new = list(self.object_rows.values())
+        for i in range(0, len(new), 1000):
+            self.conn.execute(T.objects.insert(), new[i:i + 1000])
+        for i in range(0, len(self.enriched), 500):
+            self.conn.execute(T.objects.update().where(T.objects.c.id.in_(self.enriched[i:i + 500])).values(is_stub=False))
+        self.object_rows, self.enriched = {}, []
         for i in range(0, len(self.record_rows), 1000):
             self.conn.execute(T.records.insert(), self.record_rows[i:i + 1000])
         for i in range(0, len(self.assertion_rows), 1000):
             self.conn.execute(T.assertions.insert(), self.assertion_rows[i:i + 1000])
-        if self.link_rows:
-            ids = [f"lnk_{_h(*k)}" for k in self.link_rows]
+        if links and self.link_rows:
+            # Found by their ends, not their id: a merge can have moved a link onto these objects.
+            sources = sorted({src for _, src, _ in self.link_rows})
             existing = {}
-            for i in range(0, len(ids), 500):
-                for r in self.conn.execute(sa.select(T.links.c.id, T.links.c.evidence)
-                                           .where(T.links.c.id.in_(ids[i:i + 500]))):
-                    existing[r.id] = r.evidence
-            inserts = []
+            for i in range(0, len(sources), 500):
+                for r in self.conn.execute(sa.select(T.links).where(T.links.c.source_id.in_(sources[i:i + 500]))):
+                    existing[(r.link_type_id, r.source_id, r.target_id)] = r
+            inserts: list[dict] = []
+            updates: list[dict] = []
             for (lt, src, tgt), row in self.link_rows.items():
-                lid = f"lnk_{_h(lt, src, tgt)}"
-                if lid in existing:
-                    seen = {json.dumps(e, sort_keys=True) for e in existing[lid]}
-                    merged = existing[lid] + [e for e in row["evidence"]
-                                              if json.dumps(e, sort_keys=True) not in seen]
-                    if len(merged) != len(existing[lid]):
-                        self.conn.execute(T.links.update().where(T.links.c.id == lid)
-                                          .values(evidence=jsonable(merged[:50]), updated_at=T.now()))
+                old = existing.get((lt, src, tgt))
+                if old is not None:
+                    seen = {json.dumps(e, sort_keys=True) for e in old.evidence}
+                    merged = old.evidence + [e for e in row["evidence"] if json.dumps(e, sort_keys=True) not in seen]
+                    if len(merged) != len(old.evidence) or old.status == "removed":
+                        updates.append({"lid": old.id, "evidence": jsonable(merged[:50]), "updated_at": T.now(),
+                                        "status": "active" if old.status == "removed" else old.status})
                     continue
-                inserts.append({"id": lid, "workspace_id": self.ws, "link_type_id": lt, "source_id": src,
+                inserts.append({"id": f"lnk_{_h(lt, src, tgt)}", "workspace_id": self.ws, "link_type_id": lt, "source_id": src,
                                 "target_id": tgt, "status": "active", "evidence": jsonable(row["evidence"]),
                                 "job_id": self.job_id, "created_at": T.now(), "updated_at": T.now()})
             for i in range(0, len(inserts), 1000):
                 self.conn.execute(T.links.insert(), inserts[i:i + 1000])
+            if updates:
+                self.conn.execute(T.links.update().where(T.links.c.id == sa.bindparam("lid")), updates)
             self.stats["links_created"] += len(inserts)
         self.record_rows, self.assertion_rows = [], []
 
@@ -320,12 +355,13 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
 
     # Preload identities touched by this table in one round trip per type.
     own_keys: set[str] = set()
+    normalized_rows = [{c: normalize_value(v, kinds.get(c, "text")) for c, v in row.items()} for row in table.rows]
+    row_keys = [normalize_key(row.get(plan.key_column)) if plan.key_column else
+                "row:" + _h(json.dumps(jsonable(normalized), sort_keys=True), n=16)
+                for row, normalized in zip(table.rows, normalized_rows)]
     ref_keys: dict[str, set[str]] = defaultdict(set)
+    own_keys.update(k for k in row_keys if k)
     for row in table.rows:
-        if plan.key_column:
-            k = normalize_key(row.get(plan.key_column))
-            if k:
-                own_keys.add(k)
         for m in plan.mappings:
             if m.kind == "link":
                 k = normalize_key(row.get(m.column))
@@ -338,13 +374,9 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     title_col = plan.title_column
     missing_keys = 0
     for idx, (row, loc) in enumerate(zip(table.rows, table.locations), start=1):
-        normalized = {c: normalize_value(v, kinds.get(c, "text")) for c, v in row.items()}
+        normalized, key = normalized_rows[idx - 1], row_keys[idx - 1]
         rec_id = T.new_id("rec")
         location = {"file": w.filename, **loc}
-        if plan.key_column:
-            key = normalize_key(row.get(plan.key_column))
-        else:
-            key = "row:" + _h(json.dumps(jsonable(normalized), sort_keys=True), n=16)
         oid = None
         if key:
             raw_title = row.get(title_col) if title_col else None
@@ -379,7 +411,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                 _assert(w, linked_objects[m.concept], m.property_name, normalized.get(m.column), rec_id, m.column,
                         m.transform, location)
         if len(w.record_rows) >= 1000:
-            w.flush()
+            w.flush(links=False)
     w.stats["rows"] += len(table.rows)
     w.stats["rows_without_key"] += missing_keys
     w.flush()
@@ -493,14 +525,76 @@ def ingest_document(w: GraphWriter, extraction: Extraction, file_row) -> str:
 # Property recomputation, conflicts and duplicate suggestions
 # ---------------------------------------------------------------------------
 
-def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: str | None, reason: str) -> dict:
+def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
+    """Stop a file from supporting the graph: it was replaced, deleted or is being read again.
+
+    Its values become inactive history. A link that only this file supported is removed, and one that a
+    person, a document or another file also supports stays. Returns the objects to recompute; pass them as
+    ``withdrawn`` so that those with no source left are retired.
+    """
+    touched = sorted(set(conn.execute(sa.select(T.assertions.c.object_id).where(
+        T.assertions.c.workspace_id == ws, T.assertions.c.file_id == file_id)).scalars()))
+    conn.execute(T.assertions.update().where(T.assertions.c.file_id == file_id).values(active=False))
+    changed = []
+    for i in range(0, len(touched), 500):
+        for lk in conn.execute(sa.select(T.links.c.id, T.links.c.evidence, T.links.c.status).where(
+                T.links.c.source_id.in_(touched[i:i + 500]), T.links.c.status != "removed")):
+            kept = [e for e in lk.evidence if e.get("file_id") != file_id]
+            if len(kept) != len(lk.evidence):
+                changed.append({"lid": lk.id, "evidence": kept, "status": lk.status if kept else "removed",
+                                "updated_at": T.now()})
+    if changed:
+        conn.execute(T.links.update().where(T.links.c.id == sa.bindparam("lid")), changed)
+    return set(touched)
+
+
+def _retire(conn: Connection, ws: str, ids: set[str]) -> None:
+    """Hide objects that no source holds any more. Their history stays, and a new source brings them back."""
+    chunks = [sorted(ids)[i:i + 500] for i in range(0, len(ids), 500)]
+    for c in chunks:
+        conn.execute(T.objects.update().where(T.objects.c.id.in_(c)).values(status="retired", updated_at=T.now()))
+        # "dormant" links return with the object, unlike removed ones.
+        conn.execute(T.links.update().where(T.links.c.status == "active", sa.or_(
+            T.links.c.source_id.in_(c), T.links.c.target_id.in_(c))).values(status="dormant", updated_at=T.now()))
+    for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
+            T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "duplicate",
+            T.review_tasks.c.status == "open")).all() if ids else []:
+        if ids & set((task.payload or {}).get("object_ids") or []):
+            conn.execute(T.review_tasks.update().where(T.review_tasks.c.id == task.id).values(
+                status="superseded", resolved_at=T.now(), resolution={"reason": "no source holds one of these objects any more"}))
+
+
+def _revive(conn: Connection, ids: set[str]) -> None:
+    chunks = [sorted(ids)[i:i + 500] for i in range(0, len(ids), 500)]
+    for c in chunks:
+        conn.execute(T.objects.update().where(T.objects.c.id.in_(c)).values(status="active", updated_at=T.now()))
+    living = sa.select(T.objects.c.id).where(T.objects.c.status == "active")
+    for c in chunks:
+        conn.execute(T.links.update().where(
+            T.links.c.status == "dormant", sa.or_(T.links.c.source_id.in_(c), T.links.c.target_id.in_(c)),
+            T.links.c.source_id.in_(living), T.links.c.target_id.in_(living)).values(status="active", updated_at=T.now()))
+
+
+def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: str | None, reason: str,
+                      withdrawn: set[str] | None = None) -> dict:
     """Derive each object's current properties from its active assertions.
 
     The most recent assertion wins as the displayed value. When active sources disagree, the
-    object keeps a visible conflict and a review task is opened; nothing is discarded.
+    object keeps a visible conflict and a review task is opened; nothing is discarded. An object in
+    ``withdrawn`` with no active assertion left is retired, and a retired one that has some is active again.
     """
-    stats = {"objects_updated": 0, "conflicts": 0}
+    stats = {"objects_updated": 0, "conflicts": 0, "objects_retired": 0}
+    retire: set[str] = set()
+    revive: set[str] = set()
     ids = sorted(object_ids)
+    type_props = {t: (key, title) for t, key, title in conn.execute(sa.select(
+        T.object_types.c.id, T.object_types.c.key_property, T.object_types.c.title_property)
+        .where(T.object_types.c.workspace_id == ws))}
+    open_conflicts: dict[str, list] = defaultdict(list)
+    for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
+            T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "conflict",
+            T.review_tasks.c.status == "open")).all():
+        open_conflicts[str((task.payload or {}).get("object_id"))].append(task)
     names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
     for i in range(0, len(ids), 300):
         chunk = ids[i:i + 300]
@@ -515,11 +609,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                                                                   T.merges.c.undone_at.is_(None))).scalars():
             merged_in.update((undo or {}).get("assertions", []))
         rows = sorted(rows, key=lambda r: r["id"] not in merged_in)
-        open_conflicts: dict[str, list] = defaultdict(list)
-        for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
-                T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "conflict",
-                T.review_tasks.c.status == "open")).all():
-            open_conflicts[str((task.payload or {}).get("object_id"))].append(task)
+        updates: list[dict] = []
+        versions: list[dict] = []
         by_obj: dict[str, list] = defaultdict(list)
         for r in rows:
             by_obj[r["object_id"]].append(r)
@@ -527,6 +618,11 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             obj = objs.get(oid)
             if obj is None:
                 continue
+            if by_obj.get(oid):
+                if obj.status == "retired":
+                    revive.add(oid)
+            elif obj.status == "active" and withdrawn and oid in withdrawn:
+                retire.add(oid)
             props: dict = {}
             values: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
             files = set()
@@ -543,9 +639,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                 values[a["property"]][vkey].append({"file_id": a["file_id"],
                                                     "filename": names.get(a["file_id"]) or location.get("file"),
                                                     "location": a["location"], "assertion_id": a["id"]})
-            tprops = conn.execute(sa.select(T.object_types.c.key_property, T.object_types.c.title_property)
-                                  .where(T.object_types.c.id == obj.object_type_id)).first()
-            identity = {"name", *(p for p in (tprops or ()) if p)}
+            tprops = type_props.get(obj.object_type_id, (None, None))
+            identity = {"name", *(p for p in tprops if p)}
             conflicts = []
             for prop, variants in values.items():
                 if prop in identity and merged_in:
@@ -555,8 +650,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                     conflicts.append({"property": prop, "values": [
                         {"value": json.loads(v), "sources": srcs[:5]} for v, srcs in variants.items()]})
             title = obj.title
-            tp = conn.execute(sa.select(T.object_types.c.title_property)
-                              .where(T.object_types.c.id == obj.object_type_id)).scalar()
+            tp = tprops[1]
             if tp and props.get(tp) not in (None, ""):
                 title = str(props[tp])
             elif not obj.is_stub and props.get("name"):
@@ -566,14 +660,13 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             changed.update({k: {"from": v, "to": None} for k, v in obj.properties.items() if k not in props})
             if changed or conflicts != obj.conflicts or title != obj.title:
                 version = obj.version + 1
-                conn.execute(T.objects.update().where(T.objects.c.id == oid).values(
-                    properties=jsonable(props), conflicts=jsonable(conflicts), title=title[:400], version=version,
-                    source_count=len(files), updated_at=T.now()))
+                updates.append({"oid": oid, "properties": jsonable(props), "conflicts": jsonable(conflicts),
+                                "title": title[:400], "version": version, "source_count": len(files),
+                                "updated_at": T.now()})
                 if changed:
-                    conn.execute(T.object_versions.insert().values(
-                        id=T.new_id("ver"), workspace_id=ws, object_id=oid, version=version,
-                        properties=jsonable(props), changed=jsonable(changed), job_id=job_id, reason=reason,
-                        created_at=T.now()))
+                    versions.append({"id": T.new_id("ver"), "workspace_id": ws, "object_id": oid, "version": version,
+                                     "properties": jsonable(props), "changed": jsonable(changed), "job_id": job_id,
+                                     "reason": reason, "created_at": T.now()})
                 stats["objects_updated"] += 1
             live = {c["property"] for c in conflicts}
             for task in open_conflicts.get(oid, []):
@@ -586,6 +679,15 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                 if _open_task(conn, ws, "conflict", fp, f"Conflicting {c['property']} for {title}",
                               {"object_id": oid, "property": c["property"], "values": c["values"]}):
                     stats["conflicts"] += 1
+        if updates:
+            conn.execute(T.objects.update().where(T.objects.c.id == sa.bindparam("oid")), updates)
+        if versions:
+            conn.execute(T.object_versions.insert(), versions)
+    if retire:
+        _retire(conn, ws, retire)
+    if revive:
+        _revive(conn, revive)
+    stats["objects_retired"] = len(retire)
     return stats
 
 
@@ -609,56 +711,32 @@ def _distinctive_title(title: str, key: str) -> bool:
     return bool(words) and letters >= 0.5 * len(title.replace(" ", ""))
 
 
-def _norm_title(s: str) -> str:
-    s = re.sub(r"[^a-z0-9 ]+", " ", s.casefold())
-    s = re.sub(r"\b(inc|ltd|llc|corp|corporation|co|limited|plc|pvt|the|mr|mrs|ms|dr)\b", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+MAX_COMPARED = 20_000  # newest objects of a type that are compared with each other
 
 
-def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str], threshold: float = 0.86) -> int:
-    """Flag likely duplicates for human review. Never merges automatically."""
+def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> int:
+    """Flag likely duplicates among the given objects for human review. Never merges automatically."""
     if not candidate_ids:
         return 0
-    new = conn.execute(sa.select(T.objects.c.id, T.objects.c.object_type_id, T.objects.c.title,
-                                 T.objects.c.key_value, T.objects.c.properties)
-                       .where(T.objects.c.id.in_(list(candidate_ids)[:3000]), T.objects.c.is_stub.is_(False),
-                              T.objects.c.status == "active")).all()
-    by_type: dict[str, list] = defaultdict(list)
-    for r in new:
-        by_type[r.object_type_id].append(r)
+    o, t = T.objects, T.object_types
     flagged = 0
-    for tid, rows in by_type.items():
+    for tid, key_property in conn.execute(sa.select(t.c.id, t.c.key_property).where(t.c.workspace_id == ws)).all():
         if tid == type_id_for(ws, DOCUMENT_CONCEPT):
             continue
-        pool = conn.execute(sa.select(T.objects.c.id, T.objects.c.title, T.objects.c.key_value, T.objects.c.properties)
-                            .where(T.objects.c.object_type_id == tid, T.objects.c.status == "active",
-                                   T.objects.c.is_stub.is_(False)).limit(20000)).all()
-        blocks: dict[str, list] = defaultdict(list)
-        for p in pool:
-            nt = _norm_title(p.title)
-            if len(nt) >= 4 and _distinctive_title(p.title, p.key_value):
-                blocks[nt[:3]].append((nt, p))
-        for r in rows:
-            nt = _norm_title(r.title)
-            if len(nt) < 4 or not _distinctive_title(r.title, r.key_value):
-                continue
-            for other_nt, other in blocks.get(nt[:3], []):
-                if other.id == r.id:
-                    continue
-                score = difflib.SequenceMatcher(None, nt, other_nt).ratio()
-                if score < threshold:
-                    continue
-                shared = sorted(k for k, v in (r.properties or {}).items()
-                                if v not in (None, "") and (other.properties or {}).get(k) == v
-                                and k not in ("name",))
-                a, b = sorted([r.id, other.id])
-                fp = f"duplicate:{a}:{b}"
-                if _open_task(conn, ws, "duplicate", fp, f"Possible duplicate: {r.title} / {other.title}",
-                              {"object_ids": [a, b], "score": round(score, 3), "shared_properties": shared,
-                               "method": "normalized title similarity (SequenceMatcher)",
-                               "titles": {r.id: r.title, other.id: other.title},
-                               "keys": {r.id: r.key_value, other.id: other.key_value}}):
-                    flagged += 1
+        rows = [r for r in conn.execute(sa.select(o.c.id, o.c.title, o.c.key_value, o.c.properties).where(
+            o.c.object_type_id == tid, o.c.status == "active", o.c.is_stub.is_(False))
+            .order_by(o.c.updated_at.desc()).limit(MAX_COMPARED)) if _distinctive_title(r.title, r.key_value)]
+        by_id = {r.id: r for r in rows}
+        if not candidate_ids & by_id.keys():
+            continue
+        matcher = Matcher(((r.id, r.title, r.properties or {}) for r in rows), ignore=[key_property] if key_property else [])
+        for m in matcher.matches(candidate_ids):
+            a, b = by_id[m.a], by_id[m.b]
+            shared = [x.removeprefix("Same ") for x in m.reasons[1:] if x.startswith("Same ")]
+            flagged += _open_task(conn, ws, "duplicate", f"duplicate:{a.id}:{b.id}", f"Possible duplicate: {a.title} / {b.title}", {
+                "object_ids": [a.id, b.id], "score": round(m.probability, 3), "shared_properties": shared,
+                "reasons": m.reasons, "method": "name and property evidence",
+                "titles": {a.id: a.title, b.id: b.title}, "keys": {a.id: a.key_value, b.id: b.key_value}})
     return flagged
 
 
@@ -716,7 +794,12 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
         _check_cancel(engine, job_id)
         emit(engine, ws, job_id, fid, "GRAPH_UPDATING", "Writing objects, links and evidence")
         with engine.begin() as conn:
-            # Reprocessing replaces this file's own evidence; identities are deterministic.
+            # Reprocessing replaces this file's own evidence; identities are deterministic. An older version
+            # of the same file steps back first, so that only what the new one still says stays in the graph.
+            withdrawn = withdraw_file(conn, ws, fid)
+            if file_row.supersedes:
+                withdrawn |= withdraw_file(conn, ws, file_row.supersedes)
+                conn.execute(T.files.update().where(T.files.c.id == file_row.supersedes).values(status="SUPERSEDED"))
             conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
             conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
             conn.execute(T.records.delete().where(T.records.c.file_id == fid))
@@ -765,14 +848,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
                             source_part="document", object_type_id=type_id_for(ws, DOCUMENT_CONCEPT),
                             row_count=len(extraction.blocks), columns=[], profile={}, quality=[],
                             schema_version=1, created_at=T.now(), updated_at=T.now()))
-            # Supersede older versions of the same file name in this workspace.
-            if file_row.supersedes:
-                conn.execute(T.assertions.update().where(T.assertions.c.file_id == file_row.supersedes)
-                             .values(active=False))
-                affected_old = set(conn.execute(sa.select(T.assertions.c.object_id)
-                                                .where(T.assertions.c.file_id == file_row.supersedes)).scalars())
-                w.touched |= affected_old
-                conn.execute(T.files.update().where(T.files.c.id == file_row.supersedes).values(status="SUPERSEDED"))
+            w.touched |= withdrawn
             # New identities may be mentioned in documents uploaded earlier.
             if w.created and not doc_oid:
                 keys, titles = mention_index(conn, ws, only_ids=w.created)
@@ -784,10 +860,13 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
                                       keys, titles, job_id)
                     w.stats["mentions_linked"] += n
                     w.stats["links_created"] += n
-            w.touched = {_resolve_owner_object(conn, ws, o) for o in w.touched}
-            rstats = recompute_objects(conn, ws, w.touched, job_id, f"ingested {file_row.filename}")
+            merged = set(conn.execute(sa.select(T.objects.c.id).where(
+                T.objects.c.workspace_id == ws, T.objects.c.merged_into.is_not(None))).scalars())
+            w.touched = {_resolve_owner_object(conn, ws, o) if o in merged else o for o in w.touched}
+            rstats = recompute_objects(conn, ws, w.touched, job_id, f"ingested {file_row.filename}", withdrawn)
             w.stats["objects_updated"] = max(rstats["objects_updated"] - w.stats["objects_created"] - w.stats["stubs_created"], 0)
             w.stats["conflicts"] = rstats["conflicts"]
+            w.stats["objects_retired"] = rstats["objects_retired"]
             w.stats["objects_touched"] = len(w.touched)
         _check_cancel(engine, job_id)
 
@@ -830,6 +909,8 @@ def _summary(name: str, s: dict) -> str:
         parts.append(f"{s['stubs_enriched']} referenced objects enriched")
     if s.get("objects_updated"):
         parts.append(f"{s['objects_updated']} existing objects updated")
+    if s.get("objects_retired"):
+        parts.append(f"{s['objects_retired']} objects no longer in any source")
     parts.append(f"{s.get('links_created', 0)} new links")
     if s.get("conflicts"):
         parts.append(f"{s['conflicts']} conflicts")

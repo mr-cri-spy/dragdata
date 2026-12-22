@@ -16,6 +16,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
 
 from . import db as T
+from .actions_api import build_actions_router
+from .agent_access import build_agent_router
 from .api import build_router
 from .cashflow_api import build_cashflow_router
 from .auth import hash_password
@@ -58,6 +60,8 @@ def install_datagram(app: FastAPI, settings: Settings | None = None, start_worke
     bootstrap_admin(rt)
     app.include_router(build_router(rt))
     app.include_router(build_cashflow_router(rt))
+    app.include_router(build_actions_router(rt))
+    app.include_router(build_agent_router(rt))
     app.state.datagram = rt
     csp = spa_csp(settings)
 

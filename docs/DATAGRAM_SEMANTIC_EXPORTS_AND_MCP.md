@@ -2,12 +2,13 @@
 
 These three additions let a DataGram workspace be used *outside* DataGram, by ontology tools, by
 Microsoft Fabric IQ and by AI agents. They do not change the system of record. They are read-only
-projections, plus one propose-only write that lands in the review queue.
+projections, plus two propose-only writes that land in the review queue.
 
 | Addition | Entry point | Standard |
 |---|---|---|
 | Ontology as OWL + SHACL, with optional instances | `GET /api/dg/workspaces/{ws}/ontology/export?format=ttl[&instances=true]` | W3C RDF 1.1 Turtle, OWL 2, SHACL, PROV-O |
 | Open Knowledge Format bundle | `GET /api/dg/workspaces/{ws}/ontology/export?format=okf` (zip) | OKF v0.3 (Markdown + YAML front matter) |
+| Hosted MCP | `POST /api/dg/mcp` with an agent token | Model Context Protocol over HTTPS |
 | MCP server | `python -m dragdata.datagram.mcp_server --workspace ws_…` | Model Context Protocol over stdio |
 
 Code: `src/dragdata/datagram/semantic_export.py`, `src/dragdata/datagram/mcp_server.py`. Tests:
@@ -97,6 +98,9 @@ Claude Desktop / Claude Code configuration (`mcpServers` entry):
 | `datagram_reviews` | the review queue |
 | `datagram_export_ontology` | Turtle, or the OKF index and object-type documents |
 | `datagram_propose_change` | **proposes only**: opens an `agent_proposal` review task and writes an audit event |
+| `datagram_measures` | the workspace's metrics and rules with current results, and the objects behind one of them |
+| `datagram_actions` | lists the workspace's defined actions with their input schemas and checks |
+| `datagram_submit_action` | **submits only**: validates the inputs and checks, then waits for a person to approve |
 
 **Safety model.**
 
@@ -109,13 +113,39 @@ Claude Desktop / Claude Code configuration (`mcpServers` entry):
   The calling agent is the model.
 - **Results are capped** at 60,000 characters, with a note telling the agent to narrow the query.
 - Protocol: JSON-RPC 2.0 over stdio, one message per line. Supported protocol versions are
-  2025-11-25 (the default), 2025-06-18, 2025-03-26 and 2024-11-05. It needs no new dependency.
+  2026-07-28 (no handshake), 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. It needs no new dependency.
+
+## 4. Hosted MCP: agents over HTTPS
+
+An owner creates a token under **Integrations, AI agents**. The agent then uses the web app's own
+address, with no Python and no database password on its machine:
+
+```
+claude mcp add --transport http datagram https://YOUR-HOST/api/dg/mcp --header "Authorization: Bearer dgat_…"
+```
+
+It offers the same tools as the local server. Code: `src/dragdata/datagram/agent_access.py`. Tests:
+`tests/datagram/test_agent_access.py`.
+
+| Rule | How it works |
+|---|---|
+| One workspace | The token decides the workspace. Nothing in the request can name another one |
+| Two scopes | `read` opens the eleven read tools. `propose` adds `datagram_propose_change` and `datagram_submit_action`. No scope can change the graph |
+| Expiry | Required, from 1 to 365 days, 30 by default |
+| Revoking | Works on the next request. A token also stops when the owner who made it leaves, is deactivated or is no longer an owner |
+| Storage | Only a SHA-256 digest and the last four characters. The token is shown once |
+| Record | Creating, revoking, proposing and submitting are in the audit log. Each token shows its last use and number of calls. Reads are counted, not logged one by one |
+| Separation | An agent token does not open the web API, and a browser session does not open this address |
+
+The transport is Streamable HTTP without sessions or an event stream, which the MCP specification
+allows: protocol 2026-07-28 and the older handshake versions, one JSON-RPC message in, one JSON answer out, `405` for `GET` and `DELETE`. Requests from
+other web pages (a foreign `Origin`) are refused, and a message may be at most 256 KB.
 
 **Not yet done:**
 
-- A remote (Streamable HTTP) MCP endpoint on the hosted service. That needs per-workspace API
-  tokens, because cookie sessions and CSRF are browser-only.
-- Buttons for `agent_proposal` tasks in the web review queue. Until then they are listed with their
-  title, and are resolved through the API or by an editor via `POST …/reviews/{id}/resolve`.
-- Applying an approved proposal automatically. A future "action types" layer is the right place
-  for that (see `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md`, item 4).
+- OAuth sign-in. Clients that let you set a header work now. Clients that only offer an OAuth
+  sign-in cannot connect yet.
+- Limiting a token to some object types or properties. A token reads the whole workspace.
+- A limit per token. The app's limit per network address applies.
+- If `DRAGDATA_API_KEY_SHA256` is set, that gate reads the same `Authorization` header and refuses
+  agent tokens. DataGram deployments do not need the gate.
