@@ -38,7 +38,7 @@ with a review queue. Foundry is where a company then runs its operations.
 | 9 | Access control, governance | Three roles per workspace (viewer, editor, owner), separate read and propose scopes for agents, and an audit log. Anyone in a workspace sees all of it | Row, column and cell security, markings, roles, reviewed branches | **Partial** |
 | 10 | Pipelines, orchestration | One fixed ingest path for uploaded files. No connectors, schedules, user transforms or streaming | Batch, incremental and streaming pipelines, with checks that can stop a build | **Absent** |
 | 11 | Agent interfaces | MCP server with thirteen tools, run locally or over HTTPS with a scoped token that expires. Agents can fill in an action or propose a change. A person must approve before it is applied. No OAuth sign-in yet | Ontology MCP with OAuth that reads and executes actions, Agent SDK, Evals, AI FDE | **Partial** |
-| 12 | Scale | 10,000 rows took 68 seconds. 50,000 rows and 25 MB per file | Tens of billions of objects per object type | **Partial**, by many orders of magnitude |
+| 12 | Scale | 10,000 rows take about 10 seconds and 50,000 about a minute. 50,000 rows and 25 MB per file | Tens of billions of objects per object type | **Partial**, by many orders of magnitude |
 
 Two areas outside the requested list also matter. Foundry has an application builder (Workshop,
 OSDK, Pilot) and DataGram has none. DataGram exports OWL, SHACL and OKF, while Foundry documents only
@@ -54,9 +54,9 @@ a JSON export and warns against depending on its shape.
   file deleted since cannot be brought back.
 - **Agents (11).** Approving an agent's proposal used to change nothing. It now applies the change
   and records how to undo it.
-- **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV, 10,000 new
-  objects and 10,000 links: about 150 rows a second. Smaller runs suggest cost grows in line with
-  rows. Free hosting will be slower. Search is a `LIKE` scan, paths load up to 50,000 links into
+- **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV of orders that
+  link to customers: 10,000 rows in 10 seconds and 50,000 in 54 seconds, so about 1,000 rows a
+  second. The same 10,000 rows took 50 seconds before rows were saved in batches. Free hosting will be slower. Search is a `LIKE` scan, paths load up to 50,000 links into
   memory, and the graph page stops at 600 nodes.
 
 ## Does the positioning still hold?
@@ -112,7 +112,7 @@ estimates for one developer.
 | 7 | **Property-level visibility** | 9 | Mark properties as restricted and enforce it in one read layer used by the API, search, exports and MCP | 1–2 weeks |
 | 8 | **Interfaces** | 2 | Start with one, `Party`, over customers and suppliers | 1 week |
 | 9 | **Scheduled pulls from Postgres and Google Sheets** | 10 | Reuse the current ingest path and job table | 2 weeks |
-| 10 | **Faster ingestion** | 12 | Bulk `COPY` into Postgres and full-text search instead of `LIKE` | 1 week |
+| 10 | **Faster ingestion** (loading built, search not yet) | 12 | Bulk `COPY` into Postgres and full-text search instead of `LIKE` | 1 week |
 
 Items 1 and 2 matter most. They turn DataGram from something people look at into something that
 does work, and every later item is worth more once they exist.

@@ -146,12 +146,22 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
 
 def ensure_link_type(conn: Connection, ws: str, src: str, tgt: str, via: str, name: str, rationale: str,
                      status: str = "auto_approved") -> str:
+    """The link type for this column, created if new.
+
+    The id comes from the column, but ``Customer_ID`` in one file and ``customer_id`` or
+    ``Customer No`` in the next name the same relationship, so a type that already has this name
+    between these two object types is reused.
+    """
     lid = link_type_id_for(ws, src, tgt, via)
-    if conn.execute(sa.select(T.link_types.c.id).where(T.link_types.c.id == lid)).first() is None:
-        conn.execute(T.link_types.insert().values(
-            id=lid, workspace_id=ws, name=name, source_type_id=src, target_type_id=tgt, via_property=via,
-            status=status, rationale=rationale, created_at=T.now()))
-        _record_ontology_change(conn, ws, {"op": "create_link_type", "name": name, "via": via})
+    lt = T.link_types.c
+    known = conn.execute(sa.select(lt.id).where(lt.workspace_id == ws, sa.or_(lt.id == lid, sa.and_(
+        lt.name == name, lt.source_type_id == src, lt.target_type_id == tgt)))).scalars().all()
+    if known:
+        return lid if lid in known else known[0]
+    conn.execute(T.link_types.insert().values(
+        id=lid, workspace_id=ws, name=name, source_type_id=src, target_type_id=tgt, via_property=via,
+        status=status, rationale=rationale, created_at=T.now()))
+    _record_ontology_change(conn, ws, {"op": "create_link_type", "name": name, "via": via})
     return lid
 
 
@@ -168,6 +178,9 @@ class GraphWriter:
     filename: str
     stats: dict = field(default_factory=lambda: defaultdict(int))
     known: dict[str, dict] = field(default_factory=dict)  # object id -> {"is_stub": bool}
+    absent: set[str] = field(default_factory=set)         # looked up, and not in the database
+    object_rows: dict[str, dict] = field(default_factory=dict)  # new objects, not yet written
+    enriched: list[str] = field(default_factory=list)     # stored stubs that now have a row of their own
     touched: set[str] = field(default_factory=set)
     created: set[str] = field(default_factory=set)
     link_rows: dict[tuple, dict] = field(default_factory=dict)
@@ -181,16 +194,17 @@ class GraphWriter:
             chunk = missing[i:i + 500]
             for oid, stub, merged in self.conn.execute(
                     sa.select(T.objects.c.id, T.objects.c.is_stub, T.objects.c.merged_into)
-                    .where(T.objects.c.id.in_(chunk))):
+                    .where(T.objects.c.id.in_(chunk))).all():
                 info = {"is_stub": stub, "exists": True}
                 if merged:
                     info["redirect"] = _resolve_owner_object(self.conn, self.ws, oid)
                 self.known[oid] = info
+        self.absent.update(m for m in missing if m not in self.known)
 
     def object(self, type_id: str, key: str, title: str, stub: bool) -> str:
         oid = object_id_for(self.ws, type_id, key)
         info = self.known.get(oid)
-        if info is None:
+        if info is None and oid not in self.absent:
             row = self.conn.execute(sa.select(T.objects.c.is_stub, T.objects.c.merged_into)
                                     .where(T.objects.c.id == oid)).first()
             if row is not None:
@@ -202,15 +216,18 @@ class GraphWriter:
             self.touched.add(info["redirect"])
             return info["redirect"]
         if info is None:
-            self.conn.execute(T.objects.insert().values(
-                id=oid, workspace_id=self.ws, object_type_id=type_id, key_value=key[:300], title=title[:400],
-                properties={}, conflicts=[], status="active", version=0, source_count=0, is_stub=stub,
-                created_at=T.now(), updated_at=T.now()))
+            self.object_rows[oid] = {
+                "id": oid, "workspace_id": self.ws, "object_type_id": type_id, "key_value": key[:300],
+                "title": title[:400], "properties": {}, "conflicts": [], "status": "active", "version": 0,
+                "source_count": 0, "is_stub": stub, "created_at": T.now(), "updated_at": T.now()}
             self.known[oid] = {"is_stub": stub, "exists": True}
             self.created.add(oid)
             self.stats["stubs_created" if stub else "objects_created"] += 1
         elif info["is_stub"] and not stub:
-            self.conn.execute(T.objects.update().where(T.objects.c.id == oid).values(is_stub=False))
+            if oid in self.object_rows:
+                self.object_rows[oid]["is_stub"] = False
+            else:
+                self.enriched.append(oid)
             info["is_stub"] = False
             self.stats["stubs_enriched"] += 1
         self.touched.add(oid)
@@ -224,12 +241,22 @@ class GraphWriter:
         if len(row["evidence"]) < 20:
             row["evidence"].append(evidence)
 
-    def flush(self) -> None:
+    def flush(self, links: bool = True) -> None:
+        """Write what is waiting. Objects go first, because records, evidence and links point to them.
+
+        Links keep collecting evidence until the end of a table, so they are written once, not per batch.
+        """
+        new = list(self.object_rows.values())
+        for i in range(0, len(new), 1000):
+            self.conn.execute(T.objects.insert(), new[i:i + 1000])
+        for i in range(0, len(self.enriched), 500):
+            self.conn.execute(T.objects.update().where(T.objects.c.id.in_(self.enriched[i:i + 500])).values(is_stub=False))
+        self.object_rows, self.enriched = {}, []
         for i in range(0, len(self.record_rows), 1000):
             self.conn.execute(T.records.insert(), self.record_rows[i:i + 1000])
         for i in range(0, len(self.assertion_rows), 1000):
             self.conn.execute(T.assertions.insert(), self.assertion_rows[i:i + 1000])
-        if self.link_rows:
+        if links and self.link_rows:
             ids = [f"lnk_{_h(*k)}" for k in self.link_rows]
             existing = {}
             for i in range(0, len(ids), 500):
@@ -326,12 +353,13 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
 
     # Preload identities touched by this table in one round trip per type.
     own_keys: set[str] = set()
+    normalized_rows = [{c: normalize_value(v, kinds.get(c, "text")) for c, v in row.items()} for row in table.rows]
+    row_keys = [normalize_key(row.get(plan.key_column)) if plan.key_column else
+                "row:" + _h(json.dumps(jsonable(normalized), sort_keys=True), n=16)
+                for row, normalized in zip(table.rows, normalized_rows)]
     ref_keys: dict[str, set[str]] = defaultdict(set)
+    own_keys.update(k for k in row_keys if k)
     for row in table.rows:
-        if plan.key_column:
-            k = normalize_key(row.get(plan.key_column))
-            if k:
-                own_keys.add(k)
         for m in plan.mappings:
             if m.kind == "link":
                 k = normalize_key(row.get(m.column))
@@ -344,13 +372,9 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     title_col = plan.title_column
     missing_keys = 0
     for idx, (row, loc) in enumerate(zip(table.rows, table.locations), start=1):
-        normalized = {c: normalize_value(v, kinds.get(c, "text")) for c, v in row.items()}
+        normalized, key = normalized_rows[idx - 1], row_keys[idx - 1]
         rec_id = T.new_id("rec")
         location = {"file": w.filename, **loc}
-        if plan.key_column:
-            key = normalize_key(row.get(plan.key_column))
-        else:
-            key = "row:" + _h(json.dumps(jsonable(normalized), sort_keys=True), n=16)
         oid = None
         if key:
             raw_title = row.get(title_col) if title_col else None
@@ -385,7 +409,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                 _assert(w, linked_objects[m.concept], m.property_name, normalized.get(m.column), rec_id, m.column,
                         m.transform, location)
         if len(w.record_rows) >= 1000:
-            w.flush()
+            w.flush(links=False)
     w.stats["rows"] += len(table.rows)
     w.stats["rows_without_key"] += missing_keys
     w.flush()
@@ -507,6 +531,14 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     """
     stats = {"objects_updated": 0, "conflicts": 0}
     ids = sorted(object_ids)
+    type_props = {t: (key, title) for t, key, title in conn.execute(sa.select(
+        T.object_types.c.id, T.object_types.c.key_property, T.object_types.c.title_property)
+        .where(T.object_types.c.workspace_id == ws))}
+    open_conflicts: dict[str, list] = defaultdict(list)
+    for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
+            T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "conflict",
+            T.review_tasks.c.status == "open")).all():
+        open_conflicts[str((task.payload or {}).get("object_id"))].append(task)
     names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
     for i in range(0, len(ids), 300):
         chunk = ids[i:i + 300]
@@ -521,11 +553,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                                                                   T.merges.c.undone_at.is_(None))).scalars():
             merged_in.update((undo or {}).get("assertions", []))
         rows = sorted(rows, key=lambda r: r["id"] not in merged_in)
-        open_conflicts: dict[str, list] = defaultdict(list)
-        for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
-                T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "conflict",
-                T.review_tasks.c.status == "open")).all():
-            open_conflicts[str((task.payload or {}).get("object_id"))].append(task)
+        updates: list[dict] = []
+        versions: list[dict] = []
         by_obj: dict[str, list] = defaultdict(list)
         for r in rows:
             by_obj[r["object_id"]].append(r)
@@ -549,9 +578,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                 values[a["property"]][vkey].append({"file_id": a["file_id"],
                                                     "filename": names.get(a["file_id"]) or location.get("file"),
                                                     "location": a["location"], "assertion_id": a["id"]})
-            tprops = conn.execute(sa.select(T.object_types.c.key_property, T.object_types.c.title_property)
-                                  .where(T.object_types.c.id == obj.object_type_id)).first()
-            identity = {"name", *(p for p in (tprops or ()) if p)}
+            tprops = type_props.get(obj.object_type_id, (None, None))
+            identity = {"name", *(p for p in tprops if p)}
             conflicts = []
             for prop, variants in values.items():
                 if prop in identity and merged_in:
@@ -561,8 +589,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                     conflicts.append({"property": prop, "values": [
                         {"value": json.loads(v), "sources": srcs[:5]} for v, srcs in variants.items()]})
             title = obj.title
-            tp = conn.execute(sa.select(T.object_types.c.title_property)
-                              .where(T.object_types.c.id == obj.object_type_id)).scalar()
+            tp = tprops[1]
             if tp and props.get(tp) not in (None, ""):
                 title = str(props[tp])
             elif not obj.is_stub and props.get("name"):
@@ -572,14 +599,13 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             changed.update({k: {"from": v, "to": None} for k, v in obj.properties.items() if k not in props})
             if changed or conflicts != obj.conflicts or title != obj.title:
                 version = obj.version + 1
-                conn.execute(T.objects.update().where(T.objects.c.id == oid).values(
-                    properties=jsonable(props), conflicts=jsonable(conflicts), title=title[:400], version=version,
-                    source_count=len(files), updated_at=T.now()))
+                updates.append({"oid": oid, "properties": jsonable(props), "conflicts": jsonable(conflicts),
+                                "title": title[:400], "version": version, "source_count": len(files),
+                                "updated_at": T.now()})
                 if changed:
-                    conn.execute(T.object_versions.insert().values(
-                        id=T.new_id("ver"), workspace_id=ws, object_id=oid, version=version,
-                        properties=jsonable(props), changed=jsonable(changed), job_id=job_id, reason=reason,
-                        created_at=T.now()))
+                    versions.append({"id": T.new_id("ver"), "workspace_id": ws, "object_id": oid, "version": version,
+                                     "properties": jsonable(props), "changed": jsonable(changed), "job_id": job_id,
+                                     "reason": reason, "created_at": T.now()})
                 stats["objects_updated"] += 1
             live = {c["property"] for c in conflicts}
             for task in open_conflicts.get(oid, []):
@@ -592,6 +618,10 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                 if _open_task(conn, ws, "conflict", fp, f"Conflicting {c['property']} for {title}",
                               {"object_id": oid, "property": c["property"], "values": c["values"]}):
                     stats["conflicts"] += 1
+        if updates:
+            conn.execute(T.objects.update().where(T.objects.c.id == sa.bindparam("oid")), updates)
+        if versions:
+            conn.execute(T.object_versions.insert(), versions)
     return stats
 
 
@@ -766,7 +796,9 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
                                       keys, titles, job_id)
                     w.stats["mentions_linked"] += n
                     w.stats["links_created"] += n
-            w.touched = {_resolve_owner_object(conn, ws, o) for o in w.touched}
+            merged = set(conn.execute(sa.select(T.objects.c.id).where(
+                T.objects.c.workspace_id == ws, T.objects.c.merged_into.is_not(None))).scalars())
+            w.touched = {_resolve_owner_object(conn, ws, o) if o in merged else o for o in w.touched}
             rstats = recompute_objects(conn, ws, w.touched, job_id, f"ingested {file_row.filename}")
             w.stats["objects_updated"] = max(rstats["objects_updated"] - w.stats["objects_created"] - w.stats["stubs_created"], 0)
             w.stats["conflicts"] = rstats["conflicts"]

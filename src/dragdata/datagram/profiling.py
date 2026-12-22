@@ -6,6 +6,7 @@ from text keep their original string in the record's raw data for lineage.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import re
 from collections import Counter
 from decimal import Decimal, InvalidOperation
@@ -71,8 +72,15 @@ def parse_date(value) -> str | None:
     if not isinstance(value, str):
         return None
     s = value.strip()
-    if len(s) < 6 or len(s) > 32:
+    # Every known format contains digits, so most text needs no parsing.
+    if len(s) < 6 or len(s) > 32 or not any(c.isdigit() for c in s):
         return None
+    return _parse_date_text(s)
+
+
+@functools.lru_cache(maxsize=20_000)
+def _parse_date_text(s: str) -> str | None:
+    """Cached: each value is parsed for the profile and again for the graph, and dates repeat."""
     for fmt in _DATETIME_FORMATS:
         try:
             return dt.datetime.strptime(s.rstrip("Z"), fmt).isoformat()
