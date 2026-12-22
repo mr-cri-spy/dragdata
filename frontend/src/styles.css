@@ -571,3 +571,16 @@ ol.path-steps > li::before { content: ""; position: absolute; left: -20px; top: 
 .check-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; align-items: end; }
 .case-history { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .case-history p { white-space: pre-wrap; margin: 6px 0 0; }
+
+/* A metric's past, small enough for its card */
+.trend { display: grid; gap: 4px; }
+.trend-say { min-height: 18px; }
+.trend-plot { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
+.trend-axis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-variant-numeric: tabular-nums; }
+.trend-axis span:only-child { margin-block: auto; }
+.trend-area { position: relative; height: 56px; margin-right: 6px; border-bottom: 1px solid var(--line); cursor: pointer; touch-action: pan-y; }
+.trend-area:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: var(--r-ctl); }
+.trend-area svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.trend-line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line-strong); pointer-events: none; }
+.trend-dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+.trend summary { cursor: pointer; color: var(--text-2, inherit); }

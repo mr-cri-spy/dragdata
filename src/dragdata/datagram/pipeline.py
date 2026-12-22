@@ -253,6 +253,8 @@ class GraphWriter:
             self.conn.execute(T.objects.insert(), new[i:i + 1000])
         for i in range(0, len(self.enriched), 500):
             self.conn.execute(T.objects.update().where(T.objects.c.id.in_(self.enriched[i:i + 500])).values(is_stub=False))
+            self.conn.execute(T.object_described.insert(), [
+                {"id": T.new_id("od"), "object_id": x, "since": T.now()} for x in self.enriched[i:i + 500]])
         self.object_rows, self.enriched = {}, []
         for i in range(0, len(self.record_rows), 1000):
             self.conn.execute(T.records.insert(), self.record_rows[i:i + 1000])

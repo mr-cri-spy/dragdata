@@ -7,6 +7,7 @@ import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "
 import { show } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { AutomationsPanel } from "../components/automations";
+import { Trend, dayName } from "../components/trend";
 import type { Interface } from "../components/interfaces";
 import type { ObjectType } from "./Ontology";
 
@@ -38,18 +39,26 @@ function Bars({ groups, hidden }: { groups: NonNullable<Result["groups"]>; hidde
   );
 }
 
-function Behind({ ws, name, onClose }: { ws: string; name: string; onClose: () => void }) {
-  const state = useApi<Measure>(`/workspaces/${ws}/measures/${name}`, [ws, name]);
+const fresh = (m: Measure) => `${m.version}:${m.result?.value}:${m.result?.objects_used}`;
+const RANGES: [number, string][] = [[30, "30 days"], [90, "90 days"], [365, "1 year"]];
+
+function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Measure; day: string | null; days: number; onClose: () => void }) {
+  const [day, setDay] = useState(first);
+  const state = useApi<Measure>(`/workspaces/${ws}/measures/${about.name}${day ? `?on=${day}` : ""}`, [ws, about.name, day]);
   return (
-    <Modal title="Objects behind this number" onClose={onClose}>
-      <Async state={state}>{(m) => (
-        <div className="stack tight" data-testid="behind">
-          <p className="small muted">{m.result?.objects_used ?? 0} objects{(m.result?.objects_used ?? 0) > (m.result?.objects?.length ?? 0) && `, showing the first ${m.result?.objects?.length}`}. Open one to see the file and row each value came from.</p>
-          <div style={{ maxHeight: 380, overflow: "auto" }}><table className="data"><tbody>
-            {m.result?.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num">{number(o.value)}</td>}</tr>)}
-          </tbody></table></div>
-        </div>
-      )}</Async>
+    <Modal title={about.title} onClose={onClose}>
+      <div className="stack">
+        <Trend ws={ws} name={about.name} title={about.title} days={days} fresh={fresh(about)} onPick={setDay} />
+        <Async state={state}>{(m) => m.result ? (
+          <div className="stack tight" data-testid="behind">
+            <div className="row wrap"><h3>{day ? `As known at the end of ${dayName(day)}` : "Now"}: {number(m.result.value)}</h3>{day && <button className="btn sm" onClick={() => setDay(null)}>Back to now</button>}</div>
+            <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}</p>
+            <div style={{ maxHeight: 320, overflow: "auto" }}><table className="data"><tbody>
+              {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num">{number(o.value)}</td>}</tr>)}
+            </tbody></table></div>
+          </div>
+        ) : <p className="small">{m.problem}.</p>}</Async>
+      </div>
     </Modal>
   );
 }
@@ -123,7 +132,8 @@ export function Measures() {
   const ideas = useApi<{ items: Suggestion[] }>(canEdit ? `/workspaces/${ws}/measures/suggestions` : null, [ws, canEdit]);
   const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[] }>(`/workspaces/${ws}/ontology`, [ws]);
   const [defining, setDefining] = useState(false);
-  const [behind, setBehind] = useState<string | null>(null);
+  const [behind, setBehind] = useState<{ m: Measure; day: string | null } | null>(null);
+  const [days, setDays] = useState(30);
   const { run, busy } = useAction();
   const reload = () => { state.reload(); ideas.reload(); };
   useOnEvents(reload, 3000);
@@ -139,6 +149,7 @@ export function Measures() {
         return (
           <div className="stack loose">
             {d.items.length === 0 && <div className="panel"><Empty title="No metrics or rules yet"><p>{types.length ? "Pick one of the ideas below, or define your own." : "Upload files first. DataGram then suggests metrics from your columns."}</p></Empty></div>}
+            {d.items.length > 0 && <label className="row small"><span>Show the past</span><select className="input" style={{ width: 120 }} value={days} onChange={(e) => setDays(Number(e.target.value))}>{RANGES.map(([n, l]) => <option key={n} value={n}>{l}</option>)}</select></label>}
             {metrics.length > 0 && <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
               {metrics.map((m) => (
                 <section key={m.id} className="panel" aria-label={m.title} data-testid="metric">
@@ -146,7 +157,8 @@ export function Measures() {
                   <div className="panel-body stack tight">
                     {m.result ? <>
                       <div style={{ fontSize: 28, fontWeight: 600 }}>{number(m.result.value)}</div>
-                      <div className="row wrap small"><button className="btn sm" onClick={() => setBehind(m.name)}>From {m.result.objects_used} objects</button><TypeChip name={m.object_type} /></div>
+                      <Trend ws={ws} name={m.name} title={m.title} days={days} fresh={fresh(m)} onPick={(day) => setBehind({ m, day })} />
+                      <div className="row wrap small"><button className="btn sm" onClick={() => setBehind({ m, day: null })}>From {m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}</button><TypeChip name={m.object_type} /></div>
                       {leftOut(m.result) && <p className="xs muted">Left out: {leftOut(m.result)}</p>}
                       {m.result.warning && <p className="small" style={{ color: "var(--warn)" }}>{m.result.warning}.</p>}
                       {m.result.groups && m.result.groups.length > 0 && <Bars groups={m.result.groups} hidden={m.result.groups_hidden ?? 0} />}
@@ -160,7 +172,7 @@ export function Measures() {
                 <thead><tr><th>Rule</th><th>About</th><th>Seriousness</th><th>Needs attention</th><th /></tr></thead>
                 <tbody>{rules.map((m) => (
                   <tr key={m.id}><td style={{ fontWeight: 500 }}>{m.title}</td><td><TypeChip name={m.object_type} /></td><td><Badge tone={TONE[m.severity]}>{m.severity}</Badge></td>
-                    <td>{m.result ? (m.result.value ? <button className="btn sm" onClick={() => setBehind(m.name)}>{number(m.result.value)} to look at</button> : <Badge tone="ok">None</Badge>) : <span className="small">{m.problem}.</span>}</td>
+                    <td>{m.result ? (m.result.value ? <button className="btn sm" onClick={() => setBehind({ m, day: null })}>{number(m.result.value)} to look at</button> : <span className="row"><Badge tone="ok">None</Badge><button className="btn sm ghost" aria-label={`See the past of ${m.title}`} onClick={() => setBehind({ m, day: null })}>See the past</button></span>) : <span className="small">{m.problem}.</span>}</td>
                     <td>{remove(m)}</td></tr>
                 ))}</tbody>
               </table></div></div>}
@@ -177,7 +189,7 @@ export function Measures() {
         );
       }}</Async>
       {defining && <Define ws={ws} types={about} links={onto.data?.link_types ?? []} onDone={reload} onClose={() => setDefining(false)} />}
-      {behind && <Behind ws={ws} name={behind} onClose={() => setBehind(null)} />}
+      {behind && <Behind ws={ws} m={behind.m} day={behind.day} days={days} onClose={() => setBehind(null)} />}
     </>
   );
 }

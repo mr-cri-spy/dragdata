@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date
 from typing import Any, Literal
 
 import sqlalchemy as sa
@@ -181,14 +182,24 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             return {"items": jsonable(M.suggest(conn, ws, view))}
 
     @router.get("/workspaces/{ws}/measures/{name}")
-    def measure(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
-        """One measure with up to 200 of the objects behind its value."""
+    def measure(ws: str, name: str, on: date | None = None, user: dict = Depends(current_user)) -> dict:
+        """One measure with up to 200 of the objects behind its value, now or at the end of the day ``on``."""
         with change() as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
-            found = M.list_measures(conn, ws, view, name, sample=200)
+            found = M.list_measures(conn, ws, view, name, sample=200, day=on)
             if not found:
                 raise HTTPException(404, "Metric or rule not found")
             return jsonable(found[0])
+
+    @router.get("/workspaces/{ws}/measures/{name}/history")
+    def measure_history(ws: str, name: str, days: int = Query(30, ge=2, le=730), user: dict = Depends(current_user)) -> dict:
+        """How the value moved, worked out from what was known at the end of each day."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            found = M.history(conn, ws, name, view, days)
+            if found is None:
+                raise HTTPException(404, "Metric or rule not found")
+            return jsonable(found)
 
     @router.put("/workspaces/{ws}/measures")
     def save_measure(ws: str, body: M.MeasureDefinition, user: dict = Depends(current_user)) -> dict:

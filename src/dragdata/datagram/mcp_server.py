@@ -25,6 +25,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable
+from datetime import date
 from typing import Any, TextIO
 
 import sqlalchemy as sa
@@ -121,8 +122,12 @@ TOOLS: list[dict] = [
                      "openWorldHint": False}},
     {"name": "datagram_measures", "title": "Metrics and rules",
      "description": "Get the metrics and rules this workspace has defined, with their current results. Use these "
-                    "numbers instead of adding up objects yourself. Pass a name to also get the objects behind it.",
-     "inputSchema": _schema({"name": {**_STR, "description": "One metric or rule, by name"}}),
+                    "numbers instead of adding up objects yourself. Pass a name to also get the objects behind it. "
+                    "With a name, 'on' gives the value at the end of a past day and 'days' how it moved up to today.",
+     "inputSchema": _schema({"name": {**_STR, "description": "One metric or rule, by name"},
+                             "on": {**_STR, "description": "A past day as YYYY-MM-DD"},
+                             "days": {"type": "integer", "minimum": 2, "maximum": 730,
+                                      "description": "Also return the history over this many days"}}),
      "annotations": _RO},
     {"name": "datagram_actions", "title": "List actions",
      "description": "List the business actions this workspace has defined, with the object type each applies to, "
@@ -287,11 +292,25 @@ class DataGramMCP:
                 "note": "Proposed only. A workspace editor decides in the review queue; the graph is unchanged."}
 
     def measures(self, a: dict) -> dict:
+        name, past = a.get("name"), None
+        if (a.get("on") or a.get("days")) and not name:
+            raise ToolError("Give the name of the metric or rule whose past you want")
+        try:
+            day = date.fromisoformat(a["on"]) if a.get("on") else None
+        except ValueError as exc:
+            raise ToolError("'on' must be a day as YYYY-MM-DD") from exc
         with self.engine.connect() as conn:
-            items = M.list_measures(conn, self.ws, View.load(conn, self.ws), a.get("name"), sample=50 if a.get("name") else 0)
+            view = View.load(conn, self.ws)
+            items = M.list_measures(conn, self.ws, view, name, sample=50 if name else 0, day=day)
+            if items and a.get("days"):
+                try:
+                    past = M.history(conn, self.ws, name, view, a["days"])
+                except AX.ActionError as exc:
+                    raise ToolError(str(exc)) from exc
         if a.get("name") and not items:
             raise ToolError(f"There is no metric or rule named {a['name']!r}")
-        return {"measures": [{**m, "summary": M.say(m)} for m in items]}
+        out: dict = {"measures": [{**m, "summary": M.say(m)} for m in items]}
+        return {**out, "history": {**past, "summary": M.say_history(past)}} if past else out
 
     def actions(self, a: dict) -> dict:
         with self.engine.connect() as conn:
