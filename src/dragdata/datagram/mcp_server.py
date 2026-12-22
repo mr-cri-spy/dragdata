@@ -35,6 +35,7 @@ from .. import __version__
 from . import db as T
 from . import actions as AX
 from . import graphops as G
+from . import impact as IM
 from . import interfaces as I
 from . import measures as M
 from . import semantic_export as SX
@@ -134,6 +135,13 @@ TOOLS: list[dict] = [
                     "its input schema and the checks that must pass. Prefer these over datagram_propose_change.",
      "inputSchema": _schema({"type": {**_STR, "description": "Only actions for this object type or interface name"}}),
      "annotations": _RO},
+    {"name": "datagram_usage", "title": "What uses this",
+     "description": "What depends on an object type or one of its properties: the source columns that feed it, and every "
+                    "interface, metric, rule, action and automatic request that reads or sets it. Check this before "
+                    "proposing an ontology change.",
+     "inputSchema": _schema({"type": {**_STR, "description": "Object type name"},
+                             "property": {**_STR, "description": "Only this property"}}, ["type"]),
+     "annotations": _RO},
     {"name": "datagram_submit_action", "title": "Submit an action",
      "description": "Fill in one of the workspace's actions for an object. Inputs and checks are validated now; a "
                     "person then approves or rejects it, and nothing changes before that.",
@@ -171,7 +179,7 @@ class DataGramMCP:
             "datagram_path": self.path, "datagram_lineage": self.lineage, "datagram_ask": self.ask,
             "datagram_reviews": self.reviews, "datagram_export_ontology": self.export,
             "datagram_propose_change": self.propose, "datagram_measures": self.measures,
-            "datagram_actions": self.actions,
+            "datagram_actions": self.actions, "datagram_usage": self.usage,
             "datagram_submit_action": self.submit_action}
 
     # ------------------------------------------------------------------ tools
@@ -322,6 +330,19 @@ class DataGramMCP:
                              "checks": [c["message"] for c in d["checks"]]}
                             for d in items if d["applies_to"] and (not want or want in {
                                 str(n).lower() for n in (d["object_type"], *d["applies_to_names"])})]}
+
+    def usage(self, a: dict) -> dict:
+        with self.engine.connect() as conn:
+            tid = next((t["id"] for t in G._type_map(conn, self.ws).values() if t["name"].lower() == str(a["type"]).lower()), None)
+            found = IM.usage(conn, self.ws, tid) if tid else None
+        if found is None:
+            raise ToolError(f"Unknown object type {a['type']!r}; call datagram_ontology for the list")
+        if prop := a.get("property"):
+            if prop not in found["properties"]:
+                raise ToolError(f"{prop!r} is not a property of {found['type']['name']}")
+            found["fed_by"] = [r for r in found["fed_by"] if r["property"] == prop]
+            found["used_by"] = [{**u, "reads": r} for u in found["used_by"] if (r := [x for x in u["reads"] if x["property"] == prop])]
+        return found
 
     def submit_action(self, a: dict) -> dict:
         params = a.get("parameters") or {}

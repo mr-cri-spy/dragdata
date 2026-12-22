@@ -5,6 +5,7 @@ import { patch, put } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { ActionTypesPanel, RunHistory } from "../components/actions";
+import { UsageModal } from "../components/impact";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { num, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
@@ -25,6 +26,7 @@ function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: s
   const { run, busy } = useAction();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(t.name);
+  const [asking, setAsking] = useState<"usage" | "reject" | null>(null);
   const save = (body: Record<string, unknown>, ok: string) => run(() => patch(`/workspaces/${ws}/ontology/types/${t.id}`, body), ok).then(onChanged);
   return (
     <section className="panel" aria-label={`Object type ${t.name}`} data-testid="object-type">
@@ -85,13 +87,15 @@ function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: s
         {t.properties.some((p) => p.visible_to !== "viewer") && (
           <p className="xs muted">Agents, AI services and webhooks never receive a limited property. Text inside uploaded documents is not covered.</p>
         )}
-        {canEdit && !renaming && (
+        {!renaming && (
           <div className="row wrap">
-            {t.status !== "approved" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "approved" }, `${t.name} approved`)}><Check size={13} /> Approve</button>}
-            {t.status !== "rejected" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "rejected" }, `${t.name} rejected`)}><X size={13} /> Reject</button>}
-            <button className="btn sm ghost" onClick={() => { setName(t.name); setRenaming(true); }}><Pencil size={13} /> Rename</button>
+            <button className="btn sm" onClick={() => setAsking("usage")}>What uses this</button>
+            {canEdit && t.status !== "approved" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "approved" }, `${t.name} approved`)}><Check size={13} /> Approve</button>}
+            {canEdit && t.status !== "rejected" && <button className="btn sm" disabled={busy} onClick={() => setAsking("reject")}><X size={13} /> Reject</button>}
+            {canEdit && <button className="btn sm ghost" onClick={() => { setName(t.name); setRenaming(true); }}><Pencil size={13} /> Rename</button>}
           </div>
         )}
+        {asking && <UsageModal type={t} onClose={() => setAsking(null)} onReject={asking === "reject" ? () => save({ status: "rejected" }, `${t.name} rejected`) : undefined} />}
       </div>
     </section>
   );
