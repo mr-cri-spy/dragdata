@@ -33,6 +33,7 @@ from .mcp_server import (META, MODERN_VERSIONS, PROTOCOL_VERSIONS, WRITE_TOOLS, 
                          unsupported_version)
 from .pipeline import jsonable
 from .runtime import Runtime
+from .visibility import guard
 
 PREFIX = "dgat_"
 MAX_BODY = 256 * 1024
@@ -125,7 +126,7 @@ def answer(rt: Runtime, token: str, raw: bytes, headers: Mapping[str, str]) -> R
 
 
 def build_agent_router(rt: Runtime) -> APIRouter:
-    router = APIRouter(prefix="/api/dg", tags=["DataGram agents"])
+    router = APIRouter(prefix="/api/dg", tags=["DataGram agents"], dependencies=[Depends(guard(rt.engine))])
 
     def current_user(request: Request) -> dict:
         require_csrf(request)

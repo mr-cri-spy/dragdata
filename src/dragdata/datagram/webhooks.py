@@ -32,6 +32,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import db as T
 from .config import Settings
 from .pipeline import jsonable
+from .visibility import View
 
 log = logging.getLogger("datagram.webhooks")
 EVENTS = ("action.applied", "action.undone")
@@ -159,15 +160,19 @@ def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
     if not hooks:
         return
     run = conn.execute(sa.select(T.action_runs).where(T.action_runs.c.id == run_id)).mappings().one()
-    obj = conn.execute(sa.select(T.objects.c.key_value, T.objects.c.title, T.object_types.c.name).join(
+    obj = conn.execute(sa.select(T.objects.c.key_value, T.objects.c.title, T.objects.c.object_type_id,
+                                 T.object_types.c.name).join(
         T.object_types, T.object_types.c.id == T.objects.c.object_type_id).where(
         T.objects.c.id == run["object_id"])).first()
+    view = View.load(conn, ws)  # another system sees what a viewer sees
     public = {"set_property": ("op", "property", "previous", "value"), "add_link": ("op", "link_id", "target_id", "name"),
               "merge_objects": ("op", "survivor", "merged")}
     data = {"workspace_id": ws, "run_id": run_id, "action": run["action_name"], "requested_via": run["via"],
             "object": {"id": run["object_id"], "type": obj.name if obj else None, "key": obj.key_value if obj else None,
                        "title": obj.title if obj else None},
-            "changes": [{k: e.get(k) for k in public[e["op"]]} for e in run["effects"]]}
+            "changes": [{"op": e["op"], "property": e["property"], "hidden": True}
+                        if e["op"] == "set_property" and obj and view.hides(obj.object_type_id, e["property"])
+                        else {k: e.get(k) for k in public[e["op"]]} for e in run["effects"]]}
     for h in hooks:
         _queue(conn, ws, h.id, event, data)
 

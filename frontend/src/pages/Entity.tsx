@@ -11,7 +11,7 @@ import { useSession } from "../state";
 interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; active: boolean; asserted_at: string }
 interface Conflict { property: string; values: { value: unknown; sources: { file_id: string; filename: string; location: unknown; assertion_id: string }[] }[] }
 export interface ObjectDetail {
-  object: Omit<NodeView, "conflicts"> & { properties: Record<string, unknown>; conflicts: Conflict[]; version: number; created_at: string; updated_at: string; merged_into: string | null; key_property: string | null; title_property: string | null };
+  object: Omit<NodeView, "conflicts"> & { properties: Record<string, unknown>; hidden_properties: string[]; conflicts: Conflict[]; version: number; created_at: string; updated_at: string; merged_into: string | null; key_property: string | null; title_property: string | null };
   type: { id: string; name: string; properties: { name: string; type: string }[] };
   links: { id: string; direction: "in" | "out"; link_type: string; via: string | null; other: NodeView; evidence: unknown[] }[];
   property_sources: Record<string, PropSource[]>;
@@ -68,7 +68,7 @@ export function EntityPage() {
         const o = d.object;
         const available = (actionTypes.data?.items ?? []).filter((a) => a.object_type_id === o.type_id && (a.required_role === "editor" || actionTypes.data?.role === "owner"));
         const conflicts = new Map((o.conflicts ?? []).map((c) => [c.property, c]));
-        const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})]));
+        const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})])).filter((p) => !o.hidden_properties.includes(p));
         return (
           <>
             <PageHead
@@ -103,6 +103,9 @@ export function EntityPage() {
             ]} />
             {tab === "properties" && (
               <div className="panel">
+                {o.hidden_properties.length > 0 && (
+                  <p className="small muted" style={{ padding: "10px 14px 0" }}>Hidden from your role: {o.hidden_properties.join(", ")}. A workspace owner can change this.</p>
+                )}
                 {propNames.length === 0 ? <Empty title="No properties" /> : propNames.map((p) => {
                   const srcs = d.property_sources[p] ?? [];
                   const active = srcs.filter((s) => s.active);

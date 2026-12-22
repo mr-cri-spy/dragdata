@@ -27,6 +27,7 @@ from . import graphops as G
 from . import webhooks as W
 from .auth import ROLES
 from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects
+from .visibility import EVERYTHING, View
 
 
 class ActionError(ValueError):
@@ -135,7 +136,7 @@ PROPOSAL_NEEDS = {"set_property": ("object_id", "property", "value"), "merge_obj
                   "add_link": ("object_id", "related_object_id")}
 
 
-def check_proposal(conn: Connection, ws: str, p: dict) -> None:
+def check_proposal(conn: Connection, ws: str, p: dict, view: View) -> None:
     """Refuse a proposal that could never be applied, while the agent can still correct it."""
     missing = [k for k in PROPOSAL_NEEDS.get(p["change"], ()) if p.get(k) in (None, "")]
     if missing:
@@ -145,6 +146,8 @@ def check_proposal(conn: Connection, ws: str, p: dict) -> None:
     obj = _object(conn, ws, p["object_id"])
     if p["change"] == "set_property":
         _check_property(conn, obj.object_type_id, p["property"])
+        if view.hides(obj.object_type_id, p["property"]):
+            raise ActionError(f"{p['property']} is hidden from you, so you cannot propose a change to it", 403)
         return
     other = _object(conn, ws, p["related_object_id"])
     if other.id == obj.id:
@@ -158,7 +161,7 @@ def apply_proposal(conn: Connection, ws: str, task: dict, user: dict) -> dict:
     p = task["payload"]
     if p["change"] not in PROPOSAL_NEEDS:
         return {"applied": False, "reason": "This kind of proposal is advice: make the change yourself in the app"}
-    check_proposal(conn, ws, p)
+    check_proposal(conn, ws, p, EVERYTHING)  # the caller checked what the approver may see
     note = f"Proposed by {p.get('proposed_by', 'an agent')}: {p.get('rationale', '')}"[:500]
     if p["change"] == "set_property":
         effect = set_property(conn, ws, p["object_id"], p["property"], p["value"], user["email"], note)
@@ -464,7 +467,8 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict, su
 
 
 def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dict, *, submitted_by: str,
-           user: dict | None, role: str | None, note: str = "", idempotency_key: str | None = None) -> dict:
+           user: dict | None, role: str | None, view: View, note: str = "",
+           idempotency_key: str | None = None) -> dict:
     """Submit an action. ``user`` is None for an agent, whose run always waits for approval."""
     row = conn.execute(sa.select(T.action_types).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name,
@@ -477,6 +481,8 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
     obj = _object(conn, ws, object_id)
     if obj.object_type_id != d.object_type_id:
         raise ActionError("This action does not apply to that type of object")
+    if not view.allows_run(obj.object_type_id, {}, row.definition):
+        raise ActionError("This action uses a property that is hidden from you", 403)
     params = _clean_parameters(conn, ws, d, parameters)
     same = [T.action_runs.c.workspace_id == ws]
     if idempotency_key:
@@ -567,11 +573,14 @@ def run_view(r: Any, repeated: bool = False) -> dict:
     return {**{k: r[k] for k in keep}, "repeated": repeated}
 
 
-def list_runs(conn: Connection, ws: str, object_id: str | None = None, limit: int = 100) -> list[dict]:
-    q = sa.select(T.action_runs, T.objects.c.title.label("object_title")).select_from(
-        T.action_runs.outerjoin(T.objects, T.objects.c.id == T.action_runs.c.object_id)).where(
+def list_runs(conn: Connection, ws: str, view: View, object_id: str | None = None, limit: int = 100) -> list[dict]:
+    q = sa.select(T.action_runs, T.objects.c.title.label("object_title"), T.objects.c.object_type_id,
+                  T.action_types.c.definition).select_from(
+        T.action_runs.outerjoin(T.objects, T.objects.c.id == T.action_runs.c.object_id)
+        .outerjoin(T.action_types, T.action_types.c.id == T.action_runs.c.action_type_id)).where(
         T.action_runs.c.workspace_id == ws)
     if object_id:
         q = q.where(T.action_runs.c.object_id == object_id)
     return [{**run_view(r), "object_title": r["object_title"]}
-            for r in conn.execute(q.order_by(T.action_runs.c.created_at.desc()).limit(limit)).mappings()]
+            for r in conn.execute(q.order_by(T.action_runs.c.created_at.desc()).limit(limit)).mappings()
+            if view.allows_run(r["object_type_id"], dict(r), r["definition"])]

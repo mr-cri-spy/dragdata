@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 metadata = sa.MetaData()
 
 
@@ -372,6 +372,15 @@ agent_tokens = sa.Table(
     sa.Column("created_by", sa.String(40), nullable=False),
     _ts("created_at"), _ts("expires_at"), _ts("revoked_at", nullable=True), _ts("last_used_at", nullable=True),
     sa.Column("calls", sa.Integer, nullable=False, default=0))
+
+property_visibility = sa.Table(
+    "property_visibility", metadata, _id(), _ws(),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("property", sa.String(120), nullable=False),
+    sa.Column("visible_to", sa.String(10), nullable=False),  # editor | owner: the lowest role that sees the values
+    _ts("created_at"),
+    sa.UniqueConstraint("object_type_id", "property", name="uq_property_visibility"))
 
 webhook_deliveries = sa.Table(
     "webhook_deliveries", metadata, _id(), _ws(),

@@ -23,6 +23,7 @@ from . import db as T
 from . import graphops as G
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _Strict, compare
 from .pipeline import _record_ontology_change
+from .visibility import View
 
 MAX_GROUPS = 50
 
@@ -74,7 +75,7 @@ class MeasureDefinition(_Strict):
         return self
 
 
-def _check_references(conn: Connection, ws: str, d: MeasureDefinition) -> dict:
+def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: View) -> dict:
     t = G._type_map(conn, ws).get(d.object_type_id)
     if t is None or t["status"] == "rejected":
         raise ActionError("Object type not found", 404)
@@ -82,6 +83,8 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition) -> dict:
     for p in (d.property, d.group_by, *(c.property for c in d.conditions)):
         if p and p not in known:
             raise ActionError(f"{p!r} is not a property of {t['name']}")
+        if view.hides(t["id"], p):
+            raise ActionError(f"It uses {p}, which is hidden from your role", 403)
     links = G._link_type_map(conn, ws)
     for c in d.conditions:
         lt = links.get(c.link_type_id or "")
@@ -177,8 +180,8 @@ def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0) -
 
 
 # --------------------------------------------------------------------------- definitions
-def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict) -> str:
-    t = _check_references(conn, ws, d)
+def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View) -> str:
+    t = _check_references(conn, ws, d, view)
     m = T.measures
     old = conn.execute(sa.select(m).where(m.c.workspace_id == ws, m.c.name == d.name)).first()
     if old and old.kind != d.kind:
@@ -197,7 +200,7 @@ def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict) -> str:
     return mid
 
 
-def list_measures(conn: Connection, ws: str, name: str | None = None, sample: int = 0) -> list[dict]:
+def list_measures(conn: Connection, ws: str, view: View, name: str | None = None, sample: int = 0) -> list[dict]:
     m = T.measures
     q = sa.select(m).where(m.c.workspace_id == ws)
     if name:
@@ -209,10 +212,10 @@ def list_measures(conn: Connection, ws: str, name: str | None = None, sample: in
                 "object_type": types.get(r["object_type_id"], {}).get("name"), "result": None, "problem": None}
         d = MeasureDefinition.model_validate(r["definition"])
         try:  # a property or link type may have been renamed since; say so instead of showing a wrong number
-            _check_references(conn, ws, d)
+            _check_references(conn, ws, d, view)
             item["result"] = evaluate(conn, ws, d, sample)
         except ActionError as exc:
-            item["problem"] = f"{exc}. Edit or delete this {d.kind}"
+            item["problem"] = str(exc) if exc.status == 403 else f"{exc}. Edit or delete this {d.kind}"
         out.append(item)
     return out
 
@@ -226,7 +229,7 @@ def _words(name: str) -> str:
     return _slug(name).replace("_", " ")
 
 
-def suggest(conn: Connection, ws: str, limit: int = 12) -> list[dict]:
+def suggest(conn: Connection, ws: str, view: View, limit: int = 12) -> list[dict]:
     """Useful starting points read off the ontology. Deterministic, and saved only if a person picks one."""
     have = set(conn.execute(sa.select(T.measures.c.name).where(T.measures.c.workspace_id == ws)).scalars())
     counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
@@ -241,7 +244,7 @@ def suggest(conn: Connection, ws: str, limit: int = 12) -> list[dict]:
         label = _words(t["name"])
         for p in t["properties"]:
             words = set(_words(p["name"]).split())
-            if p["name"] == t["key_property"]:
+            if p["name"] == t["key_property"] or view.hides(t["id"], p["name"]):
                 continue
             if p.get("type") in ("integer", "decimal") and words & {"amount", "total", "balance", "value", "outstanding"}:
                 ranked.append((0, {"kind": "metric", "title": f"Total {_words(p['name'])} of {label}s", "aggregate": "sum",
@@ -279,7 +282,7 @@ def _bag(text: str) -> set[str]:
         "", "of", "the", "a", "by", "with", "their", "all", "how", "many", "what", "i", "is", "are", "in", "for", "and"}
 
 
-def match_question(conn: Connection, ws: str, question: str) -> dict | None:
+def match_question(conn: Connection, ws: str, question: str, view: View) -> dict | None:
     """The saved measure whose whole title appears in the question. The most specific one wins."""
     asked = _bag(question)
     best: tuple[int, str] | None = None
@@ -288,7 +291,7 @@ def match_question(conn: Connection, ws: str, question: str) -> dict | None:
         words = _bag(r.title)
         if words and words <= asked and (best is None or len(words) > best[0]):
             best = (len(words), r.name)
-    return list_measures(conn, ws, best[1], sample=50)[0] if best else None
+    return list_measures(conn, ws, view, best[1], sample=50)[0] if best else None
 
 
 def say(m: dict) -> str:

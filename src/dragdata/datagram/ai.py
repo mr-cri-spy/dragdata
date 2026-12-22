@@ -22,6 +22,7 @@ from . import db as T
 from . import graphops as G
 from . import measures as M
 from .config import Settings
+from .visibility import View
 
 STOP = {"the", "a", "an", "of", "for", "to", "in", "on", "with", "and", "or", "is", "are", "was", "which", "what",
         "who", "show", "me", "find", "list", "all", "any", "does", "do", "have", "has", "by", "from", "about",
@@ -58,7 +59,7 @@ def _find_objects(conn, ws, term: str, limit: int = 5):
         .order_by(T.objects.c.is_stub, sa.func.length(T.objects.c.title)).limit(limit)).all()
 
 
-def ask_question(conn, ws: str, question: str, settings: Settings, allow_external: bool) -> dict:
+def ask_question(conn, ws: str, question: str, settings: Settings, allow_external: bool, view: View) -> dict:
     types = _types(conn, ws)
     q = question.strip()
     ql = q.lower()
@@ -81,7 +82,7 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
             f"No stored path connects {a[0].title} and {b[0].title}."
         return result
 
-    saved = M.match_question(conn, ws, q)
+    saved = M.match_question(conn, ws, q, view)
     if saved:
         plan.append(f"Evaluate the saved {saved['kind']} '{saved['title']}' (version {saved['version']})")
         result["measure"] = saved

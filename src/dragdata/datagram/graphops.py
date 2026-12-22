@@ -15,6 +15,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from .pipeline import _h, jsonable, recompute_objects
+from .visibility import View
 
 MAX_GRAPH_NODES = 600
 
@@ -255,7 +256,7 @@ def graph_stats(conn: Connection, ws: str) -> dict:
             "objects": sum(by_type.values()), "links": sum(by_link.values()), "stubs": stubs}
 
 
-def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
+def object_detail(conn: Connection, ws: str, oid: str, view: View) -> dict | None:
     o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid)).first()
     if o is None:
         return None
@@ -274,6 +275,8 @@ def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
     by_prop: dict[str, list] = defaultdict(list)
     source_files = Counter()
     for a in assertions:
+        if view.hides(o.object_type_id, a["property"]):
+            continue
         f = files.get(a["file_id"], {})
         if a["active"]:
             source_files[a["file_id"]] += 1
@@ -290,7 +293,9 @@ def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
                                                     sa.or_(T.merges.c.survivor_id == oid, T.merges.c.merged_id == oid))).mappings().all()
     t = types.get(o.object_type_id, {})
     return {
-        "object": {**node_view(o, types), "properties": o.properties, "conflicts": o.conflicts,
+        "object": {**node_view(o, types), "properties": view.props(o.object_type_id, o.properties),
+                   "conflicts": view.conflicts(o.object_type_id, o.conflicts),
+                   "hidden_properties": sorted(view.hidden.get(o.object_type_id, ())),
                    "version": o.version, "created_at": o.created_at, "updated_at": o.updated_at,
                    "merged_into": o.merged_into, "key_property": t.get("key_property"),
                    "title_property": t.get("title_property")},
@@ -303,15 +308,16 @@ def object_detail(conn: Connection, ws: str, oid: str) -> dict | None:
                    "evidence": (lk.evidence or [])[:5]} for lk in links],
         "property_sources": by_prop,
         "source_files": [{**files[f], "assertions": n} for f, n in source_files.most_common() if f in files],
-        "versions": [dict(v) for v in versions],
+        "versions": [{**v, "properties": view.props(o.object_type_id, v["properties"]),
+                      "changed": view.props(o.object_type_id, v["changed"])} for v in versions],
         "merged_from": [dict(m) for m in merged_from],
         "merges": [dict(m) for m in merges],
     }
 
 
-def lineage(conn: Connection, ws: str, oid: str, prop: str | None = None) -> dict:
+def lineage(conn: Connection, ws: str, oid: str, prop: str | None, view: View) -> dict:
     """File -> source location -> extracted record -> mapping -> property -> object -> links."""
-    detail = object_detail(conn, ws, oid)
+    detail = object_detail(conn, ws, oid, view)
     if detail is None:
         return {}
     q = sa.select(T.assertions).where(T.assertions.c.object_id == oid)
@@ -331,14 +337,17 @@ def lineage(conn: Connection, ws: str, oid: str, prop: str | None = None) -> dic
     maps = conn.execute(sa.select(T.mappings).where(T.mappings.c.dataset_id.in_(ds_ids))).mappings().all() if ds_ids else []
     map_by = {(m["dataset_id"], m["source_column"]): dict(m) for m in maps}
     chains = []
+    type_id = detail["object"]["type_id"]
     for a in rows:
+        if view.hides(type_id, a["property"]):
+            continue
         rec = recs.get(a["record_id"])
         ds = dss.get(rec["dataset_id"]) if rec else None
         m = map_by.get((rec["dataset_id"], a["source_column"])) if rec else None
         chains.append({
             "property": a["property"], "value": a["value"], "active": a["active"],
             "file": files.get(a["file_id"]), "location": a["location"],
-            "record": {"id": rec["id"], "row_number": rec["row_number"], "raw": rec["data"]} if rec else None,
+            "record": {"id": rec["id"], "row_number": rec["row_number"], "raw": view.row(rec["dataset_id"], rec["data"])} if rec else None,
             "dataset": ds,
             "mapping": {"column": m["source_column"], "kind": m["kind"], "transform": m["transform"],
                         "rationale": m["rationale"], "status": m["status"]} if m else

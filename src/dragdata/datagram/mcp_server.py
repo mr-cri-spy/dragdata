@@ -39,6 +39,7 @@ from . import semantic_export as SX
 from .ai import ask_question
 from .config import Settings, load_settings
 from .pipeline import _h, _open_task, jsonable
+from .visibility import View
 
 # Since 2026-07-28 there is no handshake: every request carries its version and capabilities.
 MODERN_VERSIONS = ("2026-07-28",)
@@ -185,6 +186,7 @@ class DataGramMCP:
         like = f"%{q}%"
         with self.engine.connect() as conn:
             types = G._type_map(conn, self.ws)
+            view = View.load(conn, self.ws)
             stmt = sa.select(T.objects).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active",
                 sa.or_(sa.func.lower(T.objects.c.title).like(like), sa.func.lower(T.objects.c.key_value).like(like),
@@ -194,12 +196,14 @@ class DataGramMCP:
                 if tid is None:
                     raise ToolError(f"Unknown object type {a['type']!r}; call datagram_ontology for the list")
                 stmt = stmt.where(T.objects.c.object_type_id == tid)
-            rows = conn.execute(stmt.order_by(T.objects.c.title).limit(int(a.get("limit") or 20))).all()
-        return {"query": a["query"], "results": [{**G.node_view(r, types), "properties": r.properties} for r in rows]}
+            stmt, limit = stmt.order_by(T.objects.c.title), int(a.get("limit") or 20)
+            rows = view.hits(conn, stmt, q, limit)
+        return {"query": a["query"], "results": [
+            {**G.node_view(r, types), "properties": view.props(r.object_type_id, r.properties)} for r in rows]}
 
     def get_object(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            d = G.object_detail(conn, self.ws, a["object_id"])
+            d = G.object_detail(conn, self.ws, a["object_id"], View.load(conn, self.ws))
         if d is None:
             raise ToolError("Object not found in this workspace")
         d.pop("versions", None)
@@ -218,7 +222,7 @@ class DataGramMCP:
 
     def lineage(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            d = G.lineage(conn, self.ws, a["object_id"], a.get("property"))
+            d = G.lineage(conn, self.ws, a["object_id"], a.get("property"), View.load(conn, self.ws))
         if not d:
             raise ToolError("Object not found in this workspace")
         for c in d["chains"]:
@@ -229,14 +233,16 @@ class DataGramMCP:
     def ask(self, a: dict) -> dict:
         with self.engine.connect() as conn:
             # Never sends workspace data to an external model from here: the agent is the model.
-            return ask_question(conn, self.ws, a["question"], self.settings, allow_external=False)
+            return ask_question(conn, self.ws, a["question"], self.settings, allow_external=False,
+                                view=View.load(conn, self.ws))
 
     def reviews(self, a: dict) -> dict:
         with self.engine.connect() as conn:
             q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == self.ws)
             if (a.get("status") or "open") == "open":
                 q = q.where(T.review_tasks.c.status == "open")
-            rows = conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(50)).mappings().all()
+            view = View.load(conn, self.ws)
+            rows = view.tasks(conn, conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(50)).mappings().all())
         return {"items": [{"id": r["id"], "kind": r["kind"], "status": r["status"], "title": r["title"],
                            "payload": r["payload"]} for r in rows]}
 
@@ -258,7 +264,7 @@ class DataGramMCP:
                 if a.get(key):
                     self._require(conn, a[key])
             try:
-                AX.check_proposal(conn, self.ws, payload)
+                AX.check_proposal(conn, self.ws, payload, View.load(conn, self.ws))
             except AX.ActionError as exc:
                 raise ToolError(str(exc)) from exc
             fp = "proposal:" + _h(json.dumps(jsonable(payload), sort_keys=True), n=24)
@@ -274,7 +280,7 @@ class DataGramMCP:
 
     def measures(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            items = M.list_measures(conn, self.ws, a.get("name"), sample=50 if a.get("name") else 0)
+            items = M.list_measures(conn, self.ws, View.load(conn, self.ws), a.get("name"), sample=50 if a.get("name") else 0)
         if a.get("name") and not items:
             raise ToolError(f"There is no metric or rule named {a['name']!r}")
         return {"measures": [{**m, "summary": M.say(m)} for m in items]}
@@ -295,7 +301,7 @@ class DataGramMCP:
         try:
             with self.engine.begin() as conn:
                 run = AX.submit(conn, self.ws, str(a["action"]), str(a["object_id"]), params, submitted_by=self.actor,
-                                user=None, role=None, note=str(a["rationale"])[:500])
+                                user=None, role=None, view=View.load(conn, self.ws), note=str(a["rationale"])[:500])
                 if not run["repeated"]:
                     conn.execute(T.audit_events.insert().values(
                         workspace_id=self.ws, actor_id=None, action="mcp.action_submitted", target=run["id"],

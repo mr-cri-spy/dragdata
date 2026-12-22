@@ -18,6 +18,7 @@ from .extract import ExtractionError, detect_format, extract
 from .pipeline import jsonable
 from .runtime import Runtime
 from .tally_xml import TallyXmlError, preview_tally_xml
+from .visibility import guard as visibility_guard
 
 
 class TransitionBody(BaseModel):
@@ -38,7 +39,7 @@ class CashFlowImportBody(BaseModel):
 
 
 def build_cashflow_router(rt: Runtime) -> APIRouter:
-    router = APIRouter(prefix="/api/dg", tags=["DataGram CashFlow"])
+    router = APIRouter(prefix="/api/dg", tags=["DataGram CashFlow"], dependencies=[Depends(visibility_guard(rt.engine))])
 
     def current_user(request: Request) -> dict:
         require_csrf(request)
