@@ -23,6 +23,7 @@ from datetime import timedelta
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
+from . import automations as AU
 from . import db as T
 from .config import Settings
 from .pipeline import ACTIVE_STATES, emit, process_job
@@ -52,6 +53,7 @@ class Worker:
         self.started_at = time.time()
         self.processed = 0
         self._next_dates = 0.0
+        self._next_turn = 0.0
 
     # -- lifecycle -------------------------------------------------------
     def start(self) -> None:
@@ -145,7 +147,18 @@ class Worker:
             done.set()
             self.current_job = None
             self.processed += 1
+        self._look_again(job_id)
         return job_id
+
+    def _look_again(self, job_id: str) -> None:
+        """New data may match a rule. A failure here must not touch the finished job."""
+        try:
+            with self.engine.begin() as conn:
+                ws = conn.execute(sa.select(T.jobs.c.workspace_id).where(T.jobs.c.id == job_id)).scalar()
+                if ws:
+                    AU.wake(conn, ws)
+        except Exception:
+            log.error("could not wake the rules: %s", traceback.format_exc(limit=5))
 
     def _dates(self) -> None:
         """Rows with a start or end date change what is true without a new file, so look now and then."""
@@ -157,6 +170,13 @@ class Worker:
             log.error("dated rows error: %s", traceback.format_exc(limit=5))
             more = None
         self._next_dates = time.monotonic() + (0 if more else 300)
+
+    def _rules(self) -> str | None:
+        try:
+            return AU.check_one(self.engine)
+        except Exception:
+            log.error("automatic request error: %s", traceback.format_exc(limit=5))
+            return None
 
     def _beside(self, what: str, step: Callable[[], str | None]) -> None:
         """Repeat a step that talks to other systems on its own thread, so a slow one never holds up ingestion."""
@@ -182,8 +202,13 @@ class Worker:
             except Exception:
                 log.error("worker loop error: %s", traceback.format_exc(limit=5))
                 did = None
-            if not did:
+            # Rules and dates run between files too, once a minute, so a long upload cannot hold them up.
+            if not did or time.monotonic() >= self._next_turn:
                 self._dates()
+                ruled = self._rules()
+                self._next_turn = time.monotonic() + 60
+                if did or ruled:
+                    continue
                 self._wake.wait(self.poll)
                 self._wake.clear()
 

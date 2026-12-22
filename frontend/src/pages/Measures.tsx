@@ -6,6 +6,7 @@ import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
 import { show } from "../format";
 import { useOnEvents, useSession } from "../state";
+import { AutomationsPanel } from "../components/automations";
 import type { Interface } from "../components/interfaces";
 import type { ObjectType } from "./Ontology";
 
@@ -116,7 +117,8 @@ function Define({ ws, types, links, onDone, onClose }: { ws: string; types: Abou
 export function Measures() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
-  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer";
+  const canEdit = role !== "viewer";
   const state = useApi<{ items: Measure[] }>(`/workspaces/${ws}/measures`, [ws]);
   const ideas = useApi<{ items: Suggestion[] }>(canEdit ? `/workspaces/${ws}/measures/suggestions` : null, [ws, canEdit]);
   const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[] }>(`/workspaces/${ws}/ontology`, [ws]);
@@ -162,6 +164,7 @@ export function Measures() {
                     <td>{remove(m)}</td></tr>
                 ))}</tbody>
               </table></div></div>}
+            {role === "owner" && <AutomationsPanel ws={ws} rules={rules} interfaces={onto.data?.interfaces ?? []} />}
             {ideas.data && ideas.data.items.length > 0 && <div className="panel">
               <div className="panel-head"><div><h2 className="row"><Sparkles size={15} aria-hidden /> Ideas from your data</h2><p className="small muted">Worked out from your columns and links. No AI model is called and nothing is saved until you add it.</p></div></div>
               <div className="table-wrap"><table className="data" data-testid="ideas"><thead><tr><th>Idea</th><th>Today</th><th>Why</th><th /></tr></thead><tbody>

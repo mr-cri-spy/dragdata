@@ -50,5 +50,6 @@ saying so.
 - A metric covers one object type. There are no ratios, formulas or trends over time.
 - Results are calculated on each request by reading every object of the type. That suits tens of
   thousands of objects, not millions.
-- Rules show a list. They do not yet notify anyone or start an action.
+- A rule can ask for an action by itself, with a person's approval ([details](DATAGRAM_AUTOMATIONS.md)). It does not
+  send email or chat messages.
 - The six CashFlow checks are still separate Python code.

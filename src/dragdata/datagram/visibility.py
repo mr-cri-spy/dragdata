@@ -76,6 +76,9 @@ class View:
     # ------------------------------------------------------------------ actions and reviews
     def allows_run(self, type_id: str | None, run: dict, definition: dict | None) -> bool:
         """``run`` is an action run, or the payload of a review task about one object."""
+        # What a rule asked for says that its conditions held, so it needs the properties they read.
+        if any(self.hides(tid, prop) for tid, prop in run.get("reads") or []):
+            return False
         gone = self.hidden.get(type_id or "")
         if not gone:
             return True
@@ -98,7 +101,8 @@ class View:
 
     def allows_effects(self, conn: Connection, run: dict) -> bool:
         return self.allows_task(conn, {"workspace_id": None, "payload": {
-            "object_id": run["object_id"], "effects": run["effects"], "parameters": run["parameters"]}})
+            "object_id": run["object_id"], "effects": run["effects"], "parameters": run["parameters"],
+            "reads": reads(conn, run)}})
 
     def tasks(self, conn: Connection, rows: Any) -> list[dict]:
         """Review tasks this reader may see, each without what is hidden from them."""
@@ -128,6 +132,14 @@ class View:
 
 
 EVERYTHING = View()
+
+
+def reads(conn: Connection, run: Any) -> list:
+    """The (type, property) pairs behind a rule's request. Empty for a person's or an agent's."""
+    if run["via"] != "rule":
+        return []
+    t = T.review_tasks.c
+    return (conn.execute(sa.select(t.payload).where(t.id == run["review_task_id"])).scalar() or {}).get("reads", [])
 
 
 def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -> None:

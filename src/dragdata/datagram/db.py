@@ -328,10 +328,10 @@ action_runs = sa.Table(
     sa.Column("action_version", sa.Integer, nullable=False),
     sa.Column("object_id", sa.String(40), index=True),
     sa.Column("parameters", sa.JSON, nullable=False, default=dict),
-    sa.Column("status", sa.String(20), nullable=False),  # waiting | applied | rejected | undone
+    sa.Column("status", sa.String(20), nullable=False),  # waiting | applied | rejected | undone | withdrawn
     sa.Column("submitted_by", sa.String(320), nullable=False),
     sa.Column("submitted_by_id", sa.String(40)),
-    sa.Column("via", sa.String(20), nullable=False),  # app | agent
+    sa.Column("via", sa.String(20), nullable=False),  # app | agent | rule
     sa.Column("decided_by", sa.String(40)),
     sa.Column("review_task_id", sa.String(40)),
     sa.Column("effects", sa.JSON, nullable=False, default=list),
@@ -351,6 +351,30 @@ measures = sa.Table(
     sa.Column("created_by", sa.String(40)),
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "name", name="uq_measure_name"))
+
+# A rule that asks for an action on each object that starts to match it.
+automations = sa.Table(
+    "automations", metadata, _id(), _ws(),
+    sa.Column("measure_id", sa.String(40), nullable=False),  # the rule; it may be deleted later
+    sa.Column("action_type_id", sa.String(40), sa.ForeignKey("action_types.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("parameters", sa.JSON, nullable=False, default=dict),
+    sa.Column("active", sa.Boolean, nullable=False, default=True),
+    _ts("next_check_at"), _ts("checked_at", True),
+    _ts("lease_expires_at", True),  # set while a worker is checking it
+    sa.Column("result", sa.JSON),  # what the last check found
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"),
+    sa.UniqueConstraint("measure_id", "action_type_id", name="uq_automation_pair"),
+    sa.Index("ix_automation_due", "next_check_at"))
+
+automation_matches = sa.Table(
+    "automation_matches", metadata,
+    sa.Column("automation_id", sa.String(40), sa.ForeignKey("automations.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("object_id", sa.String(40), primary_key=True),
+    sa.Column("run_id", sa.String(40)),  # null when the action refused this object
+    sa.Column("tried", sa.String(40), nullable=False),  # object version and action version at that time
+    sa.Column("problem", sa.Text),
+    _ts("created_at"))
 
 interfaces = sa.Table(
     "ontology_interfaces", metadata, _id(), _ws(),

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 
 import pytest
 import sqlalchemy as sa
@@ -19,7 +20,8 @@ FIRST = (b"customer_id,name,city,phone,credit_limit\nC1,Asha Traders,Pune,555018
          b"C2,Asha Trader,Pune,5550184321,48213\nC3,Bharat Foods,Delhi,5550177777,100\n")
 SECOND = b"customer_id,name,city,phone,credit_limit\nC1,Asha Traders,Pune,5550199999,48213\n"
 ORDERS = b"order_id,customer_id,customer_phone,amount\nO1,C1,5550184321,10\nO2,C3,5550177777,20\n"
-SECRETS = ("55501", "48213", "48299")
+# Letters may not touch the number, because a random ID can spell one: "ver_2da0b80482994b" is not 48299.
+SECRET = re.compile(r"(?<![0-9a-f])(?:55501|48213|48299)\d*(?![0-9a-f])")
 
 
 class Seeded(Client):
@@ -76,8 +78,10 @@ def s(dg):
 
 
 def _leaks(seen):
+    # The microseconds of a timestamp can happen to spell one of the short numbers.
+    seen = {url: (status, re.sub(r'("(?:\w+_at|as_of)":")\d{4}-\d\d-\d\dT[\d:.]+', r"\1", text)) for url, (status, text) in seen.items()}
     return sorted(url.split(f"/{'ws_'}")[-1].split("/", 1)[-1] for url, (_, text) in seen.items()
-                  if any(x in text for x in SECRETS))
+                  if SECRET.search(text))
 
 
 def test_no_route_shows_a_hidden_value(s):
@@ -174,7 +178,7 @@ def test_agents_see_what_a_viewer_sees(s):
     for tool, a in args.items():
         out = call(tool, **a)
         assert not out.get("isError"), out
-        assert not any(x in json.dumps(out) for x in SECRETS), tool
+        assert not SECRET.search(json.dumps(out)), tool
     assert call("datagram_search", query="5550184321")["structuredContent"]["results"] == []
     probe = call("datagram_propose_change", title="Set the phone", change="set_property", object_id=c1, property="phone",
                  value="1", rationale="The source says so")

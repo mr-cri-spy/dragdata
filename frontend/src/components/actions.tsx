@@ -6,7 +6,7 @@ import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "
 import { show, stamp } from "../format";
 
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object";
-interface Parameter { name: string; label: string; type: ParamType; required: boolean; choices: string[]; object_type_id: string | null }
+export interface Parameter { name: string; label: string; type: ParamType; required: boolean; choices: string[]; object_type_id: string | null }
 interface CheckDef { property?: string | null; parameter?: string | null; op: string; value?: unknown; message: string }
 interface Edit { op: "set_property" | "add_link"; property?: string; parameter?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string }
 export interface ActionType {
@@ -14,8 +14,8 @@ export interface ActionType {
   parameters: Parameter[]; checks: CheckDef[]; edits: Edit[]; required_role: "editor" | "owner"; requires_approval: boolean;
 }
 export interface ActionRun {
-  id: string; action_name: string; object_id: string; object_title: string | null; parameters: Record<string, unknown>; status: "waiting" | "applied" | "rejected" | "undone";
-  submitted_by: string; via: "app" | "agent"; note: string; created_at: string; decided_at: string | null;
+  id: string; action_name: string; object_id: string; object_title: string | null; parameters: Record<string, unknown>; status: "waiting" | "applied" | "rejected" | "undone" | "withdrawn";
+  submitted_by: string; via: "app" | "agent" | "rule"; note: string; created_at: string; decided_at: string | null;
 }
 interface TypeInfo { id: string; name: string; status: string; key_property: string | null; properties: { name: string }[] }
 
@@ -45,7 +45,18 @@ export function PickObject({ ws, typeId, exclude, onPick, label }: { ws: string;
   );
 }
 
-const human = (s: string) => { const t = s.replace(/([a-z])([A-Z])/g, (_, a: string, b: string) => `${a} ${b.toLowerCase()}`).replace(/_/g, " "); return t.charAt(0).toUpperCase() + t.slice(1); };
+export const human = (s: string) => { const t = s.replace(/([a-z])([A-Z])/g, (_, a: string, b: string) => `${a} ${b.toLowerCase()}`).replace(/_/g, " "); return t.charAt(0).toUpperCase() + t.slice(1); };
+
+/** One input of an action, other than a linked object. */
+export function ValueInput({ p, value, set }: { p: Parameter; value: unknown; set: (v: unknown) => void }) {
+  const text = value === undefined ? "" : String(value);
+  return p.type === "choice" || p.type === "boolean" ? (
+    <select className="input" value={text} onChange={(e) => set(p.type === "boolean" && e.target.value ? e.target.value === "true" : e.target.value)}>
+      <option value="">Choose…</option>
+      {p.type === "boolean" ? <><option value="true">Yes</option><option value="false">No</option></> : p.choices.map((c) => <option key={c}>{c}</option>)}
+    </select>
+  ) : <input className="input" type={p.type === "date" ? "date" : "text"} inputMode={p.type === "number" ? "decimal" : undefined} value={text} onChange={(e) => set(e.target.value)} />;
+}
 
 /** The form a person fills in to run an action, built from its parameters. */
 export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oid: string; action: ActionType; onDone: () => void; onClose: () => void }) {
@@ -73,16 +84,7 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
               : <PickObject ws={ws} typeId={p.object_type_id ?? undefined} exclude={oid} label={`Find ${label.toLowerCase()}`} onPick={(n) => { set(p.name, n.id); setPicked({ ...picked, [p.name]: n.title }); }} />}
           </div>
         );
-        return (
-          <Field key={p.name} label={label}>
-            {p.type === "choice" || p.type === "boolean" ? (
-              <select className="input" value={value === undefined ? "" : String(value)} onChange={(e) => set(p.name, p.type === "boolean" && e.target.value ? e.target.value === "true" : e.target.value)}>
-                <option value="">Choose…</option>
-                {p.type === "boolean" ? <><option value="true">Yes</option><option value="false">No</option></> : p.choices.map((c) => <option key={c}>{c}</option>)}
-              </select>
-            ) : <input className="input" type={p.type === "date" ? "date" : "text"} inputMode={p.type === "number" ? "decimal" : undefined} value={value === undefined ? "" : String(value)} onChange={(e) => set(p.name, e.target.value)} />}
-          </Field>
-        );
+        return <Field key={p.name} label={label}><ValueInput p={p} value={value} set={(v) => set(p.name, v)} /></Field>;
       })}
       <Field label="Note for the record (optional)"><input className="input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       {action.requires_approval && <p className="small muted">Nothing changes until someone approves this in the review queue.</p>}
@@ -90,7 +92,7 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
   );
 }
 
-const RUN_TONE = { waiting: "warn", applied: "ok", rejected: "bad", undone: "" } as const;
+const RUN_TONE = { waiting: "warn", applied: "ok", rejected: "bad", undone: "", withdrawn: "" } as const;
 const RUN_NAME: Record<string, string> = { set_property: "Edited a property", add_link: "Added a link", merge_objects: "Merged objects" };
 
 export function RunHistory({ ws, oid, canEdit, onChanged, tick }: { ws: string; oid?: string; canEdit: boolean; onChanged?: () => void; tick?: unknown }) {
@@ -107,7 +109,7 @@ export function RunHistory({ ws, oid, canEdit, onChanged, tick }: { ws: string; 
                 <td>{RUN_NAME[r.action_name] ?? human(r.action_name)}</td>
                 {!oid && <td><Link to={`/w/${ws}/objects/${r.object_id}`}>{r.object_title ?? r.object_id}</Link></td>}
                 <td className="small">{Object.entries(r.parameters).map(([k, v]) => `${human(k)}: ${show(v)}`).join(", ") || "–"}</td>
-                <td className="small">{r.submitted_by}{r.via === "agent" && <> <Badge tone="info">AI agent</Badge></>}</td>
+                <td className="small">{r.submitted_by}{r.via === "agent" && <> <Badge tone="info">AI agent</Badge></>}{r.via === "rule" && <> <Badge>automatic</Badge></>}</td>
                 <td><Badge tone={RUN_TONE[r.status]}>{r.status}</Badge></td>
                 <td className="nowrap xs muted">{stamp(r.created_at)}</td>
                 <td>{canEdit && r.status === "applied" && <button className="btn sm" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/action-runs/${r.id}/undo`), "Undone").then((ok) => { if (ok) { state.reload(); onChanged?.(); } })}><Undo2 size={13} /> Undo</button>}</td>
@@ -140,7 +142,7 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
   return (
     <div className="stack" data-testid="approve-card">
       <p className="small">
-        <Badge tone={r.kind === "agent_proposal" || p.via === "agent" ? "info" : ""}>{r.kind === "agent_proposal" || p.via === "agent" ? "AI agent" : "Person"}</Badge>{" "}
+        <Badge tone={r.kind === "agent_proposal" || p.via === "agent" ? "info" : ""}>{r.kind === "agent_proposal" || p.via === "agent" ? "AI agent" : p.via === "rule" ? "Automatic" : "Person"}</Badge>{" "}
         {p.proposed_by ?? p.submitted_by} {advice ? "suggests a change you would make yourself" : "asks to change"}{obj && <> {link(obj.id, obj.title)}</>}.
       </p>
       {(p.rationale || p.note) && <p className="small muted">Reason: {p.rationale || p.note}</p>}
