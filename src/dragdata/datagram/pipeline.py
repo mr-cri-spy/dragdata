@@ -105,15 +105,17 @@ def _record_ontology_change(conn: Connection, ws: str, change: dict, actor: str 
 
 def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property: str | None,
                        title_property: str | None, properties: list[dict], origin: str,
-                       status: str = "auto_approved", description: str = "") -> str:
+                       status: str = "auto_approved", description: str = "", name: str | None = None) -> str:
+    """Create or extend an object type. ``name`` overrides the display name derived from ``concept``."""
     tid = type_id_for(ws, concept)
+    type_name = name or pascal(concept)
     row = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == tid)).mappings().first()
     if row is None:
         conn.execute(T.object_types.insert().values(
-            id=tid, workspace_id=ws, name=pascal(concept), concept=concept, key_property=key_property,
+            id=tid, workspace_id=ws, name=type_name, concept=concept, key_property=key_property,
             title_property=title_property, description=description, status=status, origin=origin,
             properties=jsonable(properties), version=1, created_at=T.now(), updated_at=T.now()))
-        _record_ontology_change(conn, ws, {"op": "create_object_type", "type": pascal(concept),
+        _record_ontology_change(conn, ws, {"op": "create_object_type", "type": type_name,
                                            "origin": origin, "status": status,
                                            "properties": [p["name"] for p in properties]})
         return tid
@@ -127,6 +129,10 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
             sources = set(existing[p["name"]].get("sources", [])) | set(p.get("sources", []))
             existing[p["name"]] = {**existing[p["name"]], "sources": sorted(sources)}
     values: dict = {"properties": jsonable(list(existing.values())), "updated_at": T.now()}
+    if row["name"] != type_name and row["name"] == pascal(concept):
+        # The type still carries the derived name; a name chosen by an editor is never overwritten.
+        values["name"] = type_name
+        _record_ontology_change(conn, ws, {"op": "rename_type", "type": row["name"], "to": type_name})
     if key_property and not row["key_property"]:
         values["key_property"] = key_property
     if title_property and not row["title_property"]:

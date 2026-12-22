@@ -319,7 +319,13 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - process e
     args = p.parse_args(argv)
     settings = load_settings()
     engine = T.make_engine(settings.database_url)
-    serve(DataGramMCP(engine, args.workspace, settings, args.actor))
+    try:
+        server = DataGramMCP(engine, args.workspace, settings, args.actor)
+    except sa.exc.DBAPIError as exc:
+        # Without DATABASE_URL the settings fall back to an empty local SQLite file.
+        raise SystemExit("Cannot read a DataGram database: set DATABASE_URL to the one the web app uses "
+                         f"({type(exc.orig).__name__})") from None
+    serve(server)
 
 
 if __name__ == "__main__":  # pragma: no cover

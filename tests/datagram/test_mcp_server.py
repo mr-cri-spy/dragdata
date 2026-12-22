@@ -144,3 +144,11 @@ def test_module_runs_as_a_process(dg):
     assert proc.returncode == 0, proc.stderr
     replies = [json.loads(x) for x in proc.stdout.splitlines()]
     assert replies[1]["result"]["tools"]
+
+
+def test_missing_database_gives_a_one_line_error(tmp_path):
+    env = {**os.environ, "DATABASE_URL": f"sqlite:///{tmp_path / 'empty.db'}"}
+    run = subprocess.run([sys.executable, "-m", "dragdata.datagram.mcp_server", "--workspace", "ws_x"],
+                         input="", capture_output=True, text=True, env=env, timeout=60)
+    assert run.returncode == 1
+    assert "set DATABASE_URL" in run.stderr and "Traceback" not in run.stderr
