@@ -36,6 +36,7 @@ from .runtime import Runtime
 from .visibility import guard
 
 PREFIX = "dgat_"
+SIGN_IN_PREFIX = "dgoa_"  # from oauth.py: short-lived, and renewed by the app itself
 MAX_BODY = 256 * 1024
 MAX_ACTIVE = 25
 
@@ -46,34 +47,55 @@ class TokenBody(BaseModel):
     expires_in_days: int = Field(default=30, ge=1, le=365)
 
 
-def create_token(conn, ws: str, user: dict, body: TokenBody) -> dict:
+def check_room(conn, ws: str) -> None:
     t = T.agent_tokens
     active = conn.execute(sa.select(sa.func.count()).select_from(t).where(
         t.c.workspace_id == ws, t.c.revoked_at.is_(None), t.c.expires_at > T.now())).scalar()
     if active >= MAX_ACTIVE:
         raise HTTPException(409, f"This workspace already has {MAX_ACTIVE} active tokens. Revoke one first")
+
+
+def add_grant(conn, ws: str, user: dict, gid: str, name: str, scopes: list, days: int, digest: str, hint: str) -> dict:
+    check_room(conn, ws)
+    row = {"id": gid, "workspace_id": ws, "name": name, "token_hash": digest, "hint": hint,
+           "scopes": sorted({"read", *scopes}), "created_by": user["id"], "created_at": T.now(),
+           "expires_at": T.now() + timedelta(days=days), "calls": 0}
+    conn.execute(T.agent_tokens.insert().values(**row))
+    return row
+
+
+def create_token(conn, ws: str, user: dict, body: TokenBody) -> dict:
     token = PREFIX + secrets.token_urlsafe(32)
-    row = {"id": T.new_id("agt"), "workspace_id": ws, "name": body.name.strip(), "token_hash": token_digest(token),
-           "hint": token[-4:], "scopes": sorted({"read", *body.scopes}), "created_by": user["id"], "created_at": T.now(),
-           "expires_at": T.now() + timedelta(days=body.expires_in_days), "calls": 0}
-    conn.execute(t.insert().values(**row))
+    row = add_grant(conn, ws, user, T.new_id("agt"), body.name.strip(), list(body.scopes), body.expires_in_days,
+                    token_digest(token), token[-4:])
     return {"id": row["id"], "token": token, "scopes": row["scopes"], "expires_at": row["expires_at"]}
 
 
 def authenticate(conn, token: str) -> dict | None:
-    """The token's row, or None. Every condition is checked on every request."""
-    if not token.startswith(PREFIX):
+    """The grant behind a token, or None. Every condition is checked on every request."""
+    if token.startswith(PREFIX):
+        return live_grant(conn, T.agent_tokens.c.token_hash == token_digest(token))
+    if not token.startswith(SIGN_IN_PREFIX):
         return None
+    k = T.oauth_tokens
+    gid = conn.execute(sa.select(k.c.grant_id).where(k.c.token_hash == token_digest(token), k.c.kind == "access",
+                                                     k.c.expires_at > T.now())).scalar()
+    return live_grant(conn, T.agent_tokens.c.id == gid) if gid else None
+
+
+def live_grant(conn, which: sa.ColumnElement[bool]) -> dict | None:
     t, m = T.agent_tokens, T.memberships
     row = conn.execute(sa.select(t).select_from(
         t.join(T.workspaces, T.workspaces.c.id == t.c.workspace_id).join(T.users, T.users.c.id == t.c.created_by)
         .join(m, sa.and_(m.c.workspace_id == t.c.workspace_id, m.c.user_id == t.c.created_by))).where(
-        t.c.token_hash == token_digest(token), t.c.revoked_at.is_(None), t.c.expires_at > T.now(),
+        which, t.c.revoked_at.is_(None), t.c.expires_at > T.now(),
         T.workspaces.c.deleted_at.is_(None), T.users.c.is_active.is_(True), m.c.role == "owner")).mappings().first()
     return dict(row) if row else None
 
 
-def _refuse(status: int, message: str, challenge: str | None = None) -> JSONResponse:
+def _refuse(status: int, message: str, challenge: str | None = None, base: str = "") -> JSONResponse:
+    if challenge is not None and base:  # tells an app where to send the person to sign in
+        challenge += f', resource_metadata="{base}/.well-known/oauth-protected-resource/api/dg/mcp"'
     return JSONResponse(_error(None, -32600, message), status,
                         headers={"www-authenticate": f'Bearer realm="datagram"{challenge}'} if challenge is not None else None)
 
@@ -93,7 +115,7 @@ def answer(rt: Runtime, token: str, raw: bytes, headers: Mapping[str, str]) -> R
     with rt.engine.connect() as conn:
         grant = authenticate(conn, token)
     if grant is None:
-        return _refuse(401, "The token is not valid, has expired or was revoked", ', error="invalid_token"')
+        return _refuse(401, "The token is not valid, has expired or was revoked", ', error="invalid_token"', rt.settings.public_url)
     try:
         msg: Any = json.loads(raw)
     except (ValueError, RecursionError):
@@ -114,7 +136,7 @@ def answer(rt: Runtime, token: str, raw: bytes, headers: Mapping[str, str]) -> R
     can_write = "propose" in grant["scopes"]
     if isinstance(tool, str) and tool in WRITE_TOOLS and not can_write:
         return _refuse(403, "This token can only read. Ask a workspace owner for one that may propose changes",
-                       ', error="insufficient_scope", scope="read propose"')
+                       ', error="insufficient_scope", scope="read propose"', rt.settings.public_url)
     server = DataGramMCP(rt.engine, grant["workspace_id"], rt.settings, actor=f"agent:{grant['name']}",
                          read_only=not can_write)
     result = server.handle(msg)
@@ -147,11 +169,15 @@ def build_agent_router(rt: Runtime) -> APIRouter:
         t = T.agent_tokens
         with owned(ws, user) as conn:
             rows = conn.execute(sa.select(t.c.id, t.c.name, t.c.hint, t.c.scopes, t.c.created_at, t.c.expires_at,
-                                          t.c.revoked_at, t.c.last_used_at, t.c.calls, T.users.c.name.label("created_by"))
+                                          t.c.revoked_at, t.c.last_used_at, t.c.calls, T.users.c.name.label("created_by"),
+                                          sa.select(sa.func.min(T.oauth_tokens.c.client_id)).where(
+                                              T.oauth_tokens.c.grant_id == t.c.id).scalar_subquery().label("client_id"))
                                 .select_from(t.outerjoin(T.users, T.users.c.id == t.c.created_by))
                                 .where(t.c.workspace_id == ws).order_by(t.c.created_at.desc()).limit(100)).mappings().all()
-        return jsonable({"items": [{**r, "status": "revoked" if r["revoked_at"] else
-                                    "expired" if T.aware(r["expires_at"]) <= T.now() else "active"} for r in rows]})
+        base = rt.settings.public_url
+        return jsonable({"sign_in_url": f"{base}/api/dg/mcp" if base else None, "items": [
+            {**r, "signed_in_from": urllib.parse.urlsplit(r["client_id"]).hostname if r["client_id"] else None, "status": "revoked" if r["revoked_at"] else
+             "expired" if T.aware(r["expires_at"]) <= T.now() else "active"} for r in rows]})
 
     @router.post("/workspaces/{ws}/agent-tokens")
     def add_token(ws: str, body: TokenBody, user: dict = Depends(current_user)) -> dict:
@@ -180,7 +206,8 @@ def build_agent_router(rt: Runtime) -> APIRouter:
             return _refuse(403, "Requests from other web pages are not accepted")
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not token.strip():
-            return _refuse(401, "Send an agent token as: Authorization: Bearer <token>", "")
+            return _refuse(401, "Send an agent token as: Authorization: Bearer <token>", ', scope="read propose"' if rt.settings.public_url else "",
+                           rt.settings.public_url)
         if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
             return _refuse(415, "Content-Type must be application/json")
         raw = b""

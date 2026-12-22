@@ -22,6 +22,7 @@ from .api import build_router
 from .cashflow_api import build_cashflow_router
 from .auth import hash_password
 from .config import Settings, load_settings
+from .oauth import build_oauth_router
 from .runtime import Runtime, build_runtime
 
 log = logging.getLogger("datagram")
@@ -62,6 +63,7 @@ def install_datagram(app: FastAPI, settings: Settings | None = None, start_worke
     app.include_router(build_cashflow_router(rt))
     app.include_router(build_actions_router(rt))
     app.include_router(build_agent_router(rt))
+    app.include_router(build_oauth_router(rt))
     app.state.datagram = rt
     csp = spa_csp(settings)
 

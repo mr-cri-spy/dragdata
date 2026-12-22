@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,6 +55,19 @@ class Settings:
     secrets_key: str = field(repr=False, default="")
     metrics_token: str = field(repr=False, default="")
     ai_base_url: str = ""
+    public_url: str = ""
+
+
+def public_url(raw: str) -> str:
+    """The address people use to open DataGram, such as https://datagram.example.com. Empty when unknown."""
+    url = raw.strip().rstrip("/")
+    if not url:
+        return ""
+    u = urllib.parse.urlsplit(url)
+    local = u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")
+    if (u.scheme != "https" and not local) or not u.hostname or url != f"{u.scheme}://{u.netloc}" or "@" in u.netloc:
+        raise ValueError("DATAGRAM_PUBLIC_URL must look like https://datagram.example.com")
+    return url.lower()
 
 
 def load_settings() -> Settings:
@@ -96,4 +110,5 @@ def load_settings() -> Settings:
         secrets_key=os.environ.get("DATAGRAM_SECRETS_KEY", "").strip(),
         metrics_token=os.environ.get("DATAGRAM_METRICS_TOKEN", "").strip(),
         ai_base_url=os.environ.get("DATAGRAM_AI_BASE_URL", "").strip(),
+        public_url=public_url(os.environ.get("DATAGRAM_PUBLIC_URL", "") or os.environ.get("RENDER_EXTERNAL_URL", "")),
     )
