@@ -164,7 +164,7 @@ export function Measures() {
                     <td>{remove(m)}</td></tr>
                 ))}</tbody>
               </table></div></div>}
-            {role === "owner" && rules.length > 0 && <AutomationsPanel ws={ws} rules={rules} interfaces={onto.data?.interfaces ?? []} />}
+            {role === "owner" && <AutomationsPanel ws={ws} rules={rules} interfaces={onto.data?.interfaces ?? []} />}
             {ideas.data && ideas.data.items.length > 0 && <div className="panel">
               <div className="panel-head"><div><h2 className="row"><Sparkles size={15} aria-hidden /> Ideas from your data</h2><p className="small muted">Worked out from your columns and links. No AI model is called and nothing is saved until you add it.</p></div></div>
               <div className="table-wrap"><table className="data" data-testid="ideas"><thead><tr><th>Idea</th><th>Today</th><th>Why</th><th /></tr></thead><tbody>

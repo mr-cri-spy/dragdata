@@ -6,7 +6,7 @@ import { stamp } from "../format";
 import { useOnEvents } from "../state";
 import { ValueInput, human, type ActionType } from "./actions";
 import type { Interface } from "./interfaces";
-import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
+import { Async, Badge, Empty, ErrorBox, Field, Modal, useAction, useApi } from "./ui";
 
 interface Found { problem?: string; matching?: number; asked?: number; withdrawn?: number; held_back?: number; refused?: { reason: string; objects: number }[] }
 interface Automation { id: string; rule: string | null; action: string | null; parameters: Record<string, unknown>; active: boolean; checked_at: string | null; result: Found | null; waiting: number }
@@ -31,6 +31,8 @@ function Define({ ws, rules, actions, interfaces, onDone, onClose }: { ws: strin
       {seen ? <button className="btn primary" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/automations`, body), "Turned on").then((r) => { if (r) { onDone(); onClose(); } })}>Turn it on</button>
         : <button className="btn primary" disabled={busy || !ready} onClick={() => run(() => post<{ matching: number; first: number }>(`/workspaces/${ws}/automations/preview`, body)).then((r) => { if (r) setSeen(r); })}>See what it would do</button>}
     </>}>
+      {/* The count belongs to these choices, so they stay put until it arrives. */}
+      <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0, display: "contents" }}>
       <Field label="When something starts to match"><select className="input" value={ruleName} onChange={(e) => { setRule(e.target.value); setAction(""); reset(); }}>{rules.map((r) => <option key={r.name} value={r.name}>{r.title}</option>)}</select></Field>
       {fits.length === 0 ? <p className="small">No action changes this kind of object yet. Define one on the <Link to={`/w/${ws}/ontology`}>Ontology page</Link>, under Actions.</p>
         : <Field label="Ask for this action"><select className="input" value={actionName} onChange={(e) => { setAction(e.target.value); reset(); }}><option value="">Choose…</option>{fits.map((a) => <option key={a.name} value={a.name}>{a.title}</option>)}</select></Field>}
@@ -40,6 +42,7 @@ function Define({ ws, rules, actions, interfaces, onDone, onClose }: { ws: strin
         return p.type !== "object" ? <Field key={p.name} label={label}><ValueInput p={p} value={values[p.name]} set={set} /></Field>
           : <Field key={p.name} label={`${label}: object ID, the same one every time`}><input className="input mono" value={String(values[p.name] ?? "")} onChange={(e) => set(e.target.value.trim())} /></Field>;
       })}
+      </fieldset>
       {seen ? <p className="small" data-testid="automation-preview">{seen.matching} {seen.matching === 1 ? "object matches" : "objects match"} today{seen.matching > seen.first ? `. The first ${seen.first} go to the review queue, and the rest follow as you decide those` : seen.matching ? ", and will go to the review queue" : ""}.</p>
         : <p className="small muted">Nothing changes by itself. Each request waits in the review queue until a person approves it.</p>}
     </Modal>
@@ -67,10 +70,12 @@ export function AutomationsPanel({ ws, rules, interfaces }: { ws: string; rules:
   const { run, busy } = useAction();
   useOnEvents(state.reload, 3000);
   const act = (work: () => Promise<unknown>, said: string) => run(work, said).then((r) => { if (r) state.reload(); });
+  if (!rules.length && !state.error && !state.data?.items.length) return null;
   return (
     <div className="panel">
       <div className="panel-head"><div><h2>Automatic requests</h2><p className="small muted">When something starts to match a rule, DataGram fills in an action and asks a person to approve it.</p></div>
-        <button className="btn" disabled={!actions.data} onClick={() => setDefining(true)}><Plus size={14} /> New automatic request</button></div>
+        <button className="btn" disabled={!actions.data || !rules.length} onClick={() => setDefining(true)}><Plus size={14} /> New automatic request</button></div>
+      {actions.error && <div style={{ padding: 12 }}><ErrorBox error={actions.error} onRetry={actions.reload} /></div>}
       <Async state={state}>{(d) => d.items.length === 0 ? <Empty title="None yet"><p>For example: when an invoice is overdue, ask to put the customer on hold.</p></Empty> : (
         <div className="table-wrap"><table className="data" data-testid="automations">
           <thead><tr><th>When this matches</th><th>Ask for</th><th>Last check</th><th>Waiting</th><th /></tr></thead>

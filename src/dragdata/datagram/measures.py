@@ -99,8 +99,9 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
 
 
 # --------------------------------------------------------------------------- evaluation
-def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter) -> Iterator[tuple[sa.Row, dict]]:
-    """Each object that meets the conditions, with its properties under the names the definition uses."""
+def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
+              only: str | None = None) -> Iterator[tuple[sa.Row, dict]]:
+    """Each object (or just ``only``) that meets the conditions, with its properties under the names the definition uses."""
     today = T.now().date()
     tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
              for c in d.conditions]
@@ -111,11 +112,12 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
             for end in (T.links.c.source_id, T.links.c.target_id):
                 for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
                         T.links.c.workspace_id == ws, T.links.c.link_type_id == c.link_type_id,
-                        T.links.c.status == "active").group_by(end)):
+                        T.links.c.status == "active", *([end == only] if only else [])).group_by(end)):
                     degree[c.link_type_id][oid] += n
     rows = conn.execute(sa.select(T.objects).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
-        T.objects.c.status == "active").order_by(T.objects.c.title, T.objects.c.id))
+        T.objects.c.status == "active", *([T.objects.c.id == only] if only else [])).order_by(
+        T.objects.c.title, T.objects.c.id))
     for o in rows:
         if o.is_stub:  # only referred to by another record, so its properties are unknown, not empty
             left_out["referenced_only"] += 1

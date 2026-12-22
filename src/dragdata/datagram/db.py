@@ -360,6 +360,7 @@ automations = sa.Table(
     sa.Column("parameters", sa.JSON, nullable=False, default=dict),
     sa.Column("active", sa.Boolean, nullable=False, default=True),
     _ts("next_check_at"), _ts("checked_at", True),
+    _ts("lease_expires_at", True),  # set while a worker is checking it
     sa.Column("result", sa.JSON),  # what the last check found
     sa.Column("created_by", sa.String(40)),
     _ts("created_at"),

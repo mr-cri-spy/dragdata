@@ -14,11 +14,14 @@ anything is turned on.
 - **It asks once.** An object is not asked about again while it keeps matching, whatever the person
   decided. If it stops matching and later matches again, that is a new request.
 - **It takes back stale requests.** If an invoice is paid before anyone decides, the waiting request
-  is marked `withdrawn` and leaves the queue.
+  is marked `withdrawn` and leaves the queue. A request that has stopped being true but is not
+  withdrawn yet cannot be approved: the rule is tried again at that moment.
 - **It cannot flood the queue.** At most 50 requests of one automation wait at a time. The rest
   follow as people decide those.
 - **It sees what a viewer sees.** A rule or action that uses a property hidden from viewers does not
-  run, because a request would give away what the hidden value is.
+  run, because a request would give away what the hidden value is. If you hide a property later,
+  requests from rules that read it disappear for everyone who may not see it, in the queue and in the
+  history of actions.
 - **It says why it did not ask.** If the action's own checks refuse an object, the page shows the
   reason. The object is tried again after it or the action changes.
 
@@ -28,10 +31,10 @@ No model is called. The same data and rule always give the same requests.
 
 After each file or scheduled pull finishes, and every 15 minutes, because a rule such as "due before
 today" can start to match without new data. Edits made by hand are picked up by the 15-minute check
-or by **Check now**. On hosting that sleeps when idle, checks wait until the service wakes.
+or by **Check now**. During a long upload the worker still checks one rule a minute between files. On hosting that sleeps when idle, checks wait until the service wakes.
 
 If the rule is deleted, the action is retired, or a property they use is renamed, the page shows the
-problem. Requests already waiting stay.
+problem. Requests already waiting stay, and can still be approved.
 
 ## API
 

@@ -10,7 +10,7 @@ stops matching first, the waiting request is withdrawn. If it matches again late
 from __future__ import annotations
 
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
@@ -19,9 +19,10 @@ from . import actions as AX
 from . import db as T
 from . import measures as M
 from .pipeline import jsonable
-from .visibility import View
+from .visibility import EVERYTHING, View
 
 EVERY = timedelta(minutes=15)  # rules that compare dates change without new data
+LEASE = timedelta(minutes=10)  # renewed at each request; after a crash another worker may take over
 MAX_WAITING = 50  # per automation, so a wide rule cannot bury the review queue
 MAX_PER_WORKSPACE = 50
 A, H = T.automations, T.automation_matches
@@ -64,6 +65,29 @@ def _matching(conn: Connection, ws: str, d: M.MeasureDefinition, type_id: str) -
     return {o.id: o.version for o, _ in M._matching(conn, ws, d, about, Counter()) if o.object_type_id == type_id}
 
 
+def still_matches(conn: Connection, ws: str, payload: dict, object_id: str) -> bool:
+    """Whether a waiting request is still true. A rule that was deleted or broken cannot say it is not."""
+    row = conn.execute(sa.select(T.measures.c.definition).where(
+        T.measures.c.workspace_id == ws, T.measures.c.id == payload.get("rule_id"))).first()
+    if row is None:
+        return True
+    d = M.MeasureDefinition.model_validate(row.definition)
+    try:
+        about = M._check_references(conn, ws, d, EVERYTHING)
+    except AX.ActionError:
+        return True
+    return any(True for _ in M._matching(conn, ws, d, about, Counter(), object_id))
+
+
+def _reads(conn: Connection, ws: str, d: M.MeasureDefinition) -> list[list[str]]:
+    """The properties a match gives something away about, under each type's own names."""
+    about = M.I.target(conn, ws, d.object_type_id)
+    assert about is not None  # _load checked it
+    names = {c.property for c in d.conditions if c.property}
+    pairs = {(tid, p if m is None else m.get(p)) for tid, m in about.maps.items() for p in names}
+    return sorted([tid, p] for tid, p in pairs if p)
+
+
 def preview(conn: Connection, ws: str, rule: str, action: str, parameters: dict) -> dict:
     """How many objects match today. Raises ``ActionError`` when the pair cannot work."""
     mid, aid = _ids(conn, ws, rule, action)
@@ -97,8 +121,8 @@ def create(conn: Connection, ws: str, rule: str, action: str, parameters: dict, 
 
 
 def wake(conn: Connection, ws: str, automation_id: str | None = None) -> int:
-    """Check soon: after new data, or because a person asked."""
-    q = A.update().where(A.c.workspace_id == ws, A.c.active.is_(True))
+    """Check soon: after new data, or because a person asked. One that is due already keeps its place in line."""
+    q = A.update().where(A.c.workspace_id == ws, A.c.active.is_(True), A.c.next_check_at > T.now())
     if automation_id:
         q = q.where(A.c.id == automation_id)
     return conn.execute(q.values(next_check_at=T.now())).rowcount
@@ -131,27 +155,50 @@ def _withdraw(conn: Connection, run_ids: list[str]) -> int:
     return n
 
 
+class _Lease:
+    """One worker's hold on an automation. Its expiry time also says whose it is."""
+
+    def __init__(self, automation_id: str, until: datetime):
+        self.id, self.until = automation_id, until
+
+    def held(self) -> sa.Update:
+        return A.update().where(A.c.id == self.id, A.c.lease_expires_at == self.until)
+
+    def renew(self, conn: Connection) -> bool:
+        """False once the automation was paused, deleted or taken over."""
+        until = T.now() + LEASE
+        if not conn.execute(self.held().where(A.c.active.is_(True)).values(lease_expires_at=until)).rowcount:
+            return False
+        self.until = until
+        return True
+
+
 def check_one(engine: Engine) -> str | None:
     """Check the automation that is most overdue. Returns its id, or None when none is due."""
     now = T.now()
     with engine.begin() as conn:
+        free = sa.or_(A.c.lease_expires_at.is_(None), A.c.lease_expires_at <= now)
         living = sa.select(T.workspaces.c.id).where(T.workspaces.c.deleted_at.is_(None))
-        a = conn.execute(sa.select(A).where(A.c.active.is_(True), A.c.next_check_at <= now, A.c.workspace_id.in_(living))
+        a = conn.execute(sa.select(A).where(A.c.active.is_(True), A.c.next_check_at <= now, A.c.workspace_id.in_(living), free)
                          .order_by(A.c.next_check_at).limit(1)).mappings().first()
-        # Claimed by moving the next check forward, so two workers never check the same one.
-        if a is None or not conn.execute(A.update().where(A.c.id == a["id"], A.c.next_check_at == a["next_check_at"])
-                                         .values(next_check_at=now + EVERY)).rowcount:
+        # The lease keeps a second worker away even if a person asks for another check meanwhile.
+        if a is None or not conn.execute(A.update().where(A.c.id == a["id"], free).values(
+                next_check_at=now + EVERY, lease_expires_at=now + LEASE)).rowcount:
             return None
+    lease = _Lease(a["id"], now + LEASE)
+    result = None
     try:
-        result = _check(engine, a)
+        result = _check(engine, a, lease)
     except AX.ActionError as exc:
         result = {"problem": str(exc)}
-    with engine.begin() as conn:
-        conn.execute(A.update().where(A.c.id == a["id"]).values(checked_at=T.now(), result=jsonable(result)))
+    finally:
+        with engine.begin() as conn:
+            conn.execute(lease.held().values(lease_expires_at=None, **(
+                {} if result is None else {"checked_at": T.now(), "result": jsonable(result)})))
     return a["id"]
 
 
-def _check(engine: Engine, a) -> dict:
+def _check(engine: Engine, a, lease: _Lease) -> dict:
     ws = a["workspace_id"]
     with engine.begin() as conn:
         d, action, params = _load(conn, ws, a["measure_id"], a["action_type_id"], a["parameters"])
@@ -165,6 +212,7 @@ def _check(engine: Engine, a) -> dict:
             H.join(T.action_runs, T.action_runs.c.id == H.c.run_id)).where(
             H.c.automation_id == a["id"], T.action_runs.c.status == "waiting")).scalar_one()
         view = View.load(conn, ws)
+        origin = {"rule_id": a["measure_id"], "reads": _reads(conn, ws, d)}
 
     def tried(oid: str) -> str:  # a refused object is worth another try only once it or the action has changed
         return f"{found[oid]}:{action.version}"
@@ -180,11 +228,12 @@ def _check(engine: Engine, a) -> dict:
         run_id = problem = None
         # One short transaction each: holding many objects at once could deadlock with a file being loaded.
         with engine.begin() as conn:
-            if not conn.execute(sa.select(A.c.id).where(A.c.id == a["id"], A.c.active.is_(True))).first():
-                break  # paused or deleted meanwhile
+            if not lease.renew(conn):
+                break
             try:
                 run_id = AX.submit(conn, ws, action.name, oid, params, submitted_by=f"Rule: {d.title}", user=None, role=None,
-                                   view=view, note=f"It matches the rule “{d.title}”", via="rule")["id"]
+                                   view=view, note=f"It matches the rule “{d.title}”", via="rule",
+                                   rule=origin)["id"]
                 asked += 1
             except AX.ActionError as exc:
                 problem = str(exc)

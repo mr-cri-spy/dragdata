@@ -53,6 +53,7 @@ class Worker:
         self.started_at = time.time()
         self.processed = 0
         self._next_dates = 0.0
+        self._next_turn = 0.0
 
     # -- lifecycle -------------------------------------------------------
     def start(self) -> None:
@@ -201,9 +202,12 @@ class Worker:
             except Exception:
                 log.error("worker loop error: %s", traceback.format_exc(limit=5))
                 did = None
-            if not did:
+            # Rules and dates run between files too, once a minute, so a long upload cannot hold them up.
+            if not did or time.monotonic() >= self._next_turn:
                 self._dates()
-                if self._rules():
+                ruled = self._rules()
+                self._next_turn = time.monotonic() + 60
+                if did or ruled:
                     continue
                 self._wake.wait(self.poll)
                 self._wake.clear()

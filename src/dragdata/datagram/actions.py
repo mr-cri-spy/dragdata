@@ -468,8 +468,10 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict, su
 
 def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dict, *, submitted_by: str,
            user: dict | None, role: str | None, view: View, note: str = "",
-           idempotency_key: str | None = None, via: str = "agent") -> dict:
-    """Submit an action. ``user`` is None for an agent or a rule (``via``), whose run always waits for approval."""
+           idempotency_key: str | None = None, via: str = "agent", rule: dict | None = None) -> dict:
+    """Submit an action. ``user`` is None for an agent or a rule (``via``), whose run always waits for approval.
+
+    ``rule`` is the ``rule_id`` that asks and the properties it ``reads``; two rules never share a request."""
     via = "app" if user else via
     row = conn.execute(sa.select(T.action_types).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name,
@@ -492,7 +494,10 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
         same += [T.action_runs.c.via == via, T.action_runs.c.status == "waiting", T.action_runs.c.action_name == name,
                  T.action_runs.c.object_id == object_id, T.action_runs.c.submitted_by == submitted_by]
     if idempotency_key or user is None:
-        for seen in conn.execute(sa.select(T.action_runs).where(*same)).mappings():
+        for seen in conn.execute(sa.select(T.action_runs, T.review_tasks.c.payload).select_from(T.action_runs.outerjoin(
+                T.review_tasks, T.review_tasks.c.id == T.action_runs.c.review_task_id)).where(*same)).mappings():
+            if rule and (seen["payload"] or {}).get("rule_id") != rule["rule_id"]:
+                continue
             if (seen["action_name"], seen["object_id"], seen["parameters"]) == (name, object_id, jsonable(params)):
                 return run_view(seen, repeated=True)
             if idempotency_key:
@@ -509,7 +514,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
             fingerprint=f"action:{rid}", created_at=T.now(), payload=jsonable({
                 "run_id": rid, "action": d.name, "title": d.title, "object_id": obj.id, "parameters": params,
                 "edits": [e.model_dump(mode="json", exclude_none=True) for e in d.edits], "submitted_by": submitted_by,
-                "via": via, "note": note})))
+                "via": via, "note": note, **(rule or {})})))
     values = {"id": rid, "workspace_id": ws, "action_type_id": row.id, "action_name": d.name, "action_version": row.version,
               "object_id": obj.id, "parameters": jsonable(params), "status": "waiting" if waits else "applied",
               "submitted_by": submitted_by[:320], "submitted_by_id": user["id"] if user else None,
@@ -541,7 +546,13 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
     obj = _object(conn, ws, run["object_id"])
     params = _clean_parameters(conn, ws, d, run["parameters"])
     _run_checks(d, obj, params)
-    effects = _apply(conn, ws, d, obj, params, run["submitted_by"], user["email"], run["note"])
+    note = run["note"]
+    if run["via"] == "rule":
+        from .automations import still_matches  # it builds on this module
+        if not still_matches(conn, ws, task["payload"], obj.id):
+            raise ActionError("It no longer matches the rule that asked for it, so it cannot be approved", 409)
+        note = ""  # an object's history has no record of what the rule read, so the reason stays on the request
+    effects = _apply(conn, ws, d, obj, params, run["submitted_by"], user["email"], note)
     conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(
         status="applied", effects=jsonable(effects), decided_by=user["id"], decided_at=T.now()))
     W.run_changed(conn, ws, run["id"], "action.applied")
@@ -576,12 +587,13 @@ def run_view(r: Any, repeated: bool = False) -> dict:
 
 def list_runs(conn: Connection, ws: str, view: View, object_id: str | None = None, limit: int = 100) -> list[dict]:
     q = sa.select(T.action_runs, T.objects.c.title.label("object_title"), T.objects.c.object_type_id,
-                  T.action_types.c.definition).select_from(
+                  T.action_types.c.definition, T.review_tasks.c.payload).select_from(
         T.action_runs.outerjoin(T.objects, T.objects.c.id == T.action_runs.c.object_id)
-        .outerjoin(T.action_types, T.action_types.c.id == T.action_runs.c.action_type_id)).where(
+        .outerjoin(T.action_types, T.action_types.c.id == T.action_runs.c.action_type_id)
+        .outerjoin(T.review_tasks, T.review_tasks.c.id == T.action_runs.c.review_task_id)).where(
         T.action_runs.c.workspace_id == ws)
     if object_id:
         q = q.where(T.action_runs.c.object_id == object_id)
     return [{**run_view(r), "object_title": r["object_title"]}
             for r in conn.execute(q.order_by(T.action_runs.c.created_at.desc()).limit(limit)).mappings()
-            if view.allows_run(r["object_type_id"], dict(r), r["definition"])]
+            if view.allows_run(r["object_type_id"], {**r, "reads": (r["payload"] or {}).get("reads")}, r["definition"])]

@@ -169,6 +169,111 @@ def test_new_data_wakes_the_rules(w):
     assert "Flag the customer: Kaveri Mills" in titles
 
 
+def test_what_a_rule_read_stays_hidden_afterwards(w):
+    """The request says the rule held, which gives away the property it reads."""
+    w.add()
+    w.check()
+    w.decide("C1", "approve")
+    viewer, editor = w.member("v@example.com", "viewer"), w.member("e@example.com", "editor")
+    waiting = w.open()[w.ids["C2"]]["id"]
+
+    def seen(client):
+        return ("Big limits" in str(w.get("reviews?status=all", client)), "Big limits" in str(w.get("action-runs", client)))
+    assert seen(viewer) == seen(editor) == (True, True)
+    w.call("PUT", f"ontology/types/{w.type_id}/visibility", {"property": "creditLimit", "visible_to": "owner"})
+    assert seen(viewer) == seen(editor) == (False, False) and seen(w.c) == (True, True)
+    for page in ("", "/timeline", "/lineage"):
+        assert "Big limits" not in str(w.get(f"objects/{w.ids['C1']}{page}", viewer))
+    w.call("POST", f"reviews/{waiting}/resolve", {"decision": "approve"}, 403, editor)
+    run = next(r["id"] for r in w.get("action-runs")["items"] if r["status"] == "applied")
+    w.call("POST", f"action-runs/{run}/undo", {}, 403, editor)
+    assert w.props("C1")["flag"] == "large"
+
+
+def test_a_stale_request_cannot_be_approved(w):
+    w.add()
+    w.check()
+    w.edit("C1", 10)  # and nothing has checked the rule since
+    task = w.open()[w.ids["C1"]]["id"]
+    assert "no longer matches" in w.call("POST", f"reviews/{task}/resolve", {"decision": "approve"}, 409)["detail"]
+    assert "flag" not in w.props("C1") and w.ids["C1"] in w.open()
+    w.call("DELETE", "measures/big_limit")  # a deleted rule cannot say it stopped matching
+    w.decide("C1", "approve")
+    assert w.props("C1")["flag"] == "large"
+
+
+def test_rules_with_the_same_title_do_not_share_a_request(w):
+    w.rule(value=1000, name="lower_limit")
+    w.add()
+    w.add(rule="lower_limit")
+    for _ in range(2):
+        assert AU.check_one(w.engine)
+    of_c1 = [r for r in w.get("reviews")["items"] if r["payload"].get("object_id") == w.ids["C1"]]
+    assert len(of_c1) == 2
+    w.edit("C1", 2000)  # only the lower one still matches
+    with w.engine.begin() as conn:
+        AU.wake(conn, w.ws)
+    for _ in range(2):
+        assert AU.check_one(w.engine)
+    assert w.ids["C1"] in w.open()
+
+
+def test_one_worker_at_a_time(w, monkeypatch):
+    w.add()
+    real, during = AU._check, []
+
+    def slow(engine, a, lease):
+        with engine.begin() as conn:
+            assert AU.wake(conn, w.ws) == 1  # a person asks for a check while this one runs
+        during.append(AU.check_one(engine))
+        return real(engine, a, lease)
+    monkeypatch.setattr(AU, "_check", slow)
+    assert AU.check_one(w.engine) and during == [None]
+    monkeypatch.setattr(AU, "_check", real)
+    assert AU.check_one(w.engine) and AU.check_one(w.engine) is None  # the one asked for meanwhile
+    assert len(w.open()) == 2
+
+
+def test_a_worker_that_lost_its_hold_stops(w, monkeypatch):
+    w.add()
+    real = AU._check
+
+    def overtaken(engine, a, lease):
+        with engine.begin() as conn:
+            conn.execute(AU.A.update().values(lease_expires_at=T.now() + AU.EVERY))
+        return real(engine, a, lease)
+    monkeypatch.setattr(AU, "_check", overtaken)
+    assert AU.check_one(w.engine)
+    item = w.get("automations")["items"][0]
+    assert not w.open() and item["checked_at"] is None
+
+
+def test_a_check_that_crashes_can_be_repeated_at_once(w, monkeypatch):
+    w.add()
+    real = AU._check
+    monkeypatch.setattr(AU, "_check", lambda *a: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        AU.check_one(w.engine)
+    monkeypatch.setattr(AU, "_check", real)
+    assert w.check()["result"]["asked"] == 2
+
+
+def test_rules_run_while_files_keep_coming(w, monkeypatch):
+    w.add()
+    worker, turns = w.dg.rt.worker, []
+    monkeypatch.setattr(worker, "settings", None)
+
+    def busy():
+        turns.append(1)
+        if len(turns) == 5:
+            worker._stop.set()
+        return "job"
+    monkeypatch.setattr(worker, "run_one", busy)
+    worker._run()
+    worker._stop.clear()
+    assert len(turns) == 5 and len(w.open()) == 2
+
+
 def test_the_worker_does_it_by_itself(dg):
     c = Client(dg)
     c.call("PUT", "measures", {"kind": "rule", "name": "big_limit", "title": "Big limits", "object_type_id": c.type_id,
