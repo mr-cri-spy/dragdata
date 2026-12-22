@@ -36,12 +36,12 @@ class Work:
         return r.json()
 
     def add(self, name="Invoices", config=WEB, **kw):
-        return self.call("POST", "sources", {"name": name, "config": config, "secret": "s3cret-token", **kw})["id"]
+        return self.call("POST", "sources", {"name": name, "config": config, "secret": "example-token", **kw})["id"]
 
     def pull(self, answer):
         """One due pull whose source answers with these bytes, or fails with this error."""
         def reader(config, secret, settings):
-            assert secret == "s3cret-token"
+            assert secret == "example-token"
             if isinstance(answer, Exception):
                 raise answer
             return answer, "csv"
