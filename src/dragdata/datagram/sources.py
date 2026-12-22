@@ -407,6 +407,8 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     except Exception as exc:
         log.exception("pull %s failed", row["id"])
         out["message"] = f"Something went wrong ({type(exc).__name__})"
+        if out["status"] in ("loaded", "unchanged"):  # the file itself is safe
+            out["message"] = f"CashFlow could not be updated ({type(exc).__name__}). The next pull tries again"
     if key:
         try:
             store.delete(key)

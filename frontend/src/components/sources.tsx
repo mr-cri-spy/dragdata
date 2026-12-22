@@ -131,11 +131,14 @@ function CashFlowFeed({ ws, source, onClose, onSaved }: { ws: string; source: So
     </>}>
       <p className="small muted">Each good pull then replaces what the last one gave CashFlow, and the checks run again. Records imported by hand stay, unless they have the same ID.</p>
       <Async state={state}>{() => <>
+        {/* The count belongs to these choices, so they stay put until it arrives. */}
+        <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0, display: "contents" }}>
         <Field label="What the rows are"><select className="input" value={chosen?.record_type ?? ""} onChange={(e) => { const t = e.target.value as RecordType; set(t ? { record_type: t, mapping: suggestMappings(columns, FIELDS[t]) } : null); }}>
           <option value="">Choose one</option>{RECORD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select></Field>
         {chosen && <div className="grid-2">{FIELDS[chosen.record_type].map((f) => (
           <Field key={f.key} label={f.label + (f.required ? ", required" : "")}><select className="input" value={chosen.mapping[f.key] ?? ""} onChange={(e) => set({ ...chosen, mapping: { ...chosen.mapping, [f.key]: e.target.value } })}>
             <option value="">Not in this source</option>{columns.map((c) => <option key={c} value={c}>{c}</option>)}</select></Field>))}</div>}
+        </fieldset>
         {fit && <div className="note-box" data-testid="feed-fit">
           <strong>{num(fit.ready)} of {num(fit.total)} rows can be used.</strong>
           {fit.skipped.length > 0 && ` Left out: ${fit.skipped.map((x) => `${num(x.rows)} with ${x.reason}`).join(", ")}.`}

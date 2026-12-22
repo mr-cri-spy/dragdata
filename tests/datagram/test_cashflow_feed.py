@@ -71,6 +71,15 @@ def test_the_same_file_changes_nothing(w):
     assert w.records() == before
 
 
+def test_a_failed_update_is_said_and_tried_again(w, monkeypatch):
+    sid = w.connected(A)
+    with monkeypatch.context() as m:
+        m.setattr(F, "replace", lambda *a: 1 / 0)
+        run = w.again(sid, sheet(A, B))
+    assert "CashFlow could not be updated" in run["message"] and len(w.records()) == 1
+    assert "1 new" in w.again(sid, sheet(A, B))["message"] and len(w.records()) == 2
+
+
 def test_rows_that_cannot_be_read_are_left_out_and_counted(w):
     sid = w.connected(A, B, C)
     run = w.again(sid, sheet(A, B, "A-5,Veda,soon,0,", ",Veda,10,0,", "A-6,Veda,10,0,next week"))
