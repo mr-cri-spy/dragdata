@@ -22,6 +22,7 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from . import measures as M
+from . import search as S
 from .config import Settings
 from .visibility import View
 
@@ -47,15 +48,6 @@ def _match_type(types: dict, word: str) -> dict | None:
     return next((t for t in types.values() if I.singular(t["name"]) == w or t["concept"] == w), None)
 
 
-def _find_objects(conn, ws, term: str, limit: int = 5):
-    like = f"%{term.lower()}%"
-    return conn.execute(sa.select(T.objects).where(
-        T.objects.c.workspace_id == ws, T.objects.c.status == "active",
-        sa.or_(sa.func.lower(T.objects.c.title).like(like), sa.func.lower(T.objects.c.key_value) == term.lower(),
-               sa.func.lower(T.objects.c.key_value).like(like)))
-        .order_by(T.objects.c.is_stub, sa.func.length(T.objects.c.title)).limit(limit)).all()
-
-
 def ask_question(conn, ws: str, question: str, settings: Settings, allow_external: bool, view: View) -> dict:
     types = _types(conn, ws)
     # What a question can name: every type, and every interface as the types behind it.
@@ -73,7 +65,7 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
     if m:
         a_term, b_term = m.group(1).strip(" '\""), m.group(2).strip(" '\"")
         plan.append(f"Find object matching '{a_term}' and object matching '{b_term}'")
-        a, b = _find_objects(conn, ws, a_term, 1), _find_objects(conn, ws, b_term, 1)
+        a, b = (S.find(conn, ws, term, view, 1, values=False) for term in (a_term, b_term))
         if not a or not b:
             result["answer"] = f"No object matches '{a_term if not a else b_term}'."
             return result
@@ -122,7 +114,7 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
     for size in (3, 2, 1):
         for start in range(len(terms) - size + 1):
             phrase = " ".join(terms[start:start + size])
-            found = _find_objects(conn, ws, phrase, 1)
+            found = S.find(conn, ws, phrase, view, 1, values=False)
             if found:
                 anchor = found[0]
                 break

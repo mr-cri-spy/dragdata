@@ -56,7 +56,8 @@ a JSON export and warns against depending on its shape.
   and records how to undo it.
 - **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV of orders that
   link to customers: 10,000 rows in 10 seconds and 50,000 in 54 seconds, so about 1,000 rows a
-  second. The same 10,000 rows took 50 seconds before rows were saved in batches. Free hosting will be slower. Search is a `LIKE` scan, paths load up to 50,000 links into
+  second. The same 10,000 rows took 50 seconds before rows were saved in batches. Free hosting will be slower. Search ranks its
+  results and takes under a second over 50,000 objects, but reads every row. Paths load up to 50,000 links into
   memory, and the graph page stops at 600 nodes.
 
 ## Does the positioning still hold?
@@ -112,7 +113,7 @@ estimates for one developer.
 | 7 | **Property-level visibility** (built) | 9 | Mark properties as restricted and enforce it in one read layer used by the API, search, exports and MCP | 1–2 weeks |
 | 8 | **Interfaces** (built, except as the target of an action) | 2 | Start with one, `Party`, over customers and suppliers | 1 week |
 | 9 | **Scheduled pulls from Postgres and Google Sheets** (built, for shared sheets only) | 10 | Reuse the current ingest path and job table | 2 weeks |
-| 10 | **Faster ingestion** (loading built, search not yet) | 12 | Bulk `COPY` into Postgres and full-text search instead of `LIKE` | 1 week |
+| 10 | **Faster ingestion and search** (built, without a search index) | 12 | Bulk `COPY` into Postgres and full-text search instead of `LIKE` | 1 week |
 
 Items 1 and 2 matter most. They turn DataGram from something people look at into something that
 does work, and every later item is worth more once they exist.

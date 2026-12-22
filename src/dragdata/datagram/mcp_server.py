@@ -37,6 +37,7 @@ from . import graphops as G
 from . import interfaces as I
 from . import measures as M
 from . import semantic_export as SX
+from . import search as S
 from .ai import ask_question
 from .config import Settings, load_settings
 from .pipeline import _h, _open_task, jsonable
@@ -67,7 +68,7 @@ TOOLS: list[dict] = [
      "description": "List the workspace's object types (with properties, keys and object counts) and link types.",
      "inputSchema": _schema({}), "annotations": _RO},
     {"name": "datagram_search", "title": "Search objects",
-     "description": "Find objects whose title, key or property values contain the text. Optionally filter by type name.",
+     "description": "Find objects by words in their title, key or property values, best match first. Every word must match, in any order; put \"double quotes\" around words to keep them together. Optionally filter by type name.",
      "inputSchema": _schema({"query": {**_STR, "minLength": 1, "maxLength": 200},
                              "type": {**_STR, "description": "Object type or interface name, e.g. Customer or Party"},
                              "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, ["query"]),
@@ -187,23 +188,16 @@ class DataGramMCP:
                                 "why": lt["rationale"]} for lt in ltypes.values() if lt["status"] != "rejected"]}
 
     def search(self, a: dict) -> dict:
-        q = str(a["query"]).strip().lower()
-        like = f"%{q}%"
         with self.engine.connect() as conn:
-            types = G._type_map(conn, self.ws)
+            types, within = G._type_map(conn, self.ws), None
             view = View.load(conn, self.ws)
-            stmt = sa.select(T.objects).where(
-                T.objects.c.workspace_id == self.ws, T.objects.c.status == "active",
-                sa.or_(sa.func.lower(T.objects.c.title).like(like), sa.func.lower(T.objects.c.key_value).like(like),
-                       sa.func.lower(sa.cast(T.objects.c.properties, sa.String)).like(like)))
             if a.get("type"):
                 tid = next((t["id"] for t in types.values() if t["name"].lower() == str(a["type"]).lower()), None)
                 shape = None if tid else I.named(conn, self.ws, str(a["type"]))
                 if tid is None and shape is None:
                     raise ToolError(f"Unknown object type {a['type']!r}; call datagram_ontology for the list")
-                stmt = stmt.where(T.objects.c.object_type_id.in_(shape.type_ids if shape else [tid]))
-            stmt, limit = stmt.order_by(T.objects.c.title), int(a.get("limit") or 20)
-            rows = view.hits(conn, stmt, q, limit)
+                within = T.objects.c.object_type_id.in_(shape.type_ids if shape else [tid])
+            rows = S.find(conn, self.ws, str(a["query"]), view, int(a.get("limit") or 20), within=within)
         return {"query": a["query"], "results": [
             {**G.node_view(r, types), "properties": view.props(r.object_type_id, r.properties)} for r in rows]}
 

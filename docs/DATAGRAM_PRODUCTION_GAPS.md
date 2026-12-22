@@ -18,7 +18,7 @@ DataGram on staging is a working demonstration on free infrastructure with synth
 - **Free-tier limits**: Render free spins down after idle time, causing about a one-minute cold start, and has 512 MB RAM. Neon free has compute auto-suspend and storage caps. Production needs paid, always-on tiers and backups with point-in-time recovery.
 - Large files: streaming extraction (today files up to 25 MB are read into memory) and multipart uploads.
 - Graph scale: the explorer view caps at 600 nodes and shortest path loads the workspace graph into NetworkX. Large tenants need server-side graph queries (recursive SQL or a graph store) and pagination.
-- Search is SQL `LIKE`. Production needs full-text search (Postgres `tsvector`) and optionally vector search (pgvector or Qdrant) for semantic queries.
+- Search ranks its results but reads every row of the workspace (`DATAGRAM_SEARCH.md`). Large workspaces need an index (Postgres `pg_trgm`) and optionally vector search (pgvector or Qdrant) for semantic queries.
 - Real migrations (Alembic) instead of `create_all` plus a version row.
 - Observability: structured logs, metrics and traces (Sentry/Grafana are connected to the project but not yet wired in), SLOs and alerting.
 
