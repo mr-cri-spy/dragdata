@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
 
@@ -23,10 +23,13 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _Strict, compare
+from .past import Past, State, TooMuchHistory, end_of
 from .pipeline import _record_ontology_change
 from .visibility import View
 
 MAX_GROUPS = 50
+MAX_POINTS = 31
+MAX_READS = 300_000  # objects read for one trend, about two seconds; a bigger type gets fewer points
 
 
 class Condition(_Strict):
@@ -100,21 +103,24 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
 
 # --------------------------------------------------------------------------- evaluation
 def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
-              only: str | None = None) -> Iterator[tuple[sa.Row, dict]]:
-    """Each object (or just ``only``) that meets the conditions, with its properties under the names the definition uses."""
-    today = T.now().date()
+              only: str | None = None, past: tuple[Past, date] | None = None) -> Iterator[tuple[sa.Row | State, dict]]:
+    """Each object (or just ``only``) that meets the conditions, with its properties under the names the definition uses.
+
+    With ``past``, the objects are those known at the end of that day, and "today" in a condition is that day.
+    """
+    today = past[1] if past else T.now().date()
     tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
              for c in d.conditions]
-    degree: dict[str, Counter] = {}
+    degree: dict[str, Counter] = past[0].degree(end_of(today)) if past else {}
     for c in d.conditions:
-        if c.link_type_id and c.link_type_id not in degree:
+        if not past and c.link_type_id and c.link_type_id not in degree:
             degree[c.link_type_id] = Counter()
             for end in (T.links.c.source_id, T.links.c.target_id):
                 for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
                         T.links.c.workspace_id == ws, T.links.c.link_type_id == c.link_type_id,
                         T.links.c.status == "active", *([end == only] if only else [])).group_by(end)):
                     degree[c.link_type_id][oid] += n
-    rows = conn.execute(sa.select(T.objects).where(
+    rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(T.objects).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else [])).order_by(
         T.objects.c.title, T.objects.c.id))
@@ -148,8 +154,10 @@ def _aggregate(kind: str, values: list) -> int | float | str | None:
     return _plain(min(values) if kind == "min" else max(values))
 
 
-def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0) -> dict:
-    """The current value, how many objects made it up, how many could not be used, and a warning if they mix currencies."""
+def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
+             past: tuple[Past, date] | None = None) -> dict:
+    """The value now, or at the end of the day in ``past``, with how many objects made it up, how many could not
+    be used, and a warning if they mix currencies."""
     types = G._type_map(conn, ws)
     t = I.target(conn, ws, d.object_type_id)
     if t is None:
@@ -159,7 +167,7 @@ def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0) -
     values, currencies, nodes = [], set(), []
     currency = next((p["name"] for p in t.properties
                      if re.fullmatch(r"currency(_?code)?", p["name"], re.I)), None)
-    for o, props in _matching(conn, ws, d, t, left_out):
+    for o, props in _matching(conn, ws, d, t, left_out, past=past):
         v = props.get(d.property) if d.property else o.id
         if d.property:
             if v in (None, ""):
@@ -177,7 +185,7 @@ def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0) -
         if len(nodes) < sample:
             nodes.append({**G.node_view(o, types), "value": props.get(d.property) if d.property else None})
     out: dict = {"value": _aggregate(d.aggregate, values), "objects_used": len(values), "left_out": dict(left_out),
-                 "warning": None, "as_of": T.now().isoformat()}
+                 "warning": None, "as_of": (end_of(past[1]) if past else T.now()).isoformat()}
     if len(currencies) > 1 and d.aggregate in ("sum", "avg", "min", "max") and d.group_by != currency:
         out["warning"] = f"This mixes amounts in {', '.join(sorted(currencies))}. Group by {currency}, or filter to one"
     if d.group_by:
@@ -187,6 +195,95 @@ def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0) -
     if sample:
         out["objects"] = nodes
     return out
+
+
+# --------------------------------------------------------------------------- the past
+class _History:
+    """One measure on earlier days. The definition is today's; the objects, values and links are the ones known then."""
+
+    def __init__(self, conn: Connection, ws: str, d: MeasureDefinition, view: View):
+        self.conn, self.ws, self.d = conn, ws, d
+        t = _check_references(conn, ws, d, view)
+        try:
+            self.past = Past(conn, ws, t.type_ids, {c.link_type_id for c in d.conditions if c.link_type_id})
+        except TooMuchHistory as exc:
+            raise ActionError(str(exc), 413) from exc
+        self.first_day = self.past.first_day
+        # Values from before a rename are stored under the old name, so counting them would show a false drop.
+        used = {p for p in (d.property, d.group_by, *(c.property for c in d.conditions)) if p}
+        self.renamed = self.past.renamed_on({(tid, p if m is None else m.get(p, p)) for tid, m in t.maps.items() for p in used})
+        if self.renamed and (self.first_day is None or self.renamed[1].date() > self.first_day):
+            self.first_day = self.renamed[1].date()
+        else:
+            self.renamed = None
+
+    @property
+    def why(self) -> str:
+        """Why nothing is known before the first day."""
+        if self.renamed:
+            return f"{self.renamed[0]} had another name until then"
+        return "that is when DataGram first learnt of these objects"
+
+    def on(self, day: date, sample: int = 0) -> dict:
+        today = T.now().date()
+        if day > today:
+            raise ActionError("That day has not happened yet")
+        if day == today:
+            return evaluate(self.conn, self.ws, self.d, sample)
+        if self.first_day is None or day < self.first_day:
+            since = f"Nothing is known before {self.first_day}: {self.why}" if self.first_day else "There is no data yet"
+            raise ActionError(since, 404)
+        return evaluate(self.conn, self.ws, self.d, sample, (self.past, day))
+
+
+def _saved(conn: Connection, ws: str, name: str) -> tuple[MeasureDefinition, sa.Row] | None:
+    row = conn.execute(sa.select(T.measures).where(T.measures.c.workspace_id == ws, T.measures.c.name == name)).first()
+    return (MeasureDefinition.model_validate(row.definition), row) if row else None
+
+
+def history(conn: Connection, ws: str, name: str, view: View, days: int = 30) -> dict | None:
+    """The value at the end of up to 31 evenly spaced days, and now. A large type gets fewer days."""
+    found = _saved(conn, ws, name)
+    if found is None:
+        return None
+    d, row = found
+    past = _History(conn, ws, d, view)
+    today = T.now().date()
+    start = max(past.first_day or today, today - timedelta(days=days))
+    most = max(6, min(MAX_POINTS, MAX_READS // max(1, len(past.past.lives)))) - 1
+    step = max(1, -(-(today - start).days // most))
+    asked = [today - timedelta(days=k) for k in range((today - start).days, -1, -1) if k % step == 0]
+    if start < asked[0]:
+        asked = [start, *asked]  # so that the first known day is always there
+    points = []
+    for day in asked:
+        r = past.on(day)
+        points.append({"on": day.isoformat(), "value": r["value"], "objects_used": r["objects_used"],
+                       "left_out": r["left_out"], "warning": r["warning"]})
+    return {"name": d.name, "title": d.title, "kind": d.kind, "version": row.version, "days": days, "points": points,
+            "first_day": past.first_day.isoformat() if past.first_day else None,
+            "note": f"Nothing is known before {past.first_day}: {past.why}" if past.first_day and past.first_day > today - timedelta(days=days) else None}
+
+
+def say_history(h: dict) -> str:
+    """One or two plain sentences for how a measure moved."""
+    known = [p for p in h["points"] if p["value"] is not None]
+    if len(known) < 2:
+        return f"{h['title']}: there is no earlier value to compare with. {h['note'] or 'No past day has a usable value'}."
+    first, last = known[0], known[-1]
+    text = f"{h['title']}: {_shown(first['value'])} on {first['on']}, {_shown(last['value'])} on {last['on']}"
+    a, b = _number(first["value"]), _number(last["value"])
+    if a is not None and b is not None:
+        text += " (no change)" if a == b else f" ({'up' if b > a else 'down'} {_shown(_plain(abs(b - a)))})"
+        top = max(known, key=lambda p: _number(p["value"]) or Decimal(0))
+        if top["value"] not in (first["value"], last["value"]):
+            text += f". The highest was {_shown(top['value'])} on {top['on']}"
+    warning = next((p["warning"] for p in reversed(known) if p["warning"]), None)
+    return text + "." + (f" {warning}." if warning else "") + (f" {h['note']}." if h["note"] else "")
+
+
+def _shown(v: int | float | str | None) -> str:
+    return f"{v:,}" if isinstance(v, (int, float)) else str(v)
 
 
 # --------------------------------------------------------------------------- definitions
@@ -210,7 +307,9 @@ def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View
     return mid
 
 
-def list_measures(conn: Connection, ws: str, view: View, name: str | None = None, sample: int = 0) -> list[dict]:
+def list_measures(conn: Connection, ws: str, view: View, name: str | None = None, sample: int = 0,
+                  day: date | None = None) -> list[dict]:
+    """Each measure with its value now, or at the end of ``day``."""
     m = T.measures
     q = sa.select(m).where(m.c.workspace_id == ws)
     if name:
@@ -223,9 +322,9 @@ def list_measures(conn: Connection, ws: str, view: View, name: str | None = None
         d = MeasureDefinition.model_validate(r["definition"])
         try:  # a property or link type may have been renamed since; say so instead of showing a wrong number
             _check_references(conn, ws, d, view)
-            item["result"] = evaluate(conn, ws, d, sample)
+            item["result"] = _History(conn, ws, d, view).on(day, sample) if day else evaluate(conn, ws, d, sample)
         except ActionError as exc:
-            item["problem"] = str(exc) if exc.status == 403 else f"{exc}. Edit or delete this {d.kind}"
+            item["problem"] = str(exc) if exc.status == 403 or day else f"{exc}. Edit or delete this {d.kind}"
         out.append(item)
     return out
 
@@ -292,7 +391,7 @@ def _bag(text: str) -> set[str]:
         "", "of", "the", "a", "by", "with", "their", "all", "how", "many", "what", "i", "is", "are", "in", "for", "and"}
 
 
-def match_question(conn: Connection, ws: str, question: str, view: View) -> dict | None:
+def match_question(conn: Connection, ws: str, question: str, view: View, day: date | None = None) -> dict | None:
     """The saved measure whose whole title appears in the question. The most specific one wins."""
     asked = _bag(question)
     best: tuple[int, str] | None = None
@@ -301,7 +400,7 @@ def match_question(conn: Connection, ws: str, question: str, view: View) -> dict
         words = _bag(r.title)
         if words and words <= asked and (best is None or len(words) > best[0]):
             best = (len(words), r.name)
-    return list_measures(conn, ws, view, best[1], sample=50)[0] if best else None
+    return list_measures(conn, ws, view, best[1], sample=50, day=day)[0] if best else None
 
 
 def say(m: dict) -> str:
@@ -315,8 +414,7 @@ def say(m: dict) -> str:
     elif r["value"] is None:
         text = f"{m['title']}: no {m['object_type']} object has a usable value."
     else:
-        value = f"{r['value']:,}" if isinstance(r["value"], (int, float)) else r["value"]
-        text = f"{m['title']}: {value}, from {r['objects_used']} {m['object_type']} object(s)."
+        text = f"{m['title']}: {_shown(r['value'])}, from {r['objects_used']} {m['object_type']} object(s)."
     if skipped:
         text += f" {skipped} were left out because their value is missing or not a number."
     return text + (f" {r['warning']}." if r["warning"] else "")

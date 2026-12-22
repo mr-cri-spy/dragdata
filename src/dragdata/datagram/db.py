@@ -223,6 +223,13 @@ objects = sa.Table(
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "object_type_id", "key_value", name="uq_object_identity"))
 
+# When an object that was only referred to first got a row of its own. Objects that always had one are not listed.
+object_described = sa.Table(
+    "graph_object_described", metadata, _id(),
+    sa.Column("object_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    _ts("since"))
+
 object_versions = sa.Table(
     "graph_object_versions", metadata, _id(), _ws(),
     sa.Column("object_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"),

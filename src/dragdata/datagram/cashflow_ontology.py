@@ -273,6 +273,8 @@ class _Nodes:
             self.conn.execute(T.objects.insert(), part)
         for part in _parts(sorted(self.enriched)):
             self.conn.execute(T.objects.update().where(T.objects.c.id.in_(part)).values(is_stub=False, updated_at=T.now()))
+            self.conn.execute(T.object_described.insert(), [
+                {"id": T.new_id("od"), "object_id": x, "since": T.now()} for x in part])
 
 
 def _parts(items: list, size: int = 500) -> list[list]:

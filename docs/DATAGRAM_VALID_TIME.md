@@ -50,7 +50,8 @@ not have been true that day.
 
 ## Limits
 
-- Metrics, rules, search and exports use what is true today.
+- Metrics and rules can show an earlier day, but by when DataGram learnt a value, not by these dates
+  ([details](DATAGRAM_METRICS_AND_RULES.md#the-past)). Search and exports use what is true today.
 - An edit or an action has no start date of its own.
 - The two clocks cannot be combined yet, as in "what did we believe in May about March?".
 - "True on" in the graph changes links. Names and the list of objects are today's.

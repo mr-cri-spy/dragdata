@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.request
+from datetime import date
 
 import sqlalchemy as sa
 
@@ -24,6 +25,7 @@ from . import interfaces as I
 from . import measures as M
 from . import search as S
 from . import valid_time as V
+from .actions import ActionError
 from .config import Settings
 from .profiling import parse_date, tokens
 from .visibility import View
@@ -51,6 +53,7 @@ def _match_type(types: dict, word: str) -> dict | None:
 
 
 _DATE = re.compile(r"\b(?:as of|as on|as at|on|at)\s+(\d{4}-\d{2}-\d{2}|\d{1,2}[\s/-][a-z0-9]+[\s/-]\d{4}|[a-z]+ \d{1,2},? \d{4})")
+_TREND = re.compile(r"\b(trend\w*|history|over time|chang\w+|moved?|grow\w*|grew|gone (?:up|down))\b")
 
 
 def _date_in(q: str) -> tuple[str | None, str]:
@@ -89,11 +92,20 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
             f"No stored path connects {a[0].title} and {b[0].title}."
         return result
 
-    saved = M.match_question(conn, ws, q, view)
+    day, rest = _date_in(ql)
+    saved = M.match_question(conn, ws, rest if day else q, view, date.fromisoformat(day) if day else None)
     if saved:
-        plan.append(f"Evaluate the saved {saved['kind']} '{saved['title']}' (version {saved['version']})")
+        plan.append(f"Evaluate the saved {saved['kind']} '{saved['title']}' (version {saved['version']})"
+                    + (f" with what was known at the end of {day}" if day else ""))
         result["measure"] = saved
-        result["answer"] = M.say(saved)
+        result["answer"] = (f"As known at the end of {day}, " if day and saved["result"] else "") + M.say(saved)
+        if not day and saved["result"] and _TREND.search(ql):
+            plan.append("Evaluate it again for earlier days")
+            try:
+                result["history"] = M.history(conn, ws, saved["name"], view)
+                result["answer"] = M.say_history(result["history"])
+            except ActionError as exc:
+                result["answer"] += f" Its past cannot be shown: {exc}."
         result["nodes"] = (saved["result"] or {}).get("objects", [])
         result["sources"] = _sources(conn, ws, [n["id"] for n in result["nodes"]][:25])
         return result

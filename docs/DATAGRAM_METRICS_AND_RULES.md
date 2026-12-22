@@ -30,6 +30,21 @@ replaced by `days_from_today`, so `{"property": "dueDate", "op": "lt", "days_fro
 "due before today". Dates use the UTC day. The operators are the same as for
 [actions](DATAGRAM_ACTIONS.md).
 
+## The past
+
+Every metric card has a small chart of the last 30 days, 90 days or year. Choose a day on it to see the
+value and the objects behind it on that day. Rules have the same chart when you open them. The ask box
+answers "total open amount on 1 December 2026" and "how has total open amount changed?", and agents get
+both through `datagram_measures`.
+
+A past value is worked out, not stored: today's definition is applied to what DataGram knew at the end
+of that day (UTC). So a new metric has a past at once, and changing a definition changes the whole line.
+
+- "Today" in a condition means the day being shown. "Overdue on 1 December" compares due dates with 1 December.
+- Edits, merges and their undos, deleted files, and links that came and went are all followed.
+- Before DataGram first learnt of the objects there is no value, and the page says so. It never shows a zero there.
+- If a property was renamed, the line starts at the rename, because older values are stored under the older name.
+
 ## API
 
 All paths start with `/api/dg/workspaces/{ws}`.
@@ -38,6 +53,8 @@ All paths start with `/api/dg/workspaces/{ws}`.
 |---|---|---|
 | `GET /measures` | viewer | All metrics and rules with current results |
 | `GET /measures/{name}` | viewer | One, with up to 200 of its objects |
+| `GET /measures/{name}?on=2026-12-01` | viewer | The same, as known at the end of that day |
+| `GET /measures/{name}/history?days=30` | viewer | Its value on up to 31 days, from 2 to 730 days back |
 | `GET /measures/suggestions` | viewer | Ideas worked out from the columns and links |
 | `PUT /measures` | editor | Create one, or a new version of the one with the same `name` |
 | `DELETE /measures/{name}` | editor | Delete one |
@@ -47,9 +64,14 @@ saying so.
 
 ## Limits today
 
-- A metric covers one object type. There are no ratios, formulas or trends over time.
+- A metric covers one object type. There are no ratios or formulas.
 - Results are calculated on each request by reading every object of the type. That suits tens of
   thousands of objects, not millions.
+- The past is what DataGram *knew*, by the day it was told. An old file uploaded today counts from today.
+  What a file says was true on a date is a different question, answered by [valid time](DATAGRAM_VALID_TIME.md).
+- A type with over 10,000 objects gets fewer points on the chart, and over 100,000 stored values none.
+- If a link was removed and later came back, the gap is not shown. The day on which an object that was only
+  mentioned got a row of its own is recorded from this release on; before that it counts as having had one.
 - A rule can ask for an action by itself, with a person's approval ([details](DATAGRAM_AUTOMATIONS.md)). It does not
   send email or chat messages.
 - The six CashFlow checks are still separate Python code.
