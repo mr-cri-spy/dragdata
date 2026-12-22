@@ -37,6 +37,7 @@ from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.engine import Connection, Engine
 
+from . import cashflow_feed as F
 from . import db as T
 from .config import Settings
 from .extract import ExtractionError, extract
@@ -369,12 +370,19 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                             .order_by(r.c.started_at.desc()).limit(1)).mappings().first()
     out: dict = {"status": "failed", "message": "", "rows": None, "columns": [], "file_id": None}
     key = None
+    feed: F.Feed | None = None
+    records: list[dict] = []
     try:
         config, secret = _load(row, settings)
         body, fmt = (reader or read)(config, secret, settings)
         t = _table(body, fmt, settings)
         out |= {"rows": len(t.rows), "columns": t.columns}
         why = None if row["accept_changes"] and t.rows else _suspicious(dict(last) if last else None, t.columns, len(t.rows))
+        with engine.begin() as conn:
+            feed = F.of(conn, row["id"])
+            if feed and not why:
+                records, skipped = F.read_rows(row["id"], f"{row['name']}.{fmt}", feed, t.columns, t.rows, t.locations)
+                why = None if row["accept_changes"] and records else F.suspicious(conn, row["workspace_id"], row["id"], records, skipped)
         if why:
             out |= {"status": "held", "message": why}
         else:
@@ -387,7 +395,14 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             out |= {"status": state, "message": message, "file_id": fid if state == "loaded" else None}
             if state == "loaded":
                 key = None
-    except (SourceError, WebhookError) as exc:
+            if feed:  # also when the file is the same: the last try may have stopped halfway
+                with engine.begin() as conn:
+                    same = F.of(conn, row["id"]) == feed  # unless an owner changed or stopped it meanwhile
+                    did = F.replace(conn, row["workspace_id"], row["id"], f"{row['name']}.{fmt}", records) if same else ""
+                if skipped and did:
+                    did += f". Left out: {F.reasons(skipped)}"
+                out["message"] = f"{message}. {did}" if message else did
+    except (SourceError, WebhookError, F.FeedError) as exc:
         out["message"] = str(exc)
     except Exception as exc:
         log.exception("pull %s failed", row["id"])
@@ -447,15 +462,29 @@ def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fm
     return "loaded", ""
 
 
+def last_pull(conn: Connection, store: ObjectStore, settings: Settings, ws: str, source_id: str):
+    """The table of the last good pull, and the file's name. Read from storage, not from the source."""
+    f, r = T.files, T.source_runs
+    row = conn.execute(sa.select(f.c.storage_key, f.c.format, f.c.filename).select_from(r.join(f, f.c.id == r.c.file_id)).where(
+        r.c.workspace_id == ws, r.c.source_id == source_id, r.c.status == "loaded", f.c.deleted_at.is_(None))
+        .order_by(r.c.started_at.desc()).limit(1)).first()
+    if row is None:
+        raise SourceError("Pull this source once first")
+    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings)
+
+
 def overview(conn: Connection, ws: str) -> list[dict]:
     """Every source with its recent pulls. The password is never part of it."""
     s, r = T.data_sources, T.source_runs
     rows = conn.execute(sa.select(s).where(s.c.workspace_id == ws).order_by(s.c.created_at)).mappings().all()
+    feeds = {f.source_id: f for f in conn.execute(sa.select(T.cashflow_feeds).where(T.cashflow_feeds.c.workspace_id == ws))}
     out = []
     for x in rows:
+        feed = feeds.get(x["id"])
         runs = conn.execute(sa.select(r).where(r.c.source_id == x["id"]).order_by(r.c.started_at.desc()).limit(10)).mappings().all()
         config = {k: v for k, v in x["config"].items() if k != "ca_certificate"}
         out.append({"id": x["id"], "name": x["name"], "config": config, "every": x["every"], "next_run_at": x["next_run_at"],
+                    "cashflow": {"record_type": feed.record_type, "mapping": feed.mapping} if feed else None,
                     "stopped": x["failures"] >= STOP_AFTER_FAILURES,
                     "runs": [{k: v for k, v in dict(u).items() if k not in ("workspace_id", "source_id")} for u in runs]})
     return json.loads(json.dumps(jsonable(out)))

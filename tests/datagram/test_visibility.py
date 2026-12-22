@@ -9,6 +9,7 @@ import pytest
 import sqlalchemy as sa
 
 from dragdata.datagram import db as T
+from dragdata.datagram import sources as S
 from dragdata.datagram.mcp_server import TOOLS, DataGramMCP
 from dragdata.datagram.pipeline import type_id_for
 from dragdata.datagram.visibility import CLEARED
@@ -29,6 +30,10 @@ class Seeded(Client):
         self.dg, self.c, self.ws = dg, dg.client, dg.workspace()
         for name, data in (("customers.csv", FIRST), ("update.csv", SECOND), ("orders.csv", ORDERS)):
             dg.upload(self.ws, [(name, data)])
+        self.source = self.call("POST", "sources", {"name": "Orders", "config": {
+            "kind": "web", "url": "https://files.example.com/orders.csv"}})["id"]
+        S.pull_one(dg.rt.engine, dg.rt.store, dg.settings, lambda *_: (ORDERS, "csv"))
+        dg.drain()
         items = [o for o in self.get("objects?size=50")["items"] if o["type"] == "Customer"]
         self.ids = {o["key"].upper(): o["id"] for o in items}
         self.type_id = items[0]["type_id"]
@@ -50,7 +55,7 @@ class Seeded(Client):
         """GET every workspace route with every real id. Returns {url: (status, text)}."""
         ids = {"fid": [f["id"] for f in self.get("files")["items"]],
                "did": [d["id"] for d in self.get("datasets")["items"]],
-               "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"],
+               "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"], "sid": [self.source],
                "case_id": [c["id"] for c in self.get("cashflow/exceptions")["items"]]}
         out = {}
         for path, methods in self.dg.app.openapi()["paths"].items():
@@ -89,7 +94,7 @@ def test_no_route_shows_a_hidden_value(s):
     viewer = s.member("viewer@example.com", "viewer")
     owner_sees = _leaks(s.everything(s.c))
     # The attempt means something only if the values are there to be found.
-    assert {u.split("/")[0].split("?")[0] for u in owner_sees} >= {"objects", "datasets", "reviews", "search", "action-runs",
+    assert {u.split("/")[0].split("?")[0] for u in owner_sees} >= {"objects", "datasets", "reviews", "search", "action-runs", "sources",
                                                                   "measures", "graph", "ontology"}
     seen = s.everything(viewer)
     assert _leaks(seen) == []

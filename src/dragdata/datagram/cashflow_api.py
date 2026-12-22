@@ -12,8 +12,9 @@ from pydantic import BaseModel, Field
 from . import db as T
 from .auth import require_csrf, require_role, user_from_request
 from . import cashflow_checks as C
+from . import cashflow_feed as F
 from .cashflow import sample_records
-from .cashflow_ontology import project_cashflow_ontology
+from .cashflow_ontology import sync
 from .cashflow_settings import Checks
 from .extract import ExtractionError, detect_format, extract
 from .pipeline import jsonable
@@ -58,14 +59,6 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
 
     def guard(conn, ws: str, user: dict, minimum: str = "viewer") -> str:
         return require_role(conn, ws, user, minimum)
-
-    def sync_ontology(conn, ws: str) -> dict:
-        records = conn.execute(sa.select(T.cashflow_records).where(
-            T.cashflow_records.c.workspace_id == ws)).mappings().all()
-        exceptions = conn.execute(sa.select(T.cashflow_exceptions).where(
-            T.cashflow_exceptions.c.workspace_id == ws)).mappings().all()
-        return project_cashflow_ontology(conn, ws, [dict(row) for row in records],
-                                         [dict(row) for row in exceptions])
 
     @router.get("/workspaces/{ws}/cashflow/summary")
     def summary(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -216,38 +209,19 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
 
     @router.post("/workspaces/{ws}/cashflow/records/import")
     def import_records(ws: str, body: CashFlowImportBody, user: dict = Depends(current_user)) -> dict:
-        inserted = 0
-        updated = 0
         for record_input in body.records:
             if not record_input.external_id.strip() or not record_input.source_file.strip():
                 raise HTTPException(422, "Record IDs and source filenames cannot be blank")
 
         with rt.engine.begin() as conn:
             guard(conn, ws, user, "editor")
-            for record_input in body.records:
-                external_id = record_input.external_id.strip()
-                source_file = record_input.source_file.strip()
-                existing = conn.execute(sa.select(T.cashflow_records.c.id).where(
-                    T.cashflow_records.c.workspace_id == ws,
-                    T.cashflow_records.c.record_type == record_input.record_type,
-                    T.cashflow_records.c.external_id == external_id)).scalar()
-                values = {
-                    "source_file": source_file,
-                    "origin": record_input.origin,
-                    "attributes": record_input.attributes,
-                }
-                if existing:
-                    conn.execute(T.cashflow_records.update().where(
-                        T.cashflow_records.c.id == existing).values(**values))
-                    updated += 1
-                else:
-                    conn.execute(T.cashflow_records.insert().values(
-                        id=T.new_id("cfr"), workspace_id=ws, record_type=record_input.record_type,
-                        external_id=external_id, created_at=T.now(), **values))
-                    inserted += 1
-
+            C.lock(conn, ws)
+            inserted, _, _ = F.save_records(conn, ws, [{
+                "record_type": r.record_type, "external_id": r.external_id.strip(), "source_file": r.source_file.strip(),
+                "origin": r.origin, "attributes": jsonable(r.attributes)} for r in body.records])
+            updated = len(body.records) - inserted
             changed = C.reanalyse(conn, ws)
-            ontology_projection = sync_ontology(conn, ws)
+            ontology_projection = sync(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.records_imported",
                 target="cashflow", detail={"inserted": inserted, "updated": updated,
@@ -286,7 +260,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                 added += 1
 
             changed = C.reanalyse(conn, ws)
-            ontology_projection = sync_ontology(conn, ws)
+            ontology_projection = sync(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.demo_loaded",
                 target="cashflow", detail={"records_added": added, **changed,
@@ -326,7 +300,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
             except C.StaleVersion as exc:
                 raise HTTPException(409, str(exc)) from exc
             changed = C.reanalyse(conn, ws)
-            sync_ontology(conn, ws)
+            sync(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.checks_saved", target="cashflow",
                 detail=changed, created_at=T.now()))
@@ -382,7 +356,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
     def rebuild_ontology(ws: str, user: dict = Depends(current_user)) -> dict:
         with rt.engine.begin() as conn:
             guard(conn, ws, user, "editor")
-            projection = sync_ontology(conn, ws)
+            projection = sync(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.ontology_rebuilt",
                 target="cashflow", detail={"ontology_projection": projection}, created_at=T.now()))
@@ -420,7 +394,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                 id=T.new_id("cfe"), workspace_id=ws, exception_id=case_id, actor_id=user["id"],
                 action=body.action, note=body.note.strip(),
                 detail={"from": current, "to": target}, created_at=now))
-            ontology_projection = sync_ontology(conn, ws)
+            ontology_projection = sync(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.case_transition", target=case_id,
                 detail={"action": body.action, "from": current, "to": target,

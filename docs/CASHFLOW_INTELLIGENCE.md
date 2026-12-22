@@ -74,6 +74,11 @@ Use **CashFlow → Explore ontology graph** to inspect the connected network, **
 
 This is a semantic projection of the reviewed import, not a claim that the source file itself has been independently verified. A Tally receipt allocation is not proof of bank settlement; a POD reference is not the POD document; and an exception remains a review candidate until a person resolves it with adequate evidence. The projection preserves source values and links but does not infer currency when the import does not provide it.
 
+## Dates and amounts
+
+Dates are read as `2026-12-25`, `25/12/2026`, `25-12-2026`, `25-Dec-2026` and similar. 03/04/2026 is 3 April.
+Amounts can have a currency sign, `Rs.`, and commas in the Indian or the international style.
+
 ## Explainable priority score
 
 The score is a deterministic 0–100 triage score. These are the default values:
@@ -102,7 +107,9 @@ How each check reads and matches the records is still fixed code. New kinds of c
 
 ## Cases that are no longer true
 
-Each import, and each change to the checks, runs all checks again. If an open or in-review case is no
+Each import, each [scheduled pull](DATAGRAM_SOURCES.md#keeping-cashflow-up-to-date) and each change to the
+checks runs all checks again. They also run once a day, so an invoice that passes its due date becomes a case
+without a new file. If an open or in-review case is no
 longer found, for example because the invoice has been paid, it becomes **Cleared** and leaves the open
 total. If it is found again it reopens as the same case. Resolved and dismissed cases stay as a person
 left them. The case history shows each of these steps.
@@ -132,7 +139,7 @@ viewers, sending is refused, because the message would reveal it.
 
 ## Explicit limitations
 
-- The demo loader creates synthetic data only. TallyPrime support in this slice is file-based XML export import, not a live connector. No live Tally gateway, Zoho Books, SAP, Oracle, bank, GST portal, email or WhatsApp connector is included.
+- The demo loader creates synthetic data only. TallyPrime support in this slice is file-based XML export import, not a live connector. A PostgreSQL table, a Google Sheet or a file on the web can be read on a schedule. No live Tally gateway, Zoho Books, SAP, Oracle, bank, GST portal, email or WhatsApp connector is included.
 - CSV/Excel imports map one selected table or worksheet to one record type. Tally XML exports may produce separate invoice, order and receipt tables; review and import each table separately. After confirmation, the ontology projection joins those records across imports through exact order, PO, invoice-number, customer and receipt references. Ambiguous references remain unresolved rather than being auto-merged.
 - The guided mapper does not infer accounting semantics from arbitrary column names with certainty. Review all suggested mappings and preview values before import. Tally XML mapping recognises standard voucher type labels and common party-ledger and bill-allocation structures; unusual TDL/custom XML shapes may need a dedicated adapter. Files over the configured file-size limit or 5,000 rows per table are refused by the preview path.
 - The importer retains source filename and sheet/row or voucher-row location in CashFlow records and projects that provenance into DataGram Core object lineage. The original uploaded binary is not yet copied into DataGram Core's file-asset evidence store.

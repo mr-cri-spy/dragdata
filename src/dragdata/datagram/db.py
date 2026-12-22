@@ -460,6 +460,22 @@ source_runs = sa.Table(
     sa.Column("file_id", sa.String(40)),
     _ts("started_at"), _ts("finished_at"))
 
+# What the rows of a source are to CashFlow. Each pull then replaces the records of the one before it.
+cashflow_feeds = sa.Table(
+    "cashflow_feeds", metadata,
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("record_type", sa.String(30), nullable=False),
+    sa.Column("mapping", sa.JSON, nullable=False),  # CashFlow field -> column of the source
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
+    _ts("created_at"))
+
+# The last day the CashFlow checks ran because a day passed.
+cashflow_days = sa.Table(
+    "cashflow_days", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("checked_on", sa.String(10), nullable=False))
+
 audit_events = sa.Table(
     "audit_events", metadata,
     sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),

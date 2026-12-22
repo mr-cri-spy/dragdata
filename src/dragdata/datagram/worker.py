@@ -25,6 +25,7 @@ from sqlalchemy.engine import Engine
 
 from . import automations as AU
 from . import db as T
+from .cashflow_feed import check_day
 from .config import Settings
 from .pipeline import ACTIVE_STATES, emit, process_job
 from .sources import pull_one
@@ -169,6 +170,10 @@ class Worker:
         except Exception:
             log.error("dated rows error: %s", traceback.format_exc(limit=5))
             more = None
+        try:
+            more = check_day(self.engine) or more
+        except Exception:
+            log.error("daily CashFlow check error: %s", traceback.format_exc(limit=5))
         self._next_dates = time.monotonic() + (0 if more else 300)
 
     def _rules(self) -> str | None:

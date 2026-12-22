@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
-import { del, patch, post } from "../api";
+import { del, patch, post, put } from "../api";
 import { num, stamp } from "../format";
+import { FIELDS, RECORD_TYPES, suggestMappings, type RecordType } from "../pages/CashFlowImportWizard";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
 type Every = "hour" | "day" | "week" | null;
 interface Run { id: string; status: "loaded" | "unchanged" | "held" | "failed"; message: string; rows: number | null; started_at: string }
-interface Source { id: string; name: string; config: { kind: "postgres" | "web"; host?: string; schema?: string; table?: string; url?: string }; every: Every; next_run_at: string | null; stopped: boolean; runs: Run[] }
+interface Source { id: string; name: string; config: { kind: "postgres" | "web"; host?: string; schema?: string; table?: string; url?: string }; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; runs: Run[] }
+interface Feed { record_type: RecordType; mapping: Record<string, string> }
 interface Seen { tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
 const EVERY: [string, string][] = [["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
 const TONE = { loaded: "ok", unchanged: "", held: "warn", failed: "bad" } as const;
@@ -15,6 +17,7 @@ const TONE = { loaded: "ok", unchanged: "", held: "warn", failed: "bad" } as con
 export function SourcesPanel({ ws }: { ws: string }) {
   const state = useApi<{ items: Source[] }>(`/workspaces/${ws}/sources`, [ws]);
   const [adding, setAdding] = useState(false);
+  const [feeding, setFeeding] = useState<Source | null>(null);
   const { run, busy } = useAction();
   const pull = (s: Source, accept: boolean) => run(() => post(`/workspaces/${ws}/sources/${s.id}/pull`, { accept_changes: accept }), "Pull started. Refresh in a few seconds to see the result.").then(state.reload);
   return (
@@ -31,7 +34,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
               const last = s.runs[0];
               return (
                 <tr key={s.id}>
-                  <td style={{ fontWeight: 500 }}>{s.name}</td>
+                  <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}</td>
                   <td className="mono xs">{s.config.kind === "postgres" ? `${s.config.host} ${s.config.schema}.${s.config.table}` : new URL(s.config.url ?? "https://x").hostname}</td>
                   <td><select className="input" aria-label={`Schedule of ${s.name}`} value={s.every ?? ""} disabled={busy} onChange={(e) => run(() => patch(`/workspaces/${ws}/sources/${s.id}`, { every: e.target.value || null }), "Schedule saved").then(state.reload)}>{EVERY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                     {s.stopped && <div className="xs" style={{ color: "var(--bad)" }}>Stopped after 5 failures in a row</div>}</td>
@@ -39,6 +42,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
                   <td><span className="row">
                     {last?.status === "held" && last.rows !== 0 && <button className="btn sm" disabled={busy} onClick={() => pull(s, true)}>Load it anyway</button>}
                     <button className="btn sm" disabled={busy} onClick={() => pull(s, false)}><RefreshCw size={13} /> Pull now</button>
+                    {s.runs.some((r) => r.rows) && <button className="btn sm" disabled={busy} onClick={() => setFeeding(s)}>CashFlow</button>}
                     <button className="btn sm ghost icon" aria-label={`Delete ${s.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/sources/${s.id}`), "Source deleted. What it loaded stays.").then(state.reload)}><Trash2 size={13} /></button>
                   </span></td>
                 </tr>
@@ -47,6 +51,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
           </table></div>
         )}
       </Async>
+      {feeding && <CashFlowFeed ws={ws} source={feeding} onClose={() => setFeeding(null)} onSaved={() => { setFeeding(null); state.reload(); }} />}
       {adding && <Add ws={ws} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); state.reload(); }} />}
     </div>
   );
@@ -100,6 +105,47 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
         <div className="grid-2"><Field label="What the rows are, such as Invoices"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
           <Field label="Schedule"><select className="input" value={f.every} onChange={(e) => setF({ ...f, every: e.target.value })}>{EVERY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field></div>
       </>}
+    </Modal>
+  );
+}
+
+interface Fit { total: number; ready: number; skipped: { reason: string; rows: number }[]; others: number }
+
+/** Say once what the rows are and which column is which. Every later pull then updates CashFlow by itself. */
+function CashFlowFeed({ ws, source, onClose, onSaved }: { ws: string; source: Source; onClose: () => void; onSaved: () => void }) {
+  const base = `/workspaces/${ws}/sources/${source.id}/cashflow`;
+  const state = useApi<{ columns: string[]; total: number }>(base, [ws, source.id]);
+  const [chosen, setChosen] = useState<Feed | null>(source.cashflow);
+  const [fit, setFit] = useState<Fit | null>(null);
+  const [remove, setRemove] = useState(false);
+  const { run, busy } = useAction();
+  const columns = state.data?.columns ?? [];
+  const set = (f: Feed | null) => { setChosen(f); setFit(null); };
+  const missing = chosen ? FIELDS[chosen.record_type].filter((f) => f.required && !chosen.mapping[f.key]) : [];
+  const done = (r: { message: string } | undefined) => { if (r) onSaved(); };
+  return (
+    <Modal title={`Use ${source.name} in CashFlow`} wide onClose={onClose} footer={<>
+      <button className="btn" onClick={onClose}>Cancel</button>
+      <button className="btn" disabled={busy || !chosen || missing.length > 0} onClick={() => run(() => post<Fit>(`${base}/preview`, chosen)).then((r) => { if (r) setFit(r); })}>Check</button>
+      <button className="btn primary" disabled={busy || !chosen || !fit?.ready} onClick={() => run(() => put<{ message: string }>(base, chosen), "Saved. CashFlow now follows this source.").then(done)}>Save</button>
+    </>}>
+      <p className="small muted">Each good pull then replaces what the last one gave CashFlow, and the checks run again. Records imported by hand stay, unless they have the same ID.</p>
+      <Async state={state}>{() => <>
+        <Field label="What the rows are"><select className="input" value={chosen?.record_type ?? ""} onChange={(e) => { const t = e.target.value as RecordType; set(t ? { record_type: t, mapping: suggestMappings(columns, FIELDS[t]) } : null); }}>
+          <option value="">Choose one</option>{RECORD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select></Field>
+        {chosen && <div className="grid-2">{FIELDS[chosen.record_type].map((f) => (
+          <Field key={f.key} label={f.label + (f.required ? ", required" : "")}><select className="input" value={chosen.mapping[f.key] ?? ""} onChange={(e) => set({ ...chosen, mapping: { ...chosen.mapping, [f.key]: e.target.value } })}>
+            <option value="">Not in this source</option>{columns.map((c) => <option key={c} value={c}>{c}</option>)}</select></Field>))}</div>}
+        {fit && <div className="note-box" data-testid="feed-fit">
+          <strong>{num(fit.ready)} of {num(fit.total)} rows can be used.</strong>
+          {fit.skipped.length > 0 && ` Left out: ${fit.skipped.map((x) => `${num(x.rows)} with ${x.reason}`).join(", ")}.`}
+          {fit.others > 0 && ` CashFlow already has ${num(fit.others)} records of this kind from elsewhere. If they are the same documents, they may show up as duplicates.`}
+        </div>}
+        {source.cashflow && <div className="row wrap" style={{ marginTop: 12 }}>
+          <button className="btn" disabled={busy} onClick={() => run(() => del<{ message: string }>(`${base}?remove_records=${remove}`), "CashFlow no longer uses this source").then(done)}>Stop using it in CashFlow</button>
+          <label className="check small"><input type="checkbox" checked={remove} onChange={(e) => setRemove(e.target.checked)} /> Also take its records out of CashFlow</label>
+        </div>}
+      </>}</Async>
     </Modal>
   );
 }

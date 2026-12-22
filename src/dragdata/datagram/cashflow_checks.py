@@ -34,14 +34,14 @@ def current(conn: Connection, ws: str) -> tuple[int, Checks]:
     return (row.version, Checks.model_validate(row.definition)) if row else (0, Checks())
 
 
-def _lock(conn: Connection, ws: str) -> None:
+def lock(conn: Connection, ws: str) -> None:
     """One change to a workspace's cases at a time (a no-op on SQLite, which has one writer anyway)."""
     conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == ws).with_for_update())
 
 
 def save(conn: Connection, ws: str, checks: Checks, based_on: int, user: dict) -> int:
     """Store ``checks`` as the next version. Earlier versions are kept."""
-    _lock(conn, ws)
+    lock(conn, ws)
     version, before = current(conn, ws)
     if version != based_on:
         raise StaleVersion("Someone else changed the checks. Reload and try again")
@@ -80,7 +80,7 @@ def reanalyse(conn: Connection, ws: str) -> dict:
     found, for example because the invoice has since been paid, becomes ``cleared``. If it is found
     again later it opens again. Both are written to the case's history.
     """
-    _lock(conn, ws)
+    lock(conn, ws)
     version, checks = current(conn, ws)
     found, known = _found(conn, ws, checks)
     x, now = T.cashflow_exceptions, T.now()
@@ -92,6 +92,7 @@ def reanalyse(conn: Connection, ws: str) -> dict:
                        "action": action, "note": "", "detail": {"from": was, "to": to, "checks_version": version},
                        "created_at": now})
 
+    updates: list[dict] = []
     reopened = cleared = 0
     for fingerprint, case in found.items():
         old = known.get(fingerprint)
@@ -104,12 +105,14 @@ def reanalyse(conn: Connection, ws: str) -> dict:
             values["status"] = "open"
             log(old["id"], "found_again", "cleared", "open")
             reopened += 1
-        conn.execute(x.update().where(x.c.id == old["id"]).values(**values))
+        updates.append({"b_id": old["id"], "status": old["status"], **values})
     for fingerprint, old in known.items():
         if old["status"] in ACTIVE and fingerprint not in found:
             conn.execute(x.update().where(x.c.id == old["id"]).values(status="cleared", updated_at=now))
             log(old["id"], "cleared", old["status"], "cleared")
             cleared += 1
+    if updates:
+        conn.execute(x.update().where(x.c.id == sa.bindparam("b_id")), updates)
     if new:
         conn.execute(x.insert(), new)
     if events:

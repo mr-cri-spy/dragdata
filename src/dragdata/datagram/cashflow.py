@@ -6,28 +6,49 @@ records, carries source-document evidence, and exposes the scoring factors used 
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .cashflow_settings import Checks
+from .profiling import parse_date
+
+_CURRENCY = re.compile(r"^(?:rs\.?|inr|usd|eur|gbp|[₹$€£])\s*|\s*(?:inr|usd|eur|gbp|[₹$€£])$", re.I)
+
 
 def _day(value: Any) -> date | None:
+    """A date as spreadsheets and Tally write it. 03/04/2026 is 3 April, as elsewhere in DataGram."""
+    if isinstance(value, datetime):
+        return value.date()
     if isinstance(value, date):
         return value
-    if not value:
-        return None
+    found = parse_date(value)
     try:
-        return date.fromisoformat(str(value)[:10])
-    except (TypeError, ValueError):
+        return date.fromisoformat((found or str(value or ""))[:10])
+    except ValueError:
         return None
+
+
+def amount(value: Any) -> Decimal | None:
+    """A sum of money, or None if it cannot be read. Takes 4,85,000 and 485,000, a currency sign and (500)."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    negative = text.startswith("(") and text.endswith(")")
+    text = _CURRENCY.sub("", text[1:-1] if negative else text).replace(",", "").strip()
+    try:
+        found = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not found.is_finite():
+        return None
+    return -found if negative else found
 
 
 def _number(value: Any) -> float:
-    try:
-        return max(0.0, float(str(value or 0).replace(",", "").replace("₹", "").strip()))
-    except (TypeError, ValueError):
-        return 0.0
+    return max(0.0, float(amount(value) or 0))
 
 
 def _age(start: Any, as_of: date) -> int:
