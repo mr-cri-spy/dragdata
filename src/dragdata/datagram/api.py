@@ -353,6 +353,8 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
             keys = list(conn.execute(sa.select(T.files.c.storage_key).where(T.files.c.workspace_id == ws)).scalars())
+            conn.execute(T.source_runs.delete().where(T.source_runs.c.workspace_id == ws))
+            conn.execute(T.data_sources.delete().where(T.data_sources.c.workspace_id == ws))  # and their passwords
             conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(deleted_at=T.now()))
             audit(conn, ws, user, "workspace.deleted", ws, {"files": len(keys)})
         for k in keys:

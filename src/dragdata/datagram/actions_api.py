@@ -13,6 +13,7 @@ from . import actions as AX
 from . import db as T
 from . import interfaces as I
 from . import measures as M
+from . import sources as S
 from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
 from .pipeline import jsonable
@@ -33,6 +34,24 @@ class WebhookBody(BaseModel):
     events: list[Literal["action.applied", "action.undone", "cashflow.follow_up"]] = Field(min_length=1, max_length=3)
 
 
+class LookBody(BaseModel):
+    config: S.Config
+    secret: str = Field(default="", max_length=4000, pattern=r"^[^\x00-\x1f]*$")
+
+
+class SourceBody(LookBody):
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9 _-]*$")
+    every: Literal["hour", "day", "week"] | None = "day"
+
+
+class ScheduleBody(BaseModel):
+    every: Literal["hour", "day", "week"] | None
+
+
+class PullBody(BaseModel):
+    accept_changes: bool = False
+
+
 def build_actions_router(rt: Runtime) -> APIRouter:
     router = APIRouter(prefix="/api/dg", tags=["DataGram actions"], dependencies=[Depends(guard(rt.engine))])
 
@@ -48,7 +67,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                 yield conn
         except AX.ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
-        except W.WebhookError as exc:
+        except (W.WebhookError, S.SourceError) as exc:
             raise HTTPException(422, str(exc)) from exc
         except sa.exc.IntegrityError as exc:
             raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
@@ -221,6 +240,68 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             own_webhook(conn, ws, wid)
             return {"id": W.queue_test(conn, ws, wid)}
+
+    # ---------------------------------------------------------------- scheduled pulls (owners only)
+    def own_source(conn, ws: str, sid: str) -> str:
+        name = conn.execute(sa.select(T.data_sources.c.name).where(T.data_sources.c.workspace_id == ws,
+                                                                   T.data_sources.c.id == sid)).scalar()
+        if name is None:
+            raise HTTPException(404, "Source not found")
+        return name
+
+    @router.get("/workspaces/{ws}/sources")
+    def sources(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"items": S.overview(conn, ws)}
+
+    @router.post("/workspaces/{ws}/sources/look")
+    def look(ws: str, body: LookBody, user: dict = Depends(current_user)) -> dict:
+        """Try a connection before saving it. Nothing is stored."""
+        with rt.engine.begin() as conn:
+            require_role(conn, ws, user, "owner")
+            audit(conn, ws, user, "source.checked", ws, {"kind": body.config.kind, "host": S.host_of(body.config)})
+        try:
+            return S.look(body.config, body.secret, rt.settings)
+        except (S.SourceError, W.WebhookError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.post("/workspaces/{ws}/sources")
+    def add_source(ws: str, body: SourceBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            sid = S.create(conn, rt.settings, ws, body.name.strip(), body.config, body.secret, body.every, user)
+            audit(conn, ws, user, "source.created", sid, {"name": body.name, "every": body.every})
+        return {"id": sid}
+
+    @router.patch("/workspaces/{ws}/sources/{sid}")
+    def schedule_source(ws: str, sid: str, body: ScheduleBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            S.schedule(conn, ws, sid, body.every)
+            audit(conn, ws, user, "source.scheduled", sid, {"name": name, "every": body.every})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/sources/{sid}/pull")
+    def pull_source(ws: str, sid: str, body: PullBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            S.pull_now(conn, ws, sid, body.accept_changes)
+            audit(conn, ws, user, "source.pulled", sid, {"name": name, "accept_changes": body.accept_changes})
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}/sources/{sid}")
+    def delete_source(ws: str, sid: str, user: dict = Depends(current_user)) -> dict:
+        """Stops the pulls. What they loaded stays."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            conn.execute(T.source_runs.delete().where(T.source_runs.c.source_id == sid))
+            conn.execute(T.data_sources.delete().where(T.data_sources.c.id == sid))
+            audit(conn, ws, user, "source.deleted", sid, {"name": name})
+        return {"ok": True}
 
     @router.post("/workspaces/{ws}/webhook-deliveries/{mid}/retry")
     def retry(ws: str, mid: str, user: dict = Depends(current_user)) -> dict:

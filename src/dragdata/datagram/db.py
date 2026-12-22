@@ -402,6 +402,29 @@ webhook_deliveries = sa.Table(
     _ts("next_attempt_at"), _ts("created_at"), _ts("delivered_at", True),
     sa.Index("ix_webhook_due", "status", "next_attempt_at"))
 
+data_sources = sa.Table(
+    "data_sources", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("config", sa.JSON, nullable=False),
+    sa.Column("ciphertext", sa.Text, nullable=False),  # password or token, encrypted
+    sa.Column("every", sa.String(10)),  # hour | day | week, or null for by hand only
+    _ts("next_run_at", True),
+    sa.Column("accept_changes", sa.Boolean, nullable=False, default=False),  # an owner said to load a held pull
+    sa.Column("failures", sa.Integer, nullable=False, default=0),
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
+    _ts("created_at"),
+    sa.Index("ix_source_due", "next_run_at"))
+
+source_runs = sa.Table(
+    "source_runs", metadata, _id(), _ws(),
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("status", sa.String(20), nullable=False),  # loaded | unchanged | held | failed
+    sa.Column("message", sa.Text, nullable=False, default=""),
+    sa.Column("rows", sa.Integer),
+    sa.Column("columns", sa.JSON, nullable=False, default=list),
+    sa.Column("file_id", sa.String(40)),
+    _ts("started_at"), _ts("finished_at"))
+
 audit_events = sa.Table(
     "audit_events", metadata,
     sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),

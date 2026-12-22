@@ -17,6 +17,7 @@ import socket
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from datetime import timedelta
 
 import sqlalchemy as sa
@@ -25,6 +26,7 @@ from sqlalchemy.engine import Engine
 from . import db as T
 from .config import Settings
 from .pipeline import ACTIVE_STATES, emit, process_job
+from .sources import pull_one
 from .storage import ObjectStore
 from .webhooks import deliver_one
 
@@ -41,7 +43,6 @@ class Worker:
         self.max_rows = max_rows
         self.poll = poll_seconds
         self.settings = settings
-        self._sender: threading.Thread | None = None
         self.owner = f"{socket.gethostname()}:{os.getpid()}:{id(self) % 10000}"
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -144,22 +145,24 @@ class Worker:
             self.processed += 1
         return job_id
 
-    def _deliver(self) -> None:
-        """Send webhooks on their own thread, so a slow receiver never holds up ingestion."""
-        assert self.settings is not None
-        while not self._stop.is_set():
-            try:
-                did = deliver_one(self.engine, self.settings)
-            except Exception:
-                log.error("webhook loop error: %s", traceback.format_exc(limit=5))
-                did = None
-            if not did:
-                self._stop.wait(max(self.poll, 5))
+    def _beside(self, what: str, step: Callable[[], str | None]) -> None:
+        """Repeat a step that talks to other systems on its own thread, so a slow one never holds up ingestion."""
+        def loop() -> None:
+            while not self._stop.is_set():
+                try:
+                    did = step()
+                except Exception:
+                    log.error("%s loop error: %s", what, traceback.format_exc(limit=5))
+                    did = None
+                if not did:
+                    self._stop.wait(max(self.poll, 5))
+        threading.Thread(target=loop, name=f"datagram-{what}", daemon=True).start()
 
     def _run(self) -> None:
-        if self.settings is not None:
-            self._sender = threading.Thread(target=self._deliver, name="datagram-webhooks", daemon=True)
-            self._sender.start()
+        settings = self.settings
+        if settings is not None:
+            self._beside("webhooks", lambda: deliver_one(self.engine, settings))
+            self._beside("sources", lambda: pull_one(self.engine, self.store, settings))
         while not self._stop.is_set():
             try:
                 did = self.run_one()

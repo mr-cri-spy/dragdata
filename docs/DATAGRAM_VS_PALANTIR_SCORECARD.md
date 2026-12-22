@@ -16,9 +16,9 @@ This narrows and partly corrects `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md` (18 December
 ## Verdict
 
 **DataGram does not match Palantir Foundry.** Of twelve capability areas, it matches one, partly
-covers ten and lacks one. The one it matches, provenance of individual values, is a real strength.
-The one it lacks is pipeline orchestration. "Partly" matters: Foundry is far deeper in
-most of the ten.
+covers the other eleven. The one it matches, provenance of individual values, is a real strength.
+"Partly" matters: Foundry is far deeper in most of the eleven, and most of all in pipelines and
+scale.
 
 The plain description of DataGram today: a good tool for turning files into an explained graph,
 with a review queue. Foundry is where a company then runs its operations.
@@ -36,7 +36,7 @@ with a review queue. Foundry is where a company then runs its operations.
 | 7 | Lineage and provenance | Every value leads to a file, a row or page, a source column and a transform | Dataset, code and workflow lineage across the platform. Value-to-source-row tracing is not documented | **Matching**, on a different axis |
 | 8 | Entity resolution | Exact keys, plus suggestions from names and shared values, with reasons, that a person approves. Merges can be undone. Measured on labelled pairs: 0.93 to 1.00 precision and 0.87 to 1.00 recall ([details](DATAGRAM_DUPLICATES.md)). Not yet measured on customer data | No packaged tool found. A forum answer suggests a Levenshtein join or an LLM step | **Partial** |
 | 9 | Access control, governance | Three roles per workspace (viewer, editor, owner), separate read and propose scopes for agents, and an audit log. Owners can limit a property to editors or owners, and agents never see it ([details](DATAGRAM_PROPERTY_VISIBILITY.md)). No limits by row | Row, column and cell security, markings, roles, reviewed branches | **Partial** |
-| 10 | Pipelines, orchestration | One fixed ingest path for uploaded files. No connectors, schedules, user transforms or streaming | Batch, incremental and streaming pipelines, with checks that can stop a build | **Absent** |
+| 10 | Pipelines, orchestration | Uploaded files, and scheduled pulls from PostgreSQL, a file on the web or a shared Google Sheet ([details](DATAGRAM_SOURCES.md)). A pull that looks wrong is held. No user transforms, incremental reads or streaming | Batch, incremental and streaming pipelines, with checks that can stop a build | **Partial**, and far narrower |
 | 11 | Agent interfaces | MCP server with thirteen tools, run locally or over HTTPS with a scoped token that expires. Agents can fill in an action or propose a change. A person must approve before it is applied. No OAuth sign-in yet | Ontology MCP with OAuth that reads and executes actions, Agent SDK, Evals, AI FDE | **Partial** |
 | 12 | Scale | 10,000 rows take about 10 seconds and 50,000 about a minute. 50,000 rows and 25 MB per file | Tens of billions of objects per object type | **Partial**, by many orders of magnitude |
 
@@ -111,7 +111,7 @@ estimates for one developer.
 | 6 | **Measured entity resolution** (built, Splink tried and not adopted) | 8 | Label a few hundred pairs and publish precision and recall. Then try Splink (MIT licence) as an extra source of suggestions, and keep it only if it wins | 1 week |
 | 7 | **Property-level visibility** (built) | 9 | Mark properties as restricted and enforce it in one read layer used by the API, search, exports and MCP | 1–2 weeks |
 | 8 | **Interfaces** (built, except as the target of an action) | 2 | Start with one, `Party`, over customers and suppliers | 1 week |
-| 9 | **Scheduled pulls from Postgres and Google Sheets** | 10 | Reuse the current ingest path and job table | 2 weeks |
+| 9 | **Scheduled pulls from Postgres and Google Sheets** (built, for shared sheets only) | 10 | Reuse the current ingest path and job table | 2 weeks |
 | 10 | **Faster ingestion** (loading built, search not yet) | 12 | Bulk `COPY` into Postgres and full-text search instead of `LIKE` | 1 week |
 
 Items 1 and 2 matter most. They turn DataGram from something people look at into something that
