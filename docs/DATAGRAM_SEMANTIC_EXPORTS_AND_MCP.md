@@ -97,6 +97,7 @@ Claude Desktop / Claude Code configuration (`mcpServers` entry):
 | `datagram_reviews` | the review queue |
 | `datagram_export_ontology` | Turtle, or the OKF index and object-type documents |
 | `datagram_propose_change` | **proposes only**: opens an `agent_proposal` review task and writes an audit event |
+| `datagram_measures` | the workspace's metrics and rules with current results, and the objects behind one of them |
 | `datagram_actions` | lists the workspace's defined actions with their input schemas and checks |
 | `datagram_submit_action` | **submits only**: validates the inputs and checks, then waits for a person to approve |
 

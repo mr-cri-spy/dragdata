@@ -20,6 +20,7 @@ import sqlalchemy as sa
 
 from . import db as T
 from . import graphops as G
+from . import measures as M
 from .config import Settings
 
 STOP = {"the", "a", "an", "of", "for", "to", "in", "on", "with", "and", "or", "is", "are", "was", "which", "what",
@@ -78,6 +79,15 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
         result["answer"] = (f"{a[0].title} reaches {b[0].title} in {len(p['edges'])} step(s): "
                             + " → ".join(n["title"] for n in p["nodes"])) if p["found"] else \
             f"No stored path connects {a[0].title} and {b[0].title}."
+        return result
+
+    saved = M.match_question(conn, ws, q)
+    if saved:
+        plan.append(f"Evaluate the saved {saved['kind']} '{saved['title']}' (version {saved['version']})")
+        result["measure"] = saved
+        result["answer"] = M.say(saved)
+        result["nodes"] = (saved["result"] or {}).get("objects", [])
+        result["sources"] = _sources(conn, ws, [n["id"] for n in result["nodes"]][:25])
         return result
 
     m = re.match(r"how many (\w+)", ql)

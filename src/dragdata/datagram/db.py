@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 metadata = sa.MetaData()
 
 
@@ -339,6 +339,19 @@ action_runs = sa.Table(
     sa.Column("idempotency_key", sa.String(120)),
     _ts("created_at"), _ts("decided_at", True), _ts("undone_at", True),
     sa.UniqueConstraint("workspace_id", "idempotency_key", name="uq_action_run_key"))
+
+measures = sa.Table(
+    "measures", metadata, _id(), _ws(),
+    sa.Column("kind", sa.String(20), nullable=False),  # metric | rule
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("title", sa.String(120), nullable=False),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_measure_name"))
 
 webhooks = sa.Table(
     "webhooks", metadata, _id(), _ws(),

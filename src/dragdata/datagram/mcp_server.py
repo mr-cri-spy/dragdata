@@ -32,6 +32,7 @@ from .. import __version__
 from . import db as T
 from . import actions as AX
 from . import graphops as G
+from . import measures as M
 from . import semantic_export as SX
 from .ai import ask_question
 from .config import Settings, load_settings
@@ -107,6 +108,11 @@ TOOLS: list[dict] = [
          ["title", "change", "rationale"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
                      "openWorldHint": False}},
+    {"name": "datagram_measures", "title": "Metrics and rules",
+     "description": "Get the metrics and rules this workspace has defined, with their current results. Use these "
+                    "numbers instead of adding up objects yourself. Pass a name to also get the objects behind it.",
+     "inputSchema": _schema({"name": {**_STR, "description": "One metric or rule, by name"}}),
+     "annotations": _RO},
     {"name": "datagram_actions", "title": "List actions",
      "description": "List the business actions this workspace has defined, with the object type each applies to, "
                     "its input schema and the checks that must pass. Prefer these over datagram_propose_change.",
@@ -144,7 +150,8 @@ class DataGramMCP:
             "datagram_get_object": self.get_object, "datagram_neighbors": self.neighbors,
             "datagram_path": self.path, "datagram_lineage": self.lineage, "datagram_ask": self.ask,
             "datagram_reviews": self.reviews, "datagram_export_ontology": self.export,
-            "datagram_propose_change": self.propose, "datagram_actions": self.actions,
+            "datagram_propose_change": self.propose, "datagram_measures": self.measures,
+            "datagram_actions": self.actions,
             "datagram_submit_action": self.submit_action}
 
     # ------------------------------------------------------------------ tools
@@ -255,6 +262,13 @@ class DataGramMCP:
                     detail=jsonable({"actor": self.actor, "change": a["change"]}), created_at=T.now()))
         return {"review_task_id": task, "created": created, "status": "open",
                 "note": "Proposed only. A workspace editor decides in the review queue; the graph is unchanged."}
+
+    def measures(self, a: dict) -> dict:
+        with self.engine.connect() as conn:
+            items = M.list_measures(conn, self.ws, a.get("name"), sample=50 if a.get("name") else 0)
+        if a.get("name") and not items:
+            raise ToolError(f"There is no metric or rule named {a['name']!r}")
+        return {"measures": [{**m, "summary": M.say(m)} for m in items]}
 
     def actions(self, a: dict) -> dict:
         with self.engine.connect() as conn:

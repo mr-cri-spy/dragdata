@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import actions as AX
 from . import db as T
+from . import measures as M
 from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
 from .pipeline import jsonable
@@ -105,6 +106,47 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             run = AX.undo_run(conn, ws, rid, user, role)
             audit(conn, ws, user, "action_run.undone", rid, {"action": run["action_name"]})
         return jsonable(run)
+
+    # ---------------------------------------------------------------- metrics and rules
+    @router.get("/workspaces/{ws}/measures")
+    def measures(ws: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "viewer")
+            return {"items": jsonable(M.list_measures(conn, ws))}
+
+    @router.get("/workspaces/{ws}/measures/suggestions")
+    def suggestions(ws: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "viewer")
+            return {"items": jsonable(M.suggest(conn, ws))}
+
+    @router.get("/workspaces/{ws}/measures/{name}")
+    def measure(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        """One measure with up to 200 of the objects behind its value."""
+        with change() as conn:
+            require_role(conn, ws, user, "viewer")
+            found = M.list_measures(conn, ws, name, sample=200)
+            if not found:
+                raise HTTPException(404, "Metric or rule not found")
+            return jsonable(found[0])
+
+    @router.put("/workspaces/{ws}/measures")
+    def save_measure(ws: str, body: M.MeasureDefinition, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            mid = M.save(conn, ws, body, user)
+            audit(conn, ws, user, f"{body.kind}.saved", mid, {"name": body.name})
+        return {"id": mid}
+
+    @router.delete("/workspaces/{ws}/measures/{name}")
+    def delete_measure(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            if not conn.execute(T.measures.delete().where(T.measures.c.workspace_id == ws,
+                                                          T.measures.c.name == name)).rowcount:
+                raise HTTPException(404, "Metric or rule not found")
+            audit(conn, ws, user, "measure.deleted", name, {})
+        return {"ok": True}
 
     # ---------------------------------------------------------------- webhooks (owners only)
     @router.get("/workspaces/{ws}/webhooks")
