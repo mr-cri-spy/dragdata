@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import EXTRACTION_VERSION
 from . import db as T
+from . import valid_time as V
 from .discovery import TablePlan, plan_table, property_name
 from .duplicates import Matcher
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
@@ -186,6 +187,7 @@ class GraphWriter:
     link_rows: dict[tuple, dict] = field(default_factory=dict)
     record_rows: list[dict] = field(default_factory=list)
     assertion_rows: list[dict] = field(default_factory=list)
+    period_rows: list[dict] = field(default_factory=list)
 
     def preload(self, type_id: str, keys: set[str]) -> None:
         missing = [object_id_for(self.ws, type_id, k) for k in keys]
@@ -238,7 +240,7 @@ class GraphWriter:
             return
         key = (link_type_id, src, tgt)
         row = self.link_rows.setdefault(key, {"evidence": []})
-        if len(row["evidence"]) < 20:
+        if len(row["evidence"]) < (200 if evidence.pop("dated", False) else 20):
             row["evidence"].append(evidence)
 
     def flush(self, links: bool = True) -> None:
@@ -254,6 +256,8 @@ class GraphWriter:
         self.object_rows, self.enriched = {}, []
         for i in range(0, len(self.record_rows), 1000):
             self.conn.execute(T.records.insert(), self.record_rows[i:i + 1000])
+        for i in range(0, len(self.period_rows), 1000):
+            self.conn.execute(T.value_periods.insert(), self.period_rows[i:i + 1000])
         for i in range(0, len(self.assertion_rows), 1000):
             self.conn.execute(T.assertions.insert(), self.assertion_rows[i:i + 1000])
         if links and self.link_rows:
@@ -271,7 +275,7 @@ class GraphWriter:
                     seen = {json.dumps(e, sort_keys=True) for e in old.evidence}
                     merged = old.evidence + [e for e in row["evidence"] if json.dumps(e, sort_keys=True) not in seen]
                     if len(merged) != len(old.evidence) or old.status == "removed":
-                        updates.append({"lid": old.id, "evidence": jsonable(merged[:50]), "updated_at": T.now(),
+                        updates.append({"lid": old.id, "evidence": jsonable(merged[:200]), "updated_at": T.now(),
                                         "status": "active" if old.status == "removed" else old.status})
                     continue
                 inserts.append({"id": f"lnk_{_h(lt, src, tgt)}", "workspace_id": self.ws, "link_type_id": lt, "source_id": src,
@@ -282,7 +286,7 @@ class GraphWriter:
             if updates:
                 self.conn.execute(T.links.update().where(T.links.c.id == sa.bindparam("lid")), updates)
             self.stats["links_created"] += len(inserts)
-        self.record_rows, self.assertion_rows = [], []
+        self.record_rows, self.assertion_rows, self.period_rows = [], [], []
 
 
 def _assert(w: GraphWriter, oid: str, prop: str, value, record_id: str | None, column: str | None,
@@ -388,6 +392,10 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                               "row_number": idx, "location": jsonable(location), "data": jsonable(row),
                               "normalized": jsonable(normalized), "object_id": oid, "job_id": w.job_id,
                               "created_at": T.now()})
+        if plan.period and oid:
+            start, end = (V.day(normalized.get(c)) if c else None for c in plan.period)
+            w.period_rows.append({"record_id": rec_id, "workspace_id": ws, "file_id": w.file_id, "object_id": oid,
+                                  "valid_from": start, "valid_to": end, "due": V.next_change(start, end, V.today())})
         linked_objects: dict[str, str] = {}
         for m in plan.mappings:
             if m.kind == "link":
@@ -401,7 +409,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                         "normalize_key", location)
                 if oid:
                     w.link(lt, oid, tid, {"file_id": w.file_id, "record_id": rec_id, "column": m.column,
-                                          "location": location})
+                                          "location": location, **({"dated": True} if plan.period else {})})
         if oid:
             for m in plan.mappings:
                 if m.kind in ("key", "property"):
@@ -535,6 +543,7 @@ def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
     touched = sorted(set(conn.execute(sa.select(T.assertions.c.object_id).where(
         T.assertions.c.workspace_id == ws, T.assertions.c.file_id == file_id)).scalars()))
     conn.execute(T.assertions.update().where(T.assertions.c.file_id == file_id).values(active=False))
+    conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == file_id))
     changed = []
     for i in range(0, len(touched), 500):
         for lk in conn.execute(sa.select(T.links.c.id, T.links.c.evidence, T.links.c.status).where(
@@ -596,6 +605,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             T.review_tasks.c.status == "open")).all():
         open_conflicts[str((task.payload or {}).get("object_id"))].append(task)
     names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
+    dated = V.in_use(conn, ws)
     for i in range(0, len(ids), 300):
         chunk = ids[i:i + 300]
         objs = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(chunk)))}
@@ -609,6 +619,9 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                                                                   T.merges.c.undone_at.is_(None))).scalars():
             merged_in.update((undo or {}).get("assertions", []))
         rows = sorted(rows, key=lambda r: r["id"] not in merged_in)
+        if dated:
+            rows = V.true_rows(conn, rows, {o.id: {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
+                                            for o in objs.values()}, V.today())
         updates: list[dict] = []
         versions: list[dict] = []
         by_obj: dict[str, list] = defaultdict(list)
@@ -687,6 +700,9 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
         _retire(conn, ws, retire)
     if revive:
         _revive(conn, revive)
+    if dated:
+        for i in range(0, len(ids), 300):
+            V.settle_links(conn, ids[i:i + 300])
     stats["objects_retired"] = len(retire)
     return stats
 
@@ -778,7 +794,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
             concepts = _existing_concepts(conn, ws)
         plans = []
         for t, prof in zip(extraction.tables, profiles):
-            plan = plan_table(t.name, t.columns, prof, concepts)
+            plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows)
             concepts.add(plan.concept)
             concepts.update(plan.link_concepts())
             plans.append(plan)
@@ -809,7 +825,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
             dataset_ids = []
             for t, prof, plan in zip(extraction.tables, profiles, plans):
                 cols = list(prof.values())
-                quality = quality_findings(cols, plan.key_column, len(t.rows))
+                quality = quality_findings(cols, plan.key_column, len(t.rows), history=plan.period is not None)
                 if t.notes:
                     quality += [{"severity": "info", "column": None, "code": "EXTRACTION_NOTE", "message": n}
                                 for n in t.notes]

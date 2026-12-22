@@ -9,7 +9,6 @@ in ``CLEARED`` to a reader with something hidden, and the cleared routes apply t
 """
 from __future__ import annotations
 
-import json
 from collections import defaultdict
 from typing import Any
 
@@ -63,37 +62,10 @@ class View:
     def conflicts(self, type_id: str, found: list | None) -> list:
         return [c for c in found or [] if not self.hides(type_id, c["property"])]
 
-    def hits(self, conn: Connection, query: Any, q: str, limit: int | None = None) -> list:
-        """The objects ``query`` finds, without those found only through a hidden value."""
-        if not self:
-            return list(conn.execute(query.limit(limit)))
-        found = []
-        for o in conn.execute(query):
-            if self._finds(o, q):
-                found.append(o)
-                if len(found) == limit:
-                    break
-        return found
-
-    def _finds(self, o: Any, q: str) -> bool:
-        q = q.lower()
-        return any(q in str(x).lower() for x in (o.title, o.key_value)) or \
-            q in json.dumps(self.props(o.object_type_id, o.properties), default=str).lower()
-
     # ------------------------------------------------------------------ source tables
     def row(self, dataset_id: str | None, data: dict | None) -> dict:
         gone = self.columns.get(dataset_id or "")
         return {k: v for k, v in (data or {}).items() if k not in gone} if gone else data or {}
-
-    def found_rows(self, conn: Connection, query: Any, q: str, limit: int) -> list[dict]:
-        found = []
-        for r in conn.execute(query if self else query.limit(limit)).mappings():
-            data = self.row(r["dataset_id"], r["data"])
-            if not self or q.lower() in json.dumps(data, default=str).lower():
-                found.append({**r, "data": data})
-                if len(found) == limit:
-                    break
-        return found
 
     def columns_of(self, dataset_id: str, columns: list | None) -> list:
         """The table's columns, with the hidden ones marked."""
@@ -207,7 +179,7 @@ CLEARED = {
     # These apply the View.
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
                                  "/datasets/{did}/export.csv",
-                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/reviews", "/search", "/audit",
+                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/reviews", "/search", "/audit",
                                  "/action-runs", "/measures", "/measures/suggestions", "/measures/{name}")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
                                   "/action-types/{name}/runs", "/action-runs/{rid}/undo")),

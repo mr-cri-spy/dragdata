@@ -262,7 +262,7 @@ def normalize_key(value) -> str | None:
     return s.casefold()
 
 
-def quality_findings(columns: list[dict], key_column: str | None, rows: int) -> list[dict]:
+def quality_findings(columns: list[dict], key_column: str | None, rows: int, history: bool = False) -> list[dict]:
     out = []
     for c in columns:
         if c["null_rate"] > 0.2 and rows >= 5:
@@ -273,7 +273,7 @@ def quality_findings(columns: list[dict], key_column: str | None, rows: int) -> 
                         "message": "Values have inconsistent types"})
     if key_column:
         kc = next((c for c in columns if c["name"] == key_column), None)
-        if kc and kc["distinct"] < kc["count"] - kc["nulls"]:
+        if kc and not history and kc["distinct"] < kc["count"] - kc["nulls"]:
             out.append({"severity": "error", "column": key_column, "code": "DUPLICATE_KEYS",
                         "message": f"{kc['count'] - kc['nulls'] - kc['distinct']} repeated key value(s); "
                                    "rows with the same key were merged into one object"})

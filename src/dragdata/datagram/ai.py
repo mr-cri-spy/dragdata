@@ -22,7 +22,10 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from . import measures as M
+from . import search as S
+from . import valid_time as V
 from .config import Settings
+from .profiling import parse_date, tokens
 from .visibility import View
 
 STOP = {"the", "a", "an", "of", "for", "to", "in", "on", "with", "and", "or", "is", "are", "was", "which", "what",
@@ -47,13 +50,14 @@ def _match_type(types: dict, word: str) -> dict | None:
     return next((t for t in types.values() if I.singular(t["name"]) == w or t["concept"] == w), None)
 
 
-def _find_objects(conn, ws, term: str, limit: int = 5):
-    like = f"%{term.lower()}%"
-    return conn.execute(sa.select(T.objects).where(
-        T.objects.c.workspace_id == ws, T.objects.c.status == "active",
-        sa.or_(sa.func.lower(T.objects.c.title).like(like), sa.func.lower(T.objects.c.key_value) == term.lower(),
-               sa.func.lower(T.objects.c.key_value).like(like)))
-        .order_by(T.objects.c.is_stub, sa.func.length(T.objects.c.title)).limit(limit)).all()
+_DATE = re.compile(r"\b(?:as of|as on|as at|on|at)\s+(\d{4}-\d{2}-\d{2}|\d{1,2}[\s/-][a-z0-9]+[\s/-]\d{4}|[a-z]+ \d{1,2},? \d{4})")
+
+
+def _date_in(q: str) -> tuple[str | None, str]:
+    """The day a question asks about, and the question without it."""
+    m = _DATE.search(q)
+    day = parse_date(re.sub(r"([a-z]{3})[a-z]*", r"\1", m.group(1)).title()) if m else None  # March -> Mar
+    return (day[:10], q[:m.start()] + q[m.end():]) if m and day else (None, q)
 
 
 def ask_question(conn, ws: str, question: str, settings: Settings, allow_external: bool, view: View) -> dict:
@@ -73,7 +77,7 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
     if m:
         a_term, b_term = m.group(1).strip(" '\""), m.group(2).strip(" '\"")
         plan.append(f"Find object matching '{a_term}' and object matching '{b_term}'")
-        a, b = _find_objects(conn, ws, a_term, 1), _find_objects(conn, ws, b_term, 1)
+        a, b = (S.find(conn, ws, term, view, 1, values=False) for term in (a_term, b_term))
         if not a or not b:
             result["answer"] = f"No object matches '{a_term if not a else b_term}'."
             return result
@@ -114,6 +118,9 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
         result["answer"] = f"{len(rows)} object(s) have conflicting values from different sources." if rows else "No conflicts are recorded."
         return result
 
+    # "<property> of <term> on <date>"
+    on, ql = _date_in(ql)
+
     # "<type> of/for/linked to <term>"
     words = re.findall(r"[\w@.\-]+", ql)
     target_type = next((t for w in words if (t := _match_type(askable, w))), None)
@@ -122,13 +129,31 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
     for size in (3, 2, 1):
         for start in range(len(terms) - size + 1):
             phrase = " ".join(terms[start:start + size])
-            found = _find_objects(conn, ws, phrase, 1)
+            found = S.find(conn, ws, phrase, view, 1, values=False)
             if found:
                 anchor = found[0]
                 break
         if anchor:
             break
-    if anchor and target_type and anchor.object_type_id not in target_type["ids"]:
+    if anchor and on:
+        plan.append(f"Resolve '{anchor.title}' ({types[anchor.object_type_id]['name']})")
+        plan.append(f"Read the values and links that were true on {on}")
+        then = (V.timeline(conn, ws, anchor.id, on, view) or {})["on"]
+        said = [(k, x) for k, x in then["values"].items()
+                if x["dated"] and k != types[anchor.object_type_id]["key_property"]]
+        asked = [(k, x) for k, x in then["values"].items() if any(n in words for n in tokens(k) if n not in STOP)]
+        linked = [x for x in then["links"] if x["dated"] and x["direction"] == "out"]
+        if target_type and not asked:
+            linked = [x for x in then["links"] if x["type"] in {target_type["name"], *target_type["of"]}]
+            said = []
+        elif asked:
+            said, linked = asked, []
+        facts = [f"{' '.join(tokens(k))} {x['value']}" + ("" if x["dated"] else " (from a source that gives no dates)") for k, x in said]
+        facts += [f"{x['type']} {x['title']}" + ("" if x["dated"] else " (from a source that gives no dates)") for x in linked[:15]]
+        result["nodes"] = [G.node_view(anchor, types)]
+        result["answer"] = f"On {on}, {anchor.title}: {', '.join(facts)}." if facts else \
+            f"Nothing in the files says what was true of {anchor.title} on {on}."
+    elif anchor and target_type and anchor.object_type_id not in target_type["ids"]:
         plan.append(f"Resolve '{anchor.title}' ({types[anchor.object_type_id]['name']})")
         plan.append(f"Traverse links up to 2 steps and keep {target_type['name']} objects")
         nb = G.neighbors(conn, ws, anchor.id, depth=2)

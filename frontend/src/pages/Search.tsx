@@ -8,6 +8,8 @@ import { num, show } from "../format";
 import { useSession } from "../state";
 
 interface SearchData {
+  terms: string[];
+  did_you_mean: string | null;
   objects: (NodeView & { properties: Record<string, unknown> })[];
   datasets: { id: string; name: string; row_count: number }[];
   files: { id: string; filename: string; status: string }[];
@@ -17,10 +19,13 @@ interface SearchData {
 }
 interface AskData { question: string; engine: string; nodes: NodeView[]; edges: EdgeView[]; answer: string; plan: string[]; sources: { object_id: string; filename: string; location: unknown }[]; ai_summary?: string; ai_error?: string; transmitted_to?: string }
 
-function Highlight({ text, q }: { text: string; q: string }) {
-  const i = text.toLowerCase().indexOf(q.toLowerCase());
-  if (i < 0 || !q) return <>{text}</>;
-  return <>{text.slice(0, i)}<mark style={{ background: "var(--accent-soft)", color: "inherit", padding: "0 1px" }}>{text.slice(i, i + q.length)}</mark>{text.slice(i + q.length)}</>;
+const holds = (v: unknown, terms: string[]) => terms.some((t) => show(v).toLowerCase().includes(t));
+
+function Highlight({ text, terms }: { text: string; terms: string[] }) {
+  if (!terms.length) return <>{text}</>;
+  const any = [...terms].sort((a, b) => b.length - a.length).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return <>{text.split(new RegExp(`(${any})`, "gi")).map((part, i) => i % 2
+    ? <mark key={i} style={{ background: "var(--accent-soft)", color: "inherit", padding: "0 1px" }}>{part}</mark> : part)}</>;
 }
 
 function Ask({ ws }: { ws: string }) {
@@ -112,7 +117,7 @@ export function SearchPage() {
 
   return (
     <>
-      <PageHead title="Search and ask" sub="Search finds text anywhere in objects, records, documents, files and the ontology. Ask answers questions from the graph and shows its sources." />
+      <PageHead title="Search and ask" sub="Search finds your words, in any order, in objects, records, documents, files and the ontology. Ask answers questions from the graph and shows its sources." />
       <div className="stack loose">
         <Ask ws={ws} />
         <section className="panel" aria-label="Search">
@@ -127,7 +132,11 @@ export function SearchPage() {
             <Async state={state}>
               {(d) => {
                 const total = d.objects.length + d.records.length + d.documents.length + d.datasets.length + d.files.length + d.ontology.length;
-                if (!total) return <Empty title={`Nothing matches “${q}”`} />;
+                if (!total) return (
+                  <Empty title={`Nothing matches “${q}”`}>
+                    {d.did_you_mean && <>Did you mean <Link to={`/w/${ws}/search?q=${encodeURIComponent(d.did_you_mean)}`}>{d.did_you_mean}</Link>?</>}
+                  </Empty>
+                );
                 return (
                   <div className="panel-body stack loose">
                     {d.objects.length > 0 && (
@@ -140,7 +149,7 @@ export function SearchPage() {
                                 <td style={{ width: "40%" }}><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link>{o.key && <div className="mono xs faint">{o.key}</div>}</td>
                                 <td><TypeChip name={o.type} /></td>
                                 <td className="small muted truncate" style={{ maxWidth: 380 }}>
-                                  {Object.entries(o.properties ?? {}).filter(([, v]) => String(v).toLowerCase().includes(q.toLowerCase())).slice(0, 2).map(([k, v]) => <span key={k}>{k}: <Highlight text={show(v)} q={q} />; </span>)}
+                                  {Object.entries(o.properties ?? {}).filter(([, v]) => holds(v, d.terms)).slice(0, 2).map(([k, v]) => <span key={k}>{k}: <Highlight text={show(v)} terms={d.terms} />; </span>)}
                                 </td>
                                 <td className="nowrap"><Link className="xs" to={`/w/${ws}/graph?focus=${o.id}`}>Graph</Link></td>
                               </tr>
@@ -155,7 +164,7 @@ export function SearchPage() {
                         {d.documents.map((b) => (
                           <div key={b.id} className="subtle-box small">
                             <div className="row between wrap" style={{ marginBottom: 4 }}><SourceChip filename={b.filename} location={b.location} />{b.object_id && <Link className="xs" to={`/w/${ws}/objects/${b.object_id}`}>Open document object</Link>}</div>
-                            <span>… <Highlight text={b.text} q={q} /> …</span>
+                            <span>… <Highlight text={b.text} terms={d.terms} /> …</span>
                           </div>
                         ))}
                       </div>
@@ -168,7 +177,7 @@ export function SearchPage() {
                             {d.records.map((r) => (
                               <tr key={r.id}>
                                 <td className="nowrap"><Link to={`/w/${ws}/datasets/${r.dataset_id}`}>{r.dataset}</Link> <span className="xs faint">row {r.row_number}</span></td>
-                                <td className="small truncate" style={{ maxWidth: 520 }}>{Object.entries(r.data).filter(([, v]) => String(v).toLowerCase().includes(q.toLowerCase())).slice(0, 3).map(([k, v]) => <span key={k}>{k}: <Highlight text={show(v)} q={q} />; </span>)}</td>
+                                <td className="small truncate" style={{ maxWidth: 520 }}>{Object.entries(r.data).filter(([, v]) => holds(v, d.terms)).slice(0, 3).map(([k, v]) => <span key={k}>{k}: <Highlight text={show(v)} terms={d.terms} />; </span>)}</td>
                                 <td>{r.object_id && <Link className="xs" to={`/w/${ws}/objects/${r.object_id}`}>Object</Link>}</td>
                               </tr>
                             ))}
@@ -187,7 +196,7 @@ export function SearchPage() {
                       {d.ontology.length > 0 && (
                         <div className="stack tight">
                           <h3>Ontology</h3>
-                          {d.ontology.map((t) => <div key={t.id}><Link to={`/w/${ws}/ontology`}><TypeChip name={t.name} /></Link> <span className="xs muted">{t.properties.filter((p) => p.toLowerCase().includes(q.toLowerCase())).join(", ")}</span></div>)}
+                          {d.ontology.map((t) => <div key={t.id}><Link to={`/w/${ws}/ontology`}><TypeChip name={t.name} /></Link> <span className="xs muted">{t.properties.filter((p) => holds(p, d.terms)).join(", ")}</span></div>)}
                         </div>
                       )}
                     </div>

@@ -402,6 +402,40 @@ webhook_deliveries = sa.Table(
     _ts("next_attempt_at"), _ts("created_at"), _ts("delivered_at", True),
     sa.Index("ix_webhook_due", "status", "next_attempt_at"))
 
+data_sources = sa.Table(
+    "data_sources", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("config", sa.JSON, nullable=False),
+    sa.Column("ciphertext", sa.Text, nullable=False),  # password or token, encrypted
+    sa.Column("every", sa.String(10)),  # hour | day | week, or null for by hand only
+    _ts("next_run_at", True),
+    sa.Column("accept_changes", sa.Boolean, nullable=False, default=False),  # an owner said to load a held pull
+    sa.Column("failures", sa.Integer, nullable=False, default=0),
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
+    _ts("created_at"),
+    sa.Index("ix_source_due", "next_run_at"))
+
+# From when to when a row of a history file is true. Only rows of tables that say so are here.
+value_periods = sa.Table(
+    "value_periods", metadata,
+    sa.Column("record_id", sa.String(40), sa.ForeignKey("extracted_records.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("file_id", sa.String(40), nullable=False, index=True),
+    sa.Column("object_id", sa.String(40), nullable=False, index=True),  # as loaded; a later merge does not change it
+    sa.Column("valid_from", sa.String(10)),
+    sa.Column("valid_to", sa.String(10)),  # the last day it is true
+    sa.Column("due", sa.String(10), index=True))  # the next day it starts or ends
+
+source_runs = sa.Table(
+    "source_runs", metadata, _id(), _ws(),
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("status", sa.String(20), nullable=False),  # loaded | unchanged | held | failed
+    sa.Column("message", sa.Text, nullable=False, default=""),
+    sa.Column("rows", sa.Integer),
+    sa.Column("columns", sa.JSON, nullable=False, default=list),
+    sa.Column("file_id", sa.String(40)),
+    _ts("started_at"), _ts("finished_at"))
+
 audit_events = sa.Table(
     "audit_events", metadata,
     sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),

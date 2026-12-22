@@ -76,6 +76,7 @@ export function GraphPage() {
   const focusParam = params.get("focus");
   const [limit, setLimit] = useState(300);
   const [asOf, setAsOf] = useState("");
+  const [trueOn, setTrueOn] = useState("");
   const [layout, setLayout] = useState("Force");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<{ kind: "node"; id: string } | { kind: "edge"; data: Record<string, unknown> } | null>(null);
@@ -85,7 +86,7 @@ export function GraphPage() {
   const box = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
 
-  const path = `/workspaces/${ws}/graph${qs({ types: typesParam, limit, as_of: asOf ? new Date(asOf).toISOString() : "" })}`;
+  const path = `/workspaces/${ws}/graph${qs({ types: typesParam, limit, as_of: asOf ? new Date(asOf).toISOString() : "", true_on: trueOn })}`;
   const state = useApi<GraphData>(path);
   useOnEvents(state.reload, 3000);
   const [knownTypes, setKnownTypes] = useState<{ id: string; name: string }[]>([]);
@@ -254,10 +255,13 @@ export function GraphPage() {
             {[100, 300, 600].map((l) => <option key={l} value={l}>{l}</option>)}
           </select>
         </label>
-        <label className="row small muted">As of
-          <input className="input" type="datetime-local" value={asOf} onChange={(e) => setAsOf(e.target.value)} aria-label="Show the graph as of this time" />
+        <label className="row small muted" title="The links that dated files say were true on this day">True on
+          <input className="input" type="date" value={trueOn} onChange={(e) => { setTrueOn(e.target.value); setAsOf(""); }} aria-label="Show the links that were true on this day" />
         </label>
-        {asOf && <button className="btn sm" onClick={() => setAsOf("")}>Now</button>}
+        <label className="row small muted" title="What DataGram knew at this time">Known at
+          <input className="input" type="datetime-local" value={asOf} onChange={(e) => { setAsOf(e.target.value); setTrueOn(""); }} aria-label="Show the graph as of this time" />
+        </label>
+        {(asOf || trueOn) && <button className="btn sm" onClick={() => { setAsOf(""); setTrueOn(""); }}>Now</button>}
       </div>
       {state.error && <div style={{ marginBottom: 12 }}><ErrorBox error={state.error} onRetry={state.reload} /></div>}
       <div className="graph-layout">
@@ -265,7 +269,8 @@ export function GraphPage() {
           <div ref={box} className="graph-canvas" data-testid="graph-canvas" aria-label="Graph canvas. Use the search box to focus objects; the inspector lists the selected object's details." role="application" />
           <div className="graph-toolbar">
             <span className="badge" style={{ background: "var(--surface)" }}>{num(counts.nodes)} of {num(state.data?.total_objects ?? 0)} objects, {num(counts.edges)} links{state.data?.truncated ? ", truncated" : ""}</span>
-            {asOf && <Badge tone="info">As of {new Date(asOf).toLocaleString()}</Badge>}
+            {asOf && <Badge tone="info">Known at {new Date(asOf).toLocaleString()}</Badge>}
+            {trueOn && <Badge tone="info">Links true on {trueOn}</Badge>}
             <span className="grow" />
             <button className="btn sm" onClick={() => cy.current?.fit(undefined, 30)} aria-label="Fit graph to view"><Maximize2 size={13} /> Fit</button>
             {pathStart && <button className="btn sm" onClick={() => { setPathStart(null); setPathInfo(null); cy.current?.elements().removeClass("path dim"); }}>Clear path</button>}

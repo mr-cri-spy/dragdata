@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import valid_time as V
 from .pipeline import _h, jsonable, recompute_objects
 from .visibility import View
 
@@ -87,11 +88,12 @@ def _titles_as_of(conn: Connection, rows, types: dict, as_of: datetime) -> dict[
 
 
 def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int, as_of: datetime | None,
-               seed: str | None = None) -> dict:
+               true_on: str | None = None) -> dict:
     """The graph now, or as DataGram knew it at ``as_of`` (system time).
 
     Merges, manual links and property edits made later are rolled back. Files deleted since then
-    are gone for good, so their objects cannot be shown.
+    are gone for good, so their objects cannot be shown. ``true_on`` instead shows today's objects with
+    the links that were true on that day.
     """
     types = _type_map(conn, ws)
     ltypes = _link_type_map(conn, ws)
@@ -129,7 +131,7 @@ def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int
         nodes = [{**n, "title": titles.get(n["id"], n["title"]), "status": "active"} for n in nodes]
         moved = _links_as_of(conn, ws, as_of)
         lq = lq.where(T.links.c.created_at <= as_of)
-        live = sa.or_(T.links.c.status == "active", sa.and_(T.links.c.status.in_(("removed", "dormant")), T.links.c.updated_at > as_of))
+        live = sa.or_(T.links.c.status == "active", sa.and_(T.links.c.status.in_(("removed", "dormant", "ended")), T.links.c.updated_at > as_of))
         edges = [edge_view(e, ltypes) for e in conn.execute(lq.where(live, inside)) if e.id not in moved]
         moved_ids = list(moved)
         for i in range(0, len(moved_ids), 500):
@@ -137,6 +139,10 @@ def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int
                 s, t, active = moved[e.id]
                 if active and s in ids and t in ids:
                     edges.append({**edge_view(e, ltypes), "source": s, "target": t})
+    elif true_on:
+        found = conn.execute(lq.where(T.links.c.status.in_(("active", "ended")), inside)).all()
+        at = V.standing(conn, V.records_of(found), true_on)
+        edges = [edge_view(e, ltypes) for e in found if V.link_state(e.evidence, at) != "ended"]
     else:
         edges = [edge_view(e, ltypes) for e in conn.execute(lq.where(T.links.c.status == "active", inside))]
     return {"nodes": nodes, "edges": edges,

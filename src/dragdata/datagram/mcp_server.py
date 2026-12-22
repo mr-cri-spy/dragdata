@@ -37,6 +37,8 @@ from . import graphops as G
 from . import interfaces as I
 from . import measures as M
 from . import semantic_export as SX
+from . import search as S
+from . import valid_time as V
 from .ai import ask_question
 from .config import Settings, load_settings
 from .pipeline import _h, _open_task, jsonable
@@ -67,14 +69,16 @@ TOOLS: list[dict] = [
      "description": "List the workspace's object types (with properties, keys and object counts) and link types.",
      "inputSchema": _schema({}), "annotations": _RO},
     {"name": "datagram_search", "title": "Search objects",
-     "description": "Find objects whose title, key or property values contain the text. Optionally filter by type name.",
+     "description": "Find objects by words in their title, key or property values, best match first. Every word must match, in any order; put \"double quotes\" around words to keep them together. Optionally filter by type name.",
      "inputSchema": _schema({"query": {**_STR, "minLength": 1, "maxLength": 200},
                              "type": {**_STR, "description": "Object type or interface name, e.g. Customer or Party"},
                              "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, ["query"]),
      "annotations": _RO},
     {"name": "datagram_get_object", "title": "Get object",
-     "description": "One object with its properties, conflicts, links and the source files behind each value.",
-     "inputSchema": _schema({"object_id": _STR}, ["object_id"]), "annotations": _RO},
+     "description": "One object with its properties, conflicts, links and the source files behind each value. "
+                    "With 'on', also the values and links that were true on that day, from files that date their rows.",
+     "inputSchema": _schema({"object_id": _STR, "on": {**_STR, "pattern": r"^\d{4}-\d{2}-\d{2}$",
+                                                       "description": "A date, YYYY-MM-DD"}}, ["object_id"]), "annotations": _RO},
     {"name": "datagram_neighbors", "title": "Neighbours",
      "description": "Objects linked to an object, up to three hops.",
      "inputSchema": _schema({"object_id": _STR, "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}},
@@ -187,29 +191,27 @@ class DataGramMCP:
                                 "why": lt["rationale"]} for lt in ltypes.values() if lt["status"] != "rejected"]}
 
     def search(self, a: dict) -> dict:
-        q = str(a["query"]).strip().lower()
-        like = f"%{q}%"
         with self.engine.connect() as conn:
-            types = G._type_map(conn, self.ws)
+            types, within = G._type_map(conn, self.ws), None
             view = View.load(conn, self.ws)
-            stmt = sa.select(T.objects).where(
-                T.objects.c.workspace_id == self.ws, T.objects.c.status == "active",
-                sa.or_(sa.func.lower(T.objects.c.title).like(like), sa.func.lower(T.objects.c.key_value).like(like),
-                       sa.func.lower(sa.cast(T.objects.c.properties, sa.String)).like(like)))
             if a.get("type"):
                 tid = next((t["id"] for t in types.values() if t["name"].lower() == str(a["type"]).lower()), None)
                 shape = None if tid else I.named(conn, self.ws, str(a["type"]))
                 if tid is None and shape is None:
                     raise ToolError(f"Unknown object type {a['type']!r}; call datagram_ontology for the list")
-                stmt = stmt.where(T.objects.c.object_type_id.in_(shape.type_ids if shape else [tid]))
-            stmt, limit = stmt.order_by(T.objects.c.title), int(a.get("limit") or 20)
-            rows = view.hits(conn, stmt, q, limit)
+                within = T.objects.c.object_type_id.in_(shape.type_ids if shape else [tid])
+            rows = S.find(conn, self.ws, str(a["query"]), view, int(a.get("limit") or 20), within=within)
         return {"query": a["query"], "results": [
             {**G.node_view(r, types), "properties": view.props(r.object_type_id, r.properties)} for r in rows]}
 
     def get_object(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            d = G.object_detail(conn, self.ws, a["object_id"], View.load(conn, self.ws))
+            view, on = View.load(conn, self.ws), a.get("on")
+            if on and V.day(on) != on:
+                raise ToolError(f"{on!r} is not a date")
+            d = G.object_detail(conn, self.ws, a["object_id"], view)
+            if d is not None and on:
+                d["on"] = (V.timeline(conn, self.ws, a["object_id"], on, view) or {}).get("on")
         if d is None:
             raise ToolError("Object not found in this workspace")
         d.pop("versions", None)

@@ -8,7 +8,7 @@ import hmac
 import io
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 import sqlalchemy as sa
@@ -22,6 +22,8 @@ from . import db as T
 from . import assistant as A
 from . import actions as AX
 from . import graphops as G
+from . import search as S
+from . import valid_time as V
 from .ai import ask_question, provider_status
 from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_verify, hash_password,
                    require_csrf, require_role, token_digest, user_from_request, verify_password)
@@ -353,6 +355,8 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
             keys = list(conn.execute(sa.select(T.files.c.storage_key).where(T.files.c.workspace_id == ws)).scalars())
+            conn.execute(T.source_runs.delete().where(T.source_runs.c.workspace_id == ws))
+            conn.execute(T.data_sources.delete().where(T.data_sources.c.workspace_id == ws))  # and their passwords
             conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(deleted_at=T.now()))
             audit(conn, ws, user, "workspace.deleted", ws, {"files": len(keys)})
         for k in keys:
@@ -819,8 +823,7 @@ def build_router(rt: Runtime) -> APIRouter:
                                 .limit(settings.max_rows_per_file + 10)).mappings().all()
         items = [{**r, "data": view.row(did, r["data"]), "normalized": view.row(did, r["normalized"])} for r in rows]
         if q:
-            ql = q.lower()
-            items = [r for r in items if ql in json.dumps(r["data"], default=str).lower()]
+            items = [r for r in items if S.row_has(r["data"], S.terms(q))]
         if filter_column and filter_value:
             fv = filter_value.lower()
             items = [r for r in items if fv in str(r["data"].get(filter_column, "")).lower()]
@@ -962,23 +965,17 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.connect() as conn:
             view = View.load(conn, ws, ws_guard(conn, ws, user))
             shape = interface_target(conn, ws, type_id) if type_id and type_id.startswith("if_") else None
-            base = sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active")
+            base, order = sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active"), []
             if type_id:
                 base = base.where(T.objects.c.object_type_id.in_(shape.type_ids if shape else [type_id]))
             if not include_stubs:
                 base = base.where(T.objects.c.is_stub.is_(False))
             if q:
-                like = f"%{q.lower()}%"
-                base = base.where(sa.or_(sa.func.lower(T.objects.c.title).like(like),
-                                         sa.func.lower(T.objects.c.key_value).like(like),
-                                         sa.func.lower(sa.cast(T.objects.c.properties, sa.String)).like(like)))
-            base, start = base.order_by(T.objects.c.title), (page - 1) * size
-            if q and view:
-                found = view.hits(conn, base, q)
-                total, rows = len(found), found[start:start + size]
-            else:
-                total = conn.execute(sa.select(sa.func.count()).select_from(base.order_by(None).subquery())).scalar_one()
-                rows = list(conn.execute(base.offset(start).limit(size)))
+                matches, order = S.objects(conn, ws, q, view)
+                base = base.where(matches)
+            total = conn.execute(sa.select(sa.func.count()).select_from(base.subquery())).scalar_one()
+            rows = list(conn.execute(base.order_by(*(order or [T.objects.c.title, T.objects.c.id]))
+                                     .offset((page - 1) * size).limit(size)))
             types = G._type_map(conn, ws)
         items = []
         for r in rows:
@@ -991,6 +988,15 @@ def build_router(rt: Runtime) -> APIRouter:
     def get_object(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
             d = G.object_detail(conn, ws, oid, View.load(conn, ws, ws_guard(conn, ws, user)))
+        if d is None:
+            raise HTTPException(404, "Object not found")
+        return d
+
+    @router.get("/workspaces/{ws}/objects/{oid}/timeline")
+    def object_timeline(ws: str, oid: str, on: date | None = None, user: dict = Depends(current_user)) -> dict:
+        """The dated rows about an object, and with ``on`` the values and links that were true that day."""
+        with engine.connect() as conn:
+            d = V.timeline(conn, ws, oid, on and on.isoformat(), View.load(conn, ws, ws_guard(conn, ws, user)))
         if d is None:
             raise HTTPException(404, "Object not found")
         return d
@@ -1067,10 +1073,12 @@ def build_router(rt: Runtime) -> APIRouter:
 
     @router.get("/workspaces/{ws}/graph")
     def graph(ws: str, types: str = Query("", max_length=2000), limit: int = Query(250, ge=1, le=600),
-              as_of: datetime | None = None, user: dict = Depends(current_user)) -> dict:
+              as_of: datetime | None = None, true_on: date | None = None, user: dict = Depends(current_user)) -> dict:
+        if as_of and true_on:
+            raise HTTPException(422, "Choose either what DataGram knew at a time, or what was true on a date")
         with engine.connect() as conn:
             ws_guard(conn, ws, user)
-            return G.graph_view(conn, ws, [t for t in types.split(",") if t] or None, limit, as_of)
+            return G.graph_view(conn, ws, [t for t in types.split(",") if t] or None, limit, as_of, true_on and true_on.isoformat())
 
     @router.get("/workspaces/{ws}/graph/neighbors/{oid}")
     def graph_neighbors(ws: str, oid: str, depth: int = Query(1, ge=1, le=3), user: dict = Depends(current_user)) -> dict:
@@ -1198,40 +1206,23 @@ def build_router(rt: Runtime) -> APIRouter:
     # ---------------------------------------------------------------- search & ask
     @router.get("/workspaces/{ws}/search")
     def search(ws: str, q: str = Query(min_length=1, max_length=200), user: dict = Depends(current_user)) -> dict:
-        like = f"%{q.lower()}%"
+        words = S.terms(q)
         with engine.connect() as conn:
             view = View.load(conn, ws, ws_guard(conn, ws, user))
             types = G._type_map(conn, ws)
-            objs = view.hits(conn, sa.select(T.objects).where(
-                T.objects.c.workspace_id == ws, T.objects.c.status == "active",
-                sa.or_(sa.func.lower(T.objects.c.title).like(like), sa.func.lower(T.objects.c.key_value).like(like),
-                       sa.func.lower(sa.cast(T.objects.c.properties, sa.String)).like(like))), q, 50)
-            dss = conn.execute(sa.select(T.datasets.c.id, T.datasets.c.name, T.datasets.c.row_count).where(
-                T.datasets.c.workspace_id == ws, sa.func.lower(T.datasets.c.name).like(like)).limit(20)).mappings().all()
-            fls = conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.status).where(
-                T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None),
-                sa.func.lower(T.files.c.filename).like(like)).limit(20)).mappings().all()
-            onto = [t for t in types.values() if q.lower() in t["name"].lower()
-                    or any(q.lower() in p["name"].lower() for p in t["properties"])]
-            blocks = conn.execute(sa.select(T.doc_blocks.c.id, T.doc_blocks.c.file_id, T.doc_blocks.c.object_id,
-                                            T.doc_blocks.c.location, T.doc_blocks.c.text, T.files.c.filename)
-                                  .select_from(T.doc_blocks.join(T.files, T.files.c.id == T.doc_blocks.c.file_id))
-                                  .where(T.doc_blocks.c.workspace_id == ws, sa.func.lower(T.doc_blocks.c.text).like(like))
-                                  .limit(20)).mappings().all()
-            recs = view.found_rows(conn, sa.select(T.records.c.id, T.records.c.dataset_id, T.records.c.row_number,
-                                          T.records.c.object_id, T.records.c.data, T.datasets.c.name.label("dataset"))
-                                .select_from(T.records.join(T.datasets, T.datasets.c.id == T.records.c.dataset_id))
-                                .where(T.records.c.workspace_id == ws,
-                                       sa.func.lower(sa.cast(T.records.c.data, sa.String)).like(like)), q, 20)
-        def snip(text):
-            i = text.lower().find(q.lower())
-            return text[max(0, i - 90): i + len(q) + 90]
-        return {"query": q,
+            objs = S.find(conn, ws, q, view, 50)
+            dss = S.named(conn, T.datasets, T.datasets.c.name, q, 20, T.datasets.c.workspace_id == ws)
+            fls = S.named(conn, T.files, T.files.c.filename, q, 20, T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None))
+            onto = [t for t in types.values() if S.has(" ".join([t["name"], *(p["name"] for p in t["properties"])]), words)]
+            blocks, recs = S.passages(conn, ws, q, 20), S.records(conn, ws, q, view, 20)
+            nothing = not (objs or dss or fls or onto or blocks or recs)
+            instead = S.did_you_mean(conn, ws, q) if nothing else None
+        return {"query": q, "terms": words, "did_you_mean": instead,
                 "objects": [{**G.node_view(o, types), "properties": view.props(o.object_type_id, o.properties)} for o in objs],
-                "datasets": [dict(d) for d in dss], "files": [dict(f) for f in fls],
+                "datasets": [{k: d[k] for k in ("id", "name", "row_count")} for d in dss],
+                "files": [{k: f[k] for k in ("id", "filename", "status")} for f in fls],
                 "ontology": [{"id": t["id"], "name": t["name"], "properties": [p["name"] for p in t["properties"]]} for t in onto],
-                "documents": [{**dict(b), "text": snip(b["text"])} for b in blocks],
-                "records": recs}
+                "documents": blocks, "records": recs}
 
     @router.post("/workspaces/{ws}/ask")
     def ask(ws: str, body: AskBody, user: dict = Depends(current_user)) -> dict:
