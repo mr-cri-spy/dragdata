@@ -16,9 +16,9 @@ This narrows and partly corrects `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md` (18 December
 ## Verdict
 
 **DataGram does not match Palantir Foundry.** Of twelve capability areas, it matches one, partly
-covers nine and lacks two. The one it matches, provenance of individual values, is a real strength.
-The two it lacks are interfaces and pipeline orchestration. "Partly" matters: Foundry is far deeper in
-most of the nine.
+covers ten and lacks one. The one it matches, provenance of individual values, is a real strength.
+The one it lacks is pipeline orchestration. "Partly" matters: Foundry is far deeper in
+most of the ten.
 
 The plain description of DataGram today: a good tool for turning files into an explained graph,
 with a review queue. Foundry is where a company then runs its operations.
@@ -28,10 +28,10 @@ with a review queue. Foundry is where a company then runs its operations.
 | # | Area | DataGram on main | Foundry | Verdict |
 |---|---|---|---|---|
 | 1 | Object and link types | Types, properties, keys and links are discovered from files. Links have no declared cardinality and no properties of their own | One-to-one to many-to-many links, object-backed links, up to 2,000 properties per type | **Partial** |
-| 2 | Interfaces, shared properties | None. Properties belong to one type | Both, and actions can target interfaces | **Absent** |
+| 2 | Interfaces, shared properties | Editors map several types onto one interface, such as `Party` over customers and suppliers. Search, questions, metrics, MCP and the OWL export read it ([details](DATAGRAM_INTERFACES.md)). Actions cannot target one, and interfaces cannot extend each other | Both, and actions can target interfaces | **Partial** |
 | 3 | Action types, write-back | Owners define actions with typed inputs, checks, a role and optional approval. Every run is recorded and can be undone. Signed webhooks tell other systems. An action changes one object and its links | Typed parameters, rules, submission criteria, notifications, webhooks | **Partial** |
 | 4 | Functions and rules | People define rules as conditions on properties, dates and link counts. No user-written functions. Owners switch the six CashFlow checks on or off and set their limits and ranking, with saved versions and a preview. How each check reads the records, and the tax calculations, are still Python in the repository | TypeScript and Python functions, Ontology SQL functions, no-code AIP Logic | **Partial** |
-| 5 | Metrics | Named counts, sums, averages and splits over one object type. Each lists the objects it used and what it left out. The app, `ask` and MCP share them. No formulas or time series | Computed through functions and Workshop. A separate governed metric layer is not documented in the pages read | **Partial** |
+| 5 | Metrics | Named counts, sums, averages and splits over one object type or interface. Each lists the objects it used and what it left out. The app, `ask` and MCP share them. No formulas or time series | Computed through functions and Workshop. A separate governed metric layer is not documented in the pages read | **Partial** |
 | 6 | Time | Core keeps past versions of each object, but only by the time DataGram learned them. The tax pack is fully bitemporal | Edit history covers user edits only. As-of queries and valid time are not documented in the pages read | **Partial** |
 | 7 | Lineage and provenance | Every value leads to a file, a row or page, a source column and a transform | Dataset, code and workflow lineage across the platform. Value-to-source-row tracing is not documented | **Matching**, on a different axis |
 | 8 | Entity resolution | Exact keys, plus suggestions from names and shared values, with reasons, that a person approves. Merges can be undone. Measured on labelled pairs: 0.93 to 1.00 precision and 0.87 to 1.00 recall ([details](DATAGRAM_DUPLICATES.md)). Not yet measured on customer data | No packaged tool found. A forum answer suggests a Levenshtein join or an LLM step | **Partial** |
@@ -110,7 +110,7 @@ estimates for one developer.
 | 5 | **Hosted MCP with scoped tokens** (built) | 9, 11 | HTTP transport and per-workspace tokens with a role and an expiry. Do this after item 1, so agents have something governed to call | 1 week |
 | 6 | **Measured entity resolution** (built, Splink tried and not adopted) | 8 | Label a few hundred pairs and publish precision and recall. Then try Splink (MIT licence) as an extra source of suggestions, and keep it only if it wins | 1 week |
 | 7 | **Property-level visibility** (built) | 9 | Mark properties as restricted and enforce it in one read layer used by the API, search, exports and MCP | 1–2 weeks |
-| 8 | **Interfaces** | 2 | Start with one, `Party`, over customers and suppliers | 1 week |
+| 8 | **Interfaces** (built, except as the target of an action) | 2 | Start with one, `Party`, over customers and suppliers | 1 week |
 | 9 | **Scheduled pulls from Postgres and Google Sheets** | 10 | Reuse the current ingest path and job table | 2 weeks |
 | 10 | **Faster ingestion** (loading built, search not yet) | 12 | Bulk `COPY` into Postgres and full-text search instead of `LIKE` | 1 week |
 

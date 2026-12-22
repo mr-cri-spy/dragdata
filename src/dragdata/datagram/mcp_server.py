@@ -34,6 +34,7 @@ from .. import __version__
 from . import db as T
 from . import actions as AX
 from . import graphops as G
+from . import interfaces as I
 from . import measures as M
 from . import semantic_export as SX
 from .ai import ask_question
@@ -68,7 +69,7 @@ TOOLS: list[dict] = [
     {"name": "datagram_search", "title": "Search objects",
      "description": "Find objects whose title, key or property values contain the text. Optionally filter by type name.",
      "inputSchema": _schema({"query": {**_STR, "minLength": 1, "maxLength": 200},
-                             "type": {**_STR, "description": "Object type name, e.g. Customer"},
+                             "type": {**_STR, "description": "Object type or interface name, e.g. Customer or Party"},
                              "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, ["query"]),
      "annotations": _RO},
     {"name": "datagram_get_object", "title": "Get object",
@@ -169,6 +170,7 @@ class DataGramMCP:
         with self.engine.connect() as conn:
             types = G._type_map(conn, self.ws)
             ltypes = G._link_type_map(conn, self.ws)
+            shapes = I.list_interfaces(conn, self.ws)
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active")
                 .group_by(T.objects.c.object_type_id)).all())
@@ -177,6 +179,9 @@ class DataGramMCP:
                                   "objects": counts.get(t["id"], 0),
                                   "properties": [{"name": p["name"], "type": p.get("type")} for p in t["properties"]]}
                                  for t in types.values() if t["status"] != "rejected"],
+                "interfaces": [{"name": i["name"], "description": i["description"], "properties": i["properties"],
+                                "types": {types[x["object_type_id"]]["name"]: x["properties"] for x in i["implementations"]}}
+                               for i in shapes if i["problem"] is None],
                 "link_types": [{"name": lt["name"], "from": types.get(lt["source_type_id"], {}).get("name"),
                                 "to": types.get(lt["target_type_id"], {}).get("name"), "via": lt["via_property"],
                                 "why": lt["rationale"]} for lt in ltypes.values() if lt["status"] != "rejected"]}
@@ -193,9 +198,10 @@ class DataGramMCP:
                        sa.func.lower(sa.cast(T.objects.c.properties, sa.String)).like(like)))
             if a.get("type"):
                 tid = next((t["id"] for t in types.values() if t["name"].lower() == str(a["type"]).lower()), None)
-                if tid is None:
+                shape = None if tid else I.named(conn, self.ws, str(a["type"]))
+                if tid is None and shape is None:
                     raise ToolError(f"Unknown object type {a['type']!r}; call datagram_ontology for the list")
-                stmt = stmt.where(T.objects.c.object_type_id == tid)
+                stmt = stmt.where(T.objects.c.object_type_id.in_(shape.type_ids if shape else [tid]))
             stmt, limit = stmt.order_by(T.objects.c.title), int(a.get("limit") or 20)
             rows = view.hits(conn, stmt, q, limit)
         return {"query": a["query"], "results": [

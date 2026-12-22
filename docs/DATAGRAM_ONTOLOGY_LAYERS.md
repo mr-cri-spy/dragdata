@@ -235,7 +235,7 @@ erDiagram
 | Ontology versioning | `ontology_changes` (one numbered row for each change, with actor) plus a `version` on each type | yes; change log only, no named checkpoints or restore |
 | Action type | — | **no**. Edits are fixed endpoints: patch type, patch mapping, resolve review, merge, undo |
 | Function | — | **no** in Core; the tax pack has 4 in its Foundry spec |
-| Interface / inheritance / shared property | — | **no** |
+| Interface / shared property | `ontology_interfaces` | yes ([details](DATAGRAM_INTERFACES.md)); no inheritance between interfaces |
 | Rules / metrics | — | **no** in Core; the tax pack has executable rule versions and calculations |
 
 ### 3.2 How the ontology is discovered (`discovery.plan_table`)
@@ -276,4 +276,4 @@ view, one lineage model and one review queue.
   difference from Foundry and Fabric IQ, which both expect a modeller.
 - The tax pack proves the formal end (OWL, SHACL, bitemporal, Foundry spec). The open work is to
   give Core the same formal exports and the missing ontology primitives (actions, functions,
-  interfaces, valid time). These are ranked in `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md`.
+  valid time). These are ranked in `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md`.

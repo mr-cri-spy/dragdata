@@ -6,6 +6,7 @@ import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
 import { show } from "../format";
 import { useOnEvents, useSession } from "../state";
+import type { Interface } from "../components/interfaces";
 import type { ObjectType } from "./Ontology";
 
 interface Condition { property?: string | null; link_type_id?: string | null; op: string; value?: unknown; days_from_today?: number | null }
@@ -56,7 +57,9 @@ const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more
 const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["count_distinct", "Different values of"]];
 interface Row { subject: string; op: string; value: string; today: boolean }
 
-function Define({ ws, types, links, onDone, onClose }: { ws: string; types: ObjectType[]; links: LinkType[]; onDone: () => void; onClose: () => void }) {
+type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[] };
+
+function Define({ ws, types, links, onDone, onClose }: { ws: string; types: About[]; links: LinkType[]; onDone: () => void; onClose: () => void }) {
   const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", property: "", groupBy: "", severity: "medium" });
   const [rows, setRows] = useState<Row[]>([]);
   const { run, busy } = useAction();
@@ -116,13 +119,14 @@ export function Measures() {
   const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
   const state = useApi<{ items: Measure[] }>(`/workspaces/${ws}/measures`, [ws]);
   const ideas = useApi<{ items: Suggestion[] }>(canEdit ? `/workspaces/${ws}/measures/suggestions` : null, [ws, canEdit]);
-  const onto = useApi<{ object_types: ObjectType[]; link_types: LinkType[] }>(`/workspaces/${ws}/ontology`, [ws]);
+  const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[] }>(`/workspaces/${ws}/ontology`, [ws]);
   const [defining, setDefining] = useState(false);
   const [behind, setBehind] = useState<string | null>(null);
   const { run, busy } = useAction();
   const reload = () => { state.reload(); ideas.reload(); };
   useOnEvents(reload, 3000);
   const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
+  const about: About[] = [...types, ...(onto.data?.interfaces ?? []).filter((i) => !i.problem)];
   const remove = (m: Measure) => canEdit && <button className="btn sm ghost icon" aria-label={`Delete ${m.title}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/measures/${m.name}`), "Deleted").then((r) => { if (r) reload(); })}><Trash2 size={13} /></button>;
   return (
     <>
@@ -169,7 +173,7 @@ export function Measures() {
           </div>
         );
       }}</Async>
-      {defining && <Define ws={ws} types={types} links={onto.data?.link_types ?? []} onDone={reload} onClose={() => setDefining(false)} />}
+      {defining && <Define ws={ws} types={about} links={onto.data?.link_types ?? []} onDone={reload} onClose={() => setDefining(false)} />}
       {behind && <Behind ws={ws} name={behind} onClose={() => setBehind(null)} />}
     </>
   );

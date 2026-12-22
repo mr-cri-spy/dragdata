@@ -106,8 +106,14 @@ def id_concept(column: str) -> str | None:
     return None
 
 
+# "Mobile No" and "PIN code" describe the row. They do not refer to a Mobile or a PIN object.
+CONTACT_WORDS = {"phone", "mobile", "cell", "telephone", "tel", "fax", "whatsapp", "contact", "pin", "zip", "postal", "post"}
+
+
 def is_id_like(column: str) -> bool:
     toks = tokens(column)
+    if len(toks) > 1 and toks[-1] != "id" and toks[-2] in CONTACT_WORDS:
+        return False
     return bool(toks) and (toks[-1] in ID_SUFFIXES or norm_name(column) in {"id", "key", "uuid", "sku"})
 
 

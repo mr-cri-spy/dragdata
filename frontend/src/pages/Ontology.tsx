@@ -5,6 +5,7 @@ import { patch, put } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { ActionTypesPanel, RunHistory } from "../components/actions";
+import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { num, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { MappingTable, type Mapping } from "./Datasets";
@@ -17,7 +18,7 @@ export interface ObjectType {
   status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; visible_to: Role }[]; version: number; object_count: number;
 }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number }
-interface OntologyData { object_types: ObjectType[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
+interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
 interface Action { id: string; name: string; required_role: string; allowed: boolean; audit_action: string; rollback: string; times_used: number }
 
 function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: string; canEdit: boolean; isOwner: boolean; onChanged: () => void }) {
@@ -96,7 +97,7 @@ function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: s
   );
 }
 
-type OTab = "types" | "links" | "mappings" | "versions" | "actions";
+type OTab = "types" | "interfaces" | "links" | "mappings" | "versions" | "actions";
 export function Ontology() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
@@ -117,6 +118,7 @@ export function Ontology() {
             <>
               <Tabs label="Ontology sections" value={tab} onChange={setTab} tabs={[
                 { id: "types", label: `Object types (${d.object_types.length})` },
+                { id: "interfaces", label: `Interfaces (${d.interfaces.length})` },
                 { id: "links", label: `Link types (${d.link_types.length})` },
                 { id: "mappings", label: `Mappings (${d.mappings.length})` },
                 { id: "versions", label: "Version history" },
@@ -127,6 +129,7 @@ export function Ontology() {
                   {d.object_types.map((t) => <TypeCard key={t.id} t={t} ws={ws} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
                 </div>
               ))}
+              {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} canEdit={canEdit} onChanged={state.reload} />}
               {tab === "links" && (
                 <div className="panel">
                   {d.link_types.length === 0 ? <Empty title="No link types yet" /> : (

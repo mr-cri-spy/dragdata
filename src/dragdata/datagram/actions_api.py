@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import actions as AX
 from . import db as T
+from . import interfaces as I
 from . import measures as M
 from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
@@ -117,6 +118,30 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
             return {"items": jsonable(M.list_measures(conn, ws, view))}
+
+    # ---------------------------------------------------------------- interfaces
+    @router.get("/workspaces/{ws}/ontology/interfaces/suggestion")
+    def suggest_interface(ws: str, user: dict = Depends(current_user)) -> dict:
+        """A starting point read off the property names, or null. It holds no values."""
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "viewer")
+            return {"suggestion": I.suggest(conn, ws)}
+
+    @router.put("/workspaces/{ws}/ontology/interfaces")
+    def save_interface(ws: str, body: I.InterfaceDefinition, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            iid = I.save(conn, ws, body, user)
+            audit(conn, ws, user, "interface.saved", iid, {"name": body.name})
+        return {"id": iid}
+
+    @router.delete("/workspaces/{ws}/ontology/interfaces/{name}")
+    def delete_interface(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            I.delete(conn, ws, name, user)
+            audit(conn, ws, user, "interface.deleted", name, {})
+        return {"ok": True}
 
     @router.get("/workspaces/{ws}/measures/suggestions")
     def suggestions(ws: str, user: dict = Depends(current_user)) -> dict:

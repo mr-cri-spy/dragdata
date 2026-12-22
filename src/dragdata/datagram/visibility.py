@@ -196,11 +196,14 @@ CLEARED = {
     # Nothing here returns a property value.
     *(("GET", _WS + p) for p in ("", "/members", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
-                                 "/graph/stats", "/actions", "/action-types", "/ontology")),
+                                 "/graph/stats", "/actions", "/action-types", "/ontology",
+                                 "/ontology/interfaces/suggestion")),
     *(("POST", _WS + p) for p in ("/batches", "/uploads", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/domain-packs/{pack}/import")),
     ("DELETE", _WS + "/measures/{name}"),
+    ("PUT", _WS + "/ontology/interfaces"),
+    ("DELETE", _WS + "/ontology/interfaces/{name}"),
     # These apply the View.
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
                                  "/datasets/{did}/export.csv",

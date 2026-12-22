@@ -20,6 +20,7 @@ import sqlalchemy as sa
 
 from . import db as T
 from . import graphops as G
+from . import interfaces as I
 from . import measures as M
 from .config import Settings
 from .visibility import View
@@ -42,12 +43,8 @@ def _types(conn, ws):
 
 
 def _match_type(types: dict, word: str) -> dict | None:
-    w = word.lower().rstrip("s")
-    for t in types.values():
-        n = t["name"].lower()
-        if n == w or n.rstrip("s") == w or t["concept"] == w:
-            return t
-    return None
+    w = I.singular(word)
+    return next((t for t in types.values() if I.singular(t["name"]) == w or t["concept"] == w), None)
 
 
 def _find_objects(conn, ws, term: str, limit: int = 5):
@@ -61,6 +58,12 @@ def _find_objects(conn, ws, term: str, limit: int = 5):
 
 def ask_question(conn, ws: str, question: str, settings: Settings, allow_external: bool, view: View) -> dict:
     types = _types(conn, ws)
+    # What a question can name: every type, and every interface as the types behind it.
+    askable = {k: {**t, "ids": [k], "of": []} for k, t in types.items()}
+    for shape in I.list_interfaces(conn, ws):
+        if shape["problem"] is None:
+            ids = [x["object_type_id"] for x in shape["implementations"]]
+            askable[shape["id"]] = {"name": shape["name"], "concept": None, "ids": ids, "of": [types[x]["name"] for x in ids]}
     q = question.strip()
     ql = q.lower()
     plan: list[str] = []
@@ -93,13 +96,13 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
 
     m = re.match(r"how many (\w+)", ql)
     if m:
-        t = _match_type(types, m.group(1))
+        t = _match_type(askable, m.group(1))
         if t:
-            plan.append(f"Count active objects of type {t['name']}")
+            plan.append(f"Count active objects of type {t['name']}" + (f" ({', '.join(t['of'])})" if t["of"] else ""))
             n = conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(
-                T.objects.c.object_type_id == t["id"], T.objects.c.status == "active")).scalar()
+                T.objects.c.object_type_id.in_(t["ids"]), T.objects.c.status == "active")).scalar()
             stubs = conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(
-                T.objects.c.object_type_id == t["id"], T.objects.c.status == "active", T.objects.c.is_stub.is_(True))).scalar()
+                T.objects.c.object_type_id.in_(t["ids"]), T.objects.c.status == "active", T.objects.c.is_stub.is_(True))).scalar()
             result["answer"] = f"{n} {t['name']} object(s)" + (f", of which {stubs} are referenced but not yet described by their own file." if stubs else ".")
             return result
 
@@ -113,23 +116,23 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
 
     # "<type> of/for/linked to <term>"
     words = re.findall(r"[\w@.\-]+", ql)
-    target_type = next((t for w in words if (t := _match_type(types, w))), None)
-    terms = [w for w in words if w not in STOP and not _match_type(types, w)]
+    target_type = next((t for w in words if (t := _match_type(askable, w))), None)
+    terms = [w for w in words if w not in STOP and not _match_type(askable, w)]
     anchor = None
     for size in (3, 2, 1):
-        for i in range(len(terms) - size + 1):
-            phrase = " ".join(terms[i:i + size])
+        for start in range(len(terms) - size + 1):
+            phrase = " ".join(terms[start:start + size])
             found = _find_objects(conn, ws, phrase, 1)
             if found:
                 anchor = found[0]
                 break
         if anchor:
             break
-    if anchor and target_type and anchor.object_type_id != target_type["id"]:
+    if anchor and target_type and anchor.object_type_id not in target_type["ids"]:
         plan.append(f"Resolve '{anchor.title}' ({types[anchor.object_type_id]['name']})")
         plan.append(f"Traverse links up to 2 steps and keep {target_type['name']} objects")
         nb = G.neighbors(conn, ws, anchor.id, depth=2)
-        nodes = [n for n in nb["nodes"] if n["type_id"] == target_type["id"]]
+        nodes = [n for n in nb["nodes"] if n["type_id"] in target_type["ids"]]
         keep = {anchor.id} | {n["id"] for n in nodes}
         result["nodes"] = [n for n in nb["nodes"] if n["id"] in keep]
         result["edges"] = [e for e in nb["edges"] if e["source"] in keep or e["target"] in keep]
@@ -144,7 +147,7 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
         result["answer"] = f"{anchor.title} ({types[anchor.object_type_id]['name']}) has {len(others)} directly linked object(s)."
     elif target_type:
         plan.append(f"List {target_type['name']} objects")
-        rows = conn.execute(sa.select(T.objects).where(T.objects.c.object_type_id == target_type["id"],
+        rows = conn.execute(sa.select(T.objects).where(T.objects.c.object_type_id.in_(target_type["ids"]),
                                                        T.objects.c.status == "active").limit(50)).all()
         result["nodes"] = [G.node_view(r, types) for r in rows]
         result["answer"] = f"Showing {len(rows)} {target_type['name']} object(s)."

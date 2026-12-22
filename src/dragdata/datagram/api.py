@@ -26,6 +26,8 @@ from .ai import ask_question, provider_status
 from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_verify, hash_password,
                    require_csrf, require_role, token_digest, user_from_request, verify_password)
 from .extract import FORMATS, detect_format
+from .interfaces import list_interfaces
+from .interfaces import target as interface_target
 from .pipeline import ACTIVE_STATES, TERMINAL, emit, jsonable, recompute_objects
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
@@ -868,11 +870,13 @@ def build_router(rt: Runtime) -> APIRouter:
             limits: dict[str, dict[str, str]] = {}
             for v in conn.execute(sa.select(T.property_visibility).where(T.property_visibility.c.workspace_id == ws)):
                 limits.setdefault(v.object_type_id, {})[v.property] = v.visible_to
+            interfaces = list_interfaces(conn, ws)
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
         return {"object_types": [{**t, "object_count": counts.get(t["id"], 0), "properties": [
                     {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer")} for p in t["properties"]]}
                                  for t in types],
+                "interfaces": interfaces,
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0)} for lk in ltypes],
                 "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
 
@@ -953,11 +957,13 @@ def build_router(rt: Runtime) -> APIRouter:
     def list_objects(ws: str, type_id: str | None = None, q: str = Query("", max_length=200),
                      page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
                      include_stubs: bool = True, user: dict = Depends(current_user)) -> dict:
+        """``type_id`` may also name an interface. Each object then carries ``shared``, its values under the interface's names."""
         with engine.connect() as conn:
             view = View.load(conn, ws, ws_guard(conn, ws, user))
+            shape = interface_target(conn, ws, type_id) if type_id and type_id.startswith("if_") else None
             base = sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active")
             if type_id:
-                base = base.where(T.objects.c.object_type_id == type_id)
+                base = base.where(T.objects.c.object_type_id.in_(shape.type_ids if shape else [type_id]))
             if not include_stubs:
                 base = base.where(T.objects.c.is_stub.is_(False))
             if q:
@@ -973,8 +979,12 @@ def build_router(rt: Runtime) -> APIRouter:
                 total = conn.execute(sa.select(sa.func.count()).select_from(base.order_by(None).subquery())).scalar_one()
                 rows = list(conn.execute(base.offset(start).limit(size)))
             types = G._type_map(conn, ws)
-        return {"total": total, "items": [{**G.node_view(r, types), "properties": view.props(r.object_type_id, r.properties),
-                                           "updated_at": r.updated_at} for r in rows]}
+        items = []
+        for r in rows:
+            seen = view.props(r.object_type_id, r.properties)
+            items.append({**G.node_view(r, types), "properties": seen, "updated_at": r.updated_at,
+                          **({"shared": shape.read(r.object_type_id, seen)} if shape else {})})
+        return {"total": total, "items": items}
 
     @router.get("/workspaces/{ws}/objects/{oid}")
     def get_object(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:

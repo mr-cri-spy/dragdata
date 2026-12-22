@@ -563,6 +563,8 @@ ol.path-steps > li::before { content: ""; position: absolute; left: -20px; top: 
   .cf-import-footer .row { justify-content: flex-end; }
 }
 
+.modal.wide { width: min(860px, 100%); }
+
 /* CashFlow checks and case history */
 .check-set { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin: 0; min-width: 0; }
 .check-set p { margin: 4px 0 8px; }

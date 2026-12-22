@@ -18,7 +18,7 @@ Sums use exact decimal arithmetic. No model is called and no expression is evalu
 
 | Part | Metric | Rule |
 |---|---|---|
-| `object_type_id` | required | required |
+| `object_type_id` | required: a type or an [interface](DATAGRAM_INTERFACES.md) | required |
 | `conditions` | optional filter | at least one, and all must be true |
 | `aggregate` | `count`, `sum`, `avg`, `min`, `max`, `count_distinct` | not allowed |
 | `property` | required unless the aggregate is `count` | not allowed |

@@ -345,13 +345,21 @@ measures = sa.Table(
     sa.Column("kind", sa.String(20), nullable=False),  # metric | rule
     sa.Column("name", sa.String(60), nullable=False),
     sa.Column("title", sa.String(120), nullable=False),
-    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
-              nullable=False),
+    sa.Column("object_type_id", sa.String(40), nullable=False),  # an object type or an interface
     sa.Column("definition", sa.JSON, nullable=False),
     sa.Column("version", sa.Integer, nullable=False, default=1),
     sa.Column("created_by", sa.String(40)),
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "name", name="uq_measure_name"))
+
+interfaces = sa.Table(
+    "ontology_interfaces", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_interface_name"))
 
 webhooks = sa.Table(
     "webhooks", metadata, _id(), _ws(),

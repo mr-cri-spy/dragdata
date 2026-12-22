@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import graphops as G
+from . import interfaces as I
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _Strict, compare
 from .pipeline import _record_ontology_change
 from .visibility import View
@@ -75,26 +76,31 @@ class MeasureDefinition(_Strict):
         return self
 
 
-def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: View) -> dict:
-    t = G._type_map(conn, ws).get(d.object_type_id)
-    if t is None or t["status"] == "rejected":
+def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: View) -> I.Target:
+    t = I.target(conn, ws, d.object_type_id)
+    if t is None:
         raise ActionError("Object type not found", 404)
-    known = {p["name"] for p in t["properties"]}
+    if t.problem:
+        raise ActionError(f"The {t.name} interface needs attention: {t.problem}")
+    known = {p["name"] for p in t.properties}
     for p in (d.property, d.group_by, *(c.property for c in d.conditions)):
         if p and p not in known:
-            raise ActionError(f"{p!r} is not a property of {t['name']}")
-        if view.hides(t["id"], p):
+            raise ActionError(f"{p!r} is not a property of {t.name}")
+        if p and t.hides(view, p):
             raise ActionError(f"It uses {p}, which is hidden from your role", 403)
     links = G._link_type_map(conn, ws)
     for c in d.conditions:
         lt = links.get(c.link_type_id or "")
-        if c.link_type_id and (lt is None or t["id"] not in (lt["source_type_id"], lt["target_type_id"])):
-            raise ActionError(f"A condition uses a link type that does not touch {t['name']}")
+        if c.link_type_id and t.is_interface:
+            raise ActionError("Links belong to one object type, so a condition on an interface cannot count them")
+        if c.link_type_id and (lt is None or t.id not in (lt["source_type_id"], lt["target_type_id"])):
+            raise ActionError(f"A condition uses a link type that does not touch {t.name}")
     return t
 
 
 # --------------------------------------------------------------------------- evaluation
-def _matching(conn: Connection, ws: str, d: MeasureDefinition, left_out: Counter) -> Iterator:
+def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter) -> Iterator[tuple[sa.Row, dict]]:
+    """Each object that meets the conditions, with its properties under the names the definition uses."""
     today = T.now().date()
     tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
              for c in d.conditions]
@@ -108,15 +114,15 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, left_out: Counter
                         T.links.c.status == "active").group_by(end)):
                     degree[c.link_type_id][oid] += n
     rows = conn.execute(sa.select(T.objects).where(
-        T.objects.c.workspace_id == ws, T.objects.c.object_type_id == d.object_type_id,
+        T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
         T.objects.c.status == "active").order_by(T.objects.c.title, T.objects.c.id))
     for o in rows:
         if o.is_stub:  # only referred to by another record, so its properties are unknown, not empty
             left_out["referenced_only"] += 1
             continue
-        props = o.properties or {}
+        props = t.read(o.object_type_id, o.properties)
         if all(compare(_left(c, props, degree, o.id), c.op, v) for c, v in tests):
-            yield o
+            yield o, props
 
 
 def _left(c: Condition, props: dict, degree: dict[str, Counter], oid: str):
@@ -143,13 +149,15 @@ def _aggregate(kind: str, values: list) -> int | float | str | None:
 def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0) -> dict:
     """The current value, how many objects made it up, how many could not be used, and a warning if they mix currencies."""
     types = G._type_map(conn, ws)
+    t = I.target(conn, ws, d.object_type_id)
+    if t is None:
+        raise ActionError("Object type not found", 404)
     left_out: Counter = Counter()
     groups: dict[str | None, list] = defaultdict(list)
     values, currencies, nodes = [], set(), []
-    currency = next((p["name"] for p in types.get(d.object_type_id, {}).get("properties", [])
+    currency = next((p["name"] for p in t.properties
                      if re.fullmatch(r"currency(_?code)?", p["name"], re.I)), None)
-    for o in _matching(conn, ws, d, left_out):
-        props = o.properties or {}
+    for o, props in _matching(conn, ws, d, t, left_out):
         v = props.get(d.property) if d.property else o.id
         if d.property:
             if v in (None, ""):
@@ -195,7 +203,7 @@ def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View
         mid = T.new_id("ms")
         conn.execute(m.insert().values(id=mid, workspace_id=ws, kind=d.kind, name=d.name, version=1,
                                        created_by=user["id"], created_at=T.now(), **values))
-    _record_ontology_change(conn, ws, {"op": f"{'update' if old else 'create'}_{d.kind}", "type": t["name"],
+    _record_ontology_change(conn, ws, {"op": f"{'update' if old else 'create'}_{d.kind}", "type": t.name,
                                        "name": d.name}, actor=user["email"])
     return mid
 
@@ -205,11 +213,11 @@ def list_measures(conn: Connection, ws: str, view: View, name: str | None = None
     q = sa.select(m).where(m.c.workspace_id == ws)
     if name:
         q = q.where(m.c.name == name)
-    types = G._type_map(conn, ws)
+    names = {k: t["name"] for k, t in G._type_map(conn, ws).items()} | {i["id"]: i["name"] for i in I.list_interfaces(conn, ws)}
     out = []
     for r in conn.execute(q.order_by(m.c.kind, m.c.title)).mappings().all():
         item = {**r["definition"], "id": r["id"], "version": r["version"],
-                "object_type": types.get(r["object_type_id"], {}).get("name"), "result": None, "problem": None}
+                "object_type": names.get(r["object_type_id"]), "result": None, "problem": None}
         d = MeasureDefinition.model_validate(r["definition"])
         try:  # a property or link type may have been renamed since; say so instead of showing a wrong number
             _check_references(conn, ws, d, view)

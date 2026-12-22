@@ -162,7 +162,7 @@ export function Tabs<K extends string>({ tabs, value, onChange, label }: {
 }
 
 // ------------------------------------------------------------------ modal
-export function Modal({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   // Callers pass a new function on every render. Depending on it would move the focus on every keystroke.
   const close = useRef(onClose);
@@ -180,7 +180,7 @@ export function Modal({ title, onClose, children, footer }: { title: string; onC
   }, []);
   return (
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+      <div className={wide ? "modal wide" : "modal"} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
         <div className="panel-head">
           <h2>{title}</h2>
           <button className="btn ghost icon sm" data-close onClick={onClose} aria-label="Close">
