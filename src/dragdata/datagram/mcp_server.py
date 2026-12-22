@@ -30,6 +30,7 @@ from sqlalchemy.engine import Engine
 
 from .. import __version__
 from . import db as T
+from . import actions as AX
 from . import graphops as G
 from . import semantic_export as SX
 from .ai import ask_question
@@ -93,14 +94,33 @@ TOOLS: list[dict] = [
      "annotations": _RO},
     {"name": "datagram_propose_change", "title": "Propose a change",
      "description": "Suggest a correction (a property value, a merge, a new link, an ontology change) for a person "
-                    "to review. It is added to the review queue and changes nothing by itself.",
+                    "to review. It is added to the review queue and changes nothing by itself. When a person approves "
+                    "it, set_property, merge_objects and add_link are applied; ontology and other are advice only.",
      "inputSchema": _schema({
          "title": {**_STR, "minLength": 3, "maxLength": 200},
          "change": {"type": "string", "enum": ["set_property", "merge_objects", "add_link", "ontology", "other"]},
          "rationale": {**_STR, "minLength": 10, "maxLength": 2000,
                        "description": "Why, citing the sources (file, row or page) you relied on"},
          "object_id": _STR, "property": _STR, "value": {"description": "Proposed value, if any"},
-         "related_object_id": _STR}, ["title", "change", "rationale"]),
+         "related_object_id": {**_STR, "description": "The other object of a merge or a link. A merge keeps object_id"},
+         "link_name": {**_STR, "maxLength": 100, "description": "What the new link means, e.g. supplies"}},
+         ["title", "change", "rationale"]),
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
+                     "openWorldHint": False}},
+    {"name": "datagram_actions", "title": "List actions",
+     "description": "List the business actions this workspace has defined, with the object type each applies to, "
+                    "its input schema and the checks that must pass. Prefer these over datagram_propose_change.",
+     "inputSchema": _schema({"type": {**_STR, "description": "Only actions for this object type name"}}),
+     "annotations": _RO},
+    {"name": "datagram_submit_action", "title": "Submit an action",
+     "description": "Fill in one of the workspace's actions for an object. Inputs and checks are validated now; a "
+                    "person then approves or rejects it, and nothing changes before that.",
+     "inputSchema": _schema({"action": {**_STR, "description": "The action's name from datagram_actions"},
+                             "object_id": _STR,
+                             "parameters": {"type": "object", "description": "Values matching the action's input schema"},
+                             "rationale": {**_STR, "minLength": 10, "maxLength": 500,
+                                           "description": "Why, citing the sources you relied on"}},
+                            ["action", "object_id", "rationale"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
                      "openWorldHint": False}},
 ]
@@ -124,7 +144,8 @@ class DataGramMCP:
             "datagram_get_object": self.get_object, "datagram_neighbors": self.neighbors,
             "datagram_path": self.path, "datagram_lineage": self.lineage, "datagram_ask": self.ask,
             "datagram_reviews": self.reviews, "datagram_export_ontology": self.export,
-            "datagram_propose_change": self.propose}
+            "datagram_propose_change": self.propose, "datagram_actions": self.actions,
+            "datagram_submit_action": self.submit_action}
 
     # ------------------------------------------------------------------ tools
     def ontology(self, _: dict) -> dict:
@@ -212,13 +233,18 @@ class DataGramMCP:
             return {"format": "turtle", "turtle": SX.ontology_turtle(conn, self.ws)}
 
     def propose(self, a: dict) -> dict:
-        payload = {k: a.get(k) for k in ("change", "rationale", "object_id", "property", "value", "related_object_id")
+        payload = {k: a.get(k) for k in ("change", "rationale", "object_id", "property", "value", "related_object_id",
+                                         "link_name")
                    if a.get(k) is not None}
         payload["proposed_by"] = self.actor
         with self.engine.begin() as conn:
             for key in ("object_id", "related_object_id"):
                 if a.get(key):
                     self._require(conn, a[key])
+            try:
+                AX.check_proposal(conn, self.ws, payload)
+            except AX.ActionError as exc:
+                raise ToolError(str(exc)) from exc
             fp = "proposal:" + _h(json.dumps(jsonable(payload), sort_keys=True), n=24)
             created = _open_task(conn, self.ws, "agent_proposal", fp, str(a["title"])[:400], jsonable(payload))
             task = conn.execute(sa.select(T.review_tasks.c.id).where(
@@ -229,6 +255,33 @@ class DataGramMCP:
                     detail=jsonable({"actor": self.actor, "change": a["change"]}), created_at=T.now()))
         return {"review_task_id": task, "created": created, "status": "open",
                 "note": "Proposed only. A workspace editor decides in the review queue; the graph is unchanged."}
+
+    def actions(self, a: dict) -> dict:
+        with self.engine.connect() as conn:
+            items = AX.list_action_types(conn, self.ws)
+        want = str(a.get("type") or "").lower()
+        return {"actions": [{"name": d["name"], "title": d["title"], "description": d["description"],
+                             "object_type": d["object_type"], "input_schema": AX.parameter_schema(d),
+                             "checks": [c["message"] for c in d["checks"]]}
+                            for d in items if not want or str(d["object_type"]).lower() == want]}
+
+    def submit_action(self, a: dict) -> dict:
+        params = a.get("parameters") or {}
+        if not isinstance(params, dict):
+            raise ToolError("parameters must be an object")
+        try:
+            with self.engine.begin() as conn:
+                run = AX.submit(conn, self.ws, str(a["action"]), str(a["object_id"]), params, submitted_by=self.actor,
+                                user=None, role=None, note=str(a["rationale"])[:500])
+                if not run["repeated"]:
+                    conn.execute(T.audit_events.insert().values(
+                        workspace_id=self.ws, actor_id=None, action="mcp.action_submitted", target=run["id"],
+                        detail=jsonable({"actor": self.actor, "action": a["action"]}), created_at=T.now()))
+        except AX.ActionError as exc:
+            raise ToolError(str(exc)) from exc
+        return {"run_id": run["id"], "review_task_id": run["review_task_id"], "status": run["status"],
+                "created": not run["repeated"],
+                "note": "Waiting for a person to approve it in the review queue; the graph is unchanged."}
 
     def _require(self, conn, oid: str) -> None:
         if conn.execute(sa.select(T.objects.c.id).where(T.objects.c.workspace_id == self.ws,

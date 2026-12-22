@@ -4,6 +4,7 @@ import { Check, Pencil, X } from "lucide-react";
 import { patch } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { ActionTypesPanel, RunHistory } from "../components/actions";
 import { num, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { MappingTable, type Mapping } from "./Datasets";
@@ -158,11 +159,14 @@ export function Ontology() {
                 </div>
               )}
               {tab === "actions" && (
+                <div className="stack">
+                <ActionTypesPanel ws={ws} types={d.object_types.filter((t) => t.status !== "rejected")} onChanged={state.reload} />
+                <div className="panel"><div className="panel-head"><h2>Recent changes</h2></div><RunHistory ws={ws} canEdit={canEdit} /></div>
                 <div className="panel">
                   <Async state={actions}>
                     {(a) => (
                       <>
-                        <div className="panel-head"><span className="small muted">Actions anyone can take on this ontology, with who may take them and how to undo them. Your role: <Badge>{a.role}</Badge></span></div>
+                        <div className="panel-head"><span className="small muted">Built-in actions, with who may take them and how to undo them. Your role: <Badge>{a.role}</Badge></span></div>
                         <div className="table-wrap"><table className="data">
                           <thead><tr><th>Action</th><th>Needs role</th><th>You can</th><th>Audit record</th><th>Rollback</th><th className="num">Used</th></tr></thead>
                           <tbody>
@@ -181,6 +185,7 @@ export function Ontology() {
                       </>
                     )}
                   </Async>
+                </div>
                 </div>
               )}
             </>

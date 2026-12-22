@@ -37,8 +37,9 @@ def test_initialize_and_list_tools(dg):
     assert server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     tools = server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
     assert {t["name"] for t in tools} == {t["name"] for t in TOOLS}
-    # Every tool but the proposal is read-only.
-    assert [t["name"] for t in tools if not t["annotations"]["readOnlyHint"]] == ["datagram_propose_change"]
+    # Only the two that ask a person to approve something are not read-only.
+    assert [t["name"] for t in tools if not t["annotations"]["readOnlyHint"]] == [
+        "datagram_propose_change", "datagram_submit_action"]
     assert server.handle({"jsonrpc": "2.0", "id": 3, "method": "nope"})["error"]["code"] == -32601
 
 

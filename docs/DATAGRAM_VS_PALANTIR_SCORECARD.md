@@ -6,14 +6,18 @@ Palantir's public documentation: nobody on this project has used a Foundry tenan
 is a hands-on comparison. "Not documented" means the pages listed at the end do not mention it. It
 does not prove that Foundry lacks it.
 
+**Update, later on 22 December.** The action layer (item 1 below) is now built in the same pull
+request, so area 3 moves from Absent to Partial and area 11 improves. The "As of" view is also
+corrected. The table shows the new state; see `DATAGRAM_ACTIONS.md`.
+
 This narrows and partly corrects `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md` (18 December).
 
 ## Verdict
 
 **DataGram does not match Palantir Foundry.** Of twelve capability areas, it matches one, partly
-covers six and lacks five. The one it matches, provenance of individual values, is a real strength.
-The five it lacks (interfaces, governed actions with write-back, functions and rules, metrics,
-pipeline orchestration) are most of what makes Foundry an *operational* platform rather than a
+covers seven and lacks four. The one it matches, provenance of individual values, is a real strength.
+The four it lacks (interfaces, functions and rules, metrics, pipeline orchestration), together
+with write-back to outside systems, are most of what makes Foundry an *operational* platform rather than a
 data catalogue.
 
 The plain description of DataGram today: a good tool for turning files into an explained graph,
@@ -25,7 +29,7 @@ with a review queue. Foundry is where a company then runs its operations.
 |---|---|---|---|---|
 | 1 | Object and link types | Types, properties, keys and links are discovered from files. Links have no declared cardinality and no properties of their own | One-to-one to many-to-many links, object-backed links, up to 2,000 properties per type | **Partial** |
 | 2 | Interfaces, shared properties | None. Properties belong to one type | Both, and actions can target interfaces | **Absent** |
-| 3 | Action types, write-back | About a dozen fixed edits coded in `api.py`. `GET /actions` is a read-only list of them. Customers cannot define an action, and nothing writes to an outside system | Typed parameters, rules, submission criteria, notifications, webhooks | **Absent** |
+| 3 | Action types, write-back | Owners define actions with typed inputs, checks, a role and optional approval. Every run is recorded and can be undone. Nothing writes to an outside system, and an action changes one object and its links | Typed parameters, rules, submission criteria, notifications, webhooks | **Partial** |
 | 4 | Functions and rules | None that a user can define. The six CashFlow checks and the tax calculations are Python in the repository | TypeScript and Python functions, Ontology SQL functions, no-code AIP Logic | **Absent** |
 | 5 | Metrics | None. `ask` can count objects by type | Computed through functions and Workshop. A separate governed metric layer is not documented in the pages read | **Absent** |
 | 6 | Time | Core keeps past versions of each object, but only by the time DataGram learned them. The tax pack is fully bitemporal | Edit history covers user edits only. As-of queries and valid time are not documented in the pages read | **Partial** |
@@ -33,7 +37,7 @@ with a review queue. Foundry is where a company then runs its operations.
 | 8 | Entity resolution | Exact keys, plus title-similarity suggestions that a person approves. Merges can be undone. Accuracy has never been measured | No packaged tool found. A forum answer suggests a Levenshtein join or an LLM step | **Partial** |
 | 9 | Access control, governance | Three roles per workspace (viewer, editor, owner) and an audit log. Anyone in a workspace sees all of it | Row, column and cell security, markings, roles, reviewed branches | **Partial** |
 | 10 | Pipelines, orchestration | One fixed ingest path for uploaded files. No connectors, schedules, user transforms or streaming | Batch, incremental and streaming pipelines, with checks that can stop a build | **Absent** |
-| 11 | Agent interfaces | MCP server with ten tools, run locally for one workspace. Agents can only propose | Ontology MCP with OAuth that reads and executes actions, Agent SDK, Evals, AI FDE | **Partial** |
+| 11 | Agent interfaces | MCP server with twelve tools, run locally for one workspace. Agents can fill in an action or propose a change. A person must approve before it is applied | Ontology MCP with OAuth that reads and executes actions, Agent SDK, Evals, AI FDE | **Partial** |
 | 12 | Scale | 10,000 rows took 68 seconds. 50,000 rows and 25 MB per file | Tens of billions of objects per object type | **Partial**, by many orders of magnitude |
 
 Two areas outside the requested list also matter. Foundry has an application builder (Workshop,
@@ -45,13 +49,11 @@ a JSON export and warns against depending on its shape.
 - **Lineage (7).** DataGram is stronger on "which row did this number come from, and who disagreed?".
   Foundry is stronger on "what breaks downstream if I change this dataset?", which DataGram cannot
   answer.
-- **Time (6).** The graph page has an "As of" control, and it overstates what it does. It hides
-  objects created after the chosen time but shows **today's** titles for the rest, and it omits
-  objects merged since (`graphops.graph_view`). `graph_object_versions` already holds the
-  history needed to do it properly.
-- **Agents (11).** Approving an agent's proposal changes nothing in the graph. This was confirmed on
-  a live server: the task closes as approved and the value stays the same. The loop ends one step
-  before it is useful.
+- **Time (6).** The graph's "As of" control now rolls back titles, links, merges and their undos. It
+  still answers only "what did DataGram know then?", not "what was true then?", and objects from a
+  file deleted since cannot be brought back.
+- **Agents (11).** Approving an agent's proposal used to change nothing. It now applies the change
+  and records how to undo it.
 - **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV, 10,000 new
   objects and 10,000 links: about 150 rows a second. Smaller runs suggest cost grows in line with
   rows. Free hosting will be slower. Search is a `LIKE` scan, paths load up to 50,000 links into
@@ -101,9 +103,9 @@ estimates for one developer.
 
 | # | Build | Closes | How | Effort |
 |---|---|---|---|---|
-| 1 | **Action types, starting with applying approved proposals** | 3, 11 | A table of declared actions with typed parameters (JSON Schema), required role, checks and an undo. Move the fixed edits onto it, so the web app, API and MCP share one path. An approved proposal then runs its action | 1–2 weeks |
+| 1 | **Action types, starting with applying approved proposals** (built) | 3, 11 | A table of declared actions with typed parameters (JSON Schema), required role, checks and an undo. Move the fixed edits onto it, so the web app, API and MCP share one path. An approved proposal then runs its action | 1–2 weeks |
 | 2 | **Outbound write-back** | 3 | Signed webhooks with an outbox table, retries and idempotency keys, always after human approval. The first use is a CashFlow follow-up draft | 1 week |
-| 3 | **Honest "as of", then valid time** | 6 | Rebuild the as-of view from `graph_object_versions`. Then add `valid_from` and `valid_to` to assertions, reusing the tax pack's model | 1–2 weeks |
+| 3 | **Honest "as of" (built), then valid time** | 6 | Rebuild the as-of view from `graph_object_versions`. Then add `valid_from` and `valid_to` to assertions, reusing the tax pack's model | 1–2 weeks |
 | 4 | **Rules and metrics as data** | 4, 5 | Move the six CashFlow checks from Python into stored definitions, evaluated in SQL with SHACL for constraints. Named metrics use the same definitions, and `ask` and MCP read them | 2 weeks |
 | 5 | **Hosted MCP with scoped tokens** | 9, 11 | HTTP transport and per-workspace tokens with a role and an expiry. Do this after item 1, so agents have something governed to call | 1 week |
 | 6 | **Measured entity resolution** | 8 | Label a few hundred pairs and publish precision and recall. Then try Splink (MIT licence) as an extra source of suggestions, and keep it only if it wins | 1 week |
@@ -143,8 +145,11 @@ Fixed here:
 4. **MCP start-up.** Without `DATABASE_URL` the server printed a long traceback. It now says what to
    set.
 
-Not fixed, because each needs a decision or more work: the "As of" control and the approved
-proposals that change nothing (both above), and merges to `main` while CI is failing. Branch
+5. **Approved proposals** now change the graph, and **"As of"** shows the past (both above).
+6. **Second manual edit.** Editing the same property by hand twice left both values live and opened
+   a false conflict. The later edit now replaces the earlier one.
+
+Not fixed, because it needs a decision: merges to `main` while CI is failing. Branch
 protection that requires the `test` job would have stopped the last one.
 
 ## Sources

@@ -4,11 +4,12 @@ import { Check, X } from "lucide-react";
 import { post, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, SourceChip, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { ApproveCard } from "../components/actions";
 import { show, when } from "../format";
 import { useOnEvents, useSession } from "../state";
 
 interface Review {
-  id: string; kind: "duplicate" | "conflict" | "extraction"; status: string; title: string; created_at: string;
+  id: string; kind: "duplicate" | "conflict" | "extraction" | "agent_proposal" | "action_run"; status: string; title: string; created_at: string;
   payload: Record<string, unknown>; resolution?: Record<string, unknown> | null;
   objects?: (NodeView & { properties: Record<string, unknown> })[];
 }
@@ -124,16 +125,16 @@ export function Reviews() {
   const { workspaces } = useSession();
   const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
   const [status, setStatus] = useState<"open" | "all">("open");
-  const [kind, setKind] = useState<"all" | "duplicate" | "conflict" | "extraction">("all");
+  const [kind, setKind] = useState<"all" | "duplicate" | "conflict" | "extraction" | "approval">("all");
   const state = useApi<{ items: Review[] }>(`/workspaces/${ws}/reviews?status=${status}`, [ws, status]);
   useOnEvents(state.reload, 1500);
 
   return (
     <>
-      <PageHead title="Review queue" sub="Decisions DataGram will not make on its own: possible duplicates, conflicting values and files that need a person to check." />
+      <PageHead title="Review queue" sub="Decisions DataGram will not make on its own: requested changes, possible duplicates, conflicting values and files that need a person to check." />
       <div className="row between wrap" style={{ marginBottom: 4 }}>
         <Tabs label="Review kind" value={kind} onChange={setKind} tabs={[
-          { id: "all", label: "All" }, { id: "duplicate", label: "Duplicates" }, { id: "conflict", label: "Conflicts" }, { id: "extraction", label: "Extraction issues" },
+          { id: "all", label: "All" }, { id: "approval", label: "Approvals" }, { id: "duplicate", label: "Duplicates" }, { id: "conflict", label: "Conflicts" }, { id: "extraction", label: "Extraction issues" },
         ]} />
         <div className="seg" role="group" aria-label="Status">
           <button aria-pressed={status === "open"} onClick={() => setStatus("open")}>Open</button>
@@ -142,7 +143,7 @@ export function Reviews() {
       </div>
       <Async state={state}>
         {(d) => {
-          const items = d.items.filter((r) => kind === "all" || r.kind === kind);
+          const items = d.items.filter((r) => kind === "all" || r.kind === kind || (kind === "approval" && (r.kind === "agent_proposal" || r.kind === "action_run")));
           if (!items.length) return <div className="panel"><Empty title={status === "open" ? "Nothing waiting for a decision" : "No review tasks yet"}><p>Possible duplicates and conflicting values show up here as files are processed.</p></Empty></div>;
           return (
             <div className="stack">
@@ -150,7 +151,7 @@ export function Reviews() {
                 <section key={r.id} className="panel" data-testid="review" data-kind={r.kind} aria-label={r.title}>
                   <div className="panel-head">
                     <div className="row wrap">
-                      <Badge tone={r.kind === "duplicate" ? "info" : r.kind === "conflict" ? "warn" : "bad"}>{r.kind}</Badge>
+                      <Badge tone={r.kind === "conflict" ? "warn" : r.kind === "extraction" ? "bad" : "info"}>{r.kind === "agent_proposal" || r.kind === "action_run" ? "approval" : r.kind}</Badge>
                       <h3>{r.title}</h3>
                     </div>
                     <div className="row"><StatusPill state={r.status} /><span className="xs faint">{when(r.created_at)}</span></div>
@@ -159,6 +160,7 @@ export function Reviews() {
                     {r.kind === "duplicate" && <Duplicate r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
                     {r.kind === "conflict" && <Conflict r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
                     {r.kind === "extraction" && <Extraction r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
+                    {(r.kind === "agent_proposal" || r.kind === "action_run") && <ApproveCard r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
                     {r.status !== "open" && r.resolution && <p className="xs faint" style={{ marginTop: 8 }}>Resolution: {JSON.stringify(r.resolution)}</p>}
                   </div>
                 </section>

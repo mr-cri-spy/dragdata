@@ -11,12 +11,17 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 metadata = sa.MetaData()
 
 
 def now() -> datetime:
     return datetime.now(UTC)
+
+
+def aware(t: datetime) -> datetime:
+    """UTC with a time zone. SQLite returns naive datetimes; they are always UTC here."""
+    return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
 
 
 def new_id(prefix: str) -> str:
@@ -302,6 +307,38 @@ merges = sa.Table(
     sa.Column("undo", sa.JSON, nullable=False),
     sa.Column("review_task_id", sa.String(40)),
     _ts("created_at"), _ts("undone_at", True))
+
+action_types = sa.Table(
+    "action_types", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("title", sa.String(120), nullable=False),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("status", sa.String(20), nullable=False, default="active"),  # active | retired
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_action_type_name"))
+
+action_runs = sa.Table(
+    "action_runs", metadata, _id(), _ws(),
+    sa.Column("action_type_id", sa.String(40), sa.ForeignKey("action_types.id", ondelete="SET NULL")),
+    sa.Column("action_name", sa.String(60), nullable=False),
+    sa.Column("action_version", sa.Integer, nullable=False),
+    sa.Column("object_id", sa.String(40), index=True),
+    sa.Column("parameters", sa.JSON, nullable=False, default=dict),
+    sa.Column("status", sa.String(20), nullable=False),  # waiting | applied | rejected | undone
+    sa.Column("submitted_by", sa.String(320), nullable=False),
+    sa.Column("submitted_by_id", sa.String(40)),
+    sa.Column("via", sa.String(20), nullable=False),  # app | agent
+    sa.Column("decided_by", sa.String(40)),
+    sa.Column("review_task_id", sa.String(40)),
+    sa.Column("effects", sa.JSON, nullable=False, default=list),
+    sa.Column("note", sa.Text, nullable=False, default=""),
+    sa.Column("idempotency_key", sa.String(120)),
+    _ts("created_at"), _ts("decided_at", True), _ts("undone_at", True),
+    sa.UniqueConstraint("workspace_id", "idempotency_key", name="uq_action_run_key"))
 
 audit_events = sa.Table(
     "audit_events", metadata,

@@ -1,0 +1,571 @@
+"""Governed actions: every change a person or an agent makes to the graph runs through here.
+
+Two layers:
+
+* **Edits** (:func:`apply_edits`, :func:`undo_effects`): the three primitive changes, set a
+  property, add a link and merge two objects. Each returns an *effect* that says how to undo it.
+* **Action types**: named, versioned definitions a workspace owns. A definition declares typed
+  parameters, checks that must pass, the edits to make, the role needed and whether a second
+  person must approve. Definitions are data, never code, so nothing here evaluates an expression.
+
+Every submission is stored as a run with its inputs, effects and decision. An agent can only
+submit: its runs always wait for a person, whatever the definition says.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from typing import Annotated, Any, Literal
+
+import sqlalchemy as sa
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.engine import Connection
+
+from . import db as T
+from . import graphops as G
+from .auth import ROLES
+from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects
+
+
+class ActionError(ValueError):
+    """A change that cannot be made. ``status`` is the HTTP status the API should answer with."""
+
+    def __init__(self, message: str, status: int = 422):
+        super().__init__(message)
+        self.status = status
+
+
+# --------------------------------------------------------------------------- primitive edits
+def _object(conn: Connection, ws: str, oid: str | None):
+    # Locked (on PostgreSQL) so a check and the edit that relies on it cannot be split by another writer.
+    row = conn.execute(sa.select(T.objects).where(
+        T.objects.c.workspace_id == ws, T.objects.c.id == oid, T.objects.c.status == "active").with_for_update()).first()
+    if row is None:
+        raise ActionError("Object not found in this workspace, or it has been merged", 404)
+    return row
+
+
+def _check_property(conn: Connection, type_id: str, prop: str | None) -> None:
+    t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == type_id)).mappings().one()
+    if prop not in {p["name"] for p in t["properties"]}:
+        raise ActionError(f"{prop!r} is not a property of {t['name']}")
+    if prop == t["key_property"]:
+        raise ActionError("The identity key cannot be edited; merge objects instead")
+
+
+def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, actor: str, note: str = "") -> dict:
+    """Assert a value by hand. Other values stay as inactive history."""
+    obj = _object(conn, ws, oid)
+    _check_property(conn, obj.object_type_id, prop)
+    replaced = list(conn.execute(sa.select(T.assertions.c.id).where(
+        T.assertions.c.workspace_id == ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop,
+        T.assertions.c.active.is_(True))).scalars())
+    aid = T.new_id("as")
+    if replaced:
+        conn.execute(T.assertions.update().where(T.assertions.c.id.in_(replaced)).values(active=False))
+    conn.execute(T.assertions.insert().values(
+        id=aid, workspace_id=ws, object_id=oid, original_object_id=oid, property=prop, value=jsonable(value),
+        record_id=None, file_id=None, source_column=None, transform="manual_edit",
+        location={"actor": actor, "note": note}, active=True, created_at=T.now()))
+    recompute_objects(conn, ws, {oid}, None, f"edited by {actor}")
+    return {"op": "set_property", "object_id": oid, "property": prop, "value": jsonable(value),
+            "previous": jsonable((obj.properties or {}).get(prop)), "assertion_id": aid, "replaced": replaced}
+
+
+def add_link(conn: Connection, ws: str, source_id: str, target_id: str, name: str, actor: str) -> dict:
+    s, t = _object(conn, ws, source_id), _object(conn, ws, target_id)
+    if s.id == t.id:
+        raise ActionError("An object cannot be linked to itself")
+    lt = ensure_link_type(conn, ws, s.object_type_id, t.object_type_id, f"manual:{name}"[:120], name,
+                          f"Created manually by {actor}", status="approved")
+    evidence = [{"actor": actor, "manual": True}]
+    # Found by its ends, not its id: a merge can have moved an existing link onto these objects.
+    row = conn.execute(sa.select(T.links.c.id, T.links.c.status).where(
+        T.links.c.link_type_id == lt, T.links.c.source_id == s.id, T.links.c.target_id == t.id)).first()
+    lid = row.id if row else f"lnk_{G._h(lt, s.id, t.id)}"
+    if row is not None and row.status == "active":
+        raise ActionError("This link already exists", 409)
+    if row is not None:
+        conn.execute(T.links.update().where(T.links.c.id == lid).values(status="active", evidence=evidence,
+                                                                        updated_at=T.now()))
+    else:
+        conn.execute(T.links.insert().values(
+            id=lid, workspace_id=ws, link_type_id=lt, source_id=s.id, target_id=t.id, status="active",
+            evidence=evidence, created_at=T.now(), updated_at=T.now()))
+    return {"op": "add_link", "link_id": lid, "source_id": s.id, "target_id": t.id, "name": name}
+
+
+def merge(conn: Connection, ws: str, survivor: str, other: str, actor_id: str, task: str | None = None) -> dict:
+    try:
+        res = G.merge_objects(conn, ws, survivor, other, actor_id, task)
+    except LookupError as exc:
+        raise ActionError(str(exc), 404) from exc
+    except ValueError as exc:
+        raise ActionError(str(exc)) from exc
+    return {"op": "merge_objects", **res}
+
+
+def undo_effects(conn: Connection, ws: str, effects: list[dict], actor: str) -> None:
+    """Reverse a run, newest effect first. Refuses when a later change built on it."""
+    for e in reversed(effects):
+        if e["op"] == "set_property":
+            obj = _object(conn, ws, e["object_id"])
+            mine = conn.execute(sa.select(T.assertions.c.active).where(T.assertions.c.id == e["assertion_id"])).scalar()
+            if not mine:
+                raise ActionError(f"{e['property']} on {obj.title} was changed again later; undo that change first", 409)
+            conn.execute(T.assertions.update().where(T.assertions.c.id == e["assertion_id"]).values(active=False))
+            if e["replaced"]:
+                conn.execute(T.assertions.update().where(
+                    T.assertions.c.workspace_id == ws, T.assertions.c.id.in_(e["replaced"])).values(active=True))
+            recompute_objects(conn, ws, {obj.id}, None, f"undone by {actor}")
+        elif e["op"] == "add_link":
+            conn.execute(T.links.update().where(T.links.c.workspace_id == ws, T.links.c.id == e["link_id"]).values(
+                status="removed", updated_at=T.now()))
+        elif e["op"] == "merge_objects":
+            try:
+                G.undo_merge(conn, ws, e["merge_id"])
+            except (LookupError, ValueError) as exc:
+                raise ActionError(str(exc), 409) from exc
+
+
+# --------------------------------------------------------------------------- agent proposals
+PROPOSAL_NEEDS = {"set_property": ("object_id", "property", "value"), "merge_objects": ("object_id", "related_object_id"),
+                  "add_link": ("object_id", "related_object_id")}
+
+
+def check_proposal(conn: Connection, ws: str, p: dict) -> None:
+    """Refuse a proposal that could never be applied, while the agent can still correct it."""
+    missing = [k for k in PROPOSAL_NEEDS.get(p["change"], ()) if p.get(k) in (None, "")]
+    if missing:
+        raise ActionError(f"A {p['change']} proposal needs {', '.join(missing)}")
+    if p["change"] not in PROPOSAL_NEEDS:
+        return
+    obj = _object(conn, ws, p["object_id"])
+    if p["change"] == "set_property":
+        _check_property(conn, obj.object_type_id, p["property"])
+        return
+    other = _object(conn, ws, p["related_object_id"])
+    if other.id == obj.id:
+        raise ActionError("The two objects must be different")
+    if p["change"] == "merge_objects" and other.object_type_id != obj.object_type_id:
+        raise ActionError("Only objects of the same type can be merged")
+
+
+def apply_proposal(conn: Connection, ws: str, task: dict, user: dict) -> dict:
+    """Carry out an approved agent proposal. Free-form proposals are recorded, not applied."""
+    p = task["payload"]
+    if p["change"] not in PROPOSAL_NEEDS:
+        return {"applied": False, "reason": "This kind of proposal is advice: make the change yourself in the app"}
+    check_proposal(conn, ws, p)
+    note = f"Proposed by {p.get('proposed_by', 'an agent')}: {p.get('rationale', '')}"[:500]
+    if p["change"] == "set_property":
+        effect = set_property(conn, ws, p["object_id"], p["property"], p["value"], user["email"], note)
+    elif p["change"] == "merge_objects":
+        effect = merge(conn, ws, p["object_id"], p["related_object_id"], user["id"], task["id"])
+    else:
+        effect = add_link(conn, ws, p["object_id"], p["related_object_id"], str(p.get("link_name") or "related to")[:120],
+                          user["email"])
+    rid = record_edit(conn, ws, p["object_id"], effect, user, note, task=task,
+                      submitted_by=str(p.get("proposed_by") or "agent"))
+    return {"applied": True, "run_id": rid}
+
+
+def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: dict, note: str = "",
+                task: dict | None = None, submitted_by: str | None = None) -> str:
+    """Store a one-off edit in the same history as configured actions, so it can be undone the same way."""
+    rid = T.new_id("run")
+    shown = {k: effect[k] for k in ("property", "value", "name", "target_id", "merged") if k in effect}
+    conn.execute(T.action_runs.insert().values(
+        id=rid, workspace_id=ws, action_type_id=None, action_name=effect["op"], action_version=1, object_id=object_id,
+        parameters=jsonable(shown), status="applied", submitted_by=(submitted_by or user["email"])[:320],
+        submitted_by_id=None if task else user["id"], via="agent" if task else "app", decided_by=user["id"],
+        review_task_id=task["id"] if task else None, effects=jsonable([effect]), note=note,
+        created_at=task["created_at"] if task else T.now(), decided_at=T.now()))
+    return rid
+
+
+# --------------------------------------------------------------------------- action types
+Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,59}$")]
+PropName = Annotated[str, Field(min_length=1, max_length=120)]
+_NEW_PROPERTY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")
+Scalar = str | bool | int | float
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Parameter(_Strict):
+    name: Name
+    label: str = Field(default="", max_length=120)
+    type: Literal["text", "number", "date", "boolean", "choice", "object"] = "text"
+    required: bool = True
+    choices: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(default_factory=list, max_length=50)
+    object_type_id: str | None = Field(default=None, max_length=40)
+
+    @model_validator(mode="after")
+    def _choices(self) -> Parameter:
+        if (self.type == "choice") != bool(self.choices):
+            raise ValueError("choices are required for a choice parameter, and only allowed there")
+        return self
+
+
+class Check(_Strict):
+    """Passes when ``<property or parameter> <op> <value>`` holds; otherwise ``message`` is shown."""
+    property: PropName | None = None
+    parameter: Name | None = None
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty"]
+    value: Scalar | list[Scalar] | None = None
+    message: str = Field(min_length=3, max_length=300)
+
+    @model_validator(mode="after")
+    def _one_subject(self) -> Check:
+        if (self.property is None) == (self.parameter is None):
+            raise ValueError("a check reads exactly one property or one parameter")
+        if self.op in ("in", "not_in") and not isinstance(self.value, list):
+            raise ValueError(f"{self.op} needs a list of values")
+        if self.op in ("eq", "ne", "gt", "gte", "lt", "lte") and (self.value is None or isinstance(self.value, list)):
+            raise ValueError(f"{self.op} needs one value")
+        return self
+
+
+class SetEdit(_Strict):
+    """Set ``property`` from exactly one of a parameter, a constant, today's date or the submitter."""
+    op: Literal["set_property"]
+    property: PropName
+    parameter: Name | None = None
+    value: Scalar | None = None
+    special: Literal["today", "submitted_by"] | None = None
+
+    @model_validator(mode="after")
+    def _one_source(self) -> SetEdit:
+        if sum(x is not None for x in (self.parameter, self.value, self.special)) != 1:
+            raise ValueError("set_property takes exactly one of parameter, value or special")
+        return self
+
+
+class LinkEdit(_Strict):
+    op: Literal["add_link"]
+    name: str = Field(min_length=1, max_length=100)
+    parameter: Name
+
+
+class ActionDefinition(_Strict):
+    name: Name
+    title: str = Field(min_length=3, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    object_type_id: str = Field(max_length=40)
+    parameters: list[Parameter] = Field(default_factory=list, max_length=20)
+    checks: list[Check] = Field(default_factory=list, max_length=20)
+    edits: list[Annotated[SetEdit | LinkEdit, Field(discriminator="op")]] = Field(min_length=1, max_length=20)
+    required_role: Literal["editor", "owner"] = "editor"
+    requires_approval: bool = True
+
+    @model_validator(mode="after")
+    def _references(self) -> ActionDefinition:
+        params = {p.name: p for p in self.parameters}
+        if len(params) != len(self.parameters):
+            raise ValueError("parameter names must be unique")
+        for c in self.checks:
+            if c.parameter and c.parameter not in params:
+                raise ValueError(f"check reads unknown parameter {c.parameter!r}")
+        for e in self.edits:
+            if e.parameter and e.parameter not in params:
+                raise ValueError(f"edit reads unknown parameter {e.parameter!r}")
+            if isinstance(e, LinkEdit) and params[e.parameter].type != "object":
+                raise ValueError("add_link needs an object parameter")
+            if isinstance(e, SetEdit) and e.parameter and params[e.parameter].type == "object":
+                raise ValueError("an object parameter can only be used by add_link")
+        targets = [e.property for e in self.edits if isinstance(e, SetEdit)]
+        if len(set(targets)) != len(targets):
+            raise ValueError("an action can set each property once")
+        return self
+
+
+_KINDS = {"number": "decimal", "date": "date", "boolean": "boolean"}
+
+
+def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict) -> str:
+    """Create an action type, or a new version of the one with the same name."""
+    types = G._type_map(conn, ws)
+    t = types.get(d.object_type_id)
+    if t is None or t["status"] == "rejected":
+        raise ActionError("Object type not found", 404)
+    params = {p.name: p for p in d.parameters}
+    for p in d.parameters:
+        if p.object_type_id and p.object_type_id not in types:
+            raise ActionError(f"Parameter {p.name!r} names an unknown object type")
+    known = {p["name"] for p in t["properties"]}
+    for c in d.checks:
+        if c.property and c.property not in known:
+            raise ActionError(f"A check reads {c.property!r}, which is not a property of {t['name']}")
+    new = []
+    for e in d.edits:
+        if not isinstance(e, SetEdit):
+            continue
+        if e.property == t["key_property"]:
+            raise ActionError("An action cannot change the identity key")
+        if e.property not in known:
+            if not _NEW_PROPERTY.fullmatch(e.property):
+                raise ActionError(f"{e.property!r} cannot be a new property: use letters, digits and underscores")
+            kind = "date" if e.special == "today" else _KINDS.get(params[e.parameter].type if e.parameter else "", "text")
+            new.append({"name": e.property, "type": kind, "sources": [f"action {d.name}"]})
+    if new:
+        conn.execute(T.object_types.update().where(T.object_types.c.id == t["id"]).values(
+            properties=jsonable([*t["properties"], *new]), version=t["version"] + 1, updated_at=T.now()))
+        _record_ontology_change(conn, ws, {"op": "add_properties", "type": t["name"],
+                                           "properties": [p["name"] for p in new]}, actor=user["email"])
+    old = conn.execute(sa.select(T.action_types).where(T.action_types.c.workspace_id == ws,
+                                                       T.action_types.c.name == d.name)).first()
+    values = {"title": d.title, "object_type_id": d.object_type_id, "definition": d.model_dump(mode="json"),
+              "status": "active", "updated_at": T.now()}
+    if old:
+        conn.execute(T.action_types.update().where(T.action_types.c.id == old.id).values(
+            version=old.version + 1, **values))
+        aid = old.id
+    else:
+        aid = T.new_id("act")
+        conn.execute(T.action_types.insert().values(id=aid, workspace_id=ws, name=d.name, version=1,
+                                                    created_by=user["id"], created_at=T.now(), **values))
+    _record_ontology_change(conn, ws, {"op": "update_action_type" if old else "create_action_type", "type": t["name"],
+                                       "name": d.name}, actor=user["email"])
+    return aid
+
+
+def list_action_types(conn: Connection, ws: str, object_type_id: str | None = None) -> list[dict]:
+    q = sa.select(T.action_types).where(T.action_types.c.workspace_id == ws, T.action_types.c.status == "active")
+    if object_type_id:
+        q = q.where(T.action_types.c.object_type_id == object_type_id)
+    types = G._type_map(conn, ws)
+    return [{**r["definition"], "id": r["id"], "version": r["version"],
+             "object_type": types.get(r["object_type_id"], {}).get("name")}
+            for r in conn.execute(q.order_by(T.action_types.c.title)).mappings()]
+
+
+def parameter_schema(d: dict) -> dict:
+    """The definition's parameters as JSON Schema, for agents and generated forms."""
+    kinds = {"number": {"type": "number"}, "boolean": {"type": "boolean"}, "date": {"type": "string", "format": "date"}}
+    props = {}
+    for p in d["parameters"]:
+        spec = dict(kinds.get(p["type"], {"type": "string"}))
+        if p["type"] == "choice":
+            spec["enum"] = p["choices"]
+        spec["description"] = p["label"] or p["name"].replace("_", " ")
+        if p["type"] == "object":
+            spec["description"] += " (an object ID)"
+        props[p["name"]] = spec
+    return {"type": "object", "properties": props, "required": [p["name"] for p in d["parameters"] if p["required"]],
+            "additionalProperties": False}
+
+
+def _clean_parameters(conn: Connection, ws: str, d: ActionDefinition, given: dict) -> dict:
+    unknown = set(given) - {p.name for p in d.parameters}
+    if unknown:
+        raise ActionError(f"Unknown inputs: {', '.join(sorted(map(str, unknown)))}")
+    out: dict[str, Any] = {}
+    for p in d.parameters:
+        v = given.get(p.name)
+        label = p.label or p.name
+        if v is None or v == "":
+            if p.required:
+                raise ActionError(f"{label} is required")
+            continue
+        if p.type == "boolean":
+            if not isinstance(v, bool):
+                raise ActionError(f"{label} must be true or false")
+        elif p.type == "number":
+            number = None if isinstance(v, bool) else _number(v)
+            if number is None:
+                raise ActionError(f"{label} must be a number")
+            v = _plain(number)
+        elif not isinstance(v, str) or len(v) > 2000:
+            raise ActionError(f"{label} must be text of at most 2,000 characters")
+        elif p.type == "date":
+            try:
+                v = date.fromisoformat(v).isoformat()
+            except ValueError as exc:
+                raise ActionError(f"{label} must be a date such as 2026-12-31") from exc
+        elif p.type == "choice" and v not in p.choices:
+            raise ActionError(f"{label} must be one of: {', '.join(p.choices)}")
+        elif p.type == "object":
+            other = _object(conn, ws, v)
+            if p.object_type_id and other.object_type_id != p.object_type_id:
+                raise ActionError(f"{label} is the wrong type of object")
+        out[p.name] = v
+    return out
+
+
+def _number(v: Any) -> Decimal | None:
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        n = Decimal(str(v).replace(",", "").strip())
+    except InvalidOperation:
+        return None
+    return n if n.is_finite() and abs(n.adjusted()) < 30 else None
+
+
+def _plain(n: Decimal) -> int | float | str:
+    """As JSON stores imported numbers; text only when a float would lose digits."""
+    if n == n.to_integral_value():
+        return int(n)
+    return float(n) if Decimal(repr(float(n))) == n else format(n, "f")
+
+
+_ISO = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def compare(left: Any, op: str, right: Any) -> bool:
+    """Compare as numbers when both sides are numbers, else as text (ISO dates sort correctly)."""
+    if op in ("is_set", "is_empty"):
+        return (left not in (None, "")) == (op == "is_set")
+    if op in ("in", "not_in"):
+        return any(compare(left, "eq", x) for x in right) == (op == "in")
+    if left in (None, ""):
+        return op == "ne"
+    a, b = _number(left), _number(right)
+    if a is None or b is None:
+        if op in ("gt", "gte", "lt", "lte") and not (_ISO.match(str(left)) and _ISO.match(str(right))):
+            return False  # "abc" > 5 has no answer, so the check does not pass
+        a, b = str(left).casefold(), str(right).casefold()  # type: ignore[assignment]
+    return {"eq": a == b, "ne": a != b, "gt": a > b, "gte": a >= b, "lt": a < b, "lte": a <= b}[op]
+
+
+def _run_checks(d: ActionDefinition, obj, params: dict) -> None:
+    for c in d.checks:
+        left = (obj.properties or {}).get(c.property) if c.property else params.get(c.parameter or "")
+        if not compare(left, c.op, c.value):
+            raise ActionError(c.message, 409)
+
+
+def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict, submitted_by: str, actor: str,
+           note: str) -> list[dict]:
+    effects = []
+    for e in d.edits:
+        if isinstance(e, LinkEdit):
+            if e.parameter in params:
+                effects.append(add_link(conn, ws, obj.id, params[e.parameter], e.name, actor))
+            continue
+        if e.parameter:
+            if e.parameter not in params:
+                continue  # an optional input left blank changes nothing
+            value = params[e.parameter]
+        elif e.special:
+            value = T.now().date().isoformat() if e.special == "today" else submitted_by
+        else:
+            value = e.value
+        effects.append(set_property(conn, ws, obj.id, e.property, value, actor, note))
+    if not effects:
+        raise ActionError("Nothing to change: every input was left blank")
+    return effects
+
+
+def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dict, *, submitted_by: str,
+           user: dict | None, role: str | None, note: str = "", idempotency_key: str | None = None) -> dict:
+    """Submit an action. ``user`` is None for an agent, whose run always waits for approval."""
+    row = conn.execute(sa.select(T.action_types).where(
+        T.action_types.c.workspace_id == ws, T.action_types.c.name == name,
+        T.action_types.c.status == "active")).first()
+    if row is None:
+        raise ActionError(f"There is no action named {name!r}", 404)
+    d = ActionDefinition.model_validate(row.definition)
+    if user and ROLES[role or "viewer"] < ROLES[d.required_role]:
+        raise ActionError(f"This action needs the {d.required_role} role", 403)
+    obj = _object(conn, ws, object_id)
+    if obj.object_type_id != d.object_type_id:
+        raise ActionError("This action does not apply to that type of object")
+    params = _clean_parameters(conn, ws, d, parameters)
+    same = [T.action_runs.c.workspace_id == ws]
+    if idempotency_key:
+        same.append(T.action_runs.c.idempotency_key == idempotency_key)
+    else:  # an agent that repeats itself gets its waiting request back, not a second one
+        same += [T.action_runs.c.via == "agent", T.action_runs.c.status == "waiting", T.action_runs.c.action_name == name,
+                 T.action_runs.c.object_id == object_id, T.action_runs.c.submitted_by == submitted_by]
+    if idempotency_key or user is None:
+        for seen in conn.execute(sa.select(T.action_runs).where(*same)).mappings():
+            if (seen["action_name"], seen["object_id"], seen["parameters"]) == (name, object_id, jsonable(params)):
+                return run_view(seen, repeated=True)
+            if idempotency_key:
+                raise ActionError("This idempotency key was already used for a different request", 409)
+    _run_checks(d, obj, params)
+    waits = user is None or d.requires_approval
+    rid = T.new_id("run")
+    effects = [] if waits else _apply(conn, ws, d, obj, params, submitted_by, submitted_by, note)
+    task_id = None
+    if waits:
+        task_id = T.new_id("rv")
+        conn.execute(T.review_tasks.insert().values(
+            id=task_id, workspace_id=ws, kind="action_run", status="open", title=f"{d.title}: {obj.title}"[:400],
+            fingerprint=f"action:{rid}", created_at=T.now(), payload=jsonable({
+                "run_id": rid, "action": d.name, "title": d.title, "object_id": obj.id, "parameters": params,
+                "edits": [e.model_dump(mode="json", exclude_none=True) for e in d.edits], "submitted_by": submitted_by,
+                "via": "agent" if user is None else "app", "note": note})))
+    values = {"id": rid, "workspace_id": ws, "action_type_id": row.id, "action_name": d.name, "action_version": row.version,
+              "object_id": obj.id, "parameters": jsonable(params), "status": "waiting" if waits else "applied",
+              "submitted_by": submitted_by[:320], "submitted_by_id": user["id"] if user else None,
+              "via": "app" if user else "agent", "decided_by": None, "review_task_id": task_id,
+              "effects": jsonable(effects), "note": note, "idempotency_key": idempotency_key,
+              "created_at": T.now(), "decided_at": None if waits else T.now()}
+    conn.execute(T.action_runs.insert().values(**values))
+    return run_view(values)
+
+
+def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, role: str) -> dict:
+    """Approve or reject a waiting run. Checks run again, because the graph may have moved on."""
+    run = conn.execute(sa.select(T.action_runs).where(
+        T.action_runs.c.workspace_id == ws, T.action_runs.c.id == task["payload"]["run_id"])).mappings().one()
+    if not approve:
+        conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(
+            status="rejected", decided_by=user["id"], decided_at=T.now()))
+        return {"applied": False, "run_id": run["id"]}
+    row = conn.execute(sa.select(T.action_types).where(T.action_types.c.id == run["action_type_id"])).one()
+    if row.version != run["action_version"] or row.status != "active":
+        raise ActionError("This action was changed or retired after it was submitted. Reject it and submit it again", 409)
+    d = ActionDefinition.model_validate(row.definition)
+    if ROLES[role] < ROLES[d.required_role]:
+        raise ActionError(f"Approving this action needs the {d.required_role} role", 403)
+    if run["submitted_by_id"] == user["id"] and role != "owner":
+        raise ActionError("Someone else must approve an action you submitted", 403)
+    obj = _object(conn, ws, run["object_id"])
+    params = _clean_parameters(conn, ws, d, run["parameters"])
+    _run_checks(d, obj, params)
+    effects = _apply(conn, ws, d, obj, params, run["submitted_by"], user["email"], run["note"])
+    conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(
+        status="applied", effects=jsonable(effects), decided_by=user["id"], decided_at=T.now()))
+    return {"applied": True, "run_id": run["id"]}
+
+
+def undo_run(conn: Connection, ws: str, run_id: str, user: dict, role: str) -> dict:
+    claimed = conn.execute(T.action_runs.update().where(
+        T.action_runs.c.workspace_id == ws, T.action_runs.c.id == run_id, T.action_runs.c.status == "applied").values(
+        status="undone", undone_at=T.now())).rowcount
+    run = conn.execute(sa.select(T.action_runs).where(T.action_runs.c.workspace_id == ws,
+                                                      T.action_runs.c.id == run_id)).mappings().first()
+    if run is None:
+        raise ActionError("Action run not found", 404)
+    if not claimed:
+        raise ActionError(f"Only an applied action can be undone; this one is {run['status']}", 409)
+    if run["action_type_id"]:
+        d = conn.execute(sa.select(T.action_types.c.definition).where(
+            T.action_types.c.id == run["action_type_id"])).scalar_one()
+        if ROLES[role] < ROLES[d["required_role"]]:
+            raise ActionError(f"Undoing this action needs the {d['required_role']} role", 403)
+    undo_effects(conn, ws, run["effects"], user["email"])
+    return run_view({**run, "status": "undone"})
+
+
+def run_view(r: Any, repeated: bool = False) -> dict:
+    keep = ("id", "action_name", "action_version", "object_id", "parameters", "status", "submitted_by", "via",
+            "review_task_id", "effects", "note", "created_at", "decided_at")
+    return {**{k: r[k] for k in keep}, "repeated": repeated}
+
+
+def list_runs(conn: Connection, ws: str, object_id: str | None = None, limit: int = 100) -> list[dict]:
+    q = sa.select(T.action_runs, T.objects.c.title.label("object_title")).select_from(
+        T.action_runs.outerjoin(T.objects, T.objects.c.id == T.action_runs.c.object_id)).where(
+        T.action_runs.c.workspace_id == ws)
+    if object_id:
+        q = q.where(T.action_runs.c.object_id == object_id)
+    return [{**run_view(r), "object_title": r["object_title"]}
+            for r in conn.execute(q.order_by(T.action_runs.c.created_at.desc()).limit(limit)).mappings()]

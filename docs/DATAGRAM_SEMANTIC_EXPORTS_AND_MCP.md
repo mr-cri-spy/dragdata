@@ -2,7 +2,7 @@
 
 These three additions let a DataGram workspace be used *outside* DataGram, by ontology tools, by
 Microsoft Fabric IQ and by AI agents. They do not change the system of record. They are read-only
-projections, plus one propose-only write that lands in the review queue.
+projections, plus two propose-only writes that land in the review queue.
 
 | Addition | Entry point | Standard |
 |---|---|---|
@@ -97,6 +97,8 @@ Claude Desktop / Claude Code configuration (`mcpServers` entry):
 | `datagram_reviews` | the review queue |
 | `datagram_export_ontology` | Turtle, or the OKF index and object-type documents |
 | `datagram_propose_change` | **proposes only**: opens an `agent_proposal` review task and writes an audit event |
+| `datagram_actions` | lists the workspace's defined actions with their input schemas and checks |
+| `datagram_submit_action` | **submits only**: validates the inputs and checks, then waits for a person to approve |
 
 **Safety model.**
 

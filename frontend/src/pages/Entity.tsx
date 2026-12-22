@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeftRight, GitBranch, GitMerge, Link2, Network, Pencil, Undo2 } from "lucide-react";
-import { get, post, qs, type NodeView } from "../api";
+import { ArrowLeftRight, GitBranch, GitMerge, Link2, Network, Pencil, Undo2, Zap } from "lucide-react";
+import { post, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, SourceChip, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { PickObject, RunAction, RunHistory, type ActionType } from "../components/actions";
 import { show, stamp, when } from "../format";
 import { useSession } from "../state";
 
@@ -43,33 +44,6 @@ function EditProperty({ ws, oid, props, initial, onDone, onClose }: { ws: string
   );
 }
 
-function PickObject({ ws, typeId, exclude, onPick, label }: { ws: string; typeId?: string; exclude: string; onPick: (n: NodeView) => void; label: string }) {
-  const [q, setQ] = useState("");
-  const [res, setRes] = useState<NodeView[] | null>(null);
-  const search = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const r = await get<{ items: NodeView[] }>(`/workspaces/${ws}/objects${qs({ q, type_id: typeId, size: 20 })}`);
-    setRes(r.items.filter((x) => x.id !== exclude));
-  };
-  return (
-    <div className="stack tight">
-      <form className="row" onSubmit={search}>
-        <input className="input grow" placeholder={label} value={q} onChange={(e) => setQ(e.target.value)} aria-label={label} />
-        <button className="btn">Search</button>
-      </form>
-      {res && (res.length === 0 ? <p className="small muted">No matching objects.</p> : (
-        <div className="stack tight" style={{ maxHeight: 240, overflow: "auto" }}>
-          {res.map((n) => (
-            <button key={n.id} className="btn" style={{ justifyContent: "space-between" }} onClick={() => onPick(n)}>
-              <span className="truncate">{n.title}</span><TypeChip name={n.type} />
-            </button>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 type ETab = "properties" | "links" | "sources" | "history";
 export function EntityPage() {
   const { ws = "", oid = "" } = useParams();
@@ -80,6 +54,9 @@ export function EntityPage() {
   const [tab, setTab] = useState<ETab>("properties");
   const [editing, setEditing] = useState<string | null | undefined>(undefined);
   const [merging, setMerging] = useState(false);
+  const [action, setAction] = useState<ActionType | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const actionTypes = useApi<{ role: string; items: ActionType[] }>(`/workspaces/${ws}/action-types`, [ws]);
   const [linking, setLinking] = useState(false);
   const [linkName, setLinkName] = useState("related to");
   const [openSources, setOpenSources] = useState<string | null>(null);
@@ -89,6 +66,7 @@ export function EntityPage() {
     <Async state={state}>
       {(d) => {
         const o = d.object;
+        const available = (actionTypes.data?.items ?? []).filter((a) => a.object_type_id === o.type_id && (a.required_role === "editor" || actionTypes.data?.role === "owner"));
         const conflicts = new Map((o.conflicts ?? []).map((c) => [c.property, c]));
         const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})]));
         return (
@@ -100,6 +78,7 @@ export function EntityPage() {
                 <>
                   <Link className="btn" to={`/w/${ws}/graph?focus=${oid}`}><Network /> In graph</Link>
                   <Link className="btn" to={`/w/${ws}/lineage/${oid}`}><GitBranch /> Lineage</Link>
+                  {canEdit && o.status === "active" && available.length > 0 && <button className="btn primary" onClick={() => setChoosing(true)}><Zap /> Actions</button>}
                   {canEdit && <button className="btn" onClick={() => setEditing(null)}><Pencil /> Edit property</button>}
                   {canEdit && <button className="btn" onClick={() => setLinking(true)}><Link2 /> Link</button>}
                   {canEdit && <button className="btn" onClick={() => setMerging(true)}><GitMerge /> Merge</button>}
@@ -120,7 +99,7 @@ export function EntityPage() {
               { id: "properties", label: "Properties" },
               { id: "links", label: `Links (${d.links.length})` },
               { id: "sources", label: `Source files (${d.source_files.length})` },
-              { id: "history", label: "Versions and merges" },
+              { id: "history", label: "History and undo" },
             ]} />
             {tab === "properties" && (
               <div className="panel">
@@ -224,6 +203,8 @@ export function EntityPage() {
               </div>
             )}
             {tab === "history" && (
+              <div className="stack">
+              <div className="panel"><div className="panel-head"><h2>Actions and edits</h2></div><RunHistory ws={ws} oid={oid} canEdit={canEdit} onChanged={state.reload} tick={o.version} /></div>
               <div className="grid-2">
                 <div className="panel">
                   <div className="panel-head"><h2>Versions</h2></div>
@@ -262,7 +243,14 @@ export function EntityPage() {
                   )}
                 </div>
               </div>
+              </div>
             )}
+            {choosing && (
+              <Modal title="Choose an action" onClose={() => setChoosing(false)}>
+                <div className="stack tight">{available.map((a) => <button key={a.id} className="btn" style={{ justifyContent: "flex-start" }} onClick={() => { setChoosing(false); setAction(a); }}>{a.title}</button>)}</div>
+              </Modal>
+            )}
+            {action && <RunAction ws={ws} oid={oid} action={action} onDone={state.reload} onClose={() => setAction(null)} />}
             {editing !== undefined && <EditProperty ws={ws} oid={oid} props={propNames} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
             {merging && (
               <Modal title={`Merge another ${o.type} into this one`} onClose={() => setMerging(false)}>

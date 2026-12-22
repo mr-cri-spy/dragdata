@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from . import EXTRACTION_VERSION
 from . import db as T
 from . import assistant as A
+from . import actions as AX
 from . import graphops as G
 from .ai import ask_question, provider_status
 from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_verify, hash_password,
@@ -955,47 +956,26 @@ def build_router(rt: Runtime) -> APIRouter:
     def edit_property(ws: str, oid: str, body: PropertyEdit, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "editor")
-            o = conn.execute(sa.select(T.objects).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws,
-                                                        T.objects.c.status == "active")).first()
-            if o is None:
-                raise HTTPException(404, "Object not found")
-            t = conn.execute(sa.select(T.object_types.c.properties, T.object_types.c.key_property)
-                             .where(T.object_types.c.id == o.object_type_id)).first()
-            if body.property not in {p["name"] for p in t.properties}:
-                raise HTTPException(422, "This property is not defined on the object type")
-            if body.property == t.key_property:
-                raise HTTPException(422, "The identity key cannot be edited; merge objects instead")
-            conn.execute(T.assertions.insert().values(
-                id=T.new_id("as"), workspace_id=ws, object_id=oid, original_object_id=oid, property=body.property,
-                value=jsonable(body.value), record_id=None, file_id=None, source_column=None, transform="manual_edit",
-                location={"actor": user["email"], "note": body.note}, active=True, created_at=T.now()))
-            conn.execute(T.assertions.update().where(T.assertions.c.object_id == oid, T.assertions.c.property == body.property,
-                                                     T.assertions.c.transform != "manual_edit").values(active=False))
-            recompute_objects(conn, ws, {oid}, None, f"edited by {user['email']}")
+            try:
+                effect = AX.set_property(conn, ws, oid, body.property, body.value, user["email"], body.note)
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            run_id = AX.record_edit(conn, ws, oid, effect, user, body.note)
             audit(conn, ws, user, "action.update_property", oid, {"property": body.property, "note": body.note})
-        return {"ok": True}
+        return {"ok": True, "run_id": run_id}
 
     @router.post("/workspaces/{ws}/links")
     def create_link(ws: str, body: LinkBody, user: dict = Depends(current_user)) -> dict:
-        from .pipeline import ensure_link_type
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "editor")
-            objs = {r.id: r for r in conn.execute(sa.select(T.objects).where(
-                T.objects.c.workspace_id == ws, T.objects.c.id.in_([body.source_id, body.target_id]),
-                T.objects.c.status == "active"))}
-            if len(objs) != 2:
-                raise HTTPException(404, "Both objects must exist in this workspace")
-            s, t = objs[body.source_id], objs[body.target_id]
-            lt = ensure_link_type(conn, ws, s.object_type_id, t.object_type_id, f"manual:{body.name}", body.name,
-                                  f"Created manually by {user['email']}", status="approved")
-            lid = f"lnk_{G._h(lt, s.id, t.id)}"
-            if conn.execute(sa.select(T.links.c.id).where(T.links.c.id == lid)).first():
-                raise HTTPException(409, "This link already exists")
-            conn.execute(T.links.insert().values(id=lid, workspace_id=ws, link_type_id=lt, source_id=s.id, target_id=t.id,
-                                                 status="active", evidence=[{"actor": user["email"], "manual": True}],
-                                                 created_at=T.now(), updated_at=T.now()))
+            try:
+                effect = AX.add_link(conn, ws, body.source_id, body.target_id, body.name, user["email"])
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            lid = effect["link_id"]
+            run_id = AX.record_edit(conn, ws, body.source_id, effect, user)
             audit(conn, ws, user, "action.create_link", lid, {"name": body.name})
-        return {"id": lid}
+        return {"id": lid, "run_id": run_id}
 
     @router.post("/workspaces/{ws}/objects/{oid}/merge")
     def merge(ws: str, oid: str, body: MergeBody, user: dict = Depends(current_user)) -> dict:
@@ -1107,7 +1087,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/reviews/{rid}/resolve")
     def resolve(ws: str, rid: str, body: ResolveBody, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
+            role = ws_guard(conn, ws, user, "editor")
             r = conn.execute(sa.select(T.review_tasks).where(T.review_tasks.c.id == rid, T.review_tasks.c.workspace_id == ws)).mappings().first()
             if r is None:
                 raise HTTPException(404, "Review task not found")
@@ -1140,6 +1120,18 @@ def build_router(rt: Runtime) -> APIRouter:
                     created_at=T.now()))
                 recompute_objects(conn, ws, {oid}, None, f"conflict resolved by {user['email']}")
                 result["chosen"] = chosen["value"]
+            elif r["kind"] in ("agent_proposal", "action_run"):
+                # Claim the task first, so two people approving at once cannot apply it twice.
+                if not conn.execute(T.review_tasks.update().where(
+                        T.review_tasks.c.id == rid, T.review_tasks.c.status == "open").values(status="deciding")).rowcount:
+                    raise HTTPException(409, "This task is already resolved")
+                try:
+                    if r["kind"] == "action_run":
+                        result.update(AX.decide(conn, ws, dict(r), body.decision == "approve", user, role))
+                    elif body.decision == "approve":
+                        result.update(AX.apply_proposal(conn, ws, dict(r), user))
+                except AX.ActionError as exc:
+                    raise HTTPException(exc.status, str(exc)) from exc
             conn.execute(T.review_tasks.update().where(T.review_tasks.c.id == rid).values(
                 status="approved" if body.decision == "approve" else "rejected", resolution=jsonable(result),
                 resolved_by=user["id"], resolved_at=T.now()))
@@ -1204,8 +1196,8 @@ def build_router(rt: Runtime) -> APIRouter:
             ("merge_objects", "Merge duplicate objects", "editor", "action.merge", "Moves evidence and links to the survivor; reversible"),
             ("undo_merge", "Undo a merge", "editor", "action.unmerge", "Restores the merged object, its evidence and links"),
             ("resolve_conflict", "Choose a value for a conflict", "editor", "review.approve", "Other values stay as inactive history"),
-            ("update_property", "Update a permitted property", "editor", "action.update_property", "Adds a manual assertion; source evidence is kept"),
-            ("create_link", "Create a relationship", "editor", "action.create_link", "Typed manual link with the actor recorded"),
+            ("update_property", "Update a permitted property", "editor", "action.update_property", "Adds a manual assertion; source evidence is kept; Undo in the action history"),
+            ("create_link", "Create a relationship", "editor", "action.create_link", "Typed manual link with the actor recorded; Undo in the action history"),
             ("correct_mapping", "Correct a field mapping", "editor", "ontology.mapping_updated", "Renames the property on that dataset's evidence"),
             ("reprocess_file", "Reprocess a file", "editor", "file.reprocess", "Deterministic identities: no duplicates are created"),
             ("export_dataset", "Export a dataset", "viewer", "dataset.exported", "CSV with formula-injection protection"),
