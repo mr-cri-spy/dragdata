@@ -4,12 +4,12 @@ import { del, post } from "../api";
 import { num, stamp } from "../format";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
-interface Token { id: string; name: string; hint: string; scopes: string[]; status: "active" | "expired" | "revoked"; expires_at: string; last_used_at: string | null; calls: number; created_by: string | null }
+interface Token { id: string; name: string; hint: string; scopes: string[]; status: "active" | "expired" | "revoked"; expires_at: string; last_used_at: string | null; calls: number; created_by: string | null; signed_in_from: string | null }
 const TONE = { active: "ok", expired: "warn", revoked: "" } as const;
 
 /** Owners give AI agents access to this workspace here. The API enforces the owner role too. */
 export function AgentsPanel({ ws }: { ws: string }) {
-  const state = useApi<{ items: Token[] }>(`/workspaces/${ws}/agent-tokens`, [ws]);
+  const state = useApi<{ items: Token[]; sign_in_url: string | null }>(`/workspaces/${ws}/agent-tokens`, [ws]);
   const [adding, setAdding] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [form, setForm] = useState({ name: "", propose: false, days: "30" });
@@ -24,18 +24,20 @@ export function AgentsPanel({ ws }: { ws: string }) {
         <div><h2>AI agents</h2><p className="small muted">Let an assistant that supports MCP, such as Claude Code or Cursor, use this workspace. An agent can never change the graph by itself: a person approves every change.</p></div>
         <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add agent token</button>
       </div>
+      {state.data?.sign_in_url && <div style={{ padding: "0 16px 12px" }}><Field label="Address for apps that sign in, such as a custom connector in Claude. You then choose what the app may do.">
+        <input className="input mono" readOnly value={state.data.sign_in_url} onFocus={(e) => e.target.select()} /></Field></div>}
       <Async state={state}>
-        {(d) => d.items.length === 0 ? <Empty title="No agent tokens yet" /> : (
+        {(d) => d.items.length === 0 ? <Empty title="No agents connected yet" /> : (
           <div className="table-wrap"><table className="data">
             <thead><tr><th>Agent</th><th>Can</th><th>Status</th><th>Expires</th><th>Last used</th><th className="num">Calls</th><th /></tr></thead>
             <tbody>{d.items.map((t) => (
               <tr key={t.id}>
-                <td><span style={{ fontWeight: 500 }}>{t.name}</span><div className="xs muted">Ends in <span className="mono">{t.hint}</span>{t.created_by && <>, added by {t.created_by}</>}</div></td>
+                <td><span style={{ fontWeight: 500 }}>{t.name}</span><div className="xs muted">{t.signed_in_from ? <>Signed in from {t.signed_in_from}</> : <>Ends in <span className="mono">{t.hint}</span></>}{t.created_by && <>, added by {t.created_by}</>}</div></td>
                 <td className="small">{t.scopes.includes("propose") ? "Read and propose changes" : "Read"}</td>
                 <td><Badge tone={TONE[t.status]}>{t.status}</Badge></td>
                 <td className="nowrap xs muted">{stamp(t.expires_at)}</td><td className="nowrap xs muted">{t.last_used_at ? stamp(t.last_used_at) : "Never"}</td>
                 <td className="num">{num(t.calls)}</td>
-                <td>{t.status === "active" && <button className="btn sm" aria-label={`Revoke ${t.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/agent-tokens/${t.id}`), "Token revoked").then(state.reload)}>Revoke</button>}</td>
+                <td>{t.status === "active" && <button className="btn sm" aria-label={`Revoke ${t.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/agent-tokens/${t.id}`), "Access revoked").then(state.reload)}>Revoke</button>}</td>
               </tr>
             ))}</tbody>
           </table></div>

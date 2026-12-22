@@ -412,6 +412,28 @@ agent_tokens = sa.Table(
     _ts("created_at"), _ts("expires_at"), _ts("revoked_at", nullable=True), _ts("last_used_at", nullable=True),
     sa.Column("calls", sa.Integer, nullable=False, default=0))
 
+# An agent that signs in gets a row in agent_tokens, the grant, and short-lived tokens here that lead to it.
+oauth_codes = sa.Table(
+    "oauth_codes", metadata, _id(), _ws(),
+    sa.Column("code_hash", sa.String(64), nullable=False, unique=True),
+    sa.Column("user_id", sa.String(40), nullable=False),
+    sa.Column("client_id", sa.String(500), nullable=False),
+    sa.Column("client_name", sa.String(120), nullable=False),
+    sa.Column("redirect_uri", sa.String(1000), nullable=False),
+    sa.Column("code_challenge", sa.String(64), nullable=False),
+    sa.Column("scopes", sa.JSON, nullable=False),
+    sa.Column("grant_days", sa.Integer, nullable=False),
+    sa.Column("grant_id", sa.String(40)),
+    _ts("created_at"), _ts("expires_at"), _ts("used_at", nullable=True))
+
+oauth_tokens = sa.Table(
+    "oauth_tokens", metadata, _id(), _ws(),
+    sa.Column("grant_id", sa.String(40), sa.ForeignKey("agent_tokens.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("kind", sa.String(10), nullable=False),  # access | refresh
+    sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
+    sa.Column("client_id", sa.String(500), nullable=False),
+    _ts("created_at"), _ts("expires_at"), _ts("used_at", nullable=True))
+
 property_visibility = sa.Table(
     "property_visibility", metadata, _id(), _ws(),
     sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),

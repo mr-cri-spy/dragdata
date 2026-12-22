@@ -21,6 +21,7 @@ import { Integrations } from "./pages/Integrations";
 import { Admin } from "./pages/Admin";
 import { Activity } from "./pages/Activity";
 import { CashFlow } from "./pages/CashFlow";
+import { Connect } from "./pages/Connect";
 
 function WorkspaceArea({ children }: { children: ReactNode }) {
   const { ws = "" } = useParams();
@@ -82,6 +83,7 @@ export function App() {
                 <Route path="/" element={<Home />} />
                 <Route path="/login" element={<Navigate to="/" replace />} />
                 <Route path="/workspaces" element={<Workspaces />} />
+                <Route path="/connect" element={<Connect />} />
                 <Route path="/w/:ws" element={<Navigate to="overview" replace />} />
                 <Route path="/w/:ws/overview" element={W(<Overview />)} />
                 <Route path="/w/:ws/cashflow" element={W(<CashFlow />)} />

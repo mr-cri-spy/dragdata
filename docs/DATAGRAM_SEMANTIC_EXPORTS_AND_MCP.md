@@ -141,10 +141,33 @@ The transport is Streamable HTTP without sessions or an event stream, which the 
 allows: protocol 2026-07-28 and the older handshake versions, one JSON-RPC message in, one JSON answer out, `405` for `GET` and `DELETE`. Requests from
 other web pages (a foreign `Origin`) are refused, and a message may be at most 256 KB.
 
+### Sign-in instead of a token
+
+An app that supports the sign-in part of the MCP specification (OAuth 2.1) needs only the address
+`https://YOUR-HOST/api/dg/mcp`. It opens DataGram in the browser, and a workspace owner chooses the
+workspace, whether the app may propose changes, and how long the connection lasts. The connection then
+appears in the same **AI agents** list as the tokens, and every rule in the table above applies to it.
+
+It is on only when DataGram knows its own public address: `DATAGRAM_PUBLIC_URL`, or the
+`RENDER_EXTERNAL_URL` that Render sets by itself. Code: `src/dragdata/datagram/oauth.py`. Tests:
+`tests/datagram/test_oauth.py`.
+
+| Rule | How it works |
+|---|---|
+| Who the app is | The address of a metadata document that the app publishes (Client ID Metadata Document). DataGram reads it over public HTTPS only, without redirects, at most 16 KB |
+| Where the answer goes | Only to a return address in that document, matched exactly. A program on the person's own computer may use any port, and the page then shows a warning |
+| Proof | PKCE with S256 is required. A code lasts two minutes and works once |
+| Renewal | An access token lasts an hour. A refresh token is replaced at each use |
+| Reuse | A code used twice, or an old refresh token that comes back more than 30 seconds later, ends the connection |
+| Storage | Codes and tokens are stored only as SHA-256 digests |
+
+**Tested and not tested:** the whole flow is tested with a made-up app, on SQLite and Postgres and in a
+browser. No real app, such as Claude, has connected yet, because that needs a public address.
+
 **Not yet done:**
 
-- OAuth sign-in. Clients that let you set a header work now. Clients that only offer an OAuth
-  sign-in cannot connect yet.
+- Dynamic client registration. The specification has deprecated it, and it would let anyone write to
+  the database. Apps that need it can use a token.
 - Limiting a token to some object types or properties. A token reads the whole workspace.
 - A limit per token. The app's limit per network address applies.
 - If `DRAGDATA_API_KEY_SHA256` is set, that gate reads the same `Authorization` header and refuses

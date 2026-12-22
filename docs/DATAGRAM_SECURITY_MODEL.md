@@ -35,6 +35,12 @@ certification. The gaps are listed in `DATAGRAM_PRODUCTION_GAPS.md`.
 - All secrets come from environment variables set in the hosting dashboard: database URL, storage keys, session secret, secrets key, bootstrap password and the optional Anthropic key. None are in git, frontend JavaScript or logs.
 - A workspace owner's own Anthropic key is encrypted with Fernet, using a key derived from `DATAGRAM_SECRETS_KEY`. It is write-only from the browser: the API returns only "set", "readable" and the last four characters (tested).
 
+## AI apps that connect
+
+- An app connects with a token that an owner creates, or by sending an owner to a consent page (OAuth 2.1 with PKCE). It gets one workspace, reads what a viewer can see, and can at most propose changes that a person approves.
+- Tokens and codes are stored only as SHA-256 digests. A connection expires, can be revoked at once, and stops when the owner who made it loses that role (tested).
+- The app chooses its own name, so the consent page shows the address that published it and the address the person returns to. Details: `DATAGRAM_SEMANTIC_EXPORTS_AND_MCP.md`, section 4.
+
 ## AI and data leaving the system
 
 - **Ask** is deterministic and runs locally. An external AI summary needs a configured provider, the workspace's `external_ai` setting, **and** a per-request opt-in.
