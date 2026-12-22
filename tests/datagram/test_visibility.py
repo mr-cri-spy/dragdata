@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 import json
 
 import pytest
@@ -76,6 +77,8 @@ def s(dg):
 
 
 def _leaks(seen):
+    # The microseconds of a timestamp can happen to spell one of the short numbers.
+    seen = {url: (status, re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+", "", text)) for url, (status, text) in seen.items()}
     return sorted(url.split(f"/{'ws_'}")[-1].split("/", 1)[-1] for url, (_, text) in seen.items()
                   if any(x in text for x in SECRETS))
 
