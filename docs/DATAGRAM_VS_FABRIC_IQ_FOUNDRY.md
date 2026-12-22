@@ -4,6 +4,12 @@ Researched on 18 Dec 2026 from the vendors' current documentation, Google's OKF 
 Netflix's engineering blog (sources at the end). It compares product capabilities; nothing here is
 benchmarked. DataGram's side is taken from the code (see `DATAGRAM_ONTOLOGY_LAYERS.md`).
 
+> **Updated 22 Dec 2026.** For Foundry, use the newer `DATAGRAM_VS_PALANTIR_SCORECARD.md`. It corrects
+> two points below: Foundry can now generate ontology with HyperAuto, Pilot and AI FDE, so
+> "modeller-first" is too strong, and Foundry documents no OWL/RDF import, so the open-standards
+> exports feed Fabric IQ rather than Foundry. Items 1 to 3 of section 5 (OWL/SHACL export, OKF export,
+> MCP server) have since been built, so the "today" column predates them.
+
 ## Five lines for the deck
 
 1. **Fabric IQ and Foundry are modeller-first: a person defines the ontology, then binds data to

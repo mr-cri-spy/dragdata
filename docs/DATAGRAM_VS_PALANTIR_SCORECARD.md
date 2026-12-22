@@ -1,0 +1,175 @@
+# DataGram vs Palantir Foundry: scorecard
+
+As of 22 December 2026, against `main` at `e5ad4e9` plus the fixes in this pull request. DataGram's
+column comes from reading and running the code, not from the roadmap. Foundry's column comes from
+Palantir's public documentation: nobody on this project has used a Foundry tenant, so nothing here
+is a hands-on comparison. "Not documented" means the pages listed at the end do not mention it. It
+does not prove that Foundry lacks it.
+
+This narrows and partly corrects `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md` (18 December).
+
+## Verdict
+
+**DataGram does not match Palantir Foundry.** Of twelve capability areas, it matches one, partly
+covers six and lacks five. The one it matches, provenance of individual values, is a real strength.
+The five it lacks (interfaces, governed actions with write-back, functions and rules, metrics,
+pipeline orchestration) are most of what makes Foundry an *operational* platform rather than a
+data catalogue.
+
+The plain description of DataGram today: a good tool for turning files into an explained graph,
+with a review queue. Foundry is where a company then runs its operations.
+
+## Scorecard
+
+| # | Area | DataGram on main | Foundry | Verdict |
+|---|---|---|---|---|
+| 1 | Object and link types | Types, properties, keys and links are discovered from files. Links have no declared cardinality and no properties of their own | One-to-one to many-to-many links, object-backed links, up to 2,000 properties per type | **Partial** |
+| 2 | Interfaces, shared properties | None. Properties belong to one type | Both, and actions can target interfaces | **Absent** |
+| 3 | Action types, write-back | About a dozen fixed edits coded in `api.py`. `GET /actions` is a read-only list of them. Customers cannot define an action, and nothing writes to an outside system | Typed parameters, rules, submission criteria, notifications, webhooks | **Absent** |
+| 4 | Functions and rules | None that a user can define. The six CashFlow checks and the tax calculations are Python in the repository | TypeScript and Python functions, Ontology SQL functions, no-code AIP Logic | **Absent** |
+| 5 | Metrics | None. `ask` can count objects by type | Computed through functions and Workshop. A separate governed metric layer is not documented in the pages read | **Absent** |
+| 6 | Time | Core keeps past versions of each object, but only by the time DataGram learned them. The tax pack is fully bitemporal | Edit history covers user edits only. As-of queries and valid time are not documented in the pages read | **Partial** |
+| 7 | Lineage and provenance | Every value leads to a file, a row or page, a source column and a transform | Dataset, code and workflow lineage across the platform. Value-to-source-row tracing is not documented | **Matching**, on a different axis |
+| 8 | Entity resolution | Exact keys, plus title-similarity suggestions that a person approves. Merges can be undone. Accuracy has never been measured | No packaged tool found. A forum answer suggests a Levenshtein join or an LLM step | **Partial** |
+| 9 | Access control, governance | Three roles per workspace (viewer, editor, owner) and an audit log. Anyone in a workspace sees all of it | Row, column and cell security, markings, roles, reviewed branches | **Partial** |
+| 10 | Pipelines, orchestration | One fixed ingest path for uploaded files. No connectors, schedules, user transforms or streaming | Batch, incremental and streaming pipelines, with checks that can stop a build | **Absent** |
+| 11 | Agent interfaces | MCP server with ten tools, run locally for one workspace. Agents can only propose | Ontology MCP with OAuth that reads and executes actions, Agent SDK, Evals, AI FDE | **Partial** |
+| 12 | Scale | 10,000 rows took 68 seconds. 50,000 rows and 25 MB per file | Tens of billions of objects per object type | **Partial**, by many orders of magnitude |
+
+Two areas outside the requested list also matter. Foundry has an application builder (Workshop,
+OSDK, Pilot) and DataGram has none. DataGram exports OWL, SHACL and OKF, while Foundry documents only
+a JSON export and warns against depending on its shape.
+
+### Notes on the closer calls
+
+- **Lineage (7).** DataGram is stronger on "which row did this number come from, and who disagreed?".
+  Foundry is stronger on "what breaks downstream if I change this dataset?", which DataGram cannot
+  answer.
+- **Time (6).** The graph page has an "As of" control, and it overstates what it does. It hides
+  objects created after the chosen time but shows **today's** titles for the rest, and it omits
+  objects merged since (`graphops.graph_view`). `graph_object_versions` already holds the
+  history needed to do it properly.
+- **Agents (11).** Approving an agent's proposal changes nothing in the graph. This was confirmed on
+  a live server: the task closes as approved and the value stays the same. The loop ends one step
+  before it is useful.
+- **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV, 10,000 new
+  objects and 10,000 links: about 150 rows a second. Smaller runs suggest cost grows in line with
+  rows. Free hosting will be slower. Search is a `LIKE` scan, paths load up to 50,000 links into
+  memory, and the graph page stops at 600 nodes.
+
+## Does the positioning still hold?
+
+The current line is: Foundry is modeller-first, DataGram is evidence-first, and DataGram is an
+on-ramp rather than a replacement. Half of it holds.
+
+**"Foundry needs a modeller" is no longer safe to say.** Three Palantir products weaken it:
+
+- **HyperAuto** creates pipelines on top of SAP, Salesforce and NetSuite. Palantir lists "automated
+  Ontology creation" as a feature of V1.
+- **Pilot** creates object, link and action types from a prompt.
+- **AI FDE** creates and edits object types, links, actions and pipelines, and submits them as a
+  reviewed proposal.
+
+If the pitch rests on "they need a modeller and we do not", a buyer who has seen AI FDE will
+reject it.
+
+**What still holds** is narrower. For *arbitrary files* (spreadsheets, PDFs, exports from systems
+with no connector), DataGram gives a typed graph with no prompt and no model call. The same input
+always gives the same result, and every mapping has a written reason. The pages read show no
+Foundry equivalent to that written reason or to value-level row provenance. This lead rests on a
+design choice, not on something hard to copy.
+
+**"On-ramp into Foundry" is unproven, and weak as a sales line.** Foundry documents no OWL or RDF
+import. The Turtle export therefore helps with Fabric IQ, not Foundry. The Foundry export in this
+repository covers the tax graph only and has never been loaded into a tenant. Companies that can
+afford Foundry also rarely need a small on-ramp. Drop this claim until a real import has been done.
+
+**Recommended positioning:**
+
+> DataGram shows where every number came from. Drop in the files a business already has, and get a
+> connected, explained record in which each value leads back to its source row and each
+> disagreement is visible.
+
+Sell it to companies that will never buy Foundry, through one painful workflow. CashFlow
+Intelligence is the right shape for that: Indian B2B suppliers using Tally, with a money outcome.
+Compare DataGram with Palantir only when a buyer raises it.
+
+## What to close, in order
+
+Everything here extends existing code and uses free, open-source tools. Effort figures are rough
+estimates for one developer.
+
+| # | Build | Closes | How | Effort |
+|---|---|---|---|---|
+| 1 | **Action types, starting with applying approved proposals** | 3, 11 | A table of declared actions with typed parameters (JSON Schema), required role, checks and an undo. Move the fixed edits onto it, so the web app, API and MCP share one path. An approved proposal then runs its action | 1–2 weeks |
+| 2 | **Outbound write-back** | 3 | Signed webhooks with an outbox table, retries and idempotency keys, always after human approval. The first use is a CashFlow follow-up draft | 1 week |
+| 3 | **Honest "as of", then valid time** | 6 | Rebuild the as-of view from `graph_object_versions`. Then add `valid_from` and `valid_to` to assertions, reusing the tax pack's model | 1–2 weeks |
+| 4 | **Rules and metrics as data** | 4, 5 | Move the six CashFlow checks from Python into stored definitions, evaluated in SQL with SHACL for constraints. Named metrics use the same definitions, and `ask` and MCP read them | 2 weeks |
+| 5 | **Hosted MCP with scoped tokens** | 9, 11 | HTTP transport and per-workspace tokens with a role and an expiry. Do this after item 1, so agents have something governed to call | 1 week |
+| 6 | **Measured entity resolution** | 8 | Label a few hundred pairs and publish precision and recall. Then try Splink (MIT licence) as an extra source of suggestions, and keep it only if it wins | 1 week |
+| 7 | **Property-level visibility** | 9 | Mark properties as restricted and enforce it in one read layer used by the API, search, exports and MCP | 1–2 weeks |
+| 8 | **Interfaces** | 2 | Start with one, `Party`, over customers and suppliers | 1 week |
+| 9 | **Scheduled pulls from Postgres and Google Sheets** | 10 | Reuse the current ingest path and job table | 2 weeks |
+| 10 | **Faster ingestion** | 12 | Bulk `COPY` into Postgres and full-text search instead of `LIKE` | 1 week |
+
+Items 1 and 2 matter most. They turn DataGram from something people look at into something that
+does work, and every later item is worth more once they exist.
+
+**Do not chase:** a pipeline builder, an application builder, streaming, or billions of objects.
+Those took Palantir many years, and DataGram's likely buyers do not need them.
+
+## Health check on main, 22 December 2026
+
+`main` was **not** healthy. Its CI had failed since pull request #125 was merged on 20 December.
+Pull requests #118 to #122 caused no regression: `main` passed CI after each of those merges that
+triggered a run.
+
+| Check | Result on `main` | With this pull request |
+|---|---|---|
+| Tests | 663 passed, 2 failed | 667 passed |
+| Type checks (mypy) | 2 errors in `cashflow_ontology.py` | clean |
+| Ruff, privacy scan, Foundry export and preflight | pass | pass |
+| Ontology export (`ttl`, `ttl` with instances, `okf`) | all return 200, the Turtle parses and conforms to its own SHACL shapes | same |
+| MCP server over stdio, PostgreSQL | all ten tools answer, another workspace's object is refused | same |
+
+Fixed here:
+
+1. **Wrong type names.** CashFlow types were stored as `Sales_invoice` instead of `SalesInvoice`,
+   in the graph, the exports and MCP. Rebuilding the CashFlow graph repairs existing workspaces and
+   leaves names chosen by an editor alone.
+2. **Wrong source column in lineage.** CashFlow lineage named DataGram's internal field (`amount`)
+   instead of the customer's column (`Voucher Amount`). The first failure was hiding this one.
+3. **Two type errors** in the same file.
+4. **MCP start-up.** Without `DATABASE_URL` the server printed a long traceback. It now says what to
+   set.
+
+Not fixed, because each needs a decision or more work: the "As of" control and the approved
+proposals that change nothing (both above), and merges to `main` while CI is failing. Branch
+protection that requires the `test` job would have stopped the last one.
+
+## Sources
+
+Read on 22 December 2026, except where a cached copy was a few days older.
+
+- Palantir docs: [core concepts](https://www.palantir.com/docs/foundry/ontology/core-concepts),
+  [platform summary](https://www.palantir.com/docs/foundry/getting-started/foundry-platform-summary-llm),
+  [submission criteria](https://www.palantir.com/docs/foundry/action-types/submission-criteria),
+  [actions on interfaces](https://www.palantir.com/docs/foundry/action-types/actions-on-interfaces) (title only),
+  [user edit history](https://www.palantir.com/docs/foundry/object-edits/user-edit-history),
+  [object security policies](https://www.palantir.com/docs/foundry/object-permissioning/object-security-policies),
+  [object storage scale](https://www.palantir.com/docs/foundry/object-backend/overview),
+  [data lineage](https://www.palantir.com/docs/foundry/data-lineage/overview),
+  [workflow lineage](https://www.palantir.com/docs/foundry/workflow-lineage/getting-started),
+  [ontology export and import](https://www.palantir.com/docs/foundry/ontology-manager/export-import)
+- Palantir AI: [AI FDE](https://www.palantir.com/docs/foundry/ai-fde/overview),
+  [Pilot](https://www.palantir.com/docs/foundry/pilot/overview),
+  [HyperAuto](https://www.palantir.com/docs/foundry/hyperauto/overview),
+  [Ontology MCP](https://palantir.com/docs/foundry/ontology-mcp/overview/),
+  [AIP features](https://www.palantir.com/docs/foundry/aip/aip-features),
+  announcements for [November](https://www.palantir.com/docs/foundry/announcements/2026-11) and
+  [December 2026](https://www.palantir.com/docs/foundry/announcements/2026-12)
+- Community forum, not official: [entity resolution](https://community.palantir.com/t/entity-resolution-fuzzy-matching/2160),
+  [RDF and OWL export](https://community.palantir.com/t/is-there-a-native-rdf-or-owl-export-for-the-ontology/7187)
+
+Several long Palantir pages were read partly through automated summaries. Check the live page before
+quoting any of this to a customer.
