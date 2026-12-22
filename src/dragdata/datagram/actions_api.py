@@ -29,7 +29,7 @@ class RunBody(BaseModel):
 class WebhookBody(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     url: str = Field(min_length=9, max_length=1000)
-    events: list[Literal["action.applied", "action.undone"]] = Field(min_length=1, max_length=2)
+    events: list[Literal["action.applied", "action.undone", "cashflow.follow_up"]] = Field(min_length=1, max_length=3)
 
 
 def build_actions_router(rt: Runtime) -> APIRouter:

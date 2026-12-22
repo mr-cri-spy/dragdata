@@ -70,7 +70,8 @@ compare as numbers when both sides are numbers. A missing value fails every comp
 ## Webhooks
 
 Owners add webhooks on the Integrations page. DataGram then sends a signed message when a change is
-applied or undone. A request that is waiting or rejected sends nothing.
+applied or undone. A request that is waiting or rejected sends nothing. A third event,
+`cashflow.follow_up`, is sent when a person sends a [CashFlow follow-up](CASHFLOW_INTELLIGENCE.md#follow-ups).
 
 - Messages follow the open [Standard Webhooks](https://www.standardwebhooks.com/) scheme. The headers
   are `webhook-id`, `webhook-timestamp` and `webhook-signature`, so its free libraries can verify them.

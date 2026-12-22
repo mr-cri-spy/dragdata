@@ -3,11 +3,12 @@ import { Link, useParams } from "react-router-dom";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, Download, FileText, FileUp, RefreshCw, Wallet } from "lucide-react";
 import { post } from "../api";
 import { PageHead } from "../components/Shell";
+import { CaseHistory, ChecksButton, FollowUpButton } from "../components/cashflow";
 import { Async, Badge, useAction, useApi } from "../components/ui";
 import { useSession } from "../state";
 import { CashFlowImportWizard } from "./CashFlowImportWizard";
 
-type CaseStatus = "open" | "in_review" | "resolved" | "dismissed";
+type CaseStatus = "open" | "in_review" | "resolved" | "dismissed" | "cleared";
 type CaseKind = "delivered_not_invoiced" | "overdue_invoice" | "short_payment" | "duplicate_invoice" | "po_mismatch" | "unmatched_payment";
 
 interface CashFlowSummary {
@@ -15,6 +16,7 @@ interface CashFlowSummary {
   high_priority: number;
   in_review: number;
   resolved_cases: number;
+  cleared_cases: number;
   open_exposure: number;
   resolved_exposure: number;
   records: number;
@@ -63,7 +65,9 @@ const pretty = (value: string) => value.replace(/_/g, " ").replace(/^\w/, (c) =>
 export function CashFlow() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
-  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer";
+  const canEdit = role !== "viewer";
+  const [followUps, setFollowUps] = useState(0);
   const [status, setStatus] = useState("active");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -137,6 +141,7 @@ export function CashFlow() {
             <button className="btn" disabled={!canEdit || busy} onClick={() => fileInput.current?.click()}>
               <FileUp size={14} /> Import JSON records
             </button>
+            <ChecksButton ws={ws} isOwner={role === "owner"} onSaved={() => { summary.reload(); cases.reload(); }} />
             <button className="btn" onClick={() => { summary.reload(); cases.reload(); }}>
               <RefreshCw size={14} /> Refresh
             </button>
@@ -201,7 +206,7 @@ export function CashFlow() {
               <div className="metric">
                 <div className="v">{s.resolved_cases}</div>
                 <div className="l">Resolved cases</div>
-                <div className="d">{money(s.resolved_exposure)} resolved exposure, not verified collections</div>
+                <div className="d">{money(s.resolved_exposure)} resolved exposure, not verified collections. {s.cleared_cases} more cleared by newer records or changed checks</div>
               </div>
               <div className="metric">
                 <div className="v">{s.source_documents}</div>
@@ -226,7 +231,7 @@ export function CashFlow() {
                   <div className="panel-head cashflow-queue-head">
                     <div>
                       <h2>Exception queue</h2>
-                      <span className="small muted">{items.length} cases · ranked by explainable priority</span>
+                      <span className="small muted">{items.length} {items.length === 1 ? "case" : "cases"} · ranked by explainable priority</span>
                     </div>
                     <select className="input" aria-label="Filter cases" value={status} onChange={(e) => setStatus(e.target.value)}>
                       <option value="active">Open + in review</option>
@@ -234,6 +239,7 @@ export function CashFlow() {
                       <option value="in_review">In review</option>
                       <option value="resolved">Resolved</option>
                       <option value="dismissed">Dismissed</option>
+                      <option value="cleared">Cleared</option>
                     </select>
                   </div>
                   <Async state={cases}>
@@ -271,7 +277,7 @@ export function CashFlow() {
                           <span className="small muted">CASE {selected.id.slice(-8).toUpperCase()}</span>
                           <h2>{selected.title}</h2>
                         </div>
-                        <Badge tone={selected.status === "resolved" ? "ok" : selected.status === "dismissed" ? "" : "warn"}>{pretty(selected.status)}</Badge>
+                        <Badge tone={selected.status === "resolved" ? "ok" : selected.status === "dismissed" || selected.status === "cleared" ? "" : "warn"}>{pretty(selected.status)}</Badge>
                       </div>
                       <div className="panel-body stack">
                         <div className="cashflow-exposure">
@@ -324,7 +330,8 @@ export function CashFlow() {
                             ))}
                           </div>
                         </div>
-                        {canEdit && (
+                        <CaseHistory ws={ws} id={selected.id} refresh={`${selected.status}-${followUps}`} />
+                        {canEdit && selected.status !== "cleared" && (
                           <div className="cashflow-actions">
                             <label className="field">
                               <span>Review note (optional)</span>
@@ -334,6 +341,7 @@ export function CashFlow() {
                               {selected.status === "open" && <button className="btn" disabled={busy} onClick={() => transition("start_review")}><Clock3 size={14} /> Start review</button>}
                               {(selected.status === "open" || selected.status === "in_review") && <button className="btn primary" disabled={busy} onClick={() => transition("resolve")}><CheckCircle2 size={14} /> Mark resolved</button>}
                               {(selected.status === "open" || selected.status === "in_review") && <button className="btn" disabled={busy} onClick={() => transition("dismiss")}><AlertTriangle size={14} /> Dismiss</button>}
+                              {(selected.status === "open" || selected.status === "in_review") && <FollowUpButton ws={ws} id={selected.id} onSent={() => setFollowUps((n) => n + 1)} />}
                               {(selected.status === "resolved" || selected.status === "dismissed") && <button className="btn" disabled={busy} onClick={() => transition("reopen")}><ArrowUpRight size={14} /> Reopen</button>}
                             </div>
                             <p className="xs muted">Resolution records a human workflow decision only. Verify actual cash received in the accounting ledger before reporting collections.</p>

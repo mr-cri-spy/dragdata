@@ -1,7 +1,6 @@
 """Workspace-scoped API for DataGram CashFlow Intelligence."""
 from __future__ import annotations
 
-from datetime import date
 from typing import Any, Literal
 
 import sqlalchemy as sa
@@ -12,8 +11,10 @@ from pydantic import BaseModel, Field
 
 from . import db as T
 from .auth import require_csrf, require_role, user_from_request
-from .cashflow import analyse_records, sample_records
+from . import cashflow_checks as C
+from .cashflow import sample_records
 from .cashflow_ontology import project_cashflow_ontology
+from .cashflow_settings import Checks
 from .extract import ExtractionError, detect_format, extract
 from .pipeline import jsonable
 from .runtime import Runtime
@@ -24,6 +25,16 @@ from .visibility import guard as visibility_guard
 class TransitionBody(BaseModel):
     action: Literal["start_review", "resolve", "dismiss", "reopen"]
     note: str = Field(default="", max_length=2000)
+
+
+class ChecksBody(BaseModel):
+    version: int = Field(ge=0)
+    checks: Checks
+
+
+class FollowUpBody(BaseModel):
+    subject: str = Field(min_length=1, max_length=200)
+    message: str = Field(min_length=1, max_length=5000)
 
 
 class CashFlowRecordInput(BaseModel):
@@ -77,6 +88,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
             "high_priority": sum(1 for row in active if row["priority"] == "high"),
             "in_review": sum(1 for row in active if row["status"] == "in_review"),
             "resolved_cases": len(resolved),
+            "cleared_cases": sum(1 for row in cases if row["status"] == "cleared"),
             "open_exposure": round(sum(float(row["exposure"]) for row in active), 2),
             "resolved_exposure": round(sum(float(row["exposure"]) for row in resolved), 2),
             "records": int(record_count),
@@ -93,7 +105,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
         limit: int = Query(default=150, ge=1, le=500),
         user: dict = Depends(current_user),
     ) -> dict:
-        if status and status not in {"active", "open", "in_review", "resolved", "dismissed"}:
+        if status and status not in {"active", "open", "in_review", "resolved", "dismissed", "cleared"}:
             raise HTTPException(422, "Unsupported exception status")
         with rt.engine.connect() as conn:
             guard(conn, ws, user)
@@ -234,39 +246,22 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                         external_id=external_id, created_at=T.now(), **values))
                     inserted += 1
 
-            stored = conn.execute(sa.select(T.cashflow_records).where(
-                T.cashflow_records.c.workspace_id == ws)).mappings().all()
-            analysed = analyse_records([dict(row) for row in stored], date.today())
-            cases_created = 0
-            for item in analysed:
-                existing = conn.execute(sa.select(T.cashflow_exceptions.c.id).where(
-                    T.cashflow_exceptions.c.workspace_id == ws,
-                    T.cashflow_exceptions.c.fingerprint == item["fingerprint"])).scalar()
-                values = {key: item[key] for key in (
-                    "kind", "title", "customer", "reference", "order_ref", "exposure", "age_days",
-                    "priority_score", "priority", "score_factors", "evidence", "explanation", "recommendation")}
-                if existing:
-                    conn.execute(T.cashflow_exceptions.update().where(
-                        T.cashflow_exceptions.c.id == existing).values(**values, updated_at=T.now()))
-                else:
-                    conn.execute(T.cashflow_exceptions.insert().values(
-                        id=T.new_id("cfx"), workspace_id=ws, fingerprint=item["fingerprint"],
-                        **values, status="open", created_at=T.now(), updated_at=T.now()))
-                    cases_created += 1
-
+            changed = C.reanalyse(conn, ws)
             ontology_projection = sync_ontology(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.records_imported",
                 target="cashflow", detail={"inserted": inserted, "updated": updated,
-                                           "cases_created": cases_created,
+                                           **changed,
                                            "ontology_projection": ontology_projection}, created_at=T.now()))
-            record_count = len(stored)
-            synthetic = bool(stored) and all(row["origin"] == "synthetic" for row in stored)
+            origins = conn.execute(sa.select(T.cashflow_records.c.origin).where(
+                T.cashflow_records.c.workspace_id == ws)).scalars().all()
+            record_count = len(origins)
+            synthetic = all(origin == "synthetic" for origin in origins)
         return {
             "records_inserted": inserted,
             "records_updated": updated,
             "records_total": record_count,
-            "cases_created": cases_created,
+            **changed,
             "synthetic": synthetic,
             "ontology_projection": ontology_projection,
             "message": "Records imported, analysed and projected into the workspace ontology. No external accounting system was changed.",
@@ -290,37 +285,98 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
                     attributes=item["attributes"], created_at=T.now()))
                 added += 1
 
-            stored = conn.execute(sa.select(T.cashflow_records).where(
-                T.cashflow_records.c.workspace_id == ws)).mappings().all()
-            analysed = analyse_records([dict(row) for row in stored], date.today())
-            created = 0
-            for item in analysed:
-                existing = conn.execute(sa.select(T.cashflow_exceptions.c.id).where(
-                    T.cashflow_exceptions.c.workspace_id == ws,
-                    T.cashflow_exceptions.c.fingerprint == item["fingerprint"])).scalar()
-                values = {key: item[key] for key in (
-                    "kind", "title", "customer", "reference", "order_ref", "exposure", "age_days",
-                    "priority_score", "priority", "score_factors", "evidence", "explanation", "recommendation")}
-                if existing:
-                    conn.execute(T.cashflow_exceptions.update().where(
-                        T.cashflow_exceptions.c.id == existing).values(**values, updated_at=T.now()))
-                else:
-                    conn.execute(T.cashflow_exceptions.insert().values(
-                        id=T.new_id("cfx"), workspace_id=ws, fingerprint=item["fingerprint"],
-                        **values, status="open", created_at=T.now(), updated_at=T.now()))
-                    created += 1
-
+            changed = C.reanalyse(conn, ws)
             ontology_projection = sync_ontology(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.demo_loaded",
-                target="cashflow", detail={"records_added": added, "cases_created": created,
+                target="cashflow", detail={"records_added": added, **changed,
                                            "synthetic": True,
                                            "ontology_projection": ontology_projection}, created_at=T.now()))
             total_cases = conn.execute(sa.select(sa.func.count()).select_from(T.cashflow_exceptions).where(
                 T.cashflow_exceptions.c.workspace_id == ws)).scalar() or 0
-        return {"records_added": added, "cases_created": created, "total_cases": total_cases,
+        return {"records_added": added, **changed, "total_cases": total_cases,
                 "synthetic": True, "ontology_projection": ontology_projection,
                 "message": "Synthetic demo records loaded and projected into the ontology; no ERP or bank system was changed."}
+
+    # ---------------------------------------------------------------- the checks (owners change them)
+    @router.get("/workspaces/{ws}/cashflow/checks")
+    def checks(ws: str, user: dict = Depends(current_user)) -> dict:
+        c = T.cashflow_checks.c
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user)
+            version, now = C.current(conn, ws)
+            history = conn.execute(sa.select(c.version, c.created_at, T.users.c.name.label("by")).outerjoin(
+                T.users, T.users.c.id == c.created_by).where(c.workspace_id == ws).order_by(
+                c.version.desc()).limit(20)).mappings().all()
+        return jsonable({"version": version, "checks": now.model_dump(mode="json"),
+                         "defaults": Checks().model_dump(mode="json"), "history": [dict(h) for h in history]})
+
+    @router.post("/workspaces/{ws}/cashflow/checks/preview")
+    def preview_checks(ws: str, body: Checks, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user, "owner")
+            return C.preview(conn, ws, body)
+
+    @router.put("/workspaces/{ws}/cashflow/checks")
+    def save_checks(ws: str, body: ChecksBody, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.begin() as conn:
+            guard(conn, ws, user, "owner")
+            try:
+                C.save(conn, ws, body.checks, body.version, user)
+            except C.StaleVersion as exc:
+                raise HTTPException(409, str(exc)) from exc
+            changed = C.reanalyse(conn, ws)
+            sync_ontology(conn, ws)
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=user["id"], action="cashflow.checks_saved", target="cashflow",
+                detail=changed, created_at=T.now()))
+        return changed
+
+    # ---------------------------------------------------------------- one case
+    def one_case(conn, ws: str, case_id: str) -> dict:
+        case = conn.execute(sa.select(T.cashflow_exceptions).where(
+            T.cashflow_exceptions.c.workspace_id == ws, T.cashflow_exceptions.c.id == case_id)).mappings().first()
+        if case is None:
+            raise HTTPException(404, "Cash-flow exception not found")
+        return dict(case)
+
+    @router.get("/workspaces/{ws}/cashflow/exceptions/{case_id}/history")
+    def case_history(ws: str, case_id: str, user: dict = Depends(current_user)) -> dict:
+        e = T.cashflow_events.c
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user)
+            one_case(conn, ws, case_id)
+            rows = conn.execute(sa.select(e.id, e.action, e.note, e.detail, e.created_at, T.users.c.name.label("by"))
+                                .outerjoin(T.users, T.users.c.id == e.actor_id).where(e.exception_id == case_id)
+                                .order_by(e.created_at.desc()).limit(50)).mappings().all()
+        return jsonable({"items": [dict(r) for r in rows]})
+
+    @router.get("/workspaces/{ws}/cashflow/exceptions/{case_id}/follow-up")
+    def follow_up_draft(ws: str, case_id: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user, "editor")
+            return {**C.draft(one_case(conn, ws, case_id)), "receivers": len(C.receivers(conn, ws))}
+
+    @router.post("/workspaces/{ws}/cashflow/exceptions/{case_id}/follow-up")
+    def send_follow_up(ws: str, case_id: str, body: FollowUpBody, user: dict = Depends(current_user)) -> dict:
+        """Send the text a person approved to the workspace's webhooks. Nothing is sent without this call."""
+        with rt.engine.begin() as conn:
+            guard(conn, ws, user, "editor")
+            case = one_case(conn, ws, case_id)
+            if case["status"] not in C.ACTIVE:
+                raise HTTPException(409, "This case is closed. Reopen it before sending a follow-up")
+            if C.hidden_from_outside(conn, ws):
+                raise HTTPException(409, "Some CashFlow fields are hidden from viewers, so they are not sent outside")
+            subject, message = body.subject.strip(), body.message.strip()
+            if not subject or not message:
+                raise HTTPException(422, "The follow-up needs a subject and a message")
+            sent = C.send_follow_up(conn, ws, case, subject, message, user)
+            if not sent:
+                raise HTTPException(409, "No webhook accepts CashFlow follow-ups yet. An owner can add one on the Integrations page")
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=user["id"], action="cashflow.follow_up_sent", target=case_id,
+                detail={"webhooks": sent}, created_at=T.now()))
+        return {"queued": sent}
 
     @router.post("/workspaces/{ws}/cashflow/ontology/rebuild")
     def rebuild_ontology(ws: str, user: dict = Depends(current_user)) -> dict:

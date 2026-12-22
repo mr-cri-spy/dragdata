@@ -35,7 +35,7 @@ from .pipeline import jsonable
 from .visibility import View
 
 log = logging.getLogger("datagram.webhooks")
-EVENTS = ("action.applied", "action.undone")
+EVENTS = ("action.applied", "action.undone", "cashflow.follow_up")
 RETRY_AFTER = [timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), timedelta(hours=12)]
 LEASE = timedelta(minutes=2)
 TIMEOUT_SECONDS = 10
@@ -140,7 +140,7 @@ def create(conn: Connection, settings: Settings, ws: str, name: str, url: str, e
     return {"id": wid, "secret": secret}
 
 
-def _queue(conn: Connection, ws: str, webhook_id: str, event: str, data: dict) -> str:
+def queue(conn: Connection, ws: str, webhook_id: str, event: str, data: dict) -> str:
     mid = T.new_id("msg")
     now = T.now()
     conn.execute(T.webhook_deliveries.insert().values(
@@ -150,7 +150,7 @@ def _queue(conn: Connection, ws: str, webhook_id: str, event: str, data: dict) -
 
 
 def queue_test(conn: Connection, ws: str, webhook_id: str) -> str:
-    return _queue(conn, ws, webhook_id, "test", {"message": "Test from DataGram"})
+    return queue(conn, ws, webhook_id, "test", {"message": "Test from DataGram"})
 
 
 def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
@@ -174,7 +174,7 @@ def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
                         if e["op"] == "set_property" and obj and view.hides(obj.object_type_id, e["property"])
                         else {k: e.get(k) for k in public[e["op"]]} for e in run["effects"]]}
     for h in hooks:
-        _queue(conn, ws, h.id, event, data)
+        queue(conn, ws, h.id, event, data)
 
 
 def deliver_one(engine: Engine, settings: Settings, sender: Callable[[str, bytes, dict[str, str]], int] | None = None) -> str | None:

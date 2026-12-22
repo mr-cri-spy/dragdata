@@ -48,7 +48,8 @@ class Seeded(Client):
         """GET every workspace route with every real id. Returns {url: (status, text)}."""
         ids = {"fid": [f["id"] for f in self.get("files")["items"]],
                "did": [d["id"] for d in self.get("datasets")["items"]],
-               "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"]}
+               "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"],
+               "case_id": [c["id"] for c in self.get("cashflow/exceptions")["items"]]}
         out = {}
         for path, methods in self.dg.app.openapi()["paths"].items():
             if "get" not in methods or "{ws}" not in path or path.endswith("/stream"):
@@ -80,6 +81,7 @@ def _leaks(seen):
 
 
 def test_no_route_shows_a_hidden_value(s):
+    s.call("POST", "cashflow/demo/load")
     viewer = s.member("viewer@example.com", "viewer")
     owner_sees = _leaks(s.everything(s.c))
     # The attempt means something only if the values are there to be found.

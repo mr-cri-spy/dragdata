@@ -6,7 +6,7 @@ import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
 interface Hook { id: string; name: string; url: string; events: string[]; created_at: string }
 interface Delivery { id: string; webhook_id: string; event: string; status: "pending" | "delivered" | "failed"; attempts: number; last_error: string; created_at: string; next_attempt_at: string }
-const EVENT: Record<string, string> = { "action.applied": "A change is applied", "action.undone": "A change is undone", test: "Test" };
+const EVENT: Record<string, string> = { "action.applied": "A change is applied", "action.undone": "A change is undone", "cashflow.follow_up": "Someone sends a CashFlow follow-up", test: "Test" };
 const TONE = { pending: "warn", delivered: "ok", failed: "bad" } as const;
 
 /** Owners connect outside systems here. Rendered for owners only; the API enforces it too. */
@@ -14,15 +14,15 @@ export function WebhooksPanel({ ws }: { ws: string }) {
   const state = useApi<{ items: Hook[]; deliveries: Delivery[] }>(`/workspaces/${ws}/webhooks`, [ws]);
   const [adding, setAdding] = useState(false);
   const [secret, setSecret] = useState<string | null>(null);
-  const [form, setForm] = useState({ name: "", url: "https://", applied: true, undone: true });
+  const [form, setForm] = useState({ name: "", url: "https://", applied: true, undone: true, followUp: false });
   const { run, busy } = useAction();
   const add = () => run(() => post<{ secret: string }>(`/workspaces/${ws}/webhooks`, {
-    name: form.name, url: form.url, events: [form.applied && "action.applied", form.undone && "action.undone"].filter(Boolean),
+    name: form.name, url: form.url, events: [form.applied && "action.applied", form.undone && "action.undone", form.followUp && "cashflow.follow_up"].filter(Boolean),
   })).then((r) => { if (r) { setSecret(r.secret); setAdding(false); state.reload(); } });
   return (
     <div className="panel" data-testid="webhooks">
       <div className="panel-head">
-        <div><h2>Webhooks</h2><p className="small muted">Tell another system, such as your ERP or an automation tool, when a change is applied or undone.</p></div>
+        <div><h2>Webhooks</h2><p className="small muted">Tell another system, such as your ERP or an automation tool, when a change is applied or undone, or someone sends a CashFlow follow-up.</p></div>
         <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add webhook</button>
       </div>
       <Async state={state}>
@@ -57,12 +57,13 @@ export function WebhooksPanel({ ws }: { ws: string }) {
         </>}
       </Async>
       {adding && (
-        <Modal title="Add webhook" onClose={() => setAdding(false)} footer={<><button className="btn" onClick={() => setAdding(false)}>Cancel</button><button className="btn primary" disabled={busy || !form.name || form.url.length < 9 || !(form.applied || form.undone)} onClick={add}>Add webhook</button></>}>
+        <Modal title="Add webhook" onClose={() => setAdding(false)} footer={<><button className="btn" onClick={() => setAdding(false)}>Cancel</button><button className="btn primary" disabled={busy || !form.name || form.url.length < 9 || !(form.applied || form.undone || form.followUp)} onClick={add}>Add webhook</button></>}>
           <Field label="Name"><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
           <Field label="Address (HTTPS, on the public internet)"><input className="input" type="url" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} /></Field>
           <label className="check"><input type="checkbox" checked={form.applied} onChange={(e) => setForm({ ...form, applied: e.target.checked })} /> When a change is applied</label>
           <label className="check"><input type="checkbox" checked={form.undone} onChange={(e) => setForm({ ...form, undone: e.target.checked })} /> When a change is undone</label>
-          <p className="small muted">The changed values and the object's name and key are sent to this address.</p>
+          <label className="check"><input type="checkbox" checked={form.followUp} onChange={(e) => setForm({ ...form, followUp: e.target.checked })} /> When someone sends a CashFlow follow-up</label>
+          <p className="small muted">The changed values, or the follow-up and its case, are sent to this address.</p>
         </Modal>
       )}
       {secret && (

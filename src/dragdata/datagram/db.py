@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 metadata = sa.MetaData()
 
 
@@ -445,6 +445,14 @@ cashflow_events = sa.Table(
     sa.Column("note", sa.Text, nullable=False, default=""),
     sa.Column("detail", sa.JSON, nullable=False, default=dict),
     _ts("created_at"))
+
+cashflow_checks = sa.Table(
+    "cashflow_checks", metadata, _id(), _ws(),
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id")),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "version", name="uq_cashflow_checks_version"))
 
 sa.Index("ix_cashflow_priority", cashflow_exceptions.c.workspace_id, cashflow_exceptions.c.status,
          cashflow_exceptions.c.priority_score)
