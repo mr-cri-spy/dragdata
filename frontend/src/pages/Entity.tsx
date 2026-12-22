@@ -69,7 +69,7 @@ export function EntityPage() {
     <Async state={state}>
       {(d) => {
         const o = d.object;
-        const available = (actionTypes.data?.items ?? []).filter((a) => a.object_type_id === o.type_id && (a.required_role === "editor" || actionTypes.data?.role === "owner"));
+        const available = (actionTypes.data?.items ?? []).filter((a) => a.applies_to.includes(o.type_id) && (a.required_role === "editor" || actionTypes.data?.role === "owner"));
         const conflicts = new Map((o.conflicts ?? []).map((c) => [c.property, c]));
         const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})])).filter((p) => !o.hidden_properties.includes(p));
         return (

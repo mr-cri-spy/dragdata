@@ -13,6 +13,7 @@ property, so deleting it changes no object.
 |---|---|
 | Ontology page, Interfaces tab | Create, edit, delete, and see the objects under the shared names |
 | Metrics and rules | Count, sum, split or filter over every type the interface covers |
+| Actions | One action, such as "Correct the phone", changes customers and suppliers, each under its own property |
 | Search and ask | "How many parties are in Pune" reads both types |
 | MCP | `datagram_ontology` lists interfaces, and `datagram_search` accepts one as its `type` |
 | OWL export | The interface is a class, its types are subclasses, and their properties are subproperties |
@@ -33,7 +34,7 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `GET /objects?type_id={interface id}` | viewer | Objects of every type it covers, with the shared values in `shared` |
 | `GET /ontology/interfaces/suggestion` | editor | The suggested definition, or `null` |
 | `PUT /ontology/interfaces` | editor | Creates it, or saves a new version |
-| `DELETE /ontology/interfaces/{name}` | editor | Refused while a metric or rule uses it |
+| `DELETE /ontology/interfaces/{name}` | editor | Refused while a metric, a rule or an action uses it |
 
 ```json
 {
@@ -55,9 +56,21 @@ the interface reports the problem and stops answering, rather than leaving that 
 [Limits on who can see a property](DATAGRAM_PROPERTY_VISIBILITY.md) carry over. If a shared
 property reads one that a person may not see, they do not see it through the interface either.
 
+## Actions on an interface
+
+An [action](DATAGRAM_ACTIONS.md) can name an interface as its `object_type_id`. Its checks and edits
+then use the shared names, and each type's own property is read or changed.
+
+- A person who approves a request sees the real property, such as `mobileNo`. If the interface is
+  edited so that the request would now change another property, it must be made again.
+- A type that does not say which property is meant is left out, and the Ontology page says why. So
+  is a type where the shared name is its identity key.
+- It cannot add a new property. Add the property to the interface first.
+- If a person may not see one of the properties on a type, they can neither run the action on that
+  type nor see its requests and history there.
+
 ## Limits
 
-- An action still targets one object type. It cannot target an interface.
 - A rule about an interface cannot use link counts, because each type has its own links.
 - An interface cannot extend another interface.
 - A customer and a supplier that are the same company stay two objects.

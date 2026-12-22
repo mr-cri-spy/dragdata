@@ -8,7 +8,7 @@ checks and history.
 
 | Part | Meaning |
 |---|---|
-| Object type | The kind of object the action changes |
+| Object type | The kind of object the action changes, or an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party` to cover several |
 | Parameters | The inputs: text, number, date, yes/no, choice, or another object |
 | Checks | Conditions on a property or an input, each with the message to show when it fails |
 | Edits | Set a property (from an input, a fixed value, the date it is applied, or who asked), or add a link |
@@ -39,7 +39,7 @@ All paths start with `/api/dg/workspaces/{ws}`.
 
 | Call | Role | Does |
 |---|---|---|
-| `GET /action-types` | viewer | List definitions |
+| `GET /action-types` | viewer | List definitions. `applies_to` holds the types each one works on |
 | `PUT /action-types` | owner | Create one, or a new version of the one with the same `name` |
 | `DELETE /action-types/{id}` | owner | Retire one. Its history stays |
 | `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key}` |

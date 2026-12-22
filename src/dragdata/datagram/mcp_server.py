@@ -130,9 +130,9 @@ TOOLS: list[dict] = [
                                       "description": "Also return the history over this many days"}}),
      "annotations": _RO},
     {"name": "datagram_actions", "title": "List actions",
-     "description": "List the business actions this workspace has defined, with the object type each applies to, "
+     "description": "List the business actions this workspace has defined, with the object types each applies to, "
                     "its input schema and the checks that must pass. Prefer these over datagram_propose_change.",
-     "inputSchema": _schema({"type": {**_STR, "description": "Only actions for this object type name"}}),
+     "inputSchema": _schema({"type": {**_STR, "description": "Only actions for this object type or interface name"}}),
      "annotations": _RO},
     {"name": "datagram_submit_action", "title": "Submit an action",
      "description": "Fill in one of the workspace's actions for an object. Inputs and checks are validated now; a "
@@ -317,9 +317,11 @@ class DataGramMCP:
             items = AX.list_action_types(conn, self.ws)
         want = str(a.get("type") or "").lower()
         return {"actions": [{"name": d["name"], "title": d["title"], "description": d["description"],
-                             "object_type": d["object_type"], "input_schema": AX.parameter_schema(d),
+                             "object_type": d["object_type"], "object_types": d["applies_to_names"],
+                             "input_schema": AX.parameter_schema(d),
                              "checks": [c["message"] for c in d["checks"]]}
-                            for d in items if not want or str(d["object_type"]).lower() == want]}
+                            for d in items if d["applies_to"] and (not want or want in {
+                                str(n).lower() for n in (d["object_type"], *d["applies_to_names"])})]}
 
     def submit_action(self, a: dict) -> dict:
         params = a.get("parameters") or {}
