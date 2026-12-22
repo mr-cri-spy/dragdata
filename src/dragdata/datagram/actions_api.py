@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import actions as AX
 from . import automations as AU
+from . import cashflow_feed as F
 from . import db as T
 from . import interfaces as I
 from . import measures as M
@@ -78,7 +79,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                 yield conn
         except AX.ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
-        except (W.WebhookError, S.SourceError) as exc:
+        except (W.WebhookError, S.SourceError, F.FeedError) as exc:
             raise HTTPException(422, str(exc)) from exc
         except sa.exc.IntegrityError as exc:
             raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
@@ -361,6 +362,52 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "source.pulled", sid, {"name": name, "accept_changes": body.accept_changes})
         return {"ok": True}
 
+    def feed_rows(conn, ws: str, sid: str, feed: F.Feed):
+        name, t = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+        return name, t, *F.read_rows(sid, name, feed, t.columns, t.rows, t.locations)
+
+    @router.get("/workspaces/{ws}/sources/{sid}/cashflow")
+    def feed_columns(ws: str, sid: str, user: dict = Depends(current_user)) -> dict:
+        """The columns and first rows of the last pull, to choose from."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_source(conn, ws, sid)
+            _, t = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+            return {"columns": t.columns, "total": len(t.rows), "rows": jsonable(t.rows[:5])}
+
+    @router.post("/workspaces/{ws}/sources/{sid}/cashflow/preview")
+    def preview_feed(ws: str, sid: str, body: F.Feed, user: dict = Depends(current_user)) -> dict:
+        """How many rows CashFlow could use with this choice of columns. Changes nothing."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_source(conn, ws, sid)
+            _, t, records, skipped = feed_rows(conn, ws, sid, body)
+            return {"total": len(t.rows), "ready": len(records), "skipped": [{"reason": k, "rows": n} for k, n in skipped.most_common()],
+                    "others": F.others(conn, ws, sid, body.record_type)}
+
+    @router.put("/workspaces/{ws}/sources/{sid}/cashflow")
+    def connect_feed(ws: str, sid: str, body: F.Feed, user: dict = Depends(current_user)) -> dict:
+        """Use this source in CashFlow from now on, starting with the last pull."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_source(conn, ws, sid)
+            name, _, records, _ = feed_rows(conn, ws, sid, body)
+            if not records:
+                raise F.FeedError("CashFlow cannot use any row with this choice of columns")
+            F.connect(conn, ws, sid, body, user)
+            audit(conn, ws, user, "source.cashflow_connected", sid, {"name": name, "record_type": body.record_type})
+            return {"message": F.replace(conn, ws, sid, name, records)}
+
+    @router.delete("/workspaces/{ws}/sources/{sid}/cashflow")
+    def disconnect_feed(ws: str, sid: str, remove_records: bool = False, user: dict = Depends(current_user)) -> dict:
+        """Later pulls no longer reach CashFlow. Its records stay unless the owner says to remove them."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.source_id == sid))
+            audit(conn, ws, user, "source.cashflow_disconnected", sid, {"name": name, "remove_records": remove_records})
+            return {"message": F.replace(conn, ws, sid, name, []) if remove_records else "CashFlow keeps its records"}
+
     @router.delete("/workspaces/{ws}/sources/{sid}")
     def delete_source(ws: str, sid: str, user: dict = Depends(current_user)) -> dict:
         """Stops the pulls. What they loaded stays."""
@@ -368,6 +415,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             name = own_source(conn, ws, sid)
             conn.execute(T.source_runs.delete().where(T.source_runs.c.source_id == sid))
+            conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.source_id == sid))
             conn.execute(T.data_sources.delete().where(T.data_sources.c.id == sid))
             audit(conn, ws, user, "source.deleted", sid, {"name": name})
         return {"ok": True}

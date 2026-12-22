@@ -24,6 +24,7 @@ from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_
 
 ORIGIN = "cashflow_domain_pack"
 PROJECTION_VERSION = "cashflow_ontology_v1"
+STREAM = {"yield_per": 1000}
 
 
 def _hash(*parts: str, size: int = 20) -> str:
@@ -223,36 +224,59 @@ def _property_definitions(concept: str) -> list[dict[str, Any]]:
             for name, kind, semantic in TYPE_DEFS[concept]["properties"]]
 
 
-def _ensure_node(conn: Connection, ws: str, concept: str, key: str, title: str, stub: bool,
-                 affected: set[str], stats: dict[str, int]) -> str:
-    tid = type_id_for(ws, concept)
-    oid = object_id_for(ws, tid, key)
-    row = conn.execute(sa.select(T.objects.c.is_stub, T.objects.c.merged_into).where(
-        T.objects.c.workspace_id == ws, T.objects.c.id == oid)).first()
-    if row is None:
-        conn.execute(T.objects.insert().values(
-            id=oid, workspace_id=ws, object_type_id=tid, key_value=key[:300], title=title[:400],
-            properties={}, conflicts=[], status="active", version=0, source_count=0, is_stub=stub,
-            created_at=T.now(), updated_at=T.now()))
-        stats["objects_created"] += 1
-    else:
-        if row.merged_into:
-            current = row.merged_into
-            seen = {oid}
-            while current and current not in seen:
-                seen.add(current)
-                nxt = conn.execute(sa.select(T.objects.c.merged_into).where(
-                    T.objects.c.workspace_id == ws, T.objects.c.id == current)).scalar()
-                if not nxt:
-                    break
-                current = nxt
-            oid = current
-        if not stub and row.is_stub:
-            conn.execute(T.objects.update().where(T.objects.c.workspace_id == ws, T.objects.c.id == oid).values(
-                is_stub=False, updated_at=T.now()))
-            stats["stubs_enriched"] += 1
-    affected.add(oid)
-    return oid
+class _Nodes:
+    """The pack's objects, read once and written in batches, so a large import is not one query per row."""
+
+    def __init__(self, conn: Connection, ws: str, affected: set[str], stats: dict[str, int]) -> None:
+        o = T.objects.c
+        self.conn, self.ws, self.affected, self.stats = conn, ws, affected, stats
+        self.types = {concept: type_id_for(ws, concept) for concept in TYPE_DEFS}
+        self.known = {r.id: r for r in conn.execute(sa.select(o.id, o.is_stub, o.merged_into, o.status).where(
+            o.workspace_id == ws, o.object_type_id.in_(self.types.values())))}
+        self.new: dict[str, dict[str, Any]] = {}
+        self.enriched: set[str] = set()
+
+    def id_for(self, concept: str, key: str) -> str:
+        return object_id_for(self.ws, self.types[concept], key)
+
+    def exists(self, oid: str) -> bool:
+        return oid in self.known or oid in self.new
+
+    def ensure(self, concept: str, key: str, title: str, stub: bool) -> str:
+        oid = self.id_for(concept, key)
+        if oid in self.new:
+            self.new[oid]["is_stub"] = self.new[oid]["is_stub"] and stub
+            return oid
+        row = self.known.get(oid)
+        if row is None:
+            self.new[oid] = {
+                "id": oid, "workspace_id": self.ws, "object_type_id": self.types[concept], "key_value": key[:300],
+                "title": title[:400], "properties": {}, "conflicts": [], "status": "active", "version": 0,
+                "source_count": 0, "is_stub": stub, "created_at": T.now(), "updated_at": T.now()}
+            self.affected.add(oid)
+            self.stats["objects_created"] += 1
+            return oid
+        seen = {oid}
+        while row and row.merged_into and row.merged_into not in seen:  # a person merged it: use the survivor
+            seen.add(row.merged_into)
+            oid, row = row.merged_into, self.known.get(row.merged_into)
+        if row and row.status == "retired":
+            self.affected.add(oid)
+        if row and row.is_stub and not stub and oid not in self.enriched:
+            self.enriched.add(oid)
+            self.affected.add(oid)
+            self.stats["stubs_enriched"] += 1
+        return oid
+
+    def write(self) -> None:
+        for part in _parts(list(self.new.values())):
+            self.conn.execute(T.objects.insert(), part)
+        for part in _parts(sorted(self.enriched)):
+            self.conn.execute(T.objects.update().where(T.objects.c.id.in_(part)).values(is_stub=False, updated_at=T.now()))
+
+
+def _parts(items: list, size: int = 500) -> list[list]:
+    return [items[i:i + size] for i in range(0, len(items), size)]
 
 
 def _relation_type(conn: Connection, ws: str, key: str, cache: dict[str, str]) -> str:
@@ -265,10 +289,21 @@ def _relation_type(conn: Connection, ws: str, key: str, cache: dict[str, str]) -
     return lid
 
 
+def sync(conn: Connection, ws: str, removed: set[str] | None = None) -> dict[str, Any]:
+    """Bring the graph in line with the stored records and cases. ``removed`` names records just deleted."""
+    r, x = T.cashflow_records, T.cashflow_exceptions
+    return project_cashflow_ontology(
+        conn, ws, [dict(row) for row in conn.execute(sa.select(r).where(r.c.workspace_id == ws)).mappings()],
+        [dict(row) for row in conn.execute(sa.select(x).where(x.c.workspace_id == ws)).mappings()], removed)
+
+
 def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str, Any]],
-                              exceptions: list[dict[str, Any]]) -> dict[str, Any]:
-    """Idempotently project CashFlow's current records and exceptions into DataGram Core."""
-    if not records and not exceptions:
+                              exceptions: list[dict[str, Any]], removed: set[str] | None = None) -> dict[str, Any]:
+    """Idempotently project CashFlow's current records and exceptions into DataGram Core.
+
+    What a record in ``removed`` said no longer holds, and an object only it spoke of is retired.
+    """
+    if not records and not exceptions and not removed:
         return {"objects_created": 0, "stubs_enriched": 0, "links_created": 0,
                 "links_updated": 0, "assertions_created": 0, "assertions_deactivated": 0,
                 "objects_recomputed": 0, "node_types": 0, "link_types": 0}
@@ -283,6 +318,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
             properties=_property_definitions(concept), origin=ORIGIN, status="approved",
             description=definition["description"], name=_type_name(definition["name"]))
 
+    nodes = _Nodes(conn, ws, affected, stats)
     link_cache: dict[str, str] = {}
     managed_link_types = {_relation_type(conn, ws, key, link_cache) for key in RELATIONS}
     for concept in TYPE_DEFS:
@@ -299,7 +335,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
         managed_link_types.add(lid)
     expected_edges: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     desired_assertions: dict[str, dict[str, Any]] = {}
-    current_projection_ids = {str(r["id"]) for r in records} | {str(e["id"]) for e in exceptions}
+    current_projection_ids = {str(r["id"]) for r in records} | {str(e["id"]) for e in exceptions} | (removed or set())
     source_nodes: dict[tuple[str, str], str] = {}
     record_entities: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
     customer_nodes: dict[str, str] = {}
@@ -362,7 +398,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
         normal = _key(key)
         if not normal:
             return None
-        oid = _ensure_node(conn, ws, concept, normal, title or normal, stub, affected, stats)
+        oid = nodes.ensure(concept, normal, title or normal, stub)
         for prop, value in props.items():
             column = _source_field(record_type, concept, prop, source_columns or {})
             add_assertion(oid, projection_id, prop, value, source_file=source_file,
@@ -425,9 +461,8 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
         if not record_id or not external_id or record_type not in {"order", "delivery", "invoice", "payment"}:
             continue
 
-        source_oid = _ensure_node(
-            conn, ws, "source_record", record_type + ":" + (_key(external_id) or external_id),
-            external_id, False, affected, stats)
+        source_oid = nodes.ensure(
+            "source_record", record_type + ":" + (_key(external_id) or external_id), external_id, False)
         source_nodes[(record_type, external_id)] = source_oid
         source_props = {
             "identity": record_type + ":" + (_key(external_id) or external_id),
@@ -600,15 +635,15 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
                                               "payment", str(record.get("external_id") or ""), record_id)}
             add_link("receipt_allocated_invoice", payment_oid, matches[0], evidence)
 
+    record_ids = {(str(r.get("record_type") or ""), str(r.get("external_id"))): str(r.get("id")) for r in records}
     # Exceptions are first-class graph objects and link back to their exact input evidence.
     for exception in exceptions:
         exception_id = str(exception.get("id") or "")
         fingerprint = str(exception.get("fingerprint") or exception_id)
         if not exception_id or not fingerprint:
             continue
-        exc_oid = _ensure_node(conn, ws, "cashflow_exception", fingerprint,
-                               str(exception.get("title") or exception.get("kind") or "CashFlow exception"),
-                               False, affected, stats)
+        exc_oid = nodes.ensure("cashflow_exception", fingerprint,
+                               str(exception.get("title") or exception.get("kind") or "CashFlow exception"), False)
         exc_props = {
             "fingerprint": fingerprint, "kind": exception.get("kind"), "title": exception.get("title"),
             "customer": exception.get("customer"), "reference": exception.get("reference"),
@@ -630,9 +665,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
             evidence_oid = source_nodes.get((record_type, external_id))
             if evidence_oid:
                 add_link("exception_source", exc_oid, evidence_oid, {
-                    "source_record_id": next((str(r.get("id")) for r in records
-                                              if r.get("record_type") == record_type
-                                              and str(r.get("external_id")) == external_id), None),
+                    "source_record_id": record_ids.get((record_type, external_id)),
                     "source_file": item.get("source_file"), "record_type": record_type,
                     "external_id": external_id, "location": item.get("source_location") or {},
                     "fields": item.get("fields") or {},
@@ -656,80 +689,80 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
                 add_link("exception_customer", exc_oid, customer_oid, {"derived_from": exception_id})
         ref = _key(exception.get("reference"))
         if ref:
-            number_oid = object_id_for(ws, type_id_for(ws, "invoice_number"), ref)
-            exists = conn.execute(sa.select(T.objects.c.id).where(
-                T.objects.c.workspace_id == ws, T.objects.c.id == number_oid)).scalar()
-            if exists:
+            number_oid = nodes.id_for("invoice_number", ref)
+            if nodes.exists(number_oid):
                 add_link("exception_invoice_number", exc_oid, number_oid, {"derived_from": exception_id})
 
     # Persist assertions as an append-only history. Repeated projections reuse the same IDs; changed or
     # removed source values are deactivated instead of being deleted.
-    existing_rows = conn.execute(sa.select(T.assertions).where(
-        T.assertions.c.workspace_id == ws, T.assertions.c.id.like("as_cf_%"))).mappings().all()
-    existing_by_id = {str(row["id"]): dict(row) for row in existing_rows}
-    for row in existing_rows:
-        location = row["location"] or {}
-        projection_id = str(location.get("projection_source_id") or "")
-        if projection_id in current_projection_ids and row["active"] and row["id"] not in desired_assertions:
-            conn.execute(T.assertions.update().where(T.assertions.c.workspace_id == ws,
-                                                     T.assertions.c.id == row["id"]).values(active=False))
-            affected.add(str(row["object_id"]))
-            stats["assertions_deactivated"] += 1
+    # What is stored is read a part at a time and only the differences are kept, so that a daily check of a large
+    # workspace fits in a small server's memory.
+    q = T.assertions.c
+    withdrawn: set[str] = set()
+    stale: list[str] = []
+    changed: list[str] = []
+    stored: set[str] = set()
+    for row in conn.execute(sa.select(q.id, q.object_id, q.active, q.value, q.location).where(
+            q.workspace_id == ws, q.id.like("as_cf_%")), execution_options=STREAM):
+        want = desired_assertions.get(row.id)
+        if want is not None:
+            stored.add(row.id)
+            if not row.active or row.value != want["value"] or row.location != want["location"]:
+                changed.append(row.id)
+        elif row.active and str((row.location or {}).get("projection_source_id") or "") in current_projection_ids:
+            stale.append(row.id)
+            withdrawn.add(str(row.object_id))
+    for part in _parts(stale):
+        conn.execute(T.assertions.update().where(q.id.in_(part)).values(active=False))
+    affected |= withdrawn
+    stats["assertions_deactivated"] = len(stale)
 
-    for assertion_id, values in desired_assertions.items():
-        current = existing_by_id.get(assertion_id)
-        if current is None:
-            conn.execute(T.assertions.insert().values(**values))
-            stats["assertions_created"] += 1
-        elif not current["active"] or current["value"] != values["value"] or current["location"] != values["location"]:
-            conn.execute(T.assertions.update().where(T.assertions.c.workspace_id == ws,
-                                                     T.assertions.c.id == assertion_id).values(
-                value=values["value"], location=values["location"], source_column=values["source_column"],
-                transform=values["transform"], active=True))
-            affected.add(str(values["object_id"]))
+    nodes.write()
+    fresh = [assertion_id for assertion_id in desired_assertions if assertion_id not in stored]
+    for part in _parts(fresh):
+        conn.execute(T.assertions.insert(), [desired_assertions[i] for i in part])
+    stats["assertions_created"] = len(fresh)
+    for part in _parts(changed):
+        conn.execute(T.assertions.update().where(q.id == sa.bindparam("b_id")), [
+            {"b_id": i, "active": True, **{k: desired_assertions[i][k] for k in ("value", "location", "source_column", "transform")}}
+            for i in part])
+    affected |= {str(desired_assertions[i]["object_id"]) for i in (*fresh, *changed)}
+    desired_assertions.clear()
 
     # Reconcile only this domain pack's edges. Other graph evidence and manually-created links survive.
-    old_links = conn.execute(sa.select(T.links).where(
-        T.links.c.workspace_id == ws, T.links.c.link_type_id.in_(managed_link_types))).mappings().all()
-    old_by_id = {str(row["id"]): dict(row) for row in old_links}
-    expected_by_id = {
-        "lnk_" + _hash(link_type_id, source_id, target_id): {
-            "id": "lnk_" + _hash(link_type_id, source_id, target_id),
-            "workspace_id": ws, "link_type_id": link_type_id, "source_id": source_id,
-            "target_id": target_id, "status": "active", "evidence": evidence,
-            "job_id": None, "created_at": T.now(), "updated_at": T.now(),
-        }
-        for (link_type_id, source_id, target_id), evidence in expected_edges.items()
-    }
-    for link_id, old in old_by_id.items():
-        unrelated = [item for item in (old.get("evidence") or []) if item.get("projection") != "cashflow"]
-        expected = expected_by_id.get(link_id)
-        if expected:
-            merged = unrelated + [item for item in expected["evidence"] if item not in unrelated]
-            if old.get("status") != "active" or old.get("evidence") != merged:
-                conn.execute(T.links.update().where(T.links.c.workspace_id == ws,
-                                                    T.links.c.id == link_id).values(
-                    status="active", evidence=jsonable(merged[:100]), updated_at=T.now()))
-                stats["links_updated"] += 1
+    keys = {"lnk_" + _hash(*key): key for key in expected_edges}
+    k = T.links.c
+    have: set[str] = set()
+    updates: list[dict[str, Any]] = []
+    for old in conn.execute(sa.select(k.id, k.status, k.evidence).where(
+            k.workspace_id == ws, k.link_type_id.in_(managed_link_types)), execution_options=STREAM):
+        unrelated = [item for item in (old.evidence or []) if item.get("projection") != "cashflow"]
+        status = "active"
+        if old.id in keys:
+            have.add(old.id)
+            proof = unrelated + [item for item in expected_edges[keys[old.id]] if item not in unrelated]
         elif unrelated:
-            if old.get("evidence") != unrelated or old.get("status") != "active":
-                conn.execute(T.links.update().where(T.links.c.workspace_id == ws,
-                                                    T.links.c.id == link_id).values(
-                    status="active", evidence=jsonable(unrelated), updated_at=T.now()))
-                stats["links_updated"] += 1
-        elif old.get("status") == "active":
-            conn.execute(T.links.update().where(T.links.c.workspace_id == ws,
-                                                T.links.c.id == link_id).values(
-                status="superseded", updated_at=T.now()))
-            stats["links_updated"] += 1
-
-    inserts = [values for key, values in expected_by_id.items() if key not in old_by_id]
-    for start in range(0, len(inserts), 500):
-        conn.execute(T.links.insert(), inserts[start:start + 500])
+            proof = unrelated
+        elif old.status == "active":
+            proof, status = old.evidence, "superseded"
+        else:
+            continue
+        if old.status != status or old.evidence != proof:
+            updates.append({"b_id": old.id, "status": status, "evidence": jsonable(proof[:100]), "updated_at": T.now()})
+    for part in _parts(updates):
+        conn.execute(T.links.update().where(k.id == sa.bindparam("b_id")), part)
+    stats["links_updated"] = len(updates)
+    inserts = [link_id for link_id in keys if link_id not in have]
+    for part in _parts(inserts):
+        conn.execute(T.links.insert(), [{
+            "id": i, "workspace_id": ws, "link_type_id": keys[i][0], "source_id": keys[i][1], "target_id": keys[i][2],
+            "status": "active", "evidence": expected_edges[keys[i]], "job_id": None, "created_at": T.now(),
+            "updated_at": T.now()} for i in part])
     stats["links_created"] = len(inserts)
+    expected_edges.clear()
 
     if affected:
-        recomputed = recompute_objects(conn, ws, affected, None, "CashFlow ontology projection")
+        recomputed = recompute_objects(conn, ws, affected, None, "CashFlow ontology projection", withdrawn)
         stats["objects_recomputed"] = recomputed["objects_updated"]
     stats["node_types"] = len(TYPE_DEFS)
     stats["link_types"] = len(RELATIONS) + len({key for key in link_cache if key.startswith("evidence_")})

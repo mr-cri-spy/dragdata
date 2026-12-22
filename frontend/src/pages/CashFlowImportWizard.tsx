@@ -3,7 +3,7 @@ import { AlertCircle, ArrowRight, CheckCircle2, FileSpreadsheet, FileUp, LoaderC
 import { post, postFile } from "../api";
 import { Badge, useAction } from "../components/ui";
 
-type RecordType = "order" | "delivery" | "invoice" | "payment";
+export type RecordType = "order" | "delivery" | "invoice" | "payment";
 
 interface ExtractedTable {
   name: string;
@@ -36,13 +36,13 @@ interface ImportRecord {
   attributes: Record<string, unknown>;
 }
 
-const RECORD_TYPES: { value: RecordType; label: string }[] = [
+export const RECORD_TYPES: { value: RecordType; label: string }[] = [
   { value: "order", label: "Sales orders / purchase orders" },
   { value: "delivery", label: "Delivery challans / proof of delivery" },
   { value: "invoice", label: "Sales invoices" },
   { value: "payment", label: "Bank receipts / payments" },
 ];
-const FIELDS: Record<RecordType, FieldSpec[]> = {
+export const FIELDS: Record<RecordType, FieldSpec[]> = {
   order: [
     { key: "external_id", label: "Order ID", required: true, aliases: ["order id", "sales order", "sales order id", "so number", "so no", "order number", "order no", "order ref"] },
     { key: "order_ref", label: "Order reference", aliases: ["order ref", "order reference", "sales order ref", "so reference"] },
@@ -85,7 +85,7 @@ const FIELDS: Record<RecordType, FieldSpec[]> = {
 function normaliseHeader(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
-function suggestMappings(columns: string[], fields: FieldSpec[]): Record<string, string> {
+export function suggestMappings(columns: string[], fields: FieldSpec[]): Record<string, string> {
   const result: Record<string, string> = {};
   for (const field of fields) {
     const accepted = [field.key, field.label, ...field.aliases].map(normaliseHeader);

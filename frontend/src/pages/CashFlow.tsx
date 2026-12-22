@@ -173,6 +173,7 @@ export function CashFlow() {
         canEdit={canEdit}
         onImported={() => { summary.reload(); cases.reload(); }}
       />
+      {role === "owner" && <p className="small muted" style={{ margin: "8px 0 12px" }}>To keep this page up to date by itself, add a database table or sheet under <Link to={`/w/${ws}/integrations`}>Integrations</Link> and press CashFlow next to it.</p>}
       <div className="row wrap" style={{ marginBottom: 12 }}>
         <Link className="btn" to={`/w/${ws}/graph`}>Explore ontology graph</Link>
         <Link className="btn" to={`/w/${ws}/ontology`}>Inspect ontology model</Link>
