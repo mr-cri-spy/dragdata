@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 metadata = sa.MetaData()
 
 
@@ -362,6 +362,16 @@ webhooks = sa.Table(
     sa.Column("active", sa.Boolean, nullable=False, default=True),
     sa.Column("created_by", sa.String(40)),
     _ts("created_at"))
+
+agent_tokens = sa.Table(
+    "agent_tokens", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("token_hash", sa.String(64), nullable=False, unique=True),  # SHA-256; the token is never stored
+    sa.Column("hint", sa.String(8), nullable=False),
+    sa.Column("scopes", sa.JSON, nullable=False, default=list),  # read | propose
+    sa.Column("created_by", sa.String(40), nullable=False),
+    _ts("created_at"), _ts("expires_at"), _ts("revoked_at", nullable=True), _ts("last_used_at", nullable=True),
+    sa.Column("calls", sa.Integer, nullable=False, default=0))
 
 webhook_deliveries = sa.Table(
     "webhook_deliveries", metadata, _id(), _ws(),

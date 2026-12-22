@@ -4,7 +4,9 @@ Run it next to the database, scoped to exactly one workspace::
 
     DATABASE_URL=postgresql://... python -m dragdata.datagram.mcp_server --workspace ws_123
 
-It speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line), so Claude
+The web app serves the same tools over HTTPS with scoped tokens: see ``agent_access.py``.
+
+This module speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line), so Claude
 Desktop, Claude Code, Cursor and other MCP clients can launch it as a local server. It has no
 dependencies beyond DataGram's own.
 
@@ -38,6 +40,9 @@ from .ai import ask_question
 from .config import Settings, load_settings
 from .pipeline import _h, _open_task, jsonable
 
+# Since 2026-07-28 there is no handshake: every request carries its version and capabilities.
+MODERN_VERSIONS = ("2026-07-28",)
+META = "io.modelcontextprotocol/"
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_RESULT_CHARS = 60_000
 SERVER_INFO = {"name": "datagram", "title": "DataGram knowledge graph", "version": __version__}
@@ -131,17 +136,21 @@ TOOLS: list[dict] = [
                      "openWorldHint": False}},
 ]
 
+WRITE_TOOLS = frozenset(t["name"] for t in TOOLS if not t["annotations"]["readOnlyHint"])
+
 
 class ToolError(Exception):
     """An error the agent should see as a tool result (isError), not as a protocol failure."""
 
 
 class DataGramMCP:
-    def __init__(self, engine: Engine, workspace_id: str, settings: Settings | None = None, actor: str = "mcp-agent"):
+    def __init__(self, engine: Engine, workspace_id: str, settings: Settings | None = None, actor: str = "mcp-agent",
+                 read_only: bool = False):
         self.engine = engine
         self.ws = workspace_id
         self.settings = settings or load_settings()
         self.actor = actor
+        self.tools = [t for t in TOOLS if not (read_only and t["name"] in WRITE_TOOLS)]
         with engine.connect() as conn:
             if conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == workspace_id)).first() is None:
                 raise SystemExit(f"Workspace {workspace_id!r} not found")
@@ -309,6 +318,8 @@ class DataGramMCP:
         method = msg.get("method")
         if mid is None:  # notifications (initialized, cancelled, ...) need no answer
             return None
+        if is_modern(msg):
+            return self._handle_modern(mid, msg)
         try:
             if method == "initialize":
                 asked = (msg.get("params") or {}).get("protocolVersion")
@@ -318,7 +329,7 @@ class DataGramMCP:
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": self.tools}
             elif method == "tools/call":
                 result = self.call_tool((msg.get("params") or {}).get("name"),
                                         (msg.get("params") or {}).get("arguments") or {})
@@ -328,20 +339,70 @@ class DataGramMCP:
             return _error(mid, -32603, f"Internal error: {type(exc).__name__}")
         return {"jsonrpc": "2.0", "id": mid, "result": result}
 
+    def _handle_modern(self, mid, msg: dict) -> dict:
+        """Protocol 2026-07-28 and later: each request stands alone, and results say what they are."""
+        params = msg.get("params") or {}
+        meta = params.get("_meta")
+        version = meta.get(META + "protocolVersion") if isinstance(meta, dict) else None
+        if not isinstance(version, str) or not isinstance(meta.get(META + "clientCapabilities"), dict):
+            return _error(mid, -32602, f"params._meta needs {META}protocolVersion and {META}clientCapabilities")
+        if version not in MODERN_VERSIONS:
+            return unsupported_version(mid, version)
+        try:
+            if msg.get("method") == "server/discover":
+                result: dict = {"supportedVersions": [*MODERN_VERSIONS, *PROTOCOL_VERSIONS],
+                                "capabilities": {"tools": {}}, "instructions": INSTRUCTIONS}
+            elif msg.get("method") == "tools/list":
+                result = {"tools": self.tools}
+            elif msg.get("method") == "tools/call":
+                result = self.call_tool(params.get("name"), params.get("arguments") or {})
+            else:
+                return _error(mid, -32601, f"Method not found: {msg.get('method')}")
+        except Exception as exc:  # pragma: no cover - defensive: never crash the stdio loop
+            return _error(mid, -32603, f"Internal error: {type(exc).__name__}")
+        if msg["method"] != "tools/call":
+            result.update(ttlMs=300_000, cacheScope="private")  # the tool list depends on who asks
+        return {"jsonrpc": "2.0", "id": mid,
+                "result": {"resultType": "complete", **result, "_meta": {META + "serverInfo": SERVER_INFO}}}
+
     def call_tool(self, name: str | None, args: dict) -> dict:
-        handler = self.handlers.get(name or "")
-        if handler is None:
+        handler = self.handlers.get(name) if isinstance(name, str) else None
+        spec = next((t for t in self.tools if t["name"] == name), None)
+        if handler is None or spec is None:
             return _tool_result({"error": f"Unknown tool {name!r}"}, error=True)
-        spec = next(t for t in TOOLS if t["name"] == name)
+        if not isinstance(args, dict):
+            return _tool_result({"error": "arguments must be an object"}, error=True)
         missing = [k for k in spec["inputSchema"]["required"] if args.get(k) in (None, "")]
         unknown = [k for k in args if k not in spec["inputSchema"]["properties"]]
         if missing or unknown:
             return _tool_result({"error": f"Missing {missing}" if missing else f"Unknown arguments {unknown}"},
                                 error=True)
+        for key, value in args.items():
+            wrong = _invalid(value, spec["inputSchema"]["properties"][key])
+            if wrong and value is not None:
+                return _tool_result({"error": f"{key} {wrong}"}, error=True)
         try:
             return _tool_result(handler(args))
         except ToolError as exc:
             return _tool_result({"error": str(exc)}, error=True)
+
+
+_JSON_TYPES: dict[str, tuple[type, ...]] = {"string": (str,), "integer": (int,), "number": (int, float),
+                                            "boolean": (bool,), "object": (dict,), "array": (list,)}
+
+
+def _invalid(value: Any, schema: dict) -> str | None:
+    """Why the value breaks the limits its tool declares, or None. Covers the keywords TOOLS uses."""
+    kind = schema.get("type")
+    if kind and (not isinstance(value, _JSON_TYPES[kind]) or (isinstance(value, bool) and kind != "boolean")):
+        return f"must be of type {kind}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"must be one of {schema['enum']}"
+    if isinstance(value, str) and not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 4000):
+        return f"must have {schema.get('minLength', 0)} to {schema.get('maxLength', 4000)} characters"
+    if isinstance(value, (int, float)) and not (schema.get("minimum", value) <= value <= schema.get("maximum", value)):
+        return f"must be from {schema.get('minimum', 'any')} to {schema.get('maximum', 'any')}"
+    return None
 
 
 def _tool_result(data: Any, error: bool = False) -> dict:
@@ -351,6 +412,17 @@ def _tool_result(data: Any, error: bool = False) -> dict:
     out: dict = {"content": [{"type": "text", "text": text}], "isError": error}
     if not error and isinstance(data, dict) and len(text) <= MAX_RESULT_CHARS:
         out["structuredContent"] = jsonable(data)
+    return out
+
+
+def is_modern(msg: dict) -> bool:
+    meta = (msg.get("params") or {}).get("_meta")
+    return msg.get("method") == "server/discover" or (isinstance(meta, dict) and META + "protocolVersion" in meta)
+
+
+def unsupported_version(mid, asked: str) -> dict:
+    out = _error(mid, -32022, "Unsupported protocol version")
+    out["error"]["data"] = {"supported": [*MODERN_VERSIONS, *PROTOCOL_VERSIONS], "requested": asked[:40]}
     return out
 
 
