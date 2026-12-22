@@ -24,6 +24,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import graphops as G
+from . import webhooks as W
 from .auth import ROLES
 from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects
 
@@ -182,6 +183,7 @@ def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: d
         submitted_by_id=None if task else user["id"], via="agent" if task else "app", decided_by=user["id"],
         review_task_id=task["id"] if task else None, effects=jsonable([effect]), note=note,
         created_at=task["created_at"] if task else T.now(), decided_at=T.now()))
+    W.run_changed(conn, ws, rid, "action.applied")
     return rid
 
 
@@ -508,6 +510,8 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
               "effects": jsonable(effects), "note": note, "idempotency_key": idempotency_key,
               "created_at": T.now(), "decided_at": None if waits else T.now()}
     conn.execute(T.action_runs.insert().values(**values))
+    if not waits:
+        W.run_changed(conn, ws, rid, "action.applied")
     return run_view(values)
 
 
@@ -533,6 +537,7 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
     effects = _apply(conn, ws, d, obj, params, run["submitted_by"], user["email"], run["note"])
     conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(
         status="applied", effects=jsonable(effects), decided_by=user["id"], decided_at=T.now()))
+    W.run_changed(conn, ws, run["id"], "action.applied")
     return {"applied": True, "run_id": run["id"]}
 
 
@@ -552,6 +557,7 @@ def undo_run(conn: Connection, ws: str, run_id: str, user: dict, role: str) -> d
         if ROLES[role] < ROLES[d["required_role"]]:
             raise ActionError(f"Undoing this action needs the {d['required_role']} role", 403)
     undo_effects(conn, ws, run["effects"], user["email"])
+    W.run_changed(conn, ws, run_id, "action.undone")
     return run_view({**run, "status": "undone"})
 
 

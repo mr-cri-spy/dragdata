@@ -1,0 +1,217 @@
+"""Write-back: tell outside systems about changes a person ran or approved.
+
+* **Outbox.** A delivery row is written in the same transaction as the change, so an event is
+  never lost and never sent for a change that rolled back. The worker sends it and retries.
+* **Signed.** Requests follow the open Standard Webhooks scheme: ``webhook-id``,
+  ``webhook-timestamp`` and ``webhook-signature`` (HMAC-SHA256). The id stays the same across
+  retries, so a receiver can ignore repeats.
+* **Outbound only to public HTTPS.** The host is resolved once, every address must be public, and
+  the connection goes to that address. Redirects are not followed. A workspace owner can therefore
+  not use DataGram to reach its private network.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import http.client
+import ipaddress
+import json
+import logging
+import secrets
+import socket
+import ssl
+import urllib.parse
+from collections.abc import Callable
+from datetime import timedelta
+
+import sqlalchemy as sa
+from cryptography.fernet import InvalidToken
+from sqlalchemy.engine import Connection, Engine
+
+from . import db as T
+from .config import Settings
+from .pipeline import jsonable
+
+log = logging.getLogger("datagram.webhooks")
+EVENTS = ("action.applied", "action.undone")
+RETRY_AFTER = [timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), timedelta(hours=12)]
+LEASE = timedelta(minutes=2)
+TIMEOUT_SECONDS = 10
+MAX_PER_WORKSPACE = 10
+_TRANSLATED = [ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("2002::/16"), ipaddress.ip_network("2001::/32")]
+
+
+class WebhookError(ValueError):
+    pass
+
+
+# --------------------------------------------------------------------------- address safety
+def _public(address: str) -> bool:
+    ip = ipaddress.ip_address(address.split("%")[0])
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        elif any(ip in net for net in _TRANSLATED):  # these embed an IPv4 address that could be private
+            return False
+    return ip.is_global and not ip.is_multicast
+
+
+def check_url(url: str) -> urllib.parse.SplitResult:
+    """Validate the shape of a webhook address. Its host is resolved and checked again at every send."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError as exc:
+        raise WebhookError("This is not a valid address") from exc
+    if u.scheme != "https" or not u.hostname:
+        raise WebhookError("The address must start with https://")
+    if port not in (None, 443):
+        raise WebhookError("Only the standard HTTPS port is allowed")
+    if u.username or u.password:
+        raise WebhookError("Do not put a user name or password in the address")
+    if not url.isascii() or any(c <= " " for c in url):
+        raise WebhookError("The address contains characters that are not allowed")
+    return u
+
+
+def resolve(host: str) -> str:
+    """One public address for ``host``. Refuses if any of its addresses is not public."""
+    try:
+        found = {str(info[4][0]) for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError) as exc:
+        raise WebhookError("The host name could not be found") from exc
+    if not found or not all(_public(a) for a in found):
+        raise WebhookError("The host is not on the public internet")
+    return sorted(found, key=lambda a: ":" in a)[0]  # prefer IPv4
+
+
+class _PinnedConnection(http.client.HTTPSConnection):
+    """Connects to an address that was already checked, while verifying the certificate for the host name."""
+
+    def __init__(self, host: str, address: str):
+        self._ctx = ssl.create_default_context()
+        super().__init__(host, 443, timeout=TIMEOUT_SECONDS, context=self._ctx)
+        self._address = address
+
+    def connect(self) -> None:
+        raw = socket.create_connection((self._address, 443), TIMEOUT_SECONDS)
+        try:
+            self.sock = self._ctx.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def send(url: str, body: bytes, headers: dict[str, str]) -> int:
+    u = check_url(url)
+    host = u.hostname or ""
+    conn = _PinnedConnection(host, resolve(host))
+    try:
+        conn.request("POST", urllib.parse.urlunsplit(("", "", u.path or "/", u.query, "")), body, headers)
+        return conn.getresponse().status  # the body is not read, stored or shown
+    finally:
+        conn.close()
+
+
+# --------------------------------------------------------------------------- signing
+def new_secret() -> str:
+    return "whsec_" + base64.b64encode(secrets.token_bytes(32)).decode()
+
+
+def sign(secret: str, message_id: str, timestamp: int, body: bytes) -> str:
+    key = base64.b64decode(secret.removeprefix("whsec_"))
+    mac = hmac.new(key, f"{message_id}.{timestamp}.".encode() + body, hashlib.sha256).digest()
+    return "v1," + base64.b64encode(mac).decode()
+
+
+# --------------------------------------------------------------------------- outbox
+def create(conn: Connection, settings: Settings, ws: str, name: str, url: str, events: list[str], user: dict) -> dict:
+    from .assistant import _fernet
+    check_url(url)
+    count = conn.execute(sa.select(sa.func.count()).select_from(T.webhooks).where(T.webhooks.c.workspace_id == ws)).scalar()
+    if (count or 0) >= MAX_PER_WORKSPACE:
+        raise WebhookError(f"A workspace can have at most {MAX_PER_WORKSPACE} webhooks")
+    secret, wid = new_secret(), T.new_id("wh")
+    conn.execute(T.webhooks.insert().values(
+        id=wid, workspace_id=ws, name=name, url=url, events=sorted(set(events)), active=True,
+        ciphertext=_fernet(settings).encrypt(secret.encode()).decode(), created_by=user["id"], created_at=T.now()))
+    return {"id": wid, "secret": secret}
+
+
+def _queue(conn: Connection, ws: str, webhook_id: str, event: str, data: dict) -> str:
+    mid = T.new_id("msg")
+    now = T.now()
+    conn.execute(T.webhook_deliveries.insert().values(
+        id=mid, workspace_id=ws, webhook_id=webhook_id, event=event, status="pending", attempts=0,
+        payload=jsonable({"type": event, "timestamp": now, "data": data}), next_attempt_at=now, created_at=now))
+    return mid
+
+
+def queue_test(conn: Connection, ws: str, webhook_id: str) -> str:
+    return _queue(conn, ws, webhook_id, "test", {"message": "Test from DataGram"})
+
+
+def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
+    """Queue ``event`` for every webhook that wants it. Call inside the transaction that made the change."""
+    hooks = [h for h in conn.execute(sa.select(T.webhooks.c.id, T.webhooks.c.events).where(
+        T.webhooks.c.workspace_id == ws, T.webhooks.c.active.is_(True))) if event in h.events]
+    if not hooks:
+        return
+    run = conn.execute(sa.select(T.action_runs).where(T.action_runs.c.id == run_id)).mappings().one()
+    obj = conn.execute(sa.select(T.objects.c.key_value, T.objects.c.title, T.object_types.c.name).join(
+        T.object_types, T.object_types.c.id == T.objects.c.object_type_id).where(
+        T.objects.c.id == run["object_id"])).first()
+    public = {"set_property": ("op", "property", "previous", "value"), "add_link": ("op", "link_id", "target_id", "name"),
+              "merge_objects": ("op", "survivor", "merged")}
+    data = {"workspace_id": ws, "run_id": run_id, "action": run["action_name"], "requested_via": run["via"],
+            "object": {"id": run["object_id"], "type": obj.name if obj else None, "key": obj.key_value if obj else None,
+                       "title": obj.title if obj else None},
+            "changes": [{k: e.get(k) for k in public[e["op"]]} for e in run["effects"]]}
+    for h in hooks:
+        _queue(conn, ws, h.id, event, data)
+
+
+def deliver_one(engine: Engine, settings: Settings, sender: Callable[[str, bytes, dict[str, str]], int] | None = None) -> str | None:
+    """Send the next due delivery. Returns its id, or None when nothing is due."""
+    from .assistant import _fernet
+    d, h = T.webhook_deliveries, T.webhooks
+    now = T.now()
+    with engine.begin() as conn:
+        row = conn.execute(sa.select(d, h.c.url, h.c.ciphertext).join(h, h.c.id == d.c.webhook_id).where(
+            d.c.status == "pending", d.c.next_attempt_at <= now, h.c.active.is_(True))
+            .order_by(d.c.next_attempt_at).limit(1)).mappings().first()
+        # Claim it by moving the next attempt forward: if this process dies, another one retries later.
+        if row is None or not conn.execute(d.update().where(
+                d.c.id == row["id"], d.c.status == "pending", d.c.attempts == row["attempts"]).values(
+                attempts=row["attempts"] + 1, next_attempt_at=now + LEASE)).rowcount:
+            return None
+    status, error = None, ""
+    try:
+        body = json.dumps(row["payload"], ensure_ascii=False, separators=(",", ":")).encode()
+        stamp = int(now.timestamp())
+        secret = _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
+        status = (sender or send)(row["url"], body, {
+            "content-type": "application/json", "user-agent": "DataGram-Webhooks/1", "webhook-id": row["id"],
+            "webhook-timestamp": str(stamp), "webhook-signature": sign(secret, row["id"], stamp, body)})
+        if not 200 <= status < 300:
+            error = f"The receiver answered {status}" + (" (redirects are not followed)" if 300 <= status < 400 else "")
+    except WebhookError as exc:
+        error = str(exc)
+    except InvalidToken:
+        error = "The signing secret can no longer be read. Delete this webhook and add it again"
+    except (OSError, http.client.HTTPException) as exc:  # includes TLS errors and timeouts
+        error = f"Could not connect ({type(exc).__name__})"
+    attempt = row["attempts"] + 1
+    values: dict = {"last_status": status, "last_error": error}
+    if not error:
+        values |= {"status": "delivered", "delivered_at": T.now()}
+    elif attempt > len(RETRY_AFTER):
+        values |= {"status": "failed"}
+    else:
+        values |= {"next_attempt_at": T.now() + RETRY_AFTER[attempt - 1]}
+    with engine.begin() as conn:
+        conn.execute(d.update().where(d.c.id == row["id"], d.c.attempts == attempt).values(**values))
+    if error:
+        log.warning("webhook delivery %s attempt %s: %s", row["id"], attempt, error)
+    return row["id"]

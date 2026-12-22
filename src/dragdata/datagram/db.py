@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 metadata = sa.MetaData()
 
 
@@ -339,6 +339,28 @@ action_runs = sa.Table(
     sa.Column("idempotency_key", sa.String(120)),
     _ts("created_at"), _ts("decided_at", True), _ts("undone_at", True),
     sa.UniqueConstraint("workspace_id", "idempotency_key", name="uq_action_run_key"))
+
+webhooks = sa.Table(
+    "webhooks", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("url", sa.String(1000), nullable=False),
+    sa.Column("events", sa.JSON, nullable=False, default=list),
+    sa.Column("ciphertext", sa.Text, nullable=False),  # signing secret, encrypted
+    sa.Column("active", sa.Boolean, nullable=False, default=True),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"))
+
+webhook_deliveries = sa.Table(
+    "webhook_deliveries", metadata, _id(), _ws(),
+    sa.Column("webhook_id", sa.String(40), sa.ForeignKey("webhooks.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("event", sa.String(40), nullable=False),
+    sa.Column("payload", sa.JSON, nullable=False),
+    sa.Column("status", sa.String(20), nullable=False),  # pending | delivered | failed
+    sa.Column("attempts", sa.Integer, nullable=False, default=0),
+    sa.Column("last_status", sa.Integer),
+    sa.Column("last_error", sa.Text, nullable=False, default=""),
+    _ts("next_attempt_at"), _ts("created_at"), _ts("delivered_at", True),
+    sa.Index("ix_webhook_due", "status", "next_attempt_at"))
 
 audit_events = sa.Table(
     "audit_events", metadata,

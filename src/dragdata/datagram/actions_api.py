@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import actions as AX
 from . import db as T
+from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
 from .pipeline import jsonable
 from .runtime import Runtime
@@ -21,6 +22,12 @@ class RunBody(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
     note: str = Field(default="", max_length=500)
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)
+
+
+class WebhookBody(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    url: str = Field(min_length=9, max_length=1000)
+    events: list[Literal["action.applied", "action.undone"]] = Field(min_length=1, max_length=2)
 
 
 def build_actions_router(rt: Runtime) -> APIRouter:
@@ -38,6 +45,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                 yield conn
         except AX.ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
+        except W.WebhookError as exc:
+            raise HTTPException(422, str(exc)) from exc
         except sa.exc.IntegrityError as exc:
             raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
 
@@ -96,5 +105,60 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             run = AX.undo_run(conn, ws, rid, user, role)
             audit(conn, ws, user, "action_run.undone", rid, {"action": run["action_name"]})
         return jsonable(run)
+
+    # ---------------------------------------------------------------- webhooks (owners only)
+    @router.get("/workspaces/{ws}/webhooks")
+    def webhooks(ws: str, user: dict = Depends(current_user)) -> dict:
+        d = T.webhook_deliveries
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            hooks = conn.execute(sa.select(T.webhooks.c.id, T.webhooks.c.name, T.webhooks.c.url, T.webhooks.c.events,
+                                           T.webhooks.c.created_at).where(T.webhooks.c.workspace_id == ws)
+                                 .order_by(T.webhooks.c.created_at)).mappings().all()
+            sent = conn.execute(sa.select(d.c.id, d.c.webhook_id, d.c.event, d.c.status, d.c.attempts, d.c.last_status,
+                                          d.c.last_error, d.c.created_at, d.c.next_attempt_at, d.c.delivered_at).where(
+                d.c.workspace_id == ws).order_by(d.c.created_at.desc()).limit(50)).mappings().all()
+        return jsonable({"items": [dict(h) for h in hooks], "deliveries": [dict(s) for s in sent]})
+
+    @router.post("/workspaces/{ws}/webhooks")
+    def add_webhook(ws: str, body: WebhookBody, user: dict = Depends(current_user)) -> dict:
+        """The signing secret is returned here once and never again."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            made = W.create(conn, rt.settings, ws, body.name, body.url, list(body.events), user)
+            audit(conn, ws, user, "webhook.created", made["id"], {"name": body.name, "events": body.events})
+        return made
+
+    def own_webhook(conn, ws: str, wid: str) -> None:
+        if conn.execute(sa.select(T.webhooks.c.id).where(T.webhooks.c.workspace_id == ws,
+                                                         T.webhooks.c.id == wid)).first() is None:
+            raise HTTPException(404, "Webhook not found")
+
+    @router.delete("/workspaces/{ws}/webhooks/{wid}")
+    def delete_webhook(ws: str, wid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_webhook(conn, ws, wid)
+            conn.execute(T.webhook_deliveries.delete().where(T.webhook_deliveries.c.webhook_id == wid))
+            conn.execute(T.webhooks.delete().where(T.webhooks.c.id == wid))
+            audit(conn, ws, user, "webhook.deleted", wid, {})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/webhooks/{wid}/test")
+    def test_webhook(ws: str, wid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_webhook(conn, ws, wid)
+            return {"id": W.queue_test(conn, ws, wid)}
+
+    @router.post("/workspaces/{ws}/webhook-deliveries/{mid}/retry")
+    def retry(ws: str, mid: str, user: dict = Depends(current_user)) -> dict:
+        d = T.webhook_deliveries
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            if not conn.execute(d.update().where(d.c.workspace_id == ws, d.c.id == mid, d.c.status == "failed").values(
+                    status="pending", attempts=0, next_attempt_at=T.now())).rowcount:
+                raise HTTPException(409, "Only a failed delivery can be sent again")
+        return {"ok": True}
 
     return router

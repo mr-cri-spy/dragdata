@@ -23,8 +23,10 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
 from . import db as T
+from .config import Settings
 from .pipeline import ACTIVE_STATES, emit, process_job
 from .storage import ObjectStore
+from .webhooks import deliver_one
 
 log = logging.getLogger("datagram.worker")
 LEASE_SECONDS = 90
@@ -32,12 +34,14 @@ LEASE_SECONDS = 90
 
 class Worker:
     def __init__(self, engine: Engine, store: ObjectStore, max_file_bytes: int, max_rows: int,
-                 poll_seconds: float = 1.0) -> None:
+                 poll_seconds: float = 1.0, settings: Settings | None = None) -> None:
         self.engine = engine
         self.store = store
         self.max_file_bytes = max_file_bytes
         self.max_rows = max_rows
         self.poll = poll_seconds
+        self.settings = settings
+        self._sender: threading.Thread | None = None
         self.owner = f"{socket.gethostname()}:{os.getpid()}:{id(self) % 10000}"
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -140,7 +144,22 @@ class Worker:
             self.processed += 1
         return job_id
 
+    def _deliver(self) -> None:
+        """Send webhooks on their own thread, so a slow receiver never holds up ingestion."""
+        assert self.settings is not None
+        while not self._stop.is_set():
+            try:
+                did = deliver_one(self.engine, self.settings)
+            except Exception:
+                log.error("webhook loop error: %s", traceback.format_exc(limit=5))
+                did = None
+            if not did:
+                self._stop.wait(max(self.poll, 5))
+
     def _run(self) -> None:
+        if self.settings is not None:
+            self._sender = threading.Thread(target=self._deliver, name="datagram-webhooks", daemon=True)
+            self._sender.start()
         while not self._stop.is_set():
             try:
                 did = self.run_one()
@@ -157,7 +176,8 @@ def main() -> None:  # pragma: no cover - dedicated worker entry point
     from .runtime import build_runtime
 
     rt = build_runtime(load_settings(), start_worker=False)
-    w = Worker(rt.engine, rt.store, rt.settings.max_file_bytes, rt.settings.max_rows_per_file)
+    w = Worker(rt.engine, rt.store, rt.settings.max_file_bytes, rt.settings.max_rows_per_file,
+               settings=rt.settings)
     log.info("dedicated worker %s started", w.owner)
     w._run()
 

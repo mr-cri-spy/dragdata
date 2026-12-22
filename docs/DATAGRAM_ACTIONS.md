@@ -67,8 +67,35 @@ Check operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `is_set`,
 compare as numbers when both sides are numbers. A missing value fails every comparison but `ne`,
 `not_in` and `is_empty`.
 
+## Webhooks
+
+Owners add webhooks on the Integrations page. DataGram then sends a signed message when a change is
+applied or undone. A request that is waiting or rejected sends nothing.
+
+- Messages follow the open [Standard Webhooks](https://www.standardwebhooks.com/) scheme. The headers
+  are `webhook-id`, `webhook-timestamp` and `webhook-signature`, so its free libraries can verify them.
+- The message is saved together with the change, so none is lost if the server restarts.
+- A failed delivery is tried six times over about 15 hours, with the same `webhook-id`. Receivers
+  should ignore an id they have already handled, and should reject old timestamps.
+- Only public HTTPS addresses are allowed, and redirects are not followed.
+- The signing secret is shown once and stored encrypted. Only owners can see webhooks.
+
+```json
+{
+  "type": "action.applied",
+  "timestamp": "2026-12-22T18:14:03+00:00",
+  "data": {
+    "workspace_id": "ws_...", "run_id": "run_...", "action": "raise_limit", "requested_via": "agent",
+    "object": {"id": "obj_...", "type": "Customer", "key": "c1", "title": "Asha Traders"},
+    "changes": [{"op": "set_property", "property": "creditLimit", "previous": 5000, "value": 9000}]
+  }
+}
+```
+
 ## Limits today
 
 - An action changes one object and its links. It cannot create or merge objects.
-- Nothing is sent to outside systems yet.
+- Webhooks tell another system about a change. They do not read its answer back into the graph.
+- Merges made from a duplicate review or the Merge button have their own undo. They are not in this
+  history and send no webhook.
 - An editor can still edit a property directly, without the action's checks.

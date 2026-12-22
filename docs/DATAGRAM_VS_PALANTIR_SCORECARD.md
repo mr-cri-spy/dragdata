@@ -6,7 +6,7 @@ Palantir's public documentation: nobody on this project has used a Foundry tenan
 is a hands-on comparison. "Not documented" means the pages listed at the end do not mention it. It
 does not prove that Foundry lacks it.
 
-**Update, later on 22 December.** The action layer (item 1 below) is now built in the same pull
+**Update, later on 22 December.** The action layer and signed webhooks (items 1 and 2 below) are now built in the same pull
 request, so area 3 moves from Absent to Partial and area 11 improves. The "As of" view is also
 corrected. The table shows the new state; see `DATAGRAM_ACTIONS.md`.
 
@@ -16,9 +16,8 @@ This narrows and partly corrects `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md` (18 December
 
 **DataGram does not match Palantir Foundry.** Of twelve capability areas, it matches one, partly
 covers seven and lacks four. The one it matches, provenance of individual values, is a real strength.
-The four it lacks (interfaces, functions and rules, metrics, pipeline orchestration), together
-with write-back to outside systems, are most of what makes Foundry an *operational* platform rather than a
-data catalogue.
+The four it lacks (interfaces, functions and rules, metrics, pipeline orchestration) are a large part
+of what makes Foundry an *operational* platform.
 
 The plain description of DataGram today: a good tool for turning files into an explained graph,
 with a review queue. Foundry is where a company then runs its operations.
@@ -29,7 +28,7 @@ with a review queue. Foundry is where a company then runs its operations.
 |---|---|---|---|---|
 | 1 | Object and link types | Types, properties, keys and links are discovered from files. Links have no declared cardinality and no properties of their own | One-to-one to many-to-many links, object-backed links, up to 2,000 properties per type | **Partial** |
 | 2 | Interfaces, shared properties | None. Properties belong to one type | Both, and actions can target interfaces | **Absent** |
-| 3 | Action types, write-back | Owners define actions with typed inputs, checks, a role and optional approval. Every run is recorded and can be undone. Nothing writes to an outside system, and an action changes one object and its links | Typed parameters, rules, submission criteria, notifications, webhooks | **Partial** |
+| 3 | Action types, write-back | Owners define actions with typed inputs, checks, a role and optional approval. Every run is recorded and can be undone. Signed webhooks tell other systems. An action changes one object and its links | Typed parameters, rules, submission criteria, notifications, webhooks | **Partial** |
 | 4 | Functions and rules | None that a user can define. The six CashFlow checks and the tax calculations are Python in the repository | TypeScript and Python functions, Ontology SQL functions, no-code AIP Logic | **Absent** |
 | 5 | Metrics | None. `ask` can count objects by type | Computed through functions and Workshop. A separate governed metric layer is not documented in the pages read | **Absent** |
 | 6 | Time | Core keeps past versions of each object, but only by the time DataGram learned them. The tax pack is fully bitemporal | Edit history covers user edits only. As-of queries and valid time are not documented in the pages read | **Partial** |
@@ -104,7 +103,7 @@ estimates for one developer.
 | # | Build | Closes | How | Effort |
 |---|---|---|---|---|
 | 1 | **Action types, starting with applying approved proposals** (built) | 3, 11 | A table of declared actions with typed parameters (JSON Schema), required role, checks and an undo. Move the fixed edits onto it, so the web app, API and MCP share one path. An approved proposal then runs its action | 1–2 weeks |
-| 2 | **Outbound write-back** | 3 | Signed webhooks with an outbox table, retries and idempotency keys, always after human approval. The first use is a CashFlow follow-up draft | 1 week |
+| 2 | **Outbound write-back** (webhooks built, CashFlow use not yet) | 3 | Signed webhooks with an outbox table, retries and idempotency keys, always after human approval. The first use is a CashFlow follow-up draft | 1 week |
 | 3 | **Honest "as of" (built), then valid time** | 6 | Rebuild the as-of view from `graph_object_versions`. Then add `valid_from` and `valid_to` to assertions, reusing the tax pack's model | 1–2 weeks |
 | 4 | **Rules and metrics as data** | 4, 5 | Move the six CashFlow checks from Python into stored definitions, evaluated in SQL with SHACL for constraints. Named metrics use the same definitions, and `ask` and MCP read them | 2 weeks |
 | 5 | **Hosted MCP with scoped tokens** | 9, 11 | HTTP transport and per-workspace tokens with a role and an expiry. Do this after item 1, so agents have something governed to call | 1 week |
