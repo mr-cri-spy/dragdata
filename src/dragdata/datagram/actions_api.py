@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from . import actions as AX
+from . import automations as AU
 from . import db as T
 from . import interfaces as I
 from . import measures as M
@@ -46,6 +47,16 @@ class SourceBody(LookBody):
 
 class ScheduleBody(BaseModel):
     every: Literal["hour", "day", "week"] | None
+
+
+class AutomationBody(BaseModel):
+    rule: str = Field(max_length=60)
+    action: str = Field(max_length=60)
+    parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
+
+
+class ActiveBody(BaseModel):
+    active: bool
 
 
 class PullBody(BaseModel):
@@ -194,6 +205,64 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                                                           T.measures.c.name == name)).rowcount:
                 raise HTTPException(404, "Metric or rule not found")
             audit(conn, ws, user, "measure.deleted", name, {})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- automatic requests (owners only)
+    @router.get("/workspaces/{ws}/automations")
+    def automations(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"items": jsonable(AU.overview(conn, ws))}
+
+    @router.post("/workspaces/{ws}/automations/preview")
+    def preview_automation(ws: str, body: AutomationBody, user: dict = Depends(current_user)) -> dict:
+        """How many objects it would ask about today. Nothing is stored."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            return AU.preview(conn, ws, body.rule, body.action, body.parameters)
+
+    @router.post("/workspaces/{ws}/automations")
+    def add_automation(ws: str, body: AutomationBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            aid = AU.create(conn, ws, body.rule, body.action, body.parameters, user)
+            audit(conn, ws, user, "automation.created", aid, {"rule": body.rule, "action": body.action})
+        return {"id": aid}
+
+    def own_automation(conn, ws: str, aid: str) -> None:
+        if conn.execute(sa.select(T.automations.c.id).where(T.automations.c.workspace_id == ws,
+                                                            T.automations.c.id == aid)).first() is None:
+            raise HTTPException(404, "Automatic request not found")
+
+    @router.patch("/workspaces/{ws}/automations/{aid}")
+    def switch_automation(ws: str, aid: str, body: ActiveBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_automation(conn, ws, aid)
+            conn.execute(T.automations.update().where(T.automations.c.id == aid).values(active=body.active,
+                                                                                        next_check_at=T.now()))
+            audit(conn, ws, user, "automation.resumed" if body.active else "automation.paused", aid, {})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/automations/{aid}/check")
+    def check_automation(ws: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """Check now instead of within 15 minutes."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_automation(conn, ws, aid)
+            if not AU.wake(conn, ws, aid):
+                raise HTTPException(409, "It is paused. Resume it first")
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}/automations/{aid}")
+    def delete_automation(ws: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """Stops new requests. Those already waiting stay in the review queue."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_automation(conn, ws, aid)
+            conn.execute(T.automation_matches.delete().where(T.automation_matches.c.automation_id == aid))
+            conn.execute(T.automations.delete().where(T.automations.c.id == aid))
+            audit(conn, ws, user, "automation.deleted", aid, {})
         return {"ok": True}
 
     # ---------------------------------------------------------------- webhooks (owners only)

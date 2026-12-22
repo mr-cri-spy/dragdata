@@ -468,8 +468,9 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict, su
 
 def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dict, *, submitted_by: str,
            user: dict | None, role: str | None, view: View, note: str = "",
-           idempotency_key: str | None = None) -> dict:
-    """Submit an action. ``user`` is None for an agent, whose run always waits for approval."""
+           idempotency_key: str | None = None, via: str = "agent") -> dict:
+    """Submit an action. ``user`` is None for an agent or a rule (``via``), whose run always waits for approval."""
+    via = "app" if user else via
     row = conn.execute(sa.select(T.action_types).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name,
         T.action_types.c.status == "active")).first()
@@ -488,7 +489,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
     if idempotency_key:
         same.append(T.action_runs.c.idempotency_key == idempotency_key)
     else:  # an agent that repeats itself gets its waiting request back, not a second one
-        same += [T.action_runs.c.via == "agent", T.action_runs.c.status == "waiting", T.action_runs.c.action_name == name,
+        same += [T.action_runs.c.via == via, T.action_runs.c.status == "waiting", T.action_runs.c.action_name == name,
                  T.action_runs.c.object_id == object_id, T.action_runs.c.submitted_by == submitted_by]
     if idempotency_key or user is None:
         for seen in conn.execute(sa.select(T.action_runs).where(*same)).mappings():
@@ -508,11 +509,11 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
             fingerprint=f"action:{rid}", created_at=T.now(), payload=jsonable({
                 "run_id": rid, "action": d.name, "title": d.title, "object_id": obj.id, "parameters": params,
                 "edits": [e.model_dump(mode="json", exclude_none=True) for e in d.edits], "submitted_by": submitted_by,
-                "via": "agent" if user is None else "app", "note": note})))
+                "via": via, "note": note})))
     values = {"id": rid, "workspace_id": ws, "action_type_id": row.id, "action_name": d.name, "action_version": row.version,
               "object_id": obj.id, "parameters": jsonable(params), "status": "waiting" if waits else "applied",
               "submitted_by": submitted_by[:320], "submitted_by_id": user["id"] if user else None,
-              "via": "app" if user else "agent", "decided_by": None, "review_task_id": task_id,
+              "via": via, "decided_by": None, "review_task_id": task_id,
               "effects": jsonable(effects), "note": note, "idempotency_key": idempotency_key,
               "created_at": T.now(), "decided_at": None if waits else T.now()}
     conn.execute(T.action_runs.insert().values(**values))

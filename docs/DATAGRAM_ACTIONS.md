@@ -13,7 +13,7 @@ checks and history.
 | Checks | Conditions on a property or an input, each with the message to show when it fails |
 | Edits | Set a property (from an input, a fixed value, the date it is applied, or who asked), or add a link |
 | Role | Who may run and approve it: editors, or owners only |
-| Approval | Whether a person's request waits for someone else. An agent's request always waits |
+| Approval | Whether a person's request waits for someone else. A request from an agent or from a [rule](DATAGRAM_AUTOMATIONS.md) always waits |
 
 Definitions are data. DataGram never evaluates code or expressions from them. Only owners can save
 or retire one, and each save makes a new version.

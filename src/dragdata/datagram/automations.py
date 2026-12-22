@@ -1,0 +1,196 @@
+"""Rules that start work: when an object begins to match a rule, ask for an action on it.
+
+An automation joins one saved rule to one action type, with the inputs filled in ahead. It never
+changes the graph itself. Each request waits in the review queue for a person, as an agent's does,
+and it sees only what a viewer sees.
+
+An object is asked about once for as long as it keeps matching, whatever the person decides. If it
+stops matching first, the waiting request is withdrawn. If it matches again later, that is new.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from datetime import timedelta
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection, Engine
+
+from . import actions as AX
+from . import db as T
+from . import measures as M
+from .pipeline import jsonable
+from .visibility import View
+
+EVERY = timedelta(minutes=15)  # rules that compare dates change without new data
+MAX_WAITING = 50  # per automation, so a wide rule cannot bury the review queue
+MAX_PER_WORKSPACE = 50
+A, H = T.automations, T.automation_matches
+UNSEEN = "It uses a property that viewers cannot see. Automatic requests see only what a viewer sees"
+
+
+def _parts(ids: list[str]) -> list[list[str]]:
+    return [ids[i:i + 500] for i in range(0, len(ids), 500)]
+
+
+def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, parameters: dict
+          ) -> tuple[M.MeasureDefinition, sa.Row, dict]:
+    """The rule, the action and its clean inputs, or an ``ActionError`` that says why they cannot run."""
+    rule = conn.execute(sa.select(T.measures).where(
+        T.measures.c.workspace_id == ws, T.measures.c.id == measure_id, T.measures.c.kind == "rule")).first()
+    if rule is None:
+        raise AX.ActionError("The rule was deleted", 404)
+    action = conn.execute(sa.select(T.action_types).where(
+        T.action_types.c.workspace_id == ws, T.action_types.c.id == action_type_id,
+        T.action_types.c.status == "active")).first()
+    if action is None:
+        raise AX.ActionError("The action was retired", 404)
+    d = M.MeasureDefinition.model_validate(rule.definition)
+    view = View.load(conn, ws)
+    try:
+        about = M._check_references(conn, ws, d, view)
+    except AX.ActionError as exc:
+        raise AX.ActionError(UNSEEN, 403) if exc.status == 403 else exc from exc
+    if action.object_type_id not in about.type_ids:
+        raise AX.ActionError(f"The rule is about {about.name}, and the action changes another type of object")
+    if not view.allows_run(action.object_type_id, {}, action.definition):
+        raise AX.ActionError(UNSEEN, 403)
+    return d, action, AX._clean_parameters(conn, ws, AX.ActionDefinition.model_validate(action.definition), parameters)
+
+
+def _matching(conn: Connection, ws: str, d: M.MeasureDefinition, type_id: str) -> dict[str, int]:
+    """Every object of the action's type that meets the rule now, with its version."""
+    about = M.I.target(conn, ws, d.object_type_id)
+    assert about is not None  # _load checked it
+    return {o.id: o.version for o, _ in M._matching(conn, ws, d, about, Counter()) if o.object_type_id == type_id}
+
+
+def preview(conn: Connection, ws: str, rule: str, action: str, parameters: dict) -> dict:
+    """How many objects match today. Raises ``ActionError`` when the pair cannot work."""
+    mid, aid = _ids(conn, ws, rule, action)
+    d, row, _ = _load(conn, ws, mid, aid, parameters)
+    n = len(_matching(conn, ws, d, row.object_type_id))
+    return {"matching": n, "first": min(n, MAX_WAITING)}
+
+
+def _ids(conn: Connection, ws: str, rule: str, action: str) -> tuple[str, str]:
+    mid = conn.execute(sa.select(T.measures.c.id).where(T.measures.c.workspace_id == ws, T.measures.c.name == rule,
+                                                        T.measures.c.kind == "rule")).scalar()
+    aid = conn.execute(sa.select(T.action_types.c.id).where(
+        T.action_types.c.workspace_id == ws, T.action_types.c.name == action, T.action_types.c.status == "active")).scalar()
+    if mid is None or aid is None:
+        raise AX.ActionError("Rule not found" if mid is None else "Action not found", 404)
+    return mid, aid
+
+
+def create(conn: Connection, ws: str, rule: str, action: str, parameters: dict, user: dict) -> str:
+    mid, aid = _ids(conn, ws, rule, action)
+    _, _, clean = _load(conn, ws, mid, aid, parameters)
+    have = conn.execute(sa.select(A.c.measure_id, A.c.action_type_id).where(A.c.workspace_id == ws)).all()
+    if (mid, aid) in {tuple(h) for h in have}:
+        raise AX.ActionError("This rule already asks for this action. Delete that one first to change its inputs", 409)
+    if len(have) >= MAX_PER_WORKSPACE:
+        raise AX.ActionError(f"A workspace can have {MAX_PER_WORKSPACE} automatic requests", 409)
+    new = T.new_id("aut")
+    conn.execute(A.insert().values(id=new, workspace_id=ws, measure_id=mid, action_type_id=aid, parameters=jsonable(clean),
+                                   active=True, next_check_at=T.now(), created_by=user["id"], created_at=T.now()))
+    return new
+
+
+def wake(conn: Connection, ws: str, automation_id: str | None = None) -> int:
+    """Check soon: after new data, or because a person asked."""
+    q = A.update().where(A.c.workspace_id == ws, A.c.active.is_(True))
+    if automation_id:
+        q = q.where(A.c.id == automation_id)
+    return conn.execute(q.values(next_check_at=T.now())).rowcount
+
+
+def overview(conn: Connection, ws: str) -> list[dict]:
+    waiting = dict(conn.execute(sa.select(H.c.automation_id, sa.func.count()).select_from(
+        H.join(T.action_runs, T.action_runs.c.id == H.c.run_id)).where(
+        T.action_runs.c.workspace_id == ws, T.action_runs.c.status == "waiting").group_by(H.c.automation_id)).all())
+    rows = conn.execute(sa.select(
+        A, T.measures.c.title.label("rule"), T.action_types.c.title.label("action")).select_from(
+        A.outerjoin(T.measures, T.measures.c.id == A.c.measure_id)
+        .outerjoin(T.action_types, T.action_types.c.id == A.c.action_type_id)).where(
+        A.c.workspace_id == ws).order_by(A.c.created_at)).mappings()
+    return [{**{k: r[k] for k in ("id", "rule", "action", "parameters", "active", "checked_at", "result")},
+             "waiting": waiting.get(r["id"], 0)} for r in rows]
+
+
+# --------------------------------------------------------------------------- checking
+def _withdraw(conn: Connection, run_ids: list[str]) -> int:
+    """Close requests nobody has decided yet. One being approved right now is left alone."""
+    n = 0
+    r, v = T.action_runs, T.review_tasks
+    for part in _parts(run_ids):
+        for run in conn.execute(sa.select(r.c.id, r.c.review_task_id).where(r.c.id.in_(part), r.c.status == "waiting")).all():
+            if conn.execute(v.update().where(v.c.id == run.review_task_id, v.c.status == "open").values(
+                    status="withdrawn", resolution={"reason": "It no longer matches the rule"}, resolved_at=T.now())).rowcount:
+                conn.execute(r.update().where(r.c.id == run.id).values(status="withdrawn", decided_at=T.now()))
+                n += 1
+    return n
+
+
+def check_one(engine: Engine) -> str | None:
+    """Check the automation that is most overdue. Returns its id, or None when none is due."""
+    now = T.now()
+    with engine.begin() as conn:
+        living = sa.select(T.workspaces.c.id).where(T.workspaces.c.deleted_at.is_(None))
+        a = conn.execute(sa.select(A).where(A.c.active.is_(True), A.c.next_check_at <= now, A.c.workspace_id.in_(living))
+                         .order_by(A.c.next_check_at).limit(1)).mappings().first()
+        # Claimed by moving the next check forward, so two workers never check the same one.
+        if a is None or not conn.execute(A.update().where(A.c.id == a["id"], A.c.next_check_at == a["next_check_at"])
+                                         .values(next_check_at=now + EVERY)).rowcount:
+            return None
+    try:
+        result = _check(engine, a)
+    except AX.ActionError as exc:
+        result = {"problem": str(exc)}
+    with engine.begin() as conn:
+        conn.execute(A.update().where(A.c.id == a["id"]).values(checked_at=T.now(), result=jsonable(result)))
+    return a["id"]
+
+
+def _check(engine: Engine, a) -> dict:
+    ws = a["workspace_id"]
+    with engine.begin() as conn:
+        d, action, params = _load(conn, ws, a["measure_id"], a["action_type_id"], a["parameters"])
+        found = _matching(conn, ws, d, action.object_type_id)
+        seen = {r.object_id: r for r in conn.execute(sa.select(H).where(H.c.automation_id == a["id"]))}
+        gone = [r for oid, r in seen.items() if oid not in found]
+        withdrawn = _withdraw(conn, [r.run_id for r in gone if r.run_id])
+        for part in _parts([r.object_id for r in gone]):
+            conn.execute(H.delete().where(H.c.automation_id == a["id"], H.c.object_id.in_(part)))
+        room = MAX_WAITING - conn.execute(sa.select(sa.func.count()).select_from(
+            H.join(T.action_runs, T.action_runs.c.id == H.c.run_id)).where(
+            H.c.automation_id == a["id"], T.action_runs.c.status == "waiting")).scalar_one()
+        view = View.load(conn, ws)
+
+    def tried(oid: str) -> str:  # a refused object is worth another try only once it or the action has changed
+        return f"{found[oid]}:{action.version}"
+    asked = held = 0
+    refused: Counter = Counter(r.problem for oid, r in seen.items() if r.problem and oid in found and r.tried == tried(oid))
+    for oid in found:
+        old = seen.get(oid)
+        if old and (old.run_id or old.tried == tried(oid)):
+            continue
+        if asked >= room:
+            held += 1
+            continue
+        run_id = problem = None
+        # One short transaction each: holding many objects at once could deadlock with a file being loaded.
+        with engine.begin() as conn:
+            if not conn.execute(sa.select(A.c.id).where(A.c.id == a["id"], A.c.active.is_(True))).first():
+                break  # paused or deleted meanwhile
+            try:
+                run_id = AX.submit(conn, ws, action.name, oid, params, submitted_by=f"Rule: {d.title}", user=None, role=None,
+                                   view=view, note=f"It matches the rule “{d.title}”", via="rule")["id"]
+                asked += 1
+            except AX.ActionError as exc:
+                problem = str(exc)
+                refused[problem] += 1
+            conn.execute(H.delete().where(H.c.automation_id == a["id"], H.c.object_id == oid))
+            conn.execute(H.insert().values(automation_id=a["id"], object_id=oid, run_id=run_id, tried=tried(oid),
+                                           problem=problem, created_at=T.now()))
+    return {"matching": len(found), "asked": asked, "withdrawn": withdrawn, "held_back": held,
+            "refused": [{"reason": k, "objects": n} for k, n in refused.most_common(5)]}
