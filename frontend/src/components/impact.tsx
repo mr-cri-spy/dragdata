@@ -5,7 +5,7 @@ import { num, show } from "../format";
 import { Async, Badge, Empty, Modal, useAction, useApi } from "./ui";
 
 // ------------------------------------------------------------------ before a file is deleted
-interface Moved { name: string; title: string; kind: "metric" | "rule"; percent: boolean; before: number | string | null; after: number | string | null; problem: string | null; moved: boolean }
+interface Moved { name: string; title: string; kind: "metric" | "rule"; percent: boolean; before: number | string | null; after: number | string | null; problem: string | null; groups_changed: number; moved: boolean }
 interface FileImpact {
   measured: boolean; note: string | null; links_removed: number; measures_not_checked: number;
   objects: { type: string; removed: number; changed: number; unchanged: number }[]; measures: Moved[];
@@ -36,7 +36,7 @@ function Changes({ d }: { d: FileImpact }) {
           <thead><tr><th>Metric or rule</th><th className="num">Now</th><th className="num">After</th></tr></thead>
           <tbody>{moved.map((m) => (
             <tr key={m.name}>
-              <td style={{ fontWeight: 500 }}>{m.title}{m.problem && <div className="xs muted" style={{ fontWeight: 400 }}>{m.problem}</div>}</td>
+              <td style={{ fontWeight: 500 }}>{m.title}{m.groups_changed > 0 && <div className="xs muted" style={{ fontWeight: 400 }}>{num(m.groups_changed)} {m.groups_changed === 1 ? "group changes" : "groups change"}</div>}{m.problem && <div className="xs muted" style={{ fontWeight: 400 }}>{m.problem}</div>}</td>
               <td className="num nowrap">{value(m.before, m.percent)}</td>
               <td className="num nowrap"><ArrowRight size={12} aria-hidden style={{ verticalAlign: "-1px", marginRight: 6 }} />{value(m.after, m.percent)}</td>
             </tr>
@@ -57,9 +57,9 @@ export function DeleteFile({ id, filename, onClose, onDeleted }: { id: string; f
   return (
     <Modal title={`Delete ${filename}?`} onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Keep it</button>
-      <button className="btn danger solid" disabled={busy || state.loading} onClick={() => run(() => del(`/workspaces/${ws}/files/${id}`), "File deleted").then((r) => { if (r) { onClose(); onDeleted(); } })}><Trash2 size={13} /> Delete for good</button>
+      <button className="btn danger solid" disabled={busy || state.loading || !!state.error} onClick={() => run(() => del(`/workspaces/${ws}/files/${id}`), "File deleted").then((r) => { if (r) { onClose(); onDeleted(); } })}><Trash2 size={13} /> Delete for good</button>
     </>}>
-      <p className="small">The stored file and everything read from it are deleted. This cannot be undone.</p>
+      <p className="small">The stored file and everything read from it are deleted. This cannot be undone. The result below is worked out now, so a file loaded in the meantime can change it.</p>
       <Async state={state} rows={3}>{(d) => <Changes d={d} />}</Async>
     </Modal>
   );
@@ -101,7 +101,7 @@ export function UsageModal({ type, onClose, onReject }: { type: { id: string; na
                     <tr key={p}>
                       <td style={{ fontWeight: 500 }}>{p}</td>
                       <td className="small">{from.length === 0 ? <span className="muted">No file</span> : from.map((f, i) => <div key={i}>{f.filename}<span className="xs muted">, {f.column}</span></div>)}
-                        {from.length === 1 && by.length > 0 && <Badge tone="warn">Only source</Badge>}</td>
+                        {new Set(from.map((f) => f.file_id)).size === 1 && by.length > 0 && <Badge tone="warn">Only source</Badge>}</td>
                       <td className="small">{by.length ? list(by) : <span className="muted">Nothing</span>}</td>
                     </tr>
                   );

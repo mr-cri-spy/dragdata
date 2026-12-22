@@ -649,8 +649,10 @@ def build_router(rt: Runtime) -> APIRouter:
         return {"ok": True, "objects_affected": len(touched)}
 
     @router.get("/workspaces/{ws}/files/{fid}/impact")
-    def file_impact(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+    def file_impact(ws: str, fid: str, request: Request, user: dict = Depends(current_user)) -> dict:
         """What deleting the file would change. For owners, who alone can delete it."""
+        if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+            raise HTTPException(403, "Open this from the app")  # it holds locks for a while, so no other site may start it
         with engine.connect() as conn:
             ws_guard(conn, ws, user, "owner")
             _file(conn, ws, fid)
@@ -922,8 +924,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def type_usage(ws: str, tid: str, user: dict = Depends(current_user)) -> dict:
         """What feeds each property of a type, and what would notice if it changed."""
         with engine.connect() as conn:
-            ws_guard(conn, ws, user)
-            found = impact.usage(conn, ws, tid)
+            found = impact.usage(conn, ws, tid, ws_guard(conn, ws, user))
         if found is None:
             raise HTTPException(404, "Object type not found")
         return found
