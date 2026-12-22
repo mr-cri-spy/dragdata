@@ -12,18 +12,19 @@ import type { Interface } from "../components/interfaces";
 import type { ObjectType } from "./Ontology";
 
 interface Condition { property?: string | null; link_type_id?: string | null; op: string; value?: unknown; days_from_today?: number | null }
-interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; group_by?: string | null; severity: "low" | "medium" | "high" }
-interface Result { value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
+interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; group_by?: string | null; over?: string | null; percent?: boolean; severity: "low" | "medium" | "high" }
+interface Result { divided?: number | string | null; over?: { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
 interface Measure extends Definition { id: string; object_type: string | null; version: number; result: Result | null; problem: string | null }
 interface Suggestion { definition: Definition; object_type: string; why: string; result: Result }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
 
 const LEFT_OUT: Record<string, string> = { no_value: "with no value", not_a_number: "not a number", referenced_only: "only mentioned by other records" };
 const number = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
-const leftOut = (r: Result) => Object.entries(r.left_out).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? k}`).join(", ");
+const amount = (v: unknown, percent?: boolean) => (percent && v !== null && Number.isFinite(Number(v)) ? `${(Number(v) * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : number(v));
+const leftOut = (r: Pick<Result, "left_out">) => Object.entries(r.left_out).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? k}`).join(", ");
 const TONE = { low: "", medium: "warn", high: "bad" } as const;
 
-function Bars({ groups, hidden }: { groups: NonNullable<Result["groups"]>; hidden: number }) {
+function Bars({ groups, hidden, percent }: { groups: NonNullable<Result["groups"]>; hidden: number; percent?: boolean }) {
   const top = Math.max(...groups.map((g) => Math.abs(Number(g.value) || 0)), 0) || 1;
   return (
     <table className="data"><tbody>
@@ -31,7 +32,7 @@ function Bars({ groups, hidden }: { groups: NonNullable<Result["groups"]>; hidde
         <tr key={String(g.group)}>
           <td className="small" style={{ width: "35%" }}>{g.group ?? "No value"}</td>
           <td><div aria-hidden style={{ height: 8, borderRadius: 4, background: "var(--accent)", width: `${Math.max(2, (Math.abs(Number(g.value) || 0) / top) * 100)}%` }} /></td>
-          <td className="num" style={{ width: "25%" }}>{number(g.value)}</td>
+          <td className="num" style={{ width: "25%" }}>{amount(g.value, percent)}</td>
         </tr>
       ))}
       {groups.length + hidden > 8 && <tr><td colSpan={3} className="xs muted">{groups.length + hidden - 8} more groups</td></tr>}
@@ -39,8 +40,10 @@ function Bars({ groups, hidden }: { groups: NonNullable<Result["groups"]>; hidde
   );
 }
 
-const fresh = (m: Measure) => `${m.version}:${m.result?.value}:${m.result?.objects_used}`;
+const fresh = (m: Measure) => `${m.version}:${m.result?.value}:${m.result?.objects_used}:${m.result?.over?.value}`;
 const RANGES: [number, string][] = [[30, "30 days"], [90, "90 days"], [365, "1 year"]];
+
+const Parts = ({ r }: { r: Result }) => <p className="small muted">{number(r.divided)} divided by {number(r.over?.value)} ({r.over?.title})</p>;
 
 function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Measure; day: string | null; days: number; onClose: () => void }) {
   const [day, setDay] = useState(first);
@@ -48,10 +51,11 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
   return (
     <Modal title={about.title} onClose={onClose}>
       <div className="stack">
-        <Trend ws={ws} name={about.name} title={about.title} days={days} fresh={fresh(about)} onPick={setDay} />
+        <Trend ws={ws} name={about.name} title={about.title} days={days} fresh={fresh(about)} percent={about.percent} onPick={setDay} />
         <Async state={state}>{(m) => m.result ? (
           <div className="stack tight" data-testid="behind">
-            <div className="row wrap"><h3>{day ? `As known at the end of ${dayName(day)}` : "Now"}: {number(m.result.value)}</h3>{day && <button className="btn sm" onClick={() => setDay(null)}>Back to now</button>}</div>
+            <div className="row wrap"><h3>{day ? `As known at the end of ${dayName(day)}` : "Now"}: {amount(m.result.value, m.percent)}</h3>{day && <button className="btn sm" onClick={() => setDay(null)}>Back to now</button>}</div>
+            {m.result.over && <Parts r={m.result} />}
             <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}</p>
             <div style={{ maxHeight: 320, overflow: "auto" }}><table className="data"><tbody>
               {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num">{number(o.value)}</td>}</tr>)}
@@ -69,8 +73,8 @@ interface Row { subject: string; op: string; value: string; today: boolean }
 
 type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[] };
 
-function Define({ ws, types, links, onDone, onClose }: { ws: string; types: About[]; links: LinkType[]; onDone: () => void; onClose: () => void }) {
-  const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", property: "", groupBy: "", severity: "medium" });
+function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; types: About[]; links: LinkType[]; metrics: Measure[]; onDone: () => void; onClose: () => void }) {
+  const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", property: "", groupBy: "", over: "", percent: true, severity: "medium" });
   const [rows, setRows] = useState<Row[]>([]);
   const { run, busy } = useAction();
   const type = types.find((t) => t.id === f.typeId);
@@ -80,11 +84,12 @@ function Define({ ws, types, links, onDone, onClose }: { ws: string; types: Abou
   const change = (i: number, c: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...c } : r)));
   const filled = rows.filter((r) => r.subject);
   const isRule = f.kind === "rule";
+  const bases = metrics.filter((m) => !m.over && !m.problem && (!f.groupBy || m.object_type_id === f.typeId));
   const name = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 60);
   const ready = name.length >= 2 && f.title.length >= 3 && f.typeId && (isRule ? filled.length > 0 : f.aggregate === "count" || f.property);
   const save = () => run(() => put(`/workspaces/${ws}/measures`, {
     kind: f.kind, name, title: f.title, object_type_id: f.typeId, severity: f.severity,
-    ...(isRule ? {} : { aggregate: f.aggregate, property: f.aggregate === "count" ? null : f.property, group_by: f.groupBy || null }),
+    ...(isRule ? {} : { aggregate: f.aggregate, property: f.aggregate === "count" ? null : f.property, group_by: f.groupBy || null, over: f.over || null, percent: !!f.over && f.percent }),
     conditions: filled.map((r) => ({
       ...(r.subject.startsWith("link:") ? { link_type_id: r.subject.slice(5) } : { property: r.subject }), op: r.op,
       ...(r.op.startsWith("is_") ? {} : r.today ? { days_from_today: Number(r.value) || 0 } : { value: r.value }),
@@ -94,11 +99,15 @@ function Define({ ws, types, links, onDone, onClose }: { ws: string; types: Abou
     <Modal title="New metric or rule" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !ready} onClick={save}>Save</button></>}>
       <Field label="What do you want?"><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as "metric" | "rule" })}><option value="metric">A number to watch</option><option value="rule">A list of things that need attention</option></select></Field>
       <Field label="Title"><input className="input" placeholder={isRule ? "Overdue invoices" : "Total open amount"} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
-      <Field label="About which objects?"><select className="input" value={f.typeId} onChange={(e) => { setF({ ...f, typeId: e.target.value, property: "", groupBy: "" }); setRows([]); }}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+      <Field label="About which objects?"><select className="input" value={f.typeId} onChange={(e) => { setF({ ...f, typeId: e.target.value, property: "", groupBy: "", over: "" }); setRows([]); }}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
       {!isRule && <div className="row wrap">
         <Field label="Calculation"><select className="input" value={f.aggregate} onChange={(e) => setF({ ...f, aggregate: e.target.value })}>{AGG.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
         {f.aggregate !== "count" && <Field label="Of this property"><select className="input" value={f.property} onChange={(e) => setF({ ...f, property: e.target.value })}><option value="">Choose…</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>}
-        <Field label="Split by (optional)"><select className="input" value={f.groupBy} onChange={(e) => setF({ ...f, groupBy: e.target.value })}><option value="">Do not split</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>
+        <Field label="Split by (optional)"><select className="input" value={f.groupBy} onChange={(e) => setF({ ...f, groupBy: e.target.value, over: "" })}><option value="">Do not split</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>
+      </div>}
+      {!isRule && bases.length > 0 && <div className="row wrap">
+        <Field label="Divide by another metric (optional)"><select className="input" value={f.over} onChange={(e) => setF({ ...f, over: e.target.value })}><option value="">Do not divide</option>{bases.map((m) => <option key={m.name} value={m.name}>{m.title}</option>)}</select></Field>
+        {f.over && <label className="check small"><input type="checkbox" checked={f.percent} onChange={(e) => setF({ ...f, percent: e.target.checked })} /> Show as a percentage</label>}
       </div>}
       {isRule && <Field label="How serious is it?"><select className="input" value={f.severity} onChange={(e) => setF({ ...f, severity: e.target.value })}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></Field>}
       <div className="field stack tight"><span>{isRule ? "When all of these are true" : "Only include objects where (optional)"}</span>
@@ -156,12 +165,14 @@ export function Measures() {
                   <div className="panel-head"><h3>{m.title}</h3>{remove(m)}</div>
                   <div className="panel-body stack tight">
                     {m.result ? <>
-                      <div style={{ fontSize: 28, fontWeight: 600 }}>{number(m.result.value)}</div>
-                      <Trend ws={ws} name={m.name} title={m.title} days={days} fresh={fresh(m)} onPick={(day) => setBehind({ m, day })} />
+                      <div style={{ fontSize: 28, fontWeight: 600 }}>{amount(m.result.value, m.percent)}</div>
+                      {m.result.over && <Parts r={m.result} />}
+                      <Trend ws={ws} name={m.name} title={m.title} days={days} fresh={fresh(m)} percent={m.percent} onPick={(day) => setBehind({ m, day })} />
                       <div className="row wrap small"><button className="btn sm" onClick={() => setBehind({ m, day: null })}>From {m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}</button><TypeChip name={m.object_type} /></div>
+                      {m.result.over && leftOut(m.result.over) && <p className="xs muted">Left out of {m.result.over.title}: {leftOut(m.result.over)}</p>}
                       {leftOut(m.result) && <p className="xs muted">Left out: {leftOut(m.result)}</p>}
                       {m.result.warning && <p className="small" style={{ color: "var(--warn)" }}>{m.result.warning}.</p>}
-                      {m.result.groups && m.result.groups.length > 0 && <Bars groups={m.result.groups} hidden={m.result.groups_hidden ?? 0} />}
+                      {m.result.groups && m.result.groups.length > 0 && <Bars groups={m.result.groups} hidden={m.result.groups_hidden ?? 0} percent={m.percent} />}
                     </> : <p className="small" style={{ color: "var(--warn)" }}>{m.problem}.</p>}
                   </div>
                 </section>
@@ -188,7 +199,7 @@ export function Measures() {
           </div>
         );
       }}</Async>
-      {defining && <Define ws={ws} types={about} links={onto.data?.link_types ?? []} onDone={reload} onClose={() => setDefining(false)} />}
+      {defining && <Define ws={ws} types={about} links={onto.data?.link_types ?? []} metrics={(state.data?.items ?? []).filter((m) => m.kind === "metric")} onDone={reload} onClose={() => setDefining(false)} />}
       {behind && <Behind ws={ws} m={behind.m} day={behind.day} days={days} onClose={() => setBehind(null)} />}
     </>
   );

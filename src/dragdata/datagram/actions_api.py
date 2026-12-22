@@ -213,6 +213,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def delete_measure(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
             require_role(conn, ws, user, "editor")
+            if users := M.divided_by(conn, ws, name):
+                raise HTTPException(409, f"{users[0]} is divided by this metric. Change or delete that one first")
             if not conn.execute(T.measures.delete().where(T.measures.c.workspace_id == ws,
                                                           T.measures.c.name == name)).rowcount:
                 raise HTTPException(404, "Metric or rule not found")
