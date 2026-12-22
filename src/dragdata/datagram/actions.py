@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -28,6 +28,9 @@ from . import webhooks as W
 from .auth import ROLES
 from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects
 from .visibility import EVERYTHING, View
+
+if TYPE_CHECKING:
+    from .interfaces import Target
 
 
 class ActionError(ValueError):
@@ -293,18 +296,45 @@ _KINDS = {"number": "decimal", "date": "date", "boolean": "boolean"}
 
 def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict) -> str:
     """Create an action type, or a new version of the one with the same name."""
-    types = G._type_map(conn, ws)
-    t = types.get(d.object_type_id)
-    if t is None or t["status"] == "rejected":
-        raise ActionError("Object type not found", 404)
+    about, own, left_out = per_type(conn, ws, d)
     params = {p.name: p for p in d.parameters}
     for p in d.parameters:
-        if p.object_type_id and p.object_type_id not in types:
+        if p.object_type_id and _types_of(conn, ws, p.object_type_id) is None:
             raise ActionError(f"Parameter {p.name!r} names an unknown object type")
-    known = {p["name"] for p in t["properties"]}
+    known = {p["name"] for p in about.properties}
     for c in d.checks:
         if c.property and c.property not in known:
-            raise ActionError(f"A check reads {c.property!r}, which is not a property of {t['name']}")
+            raise ActionError(f"A check reads {c.property!r}, which is not a property of {about.name}")
+    if about.is_interface:
+        for e in d.edits:
+            if isinstance(e, SetEdit) and e.property not in known:
+                raise ActionError(f"{e.property!r} is not a property of {about.name}. Add it to the interface first")
+        if not own:
+            raise ActionError(f"No type of {about.name} can use this action: {next(iter(left_out.values()))}")
+    else:
+        _add_properties(conn, ws, d, params, user)
+    old = conn.execute(sa.select(T.action_types).where(T.action_types.c.workspace_id == ws,
+                                                       T.action_types.c.name == d.name)).first()
+    # The column must name a real object type. For an interface it holds one of its types; the definition decides.
+    values = {"title": d.title, "object_type_id": next(iter(own)), "definition": d.model_dump(mode="json"),
+              "status": "active", "updated_at": T.now()}
+    if old:
+        conn.execute(T.action_types.update().where(T.action_types.c.id == old.id).values(
+            version=old.version + 1, **values))
+        aid = old.id
+    else:
+        aid = T.new_id("act")
+        conn.execute(T.action_types.insert().values(id=aid, workspace_id=ws, name=d.name, version=1,
+                                                    created_by=user["id"], created_at=T.now(), **values))
+    _record_ontology_change(conn, ws, {"op": "update_action_type" if old else "create_action_type", "type": about.name,
+                                       "name": d.name}, actor=user["email"])
+    return aid
+
+
+def _add_properties(conn: Connection, ws: str, d: ActionDefinition, params: dict[str, Parameter], user: dict) -> None:
+    """Add the properties an action on one object type sets for the first time."""
+    t = G._type_map(conn, ws)[d.object_type_id]
+    known = {p["name"] for p in t["properties"]}
     new = []
     for e in d.edits:
         if not isinstance(e, SetEdit):
@@ -321,31 +351,86 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
             properties=jsonable([*t["properties"], *new]), version=t["version"] + 1, updated_at=T.now()))
         _record_ontology_change(conn, ws, {"op": "add_properties", "type": t["name"],
                                            "properties": [p["name"] for p in new]}, actor=user["email"])
-    old = conn.execute(sa.select(T.action_types).where(T.action_types.c.workspace_id == ws,
-                                                       T.action_types.c.name == d.name)).first()
-    values = {"title": d.title, "object_type_id": d.object_type_id, "definition": d.model_dump(mode="json"),
-              "status": "active", "updated_at": T.now()}
-    if old:
-        conn.execute(T.action_types.update().where(T.action_types.c.id == old.id).values(
-            version=old.version + 1, **values))
-        aid = old.id
-    else:
-        aid = T.new_id("act")
-        conn.execute(T.action_types.insert().values(id=aid, workspace_id=ws, name=d.name, version=1,
-                                                    created_by=user["id"], created_at=T.now(), **values))
-    _record_ontology_change(conn, ws, {"op": "update_action_type" if old else "create_action_type", "type": t["name"],
-                                       "name": d.name}, actor=user["email"])
-    return aid
+
+
+# --------------------------------------------------------------------------- one type, or an interface over several
+def _own(d: ActionDefinition, names: dict[str, str], t: dict) -> ActionDefinition | str:
+    """``d`` under the property names of one type, or why that type cannot use it."""
+    wanted = [x.property for x in (*d.checks, *d.edits) if isinstance(x, Check | SetEdit) and x.property]
+    if missing := next((p for p in wanted if p not in names), None):
+        return f"{t['name']} does not say which property is its {missing}"
+    sets = [names[e.property] for e in d.edits if isinstance(e, SetEdit) and e.property in names]
+    if t["key_property"] in sets:
+        return f"{t['key_property']} identifies each {t['name']}, so an action cannot change it"
+    if len(set(sets)) != len(sets):
+        return f"It would set the same property of {t['name']} twice"
+    return d.model_copy(update={
+        "object_type_id": t["id"],
+        "checks": [c.model_copy(update={"property": names[c.property]}) if c.property else c for c in d.checks],
+        "edits": [e.model_copy(update={"property": names[e.property]}) if isinstance(e, SetEdit) else e for e in d.edits]})
+
+
+def per_type(conn: Connection, ws: str, d: ActionDefinition) -> tuple[Target, dict[str, ActionDefinition], dict[str, str]]:
+    """What ``d`` changes, its definition for each type it works on, and why any other type is left out."""
+    from . import interfaces as I  # it builds on this module
+    about = I.target(conn, ws, d.object_type_id)
+    if about is None:
+        raise ActionError("Object type not found", 404)
+    if not about.is_interface:
+        return about, {about.id: d}, {}
+    if about.problem:
+        raise ActionError(f"The interface {about.name} needs fixing first: {about.problem}", 409)
+    types = G._type_map(conn, ws)
+    found = {tid: _own(d, names or {}, types[tid]) for tid, names in about.maps.items()}
+    return (about, {k: v for k, v in found.items() if isinstance(v, ActionDefinition)},
+            {k: v for k, v in found.items() if isinstance(v, str)})
+
+
+def _for_object(conn: Connection, ws: str, d: ActionDefinition, type_id: str) -> ActionDefinition:
+    if d.object_type_id == type_id:
+        return d
+    if d.object_type_id.startswith("if_"):
+        _, own, left_out = per_type(conn, ws, d)
+        if type_id in own:
+            return own[type_id]
+        if type_id in left_out:
+            raise ActionError(f"This action cannot be used here: {left_out[type_id]}")
+    raise ActionError("This action does not apply to that type of object")
+
+
+def _types_of(conn: Connection, ws: str, ident: str) -> list[str] | None:
+    """The object types that ``ident``, a type or an interface, stands for."""
+    from . import interfaces as I
+    if ident.startswith("if_"):
+        about = I.target(conn, ws, ident)
+        return about.type_ids if about else None
+    return [ident] if ident in G._type_map(conn, ws) else None
+
+
+def _shown_edits(d: ActionDefinition) -> list[dict]:
+    return [e.model_dump(mode="json", exclude_none=True) for e in d.edits]
 
 
 def list_action_types(conn: Connection, ws: str, object_type_id: str | None = None) -> list[dict]:
-    q = sa.select(T.action_types).where(T.action_types.c.workspace_id == ws, T.action_types.c.status == "active")
-    if object_type_id:
-        q = q.where(T.action_types.c.object_type_id == object_type_id)
+    """Every action, with ``applies_to``: the types it works on, and ``left_out``: why others are not among them."""
     types = G._type_map(conn, ws)
-    return [{**r["definition"], "id": r["id"], "version": r["version"],
-             "object_type": types.get(r["object_type_id"], {}).get("name")}
-            for r in conn.execute(q.order_by(T.action_types.c.title)).mappings()]
+    out = []
+    for r in conn.execute(sa.select(T.action_types).where(
+            T.action_types.c.workspace_id == ws, T.action_types.c.status == "active").order_by(T.action_types.c.title)):
+        ident, problem, left = r.definition["object_type_id"], None, {}
+        name, on = types.get(ident, {}).get("name"), [ident]
+        if ident.startswith("if_"):
+            try:
+                about, own, left = per_type(conn, ws, ActionDefinition.model_validate(r.definition))
+                name, on = about.name, list(own)
+            except ActionError as exc:
+                name, on, problem = None, [], str(exc)
+        if object_type_id and object_type_id not in on:
+            continue
+        out.append({**r.definition, "id": r.id, "version": r.version, "object_type": name, "applies_to": on,
+                    "applies_to_names": [types[t]["name"] for t in on if t in types],
+                    "left_out": list(left.values()), "problem": problem})
+    return out
 
 
 def parameter_schema(d: dict) -> dict:
@@ -395,7 +480,7 @@ def _clean_parameters(conn: Connection, ws: str, d: ActionDefinition, given: dic
             raise ActionError(f"{label} must be one of: {', '.join(p.choices)}")
         elif p.type == "object":
             other = _object(conn, ws, v)
-            if p.object_type_id and other.object_type_id != p.object_type_id:
+            if p.object_type_id and other.object_type_id not in (_types_of(conn, ws, p.object_type_id) or ()):
                 raise ActionError(f"{label} is the wrong type of object")
         out[p.name] = v
     return out
@@ -482,9 +567,8 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
     if user and ROLES[role or "viewer"] < ROLES[d.required_role]:
         raise ActionError(f"This action needs the {d.required_role} role", 403)
     obj = _object(conn, ws, object_id)
-    if obj.object_type_id != d.object_type_id:
-        raise ActionError("This action does not apply to that type of object")
-    if not view.allows_run(obj.object_type_id, {}, row.definition):
+    d = _for_object(conn, ws, d, obj.object_type_id)
+    if not view.allows_run(obj.object_type_id, {}, d.model_dump(mode="json")):
         raise ActionError("This action uses a property that is hidden from you", 403)
     params = _clean_parameters(conn, ws, d, parameters)
     same = [T.action_runs.c.workspace_id == ws]
@@ -513,7 +597,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
             id=task_id, workspace_id=ws, kind="action_run", status="open", title=f"{d.title}: {obj.title}"[:400],
             fingerprint=f"action:{rid}", created_at=T.now(), payload=jsonable({
                 "run_id": rid, "action": d.name, "title": d.title, "object_id": obj.id, "parameters": params,
-                "edits": [e.model_dump(mode="json", exclude_none=True) for e in d.edits], "submitted_by": submitted_by,
+                "edits": _shown_edits(d), "submitted_by": submitted_by,
                 "via": via, "note": note, **(rule or {})})))
     values = {"id": rid, "workspace_id": ws, "action_type_id": row.id, "action_name": d.name, "action_version": row.version,
               "object_id": obj.id, "parameters": jsonable(params), "status": "waiting" if waits else "applied",
@@ -544,6 +628,11 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
     if run["submitted_by_id"] == user["id"] and role != "owner":
         raise ActionError("Someone else must approve an action you submitted", 403)
     obj = _object(conn, ws, run["object_id"])
+    own = _for_object(conn, ws, d, obj.object_type_id)
+    if own is not d and _shown_edits(own) != task["payload"].get("edits"):
+        raise ActionError("The interface was changed after this was submitted, so it would now change another property. "
+                          "Reject it and submit it again", 409)
+    d = own
     params = _clean_parameters(conn, ws, d, run["parameters"])
     _run_checks(d, obj, params)
     note = run["note"]
@@ -594,6 +683,14 @@ def list_runs(conn: Connection, ws: str, view: View, object_id: str | None = Non
         T.action_runs.c.workspace_id == ws)
     if object_id:
         q = q.where(T.action_runs.c.object_id == object_id)
-    return [{**run_view(r), "object_title": r["object_title"]}
-            for r in conn.execute(q.order_by(T.action_runs.c.created_at.desc()).limit(limit)).mappings()
-            if view.allows_run(r["object_type_id"], {**r, "reads": (r["payload"] or {}).get("reads")}, r["definition"])]
+    from . import interfaces as I
+    abouts: dict[str, Target | None] = {}
+    out = []
+    for r in conn.execute(q.order_by(T.action_runs.c.created_at.desc()).limit(limit)).mappings():
+        ident = (r["definition"] or {}).get("object_type_id", "")
+        if view and ident.startswith("if_") and ident not in abouts:
+            abouts[ident] = I.target(conn, ws, ident)
+        if view.allows_run(r["object_type_id"], {**r, "reads": (r["payload"] or {}).get("reads")}, r["definition"],
+                           abouts.get(ident)):
+            out.append({**run_view(r), "object_title": r["object_title"]})
+    return out

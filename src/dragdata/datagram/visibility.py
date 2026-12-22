@@ -10,7 +10,7 @@ in ``CLEARED`` to a reader with something hidden, and the cleared routes apply t
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 from fastapi import HTTPException, Request
@@ -19,6 +19,9 @@ from sqlalchemy.engine import Connection, Engine
 from . import db as T
 from .auth import ROLES, membership, user_from_request
 from .duplicates import words
+
+if TYPE_CHECKING:
+    from .interfaces import Target
 
 HIDDEN = "Part of this is hidden from your role. Ask a workspace owner"
 
@@ -74,8 +77,10 @@ class View:
                 for c in columns or []]
 
     # ------------------------------------------------------------------ actions and reviews
-    def allows_run(self, type_id: str | None, run: dict, definition: dict | None) -> bool:
-        """``run`` is an action run, or the payload of a review task about one object."""
+    def allows_run(self, type_id: str | None, run: dict, definition: dict | None, about: Target | None = None) -> bool:
+        """``run`` is an action run, or the payload of a review task about one object.
+
+        ``about`` is the interface the definition is written for, if any. It says what the type calls each property."""
         # What a rule asked for says that its conditions held, so it needs the properties they read.
         if any(self.hides(tid, prop) for tid, prop in run.get("reads") or []):
             return False
@@ -85,7 +90,13 @@ class View:
         touched = {run.get("property"), (run.get("parameters") or {}).get("property")}
         touched |= {e.get("property") for part in ("effects", "edits") for e in run.get(part) or []}
         if definition:
-            touched |= {e.get("property") for part in ("checks", "edits") for e in definition.get(part) or []}
+            names = {e["property"] for part in ("checks", "edits") for e in definition.get(part) or [] if e.get("property")}
+            if definition.get("object_type_id") != type_id:
+                own = (about.maps.get(type_id or "") if about else None) or {}
+                if names - own.keys():
+                    return False  # what it reads on this type cannot be told, so assume the worst
+                names = {own[n] for n in names}
+            touched |= names
         return not touched & gone
 
     def allows_task(self, conn: Connection, task: Any) -> bool:
@@ -97,7 +108,11 @@ class View:
         definition = conn.execute(sa.select(T.action_types.c.definition).where(
             T.action_types.c.workspace_id == task["workspace_id"], T.action_types.c.name == p["action"])).scalar() \
             if p.get("action") else None
-        return self.allows_run(type_id, p, definition)
+        about = None
+        if definition and definition["object_type_id"].startswith("if_"):
+            from .interfaces import target  # it builds on this module
+            about = target(conn, task["workspace_id"], definition["object_type_id"])
+        return self.allows_run(type_id, p, definition, about)
 
     def allows_effects(self, conn: Connection, run: dict) -> bool:
         return self.allows_task(conn, {"workspace_id": None, "payload": {

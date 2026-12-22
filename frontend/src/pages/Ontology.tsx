@@ -178,7 +178,7 @@ export function Ontology() {
               )}
               {tab === "actions" && (
                 <div className="stack">
-                <ActionTypesPanel ws={ws} types={d.object_types.filter((t) => t.status !== "rejected")} onChanged={state.reload} />
+                <ActionTypesPanel ws={ws} interfaces={d.interfaces} types={d.object_types.filter((t) => t.status !== "rejected")} onChanged={state.reload} />
                 <div className="panel"><div className="panel-head"><h2>Recent changes</h2></div><RunHistory ws={ws} canEdit={canEdit} /></div>
                 <div className="panel">
                   <Async state={actions}>

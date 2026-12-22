@@ -6,12 +6,13 @@ interface Point { on: string; value: number | string | null; objects_used: numbe
 const NOTE_DAY = /\d{4}-\d\d-\d\d/;
 interface History { points: Point[]; note: string | null; first_day: string | null }
 
-const number = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
-const short = (v: number) => v.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const plain = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
 export const dayName = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 /** How one metric or rule moved. ``onPick`` gets the day a person chose, or null for now. */
-export function Trend({ ws, name, title, days, fresh, onPick }: { ws: string; name: string; title: string; days: number; fresh: string; onPick: (day: string | null) => void }) {
+export function Trend({ ws, name, title, days, fresh, percent, onPick }: { ws: string; name: string; title: string; days: number; fresh: string; percent?: boolean; onPick: (day: string | null) => void }) {
+  const number = (v: unknown, unit = "%") => (percent && v !== null && Number.isFinite(Number(v)) ? `${plain(Math.round(Number(v) * 1e4) / 100)}${unit}` : plain(v));
+  const short = (v: number) => (percent ? number(v) : v.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 }));
   const { data, error, loading } = useApi<History>(`/workspaces/${ws}/measures/${name}/history?days=${days}`, [ws, name, days, fresh]);
   const [at, setAt] = useState<number | null>(null);
   if (error) return <p className="xs muted">The past cannot be shown: {error}.</p>;
@@ -42,7 +43,7 @@ export function Trend({ ws, name, title, days, fresh, onPick }: { ws: string; na
   return (
     <div className="trend" data-testid="trend" style={{ opacity: loading ? 0.6 : 1 }}>
       <div className="xs trend-say">{i === null
-        ? <span className="muted">{change === null ? "Since" : change === 0 ? "Unchanged since" : `${change > 0 ? "Up" : "Down"} ${number(Math.abs(change))} since`} {dayName(pts[0].on)}</span>
+        ? <span className="muted">{change === null ? "Since" : change === 0 ? "Unchanged since" : `${change > 0 ? "Up" : "Down"} ${number(Math.abs(change), " points")} since`} {dayName(pts[0].on)}</span>
         : <><strong>{pts[i].value === null ? "No value" : number(pts[i].value)}</strong> <span className="muted">{i === last ? "now" : dayName(pts[i].on)}</span></>}</div>
       <div className="trend-plot">
         <div className="trend-axis xs muted" aria-hidden><span>{short(high)}</span>{high !== low && <span>{short(low)}</span>}</div>

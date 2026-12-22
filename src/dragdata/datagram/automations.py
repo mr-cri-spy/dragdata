@@ -34,8 +34,8 @@ def _parts(ids: list[str]) -> list[list[str]]:
 
 
 def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, parameters: dict
-          ) -> tuple[M.MeasureDefinition, sa.Row, dict]:
-    """The rule, the action and its clean inputs, or an ``ActionError`` that says why they cannot run."""
+          ) -> tuple[M.MeasureDefinition, sa.Row, dict, set[str]]:
+    """The rule, the action, its clean inputs and the types both cover, or an ``ActionError`` that says why not."""
     rule = conn.execute(sa.select(T.measures).where(
         T.measures.c.workspace_id == ws, T.measures.c.id == measure_id, T.measures.c.kind == "rule")).first()
     if rule is None:
@@ -51,18 +51,21 @@ def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, param
         about = M._check_references(conn, ws, d, view)
     except AX.ActionError as exc:
         raise AX.ActionError(UNSEEN, 403) if exc.status == 403 else exc from exc
-    if action.object_type_id not in about.type_ids:
+    ad = AX.ActionDefinition.model_validate(action.definition)
+    _, own, _ = AX.per_type(conn, ws, ad)
+    both = own.keys() & set(about.type_ids)
+    if not both:
         raise AX.ActionError(f"The rule is about {about.name}, and the action changes another type of object")
-    if not view.allows_run(action.object_type_id, {}, action.definition):
+    if not all(view.allows_run(tid, {}, own[tid].model_dump(mode="json")) for tid in both):
         raise AX.ActionError(UNSEEN, 403)
-    return d, action, AX._clean_parameters(conn, ws, AX.ActionDefinition.model_validate(action.definition), parameters)
+    return d, action, AX._clean_parameters(conn, ws, ad, parameters), both
 
 
-def _matching(conn: Connection, ws: str, d: M.MeasureDefinition, type_id: str) -> dict[str, int]:
-    """Every object of the action's type that meets the rule now, with its version."""
+def _matching(conn: Connection, ws: str, d: M.MeasureDefinition, type_ids: set[str]) -> dict[str, int]:
+    """Every object the action can change that meets the rule now, with its version."""
     about = M.I.target(conn, ws, d.object_type_id)
     assert about is not None  # _load checked it
-    return {o.id: o.version for o, _ in M._matching(conn, ws, d, about, Counter()) if o.object_type_id == type_id}
+    return {o.id: o.version for o, _ in M._matching(conn, ws, d, about, Counter()) if o.object_type_id in type_ids}
 
 
 def still_matches(conn: Connection, ws: str, payload: dict, object_id: str) -> bool:
@@ -91,8 +94,8 @@ def _reads(conn: Connection, ws: str, d: M.MeasureDefinition) -> list[list[str]]
 def preview(conn: Connection, ws: str, rule: str, action: str, parameters: dict) -> dict:
     """How many objects match today. Raises ``ActionError`` when the pair cannot work."""
     mid, aid = _ids(conn, ws, rule, action)
-    d, row, _ = _load(conn, ws, mid, aid, parameters)
-    n = len(_matching(conn, ws, d, row.object_type_id))
+    d, _, _, types = _load(conn, ws, mid, aid, parameters)
+    n = len(_matching(conn, ws, d, types))
     return {"matching": n, "first": min(n, MAX_WAITING)}
 
 
@@ -108,7 +111,7 @@ def _ids(conn: Connection, ws: str, rule: str, action: str) -> tuple[str, str]:
 
 def create(conn: Connection, ws: str, rule: str, action: str, parameters: dict, user: dict) -> str:
     mid, aid = _ids(conn, ws, rule, action)
-    _, _, clean = _load(conn, ws, mid, aid, parameters)
+    _, _, clean, _ = _load(conn, ws, mid, aid, parameters)
     have = conn.execute(sa.select(A.c.measure_id, A.c.action_type_id).where(A.c.workspace_id == ws)).all()
     if (mid, aid) in {tuple(h) for h in have}:
         raise AX.ActionError("This rule already asks for this action. Delete that one first to change its inputs", 409)
@@ -201,8 +204,8 @@ def check_one(engine: Engine) -> str | None:
 def _check(engine: Engine, a, lease: _Lease) -> dict:
     ws = a["workspace_id"]
     with engine.begin() as conn:
-        d, action, params = _load(conn, ws, a["measure_id"], a["action_type_id"], a["parameters"])
-        found = _matching(conn, ws, d, action.object_type_id)
+        d, action, params, types = _load(conn, ws, a["measure_id"], a["action_type_id"], a["parameters"])
+        found = _matching(conn, ws, d, types)
         seen = {r.object_id: r for r in conn.execute(sa.select(H).where(H.c.automation_id == a["id"]))}
         gone = [r for oid, r in seen.items() if oid not in found]
         withdrawn = _withdraw(conn, [r.run_id for r in gone if r.run_id])

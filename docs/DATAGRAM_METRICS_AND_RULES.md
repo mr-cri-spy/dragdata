@@ -23,12 +23,26 @@ Sums use exact decimal arithmetic. No model is called and no expression is evalu
 | `aggregate` | `count`, `sum`, `avg`, `min`, `max`, `count_distinct` | not allowed |
 | `property` | required unless the aggregate is `count` | not allowed |
 | `group_by` | optional | not allowed |
+| `over` | optional: the name of another metric to divide by | not allowed |
+| `percent` | show a divided metric as a percentage | not allowed |
 | `severity` | not used | `low`, `medium` or `high` |
 
 A condition compares a property, or the number of active links of one type. Its `value` can be
 replaced by `days_from_today`, so `{"property": "dueDate", "op": "lt", "days_from_today": 0}` means
 "due before today". Dates use the UTC day. The operators are the same as for
 [actions](DATAGRAM_ACTIONS.md).
+
+## Dividing one metric by another
+
+"Share of invoices overdue" counts the overdue invoices and is `over` the metric "All invoices". The two
+can be about different types, such as open amount per customer. The page, the ask box and agents always
+show both parts, and the past is divided day by day.
+
+- Nothing is divided by zero. The result is then "no value".
+- Both parts must be visible to the reader, or the result is hidden.
+- With `group_by`, both metrics must be about the same type, and each group is divided by its own group.
+- A metric that others are divided by cannot be deleted or be divided itself.
+- Dividing amounts in one currency by amounts in another gives a warning.
 
 ## The past
 
@@ -64,7 +78,7 @@ saying so.
 
 ## Limits today
 
-- A metric covers one object type. There are no ratios or formulas.
+- A metric covers one object type. It can be divided by one other metric. There are no other formulas.
 - Results are calculated on each request by reading every object of the type. That suits tens of
   thousands of objects, not millions.
 - The past is what DataGram *knew*, by the day it was told. An old file uploaded today counts from today.

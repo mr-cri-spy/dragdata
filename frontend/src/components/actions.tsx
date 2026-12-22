@@ -4,6 +4,7 @@ import { Check, Plus, Trash2, Undo2, X } from "lucide-react";
 import { del, get, post, put, qs, type NodeView } from "../api";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 import { show, stamp } from "../format";
+import type { Interface } from "./interfaces";
 
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object";
 export interface Parameter { name: string; label: string; type: ParamType; required: boolean; choices: string[]; object_type_id: string | null }
@@ -11,6 +12,7 @@ interface CheckDef { property?: string | null; parameter?: string | null; op: st
 interface Edit { op: "set_property" | "add_link"; property?: string; parameter?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string }
 export interface ActionType {
   id: string; name: string; title: string; description: string; object_type_id: string; object_type: string | null; version: number;
+  applies_to: string[]; applies_to_names: string[]; left_out: string[]; problem: string | null;
   parameters: Parameter[]; checks: CheckDef[]; edits: Edit[]; required_role: "editor" | "owner"; requires_approval: boolean;
 }
 export interface ActionRun {
@@ -168,7 +170,7 @@ interface InputRow { target: string; type: ParamType; required: boolean; choices
 interface FixedRow { property: string; source: "value" | "today" | "submitted_by"; value: string }
 interface CheckRow { subject: string; op: string; value: string; message: string }
 
-function DefineAction({ ws, types, onDone, onClose }: { ws: string; types: TypeInfo[]; onDone: () => void; onClose: () => void }) {
+function DefineAction({ ws, types, interfaces, onDone, onClose }: { ws: string; types: TypeInfo[]; interfaces: Interface[]; onDone: () => void; onClose: () => void }) {
   const [title, setTitle] = useState("");
   const [typeId, setTypeId] = useState(types[0]?.id ?? "");
   const [inputs, setInputs] = useState<InputRow[]>([{ target: "", type: "text", required: true, choices: "" }]);
@@ -178,7 +180,9 @@ function DefineAction({ ws, types, onDone, onClose }: { ws: string; types: TypeI
   const [ownerOnly, setOwnerOnly] = useState(false);
   const { run, busy } = useAction();
   const type = types.find((t) => t.id === typeId);
-  const props = (type?.properties ?? []).map((p) => p.name).filter((n) => n !== type?.key_property);
+  const shape = interfaces.find((i) => i.id === typeId);
+  const readable = ((type ?? shape)?.properties ?? []).map((p) => p.name);
+  const props = readable.filter((n) => n !== type?.key_property);
   const patchRow = <T,>(rows: T[], set: (r: T[]) => void, i: number, change: Partial<T>) => set(rows.map((r, j) => (j === i ? { ...r, ...change } : r)));
   const remove = <T,>(rows: T[], set: (r: T[]) => void, i: number) => <button type="button" className="btn sm ghost icon" aria-label="Remove this row" onClick={() => set(rows.filter((_, j) => j !== i))}><Trash2 size={13} /></button>;
   const save = () => {
@@ -197,7 +201,11 @@ function DefineAction({ ws, types, onDone, onClose }: { ws: string; types: TypeI
   return (
     <Modal title="New action" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || slug(title).length < 2 || !typeId} onClick={save}>Save action</button></>}>
       <Field label="What does it do?"><input className="input" placeholder="Raise the credit limit" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
-      <Field label="Which objects does it change?"><select className="input" value={typeId} onChange={(e) => { setTypeId(e.target.value); setChecks([]); }}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+      <Field label="Which objects does it change?"><select className="input" value={typeId} onChange={(e) => { setTypeId(e.target.value); setChecks([]); }}>
+        {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        {interfaces.length > 0 && <optgroup label="Several types at once">{interfaces.map((i) => <option key={i.id} value={i.id} disabled={!!i.problem}>{i.name}</option>)}</optgroup>}
+      </select></Field>
+      {shape && <p className="small muted">Works on {shape.implementations.map((x) => types.find((t) => t.id === x.object_type_id)?.name).filter(Boolean).join(", ")}. Use the shared names: {props.join(", ")}. Each type's own property is changed.</p>}
       <datalist id="action-props">{props.map((p) => <option key={p} value={p} />)}</datalist>
       <div className="field stack tight"><span>Values the person fills in</span>
         {inputs.map((r, i) => (
@@ -227,7 +235,7 @@ function DefineAction({ ws, types, onDone, onClose }: { ws: string; types: TypeI
       <div className="field stack tight"><span>Only allow it when</span>
         {checks.map((r, i) => (
           <div key={i} className="row wrap">
-            <select className="input" style={{ width: 150 }} aria-label="Property to check" value={r.subject} onChange={(e) => patchRow(checks, setChecks, i, { subject: e.target.value })}><option value="">Property…</option>{(type?.properties ?? []).map((p) => <option key={p.name}>{p.name}</option>)}</select>
+            <select className="input" style={{ width: 150 }} aria-label="Property to check" value={r.subject} onChange={(e) => patchRow(checks, setChecks, i, { subject: e.target.value })}><option value="">Property…</option>{readable.map((p) => <option key={p}>{p}</option>)}</select>
             <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => patchRow(checks, setChecks, i, { op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
             {!r.op.startsWith("is_") && <input className="input" style={{ width: 110 }} aria-label="Value to compare with" value={r.value} onChange={(e) => patchRow(checks, setChecks, i, { value: e.target.value })} />}
             <input className="input" style={{ width: 220 }} placeholder="Message when it is not allowed" aria-label="Message when it is not allowed" value={r.message} onChange={(e) => patchRow(checks, setChecks, i, { message: e.target.value })} />
@@ -242,7 +250,7 @@ function DefineAction({ ws, types, onDone, onClose }: { ws: string; types: TypeI
   );
 }
 
-export function ActionTypesPanel({ ws, types, onChanged }: { ws: string; types: TypeInfo[]; onChanged: () => void }) {
+export function ActionTypesPanel({ ws, types, interfaces, onChanged }: { ws: string; types: TypeInfo[]; interfaces: Interface[]; onChanged: () => void }) {
   const state = useApi<{ role: string; items: ActionType[] }>(`/workspaces/${ws}/action-types`, [ws]);
   const [defining, setDefining] = useState(false);
   const { run, busy } = useAction();
@@ -258,7 +266,10 @@ export function ActionTypesPanel({ ws, types, onChanged }: { ws: string; types: 
             <tbody>{d.items.map((a) => (
               <tr key={a.id}>
                 <td style={{ fontWeight: 500 }}>{a.title}{a.required_role === "owner" && <> <Badge>owners only</Badge></>}</td>
-                <td><TypeChip name={a.object_type} /></td>
+                <td><TypeChip name={a.object_type} />
+                  {a.object_type_id !== a.applies_to[0] && a.applies_to.length > 0 && <div className="xs muted">{a.applies_to_names.join(", ")}</div>}
+                  {a.left_out.map((x) => <div key={x} className="xs muted">Not used where: {x}</div>)}
+                  {a.problem && <div className="xs" style={{ color: "var(--warn)" }}>{a.problem}</div>}</td>
                 <td className="small">{a.parameters.map((p) => p.label || human(p.name)).join(", ") || "–"}</td>
                 <td className="small">{a.checks.map((c) => c.message).join("; ") || "–"}</td>
                 <td>{a.requires_approval ? <Badge tone="info">needs approval</Badge> : <Badge>people run it directly</Badge>}</td>
@@ -269,7 +280,7 @@ export function ActionTypesPanel({ ws, types, onChanged }: { ws: string; types: 
           </table></div>
         )}
       </Async>
-      {defining && <DefineAction ws={ws} types={types} onDone={done} onClose={() => setDefining(false)} />}
+      {defining && <DefineAction ws={ws} types={types} interfaces={interfaces} onDone={done} onClose={() => setDefining(false)} />}
     </div>
   );
 }

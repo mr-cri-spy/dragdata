@@ -88,7 +88,7 @@ def save(conn: Connection, ws: str, d: InterfaceDefinition, user: dict) -> str:
     old = conn.execute(sa.select(i).where(i.c.workspace_id == ws, sa.func.lower(i.c.name) == d.name.lower())).first()
     if old:
         gone = {p["name"] for p in old.definition["properties"]} - {p.name for p in d.properties}
-        for title, used in _measures(conn, ws, old.id):
+        for title, used in _users(conn, ws, old.id):
             if lost := gone & used:
                 raise ActionError(f"{title!r} uses {sorted(lost)[0]}. Edit or delete it first", 409)
     values = {"name": d.name, "definition": d.model_dump(mode="json"), "updated_at": T.now()}
@@ -109,17 +109,25 @@ def delete(conn: Connection, ws: str, name: str, user: dict) -> None:
     row = conn.execute(sa.select(i).where(i.c.workspace_id == ws, i.c.name == name)).first()
     if row is None:
         raise ActionError("Interface not found", 404)
-    if used := _measures(conn, ws, row.id):
+    if used := _users(conn, ws, row.id):
         raise ActionError(f"{used[0][0]!r} uses {name}. Delete it first", 409)
     conn.execute(i.delete().where(i.c.id == row.id))
     _record_ontology_change(conn, ws, {"op": "delete_interface", "name": name}, actor=user["email"])
 
 
-def _measures(conn: Connection, ws: str, iid: str) -> list[tuple[str, set[str]]]:
-    m = T.measures.c
-    return [(r.title, {r.definition.get("property"), r.definition.get("group_by"),
+def _users(conn: Connection, ws: str, iid: str) -> list[tuple[str, set[str]]]:
+    """Each metric, rule and action that uses the interface, with the shared properties it needs."""
+    m, a = T.measures.c, T.action_types.c
+    found = [(r.title, {r.definition.get("property"), r.definition.get("group_by"),
                        *(c.get("property") for c in r.definition.get("conditions", []))})
             for r in conn.execute(sa.select(m.title, m.definition).where(m.workspace_id == ws, m.object_type_id == iid))]
+    for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active")):
+        d = r.definition
+        if d["object_type_id"] == iid:
+            found.append((r.title, {x.get("property") for x in (*d["checks"], *d["edits"])}))
+        elif any(p.get("object_type_id") == iid for p in d["parameters"]):
+            found.append((r.title, set()))
+    return found
 
 
 def list_interfaces(conn: Connection, ws: str) -> list[dict]:
