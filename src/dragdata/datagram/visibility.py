@@ -84,13 +84,20 @@ class View:
         # What a rule asked for says that its conditions held, so it needs the properties they read.
         if any(self.hides(tid, prop) for tid, prop in run.get("reads") or []):
             return False
+        # An edit that names its own type changes linked records, which can hide other properties.
+        for e in (*(run.get("effects") or []), *(run.get("edits") or []), *((definition or {}).get("edits") or [])):
+            if e.get("object_type_id") and (self.hides(e["object_type_id"], e.get("property")) or
+                                            self.hides(e["object_type_id"], (e.get("only_if") or {}).get("property"))):
+                return False
         gone = self.hidden.get(type_id or "")
         if not gone:
             return True
         touched = {run.get("property"), (run.get("parameters") or {}).get("property")}
-        touched |= {e.get("property") for part in ("effects", "edits") for e in run.get(part) or []}
+        touched |= {e.get("property") for part in ("effects", "edits") for e in run.get(part) or []
+                    if not e.get("object_type_id")}
         if definition:
-            names = {e["property"] for part in ("checks", "edits") for e in definition.get(part) or [] if e.get("property")}
+            names = {e["property"] for part in ("checks", "edits") for e in definition.get(part) or []
+                     if e.get("property") and not e.get("object_type_id")}
             if definition.get("object_type_id") != type_id:
                 own = (about.maps.get(type_id or "") if about else None) or {}
                 if names - own.keys():
@@ -207,7 +214,7 @@ CLEARED = {
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
                                  "/datasets/{did}/export.csv",
                                  "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/reviews", "/search", "/audit",
-                                 "/action-runs", "/measures", "/measures/suggestions", "/measures/{name}",
+                                 "/action-runs", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
                                   "/action-types/{name}/runs", "/action-runs/{rid}/undo")),

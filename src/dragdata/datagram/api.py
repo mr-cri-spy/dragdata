@@ -1158,6 +1158,7 @@ def build_router(rt: Runtime) -> APIRouter:
             for r in rows:
                 item = dict(r)
                 ids = r["payload"].get("object_ids") or ([r["payload"]["object_id"]] if r["payload"].get("object_id") else [])
+                ids = [*ids, *(x for part in r["payload"].get("linked") or [] for x in part)]
                 if ids:
                     objs = conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(ids))).all()
                     item["objects"] = [{**G.node_view(o, types), "properties": view.props(o.object_type_id, o.properties)}

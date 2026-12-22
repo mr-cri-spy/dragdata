@@ -11,7 +11,7 @@ checks and history.
 | Object type | The kind of object the action changes, or an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party` to cover several |
 | Parameters | The inputs: text, number, date, yes/no, choice, or another object |
 | Checks | Conditions on a property or an input, each with the message to show when it fails |
-| Edits | Set a property (from an input, a fixed value, the date it is applied, or who asked), or add a link |
+| Edits | Set a property (from an input, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), or add a link |
 | Role | Who may run and approve it: editors, or owners only |
 | Approval | Whether a person's request waits for someone else. A request from an agent or from a [rule](DATAGRAM_AUTOMATIONS.md) always waits |
 
@@ -30,6 +30,30 @@ or retire one, and each save makes a new version.
 - Undo reverses the edits, newest first. It refuses if someone has changed the same value since.
 - Pass an `idempotency_key` when submitting to make a retry safe.
 
+## Changing linked records
+
+One action can also change the records linked to its object. "Stop credit" on a customer can put
+each of that customer's open invoices on hold:
+
+```json
+{"op": "set_linked", "link_type_id": "lt_...", "property": "status", "value": "on hold",
+ "only_if": {"property": "status", "op": "eq", "value": "open"}}
+```
+
+- The person who runs it sees the linked records first. The approver sees each one with its value
+  now and after.
+- If a different set of records is linked, or meets `only_if`, by the time someone approves, the
+  approval is refused and the request must be made again. Nobody approves a list they did not see.
+- Everything in the run is applied together and undone together. If any one of the records was
+  changed again later, the undo is refused and nothing moves.
+- A record that already has the value is left alone.
+- The run appears in the history of every record it changed.
+- One edit can change at most 200 linked records. More than that is refused, not cut short.
+- It follows one link, not a chain. The property must exist and cannot be the identity key.
+- `direction` (`out` or `in`) is needed only when the link joins two objects of the same type.
+- An action on an interface cannot do this, because each type has its own links.
+- A person who cannot see the property on the linked type cannot run or approve the action.
+
 One-off edits, manual links and approved agent proposals are stored in the same history and are
 undone the same way.
 
@@ -42,6 +66,7 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `GET /action-types` | viewer | List definitions. `applies_to` holds the types each one works on |
 | `PUT /action-types` | owner | Create one, or a new version of the one with the same `name` |
 | `DELETE /action-types/{id}` | owner | Retire one. Its history stays |
+| `GET /action-types/{name}/linked?object_id=` | viewer | The linked records it would change now |
 | `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key}` |
 | `POST /reviews/{id}/resolve` | editor | Approve or reject a waiting run |
 | `GET /action-runs?object_id=` | viewer | History |
@@ -93,9 +118,11 @@ applied or undone. A request that is waiting or rejected sends nothing. A third 
 }
 ```
 
+A change to a linked record also carries its own `object`, with the id, type, key and title.
+
 ## Limits today
 
-- An action changes one object and its links. It cannot create or merge objects.
+- An action changes one object, its links and the records directly linked to it. It cannot create or merge objects.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this
   history and send no webhook.

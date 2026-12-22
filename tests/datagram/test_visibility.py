@@ -67,6 +67,8 @@ class Seeded(Client):
                 url = path.format(ws=self.ws, **dict(zip(names, combo)))
                 if path.endswith("/path"):
                     url += f"?source={self.ids['C1']}&target={self.ids['C3']}"
+                if path.endswith("/linked"):
+                    url = url.replace("top_limit", "raise_limit") + f"?object_id={self.ids['C1']}"
                 if path.endswith("/search"):
                     url += "?q=asha"
                 if path.endswith("/ontology/export"):

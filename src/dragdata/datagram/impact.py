@@ -105,11 +105,16 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
     for act in conn.execute(sa.select(a.id, a.name, a.title, a.definition).where(
             a.workspace_id == ws, a.status == "active").order_by(a.title)):
         ad = act.definition
-        pairs = [(e["property"], "changes it") for e in ad["edits"] if e.get("property")]
+        pairs = [(e["property"], "changes it") for e in ad["edits"] if e["op"] == "set_property"]
         pairs += [(c["property"], "a check") for c in ad["checks"] if c.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
         if any(p.get("object_type_id") in names for p in ad["parameters"]):
             got.append({"property": None, "how": "asks for one as an input"})
+        for e in ad["edits"]:
+            if e["op"] == "set_linked" and e["object_type_id"] == type_id:
+                got.append({"property": e["property"], "how": "changes it on linked records"})
+                if e.get("only_if"):
+                    got.append({"property": e["only_if"]["property"], "how": "a condition"})
         by_action[act.id], titles[act.id] = got, act.title
         yield {"kind": "action", "name": act.name, "title": act.title, "reads": got}
 

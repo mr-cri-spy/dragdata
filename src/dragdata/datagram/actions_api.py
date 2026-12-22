@@ -126,6 +126,13 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                 audit(conn, ws, user, f"action_run.{run['status']}", run["id"], {"action": name, "object_id": body.object_id})
         return jsonable(run)
 
+    @router.get("/workspaces/{ws}/action-types/{name}/linked")
+    def linked(ws: str, name: str, object_id: str = Query(max_length=40), user: dict = Depends(current_user)) -> dict:
+        """The linked records that running the action on this object would change now."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            return {"items": AX.linked_records(conn, ws, name, object_id, view)}
+
     @router.get("/workspaces/{ws}/action-runs")
     def runs(ws: str, object_id: str | None = Query(default=None, max_length=40),
              user: dict = Depends(current_user)) -> dict:
