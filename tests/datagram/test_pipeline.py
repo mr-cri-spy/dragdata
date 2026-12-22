@@ -120,7 +120,7 @@ def test_updated_file_with_same_name_supersedes_without_conflict(dg):
     people = objects(dg, ws, "Person")
     assert by_key(people, "p1")["properties"]["city"] == "Delhi"
     assert by_key(people, "p1")["conflicts"] == 0
-    assert {p["key"] for p in people} == {"p1", "p2", "p3"}
+    assert {p["key"] for p in people} == {"p1", "p3"}  # no source holds p2 any more
     detail = dg.client.get(f"/api/dg/workspaces/{ws}/objects/{by_key(people, 'p1')['id']}").json()
     assert detail["versions"][0]["changed"]["city"] == {"from": "Pune", "to": "Delhi"}
 

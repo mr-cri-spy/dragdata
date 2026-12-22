@@ -28,7 +28,7 @@ from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_v
 from .extract import FORMATS, detect_format
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
-from .pipeline import ACTIVE_STATES, TERMINAL, emit, jsonable, recompute_objects
+from .pipeline import ACTIVE_STATES, TERMINAL, emit, jsonable, recompute_objects, withdraw_file
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
 from .visibility import HIDDEN, View, guard
@@ -480,7 +480,8 @@ def build_router(rt: Runtime) -> APIRouter:
                     continue
                 dup = conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(
                     T.files.c.workspace_id == ws, T.files.c.sha256 == f.sha256, T.files.c.deleted_at.is_(None),
-                    T.files.c.status.notin_(["FAILED", "CANCELLED", "CREATED", "UPLOADED", "DUPLICATE"]))).first()
+                    T.files.c.status.notin_(["FAILED", "CANCELLED", "CREATED", "UPLOADED", "DUPLICATE",
+                                               "SUPERSEDED"]))).first()  # going back to an earlier version is a change
                 prev_same_name = conn.execute(sa.select(T.files.c.id).where(
                     T.files.c.workspace_id == ws, T.files.c.filename == name, T.files.c.deleted_at.is_(None),
                     T.files.c.duplicate_of.is_(None), T.files.c.status.in_(
@@ -636,12 +637,12 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
             f = _file(conn, ws, fid)
-            touched = set(conn.execute(sa.select(T.assertions.c.object_id).where(T.assertions.c.file_id == fid)).scalars())
+            touched = withdraw_file(conn, ws, fid)
             conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
             conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
             conn.execute(T.records.delete().where(T.records.c.file_id == fid))
             conn.execute(T.files.update().where(T.files.c.id == fid).values(deleted_at=T.now(), status="DELETED"))
-            recompute_objects(conn, ws, touched, None, f"file {f.filename} deleted")
+            recompute_objects(conn, ws, touched, None, f"file {f.filename} deleted", touched)
             audit(conn, ws, user, "file.deleted", fid, {"objects_affected": len(touched)})
         store.delete(f.storage_key)
         return {"ok": True, "objects_affected": len(touched)}

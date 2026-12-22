@@ -32,7 +32,7 @@ industry knowledge on top. The IRS tax model is the first pack.
 | `extract/` | Format detection, a zip-bomb guard, and extractors for CSV, XLSX, XLS, JSON, JSONL, PDF, DOCX, TXT, MD and Parquet. Each produces `Table`s with row locations and/or document `Block`s with page and paragraph locations |
 | `profiling.py` | Column profiles: inferred kind, null rate, uniqueness, semantic tags (identifier, monetary, temporal, categorical), normalisation |
 | `discovery.py` | `plan_table`: concept and type name, key and title columns, and per-column mapping (key, property, link, linked property, ignored), each **with a written rationale** |
-| `pipeline.py` | Runs one file through every stage inside one graph transaction. Handles cancellation checks, reprocess clean-up, supersede, document mention linking, recompute, and duplicate suggestions |
+| `pipeline.py` | Runs one file through every stage inside one graph transaction. Handles cancellation checks, reprocess clean-up, replaced files (rows and links that the newer version no longer has are retired, and return if they reappear), document mention linking, recompute, and duplicate suggestions |
 | `worker.py` | Durable DB-backed job runner: leases, heartbeat thread, recovery, retries, one active job per workspace |
 | `graphops.py` | Graph view (≤600 nodes by degree, as-of filter), neighbours, shortest path (NetworkX), stats, object detail, lineage, reversible merge/undo, export (JSON, GraphML) |
 | `ai.py` | Deterministic natural-language "ask" (paths, counts, conflicts, neighbourhoods). An optional external summary is opt-in per workspace |

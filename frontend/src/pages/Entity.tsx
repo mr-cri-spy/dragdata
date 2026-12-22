@@ -79,12 +79,15 @@ export function EntityPage() {
                   <Link className="btn" to={`/w/${ws}/graph?focus=${oid}`}><Network /> In graph</Link>
                   <Link className="btn" to={`/w/${ws}/lineage/${oid}`}><GitBranch /> Lineage</Link>
                   {canEdit && o.status === "active" && available.length > 0 && <button className="btn primary" onClick={() => setChoosing(true)}><Zap /> Actions</button>}
-                  {canEdit && <button className="btn" onClick={() => setEditing(null)}><Pencil /> Edit property</button>}
-                  {canEdit && <button className="btn" onClick={() => setLinking(true)}><Link2 /> Link</button>}
-                  {canEdit && <button className="btn" onClick={() => setMerging(true)}><GitMerge /> Merge</button>}
+                  {canEdit && o.status === "active" && <button className="btn" onClick={() => setEditing(null)}><Pencil /> Edit property</button>}
+                  {canEdit && o.status === "active" && <button className="btn" onClick={() => setLinking(true)}><Link2 /> Link</button>}
+                  {canEdit && o.status === "active" && <button className="btn" onClick={() => setMerging(true)}><GitMerge /> Merge</button>}
                 </>
               }
             />
+            {o.status === "retired" && (
+              <div className="note-box" style={{ marginBottom: 16 }}>No current file holds this object any more. Its history is below, and it returns if a new file mentions it.</div>
+            )}
             {o.merged_into && (
               <div className="note-box" style={{ marginBottom: 16 }}>
                 This object was merged into <Link to={`/w/${ws}/objects/${o.merged_into}`}>another object</Link>.

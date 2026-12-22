@@ -103,7 +103,9 @@ def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int
         merged_then = sa.select(T.merges.c.merged_id).where(
             T.merges.c.workspace_id == ws, T.merges.c.created_at <= as_of,
             sa.or_(T.merges.c.undone_at.is_(None), T.merges.c.undone_at > as_of))
-        q = q.where(T.objects.c.created_at <= as_of, T.objects.c.status.in_(("active", "merged")),
+        q = q.where(T.objects.c.created_at <= as_of,
+                    sa.or_(T.objects.c.status.in_(("active", "merged")),
+                           sa.and_(T.objects.c.status == "retired", T.objects.c.updated_at > as_of)),
                     T.objects.c.id.not_in(merged_then))
     else:
         q = q.where(T.objects.c.status == "active")
@@ -127,7 +129,7 @@ def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int
         nodes = [{**n, "title": titles.get(n["id"], n["title"]), "status": "active"} for n in nodes]
         moved = _links_as_of(conn, ws, as_of)
         lq = lq.where(T.links.c.created_at <= as_of)
-        live = sa.or_(T.links.c.status == "active", sa.and_(T.links.c.status == "removed", T.links.c.updated_at > as_of))
+        live = sa.or_(T.links.c.status == "active", sa.and_(T.links.c.status.in_(("removed", "dormant")), T.links.c.updated_at > as_of))
         edges = [edge_view(e, ltypes) for e in conn.execute(lq.where(live, inside)) if e.id not in moved]
         moved_ids = list(moved)
         for i in range(0, len(moved_ids), 500):
@@ -423,10 +425,11 @@ def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
     for lk in undo.get("moved_links", []):
         conn.execute(T.links.update().where(T.links.c.id == lk["id"]).values(source_id=lk["source"], target_id=lk["target"]))
     for lid in undo.get("disabled_links", []):
-        conn.execute(T.links.update().where(T.links.c.id == lid).values(status="active"))
+        conn.execute(T.links.update().where(T.links.c.id == lid, T.links.c.status == "merged").values(status="active"))
     conn.execute(T.objects.update().where(T.objects.c.id == m.merged_id).values(status="active", merged_into=None,
                                                                                updated_at=T.now()))
     conn.execute(T.merges.update().where(T.merges.c.id == merge_id).values(undone_at=T.now()))
+    gone = conn.execute(sa.select(T.objects.c.status).where(T.objects.c.id == m.survivor_id)).scalar() == "retired"
     # The duplicate question is open again, so it goes back to the queue (also for merges made
     # from the object page rather than from the review).
     pair = {m.survivor_id, m.merged_id}
@@ -436,7 +439,7 @@ def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
         if task.id == m.review_task_id or set((task.payload or {}).get("object_ids") or []) == pair:
             conn.execute(T.review_tasks.update().where(T.review_tasks.c.id == task.id)
                          .values(status="open", resolved_at=None, resolution=None))
-    recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone")
+    recompute_objects(conn, ws, {m.survivor_id, m.merged_id}, None, "merge undone", {m.merged_id} if gone else None)
     return {"merge_id": merge_id, "restored": m.merged_id}
 
 
