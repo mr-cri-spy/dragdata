@@ -415,6 +415,17 @@ data_sources = sa.Table(
     _ts("created_at"),
     sa.Index("ix_source_due", "next_run_at"))
 
+# From when to when a row of a history file is true. Only rows of tables that say so are here.
+value_periods = sa.Table(
+    "value_periods", metadata,
+    sa.Column("record_id", sa.String(40), sa.ForeignKey("extracted_records.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("file_id", sa.String(40), nullable=False, index=True),
+    sa.Column("object_id", sa.String(40), nullable=False, index=True),  # as loaded; a later merge does not change it
+    sa.Column("valid_from", sa.String(10)),
+    sa.Column("valid_to", sa.String(10)),  # the last day it is true
+    sa.Column("due", sa.String(10), index=True))  # the next day it starts or ends
+
 source_runs = sa.Table(
     "source_runs", metadata, _id(), _ws(),
     sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), nullable=False, index=True),

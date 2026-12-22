@@ -32,7 +32,7 @@ with a review queue. Foundry is where a company then runs its operations.
 | 3 | Action types, write-back | Owners define actions with typed inputs, checks, a role and optional approval. Every run is recorded and can be undone. Signed webhooks tell other systems. An action changes one object and its links | Typed parameters, rules, submission criteria, notifications, webhooks | **Partial** |
 | 4 | Functions and rules | People define rules as conditions on properties, dates and link counts. No user-written functions. Owners switch the six CashFlow checks on or off and set their limits and ranking, with saved versions and a preview. How each check reads the records, and the tax calculations, are still Python in the repository | TypeScript and Python functions, Ontology SQL functions, no-code AIP Logic | **Partial** |
 | 5 | Metrics | Named counts, sums, averages and splits over one object type or interface. Each lists the objects it used and what it left out. The app, `ask` and MCP share them. No formulas or time series | Computed through functions and Workshop. A separate governed metric layer is not documented in the pages read | **Partial** |
-| 6 | Time | Core keeps past versions of each object, but only by the time DataGram learned them. The tax pack is fully bitemporal | Edit history covers user edits only. As-of queries and valid time are not documented in the pages read | **Partial** |
+| 6 | Time | Core keeps past versions of each object by the time DataGram learned them. Files that date their rows also give what was true on any day, for values and links ([details](DATAGRAM_VALID_TIME.md)). The two cannot be combined in one question, except in the tax pack | Edit history covers user edits only. As-of queries and valid time are not documented in the pages read | **Partial** |
 | 7 | Lineage and provenance | Every value leads to a file, a row or page, a source column and a transform | Dataset, code and workflow lineage across the platform. Value-to-source-row tracing is not documented | **Matching**, on a different axis |
 | 8 | Entity resolution | Exact keys, plus suggestions from names and shared values, with reasons, that a person approves. Merges can be undone. Measured on labelled pairs: 0.93 to 1.00 precision and 0.87 to 1.00 recall ([details](DATAGRAM_DUPLICATES.md)). Not yet measured on customer data | No packaged tool found. A forum answer suggests a Levenshtein join or an LLM step | **Partial** |
 | 9 | Access control, governance | Three roles per workspace (viewer, editor, owner), separate read and propose scopes for agents, and an audit log. Owners can limit a property to editors or owners, and agents never see it ([details](DATAGRAM_PROPERTY_VISIBILITY.md)). No limits by row | Row, column and cell security, markings, roles, reviewed branches | **Partial** |
@@ -49,9 +49,9 @@ a JSON export and warns against depending on its shape.
 - **Lineage (7).** DataGram is stronger on "which row did this number come from, and who disagreed?".
   Foundry is stronger on "what breaks downstream if I change this dataset?", which DataGram cannot
   answer.
-- **Time (6).** The graph's "As of" control now rolls back titles, links, merges and their undos. It
-  still answers only "what did DataGram know then?", not "what was true then?", and objects from a
-  file deleted since cannot be brought back.
+- **Time (6).** The graph's "Known at" control rolls back titles, links, merges and their undos.
+  Objects from a file deleted since cannot be brought back. "True on" answers what was true on a day,
+  but only from files that date their rows.
 - **Agents (11).** Approving an agent's proposal used to change nothing. It now applies the change
   and records how to undo it.
 - **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV of orders that
@@ -106,7 +106,7 @@ estimates for one developer.
 |---|---|---|---|---|
 | 1 | **Action types, starting with applying approved proposals** (built) | 3, 11 | A table of declared actions with typed parameters (JSON Schema), required role, checks and an undo. Move the fixed edits onto it, so the web app, API and MCP share one path. An approved proposal then runs its action | 1–2 weeks |
 | 2 | **Outbound write-back** (built) | 3 | Signed webhooks with an outbox table, retries and idempotency keys, always after human approval. The first use is a CashFlow follow-up that a person edits and sends | 1 week |
-| 3 | **Honest "as of" (built), then valid time** | 6 | Rebuild the as-of view from `graph_object_versions`. Then add `valid_from` and `valid_to` to assertions, reusing the tax pack's model | 1–2 weeks |
+| 3 | **Honest "as of", then valid time** (built) | 6 | Rebuild the as-of view from `graph_object_versions`. Then add `valid_from` and `valid_to` to assertions, reusing the tax pack's model | 1–2 weeks |
 | 4 | **Rules and metrics as data** (built, except that CashFlow's matching logic stays in code) | 4, 5 | Move the six CashFlow checks from Python into stored definitions, evaluated in SQL with SHACL for constraints. Named metrics use the same definitions, and `ask` and MCP read them | 2 weeks |
 | 5 | **Hosted MCP with scoped tokens** (built) | 9, 11 | HTTP transport and per-workspace tokens with a role and an expiry. Do this after item 1, so agents have something governed to call | 1 week |
 | 6 | **Measured entity resolution** (built, Splink tried and not adopted) | 8 | Label a few hundred pairs and publish precision and recall. Then try Splink (MIT licence) as an extra source of suggestions, and keep it only if it wins | 1 week |

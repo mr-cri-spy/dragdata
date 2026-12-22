@@ -28,6 +28,7 @@ from .config import Settings
 from .pipeline import ACTIVE_STATES, emit, process_job
 from .sources import pull_one
 from .storage import ObjectStore
+from .valid_time import turn_the_page
 from .webhooks import deliver_one
 
 log = logging.getLogger("datagram.worker")
@@ -50,6 +51,7 @@ class Worker:
         self.current_job: str | None = None
         self.started_at = time.time()
         self.processed = 0
+        self._next_dates = 0.0
 
     # -- lifecycle -------------------------------------------------------
     def start(self) -> None:
@@ -145,6 +147,17 @@ class Worker:
             self.processed += 1
         return job_id
 
+    def _dates(self) -> None:
+        """Rows with a start or end date change what is true without a new file, so look now and then."""
+        if time.monotonic() < self._next_dates:
+            return
+        try:
+            more = turn_the_page(self.engine)
+        except Exception:
+            log.error("dated rows error: %s", traceback.format_exc(limit=5))
+            more = None
+        self._next_dates = time.monotonic() + (0 if more else 300)
+
     def _beside(self, what: str, step: Callable[[], str | None]) -> None:
         """Repeat a step that talks to other systems on its own thread, so a slow one never holds up ingestion."""
         def loop() -> None:
@@ -170,6 +183,7 @@ class Worker:
                 log.error("worker loop error: %s", traceback.format_exc(limit=5))
                 did = None
             if not did:
+                self._dates()
                 self._wake.wait(self.poll)
                 self._wake.clear()
 

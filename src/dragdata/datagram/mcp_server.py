@@ -38,6 +38,7 @@ from . import interfaces as I
 from . import measures as M
 from . import semantic_export as SX
 from . import search as S
+from . import valid_time as V
 from .ai import ask_question
 from .config import Settings, load_settings
 from .pipeline import _h, _open_task, jsonable
@@ -74,8 +75,10 @@ TOOLS: list[dict] = [
                              "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, ["query"]),
      "annotations": _RO},
     {"name": "datagram_get_object", "title": "Get object",
-     "description": "One object with its properties, conflicts, links and the source files behind each value.",
-     "inputSchema": _schema({"object_id": _STR}, ["object_id"]), "annotations": _RO},
+     "description": "One object with its properties, conflicts, links and the source files behind each value. "
+                    "With 'on', also the values and links that were true on that day, from files that date their rows.",
+     "inputSchema": _schema({"object_id": _STR, "on": {**_STR, "pattern": r"^\d{4}-\d{2}-\d{2}$",
+                                                       "description": "A date, YYYY-MM-DD"}}, ["object_id"]), "annotations": _RO},
     {"name": "datagram_neighbors", "title": "Neighbours",
      "description": "Objects linked to an object, up to three hops.",
      "inputSchema": _schema({"object_id": _STR, "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}},
@@ -203,7 +206,12 @@ class DataGramMCP:
 
     def get_object(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            d = G.object_detail(conn, self.ws, a["object_id"], View.load(conn, self.ws))
+            view, on = View.load(conn, self.ws), a.get("on")
+            if on and V.day(on) != on:
+                raise ToolError(f"{on!r} is not a date")
+            d = G.object_detail(conn, self.ws, a["object_id"], view)
+            if d is not None and on:
+                d["on"] = (V.timeline(conn, self.ws, a["object_id"], on, view) or {}).get("on")
         if d is None:
             raise ToolError("Object not found in this workspace")
         d.pop("versions", None)

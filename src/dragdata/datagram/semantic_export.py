@@ -417,7 +417,7 @@ def okf_bundle(conn: Connection, ws: str) -> dict[str, str]:
             prof = (ds["profile"] or {}).get(name, col if isinstance(col, dict) else {})
             m = maps.get(name, {})
             mapped = m.get("kind", "")
-            if m.get("property_name") and mapped != "ignored":
+            if m.get("property_name") and mapped not in ("ignored", "period"):
                 mapped = f"{mapped}: {m['property_name']}"
             body.append(f"| {_cell(name)} | {_cell(prof.get('type'))} | {_cell(prof.get('null_rate'))} | "
                         f"{_cell(prof.get('uniqueness'))} | {_cell(', '.join(prof.get('semantic', [])))} | "

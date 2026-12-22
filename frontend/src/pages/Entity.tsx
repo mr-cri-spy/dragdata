@@ -5,6 +5,7 @@ import { post, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, SourceChip, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { PickObject, RunAction, RunHistory, type ActionType } from "../components/actions";
+import { OverTime, type Timeline } from "../components/timeline";
 import { show, stamp, when } from "../format";
 import { useSession } from "../state";
 
@@ -44,13 +45,15 @@ function EditProperty({ ws, oid, props, initial, onDone, onClose }: { ws: string
   );
 }
 
-type ETab = "properties" | "links" | "sources" | "history";
+type ETab = "properties" | "time" | "links" | "sources" | "history";
 export function EntityPage() {
   const { ws = "", oid = "" } = useParams();
   const nav = useNavigate();
   const { workspaces } = useSession();
   const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
   const state = useApi<ObjectDetail>(`/workspaces/${ws}/objects/${oid}`, [ws, oid]);
+  const time = useApi<Timeline>(`/workspaces/${ws}/objects/${oid}/timeline`, [ws, oid]);
+  const periods = time.data?.periods ?? [];
   const [tab, setTab] = useState<ETab>("properties");
   const [editing, setEditing] = useState<string | null | undefined>(undefined);
   const [merging, setMerging] = useState(false);
@@ -100,6 +103,7 @@ export function EntityPage() {
             )}
             <Tabs label="Object sections" value={tab} onChange={setTab} tabs={[
               { id: "properties", label: "Properties" },
+              ...(periods.length ? [{ id: "time" as const, label: `Over time (${periods.length})` }] : []),
               { id: "links", label: `Links (${d.links.length})` },
               { id: "sources", label: `Source files (${d.source_files.length})` },
               { id: "history", label: "History and undo" },
@@ -167,6 +171,7 @@ export function EntityPage() {
                 })}
               </div>
             )}
+            {tab === "time" && <OverTime ws={ws} oid={oid} periods={periods} />}
             {tab === "links" && (
               <div className="panel">
                 {d.links.length === 0 ? <Empty title="No links" /> : (

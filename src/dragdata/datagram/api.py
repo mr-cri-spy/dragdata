@@ -8,7 +8,7 @@ import hmac
 import io
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 import sqlalchemy as sa
@@ -23,6 +23,7 @@ from . import assistant as A
 from . import actions as AX
 from . import graphops as G
 from . import search as S
+from . import valid_time as V
 from .ai import ask_question, provider_status
 from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_verify, hash_password,
                    require_csrf, require_role, token_digest, user_from_request, verify_password)
@@ -991,6 +992,15 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(404, "Object not found")
         return d
 
+    @router.get("/workspaces/{ws}/objects/{oid}/timeline")
+    def object_timeline(ws: str, oid: str, on: date | None = None, user: dict = Depends(current_user)) -> dict:
+        """The dated rows about an object, and with ``on`` the values and links that were true that day."""
+        with engine.connect() as conn:
+            d = V.timeline(conn, ws, oid, on and on.isoformat(), View.load(conn, ws, ws_guard(conn, ws, user)))
+        if d is None:
+            raise HTTPException(404, "Object not found")
+        return d
+
     @router.get("/workspaces/{ws}/objects/{oid}/lineage")
     def object_lineage(ws: str, oid: str, property: str | None = None, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
@@ -1063,10 +1073,12 @@ def build_router(rt: Runtime) -> APIRouter:
 
     @router.get("/workspaces/{ws}/graph")
     def graph(ws: str, types: str = Query("", max_length=2000), limit: int = Query(250, ge=1, le=600),
-              as_of: datetime | None = None, user: dict = Depends(current_user)) -> dict:
+              as_of: datetime | None = None, true_on: date | None = None, user: dict = Depends(current_user)) -> dict:
+        if as_of and true_on:
+            raise HTTPException(422, "Choose either what DataGram knew at a time, or what was true on a date")
         with engine.connect() as conn:
             ws_guard(conn, ws, user)
-            return G.graph_view(conn, ws, [t for t in types.split(",") if t] or None, limit, as_of)
+            return G.graph_view(conn, ws, [t for t in types.split(",") if t] or None, limit, as_of, true_on and true_on.isoformat())
 
     @router.get("/workspaces/{ws}/graph/neighbors/{oid}")
     def graph_neighbors(ws: str, oid: str, depth: int = Query(1, ge=1, le=3), user: dict = Depends(current_user)) -> dict:

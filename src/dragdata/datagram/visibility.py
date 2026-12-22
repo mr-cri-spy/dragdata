@@ -179,7 +179,7 @@ CLEARED = {
     # These apply the View.
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
                                  "/datasets/{did}/export.csv",
-                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/reviews", "/search", "/audit",
+                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/reviews", "/search", "/audit",
                                  "/action-runs", "/measures", "/measures/suggestions", "/measures/{name}")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
                                   "/action-types/{name}/runs", "/action-runs/{rid}/undo")),

@@ -172,7 +172,7 @@ This is the semantic contract: **every value can answer "who said so, where, and
 | Clock | Core | Tax pack |
 |---|---|---|
 | System time (when DataGram learned it) | `created_at` / `updated_at` on every row; `object_versions` keeps each change with its job and reason; the graph's "as of" filter uses `created_at` | `system_recorded_at`, `superseded_at` |
-| Valid time (when it is true in the world) | **not modelled**. Date columns are ordinary properties | `valid_from`, `valid_to`, plus `tax_year` |
+| Valid time (when it is true in the world) | rows of history files have a first and last day (`DATAGRAM_VALID_TIME.md`). Other date columns are ordinary properties | `valid_from`, `valid_to`, plus `tax_year` |
 | Version selection | latest assertion wins | exactly one approved rule version, or stop for review (`docs/TEMPORAL_MODEL.md`) |
 
 **Gap:** Core is "system-time with history", not bitemporal. The tax pack is fully bitemporal. The
@@ -275,5 +275,4 @@ view, one lineage model and one review queue.
 - **Ontology** is *discovered and explained* rather than hand-built first. That is DataGram's
   difference from Foundry and Fabric IQ, which both expect a modeller.
 - The tax pack proves the formal end (OWL, SHACL, bitemporal, Foundry spec). The open work is to
-  give Core the same formal exports and the missing ontology primitives (actions, functions,
-  valid time). These are ranked in `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md`.
+  give Core the same formal exports and the missing ontology primitives, such as functions. These are ranked in `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md`.

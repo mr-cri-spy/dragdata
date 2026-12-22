@@ -23,7 +23,9 @@ from . import graphops as G
 from . import interfaces as I
 from . import measures as M
 from . import search as S
+from . import valid_time as V
 from .config import Settings
+from .profiling import parse_date, tokens
 from .visibility import View
 
 STOP = {"the", "a", "an", "of", "for", "to", "in", "on", "with", "and", "or", "is", "are", "was", "which", "what",
@@ -46,6 +48,16 @@ def _types(conn, ws):
 def _match_type(types: dict, word: str) -> dict | None:
     w = I.singular(word)
     return next((t for t in types.values() if I.singular(t["name"]) == w or t["concept"] == w), None)
+
+
+_DATE = re.compile(r"\b(?:as of|as on|as at|on|at)\s+(\d{4}-\d{2}-\d{2}|\d{1,2}[\s/-][a-z0-9]+[\s/-]\d{4}|[a-z]+ \d{1,2},? \d{4})")
+
+
+def _date_in(q: str) -> tuple[str | None, str]:
+    """The day a question asks about, and the question without it."""
+    m = _DATE.search(q)
+    day = parse_date(re.sub(r"([a-z]{3})[a-z]*", r"\1", m.group(1)).title()) if m else None  # March -> Mar
+    return (day[:10], q[:m.start()] + q[m.end():]) if m and day else (None, q)
 
 
 def ask_question(conn, ws: str, question: str, settings: Settings, allow_external: bool, view: View) -> dict:
@@ -106,6 +118,9 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
         result["answer"] = f"{len(rows)} object(s) have conflicting values from different sources." if rows else "No conflicts are recorded."
         return result
 
+    # "<property> of <term> on <date>"
+    on, ql = _date_in(ql)
+
     # "<type> of/for/linked to <term>"
     words = re.findall(r"[\w@.\-]+", ql)
     target_type = next((t for w in words if (t := _match_type(askable, w))), None)
@@ -120,7 +135,25 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
                 break
         if anchor:
             break
-    if anchor and target_type and anchor.object_type_id not in target_type["ids"]:
+    if anchor and on:
+        plan.append(f"Resolve '{anchor.title}' ({types[anchor.object_type_id]['name']})")
+        plan.append(f"Read the values and links that were true on {on}")
+        then = (V.timeline(conn, ws, anchor.id, on, view) or {})["on"]
+        said = [(k, x) for k, x in then["values"].items()
+                if x["dated"] and k != types[anchor.object_type_id]["key_property"]]
+        asked = [(k, x) for k, x in then["values"].items() if any(n in words for n in tokens(k) if n not in STOP)]
+        linked = [x for x in then["links"] if x["dated"] and x["direction"] == "out"]
+        if target_type and not asked:
+            linked = [x for x in then["links"] if x["type"] in {target_type["name"], *target_type["of"]}]
+            said = []
+        elif asked:
+            said, linked = asked, []
+        facts = [f"{' '.join(tokens(k))} {x['value']}" + ("" if x["dated"] else " (from a source that gives no dates)") for k, x in said]
+        facts += [f"{x['type']} {x['title']}" + ("" if x["dated"] else " (from a source that gives no dates)") for x in linked[:15]]
+        result["nodes"] = [G.node_view(anchor, types)]
+        result["answer"] = f"On {on}, {anchor.title}: {', '.join(facts)}." if facts else \
+            f"Nothing in the files says what was true of {anchor.title} on {on}."
+    elif anchor and target_type and anchor.object_type_id not in target_type["ids"]:
         plan.append(f"Resolve '{anchor.title}' ({types[anchor.object_type_id]['name']})")
         plan.append(f"Traverse links up to 2 steps and keep {target_type['name']} objects")
         nb = G.neighbors(conn, ws, anchor.id, depth=2)
