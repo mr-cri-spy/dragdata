@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .cashflow_bank import as_receipts, not_in_bank
+from .cashflow_bank import as_receipts, looks_like_tds, not_in_bank
 from .cashflow_settings import Checks
 from .profiling import parse_date, parse_number
 
@@ -257,11 +257,15 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
                 for payment in linked_receipts
             )
             payment_basis = "the larger of invoice-reported paid amount and linked receipt allocations (not their sum)"
+            tds = looks_like_tds(amount, balance)
             add_case(
                 "short_payment",
                 f"Short payment · {number}",
                 customer, number, order_ref, balance, _age(due, as_of), evidence,
-                f"₹{paid:,.0f} is recorded against ₹{amount:,.0f} using {payment_basis}; ₹{balance:,.0f} remains open.",
+                f"₹{paid:,.0f} is recorded against ₹{amount:,.0f} using {payment_basis}; ₹{balance:,.0f} remains open."
+                + (f" The open amount equals {tds}." if tds else ""),
+                "Ask for the TDS certificate or find the deduction in your tax credit statement. Once it is there, book it as tax paid and do not chase the customer for it."
+                if tds else
                 "Match the remittance advice and deductions, then route any unsupported short-pay reason to the account owner.",
                 [str(invoice.get("external_id"))],
             )
