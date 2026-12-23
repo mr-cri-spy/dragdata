@@ -55,6 +55,7 @@ class Seeded(Client):
         """GET every workspace route with every real id. Returns {url: (status, text)}."""
         ids = {"fid": [f["id"] for f in self.get("files")["items"]],
                "did": [d["id"] for d in self.get("datasets")["items"]],
+               "tid": [t["id"] for t in self.get("ontology")["object_types"]],
                "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"], "sid": [self.source],
                "case_id": [c["id"] for c in self.get("cashflow/exceptions")["items"]]}
         out = {}
@@ -178,7 +179,7 @@ def test_agents_see_what_a_viewer_sees(s):
             "datagram_neighbors": {"object_id": c1}, "datagram_path": {"source_id": c1, "target_id": s.ids["C3"]},
             "datagram_ask": {"question": "highest credit limit"}, "datagram_measures": {"name": "top_limit"},
             "datagram_reviews": {"status": "all"}, "datagram_ontology": {}, "datagram_export_ontology": {"format": "okf"},
-            "datagram_actions": {}}
+            "datagram_actions": {}, "datagram_usage": {"type": "Customer"}}
     assert args.keys() == {t["name"] for t in TOOLS if t["annotations"]["readOnlyHint"]}
     for tool, a in args.items():
         out = call(tool, **a)

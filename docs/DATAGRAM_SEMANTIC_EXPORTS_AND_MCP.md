@@ -100,6 +100,7 @@ Claude Desktop / Claude Code configuration (`mcpServers` entry):
 | `datagram_propose_change` | **proposes only**: opens an `agent_proposal` review task and writes an audit event |
 | `datagram_measures` | the workspace's metrics and rules with current results, and the objects behind one of them |
 | `datagram_actions` | lists the workspace's defined actions with their input schemas and checks |
+| `datagram_usage` | what feeds a type or property, and which metrics, rules, actions and interfaces use it |
 | `datagram_submit_action` | **submits only**: validates the inputs and checks, then waits for a person to approve |
 
 **Safety model.**
@@ -130,7 +131,7 @@ It offers the same tools as the local server. Code: `src/dragdata/datagram/agent
 | Rule | How it works |
 |---|---|
 | One workspace | The token decides the workspace. Nothing in the request can name another one |
-| Two scopes | `read` opens the eleven read tools. `propose` adds `datagram_propose_change` and `datagram_submit_action`. No scope can change the graph |
+| Two scopes | `read` opens the twelve read tools. `propose` adds `datagram_propose_change` and `datagram_submit_action`. No scope can change the graph |
 | Expiry | Required, from 1 to 365 days, 30 by default |
 | Revoking | Works on the next request. A token also stops when the owner who made it leaves, is deactivated or is no longer an owner |
 | Storage | Only a SHA-256 digest and the last four characters. The token is shown once |

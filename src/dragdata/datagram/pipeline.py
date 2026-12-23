@@ -559,6 +559,17 @@ def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
     return set(touched)
 
 
+def remove_file(conn: Connection, ws: str, file_id: str, reason: str) -> set[str]:
+    """Delete what was read from a file and work out the graph again without it. The stored bytes are the caller's."""
+    touched = withdraw_file(conn, ws, file_id)
+    conn.execute(T.assertions.delete().where(T.assertions.c.file_id == file_id))
+    conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == file_id))
+    conn.execute(T.records.delete().where(T.records.c.file_id == file_id))
+    conn.execute(T.files.update().where(T.files.c.id == file_id).values(deleted_at=T.now(), status="DELETED"))
+    recompute_objects(conn, ws, touched, None, reason, touched)
+    return touched
+
+
 def _retire(conn: Connection, ws: str, ids: set[str]) -> None:
     """Hide objects that no source holds any more. Their history stays, and a new source brings them back."""
     chunks = [sorted(ids)[i:i + 500] for i in range(0, len(ids), 500)]

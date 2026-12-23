@@ -12,7 +12,7 @@ from dragdata.datagram import db as T
 
 from .test_actions import Client
 
-ALL_TOOLS, WRITES = 13, {"datagram_propose_change", "datagram_submit_action"}
+ALL_TOOLS, WRITES = 14, {"datagram_propose_change", "datagram_submit_action"}
 
 
 @pytest.fixture

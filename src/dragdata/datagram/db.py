@@ -571,6 +571,8 @@ sa.Index("ix_cashflow_records_type", cashflow_records.c.workspace_id, cashflow_r
 
 sa.Index("ix_records_ds_row", records.c.dataset_id, records.c.row_number)
 sa.Index("ix_assert_obj_prop", assertions.c.object_id, assertions.c.property)
+# Deleting a row looks for the values read from it. Without this, deleting a file took 27 s for 12,000 rows.
+assert_record = sa.Index("ix_assert_record", assertions.c.record_id)
 sa.Index("ix_objects_title", objects.c.workspace_id, objects.c.title)
 sa.Index("ix_events_ws_id", job_events.c.workspace_id, job_events.c.id)
 
@@ -599,8 +601,9 @@ def make_engine(url: str) -> Engine:
 
 
 def migrate(engine: Engine) -> None:
-    """Create tables that do not exist and record the schema version (idempotent)."""
+    """Create tables (and one index) that do not exist and record the schema version (idempotent)."""
     metadata.create_all(engine)
+    assert_record.create(engine, checkfirst=True)  # added later, and create_all leaves existing tables alone
     with engine.begin() as conn:
         have = conn.execute(sa.select(schema_migrations.c.version)).scalars().all()
         if SCHEMA_VERSION not in have:

@@ -22,6 +22,7 @@ from . import db as T
 from . import assistant as A
 from . import actions as AX
 from . import graphops as G
+from . import impact
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -30,7 +31,7 @@ from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_v
 from .extract import FORMATS, detect_format
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
-from .pipeline import ACTIVE_STATES, TERMINAL, emit, jsonable, recompute_objects, withdraw_file
+from .pipeline import ACTIVE_STATES, TERMINAL, emit, jsonable, recompute_objects, remove_file
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
 from .visibility import HIDDEN, View, guard
@@ -642,15 +643,21 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
             f = _file(conn, ws, fid)
-            touched = withdraw_file(conn, ws, fid)
-            conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
-            conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
-            conn.execute(T.records.delete().where(T.records.c.file_id == fid))
-            conn.execute(T.files.update().where(T.files.c.id == fid).values(deleted_at=T.now(), status="DELETED"))
-            recompute_objects(conn, ws, touched, None, f"file {f.filename} deleted", touched)
+            touched = remove_file(conn, ws, fid, f"file {f.filename} deleted")
             audit(conn, ws, user, "file.deleted", fid, {"objects_affected": len(touched)})
         store.delete(f.storage_key)
         return {"ok": True, "objects_affected": len(touched)}
+
+    @router.get("/workspaces/{ws}/files/{fid}/impact")
+    def file_impact(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+        """What deleting the file would change. For owners, who alone can delete it."""
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user, "owner")
+            _file(conn, ws, fid)
+        try:
+            return jsonable(impact.without_file(engine, ws, fid))
+        except impact.Busy as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @router.get("/workspaces/{ws}/files")
     def list_files(ws: str, batch_id: str | None = None, user: dict = Depends(current_user)) -> dict:
@@ -910,6 +917,16 @@ def build_router(rt: Runtime) -> APIRouter:
                     recompute_objects(conn, ws, ids, None, "title property changed")
             audit(conn, ws, user, "ontology.type_updated", tid, values)
         return {"ok": True}
+
+    @router.get("/workspaces/{ws}/ontology/types/{tid}/usage")
+    def type_usage(ws: str, tid: str, user: dict = Depends(current_user)) -> dict:
+        """What feeds each property of a type, and what would notice if it changed."""
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            found = impact.usage(conn, ws, tid)
+        if found is None:
+            raise HTTPException(404, "Object type not found")
+        return found
 
     @router.put("/workspaces/{ws}/ontology/types/{tid}/visibility")
     def set_visibility(ws: str, tid: str, body: VisibilityBody, user: dict = Depends(current_user)) -> dict:
