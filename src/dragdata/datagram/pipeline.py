@@ -24,7 +24,7 @@ from . import EXTRACTION_VERSION
 from . import db as T
 from . import knowledge, link_history
 from . import valid_time as V
-from .discovery import TablePlan, plan_table, property_name
+from .discovery import TablePlan, is_own_key, plan_table, property_name
 from .renames import current_names
 from .duplicates import Matcher
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
@@ -628,6 +628,7 @@ def remove_file(conn: Connection, ws: str, file_id: str, reason: str) -> set[str
     conn.execute(T.records.delete().where(T.records.c.file_id == file_id))
     conn.execute(T.files.update().where(T.files.c.id == file_id).values(deleted_at=T.now(), status="DELETED"))
     recompute_objects(conn, ws, touched, None, reason, touched)
+    tell_again(conn, ws)
     return touched
 
 
@@ -840,42 +841,65 @@ def _profiles(table: Table) -> dict[str, dict]:
     return {c: profile_column(c, [r.get(c) for r in table.rows]) for c in table.columns}
 
 
-def _tables_like(conn: Connection, ws: str, t: Table) -> list[tuple[Any, set[str]]]:
-    """Earlier tables of the same kind with the same columns, latest first, and what their columns were read as."""
+def _read_as(r: Any) -> str:
+    """What the file calls a table, whatever name the owner gave the dataset."""
+    stem = r.filename.rsplit(".", 1)[0]
+    return r.name if not r.dataset_name else stem if r.name == r.dataset_name else f"{stem} / {r.source_part}"
+
+
+def _tables_like(conn: Connection, ws: str, name: str, columns: set[str]) -> list[tuple[Any, str | None]]:
+    """Earlier tables of the same kind with the same columns, latest first, each with the column that was its key."""
     d, f, m = T.datasets.c, T.files.c, T.mappings.c
-    rows = conn.execute(sa.select(d.id, d.name, d.file_id, d.columns, f.filename, f.status).join(
+    rows = conn.execute(sa.select(d.id, d.name, d.source_part, d.file_id, d.columns, f.filename, f.status, f.dataset_name).join(
         T.files, f.id == d.file_id).where(d.workspace_id == ws, d.kind == "table", f.deleted_at.is_(None)).order_by(
         d.created_at.desc(), d.id)).all()
-    alike = [r for r in rows if {c["name"] for c in r.columns} == set(t.columns) and table_concept(r.name) == table_concept(t.name)][:50]
-    kinds: dict[str, set[str]] = defaultdict(set)
-    for r in conn.execute(sa.select(m.dataset_id, m.kind).where(m.dataset_id.in_([a.id for a in alike]))):
-        kinds[r.dataset_id].add(r.kind)
-    return [(r, kinds[r.id]) for r in alike if kinds[r.id]]
+    alike = [r for r in rows if {c["name"] for c in r.columns} == columns and table_concept(_read_as(r)) == table_concept(name)]
+    keys: dict[str, str | None] = {}
+    for i in range(0, len(alike), 500):
+        for ds_id, kind, column in conn.execute(sa.select(m.dataset_id, m.kind, m.source_column).where(
+                m.dataset_id.in_([a.id for a in alike[i:i + 500]]))):
+            keys[ds_id] = column if kind == "key" else keys.get(ds_id)
+    return [(r, keys[r.id]) for r in alike if r.id in keys]
 
 
-def _repeats_before(conn: Connection, ws: str, t: Table) -> dict[str, str]:
-    """Columns that repeat in an earlier table like this one whose rows had no key, each with that table's name."""
-    names = {r.id: r.name for r, kinds in _tables_like(conn, ws, t) if "key" not in kinds}
-    profiles = {r.id: r.profile for r in conn.execute(sa.select(T.datasets.c.id, T.datasets.c.profile).where(
-        T.datasets.c.id.in_(list(names))))}
-    out: dict[str, str] = {}
-    for i, name in names.items():
-        for c, p in (profiles[i] or {}).items():
-            if p.get("count", 0) > p.get("nulls", 0) and p.get("uniqueness", 1) < 0.98:
-                out.setdefault(c, name)
+def _repeats(p: dict) -> bool:
+    return p.get("count", 0) > p.get("nulls", 0) and p.get("uniqueness", 1) < 0.98
+
+
+def _repeats_before(conn: Connection, ws: str, t: Table) -> set[str]:
+    """Columns that repeat in an earlier table like this one whose rows had no key."""
+    ids = [r.id for r, key in _tables_like(conn, ws, t.name, set(t.columns)) if key is None]
+    out: set[str] = set()
+    for i in range(0, len(ids), 100):
+        for profile in conn.execute(sa.select(T.datasets.c.profile).where(T.datasets.c.id.in_(ids[i:i + 100]))).scalars():
+            out.update(c for c, p in (profile or {}).items() if _repeats(p))
     return out
 
 
-def _read_with_a_key(conn: Connection, ws: str, t: Table, file_id: str) -> list[dict]:
+def _read_with_a_key(conn: Connection, ws: str, name: str, profile: dict[str, dict], file_id: str) -> list[dict]:
     """This table has no key. Say so if an earlier one like it was read by a key that was only unique by chance."""
-    was = sorted({r.filename for r, kinds in _tables_like(conn, ws, t)
-                  if "key" in kinds and r.file_id != file_id and r.status not in ("SUPERSEDED", "DUPLICATE")})
+    was = sorted({r.filename for r, key in _tables_like(conn, ws, name, set(profile))
+                  if key and _repeats(profile[key]) and not is_own_key(key, name)
+                  and r.file_id != file_id and r.status not in ("SUPERSEDED", "DUPLICATE")})
     if not was:
         return []
     more = f" and {len(was) - 1} more" if len(was) > 1 else ""
     return [{"severity": "warning", "column": None, "code": "READ_DIFFERENTLY",
              "message": f"'{was[0]}'{more} has the same columns, but was read with a key that repeats here. "
                         "Reprocess it on the Uploads page, and both are read the same way"}]
+
+
+def tell_again(conn: Connection, ws: str) -> None:
+    """A file was read again or deleted. Take back what that puts right in the findings of other tables."""
+    d, f = T.datasets.c, T.files.c
+    for r in conn.execute(sa.select(d.id, d.name, d.file_id, d.source_part, d.quality, f.filename, f.dataset_name).join(
+            T.files, f.id == d.file_id).where(d.workspace_id == ws, f.deleted_at.is_(None))).all():
+        if any(q["code"] == "READ_DIFFERENTLY" for q in r.quality or []):
+            profile = conn.execute(sa.select(d.profile).where(d.id == r.id)).scalar_one()
+            now = [q for q in r.quality if q["code"] != "READ_DIFFERENTLY"] + _read_with_a_key(
+                conn, ws, _read_as(r), profile, r.file_id)
+            if now != r.quality:
+                conn.execute(T.datasets.update().where(d.id == r.id).values(quality=now))
 
 
 def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: list[dict[str, dict]]) -> list[TablePlan]:
@@ -917,7 +941,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
             quality += [{"severity": "info", "column": None, "code": "EXTRACTION_NOTE", "message": n}
                         for n in t.notes]
         if not plan.key_column:
-            quality += _read_with_a_key(conn, ws, t, fid)
+            quality += _read_with_a_key(conn, ws, t.name, prof, fid)
         prev = old_by_part.get(t.part or t.name)
         ds_name = t.name if not file_row.dataset_name else (
             file_row.dataset_name if len(extraction.tables) == 1 else f"{file_row.dataset_name} / {t.part or t.name}")
@@ -942,6 +966,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
                 file_id=fid, created_at=T.now()))
         dataset_ids.append(ds_id)
         ingest_table(w, t, prof, plan, ds_id)
+    tell_again(conn, ws)
     doc_oid = None
     if extraction.blocks or file_row.format in ("pdf", "docx", "txt", "md"):
         doc_oid = ingest_document(w, extraction, file_row)

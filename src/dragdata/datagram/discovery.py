@@ -88,10 +88,16 @@ def _history_key(id_cols: list[str], unique: list[str], concept: str, existing: 
         next((c for c in able if id_concept(c) in existing), None) or next(iter(able), None)
 
 
+def is_own_key(column: str, table_name: str) -> bool:
+    """customer_id in a table of customers: the key by its name, also where it repeats in another file."""
+    concept = table_concept(table_name)
+    return is_id_like(column) and (id_concept(column) or concept) == concept
+
+
 def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
                existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None,
-               repeats: dict[str, str] | None = None) -> TablePlan:
-    """``repeats`` names the columns that repeat in an earlier table with the same columns, each with that table's name."""
+               repeats: set[str] | None = None) -> TablePlan:
+    """``repeats`` names the columns that repeat in an earlier table with the same columns."""
     tconcept = table_concept(table_name)
     id_cols = [c for c in columns if is_id_like(c)]
     complete_unique = [c for c in id_cols
@@ -101,7 +107,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     def concept_of(col: str) -> str:
         return id_concept(col) or tconcept
 
-    by_chance = {c: t for c, t in (repeats or {}).items() if not (is_id_like(c) and concept_of(c) == tconcept)}
+    by_chance = {c for c in repeats or () if not is_own_key(c, table_name)}
     chance = next((c for c in columns if c in by_chance and (c in complete_unique or c == columns[0])
                    and profiles[c]["uniqueness"] == 1.0), None)
     complete_unique = [c for c in complete_unique if c not in by_chance]
@@ -134,8 +140,9 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     if not key:
         why = "no complete, unique identifier: each row becomes its own object identified by its content"
         if chance:
-            why = (f"'{chance}' is unique here but repeats in '{by_chance[chance]}', which has the same columns, so it is "
-                   "not the key: each row becomes its own object identified by its content")
+            # Neither is named: everyone in the workspace reads this, and the column may be hidden from some.
+            why = ("a column that is unique here repeats in an earlier table with the same columns, so it is not the "
+                   "key: each row becomes its own object identified by its content")
 
     mappings: list[ColumnMapping] = []
     link_cols: dict[str, str] = {}
