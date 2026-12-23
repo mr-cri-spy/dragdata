@@ -1,0 +1,175 @@
+"""Actions that create a record: a follow-up on a customer, a credit note on an invoice.
+
+A new record belongs to the object the action was run on and is linked to it. It holds only what the
+person or agent filled in, with the same kind of evidence as an edit made by hand, so a file loaded later
+that has the same identity adds to it. Undoing the run hides it again, unless something else has used it since.
+"""
+from __future__ import annotations
+
+import secrets
+from typing import TYPE_CHECKING, Any
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+from . import db as T
+from . import graphops as G
+from .actions import ActionDefinition, ActionError, CreateEdit, add_properties, connect
+from .discovery import property_name
+from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, recompute_objects, type_id_for
+from .profiling import normalize_key, singular, tokens
+from .renames import FIXED
+
+if TYPE_CHECKING:
+    from .interfaces import Target
+
+_LETTERS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # none that look alike
+
+
+# --------------------------------------------------------------------------- saving the definition
+def resolve(conn: Connection, ws: str, about: Target, d: ActionDefinition, e: CreateEdit, user: dict) -> CreateEdit:
+    """``e`` naming the stored type and link of the records it creates. Both are added if they are new."""
+    if about.is_interface:
+        raise ActionError(f"{about.name} covers several types, which have different links. "
+                          "To create records too, make the action for one type")
+    kinds = {p.name: p.type for p in d.parameters}
+    type_id = e.object_type_id
+    if e.new_type:
+        concept = singular(" ".join(tokens(e.new_type)))
+        type_id = type_id_for(ws, concept)
+        if type_id not in G._type_map(conn, ws):
+            # Called by the first text a person fills in, such as the subject. Without one it is called by its number.
+            title = next((v.property for v in e.values if v.parameter and kinds[v.parameter] == "text"), None)
+            key = property_name(f"{concept} id")
+            if e.key is None and any(v.property.casefold() == key.casefold() for v in e.values):
+                raise ActionError(f"{key} is the number DataGram gives each new record. Choose another name")
+            ensure_object_type(conn, ws, concept, key_property=key, title_property=title, origin="action",
+                               status="approved", description=f"Created by the action {d.title}",
+                               properties=[{"name": key, "type": "text", "sources": [f"action {d.name}"]}])
+    t = G._type_map(conn, ws).get(type_id or "")
+    if t is None:
+        raise ActionError("The type of record to create was not found", 404)
+    if t["origin"] in FIXED:
+        raise ActionError(f"DataGram fills in {t['name']} itself, so an action cannot create one")
+    if not t["key_property"]:
+        raise ActionError(f"Nothing identifies a {t['name']}, so an action cannot create one")
+    if any(v.property == t["key_property"] for v in e.values):
+        raise ActionError(f"{t['key_property']} identifies each {t['name']}. Say which input holds it as the key instead")
+    add_properties(conn, ws, t["id"], d.name, e.values, d.parameters, user)
+    direction = e.direction or "in"
+    if e.link_type_id:
+        lt = G._link_type_map(conn, ws).get(e.link_type_id)
+        ends = lt and (lt["source_type_id"], lt["target_type_id"])
+        if lt is None or lt["status"] == "rejected" or ends not in ((about.id, t["id"]), (t["id"], about.id)):
+            raise ActionError(f"No such link joins {about.name} and {t['name']}")
+        if about.id != t["id"]:
+            direction = "out" if ends[0] == about.id else "in"
+            if e.direction not in (None, direction):
+                raise ActionError(f"“{lt['name']}” does not run in that direction from {about.name}")
+        elif e.direction is None:
+            raise ActionError(f"“{lt['name']}” joins two of the same type, so say the direction: out or in")
+        link = e.link_type_id
+    else:
+        name = e.link_name or f"{t['name']} → {about.name}"
+        source, target = (about.id, t["id"]) if direction == "out" else (t["id"], about.id)
+        link = ensure_link_type(conn, ws, source, target, f"manual:{name}"[:120], name, f"Created by the action {d.title}",
+                                status="approved")
+        if G._link_type_map(conn, ws)[link]["status"] == "rejected":
+            raise ActionError(f"The link “{name}” was rejected. Choose another name")
+    return e.model_copy(update={"object_type_id": t["id"], "new_type": None, "link_type_id": link, "link_name": None,
+                                "direction": direction})
+
+
+# --------------------------------------------------------------------------- running it
+def lock_types(conn: Connection, d: ActionDefinition) -> None:
+    """Take turns with files that load the same types, so that both cannot create one record at once.
+
+    Before any object is locked, which is the order a file uses too."""
+    ids = sorted({e.object_type_id for e in d.edits if isinstance(e, CreateEdit) and e.object_type_id})
+    if ids:
+        ot = T.object_types.c
+        conn.execute(sa.select(ot.id).where(ot.id.in_(ids)).order_by(ot.id).with_for_update(key_share=True)).all()
+
+
+def _same(conn: Connection, ws: str, t: dict, key: str) -> sa.Row | None:
+    """The stored record with this identity. One that is hidden can be created again; any other cannot."""
+    o = T.objects.c
+    row = conn.execute(sa.select(T.objects).where(
+        o.workspace_id == ws, o.object_type_id == t["id"], o.key_value == key).with_for_update()).first()
+    if row is not None and row.status != "retired":
+        raise ActionError(f"{t['name']} {key} already exists", 409)
+    return row
+
+
+def _given_key(t: dict, given: Any) -> str:
+    key = normalize_key(given)
+    if key is None or len(key) > 300:
+        raise ActionError(f"{t['key_property']} must be a name or number of at most 300 characters")
+    return key
+
+
+def check(conn: Connection, ws: str, d: ActionDefinition, params: dict) -> None:
+    """Refuse a record that already exists while the person or agent can still correct it."""
+    types = G._type_map(conn, ws)
+    for e in d.edits:
+        if isinstance(e, CreateEdit) and e.key and e.key in params:
+            t = types[e.object_type_id or ""]
+            _same(conn, ws, t, _given_key(t, params[e.key]))
+
+
+def names(conn: Connection, ws: str, d: ActionDefinition) -> list[str]:
+    """The type of each record it creates, for the person who approves."""
+    types = G._type_map(conn, ws)
+    return [types[e.object_type_id or ""]["name"] for e in d.edits if isinstance(e, CreateEdit)]
+
+
+def create(conn: Connection, ws: str, e: CreateEdit, about_id: str, given: Any, values: dict[str, Any], actor: str,
+           note: str) -> dict:
+    """Create one record and link it to ``about_id``. ``given`` is its identity, or None to number it here."""
+    t = G._type_map(conn, ws)[e.object_type_id or ""]
+    if given is None:
+        given = "".join(w[0] for w in tokens(t["name"])).upper()[:4] + "-" + "".join(secrets.choice(_LETTERS) for _ in range(8))
+    given = str(given).strip()
+    key, now = _given_key(t, given), T.now()
+    old = _same(conn, ws, t, key)
+    oid = old.id if old else object_id_for(ws, t["id"], key)
+    if old is None:
+        conn.execute(T.objects.insert().values(
+            id=oid, workspace_id=ws, object_type_id=t["id"], key_value=key, title=given[:400], properties={}, conflicts=[],
+            status="active", version=0, source_count=0, is_stub=False, created_at=now, updated_at=now))
+    else:
+        conn.execute(T.objects.update().where(T.objects.c.id == oid).values(title=given[:400], is_stub=False))
+        if old.is_stub:
+            conn.execute(T.object_described.insert().values(id=T.new_id("od"), object_id=oid, since=now))
+    facts = {t["key_property"]: given, **values}
+    rows = [{"id": T.new_id("as"), "workspace_id": ws, "object_id": oid, "original_object_id": oid, "property": p,
+             "value": jsonable(v), "record_id": None, "file_id": None, "source_column": None, "transform": "manual_edit",
+             "location": {"actor": actor, "note": note}, "active": True, "created_at": now} for p, v in facts.items()]
+    conn.execute(T.assertions.insert(), rows)
+    recompute_objects(conn, ws, {oid}, None, f"created by {actor}")
+    source, target = (about_id, oid) if e.direction == "out" else (oid, about_id)
+    link = connect(conn, ws, e.link_type_id or "", source, target, actor)
+    title = conn.execute(sa.select(T.objects.c.title).where(T.objects.c.id == oid)).scalar_one()
+    return {"op": "create_object", "object_id": oid, "object_type_id": t["id"], "type": t["name"], "key": key, "title": title,
+            "values": [{"property": p, "value": jsonable(v)} for p, v in facts.items()],
+            "assertion_ids": [r["id"] for r in rows], "link_id": link}
+
+
+def undo(conn: Connection, ws: str, effect: dict, actor: str) -> None:
+    """Hide a created record again. Refuses once anything else has added to it or is linked to it."""
+    oid, mine = effect["object_id"], set(effect["assertion_ids"])
+    a, lk = T.assertions, T.links
+    obj = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid)
+                       .with_for_update()).first()
+    if obj is None or obj.status != "active":
+        raise ActionError(f"{effect['title']}, which this created, was merged or removed since. Undo that first", 409)
+    held = set(conn.execute(sa.select(a.c.id).where(a.c.object_id == oid, a.c.active.is_(True))).scalars())
+    if held != mine:
+        raise ActionError(f"{obj.title}, which this created, was changed since. Undo that change first", 409)
+    if conn.execute(sa.select(lk.c.id).where(sa.or_(lk.c.source_id == oid, lk.c.target_id == oid), lk.c.status == "active",
+                                             lk.c.id != effect["link_id"]).limit(1)).first():
+        raise ActionError(f"Other records were linked to {obj.title}, which this created. Remove those links first", 409)
+    conn.execute(a.update().where(a.c.object_id == oid, a.c.id.in_(mine)).values(active=False))
+    conn.execute(lk.update().where(lk.c.workspace_id == ws, lk.c.id == effect["link_id"]).values(
+        status="removed", updated_at=T.now()))
+    recompute_objects(conn, ws, {oid}, None, f"undone by {actor}", {oid})

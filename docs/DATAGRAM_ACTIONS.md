@@ -11,7 +11,7 @@ checks and history.
 | Object type | The kind of object the action changes, or an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party` to cover several |
 | Parameters | The inputs: text, number, date, yes/no, choice, or another object |
 | Checks | Conditions on a property or an input, each with the message to show when it fails |
-| Edits | Set a property (from an input, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), or add a link |
+| Edits | Set a property (from an input, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, or [create a record](#creating-a-record) |
 | Role | Who may run and approve it: editors, or owners only |
 | Approval | Whether a person's request waits for someone else. A request from an agent or from a [rule](DATAGRAM_AUTOMATIONS.md) always waits |
 
@@ -60,7 +60,32 @@ each of that customer's open invoices on hold:
   history, undo and repeated requests, even if the action was redefined since.
 - If two people change the same records at the same moment, one may be told to try again.
 
-Before going back to a version of DataGram without linked edits, undo or keep a copy of the runs that
+## Creating a record
+
+An action can also create a record that is linked to its object, such as a follow-up on a customer or
+an invoice typed in by hand:
+
+```json
+{"op": "create_object", "new_type": "Follow up", "link_name": "about",
+ "values": [{"property": "subject", "parameter": "subject"}, {"property": "status", "value": "open"}]}
+```
+
+- Name a stored type with `object_type_id`, or a new kind of record with `new_type`. DataGram adds the
+  new type, its properties and its link when the action is saved. Saving again reuses them.
+- `link_type_id` picks a stored link. Without it, DataGram makes one, named by `link_name` if given.
+- `key` names the input that identifies the record, such as the invoice number. If there is none, or
+  it is left blank, DataGram gives a number such as `FU-Y9M33SY2`.
+- A number that is already in use is refused, both when asked and when approved. Nothing is overwritten.
+- Every value keeps who entered it and why. A file loaded later with the same number adds to the
+  record, and a different value is shown as a conflict.
+- Undo hides the record and its link. It is refused once anything else has changed the record, linked
+  to it or merged it. After an undo, the same number can be used again.
+- Requests from an agent or a rule wait for a person, who sees the new record before it exists.
+- An action on an interface cannot do this. Nor can it create the CashFlow, tax and document types,
+  which DataGram fills in itself.
+- A person who cannot see one of the properties it fills in cannot run it or see its history.
+
+Before going back to a version of DataGram without linked edits or created records, undo or keep a copy of the runs that
 used them and retire those actions. An older version can neither run them nor check who may see their
 linked values.
 
@@ -128,11 +153,12 @@ applied or undone. A request that is waiting or rejected sends nothing. A third 
 }
 ```
 
-A change to a linked record also carries its own `object`, with the id, type, key and title.
+A change to a linked record also carries its own `object`, with the id, type, key and title. So does
+`create_object`, which lists the new record's `values`. One that viewers cannot see is marked `hidden`.
 
 ## Limits today
 
-- An action changes one object, its links and the records directly linked to it. It cannot create or merge objects.
+- An action changes one object, its links and the records directly linked to it. It can create records linked to that object. It cannot merge objects.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this
   history and send no webhook.

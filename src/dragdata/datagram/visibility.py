@@ -89,10 +89,11 @@ class View:
         # be older than these lists and hold only what the rule read, so until it is applied the action counts too.
         if any("reads" in e for e in run.get("effects") or []) or (run.get("via") != "rule" and run.get("reads")):
             definition = None
-        # An edit that names its own type changes linked records, which can hide other properties.
+        # An edit that names its own type changes or creates other records, which can hide other properties.
         for e in (*(run.get("effects") or []), *(run.get("edits") or []), *((definition or {}).get("edits") or [])):
-            if e.get("object_type_id") and (self.hides(e["object_type_id"], e.get("property")) or
-                                            self.hides(e["object_type_id"], (e.get("only_if") or {}).get("property"))):
+            if e.get("object_type_id") and any(self.hides(e["object_type_id"], p) for p in (
+                    e.get("property"), (e.get("only_if") or {}).get("property"),
+                    *(v["property"] for v in e.get("values") or []))):
                 return False
         gone = self.hidden.get(type_id or "")
         if not gone:
