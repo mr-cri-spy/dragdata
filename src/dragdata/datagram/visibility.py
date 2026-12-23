@@ -1,6 +1,7 @@
 """Who may see a property.
 
-An owner can limit a property, such as a phone number or a salary, to editors or to owners. A
+An owner can limit a property, such as a phone number or a salary, to editors or to owners, or put a security label on
+it that only some people hold (``labels.py``). A
 ``View`` is what one reader may see, and everything that returns object data goes through it.
 Agents, external AI and webhooks always get the viewer's view, whoever set them up.
 
@@ -17,6 +18,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
+from . import labels
 from .auth import ROLES, membership, user_from_request
 from .duplicates import words
 from .row_limits import CLOSED, OPEN, Rows
@@ -38,13 +40,16 @@ class View:
         return bool(self.hidden)
 
     @classmethod
-    def load(cls, conn: Connection, ws: str, role: str = "viewer") -> View:
+    def load(cls, conn: Connection, ws: str, role: str = "viewer", user_id: str | None = None) -> View:
+        """Without ``user_id`` no security label is held."""
         v = T.property_visibility.c
         hidden: dict[str, set[str]] = defaultdict(set)
         for tid, prop, visible_to in conn.execute(sa.select(v.object_type_id, v.property, v.visible_to).where(
                 v.workspace_id == ws)):
             if ROLES[visible_to] > ROLES[role]:
                 hidden[tid].add(prop)
+        for tid, prop in labels.unseen(conn, ws, user_id) if role != "owner" else ():
+            hidden[tid].add(prop)
         columns: dict[str, set[str]] = defaultdict(set)
         if hidden:
             m = T.mappings.c
@@ -196,7 +201,11 @@ def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -
         return
     conn.execute(v.insert(), [{"id": T.new_id("vis"), "workspace_id": ws, "object_type_id": type_id, "property": p,
                                "visible_to": visible_to, "created_at": T.now()} for p in names])
-    # An object without a name of its own may still carry this value as its title.
+    no_title(conn, type_id, prop)
+
+
+def no_title(conn: Connection, type_id: str, prop: str) -> None:
+    """An object without a name of its own may still carry this value as its title."""
     o = T.objects
     for r in conn.execute(sa.select(o.c.id, o.c.title, o.c.key_value, o.c.properties).where(
             o.c.object_type_id == type_id)).all():
@@ -207,6 +216,7 @@ def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -
 
 def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
     """A renamed property stays hidden under both names, because history keeps the old one."""
+    labels.renamed(conn, type_id, old, new)
     v = T.property_visibility
     row = conn.execute(sa.select(v).where(v.c.object_type_id == type_id, v.c.property == old)).mappings().first()
     if row is None or conn.execute(sa.select(v.c.id).where(v.c.object_type_id == type_id, v.c.property == new)).first():
@@ -264,7 +274,7 @@ def guard(engine: Engine):
                 raise HTTPException(403, CLOSED)
             if path in CLEARED:
                 return
-            view = View.load(conn, ws, role)
+            view = View.load(conn, ws, role, user["id"])
             if view and "/cashflow/" in route.path:
                 from .cashflow_ontology import TYPE_DEFS
                 from .pipeline import type_id_for

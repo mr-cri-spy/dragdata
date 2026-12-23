@@ -7,6 +7,8 @@ it" column. Everyone sees everything until an owner changes it.
 `PUT /api/dg/workspaces/{ws}/ontology/types/{type_id}/visibility` with
 `{"property": "phone", "visible_to": "viewer" | "editor" | "owner"}`
 
+To show a value only to some people whatever their role, use a [security label](DATAGRAM_LABELS.md).
+
 ## What a limit covers
 
 | Where | What a person below the limit gets |

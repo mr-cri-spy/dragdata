@@ -214,7 +214,7 @@ function Profiles({ profile, columns }: { profile: Record<string, Profile>; colu
               <tr key={p.name}>
                 <td style={{ fontWeight: 500 }}>{p.name}</td>
                 <td className="mono xs">{p.type}{p.currency ? ` ${p.currency}` : ""}</td>
-                <td>{p.semantic ? <Badge tone="prov">{p.semantic}</Badge> : <span className="faint">–</span>}</td>
+                <td>{p.semantic?.length ? <Badge tone="prov">{([] as string[]).concat(p.semantic).map((x) => x.replace("holds:", "")).join(", ")}</Badge> : <span className="faint">–</span>}</td>
                 <td className="num">
                   <div style={{ minWidth: 70 }}>{pct(1 - (p.null_rate ?? 0))}</div>
                   <div className="bar" style={{ marginTop: 3 }}><i style={{ width: `${(1 - (p.null_rate ?? 0)) * 100}%`, background: (p.null_rate ?? 0) > 0.2 ? "var(--warn)" : "var(--prov)" }} /></div>

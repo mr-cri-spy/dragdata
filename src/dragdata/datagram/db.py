@@ -450,6 +450,25 @@ property_visibility = sa.Table(
     _ts("created_at"),
     sa.UniqueConstraint("object_type_id", "property", name="uq_property_visibility"))
 
+# A security label, such as "Payroll". See labels.py.
+labels = sa.Table(
+    "security_labels", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("kinds", sa.JSON, nullable=False),  # kinds of content it covers by itself, also in files that come later
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_security_label_name"))
+
+label_properties = sa.Table(
+    "security_label_properties", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("property", sa.String(120), primary_key=True))
+
+label_people = sa.Table(
+    "security_label_people", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
+
 # A property worked out from others when it is read. See formulas.py.
 calculated_properties = sa.Table(
     "calculated_properties", metadata, _id(), _ws(),

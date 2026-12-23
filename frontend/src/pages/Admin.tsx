@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { KeyRound, Trash2, UserPlus } from "lucide-react";
 import { del, patch, post, put } from "../api";
+import { LabelsPanel } from "../components/labels";
 import { GroupSees, MemberSees, type Group, type Sees } from "../components/limited";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Field, Modal, Tabs, useAction, useApi } from "../components/ui";
@@ -139,6 +140,8 @@ function WorkspaceSettings({ ws }: { ws: string }) {
         {grouping && <GroupSees ws={ws} group={grouping} people={(members.data?.items ?? []).filter((m) => m.role !== "owner")} onDone={again} onClose={() => setGrouping(null)} />}
         {limiting && <MemberSees ws={ws} member={limiting} onDone={again} onClose={() => setLimiting(null)} />}
       </section>
+
+      {isOwner && <LabelsPanel key={members.data?.items.length} ws={ws} people={members.data?.items ?? []} />}
 
       {isOwner && (
         <section className="panel" style={{ borderColor: "color-mix(in srgb, var(--bad) 40%, var(--line))" }}>

@@ -1,0 +1,103 @@
+import { useState } from "react";
+import { Tag, X } from "lucide-react";
+import { del, put } from "../api";
+import { Async, Badge, Field, Modal, useAction, useApi } from "./ui";
+
+interface Covered { object_type_id: string; type: string; property: string; chosen: boolean }
+interface Label { id: string | null; name: string; kinds: string[]; covers: Covered[]; not_covered: { type: string; property: string }[]; people: string[] }
+interface Labels { items: Label[]; kinds: { kind: string; title: string }[] }
+interface Person { id: string; email: string; role: string }
+interface TypeRow { id: string; name: string; key_property: string | null; title_property: string | null; properties: { name: string }[] }
+
+/** Security labels: who may see salaries, bank accounts and the like, whatever their role. */
+export function LabelsPanel({ ws, people }: { ws: string; people: Person[] }) {
+  const state = useApi<Labels>(`/workspaces/${ws}/labels`, [ws]);
+  const [editing, setEditing] = useState<Label | null>(null);
+  const others = people.filter((p) => p.role !== "owner");
+  return (
+    <section className="panel" aria-label="Security labels">
+      <div className="panel-head"><h2 className="row"><Tag size={15} /> Security labels</h2>
+        <button className="btn sm" onClick={() => setEditing({ id: null, name: "", kinds: [], covers: [], not_covered: [], people: [] })}>New label</button>
+      </div>
+      <Async state={state}>
+        {(d) => (
+          <>
+            {d.items.length === 0 ? (
+              <p className="panel-body small muted">Put a label such as “Payroll” on salaries or bank accounts. Then only owners and the people who hold the label see those values, also in files you add later. Agents never hold one.</p>
+            ) : (
+              <div className="table-wrap"><table className="data">
+                <thead><tr><th>Label</th><th>Covers</th><th>Who holds it</th><th /></tr></thead>
+                <tbody>{d.items.map((l) => (
+                  <tr key={l.id}>
+                    <td><Badge tone="warn">{l.name}</Badge></td>
+                    <td className="small">{l.covers.length === 0 ? <span className="muted">Nothing yet</span> : <>{l.covers.slice(0, 4).map((c) => `${c.type} ${c.property}`).join(", ")}{l.covers.length > 4 && ` and ${l.covers.length - 4} more`}</>}</td>
+                    <td className="small">{l.people.length === 0 ? <span className="muted">Only owners</span> : l.people.map((p) => people.find((x) => x.id === p)?.email ?? "").join(", ")}</td>
+                    <td className="num"><button className="btn sm ghost" onClick={() => setEditing(l)} aria-label={`Change ${l.name}`}>Change</button></td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+            {editing && <Editor ws={ws} label={editing} kinds={d.kinds} people={others} onDone={state.reload} onClose={() => setEditing(null)} />}
+          </>
+        )}
+      </Async>
+    </section>
+  );
+}
+
+function Editor({ ws, label, kinds: known, people, onDone, onClose }: { ws: string; label: Label; kinds: Labels["kinds"]; people: Person[]; onDone: () => void; onClose: () => void }) {
+  const [name, setName] = useState(label.name);
+  const [kinds, setKinds] = useState(label.kinds);
+  const [props, setProps] = useState(label.covers.filter((c) => c.chosen).map((c) => ({ object_type_id: c.object_type_id, property: c.property })));
+  const [held, setHeld] = useState(label.people);
+  const types = useApi<{ object_types: TypeRow[] }>(`/workspaces/${ws}/ontology`, [ws]);
+  const { run, busy } = useAction();
+  const done = (r: unknown) => { if (r) { onDone(); onClose(); } };
+  const toggle = (list: string[], v: string, on: boolean) => on ? [...list, v] : list.filter((x) => x !== v);
+  const byItself = label.covers.filter((c) => !c.chosen);
+  const why = !name.trim() ? "Give the label a name" : !kinds.length && !props.length ? "Choose what it covers" : "";
+  const typeName = (id: string) => types.data?.object_types.find((t) => t.id === id)?.name ?? "";
+  return (
+    <Modal wide title={label.id ? `Label ${label.name}` : "New label"} onClose={onClose} footer={
+      <>
+        {why && <span className="small muted grow">{why}</span>}
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn primary" disabled={busy || !!why} onClick={() => run(() => put(`/workspaces/${ws}/labels`, { id: label.id, name, kinds, properties: props, people: held }), "Label saved").then(done)}>Save</button>
+      </>
+    }>
+      <div className="stack">
+        <Field label="Name"><input className="input" value={name} maxLength={60} placeholder="Payroll" onChange={(e) => setName(e.target.value)} /></Field>
+        <div className="stack tight">
+          <h3>Covers every column with</h3>
+          <div className="row wrap">{known.map((k) => <label key={k.kind} className="check"><input type="checkbox" checked={kinds.includes(k.kind)} onChange={(e) => setKinds(toggle(kinds, k.kind, e.target.checked))} /> {k.title}</label>)}</div>
+          <p className="small muted">Found by the column's name and by the form of its values, also in files you add later. Check the list after saving.</p>
+          {byItself.length > 0 && <p className="small">Found now: {byItself.map((c) => `${c.type} ${c.property}`).join(", ")}.</p>}
+          {label.not_covered.length > 0 && <div className="note-box">Not covered, because it names the record everywhere: {label.not_covered.map((c) => `${c.type} ${c.property}`).join(", ")}.</div>}
+        </div>
+        <div className="stack tight">
+          <h3>And these properties</h3>
+          <div className="row wrap">{props.map((p) => (
+            <Badge key={p.object_type_id + p.property}>{typeName(p.object_type_id)} {p.property} <button className="btn sm ghost icon" aria-label={`Remove ${p.property}`} onClick={() => setProps(props.filter((x) => x !== p))}><X size={11} /></button></Badge>
+          ))}</div>
+          <select className="input" style={{ maxWidth: 340 }} value="" aria-label="Add a property" onChange={(e) => { const [object_type_id, property] = e.target.value.split("|"); setProps([...props, { object_type_id, property }]); }}>
+            <option value="">Add a property</option>
+            {types.data?.object_types.map((t) => (
+              <optgroup key={t.id} label={t.name}>
+                {t.properties.filter((p) => ![t.key_property, t.title_property, "name"].includes(p.name) && !props.some((x) => x.object_type_id === t.id && x.property === p.name)).map((p) => <option key={p.name} value={`${t.id}|${p.name}`}>{p.name}</option>)}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+        <div className="stack tight">
+          <h3>Who holds it</h3>
+          {people.length === 0 && <p className="small muted">Add viewers or editors to the workspace first. Owners see everything.</p>}
+          <div className="row wrap" style={{ maxHeight: 180, overflowY: "auto" }}>
+            {people.map((p) => <label key={p.id} className="check"><input type="checkbox" checked={held.includes(p.id)} onChange={(e) => setHeld(toggle(held, p.id, e.target.checked))} /> {p.email}</label>)}
+          </div>
+          <p className="small muted">Everyone else stops seeing these values at once. Someone needs every label that a property has.</p>
+        </div>
+        {label.id && <div><button className="btn sm danger" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/labels/${label.id}`), "Label deleted").then(done)}>Delete label</button> <span className="small muted">Everyone sees again what only this label covered.</span></div>}
+      </div>
+    </Modal>
+  );
+}

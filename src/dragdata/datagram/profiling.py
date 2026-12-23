@@ -11,6 +11,8 @@ import re
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 
+from . import content
+
 NULL_MARKERS = {"", "null", "none", "nan", "n/a", "na", "-", "--", "#n/a", "nil", "undefined"}
 CURRENCY = {"$": "USD", "€": "EUR", "£": "GBP", "₹": "INR", "¥": "JPY"}
 CURRENCY_WORDS = {"rs": "INR", "inr": "INR", "usd": "USD", "eur": "EUR", "gbp": "GBP"}
@@ -317,7 +319,7 @@ def profile_column(name: str, values: list) -> dict:
         semantic.append("categorical")
     if kind == "email":
         semantic.append("contact")
-    prof["semantic"] = semantic
+    prof["semantic"] = semantic + [f"holds:{k}" for k in sorted(content.by_values(nonnull))]
     return prof
 
 
