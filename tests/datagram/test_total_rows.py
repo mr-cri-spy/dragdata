@@ -75,3 +75,37 @@ def test_the_same_in_a_workbook():
     t = extract_xlsx(out.getvalue(), "stock.xlsx", 100).tables[0]
     assert [r["item"] for r in t.rows] == ["A", "B"] and [x["row"] for x in t.locations] == [4, 5]
     assert t.notes[-1].startswith("Row 6 holds totals")
+
+
+def sheet(*rows, merge=None):
+    wb = openpyxl.Workbook()
+    for row in rows:
+        wb.active.append(row)
+    if merge:
+        wb.active.merge_cells(merge)
+    out = io.BytesIO()
+    wb.save(out)
+    return extract_xlsx(out.getvalue(), "x.xlsx", 100).tables[0]
+
+
+def test_formulas_without_a_saved_result_are_named():
+    t = sheet(["item", "qty", "amount"], ["A", 2, "=B2*5"], ["B", 3, "=B3*5"], ["Total", None, "=SUM(C2:C3)"])
+    assert [r["item"] for r in t.rows] == ["A", "B"] and any(n.startswith("3 formula cell(s) have no saved result") for n in t.notes)
+
+
+def test_words_in_a_merged_cell_stand_for_all_its_rows():
+    rows = ["region", "city", "sales"], ["North", "Delhi", 5], [None, "Agra", 6], ["South", "Kochi", 7]
+    assert [r["region"] for r in sheet(*rows, merge="A2:A3").rows] == ["North", "North", "South"]
+    assert [r["region"] for r in sheet(*rows).rows] == ["North", None, "South"]  # not merged: nothing is guessed
+
+
+def test_a_number_in_a_merged_cell_counts_once():
+    t = sheet(["city", "sales"], ["Delhi", 5], ["Agra", None], merge="B2:B3")
+    assert [r["sales"] for r in t.rows] == [5, None]
+
+
+def test_years_can_be_column_names():
+    t = sheet(["Sales by year"], ["region", 2024, 2025], ["North", 5, 6], ["South", 7, 8])
+    assert t.columns == ["region", "2024", "2025"] and len(t.rows) == 2
+    assert sheet(["Period", "Jan 2026"], ["item", "qty", "amount"], ["A", 1, 5], ["B", 1, 6]).columns == ["item", "qty", "amount"]
+    assert read("Sales by year\nregion,2024,2025\nNorth,5,6\n")[0] == ["North"]
