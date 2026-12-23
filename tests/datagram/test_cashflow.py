@@ -208,7 +208,7 @@ def test_cashflow_tabular_preview_supports_multiple_excel_sheets(dg):
 def test_cashflow_tabular_preview_rejects_unsupported_files_and_non_members(dg):
     ws = dg.workspace("File preview access")
     unsupported = dg.client.post(
-        f"/api/dg/workspaces/{ws}/cashflow/files/preview?filename=contracts.pdf",
+        f"/api/dg/workspaces/{ws}/cashflow/files/preview?filename=contracts.docx",
         content=b"not a spreadsheet",
         headers=H,
     )

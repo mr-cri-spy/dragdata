@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import io
 import re
+import time
 
 from . import MAX_TEXT_CHARS, Block, Extraction, ExtractionError, Table, check_zip_safety, unique_headers
-from .tabular import decode_text, leave_out_totals
+from ..profiling import is_null, parse_number
+from .tabular import _header_index, _names, decode_text, leave_out_totals
 
 MAX_PAGES = 500
+MAX_TABLE_SECONDS = 60  # looking for tables is much slower than reading text
+MAX_CROSSINGS = 4000  # of lines on one page: 100 rows of 40 columns. The time grows with their square
 
 
 def _paragraphs(text: str) -> list[str]:
@@ -79,8 +83,83 @@ def extract_pdf(data: bytes, filename: str, max_rows: int) -> Extraction:
         out.needs_review = "No text layer found: this looks like a scanned PDF. OCR is not configured."
     elif empty_pages:
         out.warnings.append(f"Pages without text (possibly scanned): {', '.join(map(str, empty_pages[:30]))}")
+    if len(empty_pages) < n:
+        try:
+            _pdf_tables(data, filename.rsplit(".", 1)[0], max_rows, out)
+        except Exception:
+            out.warnings.append("The tables in this PDF could not be read. Its text was")
+    out.metadata["tables"] = len(out.tables)
     out.metadata["classification"] = classify(" ".join(b.text for b in out.blocks[:50]), filename)
     return out
+
+
+def _in_one_line(text: str | None) -> str | None:
+    """A cell whose words, or whose number, were broken over several lines."""
+    joined = "".join((text or "").split())
+    return (joined if parse_number(joined) is not None else " ".join((text or "").split())) or None
+
+
+def _is_table(rows: list[list[str | None]]) -> bool:
+    """Whether a grid is a list with names above it. Boxes around an address or a form are not."""
+    if len(rows) < 2 or not _names(rows[0]) or any(is_null(c) for c in rows[0]):
+        return False
+    if len(rows[0]) == 2:  # "Invoice no | INV-7" looks like a table, so the second column has to hold only numbers
+        return len(rows) > 2 and all(r[1] is None or parse_number(r[1]) is not None for r in rows[1:])
+    return len(rows[0]) > 2 and sum(c is not None for r in rows[1:] for c in r) * 2 >= len(rows[0]) * (len(rows) - 1)
+
+
+def _pdf_tables(data: bytes, stem: str, max_rows: int, out: Extraction) -> None:
+    """Tables drawn with lines. One that goes on over several pages is one table, with or without its names repeated."""
+    import pdfplumber
+
+    began = time.monotonic()
+    found: list[tuple[Table, list, int, list[int]]] = []  # with its names as written, the page it ends on, and its edges
+    skipped = 0
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        for number, page in enumerate(pdf.pages, start=1):
+            if time.monotonic() - began > MAX_TABLE_SECONDS or sum(len(t.rows) for t, *_ in found) > max_rows:
+                out.warnings.append(f"Tables were read up to page {number - 1} only. Later pages were read as text")
+                break
+            try:
+                lines = page.edges
+                across, down = ({round(e[k]) for e in lines if e["orientation"] == o} for k, o in (("top", "h"), ("x0", "v")))
+                if len(across) * len(down) > MAX_CROSSINGS or len(lines) > 5 * MAX_CROSSINGS:
+                    skipped += 1  # a drawing
+                    continue
+                grids = page.find_tables()
+                for at, grid in enumerate(grids, start=1):
+                    rows = [(n, [_in_one_line(c) for c in r]) for n, r in enumerate(grid.extract(), start=1)]
+                    rows = [(n, r) for n, r in rows if any(r)]
+                    if not rows:
+                        continue
+                    edges = sorted({round(x) for cell in grid.cells for x in (cell[0], cell[2])})
+                    last = found[-1] if found else None
+                    if at == 1 and last and last[2] == number - 1 and len(last[1]) == len(rows[0][1]) and (
+                            rows[0][1] == last[1] or (not _names(rows[0][1]) and len(edges) == len(last[3])
+                                                      and all(abs(a - b) <= 3 for a, b in zip(edges, last[3])))):
+                        table, names = last[0], last[1]
+                        rows = rows[1:] if rows[0][1] == names else rows
+                        found[-1] = (table, names, number, last[3])
+                    else:
+                        h = _header_index([tuple(r) for _, r in rows])
+                        rows = rows[h:]
+                        if not _is_table([r for _, r in rows]):
+                            continue
+                        names = rows[0][1]
+                        table = Table(name="", part="", columns=unique_headers(names), rows=[], locations=[])
+                        found.append((table, names, number, edges))
+                        rows = rows[1:]
+                    table.rows += [dict(zip(table.columns, r)) for _, r in rows]
+                    table.locations += [{"page": number, "table": at, "row": n} for n, _ in rows]
+            except Exception:  # a damaged page still has its text
+                skipped += 1
+            finally:
+                page.close()
+    if skipped:
+        out.warnings.append(f"Tables could not be read on {skipped} page(s)")
+    for i, (table, *_) in enumerate(found, start=1):
+        table.name, table.part = f"{stem} / table {i}", f"table {i}"
+        out.tables.append(leave_out_totals(table))
 
 
 def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:

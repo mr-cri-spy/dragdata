@@ -144,7 +144,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
       let externalId = asText(values.external_id);
       if (!externalId && recordType === "invoice" && present(values.invoice_number)) {
         const location = table.locations[index] ?? { row: index + 2 };
-        externalId = ["invoice-row", preview?.filename ?? file?.name ?? "file", String(location.sheet ?? ""), String(location.row ?? index + 2), asText(values.invoice_number)].join(":");
+        externalId = ["invoice-row", preview?.filename ?? file?.name ?? "file", String(location.sheet ?? location.page ?? ""), String(location.row ?? index + 2), asText(values.invoice_number)].join(":");
       }
       const missingRequired = requiredFields.some((field) => !present(values[field.key]));
       const identity = externalId.toLocaleLowerCase();
@@ -193,8 +193,8 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
 
   const chooseFile = async (chosen: File) => {
     const extension = chosen.name.toLowerCase().split(".").pop();
-    if (!["csv", "tsv", "xlsx", "xlsm", "xls", "xml"].includes(extension ?? "")) {
-      await run(async () => { throw new Error("Choose a CSV, TSV, XLSX, XLSM, XLS or TallyPrime XML file."); });
+    if (!["csv", "tsv", "xlsx", "xlsm", "xls", "pdf", "xml"].includes(extension ?? "")) {
+      await run(async () => { throw new Error("Choose a CSV, TSV, XLSX, XLSM, XLS, PDF or TallyPrime XML file."); });
       return;
     }
     if (chosen.size === 0) {
@@ -274,17 +274,17 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
       <div className="panel-head cf-import-heading">
         <div>
           <h2>Import company records</h2>
-          <p className="small muted">Map CSV / Excel data or a read-only TallyPrime XML voucher export into the CashFlow order-to-cash model.</p>
+          <p className="small muted">Map CSV / Excel data, a table in a PDF, or a read-only TallyPrime XML voucher export into the CashFlow order-to-cash model.</p>
         </div>
         <button className="btn primary" disabled={!canEdit || busy} onClick={() => fileInput.current?.click()}>
-          <FileUp size={14} /> Choose CSV / Excel / Tally XML
+          <FileUp size={14} /> Choose CSV / Excel / PDF / Tally XML
         </button>
       </div>
       <input
         ref={fileInput}
         type="file"
-        accept=".csv,.tsv,.xlsx,.xlsm,.xls,.xml,text/csv,application/xml,text/xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-        aria-label="Choose cash-flow CSV, Excel or TallyPrime XML export"
+        accept=".csv,.tsv,.xlsx,.xlsm,.xls,.pdf,.xml,application/pdf,text/csv,application/xml,text/xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+        aria-label="Choose cash-flow CSV, Excel, PDF or TallyPrime XML export"
         style={{ display: "none" }}
         onChange={(event) => {
           const chosen = event.target.files?.[0];
@@ -307,7 +307,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
           )}
           {preview.tables.length > 1 && (
             <label className="field cf-import-table-select">
-              <span>Excel sheet / data table</span>
+              <span>Sheet or table</span>
               <select className="input" value={tableIndex} onChange={(event) => changeTable(Number(event.target.value))}>
                 {preview.tables.map((item, index) => (
                   <option key={item.name + index} value={index}>{item.name} · {item.row_count.toLocaleString()} rows</option>
@@ -378,7 +378,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
                     <tbody>
                       {table.rows.slice(0, 6).map((row, index) => (
                         <tr key={index}>
-                          <td className="mono">{String(table.locations[index]?.row ?? table.locations[index]?.line ?? index + 2)}</td>
+                          <td className="mono">{table.locations[index]?.page ? `Page ${String(table.locations[index].page)}, row ` : ""}{String(table.locations[index]?.row ?? table.locations[index]?.line ?? index + 2)}</td>
                           <td>{mapping.external_id ? asText(row[mapping.external_id]) || <span className="muted">Blank</span> : <span className="muted">Not mapped</span>}</td>
                           {fields.filter((item) => item.key !== "external_id" && mapping[item.key]).slice(0, 4).map((item) => (
                             <td key={item.key}>{asText(row[mapping[item.key]]) || <span className="muted">—</span>}</td>
