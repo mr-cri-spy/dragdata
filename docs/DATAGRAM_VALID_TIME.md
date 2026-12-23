@@ -53,19 +53,24 @@ not have been true that day.
 "What did we believe on 1 May about the credit limit on 1 March?" needs both clocks. On the "Over time"
 tab, pick the date it is about and the day whose knowledge to use. The answer uses the files, edits,
 undos and merges as they stood at the end of that day (UTC), so a corrected file does not rewrite it.
+The links of the object are answered in the same way.
 
 | Where | How |
 |---|---|
 | API | `GET /api/dg/workspaces/{ws}/objects/{id}/timeline?on=2025-03-01&known=2026-05-01` |
 | MCP | `datagram_get_object` with `on` and `known` |
 
-It covers values, not links. `incomplete` is true when a value of the object cannot be placed in time:
+`incomplete` is true when a value or a link of the object cannot be placed in time:
 
-- It was replaced before DataGram kept the moment, which started with this feature.
+- It was replaced before DataGram kept the moment, which started with this feature. Links started later than values.
 - Its file has been read again since, which stores its values anew.
 - A CashFlow check wrote a newer value over it.
 
-A deleted file is gone from the past too. Values appear under the names their properties have today.
+A deleted file is gone from the past too. Values appear under the names their properties have today, and
+linked objects under the titles they have today.
+
+A link keeps one earlier state per day, the one that lasted past midnight. A file that only adds support to
+a link costs a number, not a copy.
 
 ## Limits
 

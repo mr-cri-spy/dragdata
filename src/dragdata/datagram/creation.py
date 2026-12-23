@@ -14,7 +14,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import graphops as G
-from . import knowledge, link_limits
+from . import knowledge, link_history, link_limits
 from .actions import ActionDefinition, ActionError, CreateEdit, LinkedError, add_properties, connect
 from .discovery import property_name
 from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, recompute_objects, type_id_for
@@ -176,6 +176,7 @@ def undo(conn: Connection, ws: str, effect: dict, actor: str) -> None:
                                              lk.c.id != effect["link_id"]).limit(1)).first():
         raise ActionError(f"Other records were linked to {obj.title}, which this created. Remove those links first", 409)
     knowledge.stop(conn, ws, a.c.object_id == oid, a.c.id.in_(mine))
+    link_history.changing_ids(conn, [effect["link_id"]])
     conn.execute(lk.update().where(lk.c.workspace_id == ws, lk.c.id == effect["link_id"]).values(
         status="removed", updated_at=T.now()))
     recompute_objects(conn, ws, {oid}, None, f"undone by {actor}", {oid})

@@ -80,7 +80,7 @@ TOOLS: list[dict] = [
     {"name": "datagram_get_object", "title": "Get object",
      "description": "One object with its properties, conflicts, links and the source files behind each value. "
                     "With 'on', also the values and links that were true on that day, from files that date their rows. "
-                    "Add 'known' to get the values for that day as DataGram held them at the end of an earlier day.",
+                    "Add 'known' to get the values and links for that day as DataGram held them at the end of an earlier day.",
      "inputSchema": _schema({"object_id": _STR, "on": {**_STR, "pattern": r"^\d{4}-\d{2}-\d{2}$",
                                                        "description": "A date, YYYY-MM-DD"},
                              "known": {**_STR, "pattern": r"^\d{4}-\d{2}-\d{2}$",

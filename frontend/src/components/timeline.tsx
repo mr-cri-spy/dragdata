@@ -30,7 +30,7 @@ export function OverTime({ ws, oid, periods, today, past: earlier }: { ws: strin
             if (!day) return null;
             const values = Object.entries(day.values);
             const past = day.known && day.known < today;
-            const note = past && <p className="small muted" style={{ margin: 0 }}>These are the values DataGram held at the end of {day.known}. Links are not included.{day.incomplete && " Some earlier values are missing here, because they were replaced before DataGram kept the day, or their file was read again."}</p>;
+            const note = past && <p className="small muted" style={{ margin: 0 }}>This is what DataGram held at the end of {day.known}.{day.incomplete && " Something from then is missing here, because it was replaced before DataGram kept the day, or its file was read again."}</p>;
             if (!values.length && !day.links.length) return <><Empty title={past ? "DataGram knew nothing about that day then" : "No file says what was true that day"} />{note}</>;
             return (<>
               <div className="table-wrap"><table className="data" data-testid="on-day"><tbody>

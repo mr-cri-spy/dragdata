@@ -13,7 +13,8 @@ from .conftest import H
 from .test_valid_time import CUSTOMERS, LIMITS, World
 
 STAMPS = [(T.assertions, "created_at"), (T.files, "created_at"), (T.knowledge_gaps, "since"), (T.knowledge_gaps, "until"),
-          (T.merges, "created_at"), (T.merges, "undone_at")]
+          (T.merges, "created_at"), (T.merges, "undone_at"),
+          (T.links, "created_at"), (T.links, "updated_at"), (T.link_states, "since"), (T.link_states, "until")]
 
 
 class Two(World):
@@ -57,8 +58,7 @@ def test_a_corrected_file_does_not_change_what_was_known_before(w):
     assert w.held("C1", "2025-08-01", 15) == (2000, False)  # the other clock still turns
     assert w.held("C1", "2025-03-01", 25) == (None, False)  # nothing was loaded yet
     d = w.get(f"objects/{w.id('C1')}/timeline", on="2025-03-01", known=str(date.today() - timedelta(days=15)))["on"]
-    assert d["values"]["creditLimit"]["dated"] and d["links"] == [] and d["links_included"] is False
-    assert w.get(f"objects/{w.id('C1')}/timeline", on="2025-03-01", known=str(date.today()))["on"]["links_included"]
+    assert d["values"]["creditLimit"]["dated"]
 
 
 def test_an_edit_and_its_undo_are_both_remembered(w):
