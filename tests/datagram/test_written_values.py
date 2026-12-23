@@ -123,7 +123,7 @@ def test_a_mark_is_read_when_the_whole_column_settles_it(texts, mark, values):
         assert infer_kind(texts, mark) == "decimal"
 
 
-@pytest.mark.parametrize("text", ["(20) Cr", "-30 Dr", "(30) Dr"])
+@pytest.mark.parametrize("text", ["(20) Cr", "-30 Dr", "(30) Dr", "+20 Cr"])
 def test_a_sign_next_to_dr_or_cr_is_not_guessed(text):
     assert read_number(text, "dr_cr") is None
 

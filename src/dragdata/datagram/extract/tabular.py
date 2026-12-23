@@ -64,6 +64,8 @@ def leave_out_totals(table: Table) -> Table:
 
     def place(i: int) -> str:
         where = table.locations[i]
+        if "page" in where:
+            return f"Row {where['row']} of a table on page {where['page']}"
         return f"Row {where['row']}" if "row" in where else f"Line {where['line']}"
 
     for i, right in left[:5]:

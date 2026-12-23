@@ -6,6 +6,7 @@ from typing import Any, Literal
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from pathlib import PurePath
 from pydantic import BaseModel, Field
 
@@ -124,8 +125,8 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
             guard(conn, ws, user)
         safe_name = PurePath(filename.replace("\\", "/")).name
         fmt = detect_format(safe_name)
-        if fmt not in {"csv", "xlsx", "xls"}:
-            raise HTTPException(415, "Choose a CSV, XLSX, XLSM or XLS file")
+        if fmt not in {"csv", "xlsx", "xls", "pdf"}:
+            raise HTTPException(415, "Choose a CSV, XLSX, XLSM, XLS or PDF file")
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > rt.settings.max_file_bytes:
             raise HTTPException(413, "The file exceeds this workspace upload limit")
@@ -136,12 +137,15 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
             raise HTTPException(413, "The file exceeds this workspace upload limit")
         max_rows = min(5000, rt.settings.max_rows_per_file)
         try:
-            result = extract(fmt, content, safe_name, max_rows=max_rows)
+            result = await run_in_threadpool(extract, fmt, content, safe_name, max_rows=max_rows)
         except ExtractionError as exc:
             status = 413 if exc.code == "RESOURCE_LIMIT" else 422
             raise HTTPException(status, exc.message) from exc
         except Exception as exc:
             raise HTTPException(422, "The selected file could not be parsed") from exc
+        if fmt == "pdf" and not result.tables:
+            raise HTTPException(422, result.needs_review or "No table drawn with lines was found in this PDF. "
+                                "Export the records as CSV or Excel instead")
         return {
             "filename": safe_name,
             "format": fmt,
@@ -223,6 +227,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
             n, where = unread.total(), first["attributes"].get("_source_location")
             where = where if isinstance(where, dict) else {}
             at = next((f"{k} {where[k]}" for k in ("row", "line") if where.get(k)), first["external_id"])
+            at += f" on page {where['page']}" if where.get("page") else ""
             raise HTTPException(422, f"{n:,} {'row' if n == 1 else 'rows'} cannot be used: {F.reasons(unread)}. "
                                 f"The first is {at}. Correct the file, or import without those rows")
         with rt.engine.begin() as conn:

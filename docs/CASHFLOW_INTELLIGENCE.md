@@ -36,7 +36,7 @@ For a controlled test:
 2. For accounting transactions, open **Alt+G → Day Book** (or Gateway of Tally → Day Book), then **Alt+F2** and set the From/To period. Use **Alt+F12 (Range)** only when you need to restrict the selected transactions. Sales Order vouchers may be in a separate Sales Order register/report; export that register separately when needed.
 3. From the selected report, press **Alt+E → Current**. In the Export screen choose **C (Configure)**. Set **File Format = XML (Data Interchange)**, **Type of Vouchers = All Vouchers**, and enable Narration or other voucher details only when needed for the pilot. Set the output folder and file name (for example, `DayBook.xml`), return to the Export screen, and press **E (Send)**.
 4. Export a small date range containing at least one sales invoice and one receipt allocated to that invoice. If Sales Orders are used, export that register as a separate XML file. Upload each export separately and inspect every generated table before importing.
-5. In DataGram CashFlow, choose **Import company records → Choose CSV / Excel / Tally XML**, select the exported `.xml` file and inspect the generated tables. Import invoices, orders and receipts as separate reviewed tables. Check the source-row references and amounts before confirming.
+5. In DataGram CashFlow, choose **Import company records → Choose CSV / Excel / PDF / Tally XML**, select the exported `.xml` file and inspect the generated tables. Import invoices, orders and receipts as separate reviewed tables. Check the source-row references and amounts before confirming.
 
 TallyPrime supports XML and other export formats for transactions and vouchers. Its official export guide recommends saving/closing open documents and taking a backup before exporting. The exact voucher/report configuration can vary by selected report and company setup; do not assume every company emits identical XML fields.
 
@@ -143,7 +143,7 @@ viewers, sending is refused, because the message would reveal it.
 - Audit entries and case-event notes for transitions.
 - A dedicated CashFlow Intelligence UI with exposure metrics, priority breakdown, source evidence and reviewer actions.
 - A canonical JSON import endpoint and advanced JSON import control for pre-mapped records.
-- A guided CSV/TSV/XLSX/XLSM/XLS import wizard that previews the file, supports multi-sheet workbooks, suggests column mappings, validates required fields and duplicate row IDs, and shows a sample before import.
+- A guided CSV/TSV/XLSX/XLSM/XLS/PDF import wizard (a PDF needs a table drawn with lines) that previews the file, supports multi-sheet workbooks, suggests column mappings, validates required fields and duplicate row IDs, and shows a sample before import.
 - A read-only TallyPrime XML voucher-export path for sales orders, sales invoices and receipt vouchers. The export is parsed locally by DataGram's upload endpoint, then follows the same review-and-confirm import workflow; receipt allocations are split into invoice-level payment records when Tally includes bill allocations.
 - A bounded tabular preview (up to 5,000 rows per selected table) using DataGram's existing hardened extractors; source file and sheet/row location are retained on imported records.
 - A synthetic Indian B2B demo scenario so the workflow can be explored without uploading real customer or bank data.

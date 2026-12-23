@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import io
 import re
+import time
 
 from . import MAX_TEXT_CHARS, Block, Extraction, ExtractionError, Table, check_zip_safety, unique_headers
-from .tabular import decode_text, leave_out_totals
+from ..profiling import is_null, parse_number
+from .tabular import _header_index, _names, decode_text, leave_out_totals
 
 MAX_PAGES = 500
+MAX_TABLE_SECONDS = 60  # looking for tables is much slower than reading text
+MAX_WORD_COLUMNS = 1000
 
 
 def _paragraphs(text: str) -> list[str]:
@@ -79,8 +83,106 @@ def extract_pdf(data: bytes, filename: str, max_rows: int) -> Extraction:
         out.needs_review = "No text layer found: this looks like a scanned PDF. OCR is not configured."
     elif empty_pages:
         out.warnings.append(f"Pages without text (possibly scanned): {', '.join(map(str, empty_pages[:30]))}")
+    if len(empty_pages) < n:
+        try:
+            _pdf_tables(data, filename.rsplit(".", 1)[0], max_rows, out)
+        except Exception:
+            out.warnings.append("The tables in this PDF could not be read. Its text was")
+    out.metadata["tables"] = len(out.tables)
     out.metadata["classification"] = classify(" ".join(b.text for b in out.blocks[:50]), filename)
     return out
+
+
+def _in_one_line(text: str | None) -> str | None:
+    """A cell whose words, or whose number, were broken over several lines."""
+    joined = "".join((text or "").split())
+    return (joined if parse_number(joined) is not None else " ".join((text or "").split())) or None
+
+
+def _is_table(rows: list[list[str | None]]) -> bool:
+    """Whether a grid is a list with names above it. Boxes around an address or a form are not."""
+    if len(rows) < 2 or not _names(rows[0]) or any(is_null(c) for c in rows[0]):
+        return False
+    if len(rows[0]) == 2:  # "Invoice no | INV-7" looks like a table, so the second column has to hold only numbers
+        return len(rows) > 2 and all(r[1] is None or parse_number(r[1]) is not None for r in rows[1:])
+    return len(rows[0]) > 2 and sum(c is not None for r in rows[1:] for c in r) * 2 >= len(rows[0]) * (len(rows) - 1)
+
+
+def _pdf_tables(data: bytes, stem: str, max_rows: int, out: Extraction) -> None:
+    """Tables drawn with lines. One that goes on over several pages is one table, with or without its names repeated."""
+    from .pdf_grids import grids, pages
+
+    began = time.monotonic()
+    found: list[tuple[Table, list, int, list[int]]] = []  # with its names as written, the page it ends on, and its edges
+    skipped = 0
+    for number, layout in enumerate(pages(data), start=1):
+        if time.monotonic() - began > MAX_TABLE_SECONDS or sum(len(t.rows) for t, *_ in found) > max_rows:
+            out.warnings.append(f"Tables were read up to page {number - 1} only. Later pages were read as text")
+            break
+        try:
+            for at, grid in enumerate(grids(layout()), start=1):
+                rows = [(n, [_in_one_line(c) for c in r]) for n, r in enumerate(grid.rows, start=1)]
+                rows = [(n, r) for n, r in rows if any(r)]
+                if not rows:
+                    continue
+                last = found[-1] if found else None
+                first = rows[0][1]
+                if last and last[2] == number - 1 and len(last[1]) == len(first) and (
+                        first == last[1] or (len(grid.edges) == len(last[3]) and not (_names(first) and all(first))
+                                             and all(abs(a - b) <= 3 for a, b in zip(grid.edges, last[3])))):
+                    table, names = last[0], last[1]
+                    rows = rows[1:] if first == names else rows
+                    if rows and table.rows and rows[0][1][0] is None and _names(rows[0][1]):  # the rest of a row cut in two
+                        for name, more in zip(table.columns, rows.pop(0)[1]):
+                            table.rows[-1][name] = " ".join(x for x in (table.rows[-1][name], more) if x) or None
+                    found[-1] = (table, names, number, last[3])
+                else:
+                    h = _header_index([tuple(r) for _, r in rows])
+                    rows = rows[h:]
+                    if not _is_table([r for _, r in rows]):
+                        continue
+                    names = rows[0][1]
+                    table = Table(name="", part="", columns=unique_headers(names), rows=[], locations=[])
+                    found.append((table, names, number, grid.edges))
+                    rows = rows[1:]
+                table.rows += [dict(zip(table.columns, r)) for _, r in rows]
+                table.locations += [{"page": number, "table": at, "row": n} for n, _ in rows]
+        except Exception:  # a drawing with too many lines, or a damaged page. It still has its text
+            skipped += 1
+    if skipped:
+        out.warnings.append(f"Tables could not be read on {skipped} page(s)")
+    for i, (table, *_) in enumerate(found, start=1):
+        table.name, table.part = f"{stem} / table {i}", f"table {i}"
+        out.tables.append(leave_out_totals(table))
+
+
+def _word_rows(table) -> tuple[list[tuple[int, list[str]]], int]:
+    """Rows with their numbers, and how many cells go on over several rows. As in Excel, a merged cell is in its first column,
+    its words stand for all its rows, and a number for the first only, or it would count twice. The cells are read from the
+    file's own marks, since python-docx looks for the top of a merged cell again in every row."""
+    from docx.table import _Cell
+
+    rows: list[tuple[int, list[str]]] = []
+    top: dict[int, str] = {}  # what a cell that goes on below says, by its column
+    merged = 0
+    for n, tr in enumerate(table._tbl.tr_lst, start=1):
+        read = [""] * min(tr.grid_before, MAX_WORD_COLUMNS)
+        for tc in tr.tc_lst:
+            i, wide = len(read), max(min(tc.grid_span, MAX_WORD_COLUMNS), 1)
+            if i + wide > MAX_WORD_COLUMNS:
+                raise ExtractionError("RESOURCE_LIMIT", f"A table has more than {MAX_WORD_COLUMNS} columns")
+            if tc.vMerge == "continue" and i in top:
+                text = "" if parse_number(top[i]) is not None else top[i]
+            else:
+                text = _Cell(tc, table).text.strip()
+                top.pop(i, None)
+                if tc.vMerge == "restart":
+                    top[i] = text
+                    merged += 1
+            read += [text] + [text if not rows else ""] * (wide - 1)  # a name over two columns stays on both
+        if any(read):
+            rows.append((n, read))
+    return rows, merged
 
 
 def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
@@ -102,7 +204,7 @@ def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
             out.blocks.append(Block({"paragraph": i, "style": para.style.name if para.style else None}, text))
     stem = filename.rsplit(".", 1)[0]
     for t_index, table in enumerate(document.tables, start=1):
-        numbered = [(n, r) for n, row in enumerate(table.rows, start=1) if any(r := [c.text.strip() for c in row.cells])]
+        numbered, merged = _word_rows(table)
         if len(numbered) < 2:
             continue
         cells = [r for _, r in numbered]
@@ -110,7 +212,8 @@ def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
         rows = [{header[i]: (r[i] if i < len(r) and r[i] != "" else None) for i in range(len(header))} for r in cells[1:]]
         out.tables.append(leave_out_totals(Table(
             name=f"{stem} / table {t_index}", part=f"table {t_index}", columns=header, rows=rows,
-            locations=[{"table": t_index, "row": n} for n, _ in numbered[1:]])))
+            locations=[{"table": t_index, "row": n} for n, _ in numbered[1:]],
+            notes=[f"{merged} cell(s) merged over several rows: words stand for every row of the cell, numbers only for its first"] if merged else [])))
     props = document.core_properties
     out.metadata.update({"title": props.title or None, "author": props.author or None,
                          "paragraphs": len(out.blocks), "tables": len(out.tables)})
