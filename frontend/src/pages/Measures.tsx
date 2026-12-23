@@ -79,7 +79,7 @@ const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more
 const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["count_distinct", "Different values of"]];
 interface Row { subject: string; op: string; value: string; today: boolean }
 
-type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[] };
+type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[]; links?: { name: string }[] };
 
 function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; types: About[]; links: LinkType[]; metrics: Measure[]; onDone: () => void; onClose: () => void }) {
   const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", property: "", times: "", groupBy: "", over: "", percent: true, severity: "medium" });
@@ -88,8 +88,9 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
   const { run, busy } = useAction();
   const type = types.find((t) => t.id === f.typeId);
   const props = type?.properties ?? [];
-  const touching = links.filter((l) => l.status !== "rejected" && (l.source_type_id === f.typeId || l.target_type_id === f.typeId));
   const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? "object";
+  const touching = type?.links?.map((l) => ({ id: l.name, label: l.name })) ?? links.filter((l) => l.status !== "rejected" && (l.source_type_id === f.typeId || l.target_type_id === f.typeId))
+    .map((l) => ({ id: l.id, label: `${nameOf(l.source_type_id === f.typeId ? l.target_type_id : l.source_type_id)} (${l.name})` }));
   const change = (i: number, c: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...c } : r)));
   const filled = rows.filter((r) => r.subject);
   const isRule = f.kind === "rule";
@@ -137,7 +138,7 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
             <select className="input" style={{ width: 170 }} aria-label="Condition on" value={r.subject} onChange={(e) => change(i, { subject: e.target.value, ...(e.target.value.startsWith("link:") ? { op: "is_empty", today: false } : {}) })}>
               <option value="">Choose…</option>
               <optgroup label="Property">{props.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</optgroup>
-              {touching.length > 0 && <optgroup label="Number of links">{touching.map((l) => <option key={l.id} value={`link:${l.id}`}>{nameOf(l.source_type_id === f.typeId ? l.target_type_id : l.source_type_id)} ({l.name})</option>)}</optgroup>}
+              {touching.length > 0 && <optgroup label="Number of links">{touching.map((l) => <option key={l.id} value={`link:${l.id}`}>{l.label}</option>)}</optgroup>}
             </select>
             <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => change(i, { op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{r.subject.startsWith("link:") && v === "is_empty" ? "is none" : r.subject.startsWith("link:") && v === "is_set" ? "is one or more" : l}</option>)}</select>
             {!r.op.startsWith("is_") && <>

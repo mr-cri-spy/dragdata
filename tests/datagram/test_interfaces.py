@@ -73,7 +73,7 @@ def test_a_metric_and_a_rule_span_both_types(party):
                                    "conditions": [{"property": "city", "op": "is_empty"}]})
     assert [o["title"] for o in party.get("measures/no_city")["result"]["objects"]] == ["Dev Alloys"]
     link = {"conditions": [{"link_type_id": "x", "op": "is_empty"}]}
-    assert "Links belong" in _metric(party, 422, **link)["detail"]
+    assert "not a shared link of Party" in _metric(party, 422, **link)["detail"]
 
 
 def test_questions_and_agents_can_say_party(party):
@@ -202,7 +202,7 @@ def test_the_one_above_covers_the_types_of_the_one_below_and_counts_each_object_
     buyer.call("PUT", "ontology/interfaces", _own(buyer, "Party", implementations=only_suppliers))
     party = {i["object_type_id"]: i for i in _shapes(buyer)["Party"]["implementations"]}
     assert party[buyer.cid] == {"object_type_id": buyer.cid, "source": "Buyer",
-                                "properties": {"name": "name", "phone": "phone", "city": "city"}}  # not code
+                                "properties": {"name": "name", "phone": "phone", "city": "city"}, "links": {}}  # not code
     assert buyer.get("measures/by_city")["result"]["value"] == 4
 
 

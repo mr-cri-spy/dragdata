@@ -64,7 +64,8 @@ each of that customer's open invoices on hold:
   itself is never one of them. All the rules above hold: the same preview, approval, undo and limit of 200.
   A second edit without `then` can change the records in between in the same run.
 - `direction` (`out` or `in`) is needed only when the link joins two objects of the same type.
-- An action on an interface cannot do this, because each type has its own links.
+- An action on an interface names a [shared link](DATAGRAM_INTERFACES.md#links-that-the-types-share) in
+  `link_type_id`, and leaves out `direction`. Each type then follows its own link.
 - A person who cannot see the property on the linked type cannot run or approve the action, and does
   not see it in the list of actions.
 - Each run keeps the list of properties it read and changed. Hiding one of them closes the run's

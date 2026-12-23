@@ -192,7 +192,7 @@ export function Ontology() {
                   {d.object_types.map((t) => <TypeCard key={t.id} t={t} ws={ws} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
                 </div>
               ))}
-              {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} canEdit={canEdit} onChanged={state.reload} />}
+              {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} links={d.link_types} canEdit={canEdit} onChanged={state.reload} />}
               {tab === "links" && (
                 <div className="panel">
                   {d.link_types.length === 0 ? <Empty title="No link types yet" /> : (

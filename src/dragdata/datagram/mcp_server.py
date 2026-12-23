@@ -203,7 +203,9 @@ class DataGramMCP:
                                  for t in types.values() if t["status"] != "rejected"],
                 "interfaces": [{"name": i["name"], "description": i["description"], "properties": i["properties"],
                                 "extends": [x["name"] for x in shapes if x["id"] in i["extends"]],
-                                "types": {types[x["object_type_id"]]["name"]: x["properties"] for x in i["implementations"]}}
+                                "types": {types[x["object_type_id"]]["name"]: x["properties"] for x in i["implementations"]},
+                                "links": {n["name"]: {types[x["object_type_id"]]["name"]: ltypes[x["links"][n["name"]]["link_type_id"]]["name"]
+                                                      for x in i["implementations"]} for n in i["links"]}}
                                for i in shapes if i["problem"] is None],
                 "interfaces_to_repair": [{"name": i["name"], "problem": i["problem"]} for i in shapes if i["problem"]],
                 "link_types": [{"name": lt["name"], "from": types.get(lt["source_type_id"], {}).get("name"),

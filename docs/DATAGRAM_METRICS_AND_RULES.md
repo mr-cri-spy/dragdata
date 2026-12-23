@@ -29,7 +29,8 @@ Sums use exact decimal arithmetic. No model is called and no expression is evalu
 | `percent` | show a divided metric as a percentage | not allowed |
 | `severity` | not used | `low`, `medium` or `high` |
 
-A condition compares a property, or the number of active links of one type. Its `value` can be
+A condition compares a property, or the number of active links of one type. On an interface,
+`link_type_id` holds the name of a [shared link](DATAGRAM_INTERFACES.md#links-that-the-types-share). Its `value` can be
 replaced by `days_from_today`, so `{"property": "dueDate", "op": "lt", "days_from_today": 0}` means
 "due before today". Dates use the UTC day. The operators are the same as for
 [actions](DATAGRAM_ACTIONS.md).

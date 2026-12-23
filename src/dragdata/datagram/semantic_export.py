@@ -175,6 +175,7 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             g.add((c, DG.titleProperty, _prop_iri(ns, t, t["title_property"])))
 
     # An interface is a class above its types, and each of its properties sits above theirs.
+    by_id = {lt["id"]: lt for lt in d["links"]}
     for i in d["interfaces"]:
         c = ns[f"interface.{_local(i['name'])}"]
         g.add((c, RDF.type, OWL.Class))
@@ -199,6 +200,22 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             g.add((_type_iri(ns, t), RDFS.subClassOf, c))
             for shared, own in x["properties"].items():
                 g.add((_prop_iri(ns, t, own), RDFS.subPropertyOf, ns[f"interface.{_local(i['name'])}.{_local(shared)}"]))
+        for n in i["links"]:
+            shared_link = ns[f"interface.{_local(i['name'])}.{_local(n['name'])}.link"]
+            g.add((shared_link, RDF.type, OWL.ObjectProperty))
+            g.add((shared_link, RDFS.label, Literal(n["name"])))
+            g.add((shared_link, RDFS.domain, c))
+            for x in above:
+                if any(q["name"] == n["name"] for q in x["links"]):
+                    g.add((shared_link, RDFS.subPropertyOf, ns[f"interface.{_local(x['name'])}.{_local(n['name'])}.link"]))
+            for x in i["implementations"]:
+                own = x["links"][n["name"]]
+                way = _link_iri(ns, by_id[own["link_type_id"]], types)
+                if own["direction"] == "in":  # the type is at the far end, so its way back is the shared one
+                    g.add((way + ".back", RDF.type, OWL.ObjectProperty))
+                    g.add((way + ".back", OWL.inverseOf, way))
+                    way += ".back"
+                g.add((way, RDFS.subPropertyOf, shared_link))
 
     uses = Counter(_link_iri(ns, lt, types) for lt in d["links"])
     for lt in d["links"]:
