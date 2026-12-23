@@ -69,7 +69,7 @@ adding a member.
 
 - **Values that name other objects.** An invoice they may see still shows the name or number of its
   customer. Hide that property if it matters.
-- **Groups are made here.** They are not read from a company directory such as Google or Microsoft.
+- **What a group sees is set here.** Who is in it can come from a [company directory](DATAGRAM_COMPANY_SIGN_IN.md).
 - **A value is matched exactly** as it is stored.
 - **At most 200 values** for one property, and the choice offers the 200 most common.
 - **No past values of their numbers.** An undone merge leaves another object's values in the past, so only today is shown.

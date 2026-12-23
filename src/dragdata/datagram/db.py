@@ -469,6 +469,32 @@ label_people = sa.Table(
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
 
+# Someone who signs in with a company account. See directory.py.
+directory_accounts = sa.Table(
+    "directory_accounts", metadata, _id(),
+    sa.Column("issuer", sa.String(300), nullable=False),
+    sa.Column("subject", sa.String(300), nullable=False),  # the directory's own id, which never changes hands
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("groups", sa.JSON, nullable=False),  # at their last sign-in
+    _ts("created_at"), _ts("last_at"),
+    sa.UniqueConstraint("issuer", "subject", name="uq_directory_account"))
+
+directory_rules = sa.Table(
+    "directory_rules", metadata, _id(), _ws(),
+    sa.Column("position", sa.Integer, nullable=False),
+    sa.Column("directory_group", sa.String(200), nullable=False),
+    sa.Column("note", sa.String(200), nullable=False),
+    sa.Column("role", sa.String(20), nullable=False),  # viewer | editor
+    sa.Column("group_id", sa.String(40), sa.ForeignKey("member_groups.id")),  # a group with a rule cannot be deleted
+    sa.Column("labels", sa.JSON, nullable=False),
+    _ts("created_at"))
+
+# Members who are here because of a rule, not because an owner added them.
+directory_members = sa.Table(
+    "directory_members", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
+
 # A property worked out from others when it is read. See formulas.py.
 calculated_properties = sa.Table(
     "calculated_properties", metadata, _id(), _ws(),

@@ -7,13 +7,14 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import re
 from datetime import date, datetime
 from typing import Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -24,6 +25,7 @@ from . import actions as AX
 from . import graphops as G
 from . import groups as GP
 from . import measures as M
+from . import directory as DIR
 from . import formulas, impact, knowledge, labels, link_limits, row_limits
 from . import search as S
 from . import valid_time as V
@@ -89,6 +91,10 @@ class WorkspacePatch(BaseModel):
     settings: dict | None = None
 
 
+class SwitchBody(BaseModel):
+    is_active: bool
+
+
 class MemberBody(BaseModel):
     email: str = Field(max_length=320)
     role: Literal["viewer", "editor", "owner"]
@@ -107,6 +113,9 @@ class MemberLimitBody(BaseModel):
     measures: list[str] = Field(default=[], max_length=50)
 
 
+log = logging.getLogger("dragdata.datagram")
+
+
 class LabelledProperty(BaseModel):
     object_type_id: str = Field(max_length=40)
     property: str = Field(max_length=120)
@@ -119,6 +128,19 @@ class LabelBody(BaseModel):
     kinds: list[str] = Field(default=[], max_length=20)
     properties: list[LabelledProperty] = Field(default=[], max_length=500)
     people: list[str] = Field(default=[], max_length=500)
+
+
+class DirectoryRule(BaseModel):
+    """``role`` is never owner. ``group_id`` is a group of limited members, ``labels`` are ids of security labels."""
+    directory_group: str = Field(max_length=200)
+    note: str = Field(default="", max_length=200)
+    role: Literal["viewer", "editor"]
+    group_id: str | None = Field(default=None, max_length=40)
+    labels: list[str] = Field(default=[], max_length=50)
+
+
+class DirectoryBody(BaseModel):
+    rules: list[DirectoryRule] = Field(max_length=200)
 
 
 class GroupBody(BaseModel):
@@ -237,12 +259,14 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(429, "Too many failed sign-in attempts; try again later")
         with engine.begin() as conn:
             u = conn.execute(sa.select(T.users).where(T.users.c.email == email)).mappings().first()
-            if u is None:
+            if u is None or not u["password_hash"]:  # the latter has only a company account
                 dummy_verify()
             if u is None or not u["is_active"] or not verify_password(body.password, u["password_hash"]):
                 throttle.fail(f"e:{email}", f"c:{client}")
                 audit(conn, None, None, "auth.login_failed", None, {"email_hash": hashlib.sha256(email.encode()).hexdigest()[:16]})
                 raise HTTPException(401, "Email or password is incorrect")
+            if settings.oidc_only and not u["is_admin"]:
+                raise HTTPException(403, f"Sign in with {settings.oidc_name}. Only administrators use a password")
             token = create_session(conn, u["id"], request.headers.get("user-agent", ""))
             audit(conn, None, dict(u), "auth.login")
         throttle.reset(f"e:{email}")
@@ -291,7 +315,47 @@ def build_router(rt: Runtime) -> APIRouter:
 
     @router.get("/auth/config")
     def auth_config() -> dict:
-        return {"signup_enabled": settings.allow_signup}
+        return {"signup_enabled": settings.allow_signup, "directory": settings.oidc_name or None}
+
+    def directory_problem(code: str) -> RedirectResponse:
+        out = RedirectResponse(f"/app/login?problem={code}", 303)
+        out.delete_cookie(DIR.FLOW_COOKIE, path="/api/dg/auth/directory")
+        return out
+
+    @router.get("/auth/directory/start", include_in_schema=False)
+    def directory_start(to: str = Query(default="/app/", max_length=2000)) -> RedirectResponse:
+        if not settings.oidc_issuer:
+            raise HTTPException(404, "No company directory is connected")
+        try:
+            page, cookie = DIR.start(settings, to)
+        except DIR.DirectoryError as exc:
+            log.warning("company directory: %s", exc)
+            return directory_problem(exc.code)
+        out = RedirectResponse(page, 303)
+        out.set_cookie(DIR.FLOW_COOKIE, cookie, max_age=DIR.FLOW_SECONDS, httponly=True, secure=settings.cookie_secure,
+                       samesite="lax", path="/api/dg/auth/directory")
+        return out
+
+    @router.get("/auth/directory/callback", include_in_schema=False)
+    def directory_callback(request: Request, state: str = "", code: str = "", error: str = "") -> RedirectResponse:
+        if not settings.oidc_issuer:
+            raise HTTPException(404, "No company directory is connected")
+        try:
+            if error or not code:
+                raise DIR.DirectoryError("cancelled")
+            who, to = DIR.finish(settings, request.cookies.get(DIR.FLOW_COOKIE, ""), state, code)
+            with engine.begin() as conn:
+                u = DIR.account(conn, settings, who, lambda ws, action, detail: audit(conn, ws, None, action, detail["user"], detail))
+                token = create_session(conn, u["id"], request.headers.get("user-agent", ""))
+                audit(conn, None, u, "auth.directory_login")
+        except DIR.DirectoryError as exc:
+            log.warning("company directory: %s", exc)
+            return directory_problem(exc.code)
+        out = RedirectResponse(to, 303)
+        out.delete_cookie(DIR.FLOW_COOKIE, path="/api/dg/auth/directory")
+        out.set_cookie(COOKIE, token, max_age=SESSION_HOURS * 3600, httponly=True, secure=settings.cookie_secure,
+                       samesite="lax", path="/")
+        return out
 
     # ---------------------------------------------------------------- admin
     @router.get("/admin/users")
@@ -317,6 +381,19 @@ def build_router(rt: Runtime) -> APIRouter:
                                                  is_admin=body.is_admin, is_active=True, created_at=T.now()))
             audit(conn, None, user, "admin.user_created", uid, {"is_admin": body.is_admin})
         return {"id": uid, "email": email}
+
+    @router.patch("/admin/users/{uid}")
+    def switch_user(uid: str, body: SwitchBody, user: dict = Depends(admin_user)) -> dict:
+        """Switch an account off or on. Off, its open sessions and the agents it connected stop at once."""
+        if uid == user["id"]:
+            raise HTTPException(409, "You cannot switch off your own account")
+        with engine.begin() as conn:
+            if not conn.execute(T.users.update().where(T.users.c.id == uid).values(is_active=body.is_active)).rowcount:
+                raise HTTPException(404, "Account not found")
+            if not body.is_active:
+                conn.execute(T.sessions.delete().where(T.sessions.c.user_id == uid))
+            audit(conn, None, user, "admin.user_switched_on" if body.is_active else "admin.user_switched_off", uid)
+        return {"ok": True}
 
     @router.get("/system/health")
     def system_health(user: dict = Depends(current_user)) -> dict:
@@ -439,11 +516,33 @@ def build_router(rt: Runtime) -> APIRouter:
             limits = row_limits.of_members(conn, ws) if role == "owner" else {}
             given = M.granted(conn, ws) if limits else {}
             groups = GP.of_members(conn, ws) if limits else {}
+            ruled = DIR.members(conn, ws)
             rows = conn.execute(sa.select(T.users.c.id, T.users.c.email, T.users.c.name, T.memberships.c.role)
                                 .select_from(T.memberships.join(T.users, T.users.c.id == T.memberships.c.user_id))
                                 .where(T.memberships.c.workspace_id == ws)).mappings().all()
         return {"items": [{**r, "sees": None if r["role"] == "owner" else limits.get(r["id"]),
-                           "measures": given.get(r["id"], []), "group": groups.get(r["id"])} for r in rows]}
+                           "measures": given.get(r["id"], []), "group": groups.get(r["id"]),
+                           "from_directory": r["id"] in ruled} for r in rows]}
+
+    @router.get("/workspaces/{ws}/directory")
+    def directory_rules(ws: str, user: dict = Depends(current_user)) -> dict:
+        """What the groups of the company directory give here."""
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user, "owner")
+            return {"connected": settings.oidc_name or None, "rules": DIR.rules(conn, ws)}
+
+    @router.put("/workspaces/{ws}/directory")
+    def save_directory_rules(ws: str, body: DirectoryBody, user: dict = Depends(current_user)) -> dict:
+        """Replace the rules, and apply them at once to everyone who has signed in with a company account."""
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            wanted = [{**r.model_dump(), "directory_group": r.directory_group.strip(), "note": r.note.strip()} for r in body.rules]
+            audit(conn, ws, user, "workspace.directory_rules_saved", ws, {"rules": wanted})
+            try:
+                DIR.save_rules(conn, ws, wanted, lambda w, action, detail: audit(conn, w, user, action, detail["user"], detail))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return {"ok": True, "people": len(DIR.members(conn, ws))}
 
     @router.put("/workspaces/{ws}/members/{uid}/limit")
     def limit_member(ws: str, uid: str, body: MemberLimitBody, user: dict = Depends(current_user)) -> dict:
@@ -493,6 +592,8 @@ def build_router(rt: Runtime) -> APIRouter:
         """Its members keep the limit they have."""
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
+            if used := DIR.used_by(conn, ws, gid):
+                raise HTTPException(409, f"The directory group {used} puts people in this group. Change that rule first")
             name = GP.delete(conn, ws, gid)
             if name is None:
                 raise HTTPException(404, "That group does not exist")
@@ -558,6 +659,7 @@ def build_router(rt: Runtime) -> APIRouter:
                     raise HTTPException(404, str(exc)) from exc
                 except ValueError as exc:
                     raise HTTPException(422, str(exc)) from exc
+            DIR.by_hand(conn, ws, uid)
             audit(conn, ws, user, "workspace.member_set", uid, {"role": body.role, "group": body.group_id})
         return {"ok": True}
 
@@ -567,6 +669,9 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             if uid == user["id"]:
                 raise HTTPException(422, "Owners cannot remove themselves")
+            if uid in DIR.members(conn, ws):
+                raise HTTPException(409, "A rule for a directory group lets them in, and would do so again. Change the rule, "
+                                         "or take them out of that group in the company directory")
             conn.execute(T.memberships.delete().where(T.memberships.c.workspace_id == ws, T.memberships.c.user_id == uid))
             labels.leave(conn, ws, uid)
             audit(conn, ws, user, "workspace.member_removed", uid)

@@ -56,6 +56,7 @@ const W = (el: ReactNode) => <WorkspaceArea>{el}</WorkspaceArea>;
 export function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [signupEnabled, setSignupEnabled] = useState(false);
+  const [directory, setDirectory] = useState<string | null>(null);
 
   const check = useCallback(() => {
     request<{ user: User; signup_enabled: boolean }>("GET", "/auth/me", undefined, { quiet401: true })
@@ -66,7 +67,7 @@ export function App() {
       .catch((e) => {
         setUser(null);
         if (!(e instanceof ApiError) || e.status === 401) {
-          get<{ signup_enabled: boolean }>("/auth/config").then((c) => setSignupEnabled(c.signup_enabled)).catch(() => {});
+          get<{ signup_enabled: boolean; directory: string | null }>("/auth/config").then((c) => { setSignupEnabled(c.signup_enabled); setDirectory(c.directory); }).catch(() => {});
         }
       });
   }, []);
@@ -79,7 +80,7 @@ export function App() {
       <BrowserRouter basename="/app">
         {user === null ? (
           <Routes>
-            <Route path="*" element={<Login signupEnabled={signupEnabled} onAuthed={setUser} />} />
+            <Route path="*" element={<Login signupEnabled={signupEnabled} directory={directory} onAuthed={setUser} />} />
           </Routes>
         ) : (
           <SessionProvider user={user} onLogout={() => setUser(null)}>

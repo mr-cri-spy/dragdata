@@ -25,6 +25,7 @@ hold bank codes stays covered, also when the next file has other text there.
   metrics, rules, dashboards, actions and the reasons for a duplicate.
 - Agents, webhooks and AI services never hold a label.
 - A renamed property keeps its labels. Someone who is removed from the workspace gives theirs back.
+- A label can also come with a group of the [company directory](DATAGRAM_COMPANY_SIGN_IN.md).
 - Every change to a label is in the audit log.
 
 Everything in the table of [who can see a property](DATAGRAM_PROPERTY_VISIBILITY.md#what-a-limit-covers) holds for a

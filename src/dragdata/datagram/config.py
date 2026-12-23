@@ -56,6 +56,16 @@ class Settings:
     metrics_token: str = field(repr=False, default="")
     ai_base_url: str = ""
     public_url: str = ""
+    # Signing in with a company account. See directory.py.
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = field(repr=False, default="")
+    oidc_domains: tuple[str, ...] = ()
+    oidc_name: str = ""
+    oidc_scopes: str = "openid email profile"
+    oidc_groups_claim: str = "groups"
+    oidc_trust_email: bool = False
+    oidc_only: bool = False
 
 
 def public_url(raw: str) -> str:
@@ -70,6 +80,25 @@ def public_url(raw: str) -> str:
     return url.lower()
 
 
+def _directory(address: str) -> dict:
+    """The company directory's settings, all of them or none."""
+    issuer = os.environ.get("DATAGRAM_OIDC_ISSUER", "").strip().rstrip("/")
+    if not issuer:
+        return {}
+    u = urllib.parse.urlsplit(issuer)
+    if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")):
+        raise ValueError("DATAGRAM_OIDC_ISSUER must start with https://")
+    found = {k: os.environ.get(f"DATAGRAM_OIDC_{k.upper()}", "").strip() for k in ("client_id", "client_secret", "domains")}
+    if missing := [f"DATAGRAM_OIDC_{k.upper()}" for k, v in found.items() if not v] + ([] if address else ["DATAGRAM_PUBLIC_URL"]):
+        raise ValueError(f"Signing in with a company account also needs {', '.join(missing)}")
+    return {"oidc_issuer": issuer, "oidc_client_id": found["client_id"], "oidc_client_secret": found["client_secret"],
+            "oidc_domains": tuple(d.strip().lower().lstrip("@") for d in found["domains"].split(",") if d.strip()),
+            "oidc_name": os.environ.get("DATAGRAM_OIDC_NAME", "").strip() or "your company account",
+            "oidc_scopes": os.environ.get("DATAGRAM_OIDC_SCOPES", "").strip() or "openid email profile",
+            "oidc_groups_claim": os.environ.get("DATAGRAM_OIDC_GROUPS_CLAIM", "").strip() or "groups",
+            "oidc_trust_email": _bool("DATAGRAM_OIDC_TRUST_EMAIL"), "oidc_only": _bool("DATAGRAM_OIDC_ONLY")}
+
+
 def load_settings() -> Settings:
     backend = os.environ.get("DATAGRAM_STORAGE", "local").strip().lower()
     if backend not in {"local", "s3"}:
@@ -79,6 +108,7 @@ def load_settings() -> Settings:
         # Sessions are stored server-side by token digest; this secret signs local storage
         # upload tokens. A random per-process value is safe for local development only.
         secret = secrets.token_urlsafe(32)
+    address = public_url(os.environ.get("DATAGRAM_PUBLIC_URL", "") or os.environ.get("RENDER_EXTERNAL_URL", ""))
     return Settings(
         enabled=_bool("DATAGRAM_ENABLED"),
         database_url=os.environ.get("DATABASE_URL", "").strip()
@@ -110,5 +140,6 @@ def load_settings() -> Settings:
         secrets_key=os.environ.get("DATAGRAM_SECRETS_KEY", "").strip(),
         metrics_token=os.environ.get("DATAGRAM_METRICS_TOKEN", "").strip(),
         ai_base_url=os.environ.get("DATAGRAM_AI_BASE_URL", "").strip(),
-        public_url=public_url(os.environ.get("DATAGRAM_PUBLIC_URL", "") or os.environ.get("RENDER_EXTERNAL_URL", "")),
+        public_url=address,
+        **_directory(address),
     )
