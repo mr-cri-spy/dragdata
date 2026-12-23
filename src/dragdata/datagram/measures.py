@@ -143,8 +143,10 @@ class _Formula:
 
 
 def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: tuple[str, ...] = (),
-             count: Counter | None = None) -> _Formula:
-    """Everything that ``d`` is worked out from. The references of ``d`` itself must already be checked."""
+             count: Counter | None = None, only: list[Condition] | None = None) -> _Formula:
+    """Everything that ``d`` is worked out from, each part also under the conditions ``only``.
+
+    The references of ``d`` itself must already be checked."""
     path, count, parts = (*path, d.name), Counter() if count is None else count, []
     for role, name in d.uses():
         if name in path:
@@ -161,9 +163,9 @@ def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: 
                               + ("nothing can be divided by it" if role == "over" else f"it is not an amount to {DOES[role]}"))
         if d.group_by and part.object_type_id != d.object_type_id:
             raise ActionError(f"{part.title} is about other objects, so the result cannot be split into groups")
-        part = part.model_copy(update={"group_by": d.group_by})
+        part = part.model_copy(update={"group_by": d.group_by, "conditions": [*part.conditions, *(only or [])]})
         _check_references(conn, ws, part, view)
-        parts.append((role, _formula(conn, ws, part, view, path, count)))
+        parts.append((role, _formula(conn, ws, part, view, path, count, only)))
     return _Formula(d, parts)
 
 
@@ -321,7 +323,7 @@ def _ranked(groups: list[dict]) -> list[dict]:
 
 
 def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample: int = 0, every_group: bool = False,
-            seen: Rows = EVERY_ROW) -> dict:
+            seen: Rows = EVERY_ROW, only: list[Condition] | None = None) -> dict:
     """The value now over the objects in ``seen``, worked out with the other metrics it uses.
 
     Its own references must already be checked."""
@@ -329,7 +331,7 @@ def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample:
         if seen.limited and any(c.link_type_id for c in f.d.conditions):  # they can lead to objects outside ``seen``
             raise ActionError("It counts links")
         return _put_together(_tally(conn, ws, f.d, sample, view=view, seen=seen), [(role, p.d, work(p, 0)) for role, p in f.parts])
-    out = work(_formula(conn, ws, d, view), sample)
+    out = work(_formula(conn, ws, d, view, only=only), sample)
     if every_group and "groups" in out:
         out["groups"], out["groups_hidden"] = out["_groups"], 0
     if seen.limited:  # without the title of a metric that they were not given

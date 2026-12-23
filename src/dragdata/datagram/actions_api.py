@@ -8,11 +8,12 @@ from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from . import actions as AX
 from . import automations as AU
 from . import cashflow_feed as F
+from . import dashboards as DB
 from . import db as T
 from . import formulas as FX
 from . import interfaces as I
@@ -186,6 +187,47 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "editor")
             I.delete(conn, ws, name, user)
             audit(conn, ws, user, "interface.deleted", name, {})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- dashboards
+    @router.get("/workspaces/{ws}/dashboards")
+    def dashboards(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "viewer")
+            return {"items": DB.listed(conn, ws)}
+
+    @router.get("/workspaces/{ws}/dashboards/{board}")
+    def dashboard(ws: str, board: str, on: date | None = None, only: str = Query("[]", max_length=4000),
+                  user: dict = Depends(current_user)) -> dict:
+        """The dashboard worked out for this reader. ``only`` is a JSON list of ``{property, value}`` to filter by."""
+        try:
+            chosen = TypeAdapter(Annotated[list[DB.Chosen], Field(max_length=5)]).validate_json(only)
+        except ValidationError as exc:
+            raise HTTPException(422, "The filters cannot be read") from exc
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            return jsonable(DB.show(conn, ws, board, view, chosen, on))
+
+    def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"))
+            board = DB.save(conn, ws, board, body, view, user)
+            audit(conn, ws, user, "dashboard.saved", board, {"name": body.name})
+        return {"id": board}
+
+    @router.post("/workspaces/{ws}/dashboards")
+    def new_dashboard(ws: str, body: DB.DashboardBody, user: dict = Depends(current_user)) -> dict:
+        return _keep(ws, None, body, user)
+
+    @router.put("/workspaces/{ws}/dashboards/{board}")
+    def save_dashboard(ws: str, board: str, body: DB.DashboardBody, user: dict = Depends(current_user)) -> dict:
+        return _keep(ws, board, body, user)
+
+    @router.delete("/workspaces/{ws}/dashboards/{board}")
+    def delete_dashboard(ws: str, board: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board)})
         return {"ok": True}
 
     # ---------------------------------------------------------------- calculated properties

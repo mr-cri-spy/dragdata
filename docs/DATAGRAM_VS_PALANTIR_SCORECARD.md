@@ -41,7 +41,8 @@ with a review queue. Foundry is where a company then runs its operations.
 | 12 | Scale | 10,000 rows take about 10 seconds and 50,000 about a minute. 50,000 rows and 25 MB per file | Tens of billions of objects per object type | **Partial**, by many orders of magnitude |
 
 Two areas outside the requested list also matter. Foundry has an application builder (Workshop,
-OSDK, Pilot) and DataGram has none. DataGram exports OWL, SHACL and OKF, while Foundry documents only
+OSDK, Pilot). DataGram has [dashboards that a team builds itself](DATAGRAM_DASHBOARDS.md), with filters and
+actions, but no way to build a whole application. DataGram exports OWL, SHACL and OKF, while Foundry documents only
 a JSON export and warns against depending on its shape.
 
 ### Notes on the closer calls
@@ -118,7 +119,7 @@ estimates for one developer.
 Items 1 and 2 matter most. They turn DataGram from something people look at into something that
 does work, and every later item is worth more once they exist.
 
-**Do not chase:** a pipeline builder, an application builder, streaming, or billions of objects.
+**Do not chase:** a pipeline builder, a full application builder, streaming, or billions of objects.
 Those took Palantir many years, and DataGram's likely buyers do not need them.
 
 ## Health check on main, 22 December 2026

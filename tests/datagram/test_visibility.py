@@ -44,6 +44,9 @@ class Seeded(Client):
         self.call("POST", f"objects/{self.ids['C3']}/properties", {"property": "phone", "value": "5550155555"})
         self.call("PUT", "measures", {"kind": "metric", "name": "top_limit", "title": "Highest credit limit",
                                       "object_type_id": self.type_id, "aggregate": "max", "property": "creditLimit"})
+        self.board = self.call("POST", "dashboards", {"name": "Limits", "filters": ["phone"], "tiles": [
+            {"kind": "number", "measure": "top_limit"},
+            {"kind": "list", "object_type_id": self.type_id, "columns": ["phone", "creditLimit"], "sort": "creditLimit"}]})["id"]
         for prop in ("phone", "creditLimit"):
             self.limit(prop, visible_to)
 
@@ -57,7 +60,7 @@ class Seeded(Client):
                "did": [d["id"] for d in self.get("datasets")["items"]],
                "tid": [t["id"] for t in self.get("ontology")["object_types"]],
                "lid": [lt["id"] for lt in self.get("ontology")["link_types"]],
-               "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"], "sid": [self.source],
+               "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"], "sid": [self.source], "board": [self.board],
                "case_id": [c["id"] for c in self.get("cashflow/exceptions")["items"]]}
         out = {}
         for path, methods in self.dg.app.openapi()["paths"].items():
@@ -99,7 +102,7 @@ def test_no_route_shows_a_hidden_value(s):
     owner_sees = _leaks(s.everything(s.c))
     # The attempt means something only if the values are there to be found.
     assert {u.split("/")[0].split("?")[0] for u in owner_sees} >= {"objects", "datasets", "reviews", "search", "action-runs", "sources",
-                                                                  "measures", "graph", "ontology"}
+                                                                  "measures", "graph", "ontology", "dashboards"}
     seen = s.everything(viewer)
     assert _leaks(seen) == []
     assert {status for status, _ in seen.values()} == {200, 403}

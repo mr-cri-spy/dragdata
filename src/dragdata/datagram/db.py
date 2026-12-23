@@ -462,6 +462,15 @@ calculated_properties = sa.Table(
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("object_type_id", "name", name="uq_calculated_property"))
 
+dashboards = sa.Table(
+    "dashboards", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),  # tiles and filters; never a number
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("created_by", sa.String(40)), sa.Column("updated_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_dashboard_name"))
+
 member_limits = sa.Table(
     "member_limits", metadata,
     sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),

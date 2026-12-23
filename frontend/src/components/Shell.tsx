@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
-  Activity, Boxes, ChartColumn, CircleCheckBig, Database, GitBranch, Inbox, LayoutDashboard, Menu, Moon, Network,
+  Activity, Boxes, ChartColumn, CircleCheckBig, Database, GitBranch, Inbox, LayoutDashboard, LayoutGrid, Menu, Moon, Network,
   PlugZap, Search, Settings2, ShieldCheck, Sun, UploadCloud, Wallet,
 } from "lucide-react";
 import { get } from "../api";
@@ -103,6 +103,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
         <div className="nav-group">
           {link("overview", <LayoutDashboard />, "Overview")}
+          {link("dashboards", <LayoutGrid />, "Dashboards")}
           {link("uploads", <UploadCloud />, "Uploads", counts && counts.active_jobs > 0 ? <span className="nav-count">{counts.active_jobs} running</span> : null)}
           {link("datasets", <Database />, "Datasets")}
           {link("quality", <CircleCheckBig />, "Data quality")}

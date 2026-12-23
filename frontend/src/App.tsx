@@ -18,6 +18,7 @@ import { Lineage } from "./pages/Lineage";
 import { SearchPage } from "./pages/Search";
 import { Reviews } from "./pages/Reviews";
 import { Measures } from "./pages/Measures";
+import { Dashboards } from "./pages/Dashboards";
 import { Integrations } from "./pages/Integrations";
 import { Admin } from "./pages/Admin";
 import { Activity } from "./pages/Activity";
@@ -90,6 +91,8 @@ export function App() {
                 <Route path="/connect" element={<Connect />} />
                 <Route path="/w/:ws" element={<Navigate to="overview" replace />} />
                 <Route path="/w/:ws/overview" element={W(<Overview />)} />
+                <Route path="/w/:ws/dashboards" element={W(<Dashboards />)} />
+                <Route path="/w/:ws/dashboards/:did" element={W(<Dashboards />)} />
                 <Route path="/w/:ws/cashflow" element={W(<CashFlow />)} />
                 <Route path="/w/:ws/uploads" element={W(<Uploads />)} />
                 <Route path="/w/:ws/datasets" element={W(<Datasets />)} />
