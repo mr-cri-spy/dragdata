@@ -123,6 +123,11 @@ def test_a_mark_is_read_when_the_whole_column_settles_it(texts, mark, values):
         assert infer_kind(texts, mark) == "decimal"
 
 
+@pytest.mark.parametrize("text", ["(20) Cr", "-30 Dr", "(30) Dr"])
+def test_a_sign_next_to_dr_or_cr_is_not_guessed(text):
+    assert read_number(text, "dr_cr") is None
+
+
 def test_percentages_and_balances_can_be_calculated_with(w):
     w.load("invoices.csv", "invoice_id,amount,gst\nI1,\"1,200.00 Dr\",18%\nI2,\"3,000.00 Cr\",5%\nI3,\"2,00,000.00 Dr\",18%\n")
     assert kinds(w)["amount"] == kinds(w)["gst"] == "decimal"
@@ -130,3 +135,10 @@ def test_percentages_and_balances_can_be_calculated_with(w):
     got = {o["key"].upper(): o["properties"]["gst"] for o in w.get("objects?size=200")["items"] if "gst" in o["properties"]}
     assert got == {"I1": 0.18, "I2": 0.05, "I3": 0.18}
     assert {"PERCENT", "DR_AND_CR"} <= set(quality(w)) and "NOT_A_NUMBER" not in quality(w)
+
+
+def test_a_row_without_a_key_stays_the_same_object_however_its_column_is_read(w):
+    w.load("slabs_jan.csv", "goods,city,gst\nBolt,Pune,18%\nNut,Pune,5%\nBolt,Delhi,18%\n")
+    w.load("slabs_feb.csv", "goods,city,gst\nBolt,Pune,18%\nNut,Delhi,12\nNut,Pune,5%\n")  # not settled here: 12 or 12%?
+    slabs = next(t for t in w.get("ontology")["object_types"] if "goods" in {p["name"] for p in t["properties"]})
+    assert slabs["object_count"] == 4

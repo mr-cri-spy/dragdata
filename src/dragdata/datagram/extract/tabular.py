@@ -30,7 +30,12 @@ def leave_out_totals(table: Table) -> Table:
     Such a row starts with a word such as "Total", and the rest is numbers. Without the word, all its numbers have to be the
     sums of at least two rows, and its empty first cell the only one. Above the last row, one number has to be the sum, as in a list a "Total" can be a value.
     """
-    marks = {c: marked_as([r.get(c) for r in table.rows]) for c in table.columns}
+    def start(row: dict) -> str:
+        return next((str(v).strip() for v in row.values() if not is_null(v)), "")
+
+    listed = [r for r in table.rows if not _TOTAL.fullmatch(start(r))]  # a total is often written without the Dr of the rows above
+    marks = {c: marked_as([r.get(c) for r in listed]) for c in table.columns}
+    near = {c: Decimal("0.0001" if m == "percent" else "0.01") for c, m in marks.items()}
     group: Counter = Counter()  # since the last subtotal
     whole: Counter = Counter()
     kept: list[int] = []
@@ -38,13 +43,13 @@ def leave_out_totals(table: Table) -> Table:
     gaps = False  # a row above has an empty first cell too, so an empty one says nothing
     for i, row in enumerate(table.rows):
         numbers = _numbers(row, marks)
-        first = next((str(v).strip() for v in row.values() if not is_null(v)), "")
+        first = start(row)
         named = bool(_TOTAL.fullmatch(first))
         last = i == len(table.rows) - 1
         if kept and (numbers or (named and last)) and (named or is_null(row.get(table.columns[0]))) and not any(
                 c not in numbers and not is_null(v) and not _CURRENCY.fullmatch(str(v).strip())
                 for c, v in row.items() if not (named and str(v).strip() == first)):
-            adds_up = [any(abs(n - sums[c]) <= Decimal("0.01") for sums in (group, whole)) for c, n in numbers.items()]
+            adds_up = [any(abs(n - sums[c]) <= near.get(c, Decimal("0.01")) for sums in (group, whole)) for c, n in numbers.items()]
             if (named and (any(adds_up) or last)) or (
                     not named and not gaps and len(kept) > 1 and all(adds_up) and any(numbers.values())):
                 left.append((i, any(adds_up) or not numbers))
