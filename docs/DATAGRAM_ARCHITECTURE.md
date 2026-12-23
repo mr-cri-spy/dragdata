@@ -45,6 +45,7 @@ industry knowledge on top. The IRS tax model is the first pack.
 ## Identity and resolution model
 
 - **Stable IDs** are SHA-256 prefixes of workspace, type and normalised key: `ot_` object types, `obj_` objects, `lt_` link types, `lnk_` links. Reprocessing the same file therefore never creates duplicates.
+- **Rows without a key**, such as order lines, are known by what they say. Two identical rows of one table are two objects, so totals agree with the spreadsheet. The same row in another table or file is the same object, so a second export of the same data does not count twice. The dataset's Quality tab names both cases. A file loaded before this rule has to be processed again for its identical rows to count.
 - **Assertions, not overwrites.** Every value comes from a `source_assertions` row that points at its file, dataset, row or page. An object's properties are recomputed from active assertions. The latest value wins, and when sources disagree the object gets a `conflicts` entry and a review task.
 - **Cross-file links.** A column that holds another type's key becomes a link (`Order.customer_id → Customer`). If the target does not exist yet, a **stub** is created and filled in when its file arrives (incremental updates).
 - **Linked properties.** Columns such as `account_name` next to `account_id` are attributed to the linked object, not the row's own object.
