@@ -311,3 +311,93 @@ def test_a_link_cannot_be_removed_between_the_list_and_the_change(w):
         two.execute(sa.text("SET lock_timeout = '300ms'"))
         with pytest.raises(sa.exc.OperationalError):
             two.execute(sa.update(T.links).where(T.links.c.workspace_id == w.ws).values(status="removed"))
+
+
+@pytest.fixture
+def far(w):
+    """Shipments of the invoices: two links away from the customer."""
+    w.dg.upload(w.ws, [("shipments.csv", b"shipment_id,invoice_id,carrier,state\nS1,I1,A,ready\nS2,I2,A,ready\n"
+                                         b"S3,I2,B,sent\nS4,I4,A,ready\n")])
+    w.ids |= {o["key"].upper(): o["id"] for o in w.get("objects?size=50")["items"]}
+    onto = w.get("ontology")
+    w.ship = next(t["id"] for t in onto["object_types"] if t["name"] == "Shipment")
+    w.second = next(lt["id"] for lt in onto["link_types"] if {lt["source_type_id"], lt["target_type_id"]} == {w.ship, w.inv})
+    return w
+
+
+def _chain(w, **over):
+    return {"op": "set_linked", "link_type_id": w.link, "then": {"link_type_id": w.second}, "property": "state", "value": "stopped",
+            "only_if": {"property": "state", "op": "eq", "value": "ready"}, **over}
+
+
+def _states(w):
+    return [w.props(k)["state"] for k in ("S1", "S2", "S3", "S4")]
+
+
+def test_a_second_link_changes_records_two_links_away_and_undo_puts_them_back(far):
+    _save(far, linked=_chain(far))
+    plan = far.get(f"action-types/stop_credit/linked?object_id={far.ids['C1']}")["items"]
+    assert [(p["type"], {r["id"] for r in p["records"]}) for p in plan] == [("Shipment", {far.ids["S1"], far.ids["S2"]})]
+    run = _run(far)
+    assert _states(far) == ["stopped", "stopped", "sent", "ready"] and _statuses(far) == ["open", "paid", "open", "open"]
+    far.call("POST", f"action-runs/{run['id']}/undo")
+    assert _states(far) == ["ready", "ready", "sent", "ready"]
+
+
+def test_both_ends_of_a_chain_can_change_in_one_run(far):
+    _save(far, edits=[_edit(far), _chain(far), _chain(far, property="carrier", value="none")])
+    _run(far)
+    assert _statuses(far) == ["on hold", "paid", "on hold", "open"] and _states(far) == ["stopped", "stopped", "sent", "ready"]
+
+
+def test_the_approval_is_refused_when_a_link_in_between_changed(far):
+    _save(far, linked=_chain(far), requires_approval=True)
+    _run(far)
+    far.dg.upload(far.ws, [("s2.csv", b"shipment_id,invoice_id,carrier,state\nS9,I3,A,ready\n")])
+    task = far.get("reviews")["items"][0]
+    assert "not the same ones" in far.call("POST", f"reviews/{task['id']}/resolve", {"decision": "approve"}, 409)["detail"]
+
+
+def test_a_chain_never_comes_back_to_the_object_itself(far):
+    body = _chain(far, then={"link_type_id": far.link}, property="creditLimit", value=1, only_if=None)
+    _save(far, edits=[body])
+    assert far.get(f"action-types/stop_credit/linked?object_id={far.ids['C1']}")["items"][0]["records"] == []
+
+
+def test_a_merged_record_in_between_leads_on_through_the_one_that_is_left(far):
+    _save(far, linked=_chain(far))
+    far.call("POST", f"objects/{far.ids['I3']}/merge", {"other_id": far.ids["I1"]})
+    plan = far.get(f"action-types/stop_credit/linked?object_id={far.ids['C1']}")["items"]
+    assert {r["id"] for r in plan[0]["records"]} == {far.ids["S1"], far.ids["S2"]}
+
+
+@pytest.mark.parametrize(("then", "says"), [
+    ({"link_type_id": "lt_nope"}, "Invoice has no such link"), ({}, "link_type_id"),
+    ({"link_type_id": "SECOND", "direction": "WRONG"}, "does not run in that direction from Invoice")])
+def test_bad_second_links_are_refused_on_saving(far, then, says):
+    good = next(e for e in _save(far, linked=_chain(far)) and far.get("action-types")["items"][0]["edits"] if e["op"] == "set_linked")
+    wrong = "in" if good["then"]["direction"] == "out" else "out"
+    then = {k: {"SECOND": far.second, "WRONG": wrong}.get(v, v) for k, v in then.items()}
+    assert says in str(_save(far, 422, _chain(far, then=then)))
+
+
+def test_the_same_chain_twice_is_refused(far):
+    assert "once" in str(_save(far, 422, edits=[_chain(far), _chain(far, value="other")]))
+
+
+def test_a_definition_without_a_second_link_is_stored_as_before(far):
+    _save(far)
+    edits = far.get("action-types")["items"][0]["edits"]
+    assert all("then" not in e for e in edits)
+
+
+def test_agents_usage_and_visibility_know_the_chain(far):
+    _save(far, linked=_chain(far))
+    listed, _ = _mcp(far)("datagram_actions")
+    text = listed["actions"][0]["also_changes"][0]
+    assert text.startswith("state of each Shipment linked by") and "to every Invoice that is linked by" in text
+    used = far.get(f"ontology/types/{far.inv}/usage")
+    assert "goes through its links to reach other records" in str(used)
+    editor = far.member("ed@example.com", "editor")
+    far.call("PUT", f"ontology/types/{far.ship}/visibility", {"property": "state", "visible_to": "owner"})
+    _run(far, "C1", 403, editor)

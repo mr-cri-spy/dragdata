@@ -13,7 +13,7 @@ interface Edit { op: "set_property" | "add_link" | "set_linked" | "create_object
 export interface ActionType {
   id: string; name: string; title: string; description: string; object_type_id: string; object_type: string | null; version: number;
   applies_to: string[]; applies_to_names: string[]; left_out: string[]; problem: string | null;
-  also_changes: { type: string | null; property: string; link: string | null }[]; creates: { type: string | null; link: string | null; properties: string[] }[];
+  also_changes: { type: string | null; property: string; link: string | null; then: { type: string | null; link: string | null } | null }[]; creates: { type: string | null; link: string | null; properties: string[] }[];
   parameters: Parameter[]; checks: CheckDef[]; edits: Edit[]; required_role: "editor" | "owner"; requires_approval: boolean;
 }
 export interface ActionRun {
@@ -213,7 +213,7 @@ const slug = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().
 type Home = "object" | "new" | "key";  // on the object, on the record it creates, or as the number of that record
 interface InputRow { target: string; type: ParamType; required: boolean; choices: string; on: Home }
 interface FixedRow { on: Home; property: string; source: "value" | "today" | "submitted_by"; value: string }
-interface LinkedRow { link: string; property: string; source: string; value: string; when: string; op: string; than: string }
+interface LinkedRow { link: string; then: string; property: string; source: string; value: string; when: string; op: string; than: string }
 interface CheckRow { subject: string; op: string; value: string; message: string }
 
 function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onDone: () => void; onClose: () => void }) {
@@ -234,12 +234,16 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const readable = ((type ?? shape)?.properties ?? []).map((p) => p.name);
   const props = readable.filter((n) => n !== type?.key_property);
   // One choice for each way to follow a link from this type: "<link id>:<direction>".
-  const ways = !type ? [] : links.filter((l) => l.status !== "rejected").flatMap((l) => (["out", "in"] as const).flatMap((dir) => {
+  const waysFrom = (from?: TypeInfo) => !from ? [] : links.filter((l) => l.status !== "rejected").flatMap((l) => (["out", "in"] as const).flatMap((dir) => {
     const [mine, far] = dir === "out" ? [l.source_type_id, l.target_type_id] : [l.target_type_id, l.source_type_id];
     const other = types.find((t) => t.id === far);
-    return mine === type.id && other ? [{ value: `${l.id}:${dir}`, other, label: `${other.name}, by “${l.name}”${mine === far ? (dir === "out" ? " (from this one)" : " (to this one)") : ""}` }] : [];
+    return mine === from.id && other ? [{ value: `${l.id}:${dir}`, other, label: `${other.name}, by “${l.name}”${mine === far ? (dir === "out" ? " (from this one)" : " (to this one)") : ""}` }] : [];
   }));
-  const farProps = (way: string) => ways.find((w) => w.value === way)?.other;
+  const ways = waysFrom(type);
+  const reached = (r: LinkedRow) => {  // the type its first link leads to, and the one it changes
+    const near = ways.find((w) => w.value === r.link)?.other;
+    return { near, far: r.then ? waysFrom(near).find((w) => w.value === r.then)?.other : near };
+  };
   const makes = types.find((t) => t.id === made);
   const madeName = makes?.name ?? (newType.trim() || "new record");
   const madeLinks = makes ? ways.filter((w) => w.other.id === makes.id) : [];
@@ -272,6 +276,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
           values: [...given.filter((r) => r.on === "new" && r.type !== "object").map((r) => ({ property: propName(r.target.trim(), theirs), parameter: slug(r.target) })),
             ...fixed.filter((r) => r.property && r.on === "new").map((r) => ({ property: propName(r.property.trim(), theirs), ...from(r) }))] }] : []),
         ...linked.filter((r) => r.link && r.property).map((r) => ({ op: "set_linked", link_type_id: r.link.split(":")[0], direction: r.link.split(":")[1], property: r.property,
+          ...(r.then ? { then: { link_type_id: r.then.split(":")[0], direction: r.then.split(":")[1] } } : {}),
           ...(r.source === "value" ? { value: r.value } : r.source.startsWith("input:") ? { parameter: r.source.slice(6) } : { special: r.source }),
           ...(r.when ? { only_if: { property: r.when, op: r.op, ...(r.op.startsWith("is_") ? {} : { value: r.than }) } } : {}) })),
       ],
@@ -329,10 +334,11 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       </div>
       {ways.length > 0 && <div className="field stack tight"><span>Also change linked records</span>
         {linked.map((r, i) => {
-          const far = farProps(r.link); const set = (change: Partial<LinkedRow>) => patchRow(linked, setLinked, i, change);
+          const { near, far } = reached(r); const set = (change: Partial<LinkedRow>) => patchRow(linked, setLinked, i, change);
           return (
             <div key={i} className="row wrap">
-              <select className="input" style={{ width: 230 }} aria-label="Which linked records" value={r.link} onChange={(e) => set({ link: e.target.value, property: "", when: "" })}><option value="">Every linked…</option>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>
+              <select className="input" style={{ width: 230 }} aria-label="Which linked records" value={r.link} onChange={(e) => set({ link: e.target.value, then: "", property: "", when: "" })}><option value="">Every linked…</option>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>
+              {near && <select className="input" style={{ width: 230 }} aria-label="Go one link further" value={r.then} onChange={(e) => set({ then: e.target.value, property: "", when: "" })}><option value="">Change the {near.name}</option>{waysFrom(near).map((w) => <option key={w.value} value={w.value}>Go on to its {w.label}</option>)}</select>}
               <select className="input" style={{ width: 150 }} aria-label="Property to change on them" value={r.property} onChange={(e) => set({ property: e.target.value })}><option value="">Property…</option>{far?.properties.filter((p) => p.name !== far.key_property).map((p) => <option key={p.name}>{p.name}</option>)}</select>
               <select className="input" style={{ width: 160 }} aria-label="Where their value comes from" value={r.source} onChange={(e) => set({ source: e.target.value })}><option value="value">This value</option>{inputs.filter((x) => x.target.trim() && x.type !== "object").map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}<option value="today">Date it is applied</option><option value="submitted_by">Who asked for it</option></select>
               {r.source === "value" && <input className="input" style={{ width: 120 }} aria-label="Value for them" value={r.value} onChange={(e) => set({ value: e.target.value })} />}
@@ -344,7 +350,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
             </div>
           );
         })}
-        <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setLinked([...linked, { link: ways.length === 1 ? ways[0].value : "", property: "", source: "value", value: "", when: "", op: "eq", than: "" }])}><Plus size={13} /> Add a linked change</button>
+        <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setLinked([...linked, { then: "", link: ways.length === 1 ? ways[0].value : "", property: "", source: "value", value: "", when: "", op: "eq", than: "" }])}><Plus size={13} /> Add a linked change</button>
       </div>}
       <div className="field stack tight"><span>Only allow it when</span>
         {checks.map((r, i) => (
@@ -382,7 +388,7 @@ export function ActionTypesPanel({ ws, types, links, interfaces, onChanged }: { 
                 <td style={{ fontWeight: 500 }}>{a.title}{a.required_role === "owner" && <> <Badge>owners only</Badge></>}</td>
                 <td><TypeChip name={a.object_type} />
                   {a.object_type_id !== a.applies_to[0] && a.applies_to.length > 0 && <div className="xs muted">{a.applies_to_names.join(", ")}</div>}
-                  {a.also_changes.map((x, i) => <div key={i} className="xs muted">and {human(x.property).toLowerCase()} of each linked {x.type}</div>)}
+                  {a.also_changes.map((x, i) => <div key={i} className="xs muted">and {human(x.property).toLowerCase()} of each {x.type} linked to {x.then ? `its ${x.then.type}` : "it"}</div>)}
                   {a.creates.map((x, i) => <div key={i} className="xs muted">and creates a linked {x.type}</div>)}
                   {a.left_out.map((x) => <div key={x} className="xs muted">Not used where: {x}</div>)}
                   {a.problem && <div className="xs" style={{ color: "var(--warn)" }}>{a.problem}</div>}</td>
