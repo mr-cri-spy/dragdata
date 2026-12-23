@@ -56,6 +56,7 @@ class Seeded(Client):
         ids = {"fid": [f["id"] for f in self.get("files")["items"]],
                "did": [d["id"] for d in self.get("datasets")["items"]],
                "tid": [t["id"] for t in self.get("ontology")["object_types"]],
+               "lid": [lt["id"] for lt in self.get("ontology")["link_types"]],
                "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"], "sid": [self.source],
                "case_id": [c["id"] for c in self.get("cashflow/exceptions")["items"]]}
         out = {}
