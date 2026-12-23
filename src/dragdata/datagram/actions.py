@@ -27,6 +27,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import graphops as G
+from . import link_limits
 from . import webhooks as W
 from .auth import ROLES
 from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects
@@ -104,6 +105,8 @@ def connect(conn: Connection, ws: str, lt: str, source_id: str, target_id: str, 
     lid = row.id if row else f"lnk_{G._h(lt, source_id, target_id)}"
     if row is not None and row.status == "active":
         raise ActionError("This link already exists", 409)
+    if why := link_limits.problem(conn, ws, lt, source_id, target_id):
+        raise ActionError(why, 409)
     if row is not None:
         conn.execute(T.links.update().where(T.links.c.id == lid).values(status="active", evidence=evidence,
                                                                         updated_at=T.now()))
@@ -806,7 +809,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
     linked = _linked(conn, ws, d, obj.id, params)
     if expected is not None and _ids(linked) != expected:
         raise ActionError("The linked records are not the ones you were shown. Check the new list and send it again", 409)
-    creation.check(conn, ws, d, params)
+    creation.check(conn, ws, d, params, obj.id)
     waits = user is None or d.requires_approval
     rid = T.new_id("run")
     effects = [] if waits else _apply(conn, ws, d, obj, params, submitted_by, submitted_by, note, linked)

@@ -22,7 +22,7 @@ from . import db as T
 from . import assistant as A
 from . import actions as AX
 from . import graphops as G
-from . import impact
+from . import impact, link_limits
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -130,6 +130,11 @@ class RenameBody(BaseModel):
 class VisibilityBody(BaseModel):
     property: str = Field(min_length=1, max_length=120)
     visible_to: Literal["viewer", "editor", "owner"]
+
+
+class LinkLimitBody(BaseModel):
+    one_target: bool = False
+    one_source: bool = False
 
 
 class LinkBody(BaseModel):
@@ -891,13 +896,15 @@ def build_router(rt: Runtime) -> APIRouter:
             for v in conn.execute(sa.select(T.property_visibility).where(T.property_visibility.c.workspace_id == ws)):
                 limits.setdefault(v.object_type_id, {})[v.property] = v.visible_to
             interfaces = list_interfaces(conn, ws)
+            sizes = link_limits.summary(conn, ws)
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
         return {"object_types": [{**t, "object_count": counts.get(t["id"], 0), "properties": [
                     {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer")} for p in t["properties"]]}
                                  for t in types],
                 "interfaces": interfaces,
-                "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0)} for lk in ltypes],
+                "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
+                                "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
                 "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
 
     @router.patch("/workspaces/{ws}/ontology/types/{tid}")
@@ -963,6 +970,28 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(422, str(exc)) from exc
             audit(conn, ws, user, "ontology.visibility_set", tid, body.model_dump())
         return {"ok": True}
+
+    @router.put("/workspaces/{ws}/ontology/links/{lid}/limit")
+    def limit_link(ws: str, lid: str, body: LinkLimitBody, user: dict = Depends(current_user)) -> dict:
+        """Say that a record may have only one link of this type, at either end or both."""
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            try:
+                link_limits.set_limit(conn, ws, lid, body.one_target, body.one_source, user)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            audit(conn, ws, user, "ontology.link_limited", lid, body.model_dump())
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/ontology/links/{lid}/over")
+    def over_limit(ws: str, lid: str, user: dict = Depends(current_user)) -> dict:
+        """The records that have more links than the limit allows."""
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            try:
+                return link_limits.over(conn, ws, lid)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
 
     @router.patch("/workspaces/{ws}/ontology/mappings/{mid}")
     def patch_mapping(ws: str, mid: str, body: MappingPatch, user: dict = Depends(current_user)) -> dict:

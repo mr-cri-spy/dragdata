@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { Check, Pencil, X } from "lucide-react";
 import { patch, put } from "../api";
 import { PageHead } from "../components/Shell";
-import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { Async, Badge, Empty, Modal, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { RenameProperty } from "../components/rename";
 import { ActionTypesPanel, RunHistory } from "../components/actions";
 import { UsageModal } from "../components/impact";
@@ -19,7 +19,7 @@ export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
   status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role }[]; version: number; object_count: number;
 }
-interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number }
+interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
 interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
 interface Action { id: string; name: string; required_role: string; allowed: boolean; audit_action: string; rollback: string; times_used: number }
 
@@ -108,6 +108,58 @@ function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: s
   );
 }
 
+interface Over { total: number; items: { side: string; id: string; title: string; count: number; linked: { id: string; title: string }[] }[] }
+
+/** The records that have more links than the limit allows. */
+function OverLimit({ ws, link, onClose }: { ws: string; link: LinkType; onClose: () => void }) {
+  const state = useApi<Over>(`/workspaces/${ws}/ontology/links/${link.id}/over`, [ws, link.id]);
+  return (
+    <Modal title={`Too many “${link.name}” links`} onClose={onClose} footer={<button className="btn" onClick={onClose}>Close</button>}>
+      <Async state={state}>
+        {(d) => d.items.length === 0 ? <p className="small">Every record keeps to the limit.</p> : (
+          <div className="stack tight">
+            <p className="small">Each of these should have one link and has more. Either a file is wrong, two records are the same thing, or the limit does not fit your data.</p>
+            <div className="table-wrap"><table className="data">
+              <thead><tr><th>Record</th><th className="num">Links</th><th>Linked to</th></tr></thead>
+              <tbody>{d.items.map((r) => (
+                <tr key={r.side + r.id}>
+                  <td style={{ fontWeight: 500 }}><Link to={`/w/${ws}/objects/${r.id}`}>{r.title}</Link></td>
+                  <td className="num">{num(r.count)}</td>
+                  <td className="small">{r.linked.map((x, i) => <span key={x.id}>{i > 0 && ", "}<Link to={`/w/${ws}/objects/${x.id}`}>{x.title}</Link></span>)}{r.count > r.linked.length && ` and ${num(r.count - r.linked.length)} more`}</td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+            {d.total > d.items.length && <p className="xs muted">Showing {num(d.items.length)} of {num(d.total)}.</p>}
+          </div>
+        )}
+      </Async>
+    </Modal>
+  );
+}
+
+function LinkLimit({ ws, link, source, target, canEdit, onChanged }: { ws: string; link: LinkType; source: string; target: string; canEdit: boolean; onChanged: () => void }) {
+  const { run, busy } = useAction();
+  const [showing, setShowing] = useState(false);
+  const words: Record<string, string> = {
+    none: "Any number", one_target: `One ${target} for each ${source}`, one_source: `One ${source} for each ${target}`, both: "One to one",
+  };
+  const now = link.one_target && link.one_source ? "both" : link.one_target ? "one_target" : link.one_source ? "one_source" : "none";
+  const fits = link.link_count === 0 || now !== "none" ? null : link.most_targets === 1 && link.most_sources === 1 ? "both" : link.most_targets === 1 ? "one_target" : link.most_sources === 1 ? "one_source" : null;
+  return (
+    <>
+      {canEdit && link.status !== "rejected" ? (
+        <select className="input" style={{ height: 26 }} value={now} disabled={busy} aria-label={`How many ${link.name} links`}
+          onChange={(e) => { const v = e.target.value; run(() => put(`/workspaces/${ws}/ontology/links/${link.id}/limit`, { one_target: v === "one_target" || v === "both", one_source: v === "one_source" || v === "both" }), "Limit saved").then(onChanged); }}>
+          {Object.entries(words).map(([k, w]) => <option key={k} value={k}>{w}</option>)}
+        </select>
+      ) : <span className="small">{words[now]}</span>}
+      {fits && <div className="xs muted">So far: {words[fits].charAt(0).toLowerCase() + words[fits].slice(1)}</div>}
+      {link.over_limit > 0 && <div><button className="btn sm ghost" onClick={() => setShowing(true)}><Badge tone="warn">{num(link.over_limit)} over the limit</Badge></button></div>}
+      {showing && <OverLimit ws={ws} link={link} onClose={() => setShowing(false)} />}
+    </>
+  );
+}
+
 type OTab = "types" | "interfaces" | "links" | "mappings" | "versions" | "actions";
 export function Ontology() {
   const { ws = "" } = useParams();
@@ -145,7 +197,7 @@ export function Ontology() {
                 <div className="panel">
                   {d.link_types.length === 0 ? <Empty title="No link types yet" /> : (
                     <div className="table-wrap"><table className="data">
-                      <thead><tr><th>Link</th><th>From</th><th>To</th><th>Via</th><th className="num">Links</th><th>Why</th><th>Status</th></tr></thead>
+                      <thead><tr><th>Link</th><th>From</th><th>To</th><th>Via</th><th className="num">Links</th><th>How many</th><th>Why</th><th>Status</th></tr></thead>
                       <tbody>
                         {d.link_types.map((l) => (
                           <tr key={l.id}>
@@ -154,6 +206,7 @@ export function Ontology() {
                             <td><TypeChip name={names.get(l.target_type_id)} /></td>
                             <td className="mono xs">{l.via_property ?? "–"}</td>
                             <td className="num">{num(l.link_count)}</td>
+                            <td><LinkLimit ws={ws} link={l} source={names.get(l.source_type_id) ?? "record"} target={names.get(l.target_type_id) ?? "record"} canEdit={canEdit} onChanged={state.reload} /></td>
                             <td className="small" style={{ maxWidth: 380 }}>{l.rationale ?? "–"}</td>
                             <td><StatusPill state={l.status} /></td>
                           </tr>

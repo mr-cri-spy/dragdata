@@ -37,6 +37,7 @@ from . import actions as AX
 from . import graphops as G
 from . import impact as IM
 from . import interfaces as I
+from . import link_limits
 from . import measures as M
 from . import semantic_export as SX
 from . import search as S
@@ -188,6 +189,7 @@ class DataGramMCP:
             types = G._type_map(conn, self.ws)
             ltypes = G._link_type_map(conn, self.ws)
             shapes = I.list_interfaces(conn, self.ws)
+            held = link_limits.in_words(conn, self.ws)
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active")
                 .group_by(T.objects.c.object_type_id)).all())
@@ -201,7 +203,7 @@ class DataGramMCP:
                                for i in shapes if i["problem"] is None],
                 "link_types": [{"name": lt["name"], "from": types.get(lt["source_type_id"], {}).get("name"),
                                 "to": types.get(lt["target_type_id"], {}).get("name"), "via": lt["via_property"],
-                                "why": lt["rationale"]} for lt in ltypes.values() if lt["status"] != "rejected"]}
+                                "why": lt["rationale"], "limit": held.get(lt["id"])} for lt in ltypes.values() if lt["status"] != "rejected"]}
 
     def search(self, a: dict) -> dict:
         with self.engine.connect() as conn:

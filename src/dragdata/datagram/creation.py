@@ -14,6 +14,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import graphops as G
+from . import link_limits
 from .actions import ActionDefinition, ActionError, CreateEdit, add_properties, connect
 from .discovery import property_name
 from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, recompute_objects, type_id_for
@@ -108,11 +109,16 @@ def _given_key(t: dict, given: Any) -> str:
     return key
 
 
-def check(conn: Connection, ws: str, d: ActionDefinition, params: dict) -> None:
-    """Refuse a record that already exists while the person or agent can still correct it."""
+def check(conn: Connection, ws: str, d: ActionDefinition, params: dict, about_id: str) -> None:
+    """Refuse a record that already exists, or one link too many, while the person or agent can still correct it."""
     types = G._type_map(conn, ws)
     for e in d.edits:
-        if isinstance(e, CreateEdit) and e.key and e.key in params:
+        if not isinstance(e, CreateEdit):
+            continue
+        ends = (about_id, None) if e.direction == "out" else (None, about_id)
+        if why := link_limits.problem(conn, ws, e.link_type_id or "", *ends):
+            raise ActionError(why, 409)
+        if e.key and e.key in params:
             t = types[e.object_type_id or ""]
             _same(conn, ws, t, _given_key(t, params[e.key]))
 

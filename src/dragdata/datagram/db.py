@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 metadata = sa.MetaData()
 
 
@@ -442,6 +442,14 @@ property_visibility = sa.Table(
     sa.Column("visible_to", sa.String(10), nullable=False),  # editor | owner: the lowest role that sees the values
     _ts("created_at"),
     sa.UniqueConstraint("object_type_id", "property", name="uq_property_visibility"))
+
+link_limits = sa.Table(
+    "ontology_link_limits", metadata, _id(), _ws(),
+    sa.Column("link_type_id", sa.String(40), sa.ForeignKey("ontology_link_types.id", ondelete="CASCADE"),
+              nullable=False, unique=True),
+    sa.Column("one_target", sa.Boolean, nullable=False),  # each source has at most one target
+    sa.Column("one_source", sa.Boolean, nullable=False),
+    _ts("created_at"))
 
 webhook_deliveries = sa.Table(
     "webhook_deliveries", metadata, _id(), _ws(),

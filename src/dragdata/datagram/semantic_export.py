@@ -19,7 +19,7 @@ import io
 import json
 import re
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
 
 import sqlalchemy as sa
@@ -29,6 +29,7 @@ from sqlalchemy.engine import Connection
 from .. import __version__
 from . import db as T
 from .interfaces import list_interfaces
+from .link_limits import limits
 
 DG = Namespace("https://dragdata.mashnu.ai/ontology/datagram#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
@@ -81,7 +82,7 @@ def _load(conn: Connection, ws: str) -> dict:
         sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
         .order_by(T.ontology_changes.c.version)).mappings()]
     return {"workspace": dict(wsrow), "types": types,
-            "interfaces": [i for i in list_interfaces(conn, ws) if i["problem"] is None], "links": links, "counts": counts,
+            "interfaces": [i for i in list_interfaces(conn, ws) if i["problem"] is None], "links": links, "limits": limits(conn, ws), "counts": counts,
             "datasets": datasets, "mappings": mappings, "changes": changes}
 
 
@@ -192,6 +193,7 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             for shared, own in x["properties"].items():
                 g.add((_prop_iri(ns, t, own), RDFS.subPropertyOf, ns[f"interface.{_local(i['name'])}.{_local(shared)}"]))
 
+    uses = Counter(_link_iri(ns, lt, types) for lt in d["links"])
     for lt in d["links"]:
         p = _link_iri(ns, lt, types)
         src, tgt = types[lt["source_type_id"]], types[lt["target_type_id"]]
@@ -208,6 +210,17 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
         g.add((ns[f"{_local(src['name'])}Shape"], SH.property, ps))
         g.add((ps, SH.path, p))
         g.add((ps, SH["class"], _type_iri(ns, tgt)))
+        limit = d["limits"].get(lt["id"], {})
+        if uses[p] > 1:
+            continue  # links that share a name here would be counted together
+        if limit.get("one_target"):
+            g.add((ps, SH.maxCount, Literal(1)))
+        if limit.get("one_source"):
+            back, path = BNode(), BNode()
+            g.add((ns[f"{_local(tgt['name'])}Shape"], SH.property, back))
+            g.add((back, SH.path, path))
+            g.add((path, SH.inversePath, p))
+            g.add((back, SH.maxCount, Literal(1)))
 
     # Mappings keep the bridge from physical columns to the model, with the written rationale.
     for m in d["mappings"]:
