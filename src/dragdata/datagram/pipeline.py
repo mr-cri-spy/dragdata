@@ -13,7 +13,7 @@ import datetime as dt
 import hashlib
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -380,6 +380,14 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     row_keys = [normalize_key(row.get(plan.key_column)) if plan.key_column else
                 "row:" + _h(json.dumps(jsonable(normalized), sort_keys=True), n=16)
                 for row, normalized in zip(table.rows, normalized_rows)]
+    repeated = 0
+    if not plan.key_column:  # two order lines can be the same and both count, so the second gets a number
+        seen: Counter[str | None] = Counter()
+        for i, k in enumerate(row_keys):
+            seen[k] += 1
+            if seen[k] > 1:
+                repeated += 1
+                row_keys[i] = f"{k}#{seen[k]}"
     ref_keys: dict[str, set[str]] = defaultdict(set)
     own_keys.update(k for k in row_keys if k)
     for row in table.rows:
@@ -440,6 +448,29 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     w.stats["rows"] += len(table.rows)
     w.stats["rows_without_key"] += missing_keys
     w.flush()
+    if not plan.key_column:
+        _tell_of_same_rows(conn, ws, dataset_id, repeated)
+
+
+def _tell_of_same_rows(conn: Connection, ws: str, dataset_id: str, repeated: int) -> None:
+    """Rows without a key are told apart by what they say. Tell the owner where that decides what is counted."""
+    mine, other, f = T.records.c, T.records.alias("other"), T.files.c
+    elsewhere = conn.execute(sa.select(sa.func.count(sa.distinct(mine.object_id))).where(
+        mine.dataset_id == dataset_id, sa.exists().where(
+            other.c.object_id == mine.object_id, other.c.dataset_id != dataset_id,
+            other.c.file_id == f.id, f.deleted_at.is_(None), f.status != "SUPERSEDED").correlate(T.records))).scalar_one()
+    told = []
+    if repeated:
+        told.append({"severity": "warning", "column": None, "code": "REPEATED_ROWS",
+                     "message": f"{repeated} row(s) are the same as an earlier row of this table. Each one is counted. "
+                                "If they are there by mistake, take them out and load the file again"})
+    if elsewhere:
+        told.append({"severity": "warning", "column": None, "code": "ROWS_ALREADY_LOADED",
+                     "message": f"{elsewhere} row(s) are the same as rows of another table or file, and are counted once. "
+                                "If they are separate, add a column that tells them apart, such as a line number"})
+    if told:
+        had = conn.execute(sa.select(T.datasets.c.quality).where(T.datasets.c.id == dataset_id)).scalar_one()
+        conn.execute(T.datasets.update().where(T.datasets.c.id == dataset_id).values(quality=[*(had or []), *told]))
 
 
 # ---------------------------------------------------------------------------
