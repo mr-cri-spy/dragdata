@@ -107,11 +107,11 @@ function Edit({ ws, types, others, start, isNew, onClose, onSaved }: { ws: strin
   const extend = (o: Interface, on: boolean) => {
     setAbove(on ? [...above, o.id] : above.filter((x) => x !== o.id));
     if (!on) return;
-    const theirs = props.map((p) => o.properties.find((x) => x.name.toLowerCase() === p.name.toLowerCase())?.name);
-    const keep = theirs.map((n) => !n);
-    // A row that is now inherited keeps the choices made on it.
+    const theirs = props.map((p) => o.properties.find((x) => x.name.toLowerCase() === p.name.toLowerCase()));
+    const keep = theirs.map((x) => !x);
+    // A row that is now inherited keeps the choices made on it, also None, unless the property is required.
     setFilled(Object.fromEntries([...new Set([...Object.keys(filled), ...Object.keys(picked)])].map((id) => [id, {
-      ...filled[id], ...Object.fromEntries(theirs.flatMap((n, i) => (n && picked[id]?.[i] ? [[n, picked[id][i]]] : []))) }])));
+      ...filled[id], ...Object.fromEntries(theirs.flatMap((x, i) => (x && picked[id] && (picked[id][i] || !x.required) ? [[x.name, picked[id][i]]] : []))) }])));
     setProps(props.filter((_, i) => keep[i]));
     setPicked(Object.fromEntries(Object.entries(picked).map(([id, row]) => [id, row.filter((_, i) => keep[i])])));
   };
