@@ -9,7 +9,7 @@ import { useSession } from "../state";
 import { CashFlowImportWizard } from "./CashFlowImportWizard";
 
 type CaseStatus = "open" | "in_review" | "resolved" | "dismissed" | "cleared";
-type CaseKind = "delivered_not_invoiced" | "overdue_invoice" | "short_payment" | "duplicate_invoice" | "po_mismatch" | "unmatched_payment";
+type CaseKind = "delivered_not_invoiced" | "overdue_invoice" | "short_payment" | "duplicate_invoice" | "po_mismatch" | "unmatched_payment" | "receipt_not_in_bank";
 
 interface CashFlowSummary {
   open_cases: number;
@@ -56,6 +56,7 @@ const KIND_LABEL: Record<CaseKind, string> = {
   duplicate_invoice: "Possible duplicate",
   po_mismatch: "PO mismatch",
   unmatched_payment: "Unmatched receipt",
+  receipt_not_in_bank: "Receipt not in the bank statement",
 };
 const money = (value: number) => new Intl.NumberFormat("en-IN", {
   style: "currency", currency: "INR", maximumFractionDigits: 0,

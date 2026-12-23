@@ -24,6 +24,7 @@ The product should preserve the source document and source-row identity at each 
 | PO mismatch | Invoice value differs from linked PO value by more than the configured tolerance | Absolute difference |
 | Possible duplicate invoice | Same invoice number appears in multiple source records | One invoice amount, never the sum of duplicate copies |
 | Unmatched receipt | Bank receipt's invoice reference does not match an invoice number in the analysed records | Receipt amount pending allocation |
+| Receipt not in the bank statement | The books show a receipt whose date, and the days it needs to reach the bank (5, an owner can change it), are covered by imported bank statements, and no line fits it by reference, invoice number, or amount and date. It may be cash or another account | Receipt amount |
 
 These are review candidates, not legal conclusions or an instruction to automatically issue invoices, collect debt, or alter accounting records.
 

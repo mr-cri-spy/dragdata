@@ -17,6 +17,7 @@ const CHECKS: [string, string, string, [string, string][]][] = [
   ["duplicate_invoice", "Possible duplicate", "The same invoice number appears more than once.", []],
   ["po_mismatch", "Purchase order mismatch", "The invoice differs from its order by more than both limits.", [["tolerance_amount", "Allowed difference (₹)"], ["tolerance_percent", "Allowed difference (%)"]]],
   ["unmatched_payment", "Unmatched receipt", "A payment names no invoice we know.", []],
+  ["receipt_not_in_bank", "Receipt not in the bank statement", "The books show a receipt that the imported bank statements do not.", [["wait_days", "Days for it to reach the bank"]]],
 ];
 
 const rupees = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 0 });
