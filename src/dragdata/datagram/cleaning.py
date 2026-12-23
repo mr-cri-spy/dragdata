@@ -19,8 +19,8 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from . import profiling as P
-from .actions import _Strict
-from .formulas import DATE, NUMBER, TEXT, YESNO, Expr, FormulaError, _Parser, say, tokens
+from .actions import _number, _Strict
+from .formulas import DATE, FUNCTIONS, NUMBER, TEXT, YESNO, Expr, FormulaError, _Parser, _simple, say, tokens
 
 MAX_STEPS = 20
 Column = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[^\x00-\x1f]+$")]
@@ -180,8 +180,8 @@ def _run(step: Any, out: Cleaned, known: dict[str, Kind], key: str) -> None:
             _free(out, step.column)
         value, problem = _formula(step.formula, known)
         for r in out.rows:
-            unread += problem(r)
             new = "" if (v := value(r)) is None else say(v)
+            unread += problem(r)
             changed += new != r.get(step.column, "")
             r[step.column] = new
         if step.column not in out.columns:
@@ -248,16 +248,26 @@ class _Value:
 
 
 def _formula(text: str, known: dict[str, Kind], kind: str = "") -> tuple[_Value, Callable[[Row], int]]:
-    """The formula, and how many cells it uses that hold something it cannot read."""
+    """The formula, and how many cells it uses that hold something it cannot read. Ask that after working out the row."""
     found = [*tokens(text), ("end", "")]
     if any(k == "name" and v.lower() == "today" and after == ("op", "(") for (k, v), after in zip(found, found[1:])):
         raise FormulaError("today() would make old rows out of date. Use it in a formula of the object type instead")
+    failed: list[None] = []
+
+    def number(cell: str) -> Any:
+        found = _number(cell)
+        if found is None and not P.is_null(cell):
+            failed.append(None)
+        return found
     p = _Parser(text, {c: k.kind for c, k in known.items()})
+    p.functions = {**FUNCTIONS, "number": (_simple("number", NUMBER, number, TEXT), *FUNCTIONS["number"][1:])}
     expr = p.whole()
     if kind and expr.kind != kind:
         raise FormulaError(f"It must give {kind}, and gives a {expr.kind}")
     used = [(c, known[c]) for c in sorted(p.inputs) if known[c].kind != TEXT]
 
     def unread(row: Row) -> int:
-        return sum(1 for c, k in used if not P.is_null(row.get(c)) and k.read(row.get(c, "")) is None)
+        texts = len(failed)
+        failed.clear()
+        return texts + sum(1 for c, k in used if not P.is_null(row.get(c)) and k.read(row.get(c, "")) is None)
     return _Value(expr, known), unread

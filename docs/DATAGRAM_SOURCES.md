@@ -38,8 +38,12 @@ first 1,000 rows. Saving starts a pull of everything.
 
 - What a column holds (numbers, dates, and in which order) is settled when you save. The same row therefore always
   gives the same result.
-- A row is left out if its formula cannot be known, for example because a cell cannot be read. Each pull says how many
-  rows were left out and how many cells could not be read.
+- When a cell cannot be read, the result of a formula is not known. **Keep only rows where** then leaves the row out,
+  and **Calculate a column** leaves the new cell empty. Each pull says how many rows were left out and how many cells
+  could not be read.
+- New steps may take rows and columns away without a question. If the source itself lost a column or more than half its
+  rows meanwhile, or CashFlow could use fewer than half the rows it used before, that pull is still
+  [held](#a-bad-pull-does-not-replace-good-data).
 - A column counts as numbers when nearly all its values are. For one that is not, write `number(amount)`.
 - `today()` is not allowed here, because rows loaded earlier would go out of date. Use it in a formula of the object
   type.

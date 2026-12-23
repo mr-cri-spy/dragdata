@@ -16,8 +16,8 @@ interface Seen {
   columns: { name: string; kind: string }[]; changed_by: string[]; keys: string[]; sample: boolean; before: number; after: number;
   steps: { changed: number; left_out: number; unread: number }[]; result: { columns: string[]; rows: string[][] };
 }
-/** A row of the editor. Replacements are kept as typed, so a half-written line is not lost. */
-interface Draft { id: number; op: Step["op"]; formula: string; column: string; columns: string[]; value: string }
+/** A row of the editor. `pairs` are the values to replace, each with its new one. */
+interface Draft { id: number; op: Step["op"]; formula: string; column: string; columns: string[]; value: string; pairs: [string, string][] }
 
 const OPS: [Step["op"], string][] = [
   ["keep", "Keep only rows where"], ["calculate", "Calculate a column"], ["tidy", "Remove extra spaces"], ["replace", "Replace values"],
@@ -29,12 +29,13 @@ const toStep = (d: Draft): Step => {
   if (d.op === "calculate") return { op: d.op, column: d.column.trim(), formula: d.formula };
   if (d.op === "fill") return { op: d.op, column: d.column, value: d.value };
   if (d.op === "rename") return { op: d.op, column: d.column, to: d.value.trim() };
-  if (d.op === "replace") return { op: d.op, column: d.column, changes: Object.fromEntries(d.value.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()])) };
+  if (d.op === "replace") return { op: d.op, column: d.column, changes: Object.fromEntries(d.pairs.filter(([a]) => a.trim())) };
   return { op: d.op, columns: d.columns };
 };
 const toDraft = (s: Step, id: number): Draft => ({
   id, op: s.op, formula: "formula" in s ? s.formula : "", column: "column" in s ? s.column : "", columns: "columns" in s ? s.columns : [],
-  value: s.op === "fill" ? s.value : s.op === "rename" ? s.to : s.op === "replace" ? Object.entries(s.changes).map(([a, b]) => `${a} = ${b}`).join("\n") : "",
+  value: s.op === "fill" ? s.value : s.op === "rename" ? s.to : "",
+  pairs: s.op === "replace" ? Object.entries(s.changes) : [["", ""]],
 });
 const ready = (d: Draft) => {
   const s = toStep(d);
@@ -78,25 +79,32 @@ export function ReadingEditor({ ws, source, onClose, onSaved }: { ws: string; so
             const now = columns;
             columns = after(columns, d);
             const note = seen?.steps[i];
-            const pick = (label: string) => <Field label={label}><select className="input" value={d.column} onChange={(e) => set(d.id, { column: e.target.value })}><option value="">Choose one</option>{now.map((c) => <option key={c}>{c}</option>)}</select></Field>;
+            const pick = (label: string) => <Field label={label}><select className="input" value={d.column} onChange={(e) => set(d.id, { column: e.target.value })}><option value="">Choose one</option>{now.map((c) => <option key={c}>{c}</option>)}{d.column && !now.includes(d.column) && <option value={d.column}>{d.column} (not there)</option>}</select></Field>;
             return (
               <div className="reading-step" key={d.id} data-testid="reading-step">
                 <div className="row"><strong className="small">{i + 1}</strong>
-                  <select className="input" aria-label={`Step ${i + 1}`} value={d.op} onChange={(e) => set(d.id, { op: e.target.value as Step["op"], column: "", columns: [], value: "", formula: "" })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+                  <select className="input" aria-label={`Step ${i + 1}`} value={d.op} onChange={(e) => set(d.id, { op: e.target.value as Step["op"], column: "", columns: [], value: "", formula: "", pairs: [["", ""]] })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                   <button className="btn sm ghost icon" aria-label={`Remove step ${i + 1}`} onClick={() => change(drafts.filter((x) => x.id !== d.id))}><Trash2 size={13} /></button></div>
                 {d.op === "calculate" && <Field label="Column, new or one that is there"><input className="input" list={`columns-${d.id}`} value={d.column} onChange={(e) => set(d.id, { column: e.target.value })} /><datalist id={`columns-${d.id}`}>{now.map((c) => <option key={c} value={c} />)}</datalist></Field>}
                 {(d.op === "keep" || d.op === "calculate") && <Field label="Formula"><input className="input mono" value={d.formula} onChange={(e) => set(d.id, { formula: e.target.value })} /></Field>}
                 {(d.op === "replace" || d.op === "fill" || d.op === "rename") && pick("Column")}
                 {d.op === "fill" && <Field label="Put this in empty cells"><input className="input" value={d.value} onChange={(e) => set(d.id, { value: e.target.value })} /></Field>}
                 {d.op === "rename" && <Field label="New name"><input className="input" value={d.value} onChange={(e) => set(d.id, { value: e.target.value })} /></Field>}
-                {d.op === "replace" && <Field label="One on each line, such as Bombay = Mumbai"><textarea className="input" rows={3} value={d.value} onChange={(e) => set(d.id, { value: e.target.value })} /></Field>}
+                {d.op === "replace" && <>
+                  {d.pairs.map((p, k) => { const put = (at: 0 | 1, v: string) => set(d.id, { pairs: d.pairs.map((x, j) => (j !== k ? x : at ? [x[0], v] : [v, x[1]])) }); return (
+                    <div className="row" key={k}>
+                      <input className="input" aria-label={`Value ${k + 1}`} placeholder="Bombay" value={p[0]} onChange={(e) => put(0, e.target.value)} /><span className="small muted">becomes</span>
+                      <input className="input" aria-label={`New value ${k + 1}`} placeholder="Mumbai" value={p[1]} onChange={(e) => put(1, e.target.value)} />
+                      <button className="btn sm ghost icon" aria-label={`Remove value ${k + 1}`} disabled={d.pairs.length === 1} onClick={() => set(d.id, { pairs: d.pairs.filter((_, j) => j !== k) })}><Trash2 size={13} /></button>
+                    </div>); })}
+                  <div><button className="btn sm ghost" disabled={d.pairs.length >= 500} onClick={() => set(d.id, { pairs: [...d.pairs, ["", ""]] })}><Plus size={13} /> Another value</button></div></>}
                 {(d.op === "tidy" || d.op === "drop" || d.op === "unique") && <fieldset className="choices"><legend className="small">{d.op === "tidy" ? "In these columns. Choose none for all" : "Columns"}</legend>
-                  <div className="row wrap">{now.map((c) => <label className="check" key={c}><input type="checkbox" checked={d.columns.includes(c)} onChange={(e) => set(d.id, { columns: e.target.checked ? [...d.columns, c] : d.columns.filter((x) => x !== c) })} /> {c}</label>)}</div></fieldset>}
+                  <div className="row wrap">{[...now, ...d.columns.filter((c) => !now.includes(c))].map((c) => <label className="check" key={c}><input type="checkbox" checked={d.columns.includes(c)} onChange={(e) => set(d.id, { columns: e.target.checked ? [...d.columns, c] : d.columns.filter((x) => x !== c) })} /> {c}{!now.includes(c) && " (not there)"}</label>)}</div></fieldset>}
                 {note && d.op !== "drop" && d.op !== "rename" && <p className="small muted">{[note.changed > 0 && `${rows(note.changed)} changed`, note.left_out > 0 && `${rows(note.left_out)} left out`, note.unread > 0 && `${num(note.unread)} ${note.unread === 1 ? "cell" : "cells"} could not be read`].filter(Boolean).join(", ") || "Changes nothing"}</p>}
               </div>
             );
           })}
-          <div><button className="btn sm" disabled={drafts.length >= 20} onClick={() => { change([...drafts, { id: next, op: "keep", formula: "", column: "", columns: [], value: "" }]); setNext(next + 1); }}><Plus size={13} /> Add a step</button></div>
+          <div><button className="btn sm" disabled={drafts.length >= 20} onClick={() => { change([...drafts, { id: next, op: "keep", formula: "", column: "", columns: [], value: "", pairs: [["", ""]] }]); setNext(next + 1); }}><Plus size={13} /> Add a step</button></div>
           {source.config.kind === "postgres" && <>
             <h3>Read only what changed</h3>
             <p className="small muted">Leave both empty to read the whole table at every pull. Deleted rows are noticed too, and everything is read again once a week.</p>

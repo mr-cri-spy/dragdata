@@ -9,10 +9,12 @@
 """
 from __future__ import annotations
 
+import base64
 import csv
+import hashlib
 import io
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -29,6 +31,7 @@ from . import sources as S
 from .actions import _Strict
 from .cleaning import CleaningError
 from .config import Settings
+from .extract import unique_headers
 from .storage import ObjectStore
 
 WHOLE_EVERY = timedelta(days=7)
@@ -66,8 +69,24 @@ class Got:
     version: str = ""  # of the reading; empty when the source has none
     mark: str | None = None
     columns: list[str] = field(default_factory=list)
-    left_out: int = 0
+    left_out: str = ""  # the keys that are not in the file, from hashes()
     whole: bool = True
+    # Of a reading that no pull has used yet. Its steps may take rows and columns away, the source itself may not.
+    promised: list[str] | None = None  # the columns the source had when the owner saved it
+    source_rows: int = 0  # before the steps
+
+
+class ReadingChanged(Exception):
+    """An owner saved another reading while this pull ran."""
+
+
+def _hash(key: str) -> bytes:
+    return hashlib.blake2b(key.encode(), digest_size=9).digest()
+
+
+def hashes(keys: Iterable[str]) -> str:
+    """Which keys these are, in 12 letters each."""
+    return "".join(sorted(base64.b64encode(_hash(k)).decode() for k in keys))
 
 
 @dataclass
@@ -85,7 +104,7 @@ def read_changes(c: S.Postgres, password: str, settings: Settings, reading: Read
     limits = settings.max_rows_per_file, settings.max_file_bytes
     with S._reading(c, password) as conn:
         names, types = S.columns_of(conn, c)
-        _check_columns(c, reading, names, types)
+        shown = _check_columns(c, reading, names, types)
         kind, twice, latest = _MARKS[types[reading.changed_by]]
         top = sql.SQL("max({})").format(by)
         if latest:
@@ -100,16 +119,21 @@ def read_changes(c: S.Postgres, password: str, settings: Settings, reading: Read
         raise S.SourceError(f"{key} is empty in some rows, so it cannot tell rows apart")
     if len(set(keys)) < len(keys):
         raise S.SourceError(f"{key} is the same in several rows, so it cannot tell rows apart")
-    return Changes(names, rows, set(keys), found[0] if found else None)
+    return Changes(shown, rows, set(keys), found[0] if found else None)
 
 
-def _check_columns(c: S.Postgres, reading: Reading, names: list[str], types: dict[str, int]) -> None:
+def _check_columns(c: S.Postgres, reading: Reading, names: list[str], types: dict[str, int]) -> list[str]:
+    """What the columns are called in the file, which is without spaces at the ends."""
     if reading.changed_by not in types:
         raise S.SourceError(f"{c.table} has no column {reading.changed_by!r}")
     if types[reading.changed_by] not in _MARKS:
         raise S.SourceError(f"{reading.changed_by} is not a time or a whole number, so it cannot say what changed")
     if reading.key not in names:
         raise S.SourceError(f"The column {reading.key!r} is not among those that are read")
+    shown = unique_headers(names)
+    if shown[names.index(reading.key)] != reading.key:
+        raise S.SourceError(f"The name of the column {reading.key!r} has spaces around it. Pull a view that gives it another name")
+    return shown
 
 
 def _dicts(names: list[str], rows: list[list[str]]) -> list[C.Row]:
@@ -147,10 +171,14 @@ def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Pos
         file = S.in_use(conn, src, f"{src['name']}.csv")
     reading = Reading.model_validate(row["reading"])
     kinds = TypeAdapter(dict[str, C.Kind]).validate_python(row["kinds"])
+    fresh = list(kinds) if row["whole_at"] is None else None
     if not (isinstance(c, S.Postgres) and reading.key):
+        if not reading.steps:  # taken away: the source is loaded as it is again
+            return Got(*reader(c, secret, settings), version=row["version"], promised=row["columns"])
         names, rows = _table(c, secret, settings, reader)
         done = C.clean(names, rows, reading.steps, kinds)
-        return Got(_whole_file(settings, done.columns, done.rows), "csv", done.said(), row["version"], columns=names)
+        return Got(_whole_file(settings, done.columns, done.rows), "csv", done.said(), row["version"], columns=names,
+                   promised=fresh, source_rows=len(rows))
 
     since = row["mark"]
     if src["accept_changes"] or file is None or file.id != row["file_id"] or row["whole_at"] is None \
@@ -166,18 +194,20 @@ def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Pos
                 changed = {r[got.names.index(reading.key)] for r in got.rows}
                 deleted = len(merged.keys() - got.keys)
                 merged = {k: r for k, r in merged.items() if k in got.keys and k not in changed}
-                if len(got.keys - merged.keys() - changed) <= row["left_out"]:
+                known = row["left_out"]
+                known = {known[i:i + 12] for i in range(0, len(known), 12)}
+                if all(hashes([k]) in known for k in got.keys - merged.keys() - changed):
                     merged |= {r[reading.key]: r for r in done.rows}
                     said = [f"Read {len(got.rows):,} {'row' if len(got.rows) == 1 else 'rows'} that may have changed, of {len(got.keys):,}"]
                     if deleted:
                         said.append(f"{deleted:,} {'row is' if deleted == 1 else 'rows are'} no longer in the source")
                     return Got(_whole_file(settings, done.columns, list(merged.values())), "csv",
                                ". ".join([*said, *filter(None, [done.said()])]), row["version"], got.mark or since, got.names,
-                               len(got.keys - merged.keys()), whole=False)
+                               hashes(got.keys - merged.keys()), whole=False)
     got = read_changes(c, secret, settings, reading, None)
     done = C.clean(got.names, _dicts(got.names, got.rows), reading.steps, kinds, reading.key)
     return Got(_whole_file(settings, done.columns, done.rows), "csv", done.said(), row["version"], got.mark, got.names,
-               len(got.rows) - len(done.rows))
+               hashes(got.keys - {r[reading.key] for r in done.rows}), promised=fresh, source_rows=len(got.rows))
 
 
 def remember(conn: Connection, settings: Settings, src, got: Got, file_id: str) -> None:
@@ -185,13 +215,18 @@ def remember(conn: Connection, settings: Settings, src, got: Got, file_id: str) 
     if not got.version:
         return
     x = T.source_readings
+    mine = sa.and_(x.c.source_id == src["id"], x.c.version == got.version)
+    reading = conn.execute(sa.select(x.c.reading).where(mine)).scalar()
+    if reading and not reading["steps"] and not reading["key"]:  # taken away, and now used
+        conn.execute(x.delete().where(mine))
+        return
     if not file_id:
         before = S.in_use(conn, src, f"{src['name']}.csv")
         file_id = before.id if before else ""
     values: dict[str, Any] = {"mark": got.mark, "columns": got.columns, "left_out": got.left_out, "file_id": file_id or None}
     if got.whole:
         values["whole_at"] = T.now()
-    conn.execute(x.update().where(x.c.source_id == src["id"], x.c.version == got.version).values(**values))
+    conn.execute(x.update().where(mine).values(**values))
 
 
 # --------------------------------------------------------------------------- definitions
@@ -205,7 +240,14 @@ def try_out(c: S.Postgres | S.WebFile, secret: str, settings: Settings, reading:
             marks = [n for n, t in types.items() if t in _MARKS]
             if reading.key:
                 _check_columns(c, reading, names, types)
-            rows = _dicts(names, S.rows_of(conn, c, names, SAMPLE, settings.max_file_bytes, sample=SAMPLE))
+            found = S.rows_of(conn, c, names, SAMPLE, settings.max_file_bytes, sample=SAMPLE)
+        shown = unique_headers(names)
+        marks = [n for n in marks if n not in names or shown[names.index(n)] == n]
+        types = {s: types[n] for n, s in zip(names, shown)}
+        if reading.key:
+            names, rows = shown, _dicts(shown, found)
+        else:  # through a file, in the same order as a pull
+            names, rows = _table(c, secret, settings, lambda *a: (S.as_csv(shown, found), "csv"))
     elif reading.key:
         raise S.SourceError("Only a database can be asked for changes. A web file is always read whole")
     else:
@@ -234,12 +276,22 @@ def config_of(conn: Connection, settings: Settings, ws: str, source_id: str) -> 
 
 
 def save(conn: Connection, ws: str, source_id: str, reading: Reading, kinds: dict) -> None:
-    """Used from the next pull on, which reads everything."""
+    """Used from the next pull on, which reads everything. One without steps or key stays until that pull has used it."""
     x = T.source_readings
+    before = conn.execute(sa.select(x.c.columns, x.c.kinds).where(x.c.source_id == source_id)).first()
     conn.execute(x.delete().where(x.c.source_id == source_id))
-    if reading.steps or reading.key:
+    if reading.steps or reading.key or before:
+        columns = (before.columns or list(before.kinds)) if before else []
         conn.execute(x.insert().values(source_id=source_id, workspace_id=ws, version=T.new_id("rdg"), reading=reading.model_dump(mode="json"),
-                                       kinds=kinds, mark=None, columns=[], left_out=0, file_id=None, whole_at=None))
+                                       kinds=kinds, mark=None, columns=columns, left_out="", file_id=None, whole_at=None))
+
+
+def still(conn: Connection, src, got: Got) -> None:
+    """Raise if an owner saved another reading meanwhile: what was read under the old one is not wanted any more."""
+    s, x = T.data_sources, T.source_readings
+    conn.execute(sa.select(s.c.id).where(s.c.id == src["id"]).with_for_update())  # saving one waits for this pull, or this for it
+    if (conn.execute(sa.select(x.c.version).where(x.c.source_id == src["id"])).scalar() or "") != got.version:
+        raise ReadingChanged
 
 
 def read_whole(conn: Connection, source_id: str) -> None:

@@ -480,8 +480,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             require_role(conn, ws, user, "owner")
             name = own_source(conn, ws, sid)
+            S.pull_now(conn, ws, sid)  # first, because it waits for a pull that is just storing its file
             R.save(conn, ws, sid, body, kinds)
-            S.pull_now(conn, ws, sid, accept_changes=True)  # other columns or fewer rows are what the owner asked for
             audit(conn, ws, user, "source.reading_saved", sid, {"name": name, "reading": body.model_dump(mode="json")})
         return {"ok": True}
 

@@ -576,9 +576,9 @@ source_readings = sa.Table(
     sa.Column("kinds", sa.JSON, nullable=False),  # column -> how its cells are read, settled when it was saved
     sa.Column("mark", sa.String(60)),  # rows changed before this were read; null: read everything
     sa.Column("columns", sa.JSON, nullable=False, default=list),  # of the source, before cleaning
-    sa.Column("left_out", sa.Integer, nullable=False, default=0),  # rows of the source that are not in the file
+    sa.Column("left_out", sa.Text, nullable=False, default=""),  # which rows of the source are not in the file, as short hashes
     sa.Column("file_id", sa.String(40)),
-    _ts("whole_at", True))
+    _ts("whole_at", True))  # null: no pull has used it yet
 
 # What the rows of a source are to CashFlow. Each pull then replaces the records of the one before it.
 cashflow_feeds = sa.Table(

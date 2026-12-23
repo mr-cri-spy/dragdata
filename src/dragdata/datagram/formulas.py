@@ -192,6 +192,7 @@ class _Parser:
     def __init__(self, text: str, kinds: dict[str, str]):
         if len(text) > MAX_LENGTH:
             raise FormulaError(f"A formula can have {MAX_LENGTH} characters")
+        self.functions = FUNCTIONS
         self.kinds, self.inputs, self.tokens, self.at, self.depth = kinds, set[str](), list(tokens(text)), 0, 0
 
     def peek(self, *ops: str) -> str | None:
@@ -329,7 +330,7 @@ class _Parser:
         raise FormulaError(f"Something is missing before {value!r}")
 
     def call(self, name: str) -> Expr:
-        found = FUNCTIONS.get(name.lower())
+        found = self.functions.get(name.lower())
         if found is None:
             raise FormulaError(f"There is no function {name!r}. You can use {', '.join(FUNCTIONS)}")
         args: list[Expr] = []

@@ -289,3 +289,89 @@ def test_a_number_that_goes_up(e):
     e.save(changed_by="seq")
     e.db.execute("INSERT INTO erp.inv VALUES ('N6000', 'C1', 1, 'open', NULL, 6000)")
     assert e.now()["rows"] == 44 and e.read == [4]
+
+
+# --------------------------------------------------------------------------- what an owner did not ask for
+def test_new_steps_do_not_hide_what_the_source_lost(w, monkeypatch):
+    sid = w.add()
+    w.pull(V1)
+    monkeypatch.setattr(S, "read", lambda *a: (V1, "csv"))
+    w.call("PUT", f"sources/{sid}/reading", {"steps": [{"op": "tidy"}]})
+    w.pull(b"invoice_id,customer_id,amount,status\nI1,C1,10,open\n")
+    assert w.last(sid)["message"] == "The number of rows fell from 5 to 1"
+    w.call("PUT", f"sources/{sid}/reading", OPEN)
+    w.pull(b"invoice_id,amount,status\nI1,10,open\nI2,1,open\nI3,1,open\n")
+    assert w.last(sid)["status"] == "held" and "customer_id is missing" in w.last(sid)["message"]
+    assert w.again(sid, V1)["status"] == "loaded"  # still the first pull of these steps
+    w.call("PUT", f"sources/{sid}/reading", {"steps": []})
+    w.pull(b"invoice_id,customer_id,amount\nI1,C1,10\nI2,C1,1\nI3,C2,1\n")
+    assert w.last(sid)["message"] == "The column status is missing"
+    assert w.again(sid, V1)["status"] == "loaded" and w.source(sid)["reading"] is None
+
+
+def test_cashflow_still_asks_when_steps_leave_it_little(w, monkeypatch):
+    rows = b"No,Buyer,Total,Due\n" + b"".join(b"A-%d,M,100,01/01/2026\n" % n for n in range(6))
+    sid = w.add()
+    w.pull(rows)
+    w.call("PUT", f"sources/{sid}/cashflow", {"record_type": "invoice", "mapping": {
+        "invoice_number": "No", "customer": "Buyer", "invoice_amount": "Total", "due_date": "Due"}})
+    monkeypatch.setattr(S, "read", lambda *a: (rows, "csv"))
+    w.call("PUT", f"sources/{sid}/reading", {"steps": [{"op": "keep", "formula": 'No = "A-1"'}]})
+    w.pull(rows)
+    assert w.last(sid)["status"] == "held" and "CashFlow could use 1 rows, after 6" in w.last(sid)["message"]
+    assert w.again(sid, rows, accept_changes=True)["status"] == "loaded"
+
+
+def test_steps_saved_while_a_pull_runs(w, monkeypatch):
+    sid = w.add()
+    monkeypatch.setattr(S, "read", lambda *a: (V1, "csv"))
+
+    def reader(*a):
+        w.call("PUT", f"sources/{sid}/reading", OPEN)
+        return V1, "csv"
+    S.pull_one(w.dg.rt.engine, w.dg.rt.store, w.dg.settings, reader)
+    assert w.last(sid)["message"].startswith("The steps were changed") and w.call("GET", "files")["items"] == []
+    assert w.pull(V1) == sid and w.last(sid)["rows"] == 2
+
+
+def test_an_upload_of_the_same_name_is_not_replaced_by_a_pull_of_another_kind(w, monkeypatch):
+    rows = b'[{"invoice_id": "I1", "amount": 1}, {"invoice_id": "I2", "amount": 2}]'
+    sid = w.add()
+    S.pull_one(w.dg.rt.engine, w.dg.rt.store, w.dg.settings, lambda *a: (rows, "json"))
+    w.dg.drain()
+    w.dg.upload(w.ws, [("Invoices.csv", b"supplier_id,name\nS1,Asha\n")])
+    w.dg.drain()
+    monkeypatch.setattr(S, "read", lambda *a: (rows, "json"))
+    w.call("PUT", f"sources/{sid}/reading", {"steps": [{"op": "tidy"}]})
+    S.pull_one(w.dg.rt.engine, w.dg.rt.store, w.dg.settings)
+    w.dg.drain()
+    assert w.last(sid)["status"] == "loaded"
+    assert sorted((f["filename"], f["status"]) for f in w.call("GET", "files")["items"]) == [
+        ("Invoices.csv", "COMPLETED"), ("Invoices.csv", "COMPLETED"), ("Invoices.json", "SUPERSEDED")]
+
+
+def test_an_old_row_is_found_when_a_left_out_row_goes_away(e):
+    e.save(steps=[{"op": "keep", "formula": "amount > 2"}])
+    e.db.execute("UPDATE erp.inv SET changed = now() WHERE invoice_id = 'I30'")
+    e.now()
+    e.db.execute("DELETE FROM erp.inv WHERE invoice_id = 'I1'; "
+                 "INSERT INTO erp.inv VALUES ('I90', 'C9', 90, 'open', now() - interval '90 days', 90)")
+    e.now()
+    assert "I90" in e.file() and e.read == [1, None]
+
+
+def test_a_text_that_is_no_number_is_counted():
+    done = run("id,amount\n1,abc\n2,x\n3,\n4,5", {"op": "calculate", "column": "n", "formula": "number(amount) * 2"})
+    assert done.notes[0]["unread"] == 2 and [r["n"] for r in done.rows] == ["", "", "", "10"]
+
+
+def test_names_with_spaces_and_the_order_of_rows_are_as_in_a_pull(e):
+    e.db.execute("""CREATE TABLE erp.odd (" id " text, "city" text); INSERT INTO erp.odd VALUES ('2', 'Pune'), ('1', 'pune'), ('3', 'Agra')""")
+    e.sid = e.add(name="Odd", config={"kind": "postgres", "host": "db.example.com", "database": "erp", "user": "reader", "schema": "erp", "table": "odd"})
+    body = {"steps": [{"op": "unique", "columns": ["city"]}, {"op": "rename", "column": "id", "to": "number"}]}
+    seen = e.call("POST", f"sources/{e.sid}/reading/preview", body)
+    assert seen["result"] == {"columns": ["number", "city"], "rows": [["1", "pune"], ["3", "Agra"]]}
+    e.call("PUT", f"sources/{e.sid}/reading", body)
+    S.pull_one(e.dg.rt.engine, e.dg.rt.store, e.dg.settings)
+    S.pull_one(e.dg.rt.engine, e.dg.rt.store, e.dg.settings)
+    assert e.last(e.sid)["rows"] == 2
