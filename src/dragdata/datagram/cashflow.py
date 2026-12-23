@@ -6,16 +6,13 @@ records, carries source-document evidence, and exposes the scoring factors used 
 from __future__ import annotations
 
 import hashlib
-import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .cashflow_settings import Checks
-from .profiling import parse_date
-
-_CURRENCY = re.compile(r"^(?:rs\.?|inr|usd|eur|gbp|[₹$€£])\s*|\s*(?:inr|usd|eur|gbp|[₹$€£])$", re.I)
+from .profiling import parse_date, parse_number
 
 
 def _day(value: Any) -> date | None:
@@ -32,19 +29,20 @@ def _day(value: Any) -> date | None:
 
 
 def amount(value: Any) -> Decimal | None:
-    """A sum of money, or None if it cannot be read. Takes 4,85,000 and 485,000, a currency sign and (500)."""
+    """A sum of money, or None if it cannot be read. Takes 4,85,000 and 485,000, a currency, (500) and 5,000/-.
+
+    1.234,56 and 1,2 are not read, since dropping their commas would make another number.
+    """
     if value is None or isinstance(value, bool):
         return None
     text = str(value).strip()
-    negative = text.startswith("(") and text.endswith(")")
-    text = _CURRENCY.sub("", text[1:-1] if negative else text).replace(",", "").strip()
-    try:
-        found = Decimal(text)
-    except InvalidOperation:
-        return None
-    if not found.is_finite():
-        return None
-    return -found if negative else found
+    found = parse_number(text)
+    if found is None and "," not in text:
+        try:
+            found = Decimal(text)  # 4.85E+5, as a spreadsheet may write it
+        except InvalidOperation:
+            return None
+    return found if found is not None and found.is_finite() else None
 
 
 def _number(value: Any) -> float:

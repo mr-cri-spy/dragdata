@@ -76,8 +76,19 @@ This is a semantic projection of the reviewed import, not a claim that the sourc
 
 ## Dates and amounts
 
-Dates are read as `2026-12-25`, `25/12/2026`, `25-12-2026`, `25-Dec-2026` and similar. 03/04/2026 is 3 April.
-Amounts can have a currency sign, `Rs.`, and commas in the Indian or the international style.
+Dates are read as `2026-12-25`, `25/12/2026`, `25-12-2026`, `25-Dec-2026` and similar. 03/04/2026 is 3 April, unless
+another date in the same column shows that the month comes first. A column that does not show its order follows the other
+dates of the same sheet, and the import says when it had to assume that the day comes first.
+
+Amounts can have a currency sign, `Rs.`, `/-` at the end, and commas in the Indian or the international style.
+`Dr` and `Cr` are read too. A mark that every row has is dropped. Where only some rows have it, a `Cr` among invoices is
+a credit note and a `Dr` among receipts is money paid out, so both are below zero. `5 Cr` is not read in a column of small
+amounts without any `Dr`, because it may mean five crore.
+
+An amount or date that cannot be read is never counted as zero. An import with such rows is refused, and says how many
+there are and which is the first. You can then correct the file or import it without them. What the file said is kept with
+the record where DataGram wrote it another way. Records imported before this change keep their old text until the file is
+imported again.
 
 ## Explainable priority score
 

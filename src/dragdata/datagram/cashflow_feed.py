@@ -10,8 +10,10 @@ which. From then on each good pull replaces what the last one gave CashFlow, and
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Literal
 
 import sqlalchemy as sa
@@ -24,7 +26,7 @@ from . import db as T
 from .cashflow import amount
 from .cashflow_ontology import sync
 from .pipeline import jsonable
-from .profiling import _DATE_FORMATS, is_null, parse_date
+from .profiling import day_month_order, is_null, parse_date
 
 RecordType = Literal["order", "delivery", "invoice", "payment"]
 MAX_ROWS = 5000  # as for an import by hand
@@ -40,6 +42,8 @@ FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
 }
 # What the record's own ID stands for when no column was chosen for it.
 OWN_NAME = {"order": "order_ref", "delivery": "delivery_ref", "invoice": "invoice_number", "payment": "payment_ref"}
+
+_SIDE = re.compile(r"^(.*[\d)/=-])\s*\(?(dr|cr)\.?\)?$", re.I)  # 1,200.00 Dr
 
 
 class FeedError(ValueError):
@@ -63,22 +67,101 @@ class Feed(BaseModel):
 
 
 # --------------------------------------------------------------------------- reading rows
-def _dates(values: list[Any]) -> dict[Any, str | None]:
-    """Each value as a day. One format is used for the whole column if one fits, so 03/04 is never read two ways."""
-    texts = {v.strip() for v in values if isinstance(v, str) and not is_null(v)}
-    for fmt in _DATE_FORMATS:
-        try:
-            return {t: datetime.strptime(t, fmt).date().isoformat() for t in texts}
-        except ValueError:
-            continue
-    return {t: _day(t) for t in texts}
+def _dates(values: list[Any], order: str | None = None) -> dict[str, str | None]:
+    """Each value as a day. What one value shows about the order of day and month holds for the whole column."""
+    texts = {str(v).strip() for v in values if not is_null(v)}
+    found = day_month_order(texts)
+    month_first = (order if found == "unknown" else found) == "month"
+    return {t: _day(t, month_first) for t in texts}
 
 
-def _day(text: str) -> str | None:
+def _day(text: str, month_first: bool = False) -> str | None:
     try:
         return datetime.fromisoformat(text).date().isoformat()  # with a time or a time zone, as databases write it
     except ValueError:
-        return (parse_date(text) or "")[:10] or None
+        return (parse_date(text, month_first) or "")[:10] or None
+
+
+def _amounts(field: str, values: list[Any]) -> list[Decimal | None]:
+    """Each value as money. Where only some rows are marked Dr or Cr, the side opposite to the field's own is below zero.
+
+    An invoice is a debit of the customer, so a Cr among invoices is a credit note. Money received is a credit, so
+    a Dr among receipts is money paid out. A mark that every row has says nothing, and is dropped. "5 Cr" is not read
+    in a column of small amounts without any Dr, since it may as well mean 5 crore.
+    """
+    marked = [_SIDE.match(v.strip()) if isinstance(v, str) else None for v in values]
+    sides = [m[2].lower() if m else None for m in marked]
+    found = [amount(m[1] if m else v) for m, v in zip(marked, values)]
+    if "cr" in sides and "dr" not in sides and all(abs(n or 0) < 1000 for n, x in zip(found, sides) if x):
+        found = [None if x else n for n, x in zip(found, sides)]
+    given = {x for x, v in zip(sides, values) if not is_null(v)}
+    against = ("dr" if field in ("payment_amount", "paid_amount") else "cr") if len(given) > 1 else None
+    return [-n if n is not None and against and x == against else n for n, x in zip(found, sides)]
+
+
+def read_values(kind: str, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str | None], bool]:
+    """The fields of rows from one table with their amounts and dates read, and what is wrong with a row, if anything.
+
+    The order of day and month is settled per column. A column that does not show it follows the other dates of the
+    same table when they agree, and is otherwise read with the day first. The last value says if that was assumed.
+    """
+    f = FIELDS[kind]
+    read: list[dict[str, Any]] = [{k: v for k, v in row.items() if k.startswith("_") or not is_null(v)} for row in rows]
+    problems: list[str | None] = [None] * len(rows)
+    orders = {k: day_month_order(str(r[k]).strip() for r in read if k in r) for k in f["date"]}
+    shown = {o for o in orders.values() if o in ("day", "month")}
+    order = shown.pop() if len(shown) == 1 and "both" not in orders.values() else None
+    for k in (*f["amount"], *f["date"]):
+        at = [i for i, r in enumerate(read) if k in r]
+        values = [read[i][k] for i in at]
+        if k in f["amount"]:
+            got: list[Any] = _amounts(k, values)
+        else:
+            days = _dates(values, order)
+            got = [v.isoformat()[:10] if isinstance(v, date) else days.get(str(v).strip()) for v in values]
+        for i, v in zip(at, got):
+            read[i][k] = v
+            if v is None and problems[i] is None:
+                problems[i] = f"unreadable {k.replace('_', ' ')}"
+    for i, r in enumerate(read):
+        if lacking := [k for k in f["required"] if k in rows[i] and k not in r]:
+            problems[i] = f"no {lacking[0].replace('_', ' ')}"
+    return read, problems, "unknown" in orders.values() and order is None
+
+
+def read_records(records: list[dict]) -> tuple[list[dict], Counter, dict | None, bool]:
+    """Records mapped by hand, with their amounts and dates read table by table, and why the others cannot be used.
+
+    What the file said is kept under ``_as_written`` where it was written another way. Also returns the first record
+    that cannot be used, and whether any order of day and month was assumed.
+    """
+    tables: dict[tuple, list[int]] = {}
+    for i, r in enumerate(records):
+        where = r["attributes"].get("_source_location")
+        sheet = str(where.get("sheet") or "") if isinstance(where, dict) else ""
+        tables.setdefault((r["source_file"], sheet, r["record_type"]), []).append(i)
+    out: dict[int, dict] = {}
+    bad: dict[int, str] = {}
+    assumed = False
+    for (_, _, kind), at in tables.items():
+        read, problems, guess = read_values(kind, [records[i]["attributes"] for i in at])
+        assumed = assumed or guess
+        for i, attrs, problem in zip(at, read, problems):
+            if problem:
+                bad[i] = problem
+                continue
+            raw, written = records[i]["attributes"], {}
+            for k in (*FIELDS[kind]["amount"], *FIELDS[kind]["date"]):
+                if k not in attrs:
+                    continue
+                if isinstance(attrs[k], Decimal):
+                    number = isinstance(raw[k], (int, float))
+                    attrs[k] = raw[k] if number and attrs[k] == amount(raw[k]) else format(attrs[k], "f")
+                if attrs[k] != raw[k]:
+                    written[k] = raw[k]
+            out[i] = {**records[i], "attributes": attrs | ({"_as_written": written} if written else {})}
+    first = records[min(bad)] if bad else None
+    return [out[i] for i in sorted(out)], Counter(bad.values()), first, assumed
 
 
 def read_rows(source_id: str, name: str, feed: Feed, columns: list[str], rows: list[dict], locations: list[dict]
@@ -89,30 +172,19 @@ def read_rows(source_id: str, name: str, feed: Feed, columns: list[str], rows: l
     if len(rows) > MAX_ROWS:
         raise FeedError(f"CashFlow takes at most {MAX_ROWS:,} rows from one source. Pull a view with fewer, such as open invoices")
     f, kind = FIELDS[feed.record_type], feed.record_type
-    days = {k: _dates([r.get(c) for r in rows]) for k, c in feed.mapping.items() if k in f["date"]}
+    mapped = [{k: row.get(c) for k, c in feed.mapping.items() if not is_null(row.get(c))} for row in rows]
+    values, problems, _ = read_values(kind, mapped)
     skipped: Counter = Counter()
     records: dict[str, dict] = {}
     same: Counter = Counter()
-    for row, where in zip(rows, locations):
-        got = {k: row.get(c) for k, c in feed.mapping.items() if not is_null(row.get(c))}
+    for got, problem, where in zip(values, problems, locations):
         if lacking := [k for k in f["required"] if k not in got]:
             skipped[f"no {lacking[0].replace('external_id', 'ID').replace('_', ' ')}"] += 1
             continue
-        attrs: dict[str, Any] = {}
-        problem = None
-        for k, v in got.items():
-            if k in f["amount"]:
-                n = amount(v)
-                attrs[k] = None if n is None else float(n)
-            elif k in f["date"]:
-                attrs[k] = v.isoformat()[:10] if isinstance(v, date) else days[k].get(str(v).strip())
-            else:
-                attrs[k] = str(v).strip()
-            if attrs[k] is None:
-                problem = f"unreadable {k.replace('_', ' ')}"
         if problem:
             skipped[problem] += 1
             continue
+        attrs: dict[str, Any] = {k: float(v) if k in f["amount"] else str(v).strip() for k, v in got.items()}
         own = attrs.pop("external_id", None)
         if own is None:  # invoices only: the same number twice is two records, which is what the duplicate check looks for
             number = attrs["invoice_number"]

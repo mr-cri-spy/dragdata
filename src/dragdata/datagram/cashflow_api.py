@@ -48,6 +48,7 @@ class CashFlowRecordInput(BaseModel):
 
 class CashFlowImportBody(BaseModel):
     records: list[CashFlowRecordInput] = Field(min_length=1, max_length=5000)
+    skip_unreadable: bool = False  # leave out rows whose amount or date cannot be read, instead of refusing the import
 
 
 def build_cashflow_router(rt: Runtime) -> APIRouter:
@@ -213,18 +214,27 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
             if not record_input.external_id.strip() or not record_input.source_file.strip():
                 raise HTTPException(422, "Record IDs and source filenames cannot be blank")
 
+        with rt.engine.connect() as conn:
+            guard(conn, ws, user, "editor")
+        records, unread, first, assumed = F.read_records([{
+            "record_type": r.record_type, "external_id": r.external_id.strip(), "source_file": r.source_file.strip(),
+            "origin": r.origin, "attributes": jsonable(r.attributes)} for r in body.records])
+        if first and not (body.skip_unreadable and records):
+            n, where = unread.total(), first["attributes"].get("_source_location")
+            where = where if isinstance(where, dict) else {}
+            at = next((f"{k} {where[k]}" for k in ("row", "line") if where.get(k)), first["external_id"])
+            raise HTTPException(422, f"{n:,} {'row' if n == 1 else 'rows'} cannot be used: {F.reasons(unread)}. "
+                                f"The first is {at}. Correct the file, or import without those rows")
         with rt.engine.begin() as conn:
             guard(conn, ws, user, "editor")
             C.lock(conn, ws)
-            inserted, _, _ = F.save_records(conn, ws, [{
-                "record_type": r.record_type, "external_id": r.external_id.strip(), "source_file": r.source_file.strip(),
-                "origin": r.origin, "attributes": jsonable(r.attributes)} for r in body.records])
-            updated = len(body.records) - inserted
+            inserted, _, _ = F.save_records(conn, ws, records)
+            updated = len(records) - inserted
             changed = C.reanalyse(conn, ws)
             ontology_projection = sync(conn, ws)
             conn.execute(T.audit_events.insert().values(
                 workspace_id=ws, actor_id=user["id"], action="cashflow.records_imported",
-                target="cashflow", detail={"inserted": inserted, "updated": updated,
+                target="cashflow", detail={"inserted": inserted, "updated": updated, "skipped": dict(unread),
                                            **changed,
                                            "ontology_projection": ontology_projection}, created_at=T.now()))
             origins = conn.execute(sa.select(T.cashflow_records.c.origin).where(
@@ -234,6 +244,9 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
         return {
             "records_inserted": inserted,
             "records_updated": updated,
+            "records_skipped": unread.total(),
+            "skipped_because": F.reasons(unread),
+            "day_first_assumed": assumed,
             "records_total": record_count,
             **changed,
             "synthetic": synthetic,
