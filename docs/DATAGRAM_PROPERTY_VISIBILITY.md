@@ -14,7 +14,7 @@ it" column. Everyone sees everything until an owner changes it.
 | Object page, lists, lineage, history | The object without the value. The page names what is hidden |
 | Source tables | The column stays, marked hidden. CSV export leaves it out |
 | Search and row filters | A hidden value cannot be found by searching for it |
-| Conflicts, action history, requests | Entries about the property are left out |
+| Conflicts, actions, action history, requests | Entries that use the property are left out |
 | Duplicate suggestions | Reasons that compare the property are left out |
 | Metrics and rules | One that uses the property says so and gives no number |
 | Downloading a source file | Refused if the file fed the property, or has not been read yet |

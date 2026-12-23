@@ -8,7 +8,7 @@ changes if I touch this?". Both answers are exact, and no AI model is called.
 The delete button on **Uploads** first shows what the delete would do:
 
 - how many objects of each type go away, change or stay as they are, and how many links go away;
-- each metric and rule that would move, with its value now and after.
+- each metric and rule that would move, with its value now and after, and how many of its groups change.
 
 DataGram works this out by deleting the file inside a database transaction, reading the results, and
 taking the transaction back. It runs the same function as the real delete (`pipeline.remove_file`), so
@@ -19,14 +19,17 @@ the preview and the delete cannot follow different rules.
 | Who | Owners, because only an owner can delete a file |
 | Large files | A file with more than 60,000 values is not tried out. The dialog says so |
 | Many metrics | The first 25 that use the data are worked out. The dialog says how many are left |
-| Other work | On PostgreSQL the preview gives up after one second if a load is changing the same objects |
+| Other work | On PostgreSQL the preview gives up after one second if a load is changing the same objects. Once it has started, a load that needs the same objects waits for it, about 7 seconds at most in the test below |
+| Fresh | The numbers are true when the dialog opens. A file loaded before the owner confirms can change them |
+| Failed | If the preview fails, the delete button stays off until a retry works |
 
 ## What uses a type or a property
 
 **Ontology, What uses this** lists for each property of an object type:
 
-- the files and columns it comes from, with a mark where a property that is in use has only one source;
-- each interface, metric, rule, action and automatic request that reads or changes it, and how. A
+- the files and columns it comes from, including a column in another table that links to the type, with a mark where a property that is in use has only one source;
+- each interface, metric, rule, action and automatic request that reads or changes it, and how. Only
+  owners see the automatic requests, as on the page that lists them. A
   metric that is divided by another one also counts as a user of what the other one reads.
 
 Rejecting a type shows the same list first. An AI agent gets it with the MCP tool `datagram_usage`.

@@ -167,12 +167,20 @@ def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
     view = View.load(conn, ws)  # another system sees what a viewer sees
     public = {"set_property": ("op", "property", "previous", "value"), "add_link": ("op", "link_id", "target_id", "name"),
               "merge_objects": ("op", "survivor", "merged")}
+    ids = {e["object_id"] for e in run["effects"] if e.get("object_type_id")}
+    linked = {o.id: {"id": o.id, "type": o.name, "key": o.key_value, "title": o.title} for o in conn.execute(sa.select(
+        T.objects.c.id, T.objects.c.key_value, T.objects.c.title, T.object_types.c.name).join(
+        T.object_types, T.object_types.c.id == T.objects.c.object_type_id).where(T.objects.c.id.in_(ids)))} if ids else {}
+
+    def shown(e: dict) -> dict:
+        type_id = e.get("object_type_id") or (obj.object_type_id if obj else None)
+        hidden = e["op"] == "set_property" and view.hides(type_id, e["property"])
+        what = {"op": e["op"], "property": e["property"], "hidden": True} if hidden else {k: e.get(k) for k in public[e["op"]]}
+        return {**what, "object": linked.get(e["object_id"])} if e.get("object_type_id") else what
     data = {"workspace_id": ws, "run_id": run_id, "action": run["action_name"], "requested_via": run["via"],
             "object": {"id": run["object_id"], "type": obj.name if obj else None, "key": obj.key_value if obj else None,
                        "title": obj.title if obj else None},
-            "changes": [{"op": e["op"], "property": e["property"], "hidden": True}
-                        if e["op"] == "set_property" and obj and view.hides(obj.object_type_id, e["property"])
-                        else {k: e.get(k) for k in public[e["op"]]} for e in run["effects"]]}
+            "changes": [shown(e) for e in run["effects"]]}
     for h in hooks:
         queue(conn, ws, h.id, event, data)
 

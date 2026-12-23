@@ -169,7 +169,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
   close.current = onClose;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
-    const first = ref.current?.querySelector<HTMLElement>("input, select, textarea, button:not([data-close])");
+    const first = ref.current?.querySelector<HTMLElement>("input, select, textarea, button:not([data-close])") ?? ref.current;
     first?.focus();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
     window.addEventListener("keydown", onKey);
@@ -180,7 +180,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
   }, []);
   return (
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={wide ? "modal wide" : "modal"} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+      <div className={wide ? "modal wide" : "modal"} role="dialog" aria-modal="true" aria-label={title} ref={ref} tabIndex={-1} style={{ outline: "none" }}>
         <div className="panel-head">
           <h2>{title}</h2>
           <button className="btn ghost icon sm" data-close onClick={onClose} aria-label="Close">

@@ -322,12 +322,14 @@ class DataGramMCP:
 
     def actions(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            items = AX.list_action_types(conn, self.ws)
+            items = AX.list_action_types(conn, self.ws, View.load(conn, self.ws))
         want = str(a.get("type") or "").lower()
         return {"actions": [{"name": d["name"], "title": d["title"], "description": d["description"],
                              "object_type": d["object_type"], "object_types": d["applies_to_names"],
                              "input_schema": AX.parameter_schema(d),
-                             "checks": [c["message"] for c in d["checks"]]}
+                             "checks": [c["message"] for c in d["checks"]],
+                             "also_changes": [f"{x['property']} of each {x['type']} linked by {x['link']}"
+                                              for x in d["also_changes"]]}
                             for d in items if d["applies_to"] and (not want or want in {
                                 str(n).lower() for n in (d["object_type"], *d["applies_to_names"])})]}
 

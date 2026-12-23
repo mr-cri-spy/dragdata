@@ -2,8 +2,8 @@
 
 Two layers:
 
-* **Edits** (:func:`apply_edits`, :func:`undo_effects`): the three primitive changes, set a
-  property, add a link and merge two objects. Each returns an *effect* that says how to undo it.
+* **Edits** (:func:`set_property`, :func:`add_link`, :func:`merge`, :func:`undo_effects`): the
+  primitive changes. One action can also set a property on every record linked to its object. Each returns an *effect* that says how to undo it.
 * **Action types**: named, versioned definitions a workspace owns. A definition declares typed
   parameters, checks that must pass, the edits to make, the role needed and whether a second
   person must approve. Definitions are data, never code, so nothing here evaluates an expression.
@@ -14,6 +14,8 @@ submit: its runs always wait for a person, whatever the definition says.
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
+from collections.abc import Collection
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -39,6 +41,10 @@ class ActionError(ValueError):
     def __init__(self, message: str, status: int = 422):
         super().__init__(message)
         self.status = status
+
+
+class LinkedError(ActionError):
+    """Refused because of the linked records, which can change while the object itself does not."""
 
 
 # --------------------------------------------------------------------------- primitive edits
@@ -194,6 +200,7 @@ def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: d
 
 
 # --------------------------------------------------------------------------- action types
+MAX_LINKED = 200  # linked records one edit may change, so a person can still review the list
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,59}$")]
 PropName = Annotated[str, Field(min_length=1, max_length=120)]
 _NEW_PROPERTY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")
@@ -219,18 +226,12 @@ class Parameter(_Strict):
         return self
 
 
-class Check(_Strict):
-    """Passes when ``<property or parameter> <op> <value>`` holds; otherwise ``message`` is shown."""
-    property: PropName | None = None
-    parameter: Name | None = None
+class _Comparison(_Strict):
     op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty"]
     value: Scalar | list[Scalar] | None = None
-    message: str = Field(min_length=3, max_length=300)
 
     @model_validator(mode="after")
-    def _one_subject(self) -> Check:
-        if (self.property is None) == (self.parameter is None):
-            raise ValueError("a check reads exactly one property or one parameter")
+    def _right_side(self) -> _Comparison:
         if self.op in ("in", "not_in") and not isinstance(self.value, list):
             raise ValueError(f"{self.op} needs a list of values")
         if self.op in ("eq", "ne", "gt", "gte", "lt", "lte") and (self.value is None or isinstance(self.value, list)):
@@ -238,19 +239,48 @@ class Check(_Strict):
         return self
 
 
-class SetEdit(_Strict):
+class Check(_Comparison):
+    """Passes when ``<property or parameter> <op> <value>`` holds; otherwise ``message`` is shown."""
+    property: PropName | None = None
+    parameter: Name | None = None
+    message: str = Field(min_length=3, max_length=300)
+
+    @model_validator(mode="after")
+    def _one_subject(self) -> Check:
+        if (self.property is None) == (self.parameter is None):
+            raise ValueError("a check reads exactly one property or one parameter")
+        return self
+
+
+class Only(_Comparison):
+    property: PropName
+
+
+class _Sets(_Strict):
     """Set ``property`` from exactly one of a parameter, a constant, today's date or the submitter."""
-    op: Literal["set_property"]
     property: PropName
     parameter: Name | None = None
     value: Scalar | None = None
     special: Literal["today", "submitted_by"] | None = None
 
     @model_validator(mode="after")
-    def _one_source(self) -> SetEdit:
+    def _one_source(self) -> _Sets:
         if sum(x is not None for x in (self.parameter, self.value, self.special)) != 1:
-            raise ValueError("set_property takes exactly one of parameter, value or special")
+            raise ValueError("an edit takes exactly one of parameter, value or special")
         return self
+
+
+class SetEdit(_Sets):
+    op: Literal["set_property"]
+
+
+class LinkedEdit(_Sets):
+    """Set ``property`` on every record linked to the object, or only on those where ``only_if`` holds."""
+    op: Literal["set_linked"]
+    link_type_id: str = Field(max_length=40)
+    direction: Literal["out", "in"] | None = None  # "out" when the action's object is the link's source
+    object_type_id: str | None = Field(default=None, max_length=40)  # of the linked records, filled in on saving
+    only_if: Only | None = None
 
 
 class LinkEdit(_Strict):
@@ -266,7 +296,7 @@ class ActionDefinition(_Strict):
     object_type_id: str = Field(max_length=40)
     parameters: list[Parameter] = Field(default_factory=list, max_length=20)
     checks: list[Check] = Field(default_factory=list, max_length=20)
-    edits: list[Annotated[SetEdit | LinkEdit, Field(discriminator="op")]] = Field(min_length=1, max_length=20)
+    edits: list[Annotated[SetEdit | LinkedEdit | LinkEdit, Field(discriminator="op")]] = Field(min_length=1, max_length=20)
     required_role: Literal["editor", "owner"] = "editor"
     requires_approval: bool = True
 
@@ -283,9 +313,10 @@ class ActionDefinition(_Strict):
                 raise ValueError(f"edit reads unknown parameter {e.parameter!r}")
             if isinstance(e, LinkEdit) and params[e.parameter].type != "object":
                 raise ValueError("add_link needs an object parameter")
-            if isinstance(e, SetEdit) and e.parameter and params[e.parameter].type == "object":
+            if isinstance(e, _Sets) and e.parameter and params[e.parameter].type == "object":
                 raise ValueError("an object parameter can only be used by add_link")
-        targets = [e.property for e in self.edits if isinstance(e, SetEdit)]
+        targets = [(getattr(e, "link_type_id", None), getattr(e, "direction", None), e.property)
+                   for e in self.edits if isinstance(e, _Sets)]
         if len(set(targets)) != len(targets):
             raise ValueError("an action can set each property once")
         return self
@@ -298,6 +329,11 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     """Create an action type, or a new version of the one with the same name."""
     about, own, left_out = per_type(conn, ws, d)
     params = {p.name: p for p in d.parameters}
+    d = d.model_copy(update={"edits": [_resolve(conn, ws, about, e) if isinstance(e, LinkedEdit) else e for e in d.edits]})
+    try:  # with the directions filled in, two edits can turn out to be the same one
+        ActionDefinition.model_validate(d.model_dump(mode="json"))
+    except ValueError as exc:
+        raise ActionError("An action can set each property of the linked records once") from exc
     for p in d.parameters:
         if p.object_type_id and _types_of(conn, ws, p.object_type_id) is None:
             raise ActionError(f"Parameter {p.name!r} names an unknown object type")
@@ -329,6 +365,27 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     _record_ontology_change(conn, ws, {"op": "update_action_type" if old else "create_action_type", "type": about.name,
                                        "name": d.name}, actor=user["email"])
     return aid
+
+
+def _resolve(conn: Connection, ws: str, about: Target, e: LinkedEdit) -> LinkedEdit:
+    """``e`` with the direction and the type of the linked records filled in, once it is known to work."""
+    if about.is_interface:
+        raise ActionError(f"{about.name} covers several types, which have different links. "
+                          "To change linked records too, make the action for one type")
+    lt = G._link_type_map(conn, ws).get(e.link_type_id)
+    if lt is None or lt["status"] == "rejected" or about.id not in (lt["source_type_id"], lt["target_type_id"]):
+        raise ActionError(f"{about.name} has no such link")
+    source, target = lt["source_type_id"], lt["target_type_id"]
+    if source == target and e.direction is None:
+        raise ActionError(f"“{lt['name']}” joins two of the same type, so say the direction: out or in")
+    direction = e.direction or ("out" if source == about.id else "in")
+    mine, other = (source, target) if direction == "out" else (target, source)
+    if mine != about.id:
+        raise ActionError(f"“{lt['name']}” does not run in that direction from {about.name}")
+    _check_property(conn, other, e.property)
+    if e.only_if and e.only_if.property not in {p["name"] for p in G._type_map(conn, ws)[other]["properties"]}:
+        raise ActionError(f"{e.only_if.property!r} is not a property of {G._type_map(conn, ws)[other]['name']}")
+    return e.model_copy(update={"direction": direction, "object_type_id": other})
 
 
 def _add_properties(conn: Connection, ws: str, d: ActionDefinition, params: dict[str, Parameter], user: dict) -> None:
@@ -411,25 +468,46 @@ def _shown_edits(d: ActionDefinition) -> list[dict]:
     return [e.model_dump(mode="json", exclude_none=True) for e in d.edits]
 
 
-def list_action_types(conn: Connection, ws: str, object_type_id: str | None = None) -> list[dict]:
-    """Every action, with ``applies_to``: the types it works on, and ``left_out``: why others are not among them."""
-    types = G._type_map(conn, ws)
+def _reads(d: ActionDefinition) -> list[list[str]]:
+    """Every [type, property] that ``d``, written for one type, reads or sets. A run keeps this list, so later
+    versions of the action cannot change who may see the run."""
+    pairs = {(d.object_type_id, x.property) for x in (*d.checks, *d.edits) if isinstance(x, Check | SetEdit) and x.property}
+    for e in d.edits:
+        if isinstance(e, LinkedEdit):
+            pairs |= {(e.object_type_id or "", p) for p in (e.property, e.only_if and e.only_if.property) if p}
+    return [list(p) for p in sorted(pairs)]
+
+
+def list_action_types(conn: Connection, ws: str, view: View, object_type_id: str | None = None) -> list[dict]:
+    """Every action this reader may see, with ``applies_to``: the types it works on, and ``left_out``: why others
+    are not among them. A definition holds values, so one that uses a hidden property is left out."""
+    types, links = G._type_map(conn, ws), G._link_type_map(conn, ws)
     out = []
     for r in conn.execute(sa.select(T.action_types).where(
             T.action_types.c.workspace_id == ws, T.action_types.c.status == "active").order_by(T.action_types.c.title)):
         ident, problem, left = r.definition["object_type_id"], None, {}
         name, on = types.get(ident, {}).get("name"), [ident]
+        own: dict[str, ActionDefinition] = {}
         if ident.startswith("if_"):
             try:
                 about, own, left = per_type(conn, ws, ActionDefinition.model_validate(r.definition))
                 name, on = about.name, list(own)
             except ActionError as exc:
                 name, on, problem = None, [], str(exc)
+        if view:
+            if not ident.startswith("if_"):
+                own = {ident: ActionDefinition.model_validate(r.definition)}
+            on = [t for t in on if t in own and view.allows_run(t, {}, own[t].model_dump(mode="json"))]
+            if not on:
+                continue
         if object_type_id and object_type_id not in on:
             continue
         out.append({**r.definition, "id": r.id, "version": r.version, "object_type": name, "applies_to": on,
                     "applies_to_names": [types[t]["name"] for t in on if t in types],
-                    "left_out": list(left.values()), "problem": problem})
+                    "left_out": list(left.values()), "problem": problem,
+                    "also_changes": [{"type": types.get(e["object_type_id"], {}).get("name"), "property": e["property"],
+                                      "link": links.get(e["link_type_id"], {}).get("name")}
+                                     for e in r.definition["edits"] if e["op"] == "set_linked"]})
     return out
 
 
@@ -529,10 +607,76 @@ def _run_checks(d: ActionDefinition, obj, params: dict) -> None:
             raise ActionError(c.message, 409)
 
 
+def _linked(conn: Connection, ws: str, d: ActionDefinition, object_id: str, given: Collection[str],
+            lock: bool = True) -> list[list]:
+    """For each linked edit, the records it would change now. None for one whose optional input is not in ``given``.
+
+    The links are locked with the records, so nobody can take a record off the list before the change is saved.
+    The object was locked before them, so two runs that point at each other can deadlock. PostgreSQL then stops one."""
+    out: list[list] = []
+    o, lk = T.objects.c, T.links.c
+    try:
+        # A savepoint, so the caller can still record the refusal after a deadlock.
+        with conn.begin_nested() if lock and conn.dialect.name == "postgresql" else nullcontext():
+            for e in d.edits:
+                if not isinstance(e, LinkedEdit):
+                    continue
+                if e.parameter and e.parameter not in given:
+                    out.append([])
+                    continue
+                mine, other = (lk.source_id, lk.target_id) if e.direction == "out" else (lk.target_id, lk.source_id)
+                q = sa.select(other).where(lk.workspace_id == ws, lk.link_type_id == e.link_type_id, lk.status == "active",
+                                           mine == object_id, other != object_id).order_by(lk.id)
+                ids = sorted(set(conn.execute(q.with_for_update(read=True) if lock else q).scalars()))
+                rows: list = []
+                for i in range(0, len(ids), 500):
+                    q = sa.select(T.objects).where(o.workspace_id == ws, o.status == "active", o.id.in_(ids[i:i + 500]),
+                                                   o.object_type_id == e.object_type_id).order_by(o.id)
+                    rows += conn.execute(q.with_for_update() if lock else q).all()
+                c = e.only_if
+                rows = [r for r in rows if c is None or compare((r.properties or {}).get(c.property), c.op, c.value)]
+                if len(rows) > MAX_LINKED:
+                    raise LinkedError(f"This would change {len(rows):,} linked records. One action can change {MAX_LINKED}", 409)
+                out.append(rows)
+    except sa.exc.OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "40P01":
+            raise
+        raise LinkedError("Someone else was changing the same records at that moment. Try again", 409) from exc
+    return out
+
+
+def _ids(linked: list[list]) -> list[list[str]]:
+    return [[r.id for r in rows] for rows in linked]
+
+
+def linked_records(conn: Connection, ws: str, name: str, object_id: str, view: View,
+                   given: Collection[str] = ()) -> list[dict]:
+    """The linked records that running the action on this object would change, for the person about to run it.
+
+    ``given`` names the optional inputs they filled in."""
+    row = conn.execute(sa.select(T.action_types.c.definition).where(
+        T.action_types.c.workspace_id == ws, T.action_types.c.name == name, T.action_types.c.status == "active")).first()
+    if row is None:
+        raise ActionError(f"There is no action named {name!r}", 404)
+    obj = _object(conn, ws, object_id)
+    d = _for_object(conn, ws, ActionDefinition.model_validate(row.definition), obj.object_type_id)
+    if not view.allows_run(obj.object_type_id, {}, d.model_dump(mode="json")):
+        raise ActionError("This action uses a property that is hidden from you", 403)
+    types = G._type_map(conn, ws)
+    edits = [e for e in d.edits if isinstance(e, LinkedEdit)]
+    inputs = {p.name for p in d.parameters if p.required} | set(given)
+    return [{"property": e.property, "type": types[e.object_type_id or ""]["name"],
+             "records": [{"id": r.id, "title": r.title} for r in rows]}
+            for e, rows in zip(edits, _linked(conn, ws, d, obj.id, inputs, lock=False), strict=True)]
+
+
 def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict, submitted_by: str, actor: str,
-           note: str) -> list[dict]:
+           note: str, linked: list[list]) -> list[dict]:
     effects = []
+    left = iter(linked)
+    now: dict[tuple[str, str], Any] = {}  # set by this run already: two links can lead to the same record
     for e in d.edits:
+        rows = next(left) if isinstance(e, LinkedEdit) else []
         if isinstance(e, LinkEdit):
             if e.parameter in params:
                 effects.append(add_link(conn, ws, obj.id, params[e.parameter], e.name, actor))
@@ -545,18 +689,28 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict, su
             value = T.now().date().isoformat() if e.special == "today" else submitted_by
         else:
             value = e.value
-        effects.append(set_property(conn, ws, obj.id, e.property, value, actor, note))
+        if isinstance(e, SetEdit):
+            effects.append(set_property(conn, ws, obj.id, e.property, value, actor, note))
+            continue
+        why = f"{d.title}: {obj.title}. {note}".strip()[:500]
+        for r in rows:
+            if now.get((r.id, e.property), (r.properties or {}).get(e.property)) != jsonable(value):
+                effects.append({**set_property(conn, ws, r.id, e.property, value, actor, why), "object_type_id": r.object_type_id})
+                now[r.id, e.property] = jsonable(value)
     if not effects:
-        raise ActionError("Nothing to change: every input was left blank")
+        raise ActionError("Nothing to change: the inputs are blank, or no linked record needs it", 409 if linked else 422)
+    effects[0]["reads"] = _reads(d)
     return effects
 
 
 def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dict, *, submitted_by: str,
            user: dict | None, role: str | None, view: View, note: str = "",
-           idempotency_key: str | None = None, via: str = "agent", rule: dict | None = None) -> dict:
+           idempotency_key: str | None = None, via: str = "agent", rule: dict | None = None,
+           expected: list[list[str]] | None = None) -> dict:
     """Submit an action. ``user`` is None for an agent or a rule (``via``), whose run always waits for approval.
 
-    ``rule`` is the ``rule_id`` that asks and the properties it ``reads``; two rules never share a request."""
+    ``rule`` is the ``rule_id`` that asks and the properties it ``reads``; two rules never share a request.
+    ``expected`` is the linked records the person was shown; if they are not the same any more, nothing is done."""
     via = "app" if user else via
     row = conn.execute(sa.select(T.action_types).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name,
@@ -583,13 +737,22 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
             if rule and (seen["payload"] or {}).get("rule_id") != rule["rule_id"]:
                 continue
             if (seen["action_name"], seen["object_id"], seen["parameters"]) == (name, object_id, jsonable(params)):
+                # The action may have been redefined since, so what counts is what the saved run used.
+                if not view.allows_run(obj.object_type_id, {**seen, **{k: (seen["payload"] or {}).get(k) for k in (
+                        "reads", "edits")}}, None):
+                    if idempotency_key:
+                        raise ActionError("That request used a property that is hidden from you", 403)
+                    continue
                 return run_view(seen, repeated=True)
             if idempotency_key:
                 raise ActionError("This idempotency key was already used for a different request", 409)
     _run_checks(d, obj, params)
+    linked = _linked(conn, ws, d, obj.id, params)
+    if expected is not None and _ids(linked) != expected:
+        raise ActionError("The linked records are not the ones you were shown. Check the new list and send it again", 409)
     waits = user is None or d.requires_approval
     rid = T.new_id("run")
-    effects = [] if waits else _apply(conn, ws, d, obj, params, submitted_by, submitted_by, note)
+    effects = [] if waits else _apply(conn, ws, d, obj, params, submitted_by, submitted_by, note, linked)
     task_id = None
     if waits:
         task_id = T.new_id("rv")
@@ -597,8 +760,8 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
             id=task_id, workspace_id=ws, kind="action_run", status="open", title=f"{d.title}: {obj.title}"[:400],
             fingerprint=f"action:{rid}", created_at=T.now(), payload=jsonable({
                 "run_id": rid, "action": d.name, "title": d.title, "object_id": obj.id, "parameters": params,
-                "edits": _shown_edits(d), "submitted_by": submitted_by,
-                "via": via, "note": note, **(rule or {})})))
+                "edits": _shown_edits(d), "submitted_by": submitted_by, "linked": _ids(linked),
+                "via": via, "note": note, **(rule or {}), "reads": [*(rule or {}).get("reads", []), *_reads(d)]})))
     values = {"id": rid, "workspace_id": ws, "action_type_id": row.id, "action_name": d.name, "action_version": row.version,
               "object_id": obj.id, "parameters": jsonable(params), "status": "waiting" if waits else "applied",
               "submitted_by": submitted_by[:320], "submitted_by_id": user["id"] if user else None,
@@ -635,13 +798,17 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
     d = own
     params = _clean_parameters(conn, ws, d, run["parameters"])
     _run_checks(d, obj, params)
+    linked = _linked(conn, ws, d, obj.id, params)
+    if _ids(linked) != task["payload"].get("linked", []):
+        raise ActionError("The linked records are not the same ones as when this was submitted. "
+                          "Reject it and submit it again", 409)
     note = run["note"]
     if run["via"] == "rule":
         from .automations import still_matches  # it builds on this module
         if not still_matches(conn, ws, task["payload"], obj.id):
             raise ActionError("It no longer matches the rule that asked for it, so it cannot be approved", 409)
         note = ""  # an object's history has no record of what the rule read, so the reason stays on the request
-    effects = _apply(conn, ws, d, obj, params, run["submitted_by"], user["email"], note)
+    effects = _apply(conn, ws, d, obj, params, run["submitted_by"], user["email"], note, linked)
     conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(
         status="applied", effects=jsonable(effects), decided_by=user["id"], decided_at=T.now()))
     W.run_changed(conn, ws, run["id"], "action.applied")
@@ -681,8 +848,9 @@ def list_runs(conn: Connection, ws: str, view: View, object_id: str | None = Non
         .outerjoin(T.action_types, T.action_types.c.id == T.action_runs.c.action_type_id)
         .outerjoin(T.review_tasks, T.review_tasks.c.id == T.action_runs.c.review_task_id)).where(
         T.action_runs.c.workspace_id == ws)
-    if object_id:
-        q = q.where(T.action_runs.c.object_id == object_id)
+    if object_id:  # the runs on it, and those on another record that changed it too
+        q = q.where(sa.or_(T.action_runs.c.object_id == object_id, sa.cast(T.action_runs.c.effects, sa.Text).contains(
+            f'"object_id": "{object_id}"', autoescape=True)))
     from . import interfaces as I
     abouts: dict[str, Target | None] = {}
     out = []

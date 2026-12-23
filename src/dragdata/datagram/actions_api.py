@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -29,6 +29,7 @@ class RunBody(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
     note: str = Field(default="", max_length=500)
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)
+    linked: list[list[Annotated[str, Field(max_length=40)]]] | None = Field(default=None, max_length=20)  # as shown
 
 
 class WebhookBody(BaseModel):
@@ -94,7 +95,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                      user: dict = Depends(current_user)) -> dict:
         with rt.engine.connect() as conn:
             role = require_role(conn, ws, user, "viewer")
-            return {"role": role, "items": AX.list_action_types(conn, ws, object_type_id)}
+            return {"role": role, "items": AX.list_action_types(conn, ws, View.load(conn, ws, role), object_type_id)}
 
     @router.put("/workspaces/{ws}/action-types")
     def save(ws: str, body: AX.ActionDefinition, user: dict = Depends(current_user)) -> dict:
@@ -121,10 +122,19 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             role = require_role(conn, ws, user, "editor")
             run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user,
-                            role=role, view=View.load(conn, ws, role), note=body.note, idempotency_key=body.idempotency_key)
+                            role=role, view=View.load(conn, ws, role), note=body.note, idempotency_key=body.idempotency_key,
+                            expected=body.linked)
             if not run["repeated"]:
                 audit(conn, ws, user, f"action_run.{run['status']}", run["id"], {"action": name, "object_id": body.object_id})
         return jsonable(run)
+
+    @router.get("/workspaces/{ws}/action-types/{name}/linked")
+    def linked(ws: str, name: str, object_id: str = Query(max_length=40),
+               given: list[str] = Query(default=[], max_length=20), user: dict = Depends(current_user)) -> dict:
+        """The linked records that running the action on this object would change now. ``given`` names the optional inputs filled in."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            return {"items": AX.linked_records(conn, ws, name, object_id, view, given)}
 
     @router.get("/workspaces/{ws}/action-runs")
     def runs(ws: str, object_id: str | None = Query(default=None, max_length=40),

@@ -6,6 +6,7 @@ import sqlalchemy as sa
 
 from dragdata.datagram import db as T
 from dragdata.datagram import impact
+from dragdata.datagram import measures as M
 
 from .conftest import H
 from .test_actions import Client, _mcp
@@ -61,7 +62,7 @@ def test_the_preview_changes_nothing_and_says_what_the_delete_then_does(w, name)
     assert seen["measured"] and seen["measures_not_checked"] == 0
     listed = {m["name"]: m for m in seen["measures"]}
     for m in listed.values():
-        assert (m["before"], m["after"]) == (numbers[m["name"]], now[m["name"]]) and m["moved"] == (m["before"] != m["after"])
+        assert (m["before"], m["after"]) == (numbers[m["name"]], now[m["name"]]) and m["moved"] == (m["before"] != m["after"] or m["groups_changed"] > 0)
     assert all(numbers[n] == now[n] for n in numbers.keys() - listed.keys())  # nothing moved that was not listed
     assert any(m["moved"] for m in listed.values()) and had is not None
 
@@ -109,10 +110,11 @@ def test_usage_names_every_definition_and_every_column(w):
     assert {(r["filename"], r["column"]) for r in order["fed_by"] if r["property"] == "amount"} == {
         ("orders.csv", "amount"), ("more.csv", "amount")}
     assert _uses(order, "amount") == {"Total ordered": "adds it up", "Average order": "adds it up"}
-    assert _uses(order, "status") == {"Orders by status": "groups by it", "Average order": "through Orders by status"}
-    assert _uses(order, None) == {"Customers without orders": "a condition on links",
+    assert _uses(order, "status") == {"Orders by status": "groups by it"}
+    assert _uses(order, None) == {"Average order": "through Orders by status", "Customers without orders": "a condition on links",
                                   "Customers without orders, then Chase the customer": "through its rule or action"}
     customer = w.get(f"ontology/types/{w.types['Customer']['id']}/usage")
+    assert {r["filename"] for r in customer["fed_by"] if r["property"] == "customerId"} == {"customers.csv", "orders.csv", "more.csv"}
     assert _uses(customer, "city") == {"Cities": "counts its different values", "Chase the customer": "a check",
                                        "Customers without orders, then Chase the customer": "through its rule or action"}
     assert _uses(customer, "chased_on")["Chase the customer"] == "changes it"
@@ -143,3 +145,36 @@ def test_an_older_database_gets_the_index_that_deletes_need(dg):
     T.migrate(engine)
     assert "ix_assert_record" in {i["name"] for i in sa.inspect(engine).get_indexes("source_assertions")}
     T.migrate(engine)
+
+
+def test_only_owners_see_which_requests_are_automatic(w):
+    viewer = w.member("v@example.com", "viewer")
+    path = f"ontology/types/{w.types['Customer']['id']}/usage"
+    assert "automation" in {u["kind"] for u in w.get(path)["used_by"]}
+    assert {u["kind"] for u in w.get(path, viewer)["used_by"]} == {"rule", "metric", "action"}
+    assert "automation" not in {u["kind"] for u in _mcp(w)("datagram_usage", type="Customer")[0]["used_by"]}
+
+
+def test_a_metric_whose_groups_move_is_shown_though_its_total_stays(w):
+    w.call("PUT", "measures", {"kind": "metric", "name": "by_city", "title": "By city", "object_type_id": w.types["Customer"]["id"],
+                               "group_by": "city"})
+    w.dg.upload(w.ws, [("moved.csv", b"customer_id,name,city\nC1,Asha Traders,Nashik\n")])
+    fid = next(f["id"] for f in w.get("files")["items"] if f["filename"] == "moved.csv")
+    seen = next(m for m in w.get(f"files/{fid}/impact")["measures"] if m["name"] == "by_city")
+    assert (seen["before"], seen["after"], seen["groups_changed"], seen["moved"]) == (2, 2, 2, True)
+
+
+def test_another_site_cannot_start_a_preview(w):
+    url = f"/api/dg/workspaces/{w.ws}/files/{w.files['orders.csv']}/impact"
+    assert w.c.get(url, headers={"sec-fetch-site": "cross-site"}).status_code == 403
+    assert w.c.get(url, headers={"sec-fetch-site": "same-origin"}).status_code == 200
+
+
+def test_a_group_beyond_the_ones_shown_still_counts_as_moved(w, monkeypatch):
+    w.call("PUT", "measures", {"kind": "metric", "name": "by_city", "title": "By city", "object_type_id": w.types["Customer"]["id"],
+                               "group_by": "city"})
+    w.dg.upload(w.ws, [("moved.csv", b"customer_id,name,city\nC1,Asha Traders,Nashik\n")])
+    fid = next(f["id"] for f in w.get("files")["items"] if f["filename"] == "moved.csv")
+    monkeypatch.setattr(M, "MAX_GROUPS", 1)
+    seen = next(m for m in w.get(f"files/{fid}/impact")["measures"] if m["name"] == "by_city")
+    assert seen["groups_changed"] == 2 and seen["moved"]

@@ -19,6 +19,7 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from . import measures as M
+from .discovery import property_name
 from .pipeline import remove_file
 from .visibility import EVERYTHING
 
@@ -31,21 +32,26 @@ class Busy(RuntimeError):
 
 
 # --------------------------------------------------------------------------- definitions
-def usage(conn: Connection, ws: str, type_id: str) -> dict | None:
-    """What feeds each property of one type, and what uses it. ``property`` is null where the whole type is used."""
+def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict | None:
+    """What feeds each property of one type, and what uses it. ``property`` is null where the whole type is used.
+
+    Automatic requests are listed for an owner only, as everywhere else."""
     types = G._type_map(conn, ws)
     t = types.get(type_id)
     if t is None:
         return None
     m, d, f = T.mappings.c, T.datasets.c, T.files.c
-    fed = conn.execute(sa.select(m.property_name.label("property"), m.source_column.label("column"), d.name.label("table"),
+    fed = conn.execute(sa.select(m.kind, m.property_name.label("property"), m.source_column.label("column"), d.name.label("table"),
                                  f.id.label("file_id"), f.filename).select_from(
         T.mappings.join(T.datasets, d.id == m.dataset_id).join(T.files, f.id == d.file_id)).where(
-        m.workspace_id == ws, m.object_type_id == type_id, m.kind.in_(("key", "property")), f.deleted_at.is_(None),
+        m.workspace_id == ws, m.object_type_id == type_id, m.kind.in_(("key", "property", "link", "linked_property")), f.deleted_at.is_(None),
         f.status != "SUPERSEDED").order_by(f.filename, d.name, m.source_column)).mappings().all()
-    found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id) if u["reads"]]
+    found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
+             if u["reads"] and (role == "owner" or u["kind"] != "automation")]
     return {"type": {"id": t["id"], "name": t["name"]}, "properties": [p["name"] for p in t["properties"]],
-            "fed_by": [dict(r) for r in fed], "used_by": found}
+            "fed_by": [{**{k: r[k] for k in ("column", "table", "file_id", "filename")},
+                        # Loading a link writes the column's value on the linked object under the column's own name.
+                        "property": property_name(r["column"]) if r["kind"] == "link" else r["property"]} for r in fed], "used_by": found}
 
 
 def _joined(reads: list[dict]) -> list[dict]:
@@ -96,7 +102,9 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
         d = saved[r.name]
         got = of(d)
         if d.over and d.over in saved:
-            got += [{"property": g["property"], "how": f"through {saved[d.over].title}"} for g in of(saved[d.over])]
+            got += [{"property": g["property"], "how": f"through {saved[d.over].title}"} 
+                    # the split of the metric above replaces its own
+                    for g in of(saved[d.over].model_copy(update={"group_by": d.group_by}))]
         by_measure[r.id], titles[r.id] = got, d.title
         yield {"kind": d.kind, "name": d.name, "title": d.title, "reads": got}
 
@@ -105,11 +113,16 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
     for act in conn.execute(sa.select(a.id, a.name, a.title, a.definition).where(
             a.workspace_id == ws, a.status == "active").order_by(a.title)):
         ad = act.definition
-        pairs = [(e["property"], "changes it") for e in ad["edits"] if e.get("property")]
+        pairs = [(e["property"], "changes it") for e in ad["edits"] if e["op"] == "set_property"]
         pairs += [(c["property"], "a check") for c in ad["checks"] if c.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
         if any(p.get("object_type_id") in names for p in ad["parameters"]):
             got.append({"property": None, "how": "asks for one as an input"})
+        for e in ad["edits"]:
+            if e["op"] == "set_linked" and e["object_type_id"] == type_id:
+                got.append({"property": e["property"], "how": "changes it on linked records"})
+                if e.get("only_if"):
+                    got.append({"property": e["only_if"]["property"], "how": "a condition"})
         by_action[act.id], titles[act.id] = got, act.title
         yield {"kind": "action", "name": act.name, "title": act.title, "reads": got}
 
@@ -173,11 +186,17 @@ def _without(conn: Connection, ws: str, file_id: str) -> dict:
         what = "removed" if now != "active" else "changed" if left != props else "unchanged"
         counts[tid][what] += 1
     new = {n: _value(conn, ws, n) for n in old}
+
+    def shown(n: str) -> dict:
+        a, b = {**old[n]}, new[n]
+        was, now = a.pop("groups"), b["groups"]
+        changed = sum(was.get(g) != now.get(g) for g in was.keys() | now.keys())
+        return {**a, "after": b["before"], "problem": b["problem"], "groups_changed": changed,
+                "moved": a["before"] != b["before"] or changed > 0}
     return {"measured": True, "note": None, "links_removed": max(0, had - links()),
             "objects": [{"type": types[tid]["name"] if tid in types else "Unknown", "removed": c["removed"], "changed": c["changed"],
                          "unchanged": c["unchanged"]} for tid, c in sorted(counts.items(), key=lambda x: -x[1]["removed"])],
-            "measures": [{**old[n], "after": new[n]["before"], "problem": new[n]["problem"],
-                          "moved": old[n]["before"] != new[n]["before"]} for n in old],
+            "measures": [shown(n) for n in old],
             "measures_not_checked": max(0, len(names) - MAX_MEASURES)}
 
 
@@ -194,6 +213,7 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
 
 
 def _value(conn: Connection, ws: str, name: str) -> dict:
-    m = M.list_measures(conn, ws, EVERYTHING, name)[0]
+    m = M.list_measures(conn, ws, EVERYTHING, name, every_group=True)[0]
     return {"name": name, "title": m["title"], "kind": m["kind"], "percent": m["percent"],
-            "before": m["result"]["value"] if m["result"] else None, "problem": m["problem"]}
+            "before": m["result"]["value"] if m["result"] else None, "problem": m["problem"],
+            "groups": {g["group"]: g["value"] for g in (m["result"] or {}).get("groups", [])}}

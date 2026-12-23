@@ -81,16 +81,28 @@ class View:
         """``run`` is an action run, or the payload of a review task about one object.
 
         ``about`` is the interface the definition is written for, if any. It says what the type calls each property."""
-        # What a rule asked for says that its conditions held, so it needs the properties they read.
-        if any(self.hides(tid, prop) for tid, prop in run.get("reads") or []):
+        # What the run read when it was made. A rule's request also says that the rule's conditions held.
+        seen = [*(run.get("reads") or []), *(p for e in run.get("effects") or [] for p in e.get("reads") or [])]
+        if any(self.hides(tid, prop) for tid, prop in seen):
             return False
+        # A run that kept its own list is judged by it, not by what the action became later. A rule's request may
+        # be older than these lists and hold only what the rule read, so until it is applied the action counts too.
+        if any("reads" in e for e in run.get("effects") or []) or (run.get("via") != "rule" and run.get("reads")):
+            definition = None
+        # An edit that names its own type changes linked records, which can hide other properties.
+        for e in (*(run.get("effects") or []), *(run.get("edits") or []), *((definition or {}).get("edits") or [])):
+            if e.get("object_type_id") and (self.hides(e["object_type_id"], e.get("property")) or
+                                            self.hides(e["object_type_id"], (e.get("only_if") or {}).get("property"))):
+                return False
         gone = self.hidden.get(type_id or "")
         if not gone:
             return True
         touched = {run.get("property"), (run.get("parameters") or {}).get("property")}
-        touched |= {e.get("property") for part in ("effects", "edits") for e in run.get(part) or []}
+        touched |= {e.get("property") for part in ("effects", "edits") for e in run.get(part) or []
+                    if not e.get("object_type_id")}
         if definition:
-            names = {e["property"] for part in ("checks", "edits") for e in definition.get(part) or [] if e.get("property")}
+            names = {e["property"] for part in ("checks", "edits") for e in definition.get(part) or []
+                     if e.get("property") and not e.get("object_type_id")}
             if definition.get("object_type_id") != type_id:
                 own = (about.maps.get(type_id or "") if about else None) or {}
                 if names - own.keys():
@@ -150,8 +162,8 @@ EVERYTHING = View()
 
 
 def reads(conn: Connection, run: Any) -> list:
-    """The (type, property) pairs behind a rule's request. Empty for a person's or an agent's."""
-    if run["via"] != "rule":
+    """The (type, property) pairs behind a run that waited for approval. One that did not has them in its effects."""
+    if not run["review_task_id"]:
         return []
     t = T.review_tasks.c
     return (conn.execute(sa.select(t.payload).where(t.id == run["review_task_id"])).scalar() or {}).get("reads", [])
@@ -195,7 +207,7 @@ CLEARED = {
     # Nothing here returns a property value.
     *(("GET", _WS + p) for p in ("", "/members", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
-                                 "/graph/stats", "/actions", "/action-types", "/ontology",
+                                 "/graph/stats", "/actions", "/ontology",
                                  "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage")),
     *(("POST", _WS + p) for p in ("/batches", "/uploads", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/objects/{oid}/merge",
@@ -207,7 +219,7 @@ CLEARED = {
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
                                  "/datasets/{did}/export.csv",
                                  "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/reviews", "/search", "/audit",
-                                 "/action-runs", "/measures", "/measures/suggestions", "/measures/{name}",
+                                 "/action-runs", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
                                   "/action-types/{name}/runs", "/action-runs/{rid}/undo")),

@@ -6,6 +6,7 @@ import time
 import pytest
 import sqlalchemy as sa
 
+from dragdata.datagram import actions as AX
 from dragdata.datagram import automations as AU
 from dragdata.datagram import db as T
 
@@ -288,3 +289,21 @@ def test_the_worker_does_it_by_itself(dg):
     finally:
         dg.rt.worker.stop()
     assert c.get("automations")["items"][0]["waiting"] == 2
+
+
+def test_too_many_linked_records_is_tried_again_at_every_check(w, monkeypatch):
+    w.dg.upload(w.ws, [("invoices.csv", b"invoice_id,customer_id,amount,status\nI1,C1,100,open\nI2,C1,200,open\n")])
+    onto = w.get("ontology")
+    inv = next(t["id"] for t in onto["object_types"] if t["name"] == "Invoice")
+    link = next(lt["id"] for lt in onto["link_types"] if {lt["source_type_id"], lt["target_type_id"]} == {inv, w.type_id})
+    w.call("PUT", "action-types", {**ACTION, "object_type_id": w.type_id, "edits": [
+        *ACTION["edits"], {"op": "set_linked", "link_type_id": link, "property": "status", "value": "on hold"}]})
+    w.add()
+    limit = AX.MAX_LINKED
+    monkeypatch.setattr(AX, "MAX_LINKED", 1)
+    for _ in range(2):
+        assert "2 linked records" in w.check()["result"]["refused"][0]["reason"]
+    assert w.ids["C1"] not in w.open()
+    monkeypatch.setattr(AX, "MAX_LINKED", limit)  # as when some of the links are removed: the customer is the same
+    r = w.check()["result"]
+    assert r["asked"] == 1 and r["refused"] == [] and w.ids["C1"] in w.open()

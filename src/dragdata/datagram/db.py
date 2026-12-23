@@ -602,9 +602,11 @@ def make_engine(url: str) -> Engine:
 
 def migrate(engine: Engine) -> None:
     """Create tables (and one index) that do not exist and record the schema version (idempotent)."""
-    metadata.create_all(engine)
-    assert_record.create(engine, checkfirst=True)  # added later, and create_all leaves existing tables alone
     with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":  # the web service and the worker can start together
+            conn.execute(sa.text("SELECT pg_advisory_xact_lock(7265198)"))
+        metadata.create_all(conn)
+        assert_record.create(conn, checkfirst=True)  # added later, and create_all leaves existing tables alone
         have = conn.execute(sa.select(schema_migrations.c.version)).scalars().all()
         if SCHEMA_VERSION not in have:
             conn.execute(schema_migrations.insert().values(version=SCHEMA_VERSION, applied_at=now()))

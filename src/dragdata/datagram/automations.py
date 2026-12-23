@@ -229,6 +229,7 @@ def _check(engine: Engine, a, lease: _Lease) -> dict:
             held += 1
             continue
         run_id = problem = None
+        when = tried(oid)
         # One short transaction each: holding many objects at once could deadlock with a file being loaded.
         with engine.begin() as conn:
             if not lease.renew(conn):
@@ -240,9 +241,11 @@ def _check(engine: Engine, a, lease: _Lease) -> dict:
                 asked += 1
             except AX.ActionError as exc:
                 problem = str(exc)
+                if isinstance(exc, AX.LinkedError):
+                    when = ""  # the linked records can change on their own, so try at every check
                 refused[problem] += 1
             conn.execute(H.delete().where(H.c.automation_id == a["id"], H.c.object_id == oid))
-            conn.execute(H.insert().values(automation_id=a["id"], object_id=oid, run_id=run_id, tried=tried(oid),
+            conn.execute(H.insert().values(automation_id=a["id"], object_id=oid, run_id=run_id, tried=when,
                                            problem=problem, created_at=T.now()))
     return {"matching": len(found), "asked": asked, "withdrawn": withdrawn, "held_back": held,
             "refused": [{"reason": k, "objects": n} for k, n in refused.most_common(5)]}
