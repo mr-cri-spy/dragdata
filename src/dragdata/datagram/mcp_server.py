@@ -322,7 +322,7 @@ class DataGramMCP:
 
     def actions(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            items = AX.list_action_types(conn, self.ws)
+            items = AX.list_action_types(conn, self.ws, View.load(conn, self.ws))
         want = str(a.get("type") or "").lower()
         return {"actions": [{"name": d["name"], "title": d["title"], "description": d["description"],
                              "object_type": d["object_type"], "object_types": d["applies_to_names"],

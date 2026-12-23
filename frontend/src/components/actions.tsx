@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Plus, Trash2, Undo2, X } from "lucide-react";
 import { del, get, post, put, qs, type NodeView } from "../api";
-import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
+import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi, type Loaded } from "./ui";
 import { show, stamp } from "../format";
 import type { Interface } from "./interfaces";
 
@@ -71,12 +71,17 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
   const { run, busy } = useAction();
   const set = (name: string, v: unknown) => setValues((prev) => ({ ...prev, [name]: v === "" ? undefined : v }));
   const missing = action.parameters.filter((p) => p.required && (values[p.name] === undefined));
-  const submit = () => run(() => post(`/workspaces/${ws}/action-types/${action.name}/runs`, { object_id: oid, parameters: values, note, idempotency_key: key }),
-    action.requires_approval ? "Sent for approval" : "Done").then((r) => { if (r) { onDone(); onClose(); } });
+  // The run is tied to the linked records shown here: it waits for the list, and the server refuses it if the list changed.
+  const others = action.also_changes.length > 0;
+  const given = action.parameters.filter((p) => !p.required && values[p.name] !== undefined).map((p) => `&given=${p.name}`).join("");
+  const plan = useApi<LinkedPlan>(others ? `/workspaces/${ws}/action-types/${action.name}/linked${qs({ object_id: oid })}${given}` : null);
+  const waiting = others && (plan.loading || !!plan.error || !plan.data);
+  const submit = () => run(() => post(`/workspaces/${ws}/action-types/${action.name}/runs`, { object_id: oid, parameters: values, note, idempotency_key: key, linked: others ? plan.data?.items.map((x) => x.records.map((r) => r.id)) : undefined }),
+    action.requires_approval ? "Sent for approval" : "Done").then((r) => { if (r) { onDone(); onClose(); } else if (others) plan.reload(); });
   return (
     <Modal title={action.title} onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || missing.length > 0} onClick={submit}>{action.requires_approval ? "Send for approval" : "Run"}</button>
+      <button className="btn primary" disabled={busy || missing.length > 0 || waiting} onClick={submit}>{action.requires_approval ? "Send for approval" : "Run"}</button>
     </>}>
       {action.description && <p className="small muted">{action.description}</p>}
       {action.parameters.map((p) => {
@@ -90,16 +95,17 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
         );
         return <Field key={p.name} label={label}><ValueInput p={p} value={value} set={(v) => set(p.name, v)} /></Field>;
       })}
-      {action.also_changes.length > 0 && <AlsoChanges ws={ws} oid={oid} name={action.name} />}
+      {others && <AlsoChanges state={plan} />}
       <Field label="Note for the record (optional)"><input className="input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       {action.requires_approval && <p className="small muted">Nothing changes until someone approves this in the review queue.</p>}
     </Modal>
   );
 }
 
+interface LinkedPlan { items: { property: string; type: string; records: { id: string; title: string }[] }[] }
+
 /** Every linked record the action would change if it ran now. */
-function AlsoChanges({ ws, oid, name }: { ws: string; oid: string; name: string }) {
-  const state = useApi<{ items: { property: string; type: string; records: { id: string; title: string }[] }[] }>(`/workspaces/${ws}/action-types/${name}/linked${qs({ object_id: oid })}`, [ws, oid, name]);
+function AlsoChanges({ state }: { state: Loaded<LinkedPlan> }) {
   return (
     <Async state={state}>{(d) => (
       <div className="stack tight" data-testid="also-changes">{d.items.map((x, i) => (

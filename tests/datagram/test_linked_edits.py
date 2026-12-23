@@ -1,6 +1,9 @@
 """Actions that also change the records linked to their object: all together, seen first, undone together."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 import sqlalchemy as sa
 
@@ -159,3 +162,141 @@ def test_a_removed_link_is_not_followed_and_usage_names_the_action(w):
     assert _statuses(w) == ["open", "paid", "on hold", "open"]
     used = next(u for u in w.get(f"ontology/types/{w.inv}/usage")["used_by"] if u["name"] == "stop_credit")
     assert used["reads"] == [{"property": "status", "how": "changes it on linked records, a condition"}]
+
+
+# --------------------------------------------------------------------------- hidden properties
+def _hide(w, prop, to="owner"):
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": prop, "visible_to": to})
+
+
+def test_an_action_that_uses_a_hidden_linked_property_is_not_listed(w):
+    editor = w.member("ed@example.com", "editor")
+    _save(w, linked=_edit(w, only_if={"property": "amount", "op": "gt", "value": 250}))
+    assert len(w.get("action-types", editor)["items"]) == len(_mcp(w)("datagram_actions")[0]["actions"]) == 1
+    _hide(w, "amount")
+    assert w.get("action-types", editor)["items"] == [] and _mcp(w)("datagram_actions")[0]["actions"] == []
+    assert len(w.get("action-types")["items"]) == 1
+
+
+@pytest.mark.parametrize("approval", [False, True])
+def test_a_run_stays_closed_by_what_it_read_after_the_action_changes(w, approval):
+    editor = w.member("ed@example.com", "editor")
+    _save(w, linked=_edit(w, only_if={"property": "amount", "op": "gt", "value": 250}), requires_approval=approval)
+    asked = {"idempotency_key": "same-request-1"}
+    run = _run(w, client=editor, **asked)
+    if approval:
+        w.call("POST", f"reviews/{w.get('reviews')['items'][0]['id']}/resolve", {"decision": "approve"})
+    assert _statuses(w)[2] == "on hold"
+    _save(w)  # the same action, which no longer reads the amount
+    assert _run(w, client=editor, **asked)["repeated"]
+    _hide(w, "amount")
+    assert [r["id"] for r in w.get("action-runs")["items"]] == [run["id"]]
+    assert w.get("action-runs", editor)["items"] == []
+    w.call("POST", f"action-runs/{run['id']}/undo", status=403, client=editor)
+    assert "hidden" in _run(w, status=403, client=editor, **asked)["detail"]
+    assert _statuses(w)[2] == "on hold"
+
+
+def test_an_agent_is_not_given_back_a_request_that_read_a_hidden_property(w):
+    _save(w, linked=_edit(w, only_if={"property": "amount", "op": "gt", "value": 250}))
+    ask = {"action": "stop_credit", "object_id": w.ids["C1"], "parameters": {}, "rationale": "Unpaid for three months"}
+    first = _mcp(w)("datagram_submit_action", **ask)[0]
+    assert not _mcp(w)("datagram_submit_action", **ask)[0]["created"]
+    _save(w)
+    _hide(w, "amount")
+    second = _mcp(w)("datagram_submit_action", **ask)[0]
+    assert second["created"] and second["run_id"] != first["run_id"]
+
+
+# --------------------------------------------------------------------------- which records, and in what order
+def test_the_same_edit_with_and_without_a_direction_is_refused(w):
+    good = _save(w)["id"]
+    way = next(a for a in w.get("action-types")["items"] if a["id"] == good)["edits"][1]["direction"]
+    assert "once" in _save(w, 422, edits=[_edit(w), _edit(w, direction=way, value="closed")])["detail"]
+
+
+def test_an_optional_input_left_blank_changes_no_linked_record_and_hits_no_limit(w, monkeypatch):
+    _save(w, parameters=[{"name": "status", "required": False}], linked=_edit(w, value=None, parameter="status"))
+    path = f"action-types/stop_credit/linked?object_id={w.ids['C1']}"
+    assert [x["records"] for x in w.get(path)["items"]] == [[]]
+    assert [len(x["records"]) for x in w.get(path + "&given=status")["items"]] == [2]
+    monkeypatch.setattr(AX, "MAX_LINKED", 1)
+    _run(w)
+    assert _statuses(w)[0] == "open" and w.props("C1")["creditLimit"] == 0
+    _run(w, status=409, parameters={"status": "on hold"})
+
+
+def test_two_links_to_one_record_apply_in_order_and_undo_together(w):
+    # Asha is both the customer and the payer of I1, and the later edit puts the first value back.
+    w.call("POST", "links", {"source_id": w.ids["C1"], "target_id": w.ids["I1"], "name": "pays"})
+    pays = next(lt["id"] for lt in w.get("ontology")["link_types"] if lt["name"] == "pays")
+    _save(w, edits=[_edit(w), _edit(w, link_type_id=pays, value="open")])
+    run = _run(w)
+    assert _statuses(w) == ["open", "paid", "on hold", "open"]
+    assert [e["value"] for e in run["effects"] if e["object_id"] == w.ids["I1"]] == ["on hold", "open"]
+    w.call("POST", f"action-runs/{run['id']}/undo")
+    assert _statuses(w) == ["open", "paid", "open", "open"]
+
+
+def test_a_run_is_refused_when_the_list_the_person_saw_has_changed(w):
+    _save(w)
+    shown = [[r["id"] for r in x["records"]] for x in w.get(f"action-types/stop_credit/linked?object_id={w.ids['C1']}")["items"]]
+    w.dg.upload(w.ws, [("more.csv", b"invoice_id,customer_id,amount,status\nI9,C1,900,open\n")])
+    assert "not the ones you were shown" in _run(w, status=409, linked=shown)["detail"]
+    assert _statuses(w)[0] == "open" and w.props("C1")["creditLimit"] == 5000
+    shown = [[r["id"] for r in x["records"]] for x in w.get(f"action-types/stop_credit/linked?object_id={w.ids['C1']}")["items"]]
+    _run(w, linked=shown)
+    assert _statuses(w)[0] == "on hold"
+
+
+# --------------------------------------------------------------------------- two at once (PostgreSQL only)
+def _only_linked(w):
+    edits = w.get("action-types")["items"][0]["edits"]
+    return AX.ActionDefinition(name="hold", title="Hold", object_type_id=w.type_id,
+                               edits=[e for e in edits if e["op"] == "set_linked"])
+
+
+def _both(*jobs):
+    with ThreadPoolExecutor(len(jobs)) as pool:
+        return [f.result(30) for f in [pool.submit(j) for j in jobs]]
+
+
+def test_two_runs_that_deadlock_end_with_one_refused(w):
+    if w.dg.rt.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has one writer at a time")
+    _save(w)
+    d = _only_linked(w)
+    ready = Barrier(2)
+
+    def customer():
+        with w.dg.rt.engine.begin() as conn:
+            AX._object(conn, w.ws, w.ids["C1"])
+            ready.wait(10)
+            try:
+                AX._linked(conn, w.ws, d, w.ids["C1"], ())
+            except AX.LinkedError as exc:
+                conn.execute(sa.select(1))  # the caller can still use its transaction
+                return str(exc)
+
+    def invoice():
+        with w.dg.rt.engine.connect() as conn:
+            AX._object(conn, w.ws, w.ids["I1"])
+            ready.wait(10)
+            try:
+                AX._object(conn, w.ws, w.ids["C1"])
+            except sa.exc.OperationalError:
+                return "stopped"
+    refused, stopped = _both(customer, invoice)
+    assert (refused is None) != (stopped is None) and "Try again" in (refused or "Try again")
+
+
+def test_a_link_cannot_be_removed_between_the_list_and_the_change(w):
+    if w.dg.rt.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has one writer at a time")
+    _save(w)
+    d = _only_linked(w)
+    with w.dg.rt.engine.begin() as one, w.dg.rt.engine.connect() as two:
+        assert [len(x) for x in AX._linked(one, w.ws, d, w.ids["C1"], ())] == [2]
+        two.execute(sa.text("SET lock_timeout = '300ms'"))
+        with pytest.raises(sa.exc.OperationalError):
+            two.execute(sa.update(T.links).where(T.links.c.workspace_id == w.ws).values(status="removed"))

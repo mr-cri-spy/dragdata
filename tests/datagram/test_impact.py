@@ -6,6 +6,7 @@ import sqlalchemy as sa
 
 from dragdata.datagram import db as T
 from dragdata.datagram import impact
+from dragdata.datagram import measures as M
 
 from .conftest import H
 from .test_actions import Client, _mcp
@@ -167,3 +168,13 @@ def test_another_site_cannot_start_a_preview(w):
     url = f"/api/dg/workspaces/{w.ws}/files/{w.files['orders.csv']}/impact"
     assert w.c.get(url, headers={"sec-fetch-site": "cross-site"}).status_code == 403
     assert w.c.get(url, headers={"sec-fetch-site": "same-origin"}).status_code == 200
+
+
+def test_a_group_beyond_the_ones_shown_still_counts_as_moved(w, monkeypatch):
+    w.call("PUT", "measures", {"kind": "metric", "name": "by_city", "title": "By city", "object_type_id": w.types["Customer"]["id"],
+                               "group_by": "city"})
+    w.dg.upload(w.ws, [("moved.csv", b"customer_id,name,city\nC1,Asha Traders,Nashik\n")])
+    fid = next(f["id"] for f in w.get("files")["items"] if f["filename"] == "moved.csv")
+    monkeypatch.setattr(M, "MAX_GROUPS", 1)
+    seen = next(m for m in w.get(f"files/{fid}/impact")["measures"] if m["name"] == "by_city")
+    assert seen["groups_changed"] == 2 and seen["moved"]

@@ -24,6 +24,7 @@ anything is turned on.
   history of actions.
 - **It says why it did not ask.** If the action's own checks refuse an object, the page shows the
   reason. The object is tried again after it or the action changes.
+  If the reason was its linked records, it is tried again at every check.
 
 No model is called. The same data and rule always give the same requests.
 

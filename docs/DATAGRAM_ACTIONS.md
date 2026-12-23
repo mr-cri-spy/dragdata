@@ -40,19 +40,29 @@ each of that customer's open invoices on hold:
  "only_if": {"property": "status", "op": "eq", "value": "open"}}
 ```
 
-- The person who runs it sees the linked records first. The approver sees each one with its value
-  now and after.
+- The person who runs it sees the linked records first, and the run is refused if the list has changed
+  since. The approver sees each one with its value now and after.
 - If a different set of records is linked, or meets `only_if`, by the time someone approves, the
   approval is refused and the request must be made again. Nobody approves a list they did not see.
 - Everything in the run is applied together and undone together. If any one of the records was
   changed again later, the undo is refused and nothing moves.
-- A record that already has the value is left alone.
+- A record that already has the value is left alone. If two edits reach the same property of the same
+  record, the later one wins.
+- An edit whose optional input is left blank changes nothing.
 - The run appears in the history of every record it changed.
 - One edit can change at most 200 linked records. More than that is refused, not cut short.
 - It follows one link, not a chain. The property must exist and cannot be the identity key.
 - `direction` (`out` or `in`) is needed only when the link joins two objects of the same type.
 - An action on an interface cannot do this, because each type has its own links.
-- A person who cannot see the property on the linked type cannot run or approve the action.
+- A person who cannot see the property on the linked type cannot run or approve the action, and does
+  not see it in the list of actions.
+- Each run keeps the list of properties it read and changed. Hiding one of them closes the run's
+  history, undo and repeated requests, even if the action was redefined since.
+- If two people change the same records at the same moment, one may be told to try again.
+
+Before going back to a version of DataGram without linked edits, undo or keep a copy of the runs that
+used them and retire those actions. An older version can neither run them nor check who may see their
+linked values.
 
 One-off edits, manual links and approved agent proposals are stored in the same history and are
 undone the same way.
@@ -63,11 +73,11 @@ All paths start with `/api/dg/workspaces/{ws}`.
 
 | Call | Role | Does |
 |---|---|---|
-| `GET /action-types` | viewer | List definitions. `applies_to` holds the types each one works on |
+| `GET /action-types` | viewer | List the definitions that use nothing hidden from the reader. `applies_to` holds the types each one works on |
 | `PUT /action-types` | owner | Create one, or a new version of the one with the same `name` |
 | `DELETE /action-types/{id}` | owner | Retire one. Its history stays |
-| `GET /action-types/{name}/linked?object_id=` | viewer | The linked records it would change now |
-| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key}` |
+| `GET /action-types/{name}/linked?object_id=&given=` | viewer | The linked records it would change now. `given` names each optional input that is filled in |
+| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked}`. `linked` is optional: the record ids that were shown, one list for each linked edit |
 | `POST /reviews/{id}/resolve` | editor | Approve or reject a waiting run |
 | `GET /action-runs?object_id=` | viewer | History |
 | `POST /action-runs/{id}/undo` | editor | Undo an applied run |

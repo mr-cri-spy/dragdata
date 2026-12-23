@@ -207,6 +207,7 @@ def _divide(top: dict, base: MeasureDefinition, bottom: dict) -> dict:
             if top["_adds_up"] else {g["group"]: g for g in top["_groups"]}
         ranked = _ranked([{**g, "value": ratio(g["value"], parts.get(k))} for k, g in rows.items()])
         out["groups"], out["groups_hidden"] = ranked[:MAX_GROUPS], max(0, len(ranked) - MAX_GROUPS)
+        out["_groups"] = ranked
     return out
 
 
@@ -214,12 +215,15 @@ def _ranked(groups: list[dict]) -> list[dict]:
     return sorted(groups, key=lambda x: (-(_number(x["value"]) or Decimal(0)), str(x["group"])))
 
 
-def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample: int = 0) -> dict:
+def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample: int = 0, every_group: bool = False) -> dict:
     """The value now, divided by the other metric if there is one. The references must already be checked."""
     base = _base(conn, ws, d, view)
-    if base is None:
-        return evaluate(conn, ws, d, sample)
-    return _public(_divide(_tally(conn, ws, d, sample), base, _tally(conn, ws, base)))
+    out = _tally(conn, ws, d, sample)
+    if base is not None:
+        out = _divide(out, base, _tally(conn, ws, base))
+    if every_group and "groups" in out:
+        out["groups"], out["groups_hidden"] = out["_groups"], 0
+    return _public(out)
 
 
 def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
@@ -396,8 +400,8 @@ def divided_by(conn: Connection, ws: str, name: str) -> list[str]:
 
 
 def list_measures(conn: Connection, ws: str, view: View, name: str | None = None, sample: int = 0,
-                  day: date | None = None) -> list[dict]:
-    """Each measure with its value now, or at the end of ``day``."""
+                  day: date | None = None, every_group: bool = False) -> list[dict]:
+    """Each measure with its value now, or at the end of ``day``. ``every_group`` lifts the limit on groups."""
     m = T.measures
     q = sa.select(m).where(m.c.workspace_id == ws)
     if name:
@@ -410,7 +414,8 @@ def list_measures(conn: Connection, ws: str, view: View, name: str | None = None
         d = MeasureDefinition.model_validate(r["definition"])
         try:  # a property or link type may have been renamed since; say so instead of showing a wrong number
             _check_references(conn, ws, d, view)
-            item["result"] = _History(conn, ws, d, view).on(day, sample) if day else current(conn, ws, d, view, sample)
+            item["result"] = _History(conn, ws, d, view).on(day, sample) if day else \
+                current(conn, ws, d, view, sample, every_group)
         except ActionError as exc:
             item["problem"] = str(exc) if exc.status == 403 or day else f"{exc}. Edit or delete this {d.kind}"
         out.append(item)

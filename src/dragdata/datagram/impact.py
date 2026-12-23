@@ -213,7 +213,7 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
 
 
 def _value(conn: Connection, ws: str, name: str) -> dict:
-    m = M.list_measures(conn, ws, EVERYTHING, name)[0]
+    m = M.list_measures(conn, ws, EVERYTHING, name, every_group=True)[0]
     return {"name": name, "title": m["title"], "kind": m["kind"], "percent": m["percent"],
             "before": m["result"]["value"] if m["result"] else None, "problem": m["problem"],
             "groups": {g["group"]: g["value"] for g in (m["result"] or {}).get("groups", [])}}
