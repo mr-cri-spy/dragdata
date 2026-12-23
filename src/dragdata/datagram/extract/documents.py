@@ -11,6 +11,7 @@ from .tabular import _header_index, _names, decode_text, leave_out_totals
 
 MAX_PAGES = 500
 MAX_TABLE_SECONDS = 60  # looking for tables is much slower than reading text
+MAX_WORD_COLUMNS = 1000
 MAX_CROSSINGS = 4000  # of lines on one page: 100 rows of 40 columns. The time grows with their square
 
 
@@ -162,6 +163,35 @@ def _pdf_tables(data: bytes, stem: str, max_rows: int, out: Extraction) -> None:
         out.tables.append(leave_out_totals(table))
 
 
+def _word_rows(table) -> tuple[list[tuple[int, list[str]]], int]:
+    """Rows with their numbers, and how many cells go on over several rows. As in Excel, a merged cell is in its first column,
+    its words stand for all its rows, and a number for the first only, or it would count twice. The cells are read from the
+    file's own marks, since python-docx looks for the top of a merged cell again in every row."""
+    from docx.table import _Cell
+
+    rows: list[tuple[int, list[str]]] = []
+    top: dict[int, str] = {}  # what a cell that goes on below says, by its column
+    merged = 0
+    for n, tr in enumerate(table._tbl.tr_lst, start=1):
+        read = [""] * min(tr.grid_before, MAX_WORD_COLUMNS)
+        for tc in tr.tc_lst:
+            i, wide = len(read), max(min(tc.grid_span, MAX_WORD_COLUMNS), 1)
+            if i + wide > MAX_WORD_COLUMNS:
+                raise ExtractionError("RESOURCE_LIMIT", f"A table has more than {MAX_WORD_COLUMNS} columns")
+            if tc.vMerge == "continue" and i in top:
+                text = "" if parse_number(top[i]) is not None else top[i]
+            else:
+                text = _Cell(tc, table).text.strip()
+                top.pop(i, None)
+                if tc.vMerge == "restart":
+                    top[i] = text
+                    merged += 1
+            read += [text] + [text if not rows else ""] * (wide - 1)  # a name over two columns stays on both
+        if any(read):
+            rows.append((n, read))
+    return rows, merged
+
+
 def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
     check_zip_safety(data)
     import docx
@@ -181,7 +211,7 @@ def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
             out.blocks.append(Block({"paragraph": i, "style": para.style.name if para.style else None}, text))
     stem = filename.rsplit(".", 1)[0]
     for t_index, table in enumerate(document.tables, start=1):
-        numbered = [(n, r) for n, row in enumerate(table.rows, start=1) if any(r := [c.text.strip() for c in row.cells])]
+        numbered, merged = _word_rows(table)
         if len(numbered) < 2:
             continue
         cells = [r for _, r in numbered]
@@ -189,7 +219,8 @@ def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
         rows = [{header[i]: (r[i] if i < len(r) and r[i] != "" else None) for i in range(len(header))} for r in cells[1:]]
         out.tables.append(leave_out_totals(Table(
             name=f"{stem} / table {t_index}", part=f"table {t_index}", columns=header, rows=rows,
-            locations=[{"table": t_index, "row": n} for n, _ in numbered[1:]])))
+            locations=[{"table": t_index, "row": n} for n, _ in numbered[1:]],
+            notes=[f"{merged} cell(s) merged over several rows: words stand for every row of the cell, numbers only for its first"] if merged else [])))
     props = document.core_properties
     out.metadata.update({"title": props.title or None, "author": props.author or None,
                          "paragraphs": len(out.blocks), "tables": len(out.tables)})

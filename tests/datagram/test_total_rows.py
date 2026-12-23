@@ -142,3 +142,48 @@ def test_a_total_in_a_word_or_markdown_table_is_left_out():
     assert "Row 5 holds totals" in t.notes[0]
     md = extract("md", b"| Item | Amount |\n| --- | --- |\n| Bolt | 5 |\n| Nut | 7 |\n| Total | 12 |\n", "bill.md", max_rows=99).tables[0]
     assert [r["Item"] for r in md.rows] == ["Bolt", "Nut"]
+
+
+def test_merged_cells_in_a_word_table():
+    docx = pytest.importorskip("docx")
+    doc = docx.Document()
+    t = doc.add_table(rows=6, cols=4)
+    for row, values in zip(t.rows, [["region", "item", "amount", "freight"], ["North", "Bolt", "100", "70"], ["", "Nut", "50", ""],
+                                    ["South", "Bolt", "30", "20"], ["Closed branches", "", "", ""], ["Total", "", "180", "90"]]):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    t.cell(1, 0).merge(t.cell(2, 0))
+    t.cell(1, 3).merge(t.cell(2, 3))
+    t.cell(4, 0).merge(t.cell(4, 3))
+    t.cell(5, 0).merge(t.cell(5, 1))
+    buf = io.BytesIO()
+    doc.save(buf)
+    t = extract("docx", buf.getvalue(), "sales.docx", max_rows=99).tables[0]
+    assert [list(r.values()) for r in t.rows] == [
+        ["North", "Bolt", "100", "70"], ["North", "Nut", "50", None], ["South", "Bolt", "30", "20"],
+        ["Closed branches", None, None, None]]
+    assert t.locations[-1] == {"table": 1, "row": 5}
+    assert t.notes[0].startswith("2 cell(s) merged") and "holds totals and was left out" in t.notes[1]
+
+
+def test_a_word_cell_merged_over_very_many_rows():
+    docx = pytest.importorskip("docx")
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    doc = docx.Document()
+    t = doc.add_table(rows=1202, cols=2)
+    for i, tr in enumerate(t._tbl.tr_lst):
+        first, second = tr.tc_lst
+        docx.table._Cell(second, t).text = f"item {i}" if i else "item"
+        if i:
+            mark = OxmlElement("w:vMerge")
+            if i == 1:
+                mark.set(qn("w:val"), "restart")
+            first.get_or_add_tcPr().append(mark)
+        if i < 2:
+            docx.table._Cell(first, t).text = "North" if i else "region"
+    buf = io.BytesIO()
+    doc.save(buf)
+    rows = extract("docx", buf.getvalue(), "stock.docx", max_rows=5000).tables[0].rows
+    assert len(rows) == 1201 and rows[-1] == {"region": "North", "item": "item 1201"}
