@@ -1,6 +1,7 @@
 """Workspace-scoped API for DataGram CashFlow Intelligence."""
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Literal
 
 import sqlalchemy as sa
@@ -15,6 +16,7 @@ from .auth import require_csrf, require_role, user_from_request
 from . import cashflow_checks as C
 from . import cashflow_feed as F
 from .cashflow import sample_records
+from .cashflow_bank import PAID_OUT
 from .cashflow_ontology import sync
 from .cashflow_settings import Checks
 from .extract import ExtractionError, detect_format, extract
@@ -40,7 +42,7 @@ class FollowUpBody(BaseModel):
 
 
 class CashFlowRecordInput(BaseModel):
-    record_type: Literal["order", "delivery", "invoice", "payment"]
+    record_type: F.RecordType
     external_id: str = Field(min_length=1, max_length=120)
     source_file: str = Field(min_length=1, max_length=300)
     origin: Literal["imported", "synthetic"] = "imported"
@@ -144,7 +146,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
         except Exception as exc:
             raise HTTPException(422, "The selected file could not be parsed") from exc
         if fmt == "pdf" and not result.tables:
-            raise HTTPException(422, result.needs_review or "No table drawn with lines was found in this PDF. "
+            raise HTTPException(422, result.needs_review or "No table was found in this PDF whose columns are clear. "
                                 "Export the records as CSV or Excel instead")
         return {
             "filename": safe_name,
@@ -224,12 +226,15 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
             "record_type": r.record_type, "external_id": r.external_id.strip(), "source_file": r.source_file.strip(),
             "origin": r.origin, "attributes": jsonable(r.attributes)} for r in body.records])
         if first and not (body.skip_unreadable and records):
-            n, where = unread.total(), first["attributes"].get("_source_location")
+            wrong = Counter({why: k for why, k in unread.items() if why != PAID_OUT})
+            n, where = wrong.total(), first["attributes"].get("_source_location")
             where = where if isinstance(where, dict) else {}
             at = next((f"{k} {where[k]}" for k in ("row", "line") if where.get(k)), first["external_id"])
             at += f" on page {where['page']}" if where.get("page") else ""
-            raise HTTPException(422, f"{n:,} {'row' if n == 1 else 'rows'} cannot be used: {F.reasons(unread)}. "
+            raise HTTPException(422, f"{n:,} {'row' if n == 1 else 'rows'} cannot be used: {F.reasons(wrong)}. "
                                 f"The first is {at}. Correct the file, or import without those rows")
+        if not records:
+            raise HTTPException(422, "No row shows money received")
         with rt.engine.begin() as conn:
             guard(conn, ws, user, "editor")
             C.lock(conn, ws)
