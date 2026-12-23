@@ -146,3 +146,28 @@ def test_a_receipt_that_the_statement_does_not_show_is_reported():
     case, = [c for c in analyse_records([*span, *parts], DAY) if c["exposure"] > 3]  # and no unmatched receipt for the same money
     assert case["kind"] == "receipt_not_in_bank"
     assert case["exposure"] == 1000 and len(case["evidence"]) == 2 and draft(case)["subject"] == "Payment R1 has not reached our bank"
+
+
+def test_one_transfer_for_several_invoices_is_divided_only_if_it_pays_them_all():
+    two = [invoice("INV-2201", 1000), invoice("INV-2202", 500, paid_amount=200)]
+    kinds = lambda *r: {(c["kind"], c["exposure"]) for c in analyse_records(list(r), DAY)}  # noqa: E731
+    assert kinds(*two, line("NEFT INV2201 INV2202", 1500)) == set()
+    assert kinds(*two, line("NEFT INV2201 INV2202", 1300)) == set()  # 200 was paid before
+    assert ("unmatched_payment", 1400) in kinds(*two, line("NEFT INV2201 INV2202", 1400))
+    twice = {**two[1], "external_id": "COPY"}
+    assert ("unmatched_payment", 1500) in kinds(*two, twice, line("NEFT INV2201 INV2202", 1500))
+    span = [line("A", 1, payment_date="2026-12-01"), line("B", 2, payment_date="2026-12-08"), line("C", 3, payment_date="2026-12-15")]
+    parts = [booked("R1", "2026-12-04", 1000, invoice_ref="INV-2201"), booked("R2", "2026-12-04", 500, invoice_ref="INV-2202")]
+    assert not missing(*span, *parts, line("NEFT INV2201 INV2202", 1500, payment_date="2026-12-06"))
+
+
+def test_a_divided_transfer_is_linked_to_each_invoice(dg):
+    ws = dg.workspace("One transfer")
+    records = [{k: v for k, v in r.items() if k != "id"} for r in (
+        invoice("INV-2201", 1000), invoice("INV-2202", 500), line("NEFT INV2201 INV2202", 1500))]
+    done = dg.client.post(f"/api/dg/workspaces/{ws}/cashflow/records/import", headers={"x-datagram-client": "web"}, json={"records": records})
+    assert done.status_code == 200, done.text
+    with dg.rt.engine.connect() as conn:
+        links = conn.execute(sa.select(sa.func.count()).select_from(T.links.join(T.link_types, T.link_types.c.id == T.links.c.link_type_id)).where(
+            T.links.c.workspace_id == ws, T.link_types.c.name.ilike("allocated%invoice"))).scalar()
+    assert links == 2

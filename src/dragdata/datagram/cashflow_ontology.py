@@ -577,15 +577,14 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
             business_oid = add_entity(
                 "payment_receipt", external_id, reference,
                 {"source_identity": external_id, "payment_reference": reference,
-                 "invoice_reference": _text(attrs.get("invoice_ref")),
+                 "invoice_reference": _text(attrs.get("invoice_ref") or ", ".join(attrs.get("_invoice_refs") or ())),
                  "order_reference": _text(attrs.get("order_ref")),
                  "amount": _decimal(attrs.get("payment_amount")), "payment_date": _date(attrs.get("payment_date")),
                  "bank_reference": _text(attrs.get("bank_ref")), "narration": _text(attrs.get("narration")), "currency": _text(attrs.get("currency"))},
                 projection_id=record_id, source_file=source_file, source_record_id=record_id,
                 record_type=record_type, external_id=external_id, source_location=source_location,
                 source_columns=source_columns)
-            invoice_ref = _text(attrs.get("invoice_ref"))
-            if invoice_ref:
+            for invoice_ref in attrs.get("_invoice_refs") or filter(None, [_text(attrs.get("invoice_ref"))]):
                 number_key = _key(invoice_ref) or invoice_ref
                 number_oid = add_entity("invoice_number", number_key, invoice_ref, {"number": invoice_ref},
                                         projection_id=record_id, source_file=source_file, source_record_id=record_id,
@@ -613,9 +612,10 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
     # Duplicate invoice numbers remain a review case; no receipt is arbitrarily attached to either copy.
     for record, payment_oid, record_id in payment_context:
         attrs = record.get("attributes") or {}
-        number_key = _key(attrs.get("invoice_ref"))
-        matches = invoice_objects.get(number_key or "", [])
-        if payment_oid and len(matches) == 1:
+        for ref in attrs.get("_invoice_refs") or [attrs.get("invoice_ref")]:
+            matches = invoice_objects.get(_key(ref) or "", [])
+            if not payment_oid or len(matches) != 1:
+                continue
             evidence = {"source_record_id": record_id, "source_file": record.get("source_file"),
                         "record_type": "payment", "external_id": record.get("external_id"),
                         "location": _location(record.get("source_file"),
