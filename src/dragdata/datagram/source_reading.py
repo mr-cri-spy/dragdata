@@ -112,8 +112,8 @@ def read_changes(c: S.Postgres, password: str, settings: Settings, reading: Read
         found = conn.execute(sql.SQL("SELECT {}::text FROM {}").format(top, source)).fetchone()
         where: sql.Composable = sql.SQL("")
         if since is not None:
-            where = sql.SQL("WHERE {0} >= %s::{1} - {2} OR {0} IS NULL").format(by, sql.SQL(kind), sql.SQL(twice))
-        rows = S.rows_of(conn, c, names, *limits, where=where, values=(since,) if since is not None else ())
+            where = sql.SQL("WHERE {0} >= {3}::{1} - {2} OR {0} IS NULL").format(by, sql.SQL(kind), sql.SQL(twice), sql.Literal(since))
+        rows = S.rows_of(conn, c, names, *limits, where=where)
         keys = [r[0] for r in S.rows_of(conn, c, [key], *limits)] if since is not None else [r[names.index(key)] for r in rows]
     if any(not k.strip() for k in keys):
         raise S.SourceError(f"{key} is empty in some rows, so it cannot tell rows apart")

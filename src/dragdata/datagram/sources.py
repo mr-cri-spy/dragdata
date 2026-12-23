@@ -200,7 +200,7 @@ def columns_of(conn: psycopg.Connection, c: Postgres) -> tuple[list[str], dict[s
 
 
 def rows_of(conn: psycopg.Connection, c: Postgres, names: list[str], max_rows: int, max_bytes: int, sample: int = 0,
-            where: sql.Composable = sql.SQL(""), values: tuple = ()) -> list[list[str]]:
+            where: sql.Composable = sql.SQL("")) -> list[list[str]]:
     # As text, cut just past the limit: a huge value is noticed without being fetched whole.
     fields = sql.SQL(", ").join(sql.SQL("left({}::text, {})").format(sql.Identifier(n), MAX_CELL + 1) for n in names)
     query = sql.SQL("SELECT {} FROM {} {} LIMIT {}").format(fields, sql.Identifier(c.db_schema, c.table), where, sample or max_rows + 1)
@@ -208,7 +208,7 @@ def rows_of(conn: psycopg.Connection, c: Postgres, names: list[str], max_rows: i
     size = 0
     with conn.cursor(name="datagram_pull") as cur:
         cur.itersize = 500
-        cur.execute(query, values)
+        cur.execute(query)  # without values apart: a column may be called "GST %", which would then be taken for one
         for row in cur:
             cells = ["" if v is None else v for v in row]
             for n, v in zip(names, cells):

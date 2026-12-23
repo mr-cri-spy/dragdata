@@ -233,6 +233,16 @@ def test_steps_apply_to_the_changed_rows(e):
     assert e.now()["rows"] == 40 and "I3" in e.file() and e.read[0] is not None
 
 
+def test_a_column_with_a_percent_sign(e):
+    e.db.execute('ALTER TABLE erp.inv RENAME COLUMN status TO "GST %"')
+    e.sid = e.add(name="All", config={"kind": "postgres", "host": "db.example.com", "database": "erp", "user": "reader", "schema": "erp", "table": "inv"})
+    S.pull_one(e.dg.rt.engine, e.dg.rt.store, e.dg.settings)
+    e.save()
+    e.db.execute("UPDATE erp.inv SET amount = 5, changed = now() WHERE invoice_id = 'I2'")
+    e.now()
+    assert e.now()["status"] == "unchanged" and e.read == [1] and "GST %" in e.file()["I2"]
+
+
 def test_a_row_added_with_an_old_date_is_found(e):
     e.save()
     e.db.execute("UPDATE erp.inv SET changed = now() WHERE invoice_id = 'I3'")
