@@ -1,0 +1,44 @@
+# Who can see an object
+
+A workspace owner can show a member only some objects, such as a salesperson and the customers in their
+region. On the Administration page, next to the member, choose **What they see**. For each object type
+the owner picks all objects, or those whose property has one of the chosen values.
+
+`PUT /api/dg/workspaces/{ws}/members/{user_id}/limit` with
+`{"sees": [{"object_type_id": "...", "property": "region", "values": ["South"]}]}`.
+`property: null` means all objects of the type, and `sees: null` lifts the limit.
+
+## What a limited member gets
+
+They get one page with a list of their objects, search in it, and the page of each object with its
+values, sources and links. A link shows only if they may see the object at the other end. Another object
+answers "not found", as if it did not exist.
+
+The object's versions and merges are left out, because an undone merge leaves another object's name there.
+
+Everything else is closed to them, whatever their role: source files and tables, the graph, lineage,
+metrics, reviews, actions, CashFlow, Ask, exports and every change. Pip helps them without the workspace's numbers.
+
+- **A type that is not on the list is not shown.** So a new file or a new type stays closed until the owner adds it.
+- **The value now decides.** When a customer moves to another region, they move to that region's people at
+  once. An object without a value is shown to nobody who is limited by that property.
+- The limit stays when the role changes, when the property is renamed, and when the member is removed and
+  added again. Someone who becomes an owner sees everything.
+- [Hidden properties](DATAGRAM_PROPERTY_VISIBILITY.md) stay hidden as well.
+
+## How it is built
+
+- `row_limits.py` holds one `Rows` per reader, and gives the database condition that an object must meet.
+- The same gate that guards hidden properties closes every workspace route to a limited member, unless it is
+  in `OPEN`. There are four, all for reading. A new endpoint is therefore closed by default.
+- `tests/datagram/test_row_limits.py` calls every workspace route as a limited member, and fails if one that
+  is not in `OPEN` answers, or if a `GET` response names an object that is not theirs.
+
+## Limits
+
+- **Values that name other objects.** An invoice they may see still shows the name or number of its
+  customer. Hide that property if it matters.
+- **One member at a time.** There are no groups, and a value is matched exactly as it is stored.
+- **At most 200 values** for one property, and the choice offers the 200 most common.
+- **No metrics for them yet.** A total over only their own objects is not built.
+- **Agents** cannot be limited this way. They see what a viewer sees.

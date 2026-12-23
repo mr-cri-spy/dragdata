@@ -16,9 +16,11 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import valid_time as V
 from .pipeline import _h, jsonable, recompute_objects
+from .row_limits import Rows
 from .visibility import View
 
 MAX_GRAPH_NODES = 600
+ALL_ROWS = Rows()
 
 
 def _type_map(conn: Connection, ws: str) -> dict[str, dict]:
@@ -264,8 +266,8 @@ def graph_stats(conn: Connection, ws: str) -> dict:
             "objects": sum(by_type.values()), "links": sum(by_link.values()), "stubs": stubs}
 
 
-def object_detail(conn: Connection, ws: str, oid: str, view: View) -> dict | None:
-    o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid)).first()
+def object_detail(conn: Connection, ws: str, oid: str, view: View, rows: Rows = ALL_ROWS) -> dict | None:
+    o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid, rows.where())).first()
     if o is None:
         return None
     types = _type_map(conn, ws)
@@ -274,6 +276,9 @@ def object_detail(conn: Connection, ws: str, oid: str, view: View) -> dict | Non
                                                   sa.or_(T.links.c.source_id == oid, T.links.c.target_id == oid))
                          .limit(500)).all()
     other_ids = {lk.target_id if lk.source_id == oid else lk.source_id for lk in links}
+    if rows.limited:
+        other_ids = rows.among(conn, ws, other_ids)
+        links = [lk for lk in links if (lk.target_id if lk.source_id == oid else lk.source_id) in other_ids]
     others = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(other_ids)))} if other_ids else {}
     files = {r.id: dict(r) for r in conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.format,
                                                            T.files.c.created_at, T.files.c.status)
@@ -313,14 +318,20 @@ def object_detail(conn: Connection, ws: str, oid: str, view: View) -> dict | Non
                    "via": ltypes.get(lk.link_type_id, {}).get("via_property"),
                    "other": node_view(others[lk.target_id if lk.source_id == oid else lk.source_id], types)
                    if (lk.target_id if lk.source_id == oid else lk.source_id) in others else None,
-                   "evidence": (lk.evidence or [])[:5]} for lk in links],
+                   "evidence": _proof(lk.evidence, rows)} for lk in links],
         "property_sources": by_prop,
         "source_files": [{**files[f], "assertions": n} for f, n in source_files.most_common() if f in files],
         "versions": [{**v, "properties": view.props(o.object_type_id, v["properties"]),
-                      "changed": view.props(o.object_type_id, v["changed"])} for v in versions],
-        "merged_from": [dict(m) for m in merged_from],
-        "merges": [dict(m) for m in merges],
+                      "changed": view.props(o.object_type_id, v["changed"])} for v in versions if not rows.limited],
+        # An undone merge leaves another object's name and values in the history, so a limited member gets none of it.
+        "merged_from": [dict(m) for m in merged_from if not rows.limited],
+        "merges": [dict(m) for m in merges if not rows.limited],
     }
+
+
+def _proof(evidence: list | None, rows: Rows) -> list[dict]:
+    """A link's evidence. Text quoted from a document can name anyone, so a limited member gets none of it."""
+    return [{k: v for k, v in e.items() if not rows.limited or k not in ("snippet", "matched")} for e in (evidence or [])[:5]]
 
 
 def lineage(conn: Connection, ws: str, oid: str, prop: str | None, view: View) -> dict:

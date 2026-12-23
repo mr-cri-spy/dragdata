@@ -42,6 +42,6 @@ A property keeps its limit when it is renamed, under its former names too, and f
 - **Copies.** The limit is on one property of one type. The same number under another property, or in a
   column mapped to another type, needs its own limit. Typing the value into a note also gets round it.
 - **Names and keys** cannot be limited, because they label the object everywhere.
-- **Rows.** There is no rule such as "each salesperson sees only their own customers".
+- **Rows** are limited separately, for one member at a time: [who can see an object](DATAGRAM_ROW_LIMITS.md).
 - **CashFlow pages** close completely to someone who cannot see one of the fields they show.
 - **Past exports**, and webhook messages already sent, cannot be recalled.

@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { KeyRound, Trash2, UserPlus } from "lucide-react";
 import { del, patch, post, put } from "../api";
+import { MemberSees, type Sees } from "../components/limited";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Field, Modal, Tabs, useAction, useApi } from "../components/ui";
 import { stamp, when } from "../format";
 import { useSession } from "../state";
 import { AuditTable } from "./Activity";
 
-interface Member { id: string; email: string; name: string; role: string }
+interface Member { id: string; email: string; name: string; role: string; sees: Sees[] | null }
 interface UserRow { id: string; email: string; name: string; is_admin: boolean; is_active: boolean; created_at: string; last_login_at: string | null }
 export interface PipStatus {
   mode: "guide" | "claude"; source: "none" | "server" | "workspace"; model: string | null;
@@ -61,6 +62,7 @@ function WorkspaceSettings({ ws }: { ws: string }) {
   const [desc, setDesc] = useState(w?.description ?? "");
   useEffect(() => { setName(w?.name ?? ""); setDesc(w?.description ?? ""); }, [w?.name, w?.description]);
   const members = useApi<{ items: Member[] }>(`/workspaces/${ws}/members`, [ws]);
+  const [limiting, setLimiting] = useState<Member | null>(null);
   const [memEmail, setMemEmail] = useState("");
   const [memRole, setMemRole] = useState("editor");
   const [deleting, setDeleting] = useState(false);
@@ -100,8 +102,8 @@ function WorkspaceSettings({ ws }: { ws: string }) {
                 {d.items.map((m) => (
                   <tr key={m.id}>
                     <td>{m.name || m.email}<div className="xs muted">{m.email}</div></td>
-                    <td><Badge>{m.role}</Badge></td>
-                    <td className="num">{isOwner && <button className="btn sm ghost" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/members/${m.id}`), "Member removed").then(members.reload)} aria-label={`Remove ${m.email}`}>Remove</button>}</td>
+                    <td><Badge>{m.role}</Badge>{m.sees && <> <Badge tone="warn">sees some objects</Badge></>}</td>
+                    <td className="num nowrap">{isOwner && m.role !== "owner" && <button className="btn sm ghost" onClick={() => setLimiting(m)} aria-label={`Choose what ${m.email} sees`}>What they see</button>}{isOwner && <button className="btn sm ghost" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/members/${m.id}`), "Member removed").then(members.reload)} aria-label={`Remove ${m.email}`}>Remove</button>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -117,6 +119,7 @@ function WorkspaceSettings({ ws }: { ws: string }) {
             <button className="btn"><UserPlus /> Add or change role</button>
           </form>
         )}
+        {limiting && <MemberSees ws={ws} member={limiting} onDone={members.reload} onClose={() => setLimiting(null)} />}
       </section>
 
       {isOwner && (

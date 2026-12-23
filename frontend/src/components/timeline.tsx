@@ -11,7 +11,7 @@ export interface Timeline { today: string; periods: Period[]; on?: OnDay }
 const STATE = { true: ["ok", "true now"], past: ["", "past"], future: ["info", "not yet"] } as const;
 
 /** The dated rows about an object, and what was true on a day the reader picks. */
-export function OverTime({ ws, oid, periods, today }: { ws: string; oid: string; periods: Period[]; today: string }) {
+export function OverTime({ ws, oid, periods, today, past: earlier }: { ws: string; oid: string; periods: Period[]; today: string; past: boolean }) {
   const [on, setOn] = useState("");
   const [known, setKnown] = useState("");
   const then = useApi<Timeline>(on ? `/workspaces/${ws}/objects/${oid}/timeline?on=${on}${known && `&known=${known}`}` : null, [on, known, oid]);
@@ -23,7 +23,7 @@ export function OverTime({ ws, oid, periods, today }: { ws: string; oid: string;
         <div className="panel-body stack">
           <div className="row wrap">
             <Field label="Date"><input className="input" type="date" style={{ maxWidth: 200 }} value={on} onChange={(e) => setOn(e.target.value)} /></Field>
-            <Field label="As DataGram knew it on (optional)"><input className="input" type="date" style={{ maxWidth: 200 }} value={known} max={today} disabled={!on} onChange={(e) => setKnown(e.target.value)} /></Field>
+            {earlier && <Field label="As DataGram knew it on (optional)"><input className="input" type="date" style={{ maxWidth: 200 }} value={known} max={today} disabled={!on} onChange={(e) => setKnown(e.target.value)} /></Field>}
           </div>
           {on && <Async state={then}>{(d) => {
             const day = d.on;

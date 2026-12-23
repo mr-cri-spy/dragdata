@@ -101,9 +101,9 @@ export function Workspaces() {
                         {w.description && <div className="xs muted">{w.description}</div>}
                       </td>
                       <td><Badge>{w.role}</Badge></td>
-                      <td className="num">{num(w.files)}</td>
-                      <td className="num">{num(w.objects)}</td>
-                      <td className="num">{num(w.links)}</td>
+                      <td className="num">{w.files === null ? "–" : num(w.files)}</td>
+                      <td className="num">{w.objects === null ? "–" : num(w.objects)}</td>
+                      <td className="num">{w.links === null ? "–" : num(w.links)}</td>
                       <td>{w.settings?.external_ai ? <Badge tone="warn">Allowed</Badge> : <Badge>Off</Badge>}</td>
                       <td className="nowrap muted">{when(w.created_at)}</td>
                     </tr>

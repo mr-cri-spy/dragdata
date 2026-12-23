@@ -24,6 +24,7 @@ from . import interfaces as I
 from . import measures as M
 from .extract import detect_format, extract
 from .pipeline import _profiles, earlier_file, plan_tables, remove_file, write_extraction
+from .row_limits import of_members
 from .visibility import EVERYTHING
 
 MAX_VALUES = 60_000  # values of one file that a preview will take out and put back, a few seconds
@@ -40,7 +41,7 @@ class Busy(RuntimeError):
 def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict | None:
     """What feeds each property of one type, and what uses it. ``property`` is null where the whole type is used.
 
-    Automatic requests are listed for an owner only, as everywhere else."""
+    Automatic requests and limited members are listed for an owner only, as everywhere else."""
     types = G._type_map(conn, ws)
     t = types.get(type_id)
     if t is None:
@@ -52,7 +53,7 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict
         m.workspace_id == ws, m.object_type_id == type_id, m.kind.in_(("key", "property", "link", "linked_property")), f.deleted_at.is_(None),
         f.status != "SUPERSEDED").order_by(f.filename, d.name, m.source_column)).mappings().all()
     found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
-             if u["reads"] and (role == "owner" or u["kind"] != "automation")]
+             if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member"))]
     return {"type": {"id": t["id"], "name": t["name"]}, "properties": [p["name"] for p in t["properties"]],
             "fed_by": [{k: r[k] for k in ("property", "column", "table", "file_id", "filename")} for r in fed], "used_by": found}
 
@@ -131,6 +132,11 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
                         *({"property": v["property"], "how": "fills it in on a new one"} for v in e["values"])]
         by_action[act.id], titles[act.id] = got, act.title
         yield {"kind": "action", "name": act.name, "title": act.title, "reads": got}
+
+    sees = of_members(conn, ws)
+    for uid, email in conn.execute(sa.select(T.users.c.id, T.users.c.email).where(T.users.c.id.in_(list(sees))).order_by(T.users.c.email)):
+        got = [{"property": s["property"], "how": "decides what they see"} for s in sees[uid] if s["object_type_id"] == type_id]
+        yield {"kind": "member", "name": uid, "title": email, "reads": got}
 
     u = T.automations.c
     for auto in conn.execute(sa.select(u.id, u.measure_id, u.action_type_id).where(u.workspace_id == ws).order_by(u.id)):

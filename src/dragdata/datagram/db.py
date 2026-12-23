@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 metadata = sa.MetaData()
 
 
@@ -442,6 +442,13 @@ property_visibility = sa.Table(
     sa.Column("visible_to", sa.String(10), nullable=False),  # editor | owner: the lowest role that sees the values
     _ts("created_at"),
     sa.UniqueConstraint("object_type_id", "property", name="uq_property_visibility"))
+
+member_limits = sa.Table(
+    "member_limits", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("sees", sa.JSON, nullable=False),  # [{object_type_id, property or null, values}]; empty shows nothing
+    _ts("created_at"))
 
 link_limits = sa.Table(
     "ontology_link_limits", metadata, _id(), _ws(),

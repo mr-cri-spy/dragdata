@@ -22,17 +22,18 @@ from . import db as T
 from . import assistant as A
 from . import actions as AX
 from . import graphops as G
-from . import impact, knowledge, link_limits
+from . import impact, knowledge, link_limits, row_limits
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
 from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_verify, hash_password,
-                   require_csrf, require_role, token_digest, user_from_request, verify_password)
+                   membership, require_csrf, require_role, token_digest, user_from_request, verify_password)
 from .extract import FORMATS, ExtractionError, detect_format
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
 from .pipeline import ACTIVE_STATES, TERMINAL, earlier_file, emit, jsonable, recompute_objects, remove_file
 from .renames import RenameError, only_feeder, rename_property, why_not
+from .row_limits import Rows
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
 from .visibility import HIDDEN, View, guard
@@ -89,6 +90,17 @@ class WorkspacePatch(BaseModel):
 class MemberBody(BaseModel):
     email: str = Field(max_length=320)
     role: Literal["viewer", "editor", "owner"]
+
+
+class SeesType(BaseModel):
+    object_type_id: str = Field(max_length=40)
+    property: str | None = Field(default=None, max_length=120)
+    values: list[str] = Field(default=[], max_length=row_limits.MAX_VALUES)
+
+
+class MemberLimitBody(BaseModel):
+    """``sees`` null lifts the limit."""
+    sees: list[SeesType] | None = Field(max_length=100)
 
 
 class BatchBody(BaseModel):
@@ -321,6 +333,10 @@ def build_router(rt: Runtime) -> APIRouter:
                 .order_by(T.workspaces.c.created_at.desc())).mappings().all()
             out = []
             for r in rows:
+                if Rows.load(conn, r["id"], user["id"], r["role"]).limited:
+                    out.append({"id": r["id"], "name": r["name"], "description": r["description"], "role": r["role"], "limited": True,
+                                "created_at": r["created_at"], "settings": {}, "files": None, "objects": None, "links": None})
+                    continue
                 counts = {
                     "files": conn.execute(sa.select(sa.func.count()).select_from(T.files).where(
                         T.files.c.workspace_id == r["id"], T.files.c.deleted_at.is_(None))).scalar(),
@@ -330,7 +346,7 @@ def build_router(rt: Runtime) -> APIRouter:
                         T.links.c.workspace_id == r["id"], T.links.c.status == "active")).scalar(),
                 }
                 out.append({"id": r["id"], "name": r["name"], "description": r["description"], "role": r["role"],
-                            "created_at": r["created_at"], "settings": r["settings"], **counts})
+                            "created_at": r["created_at"], "settings": r["settings"], "limited": False, **counts})
         return {"items": out}
 
     @router.post("/workspaces")
@@ -350,7 +366,10 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.connect() as conn:
             role = ws_guard(conn, ws, user)
             w = conn.execute(sa.select(T.workspaces).where(T.workspaces.c.id == ws)).mappings().first()
-        return {**dict(w), "role": role}
+            rows = Rows.load(conn, ws, user["id"], role)
+            types = G._type_map(conn, ws) if rows.limited else {}
+        seen = [types[s["object_type_id"]] for s in rows.sees if s["object_type_id"] in types]
+        return {**dict(w), "role": role, "limited": rows.limited, "sees": [{"id": t["id"], "name": t["name"]} for t in seen]}
 
     @router.patch("/workspaces/{ws}")
     def patch_workspace(ws: str, body: WorkspacePatch, user: dict = Depends(current_user)) -> dict:
@@ -388,11 +407,36 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/members")
     def members(ws: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            ws_guard(conn, ws, user)
+            role = ws_guard(conn, ws, user)
+            limits = row_limits.of_members(conn, ws) if role == "owner" else {}
             rows = conn.execute(sa.select(T.users.c.id, T.users.c.email, T.users.c.name, T.memberships.c.role)
                                 .select_from(T.memberships.join(T.users, T.users.c.id == T.memberships.c.user_id))
                                 .where(T.memberships.c.workspace_id == ws)).mappings().all()
-        return {"items": [dict(r) for r in rows]}
+        return {"items": [{**r, "sees": None if r["role"] == "owner" else limits.get(r["id"])} for r in rows]}
+
+    @router.put("/workspaces/{ws}/members/{uid}/limit")
+    def limit_member(ws: str, uid: str, body: MemberLimitBody, user: dict = Depends(current_user)) -> dict:
+        """Show a member only some objects. They then read those, and nothing else in the workspace."""
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            sees = None if body.sees is None else [s.model_dump() for s in body.sees]
+            try:
+                row_limits.save(conn, ws, uid, sees)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            audit(conn, ws, user, "workspace.member_limited", uid, {"sees": sees})
+            shown = conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(
+                T.objects.c.workspace_id == ws, T.objects.c.status == "active", Rows(sees).where())).scalar()
+        return {"ok": True, "objects": shown}
+
+    @router.get("/workspaces/{ws}/ontology/types/{tid}/values")
+    def property_values(ws: str, tid: str, property: str = Query(max_length=120), user: dict = Depends(current_user)) -> dict:
+        """The values a property has, to choose from when limiting a member."""
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user, "owner")
+            return {"items": row_limits.values_of(conn, ws, tid, property)}
 
     @router.post("/workspaces/{ws}/members")
     def add_member(ws: str, body: MemberBody, user: dict = Depends(current_user)) -> dict:
@@ -768,6 +812,9 @@ def build_router(rt: Runtime) -> APIRouter:
 
         def fetch(last: int):
             with engine.connect() as conn:
+                role = membership(conn, ws, user)
+                if role is None or Rows.load(conn, ws, user["id"], role).limited:
+                    return None  # taken out or limited since the stream opened
                 return [dict(r) for r in conn.execute(sa.select(T.job_events).where(
                     T.job_events.c.workspace_id == ws, T.job_events.c.id > last).order_by(T.job_events.c.id).limit(200)).mappings()]
 
@@ -779,6 +826,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 if await request.is_disconnected():
                     break
                 rows = await run_in_threadpool(fetch, last)
+                if rows is None:
+                    break
                 for r in rows:
                     last = r["id"]
                     yield f"id: {r['id']}\nevent: job\ndata: {json.dumps(jsonable(r))}\n\n"
@@ -1070,11 +1119,14 @@ def build_router(rt: Runtime) -> APIRouter:
                      include_stubs: bool = True, user: dict = Depends(current_user)) -> dict:
         """``type_id`` may also name an interface. Each object then carries ``shared``, its values under the interface's names."""
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            role = ws_guard(conn, ws, user)
+            view, seen_rows = View.load(conn, ws, role), Rows.load(conn, ws, user["id"], role)
             shape = interface_target(conn, ws, type_id) if type_id and type_id.startswith("if_") else None
             base, order = sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active"), []
             if type_id:
                 base = base.where(T.objects.c.object_type_id.in_(shape.type_ids if shape else [type_id]))
+            if seen_rows.limited:
+                base = base.where(seen_rows.where())
             if not include_stubs:
                 base = base.where(T.objects.c.is_stub.is_(False))
             if q:
@@ -1094,7 +1146,8 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/objects/{oid}")
     def get_object(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            d = G.object_detail(conn, ws, oid, View.load(conn, ws, ws_guard(conn, ws, user)))
+            role = ws_guard(conn, ws, user)
+            d = G.object_detail(conn, ws, oid, View.load(conn, ws, role), Rows.load(conn, ws, user["id"], role))
         if d is None:
             raise HTTPException(404, "Object not found")
         return d
@@ -1108,7 +1161,11 @@ def build_router(rt: Runtime) -> APIRouter:
         if known and not on:
             raise HTTPException(422, "Give the day it is about in 'on' as well")
         with engine.connect() as conn:
-            d = V.timeline(conn, ws, oid, on and on.isoformat(), View.load(conn, ws, ws_guard(conn, ws, user)), known)
+            role = ws_guard(conn, ws, user)
+            rows = Rows.load(conn, ws, user["id"], role)
+            if rows.limited and known:  # it may have been merged with an object they cannot see
+                raise HTTPException(403, row_limits.CLOSED)
+            d = V.timeline(conn, ws, oid, on and on.isoformat(), View.load(conn, ws, role), known, rows)
         if d is None:
             raise HTTPException(404, "Object not found")
         return d
@@ -1404,8 +1461,8 @@ def build_router(rt: Runtime) -> APIRouter:
     def assistant_status(workspace_id: str | None = Query(default=None, max_length=40),
                          page: str = Query(default="", max_length=40), user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            if workspace_id:
-                ws_guard(conn, workspace_id, user)
+            if workspace_id and Rows.load(conn, workspace_id, user["id"], ws_guard(conn, workspace_id, user)).limited:
+                workspace_id = None  # Pip then helps without the workspace's numbers
             status = A.key_status(conn, settings, workspace_id)
             status["tips"] = A.guide_tips(A.workspace_summary(conn, workspace_id) if workspace_id else None, page)
         return status
@@ -1413,8 +1470,8 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/assistant/chat")
     def assistant_chat(body: AssistantChat, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            if body.workspace_id:
-                ws_guard(conn, body.workspace_id, user)
+            if body.workspace_id and Rows.load(conn, body.workspace_id, user["id"], ws_guard(conn, body.workspace_id, user)).limited:
+                body.workspace_id = None
             if A.key_status(conn, settings, body.workspace_id)["mode"] == "claude" and not pip_throttle.allow(user["id"]):
                 raise HTTPException(429, "Pip needs a short break: too many messages in the last few minutes")
             try:

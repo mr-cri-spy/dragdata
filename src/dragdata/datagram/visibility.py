@@ -19,6 +19,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import db as T
 from .auth import ROLES, membership, user_from_request
 from .duplicates import words
+from .row_limits import CLOSED, OPEN, Rows
 
 if TYPE_CHECKING:
     from .interfaces import Target
@@ -238,17 +239,22 @@ CLEARED = {
 
 
 def guard(engine: Engine):
-    """Router dependency: a route nobody cleared is closed to readers with hidden properties."""
+    """Router dependency: a route nobody cleared is closed to readers with hidden properties or limited rows."""
     def check(request: Request) -> None:
         ws = request.path_params.get("ws")
         route = request.scope.get("route")
-        if not ws or (request.method, getattr(route, "path", "")) in CLEARED:
+        if not ws:
             return
+        path = (request.method, getattr(route, "path", ""))
         user = user_from_request(engine, request)
         with engine.connect() as conn:
             role = membership(conn, ws, user)
             if role is None or role == "owner":
                 return  # the endpoint answers 404 to strangers, and owners see everything
+            if path not in OPEN and Rows.load(conn, ws, user["id"], role).limited:
+                raise HTTPException(403, CLOSED)
+            if path in CLEARED:
+                return
             view = View.load(conn, ws, role)
             if view and "/cashflow/" in route.path:
                 from .cashflow_ontology import TYPE_DEFS

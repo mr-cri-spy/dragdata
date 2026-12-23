@@ -20,6 +20,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import db as T
 from .knowledge import known_at
 from .profiling import norm_name
+from .row_limits import Rows
 from .visibility import View
 
 STARTS = {"validfrom", "validsince", "effectivefrom", "effectivedate", "effectivestartdate", "applicablefrom",
@@ -164,11 +165,13 @@ def turn_the_page(engine: Engine) -> str | None:
 
 
 # ---------------------------------------------------------------- reading
-def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, known: date | None = None) -> dict | None:
+def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, known: date | None = None,
+             seen: Rows | None = None) -> dict | None:
     """Every dated row about an object, and with ``on`` what was true that day.
 
     ``known`` asks what the files and edits of an earlier day said about ``on``. It answers for values only."""
-    o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid)).first()
+    seen = seen or Rows()
+    o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid, seen.where())).first()
     if o is None:
         return None
     a = T.assertions.c
@@ -179,6 +182,9 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, kn
     links = conn.execute(sa.select(T.links).where(lk.workspace_id == ws, lk.status.in_(("active", "ended")),
                                                   sa.or_(lk.source_id == oid, lk.target_id == oid)).limit(500)).all()
     others = {x.target_id if x.source_id == oid else x.source_id for x in links}
+    if seen.limited:
+        others = seen.among(conn, ws, others)
+        links = [x for x in links if (x.target_id if x.source_id == oid else x.source_id) in others]
     names = {r.id: r for part in _parts(others) for r in conn.execute(sa.select(
         T.objects.c.id, T.objects.c.title, T.object_types.c.name.label("type")).select_from(T.objects.join(
             T.object_types, T.object_types.c.id == T.objects.c.object_type_id)).where(T.objects.c.id.in_(part)))}
