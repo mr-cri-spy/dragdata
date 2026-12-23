@@ -138,6 +138,9 @@ _ASK = {
     "unmatched_payment": ("Which invoice does this payment settle?",
                           "We received this payment but could not match it to an invoice. "
                           "Please tell us which invoice it settles."),
+    "receipt_not_in_bank": ("Payment {ref} has not reached our bank",
+                            "We recorded this payment, but our bank statement does not show it. "
+                            "Please send us the date and the bank reference of the transfer."),
 }
 
 

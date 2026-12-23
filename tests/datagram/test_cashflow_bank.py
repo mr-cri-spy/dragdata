@@ -6,7 +6,8 @@ import sqlalchemy as sa
 
 from dragdata.datagram import db as T
 from dragdata.datagram.cashflow import analyse_records
-from dragdata.datagram.cashflow_bank import as_receipts
+from dragdata.datagram.cashflow_bank import as_receipts, not_in_bank
+from dragdata.datagram.cashflow_checks import draft
 from dragdata.datagram.cashflow_feed import Feed, read_records, read_rows
 
 DAY = date(2026, 12, 20)
@@ -117,3 +118,31 @@ def test_a_statement_closes_an_invoice_and_its_receipt_leaves_the_graph_once_the
     load({k: v for k, v in receipt(invoice_ref="INV-2201", bank_ref="AX-882901").items() if k != "id"})
     assert cases() == set() and receipts() == 1
     load(*bank[1:], status=422)
+
+
+def missing(*records, wait=5):
+    return [sorted(r["external_id"] for r in g) for g in not_in_bank(list(records), wait)]
+
+
+def booked(ref, day, amount=1000, **more):
+    return {**receipt(amount, payment_ref=ref, payment_date=day, **more), "external_id": ref + str(more.get("invoice_ref", ""))}
+
+
+def test_a_receipt_that_the_statement_does_not_show_is_reported():
+    span = [line("A", 1, payment_date="2026-12-01"), line("B", 2, payment_date="2026-12-08"), line("C", 3, payment_date="2026-12-15")]
+    assert missing(*span, booked("R1", "2026-12-04")) == [["R1"]]
+    # Not covered, or too fresh to have reached the bank.
+    assert not missing(*span, booked("R1", "2026-11-28"), booked("R2", "2026-12-12"), booked("R3", None)) and not missing(booked("R1", "2026-12-04"))
+    # Shown by its amount around the day, by its reference, or by the invoice, less the bank's charges.
+    assert not missing(*span, booked("R1", "2026-12-04"), line("CASH", payment_date="2026-12-06"))
+    assert not missing(*span, booked("R1", "2026-12-04", bank_ref="UTR-7788123"), line("UTR7788123", 990, payment_date="2026-12-14"))
+    assert not missing(*span, booked("R1", "2026-12-04", invoice_ref="INV-2201"), line("INV2201", 990, payment_date="2026-12-14"))
+    # The same amount long after is another payment, and one line stands for one receipt.
+    assert missing(*span, booked("R1", "2026-12-02"), line("CASH", payment_date="2026-12-14")) == [["R1"]]
+    assert missing(*span, booked("R1", "2026-12-04"), booked("R2", "2026-12-04"), line("CASH", payment_date="2026-12-06")) == [["R2"]]
+    # One receipt for two invoices is one transfer.
+    parts = [booked("R1", "2026-12-04", 400, invoice_ref="INV-1"), booked("R1", "2026-12-04", 600, invoice_ref="INV-2")]
+    assert not missing(*span, *parts, line("CASH", 1000, payment_date="2026-12-06"))
+    case, = [c for c in analyse_records([*span, *parts], DAY) if c["exposure"] > 3]  # and no unmatched receipt for the same money
+    assert case["kind"] == "receipt_not_in_bank"
+    assert case["exposure"] == 1000 and len(case["evidence"]) == 2 and draft(case)["subject"] == "Payment R1 has not reached our bank"

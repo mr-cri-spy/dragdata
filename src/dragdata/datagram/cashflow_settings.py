@@ -43,6 +43,11 @@ class Unmatched(Check):
     risk_points: int = Field(default=14, ge=0, le=25)
 
 
+class NotInBank(Check):
+    risk_points: int = Field(default=16, ge=0, le=25)
+    wait_days: int = Field(default=5, ge=0, le=60)
+
+
 class Ranking(_Strict):
     """A case's value earns 5, 10, 20 or 30 points, split at these three amounts."""
     value_steps: tuple[float, float, float] = (25_000, 100_000, 500_000)
@@ -66,4 +71,5 @@ class Checks(_Strict):
     duplicate_invoice: Duplicate = Field(default_factory=Duplicate)
     po_mismatch: PoMismatch = Field(default_factory=PoMismatch)
     unmatched_payment: Unmatched = Field(default_factory=Unmatched)
+    receipt_not_in_bank: NotInBank = Field(default_factory=NotInBank)
     ranking: Ranking = Field(default_factory=Ranking)

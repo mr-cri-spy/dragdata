@@ -11,9 +11,10 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter, defaultdict
+from datetime import date, timedelta
 from typing import Any
 
-from .profiling import parse_number
+from .profiling import parse_date, parse_number
 
 BANK = "bank"
 PAID_OUT = "money paid out"
@@ -129,3 +130,89 @@ def _joined(texts: list[list[str]], known: dict[str, float]) -> set[str]:
                 if key in known:
                     found.add(key)
     return found
+
+
+def _on(attrs: dict[str, Any]) -> date | None:
+    text = str(attrs.get("payment_date") or "")
+    try:
+        return date.fromisoformat((parse_date(text) or text)[:10])
+    except ValueError:
+        return None
+
+
+def _periods(days: set[date]) -> list[tuple[date, date]]:
+    """The days that the statements cover, as far as their lines show. A week without a line is still covered."""
+    out: list[tuple[date, date]] = []
+    for day in sorted(days):
+        if out and (day - out[-1][1]).days <= 8:
+            out[-1] = (out[-1][0], day)
+        else:
+            out.append((day, day))
+    return out
+
+
+def not_in_bank(records: list[dict[str, Any]], wait_days: int) -> list[list[dict[str, Any]]]:
+    """Receipts in the books that no bank line shows, although the statements cover their day and ``wait_days`` more.
+
+    The parts of one receipt, each for another invoice, are looked at together. A line stands for one receipt only. It
+    fits by its reference, by an invoice that it names, or by the same amount around the same day.
+    """
+    lines = [r.get("attributes") or {} for r in records if r.get("record_type") == BANK]
+    periods = _periods({on for a in lines if (on := _on(a))})
+    if not periods:
+        return []
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in records:
+        if r.get("record_type") == "payment":
+            attrs = r.get("attributes") or {}
+            groups[str(attrs.get("payment_ref") or attrs.get("bank_ref") or r.get("external_id")).strip().casefold()].append(r)
+
+    def day(group: list[dict[str, Any]]) -> date | None:
+        return max((d for r in group if (d := _on(r.get("attributes") or {}))), default=None)
+
+    waiting = [g for _, g in sorted(((day(g) or date.min).isoformat() + k, g) for k, g in groups.items())]
+    by_reference: dict[str, list[int]] = defaultdict(list)
+    by_invoice: dict[str, set[str]] = defaultdict(set)
+    for i, group in enumerate(waiting):
+        for attrs in (r.get("attributes") or {} for r in group):
+            for f in ("bank_ref", "payment_ref"):
+                key = "".join(_pieces(attrs.get(f)))
+                if len(key) >= 8 and any(c.isdigit() for c in key) and i not in by_reference[key]:
+                    by_reference[key].append(i)
+            number = str(attrs.get("invoice_ref") or "").strip().casefold()
+            if len(key := "".join(_pieces(number))) >= 4:
+                by_invoice[key].add(number)
+    find = _Names(by_invoice)
+    known = {k: 0.0 for k in by_reference}
+    days = [day(g) for g in waiting]
+    totals = [sum(_money(r.get("attributes") or {}) for r in g) for g in waiting]
+    of_amount: dict[int, list[int]] = defaultdict(list)
+    of_invoice: dict[str, list[int]] = defaultdict(list)
+    for i, group in enumerate(waiting):
+        of_amount[round(totals[i])].append(i)
+        for number in {str((r.get("attributes") or {}).get("invoice_ref") or "").strip().casefold() for r in group}:
+            of_invoice[number].append(i)
+    shown: set[int] = set()
+    left = []
+    for a in lines:
+        hits = {i for key in _joined([_pieces(a.get("bank_ref")), _pieces(a.get("narration"))], known) for i in by_reference[key]}
+        shown |= hits
+        if not hits:
+            left.append((a, find.find(a.get("narration"))))
+    for with_invoice in (True, False):
+        rest = []
+        for a, named in left:
+            on, money = _on(a), _money(a)
+            if with_invoice:
+                fits = [i for number in sorted(named) for i in of_invoice[number] if i not in shown]
+            else:
+                near = [i for whole in (-1, 0, 1) for i in of_amount.get(round(money) + whole, ()) if i not in shown]
+                fits = [i for i in near if abs(totals[i] - money) < 1 and on and (own := days[i])
+                        and -3 <= (on - own).days <= max(wait_days, 3)]
+            if fits:
+                shown.add(min(fits, key=lambda i: abs(totals[i] - money)))
+            else:
+                rest.append((a, named))
+        left = rest
+    return [g for i, g in enumerate(waiting) if i not in shown and (own := days[i]) and any(
+        start <= own and own + timedelta(days=wait_days) <= end for start, end in periods)]

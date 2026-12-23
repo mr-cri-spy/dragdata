@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .cashflow_bank import as_receipts
+from .cashflow_bank import as_receipts, not_in_bank
 from .cashflow_settings import Checks
 from .profiling import parse_date, parse_number
 
@@ -87,6 +87,8 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
     """Return explainable cash-flow cases from normalised source records."""
     as_of = as_of or date.today()
     checks = checks or Checks()
+    missing = not_in_bank(records, checks.receipt_not_in_bank.wait_days) if checks.receipt_not_in_bank.enabled else []
+    absent = {str(r.get("external_id")) for group in missing for r in group}
     records, _ = as_receipts(records)
     orders = {
         (r.get("attributes") or {}).get("order_ref", r.get("external_id")): r
@@ -282,6 +284,8 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
         invoice_ref = str(attrs.get("invoice_ref") or "").strip()
         if invoice_ref and invoice_ref.casefold() in valid_invoice_refs:
             continue
+        if not attrs.get("_bank_line") and str(payment.get("external_id")) in absent:
+            continue  # one case for one sum: whether the money came at all is the first question
         amount = _number(attrs.get("payment_amount"))
         evidence = [_evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref", "narration")]
         explanation = "A bank receipt is present, but its invoice reference does not match an invoice number in the analysed records."
@@ -299,6 +303,21 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
             explanation,
             "Match the bank narration, customer remittance and open receivables before allocating the receipt." + hint,
             [str(payment.get("external_id"))],
+        )
+
+    for group in missing:
+        attrs = group[0].get("attributes") or {}
+        reference = str(attrs.get("payment_ref") or group[0].get("external_id") or "")
+        add_case(
+            "receipt_not_in_bank",
+            f"Receipt not in the bank statement · {reference}",
+            str(attrs.get("customer") or ""), reference, str(attrs.get("order_ref") or ""),
+            sum(_number((r.get("attributes") or {}).get("payment_amount")) for r in group),
+            max(_age((r.get("attributes") or {}).get("payment_date"), as_of) for r in group),
+            [_evidence(r, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref") for r in group],
+            "The books show this receipt, but the bank statements that cover its date and the days after it do not.",
+            "Check whether it was cash, went to another bank account, or did not clear. Until then, do not count it as collected.",
+            [str(r.get("external_id")) for r in group],
         )
 
     return sorted(cases, key=lambda item: (-item["priority_score"], -item["exposure"], item["kind"]))
