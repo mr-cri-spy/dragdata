@@ -4,7 +4,8 @@ A line pays an invoice only if its narration names exactly one invoice number we
 the checks run, so an invoice that is imported after the statement is found too.
 
 * A line with the reference and the amount of a receipt in the books is that receipt, and is not counted again.
-* A line that names no invoice, or several, is not divided by guesswork: it stays open for a person.
+* A line that names several invoices is divided only if it pays them all exactly. Otherwise, and if it names none, it
+  stays open for a person.
 """
 from __future__ import annotations
 
@@ -26,8 +27,8 @@ _INVOICE_WORDS = {"inv", "invoice", "invoices", "bill", "bills"}
 _FILLERS = {"no", "nos", "number", "num"}
 
 
-def _money(attrs: dict[str, Any]) -> float:
-    return float(parse_number(str(attrs.get("payment_amount") or "")) or 0)
+def _money(attrs: dict[str, Any], field: str = "payment_amount") -> float:
+    return float(parse_number(str(attrs.get(field) or "")) or 0)
 
 
 def _pieces(text: Any) -> list[str]:
@@ -87,11 +88,14 @@ def as_receipts(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], se
     others = [r for r in records if r.get("record_type") != BANK]
     numbers: dict[str, set[str]] = defaultdict(set)
     written: dict[str, str] = {}
+    owed: dict[str, list[tuple[float, float]]] = defaultdict(list)  # per invoice number, all of it and what is open
     booked: dict[str, float] = defaultdict(float)
     for r in others:
         attrs = r.get("attributes") or {}
         if r.get("record_type") == "invoice":
             number = str(attrs.get("invoice_number") or r.get("external_id") or "").strip()
+            whole = _money(attrs, "invoice_amount")
+            owed[number.casefold()].append((whole, whole - _money(attrs, "paid_amount")))
             key = "".join(_pieces(number))
             if len(key) >= 4:
                 numbers[key].add(number.casefold())
@@ -114,9 +118,22 @@ def as_receipts(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], se
         attrs["_names_invoices"] = len(named)
         if len(named) == 1:
             attrs["invoice_ref"] = written[next(iter(named))]
+        elif shares := _shares(money, {n: owed[n] for n in sorted(named)}):
+            attrs["_shares"] = shares
+            attrs["_invoice_refs"] = [written[n] for n in shares]
         attrs.setdefault("payment_ref", attrs.get("bank_ref") or f"Bank line of {str(attrs.get('payment_date') or '')[:10]}")
         out.append({**line, "record_type": "payment", "attributes": attrs})
     return out, covered
+
+
+def _shares(money: float, owed: dict[str, list[tuple[float, float]]]) -> dict[str, float]:
+    """What is paid of each invoice that a line names, once the line has paid all of them, or all that was open on them."""
+    if owed and all(len(same) == 1 for same in owed.values()):
+        for part in (0, 1):
+            paid = [same[0][part] for same in owed.values()]
+            if all(v > 0 for v in paid) and abs(sum(paid) - money) < 1:
+                return {n: same[0][0] for n, same in owed.items()}
+    return {}
 
 
 def _joined(texts: list[list[str]], known: dict[str, float]) -> set[str]:
@@ -209,7 +226,9 @@ def not_in_bank(records: list[dict[str, Any]], wait_days: int) -> list[list[dict
                 near = [i for whole in (-1, 0, 1) for i in of_amount.get(round(money) + whole, ()) if i not in shown]
                 fits = [i for i in near if abs(totals[i] - money) < 1 and on and (own := days[i])
                         and -3 <= (on - own).days <= max(wait_days, 3)]
-            if fits:
+            if with_invoice and abs(sum(totals[i] for i in set(fits)) - money) < 1:
+                shown |= set(fits)  # one transfer for several receipts
+            elif fits:
                 shown.add(min(fits, key=lambda i: abs(totals[i] - money)))
             else:
                 rest.append((a, named))

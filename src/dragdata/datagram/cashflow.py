@@ -110,8 +110,8 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
     for payment in payments:
         payment_attrs = payment.get("attributes") or {}
         invoice_ref = str(payment_attrs.get("invoice_ref") or "").strip().casefold()
-        if invoice_ref:
-            payments_by_invoice[invoice_ref].append(payment)
+        for ref in payment_attrs.get("_shares") or ([invoice_ref] if invoice_ref else []):
+            payments_by_invoice[ref].append(payment)
     invoice_order_refs = {
         str((r.get("attributes") or {}).get("order_ref") or "").strip().casefold()
         for r in invoices
@@ -214,7 +214,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
         linked_receipts = payments_by_invoice.get(normal_number, [])
         # A bank line and a receipt in the books may be the same money, so the two are not added either.
         receipt_paid = max(sum(
-            _number(attributes.get("payment_amount"))
+            _number((attributes.get("_shares") or {}).get(normal_number, attributes.get("payment_amount")))
             for payment in linked_receipts if bool((attributes := payment.get("attributes") or {}).get("_bank_line")) is from_bank
         ) for from_bank in (False, True))
         invoice_paid = _number(attrs.get("paid_amount"))
@@ -282,7 +282,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
     for payment in payments:
         attrs = payment.get("attributes") or {}
         invoice_ref = str(attrs.get("invoice_ref") or "").strip()
-        if invoice_ref and invoice_ref.casefold() in valid_invoice_refs:
+        if attrs.get("_shares") or (invoice_ref and invoice_ref.casefold() in valid_invoice_refs):
             continue
         if not attrs.get("_bank_line") and str(payment.get("external_id")) in absent:
             continue  # one case for one sum: whether the money came at all is the first question
@@ -290,7 +290,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
         evidence = [_evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref", "narration")]
         explanation = "A bank receipt is present, but its invoice reference does not match an invoice number in the analysed records."
         if attrs.get("_bank_line"):
-            explanation = ("The bank statement shows this money, but its narration names several invoices, so it is not divided."
+            explanation = ("The bank statement shows this money, but its narration names several invoices and it is not their exact sum, so it is not divided."
                            if attrs.get("_names_invoices") else
                            "The bank statement shows this money, but its narration names no invoice number in the analysed records.")
         same = open_balances.get(round(amount, 2), [])
