@@ -5,7 +5,7 @@ import io
 import re
 
 from . import MAX_TEXT_CHARS, Block, Extraction, ExtractionError, Table, check_zip_safety, unique_headers
-from .tabular import decode_text
+from .tabular import decode_text, leave_out_totals
 
 MAX_PAGES = 500
 
@@ -102,14 +102,15 @@ def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
             out.blocks.append(Block({"paragraph": i, "style": para.style.name if para.style else None}, text))
     stem = filename.rsplit(".", 1)[0]
     for t_index, table in enumerate(document.tables, start=1):
-        cells = [[c.text.strip() for c in row.cells] for row in table.rows]
-        cells = [r for r in cells if any(r)]
-        if len(cells) < 2:
+        numbered = [(n, r) for n, row in enumerate(table.rows, start=1) if any(r := [c.text.strip() for c in row.cells])]
+        if len(numbered) < 2:
             continue
+        cells = [r for _, r in numbered]
         header = unique_headers(cells[0])
         rows = [{header[i]: (r[i] if i < len(r) and r[i] != "" else None) for i in range(len(header))} for r in cells[1:]]
-        out.tables.append(Table(name=f"{stem} / table {t_index}", part=f"table {t_index}", columns=header,
-                                rows=rows, locations=[{"table": t_index, "row": k + 2} for k in range(len(rows))]))
+        out.tables.append(leave_out_totals(Table(
+            name=f"{stem} / table {t_index}", part=f"table {t_index}", columns=header, rows=rows,
+            locations=[{"table": t_index, "row": n} for n, _ in numbered[1:]])))
     props = document.core_properties
     out.metadata.update({"title": props.title or None, "author": props.author or None,
                          "paragraphs": len(out.blocks), "tables": len(out.tables)})
@@ -136,8 +137,8 @@ def _markdown_tables(lines: list[str], stem: str) -> tuple[list[Table], set[int]
                 locs.append({"line": j + 1})
                 j += 1
             used.update(range(i, j))
-            tables.append(Table(name=f"{stem} / table {len(tables) + 1}", part=f"table {len(tables) + 1}",
-                                columns=header, rows=rows, locations=locs))
+            tables.append(leave_out_totals(Table(name=f"{stem} / table {len(tables) + 1}", part=f"table {len(tables) + 1}",
+                                                 columns=header, rows=rows, locations=locs)))
             i = j
         else:
             i += 1

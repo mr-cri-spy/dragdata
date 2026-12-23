@@ -6,6 +6,7 @@ import io
 import openpyxl
 import pytest
 
+from dragdata.datagram.extract import extract
 from dragdata.datagram.extract.tabular import extract_csv, extract_xlsx
 
 from .test_written_values import invoice, quality, total, w  # noqa: F401
@@ -109,3 +110,25 @@ def test_years_can_be_column_names():
     assert t.columns == ["region", "2024", "2025"] and len(t.rows) == 2
     assert sheet(["Period", "Jan 2026"], ["item", "qty", "amount"], ["A", 1, 5], ["B", 1, 6]).columns == ["item", "qty", "amount"]
     assert read("Sales by year\nregion,2024,2025\nNorth,5,6\n")[0] == ["North"]
+
+
+def test_a_total_of_marked_amounts_is_left_out():
+    t = extract("csv", b'party,balance,share\nA,"1,200.00 Dr",60%\nB,200.00 Cr,40%\nTotal,"1,000.00 Dr",100%\n', "b.csv", max_rows=99).tables[0]
+    assert [r["party"] for r in t.rows] == ["A", "B"] and "Line 4 holds totals" in t.notes[0]
+
+
+def test_a_total_in_a_word_or_markdown_table_is_left_out():
+    docx = pytest.importorskip("docx")
+    doc = docx.Document()
+    table = doc.add_table(rows=0, cols=3)
+    for row in (("Item", "City", "Amount"), ("Bolt", "Pune", "1,200"), ("", "", ""), ("Nut", "Delhi", "300"), ("Total", "", "1,500")):
+        for cell, text in zip(table.add_row().cells, row):
+            cell.text = text
+    table.rows[4].cells[0].merge(table.rows[4].cells[1])  # as people draw it: "Total" across the first columns
+    buf = io.BytesIO()
+    doc.save(buf)
+    t = extract("docx", buf.getvalue(), "bill.docx", max_rows=99).tables[0]
+    assert [r["Item"] for r in t.rows] == ["Bolt", "Nut"] and [x["row"] for x in t.locations] == [2, 4]
+    assert "Row 5 holds totals" in t.notes[0]
+    md = extract("md", b"| Item | Amount |\n| --- | --- |\n| Bolt | 5 |\n| Nut | 7 |\n| Total | 12 |\n", "bill.md", max_rows=99).tables[0]
+    assert [r["Item"] for r in md.rows] == ["Bolt", "Nut"]

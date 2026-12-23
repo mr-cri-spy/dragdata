@@ -410,7 +410,8 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     # Preload identities touched by this table in one round trip per type.
     own_keys: set[str] = set()
     month_first = {c for c, p in kind_profiles.items() if p.get("day_month") == "month"}
-    normalized_rows = [{c: normalize_value(v, kinds.get(c, "text"), c in month_first) for c, v in row.items()}
+    marks = {c: p.get("mark") for c, p in kind_profiles.items()}
+    normalized_rows = [{c: normalize_value(v, kinds.get(c, "text"), c in month_first, marks.get(c)) for c, v in row.items()}
                        for row in table.rows]
     row_keys = [normalize_key(row.get(plan.key_column)) if plan.key_column else
                 "row:" + _h(json.dumps(jsonable(normalized), sort_keys=True), n=16)
