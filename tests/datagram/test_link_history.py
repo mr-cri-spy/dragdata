@@ -14,9 +14,15 @@ from .test_knowledge import Two
 ORDERS = "order_id,customer_id,amount\nO1,C1,10\nO2,C1,20\nO3,C2,30\n"
 
 
+def _start(dg, monkeypatch):
+    x = Two(dg, monkeypatch)
+    x.day(str(date.today()))
+    return x
+
+
 @pytest.fixture
 def w(dg, monkeypatch):
-    x = Two(dg, monkeypatch)
+    x = _start(dg, monkeypatch)
     x.load("customers.csv", "customer_id,name\nC1,Asha Traders\nC2,Bose Metals\n")
     x.load("orders.csv", ORDERS)
     x.wait()
@@ -98,7 +104,7 @@ def test_changes_from_before_this_existed_are_said_to_be_missing(w):
 
 
 def test_dates_in_the_rows_still_count(dg, monkeypatch):
-    x = Two(dg, monkeypatch)
+    x = _start(dg, monkeypatch)
     text = "customer_id,name,manager_id,valid_from\nC1,Asha,M1,2025-01-01\nC1,Asha,M2,2025-06-01\n"
     x.load("managers.csv", "manager_id,manager_name\nM1,Ravi\nM2,Sita\nM3,Tara\n")
     x.load("customers.csv", text)
@@ -121,3 +127,43 @@ def test_a_link_made_by_an_action_and_undone(w):
     w.post(f"action-runs/{run['id']}/undo", {})
     w.wait()
     assert [links(w, "O3", n)[0] for n in (0, 5, 15, 25)] == [["Bose Metals"], ["Bose Metals"], ["Bose Metals", "O1"], ["Bose Metals"]]
+
+
+def _taken_out_long_ago(w):
+    """O2 left C1 eight days after it was loaded, before DataGram kept the states of links."""
+    with w.dg.rt.engine.begin() as conn:
+        lk = T.links.c
+        row = conn.execute(sa.select(lk.id, lk.created_at).where(sa.or_(lk.source_id == w.id("O2"), lk.target_id == w.id("O2")))).one()
+        conn.execute(T.links.update().where(lk.id == row.id).values(status="removed", updated_at=row.created_at + timedelta(days=8)))
+    w.wait()  # loaded 20 days ago, taken out 12 days ago
+
+
+@pytest.mark.parametrize("then", ["nothing", "read again", "merged"])
+def test_what_a_link_was_before_an_old_removal_is_said_to_be_unknown(w, then):
+    _taken_out_long_ago(w)
+    if then == "read again":
+        w.load("orders-again.csv", ORDERS)
+    elif then == "merged":
+        w.post(f"objects/{w.id('C1')}/merge", {"other_id": w.id("C2")})
+    assert links(w, "C1", 15) == (["O1"], True) and links(w, "C1", 5) == (["O1"], False)
+
+
+def test_merging_and_undoing_in_one_day_keeps_one_state(w):
+    a, b = w.id("C1"), w.id("C2")
+    for _ in range(3):
+        m = w.post(f"objects/{a}/merge", {"other_id": b})["merge_id"]
+        w.post(f"merges/{m}/undo", {})
+    assert w.dg.count(T.link_states) == 1  # O3 is the only link that moved
+    w.wait()
+    assert links(w, "C2", 15) == (["O3"], False) and links(w, "C1", 15) == (["O1", "O2"], False)
+
+
+def test_adding_and_then_correcting_in_one_day_keeps_one_full_state(w):
+    w.load("orders-again.csv", ORDERS + "O4,C2,40\n")
+    for who in ("C2", "C1", "C2"):
+        w.load("orders-again.csv", ORDERS.replace("O2,C1", f"O2,{who}"))
+    with w.dg.rt.engine.connect() as conn:
+        full = conn.execute(sa.select(sa.func.count()).where(T.link_states.c.first.is_(None)).group_by(T.link_states.c.link_id)).scalars().all()
+    assert full and set(full) == {1}
+    w.wait()
+    assert links(w, "C1", 15) == (["O1", "O2"], False)

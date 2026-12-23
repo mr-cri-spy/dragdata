@@ -395,8 +395,9 @@ def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: 
         raise ValueError("Only objects of the same type can be merged")
     moved_assertions = list(conn.execute(sa.select(T.assertions.c.id).where(T.assertions.c.object_id == merged)).scalars())
     # A link removed by an undo stays removed: it neither moves nor hides a live duplicate.
-    conn.execute(T.links.delete().where(T.links.c.status == "removed", sa.or_(T.links.c.source_id == survivor,
-                                                                              T.links.c.target_id == survivor)))
+    removed = sa.and_(T.links.c.status == "removed", sa.or_(T.links.c.source_id == survivor, T.links.c.target_id == survivor))
+    link_history.changing(conn, removed)
+    conn.execute(T.links.delete().where(removed))
     live = T.links.c.status != "removed"
     out_links = conn.execute(sa.select(T.links).where(T.links.c.source_id == merged, live)).all()
     in_links = conn.execute(sa.select(T.links).where(T.links.c.target_id == merged, live)).all()

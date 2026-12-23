@@ -19,6 +19,7 @@ from sqlalchemy.engine import Connection
 from . import db as T
 
 K, S = T.links.c, T.link_states.c
+_OUT = ("removed", "dormant")  # such a state began when the link was taken out, not when it was made
 
 
 def _parts(ids: Iterable[str], size: int = 500) -> list[list[str]]:
@@ -30,14 +31,17 @@ def changing(conn: Connection, *which: sa.ColumnElement[bool], adding: bool = Fa
     """The matching links are about to change. ``adding`` when their evidence only gets longer."""
     now = T.now()
     midnight = datetime.combine(now.date(), time.min, now.tzinfo)
+    today = sa.exists().where(S.link_id == K.id, S.until >= midnight)
     settled: sa.ColumnElement[bool] = K.updated_at < midnight
     if not adding:  # a row of today may count on evidence that is about to go
-        settled = sa.or_(settled, sa.exists().where(S.link_id == K.id, S.first.is_not(None), S.until >= midnight))
-    rows = conn.execute(sa.select(T.links).where(settled, *which)).all()
+        settled = sa.or_(settled, today.where(S.first.is_not(None)))
+    # Once today has a full row, it says how the day began. A merge does not touch a link's dates, so they cannot tell.
+    rows = conn.execute(sa.select(T.links).where(settled, ~today.where(S.first.is_(None)), *which)).all()
     for i in range(0, len(rows), 1000):
         conn.execute(T.link_states.insert(), [{
             "id": T.new_id("ls"), "workspace_id": r.workspace_id, "link_id": r.id, "link_type_id": r.link_type_id,
-            "source_id": r.source_id, "target_id": r.target_id, "status": r.status, "since": r.created_at, "until": now,
+            "source_id": r.source_id, "target_id": r.target_id, "status": r.status, "until": now,
+            "since": r.updated_at if r.status in _OUT else r.created_at,
             "evidence": [] if adding else r.evidence, "first": len(r.evidence or []) if adding else None}
             for r in rows[i:i + 1000]])
 
@@ -78,7 +82,10 @@ def links_at(conn: Connection, ws: str, oid: str, at: datetime) -> tuple[list[An
             state, evidence = now, now.evidence
         for r in reversed(later[i]):
             state, evidence = r, r.evidence if r.first is None else (evidence or [])[:r.first]
-        if state is None or T.aware(state.created_at if state is now else state.since) > at:
+        if state is None or (now is not None and T.aware(now.created_at) > at):
+            continue
+        if T.aware(state.created_at if state is now else state.since) > at:
+            unsure |= state.status in _OUT  # what it was before it was taken out was not kept
             continue
         if state is now and T.aware(now.updated_at) > at:  # changed since, and its earlier state was not kept
             unsure = True
