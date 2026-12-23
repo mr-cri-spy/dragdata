@@ -174,6 +174,9 @@ def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
 
     def shown(e: dict) -> dict:
         type_id = e.get("object_type_id") or (obj.object_type_id if obj else None)
+        if e["op"] == "create_object":
+            return {"op": e["op"], "link_id": e["link_id"], "object": linked.get(e["object_id"]), "values": [
+                {"property": v["property"], "hidden": True} if view.hides(type_id, v["property"]) else v for v in e["values"]]}
         hidden = e["op"] == "set_property" and view.hides(type_id, e["property"])
         what = {"op": e["op"], "property": e["property"], "hidden": True} if hidden else {k: e.get(k) for k in public[e["op"]]}
         return {**what, "object": linked.get(e["object_id"])} if e.get("object_type_id") else what

@@ -120,6 +120,9 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
                 got.append({"property": e["property"], "how": "changes it on linked records"})
                 if e.get("only_if"):
                     got.append({"property": e["only_if"]["property"], "how": "a condition"})
+            if e["op"] == "create_object" and e["object_type_id"] == type_id:
+                got += [{"property": None, "how": "creates one"},
+                        *({"property": v["property"], "how": "fills it in on a new one"} for v in e["values"])]
         by_action[act.id], titles[act.id] = got, act.title
         yield {"kind": "action", "name": act.name, "title": act.title, "reads": got}
 

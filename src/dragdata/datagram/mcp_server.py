@@ -329,7 +329,9 @@ class DataGramMCP:
                              "input_schema": AX.parameter_schema(d),
                              "checks": [c["message"] for c in d["checks"]],
                              "also_changes": [f"{x['property']} of each {x['type']} linked by {x['link']}"
-                                              for x in d["also_changes"]]}
+                                              for x in d["also_changes"]],
+                             "creates": [f"one {x['type']} linked by {x['link']}, with {', '.join(x['properties']) or 'no values'}"
+                                         for x in d["creates"]]}
                             for d in items if d["applies_to"] and (not want or want in {
                                 str(n).lower() for n in (d["object_type"], *d["applies_to_names"])})]}
 

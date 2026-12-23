@@ -151,6 +151,8 @@ def _requests(conn: Connection, ws: str, type_id: str, old: str, new: str) -> No
         if e.get("object_type_id", type_id if own else None) != type_id:
             return e
         e = {**e, "property": new} if e.get("property") == old else e
+        if e.get("values"):  # of a record it creates
+            e = {**e, "values": [{**v, "property": new} if v["property"] == old else v for v in e["values"]]}
         only = e.get("only_if")
         return {**e, "only_if": {**only, "property": new}} if only and only["property"] == old else e
 
@@ -201,6 +203,8 @@ def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str) ->
         d["edits"] = [
             {**(fix(e, "property") or {}), "only_if": fix(e.get("only_if"), "property")}
             if e["op"] == "set_linked" and e["object_type_id"] == type_id else
+            {**e, "values": [fix(v, "property") for v in e["values"]]}
+            if e["op"] == "create_object" and e["object_type_id"] == type_id else
             fix(e, "property") if e["op"] == "set_property" and own else e for e in d["edits"]]
         store(x, r, r.title, d)
     return updated
