@@ -197,6 +197,17 @@ def test_a_run_stays_closed_by_what_it_read_after_the_action_changes(w, approval
     assert _statuses(w)[2] == "on hold"
 
 
+@pytest.mark.parametrize("approval", [False, True])
+def test_a_later_condition_does_not_close_an_earlier_run(w, approval):
+    editor = w.member("ed@example.com", "editor")
+    _save(w, requires_approval=approval)
+    run = _run(w, client=editor)
+    _save(w, linked=_edit(w, only_if={"property": "amount", "op": "gt", "value": 250}))
+    _hide(w, "amount")
+    assert w.get("action-types", editor)["items"] == []
+    assert [r["id"] for r in w.get("action-runs", editor)["items"]] == [run["id"]]
+
+
 def test_an_agent_is_not_given_back_a_request_that_read_a_hidden_property(w):
     _save(w, linked=_edit(w, only_if={"property": "amount", "op": "gt", "value": 250}))
     ask = {"action": "stop_credit", "object_id": w.ids["C1"], "parameters": {}, "rationale": "Unpaid for three months"}

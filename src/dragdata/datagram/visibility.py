@@ -85,6 +85,10 @@ class View:
         seen = [*(run.get("reads") or []), *(p for e in run.get("effects") or [] for p in e.get("reads") or [])]
         if any(self.hides(tid, prop) for tid, prop in seen):
             return False
+        # A run that kept its own list is judged by it, not by what the action became later. A rule's request may
+        # be older than these lists and hold only what the rule read, so until it is applied the action counts too.
+        if any("reads" in e for e in run.get("effects") or []) or (run.get("via") != "rule" and run.get("reads")):
+            definition = None
         # An edit that names its own type changes linked records, which can hide other properties.
         for e in (*(run.get("effects") or []), *(run.get("edits") or []), *((definition or {}).get("edits") or [])):
             if e.get("object_type_id") and (self.hides(e["object_type_id"], e.get("property")) or
