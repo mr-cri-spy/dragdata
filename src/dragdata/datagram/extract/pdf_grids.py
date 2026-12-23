@@ -39,14 +39,14 @@ def pages(data: bytes) -> Iterator[Any]:
         yield layout
 
 
-def _drawn(item: Any, across: list[Line], down: list[Line], letters: list[Any]) -> None:
+def drawn(item: Any, across: list[Line], down: list[Line], letters: list[Any]) -> None:
     from pdfminer.layout import LTChar, LTContainer, LTCurve, LTRect
 
     if isinstance(item, LTChar):
         letters.append(item)
     elif isinstance(item, LTContainer):
         for part in item:
-            _drawn(part, across, down, letters)
+            drawn(part, across, down, letters)
     elif isinstance(item, LTCurve) and (item.stroke or item.fill):
         x0, y0, x1, y1 = item.x0, -item.y1, item.x1, -item.y0  # y grows downwards from here on
         if y1 - y0 <= NEAR < x1 - x0:
@@ -108,15 +108,19 @@ def _pieces(letters: list[Any]) -> list[list[Any]]:
     return out
 
 
-def _words(letters: list[Any]) -> str | None:
+def by_line(letters: list[Any]) -> list[list[Any]]:
     lines: list[list[Any]] = []
     for c in sorted(letters, key=lambda c: -(c.y0 + c.y1)):
         if lines and (lines[-1][0].y0 + lines[-1][0].y1 - c.y0 - c.y1) / 2 <= max(0.4 * c.height, 1):
             lines[-1].append(c)
         else:
             lines.append([c])
+    return lines
+
+
+def _words(letters: list[Any]) -> str | None:
     said = []
-    for line in lines:
+    for line in by_line(letters):
         text, last = "", None
         for c in sorted(line, key=lambda c: c.x0):
             if last is not None and c.get_text() == last.get_text() and c.x0 - last.x0 < 0.1 * c.height:
@@ -134,7 +138,7 @@ def grids(layout: Any) -> list[Grid]:
     down: list[Line] = []
     letters: list[Any] = []
     for item in layout:
-        _drawn(item, across, down, letters)
+        drawn(item, across, down, letters)
     if len(across) + len(down) > 5 * MAX_CROSSINGS:
         raise TooManyLines
     across, down = _whole(across), _whole(down)
