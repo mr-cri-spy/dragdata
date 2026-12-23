@@ -1,7 +1,7 @@
 # What was true on a date
 
 DataGram keeps two clocks. **Known at** is when DataGram learnt something. **True on** is when it was
-true in the business. This page is about the second one.
+true in the business. This page is about the second one, and about [asking with both](#both-clocks-at-once).
 
 ## Which files count
 
@@ -48,12 +48,31 @@ was used and why. Files loaded before this existed change when they are reproces
 A value from a source without dates is marked "no date given". It is what the source says, and may
 not have been true that day.
 
+## Both clocks at once
+
+"What did we believe on 1 May about the credit limit on 1 March?" needs both clocks. On the "Over time"
+tab, pick the date it is about and the day whose knowledge to use. The answer uses the files, edits,
+undos and merges as they stood at the end of that day (UTC), so a corrected file does not rewrite it.
+
+| Where | How |
+|---|---|
+| API | `GET /api/dg/workspaces/{ws}/objects/{id}/timeline?on=2025-03-01&known=2026-05-01` |
+| MCP | `datagram_get_object` with `on` and `known` |
+
+It covers values, not links. `incomplete` is true when a value of the object cannot be placed in time:
+
+- It was replaced before DataGram kept the moment, which started with this feature.
+- Its file has been read again since, which stores its values anew.
+- A CashFlow check wrote a newer value over it.
+
+A deleted file is gone from the past too. Values appear under the names their properties have today.
+
 ## Limits
 
 - Metrics and rules can show an earlier day, but by when DataGram learnt a value, not by these dates
   ([details](DATAGRAM_METRICS_AND_RULES.md#the-past)). Search and exports use what is true today.
 - An edit or an action has no start date of its own.
-- The two clocks cannot be combined yet, as in "what did we believe in May about March?".
+- The two clocks can be combined for one object at a time, not in the graph, in metrics or in Ask.
 - "True on" in the graph changes links. Names and the list of objects are today's.
 - If two merged objects had the same link and one of them has ended, the kept link follows the dates of
   the object that was kept.

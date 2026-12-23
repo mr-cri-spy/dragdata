@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import knowledge
 from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, recompute_objects, type_id_for
 
 ORIGIN = "cashflow_domain_pack"
@@ -715,7 +716,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
             stale.append(row.id)
             withdrawn.add(str(row.object_id))
     for part in _parts(stale):
-        conn.execute(T.assertions.update().where(q.id.in_(part)).values(active=False))
+        knowledge.stop(conn, ws, q.id.in_(part))
     affected |= withdrawn
     stats["assertions_deactivated"] = len(stale)
 
@@ -724,6 +725,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
     for part in _parts(fresh):
         conn.execute(T.assertions.insert(), [desired_assertions[i] for i in part])
     stats["assertions_created"] = len(fresh)
+    knowledge.overwritten(conn, ws, changed)
     for part in _parts(changed):
         conn.execute(T.assertions.update().where(q.id == sa.bindparam("b_id")), [
             {"b_id": i, "active": True, **{k: desired_assertions[i][k] for k in ("value", "location", "source_column", "transform")}}

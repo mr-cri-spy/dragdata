@@ -11,13 +11,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
+from .knowledge import known_at
 from .profiling import norm_name
 from .visibility import View
 
@@ -163,8 +164,10 @@ def turn_the_page(engine: Engine) -> str | None:
 
 
 # ---------------------------------------------------------------- reading
-def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View) -> dict | None:
-    """Every dated row about an object, and with ``on`` what was true that day."""
+def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, known: date | None = None) -> dict | None:
+    """Every dated row about an object, and with ``on`` what was true that day.
+
+    ``known`` asks what the files and edits of an earlier day said about ``on``. It answers for values only."""
     o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid)).first()
     if o is None:
         return None
@@ -196,6 +199,12 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View) ->
                 periods[rid]["links"].append({"id": x.target_id, "title": names[x.target_id].title, "type": names[x.target_id].type})
     out: dict = {"today": today(), "periods": sorted(periods.values(), key=lambda p: p["from"] or "", reverse=True)[:200]}
     if on:
+        earlier = known is not None and known.isoformat() < today()
+        unsure = False
+        if earlier:
+            held, unsure = known_at(conn, oid, datetime.combine(known, time.max, UTC))
+            rows = [r for r in held if not view.hides(o.object_type_id, r["property"])]
+            records, links = {r["record_id"] for r in rows if r["record_id"]}, []
         then = standing(conn, records, on)
         values: dict[str, dict] = {}
         for r in rows:
@@ -212,4 +221,6 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View) ->
                 shown.append({"id": other.id, "title": other.title, "type": other.type, "dated": state == "true",
                               "direction": "out" if x.source_id == oid else "in"})
         out["on"] = {"date": on, "values": values, "links": shown}
+        if known:
+            out["on"] |= {"known": known.isoformat(), "links_included": not earlier, "incomplete": unsure}
     return out

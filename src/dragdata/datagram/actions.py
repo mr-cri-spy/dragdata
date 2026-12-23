@@ -27,7 +27,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import graphops as G
-from . import link_limits
+from . import knowledge, link_limits
 from . import webhooks as W
 from .auth import ROLES
 from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects
@@ -71,12 +71,8 @@ def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, act
     """Assert a value by hand. Other values stay as inactive history."""
     obj = _object(conn, ws, oid)
     _check_property(conn, obj.object_type_id, prop)
-    replaced = list(conn.execute(sa.select(T.assertions.c.id).where(
-        T.assertions.c.workspace_id == ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop,
-        T.assertions.c.active.is_(True))).scalars())
+    replaced = knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop)
     aid = T.new_id("as")
-    if replaced:
-        conn.execute(T.assertions.update().where(T.assertions.c.id.in_(replaced)).values(active=False))
     conn.execute(T.assertions.insert().values(
         id=aid, workspace_id=ws, object_id=oid, original_object_id=oid, property=prop, value=jsonable(value),
         record_id=None, file_id=None, source_column=None, transform="manual_edit",
@@ -135,10 +131,8 @@ def undo_effects(conn: Connection, ws: str, effects: list[dict], actor: str) -> 
             mine = conn.execute(sa.select(T.assertions.c.active).where(T.assertions.c.id == e["assertion_id"])).scalar()
             if not mine:
                 raise ActionError(f"{e['property']} on {obj.title} was changed again later; undo that change first", 409)
-            conn.execute(T.assertions.update().where(T.assertions.c.id == e["assertion_id"]).values(active=False))
-            if e["replaced"]:
-                conn.execute(T.assertions.update().where(
-                    T.assertions.c.workspace_id == ws, T.assertions.c.id.in_(e["replaced"])).values(active=True))
+            knowledge.stop(conn, ws, T.assertions.c.id == e["assertion_id"])
+            knowledge.resume(conn, ws, e["replaced"])
             recompute_objects(conn, ws, {obj.id}, None, f"undone by {actor}")
         elif e["op"] == "add_link":
             conn.execute(T.links.update().where(T.links.c.workspace_id == ws, T.links.c.id == e["link_id"]).values(

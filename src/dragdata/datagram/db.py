@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 metadata = sa.MetaData()
 
 
@@ -486,6 +486,14 @@ value_periods = sa.Table(
     sa.Column("valid_from", sa.String(10)),
     sa.Column("valid_to", sa.String(10)),  # the last day it is true
     sa.Column("due", sa.String(10), index=True))  # the next day it starts or ends
+
+# While a value, or every value of a file, did not count. Without ``until`` it still does not.
+knowledge_gaps = sa.Table(
+    "knowledge_gaps", metadata, _id(), _ws(),
+    sa.Column("assertion_id", sa.String(40), sa.ForeignKey("source_assertions.id", ondelete="CASCADE"), index=True),
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"), index=True),
+    _ts("since"), _ts("until", True),
+    sa.Column("lost", sa.Boolean, nullable=False, default=False))  # what it said then was overwritten
 
 source_runs = sa.Table(
     "source_runs", metadata, _id(), _ws(),

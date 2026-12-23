@@ -22,7 +22,7 @@ from . import db as T
 from . import assistant as A
 from . import actions as AX
 from . import graphops as G
-from . import impact, link_limits
+from . import impact, knowledge, link_limits
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -1100,10 +1100,15 @@ def build_router(rt: Runtime) -> APIRouter:
         return d
 
     @router.get("/workspaces/{ws}/objects/{oid}/timeline")
-    def object_timeline(ws: str, oid: str, on: date | None = None, user: dict = Depends(current_user)) -> dict:
-        """The dated rows about an object, and with ``on`` the values and links that were true that day."""
+    def object_timeline(ws: str, oid: str, on: date | None = None, known: date | None = None,
+                        user: dict = Depends(current_user)) -> dict:
+        """The dated rows about an object, and with ``on`` the values and links that were true that day.
+
+        With ``known`` too, the values are the ones DataGram held at the end of that day."""
+        if known and not on:
+            raise HTTPException(422, "Give the day it is about in 'on' as well")
         with engine.connect() as conn:
-            d = V.timeline(conn, ws, oid, on and on.isoformat(), View.load(conn, ws, ws_guard(conn, ws, user)))
+            d = V.timeline(conn, ws, oid, on and on.isoformat(), View.load(conn, ws, ws_guard(conn, ws, user)), known)
         if d is None:
             raise HTTPException(404, "Object not found")
         return d
@@ -1284,8 +1289,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 chosen = values[body.value_index]
                 keep = {s["assertion_id"] for s in chosen["sources"]}
                 oid, prop = r["payload"]["object_id"], r["payload"]["property"]
-                conn.execute(T.assertions.update().where(T.assertions.c.object_id == oid, T.assertions.c.property == prop,
-                                                         T.assertions.c.id.notin_(keep)).values(active=False))
+                knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop,
+                               T.assertions.c.id.notin_(keep))
                 conn.execute(T.assertions.insert().values(
                     id=T.new_id("as"), workspace_id=ws, object_id=oid, original_object_id=oid, property=prop,
                     value=jsonable(chosen["value"]), record_id=None, file_id=None, source_column=None,

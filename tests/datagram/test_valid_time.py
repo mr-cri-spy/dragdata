@@ -100,7 +100,7 @@ def test_a_newer_version_of_the_history_replaces_it(w):
     w.load()
     w.load(text=LIMITS.replace("C1,2000,M2,2025-07-01,\n", "").replace("2025-06-30", ""))
     assert w.now("C1") == (1000, ["M1"]) and w.on("C1", "2025-08-01") == (1000, ["M1"])
-    assert w.dg.count(T.value_periods) == 3
+    assert len(w.get(f"objects/{w.id('C1')}/timeline")["periods"]) == 2
 
 
 def test_two_files_that_disagree_about_today_still_conflict(w):
