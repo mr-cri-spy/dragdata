@@ -450,6 +450,18 @@ property_visibility = sa.Table(
     _ts("created_at"),
     sa.UniqueConstraint("object_type_id", "property", name="uq_property_visibility"))
 
+# A property worked out from others when it is read. See formulas.py.
+calculated_properties = sa.Table(
+    "calculated_properties", metadata, _id(), _ws(),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("formula", sa.Text, nullable=False),
+    sa.Column("description", sa.String(300), nullable=False),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("object_type_id", "name", name="uq_calculated_property"))
+
 member_limits = sa.Table(
     "member_limits", metadata,
     sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),

@@ -1,0 +1,50 @@
+# Calculated properties
+
+An editor can give an object type a property that is worked out from its others, such as
+`amount - first(paid, 0)` as `balance`. Go to Ontology, find the type and choose **Add a formula**. The result on real
+objects shows while you type, with how many of them have no value.
+
+## Why the numbers can be trusted
+
+- **Nothing is stored.** The value is worked out when it is read, so it is never out of date, and every input
+  still leads to its source row.
+- **A formula is not code.** A small parser knows the operators and functions below and nothing else.
+- **Kinds are checked when you save.** Multiplying a date, or an `if` that gives a number in one case and a text in
+  the other, is refused with the reason.
+- **Unknown is not zero.** If a value it needs is missing or cannot be read, or it would divide by zero, the result is
+  empty. Write `first(paid, 0)` to say that a missing value counts as zero.
+- **Hidden stays hidden.** Someone who may not see an input does not see the result. Agents count as viewers.
+
+## What you can write
+
+| | |
+|---|---|
+| Numbers | `+ - * /` and brackets. Decimals are exact. Results keep ten decimals |
+| Comparing | `= != < <= > >=`. Texts are compared without looking at capitals |
+| Conditions | `and`, `or`, `not`, `yes`, `no` |
+| Dates | `date + 30` is a date, and one date minus another is a number of days. The time of day is not used |
+| Texts | in `"double"` or `'single'` quotes |
+| Names | as on the type. A name with a space, or one of the words above, goes in brackets: `[net pay]` |
+
+Functions: `if`, `first`, `is_empty`, `round`, `abs`, `min`, `max`, `today`, `days_between`, `year`, `month`, `concat`,
+`lower`, `upper` and `contains`. The form explains each one.
+
+A formula can use other formulas of the same type, but not in a circle.
+
+## Where it works
+
+- [Metrics and rules](DATAGRAM_METRICS_AND_RULES.md), as the value, a condition or the way to split, and so also in
+  the ask box and [automatic requests](DATAGRAM_AUTOMATIONS.md). For a past day, `today()` is that day.
+  The formula itself is always today's: an earlier version of it is not kept for past days.
+- The page of an object, and MCP (`datagram_get_object`, `datagram_ontology`).
+- "What uses this" lists it, and [renaming a property](DATAGRAM_RENAMES.md) changes the formula too.
+
+Not in: interfaces, search, exports, the checks of an action, and limits on what a member sees. It reads one
+object, so it cannot add up linked records.
+
+If a later file brings a column with the same name, the formula stops and says so. The formulas and metrics that use
+it stop too, instead of quietly using the column. Rename the new property to start them again. An object type can have 30 formulas.
+
+An older DataGram ignores formulas, and shows metrics that use one as needing attention. While an older
+version still runs beside a newer one, do not approve automatic requests whose rule uses a formula: the older one
+cannot check that they still match.

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from graphlib import CycleError, TopologicalSorter
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import sqlalchemy as sa
 from pydantic import Field, model_validator
@@ -26,6 +26,9 @@ from . import graphops as G
 from .actions import ActionError, PropName, _Strict
 from .pipeline import _record_ontology_change
 from .visibility import View
+
+if TYPE_CHECKING:
+    from .formulas import Calculated
 
 Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email"]
 _FITS = {"decimal": {"integer", "decimal"}, "integer": {"integer"}, "date": {"date", "datetime"},
@@ -355,6 +358,7 @@ class Way(NamedTuple):
 
 class Target:
     """What a definition is about: one object type, or an interface over several."""
+    calculated: Calculated | None = None  # the formulas of an object type, where a definition may use them
 
     def __init__(self, ident: str, name: str, properties: list[dict], maps: dict[str, dict[str, str] | None],
                  problem: str | None = None, links: dict[str, dict[str, Way]] | None = None):
@@ -370,8 +374,14 @@ class Target:
         return self.id not in self.maps
 
     def hides(self, view: View, prop: str) -> bool:
-        """True if the reader may not see ``prop`` on any one of the types."""
+        """True if the reader may not see ``prop`` on any one of the types, or something it is calculated from."""
+        if self.calculated and prop in self.calculated.ready:
+            return any(view.hides(self.id, p) for p in self.behind(prop))
         return any(view.hides(tid, prop if m is None else m.get(prop)) for tid, m in self.maps.items())
+
+    def behind(self, prop: str) -> set[str]:
+        """The stored properties that ``prop`` is worked out from, or just ``prop``."""
+        return self.calculated.behind(prop) if self.calculated else {prop}
 
     @property
     def link_names(self) -> set[str]:

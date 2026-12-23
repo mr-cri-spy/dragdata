@@ -24,7 +24,7 @@ export function RenameProperty({ type, property, onClose, onRenamed }: { type: {
       </form>
       <Async state={usage} rows={2}>{(d) => {
         const by = d.used_by.filter((u) => u.reads.some((r) => r.property === property));
-        return by.length === 0 ? <p className="small">No metric, rule, action or interface uses it.</p> : (
+        return by.length === 0 ? <p className="small">No formula, metric, rule, action or interface uses it.</p> : (
           <div className="small stack tight">
             <strong>These follow the new name and keep working</strong>
             {by.map((u) => <div key={u.kind + u.name}>{u.title} <span className="xs muted">{u.kind === "automation" ? "automatic request" : u.kind}</span></div>)}

@@ -18,6 +18,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import actions as AX
 from . import db as T
 from . import measures as M
+from .interfaces import Target
 from .pipeline import jsonable
 from .visibility import EVERYTHING, View
 
@@ -34,8 +35,9 @@ def _parts(ids: list[str]) -> list[list[str]]:
 
 
 def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, parameters: dict
-          ) -> tuple[M.MeasureDefinition, sa.Row, dict, set[str]]:
-    """The rule, the action, its clean inputs and the types both cover, or an ``ActionError`` that says why not."""
+          ) -> tuple[M.MeasureDefinition, sa.Row, dict, set[str], Target]:
+    """The rule, the action, its clean inputs, the types both cover and what the rule is about, or an ``ActionError``
+    that says why not. Matching uses the same ``Target``, as a formula could be edited in between."""
     rule = conn.execute(sa.select(T.measures).where(
         T.measures.c.workspace_id == ws, T.measures.c.id == measure_id, T.measures.c.kind == "rule")).first()
     if rule is None:
@@ -58,13 +60,11 @@ def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, param
         raise AX.ActionError(f"The rule is about {about.name}, and the action changes another type of object")
     if not all(view.allows_run(tid, {}, own[tid].model_dump(mode="json")) for tid in both):
         raise AX.ActionError(UNSEEN, 403)
-    return d, action, AX._clean_parameters(conn, ws, ad, parameters), both
+    return d, action, AX._clean_parameters(conn, ws, ad, parameters), both, about
 
 
-def _matching(conn: Connection, ws: str, d: M.MeasureDefinition, type_ids: set[str]) -> dict[str, int]:
+def _matching(conn: Connection, ws: str, d: M.MeasureDefinition, about: Target, type_ids: set[str]) -> dict[str, int]:
     """Every object the action can change that meets the rule now, with its version."""
-    about = M.I.target(conn, ws, d.object_type_id)
-    assert about is not None  # _load checked it
     return {o.id: o.version for o, _ in M._matching(conn, ws, d, about, Counter()) if o.object_type_id in type_ids}
 
 
@@ -79,14 +79,15 @@ def still_matches(conn: Connection, ws: str, payload: dict, object_id: str) -> b
         about = M._check_references(conn, ws, d, EVERYTHING)
     except AX.ActionError:
         return True
+    known, view = payload.get("reads") or [], View.load(conn, ws)
+    if any([tid, p] not in known and view.hides(tid, p) for tid, p in _reads(d, about)):  # a formula was edited since
+        raise AX.ActionError(f"The rule was changed since it asked for this. {UNSEEN}", 409)
     return any(True for _ in M._matching(conn, ws, d, about, Counter(), object_id))
 
 
-def _reads(conn: Connection, ws: str, d: M.MeasureDefinition) -> list[list[str]]:
+def _reads(d: M.MeasureDefinition, about: Target) -> list[list[str]]:
     """The properties a match gives something away about, under each type's own names."""
-    about = M.I.target(conn, ws, d.object_type_id)
-    assert about is not None  # _load checked it
-    names = {c.property for c in d.conditions if c.property}
+    names = {b for c in d.conditions if c.property for b in about.behind(c.property)}
     pairs = {(tid, p if m is None else m.get(p)) for tid, m in about.maps.items() for p in names}
     return sorted([tid, p] for tid, p in pairs if p)
 
@@ -94,8 +95,8 @@ def _reads(conn: Connection, ws: str, d: M.MeasureDefinition) -> list[list[str]]
 def preview(conn: Connection, ws: str, rule: str, action: str, parameters: dict) -> dict:
     """How many objects match today. Raises ``ActionError`` when the pair cannot work."""
     mid, aid = _ids(conn, ws, rule, action)
-    d, _, _, types = _load(conn, ws, mid, aid, parameters)
-    n = len(_matching(conn, ws, d, types))
+    d, _, _, types, about = _load(conn, ws, mid, aid, parameters)
+    n = len(_matching(conn, ws, d, about, types))
     return {"matching": n, "first": min(n, MAX_WAITING)}
 
 
@@ -111,7 +112,7 @@ def _ids(conn: Connection, ws: str, rule: str, action: str) -> tuple[str, str]:
 
 def create(conn: Connection, ws: str, rule: str, action: str, parameters: dict, user: dict) -> str:
     mid, aid = _ids(conn, ws, rule, action)
-    _, _, clean, _ = _load(conn, ws, mid, aid, parameters)
+    _, _, clean, _, _ = _load(conn, ws, mid, aid, parameters)
     have = conn.execute(sa.select(A.c.measure_id, A.c.action_type_id).where(A.c.workspace_id == ws)).all()
     if (mid, aid) in {tuple(h) for h in have}:
         raise AX.ActionError("This rule already asks for this action. Delete that one first to change its inputs", 409)
@@ -204,8 +205,8 @@ def check_one(engine: Engine) -> str | None:
 def _check(engine: Engine, a, lease: _Lease) -> dict:
     ws = a["workspace_id"]
     with engine.begin() as conn:
-        d, action, params, types = _load(conn, ws, a["measure_id"], a["action_type_id"], a["parameters"])
-        found = _matching(conn, ws, d, types)
+        d, action, params, types, about = _load(conn, ws, a["measure_id"], a["action_type_id"], a["parameters"])
+        found = _matching(conn, ws, d, about, types)
         seen = {r.object_id: r for r in conn.execute(sa.select(H).where(H.c.automation_id == a["id"]))}
         gone = [r for oid, r in seen.items() if oid not in found]
         withdrawn = _withdraw(conn, [r.run_id for r in gone if r.run_id])
@@ -215,7 +216,7 @@ def _check(engine: Engine, a, lease: _Lease) -> dict:
             H.join(T.action_runs, T.action_runs.c.id == H.c.run_id)).where(
             H.c.automation_id == a["id"], T.action_runs.c.status == "waiting")).scalar_one()
         view = View.load(conn, ws)
-        origin = {"rule_id": a["measure_id"], "reads": _reads(conn, ws, d)}
+        origin = {"rule_id": a["measure_id"], "reads": _reads(d, about)}
 
     def tried(oid: str) -> str:  # a refused object is worth another try only once it or the action has changed
         return f"{found[oid]}:{action.version}"

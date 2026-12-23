@@ -16,6 +16,7 @@ export interface ObjectDetail {
   type: { id: string; name: string; properties: { name: string; type: string }[] };
   links: { id: string; direction: "in" | "out"; link_type: string; via: string | null; other: NodeView; evidence: unknown[] }[];
   property_sources: Record<string, PropSource[]>;
+  calculated: { name: string; value: unknown; type: string; formula: string; reads: string[] }[];
   source_files: { id: string; filename: string; format: string; created_at: string; status: string; assertions: number }[];
   versions: { version: number; properties: Record<string, unknown>; changed: string[] | Record<string, unknown> | null; reason: string | null; created_at: string; job_id: string | null }[];
   merged_from: { id: string; merged_id: string; actor: string | null; created_at: string; undone_at?: string | null }[];
@@ -171,6 +172,12 @@ export function EntityPage() {
                     </div>
                   );
                 })}
+                {d.calculated.map((c) => (
+                  <div key={c.name} className="prop-row" data-testid="calculated-row">
+                    <div className="prop-name">{c.name} <Badge>formula</Badge></div>
+                    <div className="stack tight"><span className="prop-val">{show(c.value)}</span><span className="mono xs muted">{c.formula}</span></div>
+                  </div>
+                ))}
               </div>
             )}
             {tab === "time" && <OverTime ws={ws} oid={oid} periods={periods} today={time.data?.today ?? ""} past={!limited} />}

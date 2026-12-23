@@ -238,6 +238,9 @@ CLEARED = {
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
                                   "/action-types/{name}/runs", "/action-runs/{rid}/undo")),
     ("PUT", _WS + "/measures"),
+    ("PUT", _WS + "/ontology/types/{tid}/formulas"),
+    ("POST", _WS + "/ontology/types/{tid}/formulas/preview"),
+    ("DELETE", _WS + "/ontology/types/{tid}/formulas/{name}"),
 }
 
 

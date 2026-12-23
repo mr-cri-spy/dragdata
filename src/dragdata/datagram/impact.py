@@ -20,6 +20,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
 from . import db as T
+from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
 from . import measures as M
@@ -55,7 +56,7 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict
         f.status != "SUPERSEDED").order_by(f.filename, d.name, m.source_column)).mappings().all()
     found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
              if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member"))]
-    return {"type": {"id": t["id"], "name": t["name"]}, "properties": [p["name"] for p in t["properties"]],
+    return {"type": {"id": t["id"], "name": t["name"]}, "properties": list(dict.fromkeys([p["name"] for p in t["properties"]] + [x["name"] for x in F.listed(conn, ws).get(type_id, [])])),
             "fed_by": [{k: r[k] for k in ("property", "column", "table", "file_id", "filename")} for r in fed], "used_by": found}
 
 
@@ -78,10 +79,17 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
                 yield {"kind": "interface", "name": i["name"], "title": i["name"],
                        "reads": [{"property": own, "how": f"as {shared}"} for shared, own in x["properties"].items()]}
 
+    formulas = F.listed(conn, ws).get(type_id, [])
+    behind = {f["name"]: f["reads"] for f in formulas}
+    for f in formulas:
+        yield {"kind": "formula", "name": f["name"], "title": f["name"], "reads": [{"property": p, "how": "works with it"} for p in f["reads"]]}
+
     def reads(about: str, pairs: list[tuple[str | None, str]]) -> list[dict]:
         if about not in names:
             return []
         own = names[about]
+        if own is None:
+            pairs = [*pairs, *((b, f"through the formula {p}") for p, _ in pairs for b in behind.get(p or "", ()))]
         return [{"property": p if p is None or own is None else own.get(p), "how": how} for p, how in pairs]
 
     links = {k: lt for k, lt in G._link_type_map(conn, ws).items() if type_id in (lt["source_type_id"], lt["target_type_id"])}
