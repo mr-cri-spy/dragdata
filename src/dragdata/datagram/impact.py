@@ -19,6 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
+from . import dashboards as DB
 from . import db as T
 from . import formulas as F
 from . import graphops as G
@@ -121,6 +122,10 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
             got += [{"property": g["property"], "how": f"through {part.title}"} for g in of(part)]
         by_measure[r.id], titles[r.id] = got, d.title
         yield {"kind": d.kind, "name": d.name, "title": d.title, "reads": got}
+
+    for board in DB.uses(conn, ws):
+        got = [r for about, p in board["reads"] for r in reads(about, [(p, "shows it" if p else "shows these objects")])]
+        yield {"kind": "dashboard", "name": board["id"], "title": board["name"], "reads": got}
 
     a = T.action_types.c
     by_action: dict[str, list[dict]] = {}

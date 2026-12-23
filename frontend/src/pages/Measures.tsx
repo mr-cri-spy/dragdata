@@ -14,24 +14,25 @@ import type { ObjectType } from "./Ontology";
 interface Condition { property?: string | null; link_type_id?: string | null; op: string; value?: unknown; days_from_today?: number | null }
 interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; times?: string | null; group_by?: string | null; plus?: string[]; minus?: string[]; over?: string | null; percent?: boolean; severity: "low" | "medium" | "high" }
 interface Part { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }
-interface Result { divided?: number | string | null; over?: Part; own?: number | string | null; parts?: (Part & { role: "plus" | "minus" })[]; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
-interface Measure extends Definition { id: string; object_type: string | null; version: number; result: Result | null; problem: string | null }
+export interface Result { divided?: number | string | null; over?: Part; own?: number | string | null; parts?: (Part & { role: "plus" | "minus" })[]; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
+export interface Measure extends Definition { id: string; object_type: string | null; version: number; result: Result | null; problem: string | null }
 interface Suggestion { definition: Definition; object_type: string; why: string; result: Result }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
 
 const LEFT_OUT: Record<string, string> = { no_value: "with no value", not_a_number: "not a number", referenced_only: "only mentioned by other records" };
-const number = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
-const amount = (v: unknown, percent?: boolean) => (percent && v !== null && Number.isFinite(Number(v)) ? `${(Number(v) * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : number(v));
-const leftOut = (r: Pick<Part, "left_out">) => Object.entries(r.left_out).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? k}`).join(", ");
+export const number = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
+export const amount = (v: unknown, percent?: boolean) => (percent && v !== null && Number.isFinite(Number(v)) ? `${(Number(v) * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : number(v));
+export const leftOut = (r: Pick<Part, "left_out">) => Object.entries(r.left_out).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? k}`).join(", ");
 const TONE = { low: "", medium: "warn", high: "bad" } as const;
 
-function Bars({ groups, hidden, percent }: { groups: NonNullable<Result["groups"]>; hidden: number; percent?: boolean }) {
+/** One bar for each group. With ``onPick`` a group can be chosen, to filter by it. */
+export function Bars({ groups, hidden, percent, onPick }: { groups: NonNullable<Result["groups"]>; hidden: number; percent?: boolean; onPick?: (group: string | null) => void }) {
   const top = Math.max(...groups.map((g) => Math.abs(Number(g.value) || 0)), 0) || 1;
   return (
     <table className="data"><tbody>
       {groups.slice(0, 8).map((g) => (
         <tr key={String(g.group)}>
-          <td className="small" style={{ width: "35%" }}>{g.group ?? "No value"}</td>
+          <td className="small" style={{ width: "35%" }}>{onPick ? <button type="button" className="btn sm ghost" title="Show only these" onClick={() => onPick(g.group)}>{g.group ?? "No value"}</button> : g.group ?? "No value"}</td>
           <td><div aria-hidden style={{ height: 8, borderRadius: 4, background: "var(--accent)", width: `${Math.max(2, (Math.abs(Number(g.value) || 0) / top) * 100)}%` }} /></td>
           <td className="num" style={{ width: "25%" }}>{amount(g.value, percent)}</td>
         </tr>

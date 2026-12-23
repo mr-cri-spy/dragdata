@@ -584,3 +584,12 @@ ol.path-steps > li::before { content: ""; position: absolute; left: -20px; top: 
 .trend-line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line-strong); pointer-events: none; }
 .trend-dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
 .trend summary { cursor: pointer; color: var(--text-2, inherit); }
+
+/* ------------------------------------------------------------------ dashboards */
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s4); align-items: start; }
+.tiles .w2 { grid-column: span 2; }
+.tiles .w3 { grid-column: 1 / -1; }
+@media (max-width: 1000px) { .tiles { grid-template-columns: minmax(0, 1fr); } .tiles .w2 { grid-column: auto; } }
+fieldset.choices { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.choices legend { padding: 0 0 6px; }
+.tiles table.data td { vertical-align: middle; }
