@@ -381,7 +381,7 @@ def _typed(kind: str, v: Any) -> Any:
 
 def _shown(v: Any) -> Any:
     if isinstance(v, Decimal) and v.as_tuple().exponent < -10:
-        with localcontext(prec=60):  # room for the largest value and its decimals
+        with localcontext(prec=MAX_LENGTH + 20):  # a number written in a formula can be as long as the formula
             v = round(v, 10)  # a third has no end, and ten decimals fit in a number
     return _plain(v) if isinstance(v, Decimal) else v.isoformat() if isinstance(v, date) else v
 

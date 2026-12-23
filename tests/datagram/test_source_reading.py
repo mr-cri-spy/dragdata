@@ -42,6 +42,7 @@ def test_each_step():
     assert table(run("a,b\n x,1", {"op": "rename", "column": "a", "to": "c"}, {"op": "drop", "columns": ["b"]})) == [["c"], [" x"]]
     assert table(run("a\nBombay\npune\nMUMBAI ", {"op": "replace", "column": "a", "changes": {"bombay": "Mumbai", "mumbai": "Mumbai"}}))[1:] \
         == [["Mumbai"], ["pune"], ["Mumbai"]]
+    assert table(run("a,b\n,1\nx,2", {"op": "replace", "column": "a", "changes": {"": "none"}}))[1:] == [["none", "1"], ["x", "2"]]
     assert table(run("a,b\n,1\nn/a,2\nx,3", {"op": "fill", "column": "a", "value": "none"}))[1:] == [["none", "1"], ["none", "2"], ["x", "3"]]
     done = run("a,b\nx,1\nX,2\ny,3", {"op": "unique", "columns": ["a"]})
     assert table(done)[1:] == [["x", "1"], ["y", "3"]] and done.said() == "The cleaning steps left out 1 row"
