@@ -18,6 +18,7 @@ from . import db as T
 from . import formulas as FX
 from . import interfaces as I
 from . import measures as M
+from . import source_reading as R
 from . import sources as S
 from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
@@ -67,6 +68,7 @@ class ActiveBody(BaseModel):
 
 class PullBody(BaseModel):
     accept_changes: bool = False
+    everything: bool = False  # also of a source that reads only what changed
 
 
 def build_actions_router(rt: Runtime) -> APIRouter:
@@ -450,7 +452,37 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             name = own_source(conn, ws, sid)
             S.pull_now(conn, ws, sid, body.accept_changes)
-            audit(conn, ws, user, "source.pulled", sid, {"name": name, "accept_changes": body.accept_changes})
+            if body.everything:
+                R.read_whole(conn, sid)
+            audit(conn, ws, user, "source.pulled", sid, {"name": name, "accept_changes": body.accept_changes, "everything": body.everything})
+        return {"ok": True}
+
+    def try_reading(ws: str, sid: str, body: R.Reading, user: dict, action: str) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            config, secret = R.config_of(conn, rt.settings, ws, sid)
+            audit(conn, ws, user, action, sid, {"name": name, "steps": len(body.steps), "only_changes": bool(body.key)})
+        try:  # outside the transaction: the other system may be slow
+            return R.try_out(config, secret, rt.settings, body)
+        except (S.SourceError, W.WebhookError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.post("/workspaces/{ws}/sources/{sid}/reading/preview")
+    def preview_reading(ws: str, sid: str, body: R.Reading, user: dict = Depends(current_user)) -> dict:
+        """What these cleaning steps do to the rows of the source as they are now. Changes nothing."""
+        return try_reading(ws, sid, body, user, "source.reading_tried")
+
+    @router.put("/workspaces/{ws}/sources/{sid}/reading")
+    def save_reading(ws: str, sid: str, body: R.Reading, user: dict = Depends(current_user)) -> dict:
+        """Clean the rows like this from now on, starting with a pull of everything."""
+        kinds = try_reading(ws, sid, body, user, "source.reading_checked")["kinds"] if body.steps or body.key else {}
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            R.save(conn, ws, sid, body, kinds)
+            S.pull_now(conn, ws, sid, accept_changes=True)  # other columns or fewer rows are what the owner asked for
+            audit(conn, ws, user, "source.reading_saved", sid, {"name": name, "reading": body.model_dump(mode="json")})
         return {"ok": True}
 
     def feed_rows(conn, ws: str, sid: str, feed: F.Feed):
@@ -507,6 +539,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             name = own_source(conn, ws, sid)
             conn.execute(T.source_runs.delete().where(T.source_runs.c.source_id == sid))
             conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.source_id == sid))
+            conn.execute(T.source_readings.delete().where(T.source_readings.c.source_id == sid))
             conn.execute(T.data_sources.delete().where(T.data_sources.c.id == sid))
             audit(conn, ws, user, "source.deleted", sid, {"name": name})
         return {"ok": True}

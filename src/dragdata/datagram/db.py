@@ -566,6 +566,20 @@ source_runs = sa.Table(
     sa.Column("file_id", sa.String(40)),
     _ts("started_at"), _ts("finished_at"))
 
+# How the rows of a source are read: its cleaning steps, and where the last pull stopped when only changes are read.
+source_readings = sa.Table(
+    "source_readings", metadata,
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("version", sa.String(40), nullable=False),  # new when an owner changes it, so a running pull cannot mark it as read
+    sa.Column("reading", sa.JSON, nullable=False),
+    sa.Column("kinds", sa.JSON, nullable=False),  # column -> how its cells are read, settled when it was saved
+    sa.Column("mark", sa.String(60)),  # rows changed before this were read; null: read everything
+    sa.Column("columns", sa.JSON, nullable=False, default=list),  # of the source, before cleaning
+    sa.Column("left_out", sa.Integer, nullable=False, default=0),  # rows of the source that are not in the file
+    sa.Column("file_id", sa.String(40)),
+    _ts("whole_at", True))
+
 # What the rows of a source are to CashFlow. Each pull then replaces the records of the one before it.
 cashflow_feeds = sa.Table(
     "cashflow_feeds", metadata,
