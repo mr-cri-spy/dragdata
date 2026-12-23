@@ -28,7 +28,7 @@ from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _Stri
 from .past import Past, State, TooMuchHistory, end_of
 from .pipeline import _record_ontology_change
 from .row_limits import Rows
-from .visibility import View
+from .visibility import EVERYTHING, View
 
 EVERY_ROW = Rows()
 CURRENCY = re.compile(r"currency(_?code)?", re.I)
@@ -342,9 +342,8 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     """The value now, or at the end of the day in ``past``, with how many objects made it up, how many could not
     be used, and a warning if they mix currencies."""
     types = G._type_map(conn, ws)
-    t = F.target(conn, ws, d.object_type_id)
-    if t is None:
-        raise ActionError("Object type not found", 404)
+    # Checked again on what is read here: a formula may have been edited since, and now use something hidden.
+    t = _check_references(conn, ws, d, view or EVERYTHING)
     left_out: Counter = Counter()
     groups: dict[str | None, list] = defaultdict(list)
     values, currencies, nodes = [], set(), []

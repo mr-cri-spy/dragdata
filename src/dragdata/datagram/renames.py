@@ -109,7 +109,9 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
     row_limits.renamed(conn, ws, type_id, old, new)
     changed = _objects(conn, ws, type_id, old, new, now)
     _requests(conn, ws, type_id, old, new)
-    updated = [*in_formulas(conn, ws, type_id, old, new), *_definitions(conn, ws, type_id, old, new)]
+    f = T.calculated_properties.c  # where a formula has the old name too, formulas and metrics mean that formula
+    shared = conn.execute(sa.select(f.id).where(f.object_type_id == type_id, f.name == old)).first() is not None
+    updated = [*([] if shared else in_formulas(conn, ws, type_id, old, new)), *_definitions(conn, ws, type_id, old, new, not shared)]
     _record_ontology_change(conn, ws, {"op": "rename_property", "type": t["name"], "property": old, "to": new,
                                        "updated": updated}, actor=actor)
     return {"objects": changed, "updated": updated}
@@ -179,7 +181,7 @@ def _requests(conn: Connection, ws: str, type_id: str, old: str, new: str) -> No
         conn.execute(r.update().where(r.c.id == x.id).values(**values))
 
 
-def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str) -> list[str]:
+def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str, measures: bool = True) -> list[str]:
     """Rename it in what people defined. Versions stay as they are, as each definition still does the same."""
     def fix(part: dict | None, *keys: str) -> dict | None:
         return part and {k: new if k in keys and v == old else v for k, v in part.items()}
@@ -197,7 +199,7 @@ def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str) ->
             {**i, "properties": {k: new if v == old else v for k, v in i["properties"].items()}}
             if i["object_type_id"] == type_id else i for i in r.definition["implementations"]]})
     x = T.measures
-    for r in conn.execute(sa.select(x).where(x.c.workspace_id == ws, x.c.object_type_id == type_id).order_by(x.c.title)).all():
+    for r in conn.execute(sa.select(x).where(x.c.workspace_id == ws, x.c.object_type_id == type_id, sa.true() if measures else sa.false()).order_by(x.c.title)).all():
         d = fix(r.definition, "property", "times", "group_by") or {}
         store(x, r, r.title, {**d, "conditions": [fix(c, "property") for c in d.get("conditions", [])]})
     x = T.action_types  # a retired one too: it can be brought back

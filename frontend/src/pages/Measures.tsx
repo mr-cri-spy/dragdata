@@ -166,7 +166,7 @@ export function Measures() {
   const [behind, setBehind] = useState<{ m: Measure; day: string | null } | null>(null);
   const [days, setDays] = useState(30);
   const { run, busy } = useAction();
-  const reload = () => { state.reload(); ideas.reload(); };
+  const reload = () => { state.reload(); ideas.reload(); onto.reload(); };
   useOnEvents(reload, 3000);
   const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
   const about: About[] = [...types.map((t) => ({ ...t, properties: [...t.properties, ...t.formulas.filter((f) => !f.problem)] })), ...(onto.data?.interfaces ?? []).filter((i) => !i.problem)];

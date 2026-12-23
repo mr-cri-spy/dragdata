@@ -56,7 +56,7 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict
         f.status != "SUPERSEDED").order_by(f.filename, d.name, m.source_column)).mappings().all()
     found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
              if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member"))]
-    return {"type": {"id": t["id"], "name": t["name"]}, "properties": [p["name"] for p in t["properties"]],
+    return {"type": {"id": t["id"], "name": t["name"]}, "properties": list(dict.fromkeys([p["name"] for p in t["properties"]] + [x["name"] for x in F.listed(conn, ws).get(type_id, [])])),
             "fed_by": [{k: r[k] for k in ("property", "column", "table", "file_id", "filename")} for r in fed], "used_by": found}
 
 

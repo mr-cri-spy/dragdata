@@ -42,7 +42,9 @@ A formula can use other formulas of the same type, but not in a circle.
 Not in: interfaces, search, exports, the checks of an action, and limits on what a member sees. It reads one
 object, so it cannot add up linked records.
 
-If a later file brings a column with the same name, the formula stops and says so. Its metrics stop too, instead of
-quietly using the column. An object type can have 30 formulas.
+If a later file brings a column with the same name, the formula stops and says so. The formulas and metrics that use
+it stop too, instead of quietly using the column. Rename the new property to start them again. An object type can have 30 formulas.
 
-An older DataGram ignores formulas, and shows metrics that use one as needing attention.
+An older DataGram ignores formulas, and shows metrics that use one as needing attention. While an older
+version still runs beside a newer one, do not approve automatic requests whose rule uses a formula: the older one
+cannot check that they still match.

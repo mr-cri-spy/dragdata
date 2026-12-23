@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal, DecimalException
+from decimal import Decimal, DecimalException, localcontext, ROUND_HALF_UP
 from typing import Any
 
 import sqlalchemy as sa
@@ -370,7 +370,8 @@ def _typed(kind: str, v: Any) -> Any:
 
 def _shown(v: Any) -> Any:
     if isinstance(v, Decimal) and v.as_tuple().exponent < -10:
-        v = round(v, 10)  # a third has no end, and ten decimals fit in a number
+        with localcontext(prec=60):  # room for the largest value and its decimals
+            v = round(v, 10)  # a third has no end, and ten decimals fit in a number
     return _plain(v) if isinstance(v, Decimal) else v.isoformat() if isinstance(v, date) else v
 
 
@@ -379,8 +380,9 @@ class Calculated:
     """The formulas of one object type, ready to use. One that no longer fits its type is in ``problems`` instead."""
     kinds: dict[str, str] = field(default_factory=dict)  # stored property -> kind
     ready: dict[str, Expr] = field(default_factory=dict)
-    needs: dict[str, set[str]] = field(default_factory=dict)  # formula -> the stored properties behind it
+    needs: dict[str, set[str]] = field(default_factory=dict)  # formula -> the stored properties behind it, usable or not
     problems: dict[str, str] = field(default_factory=dict)
+    uses: dict[str, set[str]] = field(default_factory=dict)  # formula -> every other formula behind it
 
     @property
     def properties(self) -> list[dict]:
@@ -404,20 +406,33 @@ class Calculated:
             except (DecimalException, OverflowError):
                 done[name] = None
             return done[name]
-        return {n: _shown(get(n)) for n in names if n in self.ready}
+        names = [n for n in names if n in self.ready]
+        wanted = set(names).union(*(self.uses.get(n, ()) for n in names))
+        for n in self.ready:  # those that others use come first, so that a chain of formulas never runs inside itself
+            if n in wanted:
+                get(n)
+        return {n: _shown(done[n]) for n in names}
 
 
 def build(properties: list[dict], formulas: dict[str, str]) -> Calculated:
     """Read every formula of a type, those that others use first."""
     out = Calculated({p["name"]: _KIND.get(p.get("type") or "", TEXT) for p in properties})
-    stored = set(out.kinds)
-    words = {n: _names(text) & (formulas.keys() - {n} - stored) for n, text in formulas.items()}
+    stored, named = set(out.kinds), {n: _names(text) for n, text in formulas.items()}
+    # A name stays the formula's even if a file brings a property called the same. Otherwise the ones that use it
+    # would go on with other values and nobody would be told.
+    words = {n: found & (formulas.keys() - {n}) for n, found in named.items()}
+    for n in formulas:
+        behind, new = {n}, {n}
+        while new := {w for x in new for w in words[x]} - behind:
+            behind |= new
+        out.uses[n] = behind - {n}
+        out.needs[n] = {p for x in behind for p in named[x] if p in stored and p not in formulas}
 
     def work(name: str, path: tuple[str, ...]) -> None:
         if name in out.ready or name in out.problems:
             return
         if name in stored:
-            out.problems[name] = f"The files now have a property called {name} too. Give the formula another name"
+            out.problems[name] = f"The files now have a property called {name} too. Rename that property, or delete this formula and make it again under another name"
             return
         kinds = {k: v for k, v in out.kinds.items() if k in stored}
         for other in sorted(words[name]):
@@ -436,7 +451,6 @@ def build(properties: list[dict], formulas: dict[str, str]) -> Calculated:
             out.problems[name] = str(exc)
             return
         out.ready[name] = expr
-        out.needs[name] = set().union(*(out.needs.get(i, {i}) for i in p.inputs)) if p.inputs else set()
     for n in formulas:
         work(n, (n,))
     return out
