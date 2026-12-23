@@ -20,6 +20,7 @@ _NUM = re.compile(rf"^(?P<open>\()?\s*(?P<sign>[-+])?\s*{_MONEY}?\s*(?P<sign2>[-
                   r"(?P<n>(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?)(?:\s*/[-=])?"  # 5,000/- as on bills
                   rf"(?:\s*{_MONEY})?(?P<after>-)?\s*(?P<close>\))?$", re.I)
 _MONEY_WORD = re.compile(r"(?<![a-z])(rs|inr|usd|eur|gbp)(?![a-z])", re.I)
+_MARKED = re.compile(r"^(.*[\d)/=-])\s*\(?(%|dr|cr)\.?\)?$", re.I)  # 18% and 1,200.00 Dr
 _PADDED = re.compile(r"0\d+")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 _URL = re.compile(r"^https?://\S+$", re.I)
@@ -74,6 +75,37 @@ def parse_number(value) -> Decimal | None:
         return None
     d = Decimal(m["n"].replace(",", ""))
     return -d if signs and signs[0] != "+" else d
+
+
+def marked_as(values) -> str | None:
+    """What the marks behind the numbers of a column mean: "percent", "dr_cr", or None if that is not certain.
+
+    A column mixing 18% with 18 is not settled, since they would be 0.18 and 18. Dr and Cr need a Dr somewhere,
+    because "5 Cr" may mean five crore, and an amount without a mark next to them has to be zero.
+    """
+    seen, bare = set(), False
+    for v in values:
+        if is_null(v):
+            continue
+        m = _MARKED.match(v.strip()) if isinstance(v, str) else None
+        if m:
+            seen.add("percent" if m[2] == "%" else m[2].lower())
+        elif parse_number(v) != 0:
+            bare = True
+        if bare:
+            return None
+    return "percent" if seen == {"percent"} else "dr_cr" if "dr" in seen and "percent" not in seen else None
+
+
+def read_number(value, mark: str | None = None) -> Decimal | None:
+    """A number in a column with these marks. 18% is 0.18, as in Excel. A Dr is above zero and a Cr below it."""
+    m = _MARKED.match(value.strip()) if mark and isinstance(value, str) else None
+    if not m:
+        return parse_number(value)
+    n = parse_number(m[1])
+    if n is None or (m[2] == "%") != (mark == "percent"):
+        return None
+    return n / 100 if mark == "percent" else -n if m[2].lower() == "cr" else n
 
 
 def parse_date(value, month_first: bool = False) -> str | None:
@@ -202,7 +234,7 @@ def pascal(concept: str) -> str:
     return "".join(w.capitalize() for w in concept.split()) or "Record"
 
 
-def infer_kind(values: list) -> str:
+def infer_kind(values: list, mark: str | None = None) -> str:
     nonnull = [v for v in values if not is_null(v)]
     if not nonnull:
         return "empty"
@@ -215,7 +247,7 @@ def infer_kind(values: list) -> str:
             counts["boolean"] += 1
         elif isinstance(v, int) or (isinstance(v, str) and re.fullmatch(r"[-+]?\d+", v.strip())):
             counts["integer"] += 1
-        elif parse_number(v) is not None:
+        elif read_number(v, mark) is not None:
             counts["decimal"] += 1
         elif parse_date(v):
             counts["datetime" if "T" in parse_date(v) else "date"] += 1
@@ -237,7 +269,8 @@ def infer_kind(values: list) -> str:
 def profile_column(name: str, values: list) -> dict:
     total = len(values)
     nonnull = [v for v in values if not is_null(v)]
-    kind = infer_kind(values)
+    mark = marked_as(values)
+    kind = infer_kind(values, mark)
     as_str = [str(v).strip() for v in nonnull]
     distinct = len(set(as_str))
     top = Counter(as_str).most_common(5)
@@ -249,11 +282,13 @@ def profile_column(name: str, values: list) -> dict:
         "samples": as_str[:5],
     }
     if kind in ("integer", "decimal"):
-        nums = [parse_number(v) for v in nonnull]
+        if mark:
+            prof["mark"] = mark
+        nums = [read_number(v, mark) for v in nonnull]
         nums_f = [float(x) for x in nums if x is not None]
         if nums_f:
             prof.update(min=min(nums_f), max=max(nums_f), mean=round(sum(nums_f) / len(nums_f), 4))
-        if odd := [i for i, v in enumerate(values, start=1) if not is_null(v) and parse_number(v) is None]:
+        if odd := [i for i, v in enumerate(values, start=1) if not is_null(v) and read_number(v, mark) is None]:
             prof["unread"] = {"count": len(odd), "first_row": odd[0]}
     if kind in ("date", "datetime"):
         prof["day_month"] = day_month_order(nonnull)
@@ -268,7 +303,7 @@ def profile_column(name: str, values: list) -> dict:
     semantic = []
     if is_id_like(name):
         semantic.append("identifier")
-    if kind in ("integer", "decimal") and (any(w in lower for w in MONEY_WORDS) or symbols):
+    if kind in ("integer", "decimal") and mark != "percent" and (any(w in lower for w in MONEY_WORDS) or symbols or mark):
         semantic.append("monetary")
         if symbols:
             prof["currency"] = symbols.most_common(1)[0][0]
@@ -284,15 +319,15 @@ def profile_column(name: str, values: list) -> dict:
     return prof
 
 
-def normalize_value(value, kind: str, month_first: bool = False):
+def normalize_value(value, kind: str, month_first: bool = False, mark: str | None = None):
     """Typed value for graph properties; ``None`` for missing. Raw value is kept elsewhere."""
     if is_null(value):
         return None
     if kind == "integer":
-        n = parse_number(value)
+        n = read_number(value, mark)
         return int(n) if n is not None and n == n.to_integral_value() else (str(value).strip() if n is None else float(n))
     if kind == "decimal":
-        n = parse_number(value)
+        n = read_number(value, mark)
         return float(n) if n is not None else str(value).strip()
     if kind == "boolean":
         if isinstance(value, bool):
@@ -331,6 +366,12 @@ def quality_findings(columns: list[dict], key_column: str | None, rows: int, his
                         # The value itself stays out: this message is shown to people who may not see the column.
                         "message": f"{c['unread']['count']} value(s) are not numbers and are left out of totals. "
                                    f"The first is in row {c['unread']['first_row']} of the table"})
+        if c.get("mark") == "percent":
+            out.append({"severity": "info", "column": c["name"], "code": "PERCENT",
+                        "message": "Percentages are kept as parts of one, as Excel does, so 18% is 0.18"})
+        if c.get("mark") == "dr_cr":
+            out.append({"severity": "info", "column": c["name"], "code": "DR_AND_CR",
+                        "message": "Amounts marked Dr are above zero and amounts marked Cr below it, so a total is the balance"})
         if c.get("day_month") == "both":
             out.append({"severity": "warning", "column": c["name"], "code": "MIXED_DATE_ORDER",
                         "message": "Some dates have the day first and others the month first. Where both are possible, "

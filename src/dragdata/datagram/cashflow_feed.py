@@ -10,7 +10,6 @@ which. From then on each good pull replaces what the last one gave CashFlow, and
 """
 from __future__ import annotations
 
-import re
 from collections import Counter
 from datetime import date, datetime
 from decimal import Decimal
@@ -26,7 +25,7 @@ from . import db as T
 from .cashflow import amount
 from .cashflow_ontology import sync
 from .pipeline import jsonable
-from .profiling import day_month_order, is_null, parse_date
+from .profiling import _MARKED, day_month_order, is_null, parse_date
 
 RecordType = Literal["order", "delivery", "invoice", "payment"]
 MAX_ROWS = 5000  # as for an import by hand
@@ -43,7 +42,6 @@ FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
 # What the record's own ID stands for when no column was chosen for it.
 OWN_NAME = {"order": "order_ref", "delivery": "delivery_ref", "invoice": "invoice_number", "payment": "payment_ref"}
 
-_SIDE = re.compile(r"^(.*[\d)/=-])\s*\(?(dr|cr)\.?\)?$", re.I)  # 1,200.00 Dr
 
 
 class FeedError(ValueError):
@@ -89,7 +87,8 @@ def _amounts(field: str, values: list[Any]) -> list[Decimal | None]:
     a Dr among receipts is money paid out. A mark that every row has says nothing, and is dropped. "5 Cr" is not read
     in a column of small amounts without any Dr, since it may as well mean 5 crore.
     """
-    marked = [_SIDE.match(v.strip()) if isinstance(v, str) else None for v in values]
+    marked = [_MARKED.match(v.strip()) if isinstance(v, str) else None for v in values]
+    marked = [m if m and m[2] != "%" else None for m in marked]
     sides = [m[2].lower() if m else None for m in marked]
     found = [amount(m[1] if m else v) for m, v in zip(marked, values)]
     if "cr" in sides and "dr" not in sides and all(abs(n or 0) < 1000 for n, x in zip(found, sides) if x):

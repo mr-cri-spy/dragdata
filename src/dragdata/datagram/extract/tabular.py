@@ -9,7 +9,7 @@ import warnings
 from collections import Counter
 from decimal import Decimal
 
-from ..profiling import is_null, parse_date, parse_number
+from ..profiling import is_null, marked_as, parse_date, parse_number, read_number
 from . import Extraction, ExtractionError, Table, check_zip_safety, unique_headers
 
 ENCODINGS = ("utf-8-sig", "utf-16", "cp1252", "latin-1")
@@ -20,8 +20,8 @@ _TOTAL = re.compile(rf"(?:(?:grand|sub|net|overall)[\s-]*)?totals?\s*(?:\(?{_MON
 _CURRENCY = re.compile(_MONEY, re.I)
 
 
-def _numbers(row: dict) -> dict[str, Decimal]:
-    return {c: n for c, v in row.items() if (n := parse_number(v)) is not None}
+def _numbers(row: dict, marks: dict[str, str | None]) -> dict[str, Decimal]:
+    return {c: n for c, v in row.items() if (n := read_number(v, marks.get(c))) is not None}
 
 
 def leave_out_totals(table: Table) -> Table:
@@ -30,13 +30,14 @@ def leave_out_totals(table: Table) -> Table:
     Such a row starts with a word such as "Total", and the rest is numbers. Without the word, all its numbers have to be the
     sums of at least two rows, and its empty first cell the only one. Above the last row, one number has to be the sum, as in a list a "Total" can be a value.
     """
+    marks = {c: marked_as([r.get(c) for r in table.rows]) for c in table.columns}
     group: Counter = Counter()  # since the last subtotal
     whole: Counter = Counter()
     kept: list[int] = []
     left: list[tuple[int, bool]] = []
     gaps = False  # a row above has an empty first cell too, so an empty one says nothing
     for i, row in enumerate(table.rows):
-        numbers = _numbers(row)
+        numbers = _numbers(row, marks)
         first = next((str(v).strip() for v in row.values() if not is_null(v)), "")
         named = bool(_TOTAL.fullmatch(first))
         last = i == len(table.rows) - 1

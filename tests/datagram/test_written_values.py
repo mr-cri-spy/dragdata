@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from dragdata.datagram.profiling import day_month_order, infer_kind, parse_date, parse_number
+from dragdata.datagram.profiling import day_month_order, infer_kind, marked_as, parse_date, parse_number, read_number
 
 from .test_actions import Client
 
@@ -108,3 +108,25 @@ def test_a_property_read_as_text_before_becomes_a_number(w):
     assert kinds(w)["amount"] == "text"  # the first file is still there
     w.load("invoices.csv", INDIAN)
     assert kinds(w)["amount"] == "decimal" and total(w) == 376200.5
+
+
+@pytest.mark.parametrize("texts,mark,values", [
+    (["18%", "5 %", None, "12.5%"], "percent", ["0.18", "0.05", None, "0.125"]),
+    (["18%", "0"], "percent", ["0.18", "0"]),
+    (["18%", "18"], None, None), (["18%", "none yet"], None, None), (["18%", "5 Dr"], None, None),
+    (["1,200.00 Dr", "300 Cr", "0.00", "Rs. 50/- (Dr)"], "dr_cr", ["1200.00", "-300", "0.00", "50"]),
+    (["1,200.00 Dr", "300"], None, None), (["5 Cr", "12 Cr"], None, None), (["500", "600"], None, None)])
+def test_a_mark_is_read_when_the_whole_column_settles_it(texts, mark, values):
+    assert marked_as(texts) == mark
+    if values:
+        assert [read_number(t, mark) for t in texts] == [None if v is None else Decimal(v) for v in values]
+        assert infer_kind(texts, mark) == "decimal"
+
+
+def test_percentages_and_balances_can_be_calculated_with(w):
+    w.load("invoices.csv", "invoice_id,amount,gst\nI1,\"1,200.00 Dr\",18%\nI2,\"3,000.00 Cr\",5%\nI3,\"2,00,000.00 Dr\",18%\n")
+    assert kinds(w)["amount"] == kinds(w)["gst"] == "decimal"
+    assert total(w) == 198200
+    got = {o["key"].upper(): o["properties"]["gst"] for o in w.get("objects?size=200")["items"] if "gst" in o["properties"]}
+    assert got == {"I1": 0.18, "I2": 0.05, "I3": 0.18}
+    assert {"PERCENT", "DR_AND_CR"} <= set(quality(w)) and "NOT_A_NUMBER" not in quality(w)
