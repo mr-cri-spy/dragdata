@@ -47,6 +47,8 @@ def test_a_last_total_that_is_wrong_is_left_out_and_named():
     "customer,limit\nShell,20\nTotal,90\nBP,10\n",          # a company with that name
     "id,name,amt\n1,Shell,20\n2,Total,20\n",                # the same, with a number in front
     "item,amt,day\nA,10,2026-01-01\nTotal,10,2026-01-02\n",  # it says more than numbers
+    "note,qty\n,1\n,2\n,3\n",                              # the first column is often empty, and 3 is 1 + 2 by chance
+    "note,qty\nx,1\n,2\n,3\ny,9\n",
     "item,amt\nTotals and more,10\nB,10\n"])
 def test_real_rows_stay(text):
     assert len(read(text)[0]) == text.count("\n") - 1 and read(text)[2] == []

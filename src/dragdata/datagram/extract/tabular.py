@@ -28,12 +28,13 @@ def leave_out_totals(table: Table) -> Table:
     """Take out rows that add up the ones above, or every amount would count twice. The table's notes say which.
 
     Such a row starts with a word such as "Total", and the rest is numbers. Without the word, all its numbers have to be the
-    sums of at least two rows. Above the last row, one number has to be the sum, as in a list a "Total" can be a value.
+    sums of at least two rows, and its empty first cell the only one. Above the last row, one number has to be the sum, as in a list a "Total" can be a value.
     """
     group: Counter = Counter()  # since the last subtotal
     whole: Counter = Counter()
     kept: list[int] = []
     left: list[tuple[int, bool]] = []
+    gaps = False  # a row above has an empty first cell too, so an empty one says nothing
     for i, row in enumerate(table.rows):
         numbers = _numbers(row)
         first = next((str(v).strip() for v in row.values() if not is_null(v)), "")
@@ -43,11 +44,12 @@ def leave_out_totals(table: Table) -> Table:
                 for c, v in row.items() if not (named and str(v).strip() == first)):
             adds_up = [any(abs(n - sums[c]) <= Decimal("0.01") for sums in (group, whole)) for c, n in numbers.items()]
             if (named and (any(adds_up) or i == len(table.rows) - 1)) or (
-                    not named and len(kept) > 1 and all(adds_up) and any(numbers.values())):
+                    not named and not gaps and len(kept) > 1 and all(adds_up) and any(numbers.values())):
                 left.append((i, any(adds_up)))
                 group = Counter()
                 continue
         kept.append(i)
+        gaps = gaps or is_null(row.get(table.columns[0]))
         group.update(numbers)
         whole.update(numbers)
     if not left:
