@@ -1,31 +1,62 @@
 """Tables drawn in PDF files, as in bank statements and invoices, are rows and not only text."""
 from __future__ import annotations
 
-import io
-
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from reportlab.lib.styles import getSampleStyleSheet
-
 from dragdata.datagram.extract import extract
 
 from .test_written_values import invoice, total, w  # noqa: F401
 
-GRID = TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black)])
-TEXT = getSampleStyleSheet()["Normal"]
+PAGE = "\f"
 
 
-def pdf(*parts) -> bytes:
-    buf = io.BytesIO()
-    SimpleDocTemplate(buf, pagesize=A4).build(
-        [Table(p[0], style=GRID, **p[1]) if isinstance(p, tuple) else Table(p, style=GRID) if isinstance(p, list)
-         else Paragraph(p, TEXT) if isinstance(p, str) else p for p in parts])
-    return buf.getvalue()
+def pdf(*parts, width=90, height=20, repeat=False) -> bytes:
+    """A PDF with texts, and lists of rows as ruled tables. The common makers of PDF files need an image library."""
+    pages, y = [[]], 800
+
+    def write(x, y, text):
+        said = text.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
+        pages[-1].append(f"BT /F1 9 Tf {x} {y} Td ({said}) Tj ET")
+    for part in parts:
+        if part == PAGE:
+            pages.append([])
+            y = 800
+        elif isinstance(part, str):
+            write(40, y - 12, part)
+            y -= 40
+        else:
+            rows = list(part)
+            while rows:
+                row = rows.pop(0)
+                deep = height + 10 * max(c.count("\n") for c in row)
+                if y - deep < 40:
+                    pages.append([])
+                    y = 800
+                    if repeat:
+                        rows.insert(0, row)
+                        row, deep = part[0], height
+                for i, cell in enumerate(row):
+                    pages[-1].append(f"{40 + i * width} {y - deep} {width} {deep} re S")
+                    for n, line in enumerate(cell.split("\n")):
+                        write(43 + i * width, y - 12 - 10 * n, line)
+                y -= deep
+            y -= 20
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(len(pages)))
+    objects = ["<< /Type /Catalog /Pages 2 0 R >>", f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>",
+               "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    for i, page in enumerate(pages):
+        drawn = "\n".join(page)
+        objects += [f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {5 + 2 * i} 0 R "
+                    "/Resources << /Font << /F1 3 0 R >> >> >>", f"<< /Length {len(drawn)} >>\nstream\n{drawn}\nendstream"]
+    out, at = "%PDF-1.4\n", []
+    for i, body in enumerate(objects, start=1):
+        at.append(len(out))
+        out += f"{i} 0 obj\n{body}\nendobj\n"
+    table = "".join(f"{n:010} 00000 n \n" for n in at)
+    return (out + f"xref\n0 {len(at) + 1}\n0000000000 65535 f \n{table}trailer\n<< /Size {len(at) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{len(out)}\n%%EOF").encode("latin-1")
 
 
-def tables(*parts):
-    return extract("pdf", pdf(*parts), "statement.pdf", max_rows=1000).tables
+def tables(*parts, **how):
+    return extract("pdf", pdf(*parts, **how), "statement.pdf", max_rows=1000).tables
 
 
 def test_a_table_is_read_with_its_page_and_its_total_left_out():
@@ -39,8 +70,8 @@ def test_a_table_is_read_with_its_page_and_its_total_left_out():
 
 def test_a_table_over_several_pages_is_one_table():
     rows = [["Date", "Narration", "Amount"]] + [[f"{1 + i % 28:02}/04/2026", f"Entry {i}", f"{i}.00"] for i in range(1, 121)]
-    for repeat in (0, 1):  # the names stand on the first page only, or on each
-        t, = tables((rows, {"repeatRows": repeat}))
+    for repeat in (False, True):  # the names stand on the first page only, or on each
+        t, = tables(rows, repeat=repeat)
         assert [r["Narration"] for r in t.rows] == [f"Entry {i}" for i in range(1, 121)]
         assert {x["page"] for x in t.locations} == {1, 2, 3, 4}
 
@@ -48,12 +79,12 @@ def test_a_table_over_several_pages_is_one_table():
 def test_another_table_on_the_next_page_stays_apart():
     a = [["Item", "Qty", "Rate"], ["Bolt", "2", "5"], ["Nut", "3", "6"]]
     b = [["City", "Orders", "Value"], ["Pune", "2", "10"], ["Delhi", "3", "18"]]
-    assert [t.columns[0] for t in tables(a, PageBreak(), b)] == ["Item", "City"]
+    assert [t.columns[0] for t in tables(a, PAGE, b)] == ["Item", "City"]
 
 
 def test_boxes_and_forms_are_not_tables():
-    assert tables([["Bill to: Asha Traders, Pune"]], Spacer(1, 10), [["Invoice no", "INV-7"], ["Date", "03/04/2026"], ["City", "Pune"]],
-                  Spacer(1, 10), [["Name", "", ""], ["", "", "Asha"], ["", "x", ""]]) == []
+    assert tables([["Bill to: Asha Traders, Pune"]], [["Invoice no", "INV-7"], ["Date", "03/04/2026"], ["City", "Pune"]],
+                  [["Name", "", ""], ["", "", "Asha"], ["", "x", ""]]) == []
     t, = tables([["City", "Sales"], ["Pune", "10"], ["Delhi", "20"]])
     assert len(t.rows) == 2
 
@@ -66,7 +97,7 @@ def test_the_rows_of_an_uploaded_pdf_can_be_added_up(w, dg):  # noqa: F811
 
 def test_a_page_full_of_lines_is_not_searched():
     grid = [["x"] * 70 for _ in range(70)]
-    found = extract("pdf", pdf((grid, {"colWidths": 6, "rowHeights": 9})), "map.pdf", max_rows=1000)
+    found = extract("pdf", pdf(grid, width=7, height=10), "map.pdf", max_rows=1000)
     assert found.tables == [] and "Tables could not be read on 1 page(s)" in found.warnings
 
 
@@ -80,3 +111,32 @@ def test_cashflow_takes_a_statement_as_a_pdf(dg):
     assert t["columns"] == ["UTR", "Date", "Deposit"] and t["row_count"] == 2 and t["locations"][1]["page"] == 1
     refused = preview(pdf("Dear customer, nothing to see"))
     assert refused.status_code == 422 and "No table" in refused.json()["detail"]
+
+
+def test_cells_merged_in_a_grid_and_lines_drawn_in_pieces():
+    box = "{} {} {} {} re S"
+    lines = [box.format(40, 700, 90, 20), box.format(130, 700, 90, 20), box.format(220, 700, 90, 20),  # names
+             box.format(40, 660, 90, 40), box.format(130, 680, 90, 20), box.format(130, 660, 90, 20),  # one region, two items
+             "220 660 m 265 660 l S 265 660 m 310 660 l S 310 660 m 310 700 l S 220 680 m 310 680 l S",
+             "0.9 g 40 640 270 20 re f 0 g"]  # a coloured band without lines in it
+    words = [(43, 706, "Region"), (133, 706, "Item"), (223, 706, "Amount"), (43, 676, "North"), (133, 686, "Bolt"), (223, 686, "100"),
+             (133, 666, "Nut"), (223, 666, "50"), (43, 646, "End of list")]
+    drawn = "\n".join(lines + [f"BT /F1 9 Tf {x} {y} Td ({t}) Tj ET" for x, y, t in words])
+    page = pdf("x")
+    old = page[page.index(b"stream\n") + 7:page.index(b"\nendstream")]
+    page = page.replace(old, drawn.encode()).replace(b"/Length %d" % len(old), b"/Length %d" % len(drawn))
+    t, = extract("pdf", page, "stock.pdf", max_rows=100).tables
+    assert [list(r.values()) for r in t.rows][:2] == [["North", "Bolt", "100"], [None, "Nut", "50"]]
+
+
+def test_a_row_cut_in_two_by_the_end_of_a_page_is_one_row():
+    head = [["Date", "Narration", "Amount"], ["03/04/2026", "Paid to shop", "500.00"]]
+    t, = tables(head, PAGE, [["", "number 7 in Pune", ""], ["04/04/2026", "Cash", "70.00"], ["", "Fee", "2.00"]])
+    assert [list(r.values()) for r in t.rows] == [
+        ["03/04/2026", "Paid to shop number 7 in Pune", "500.00"], ["04/04/2026", "Cash", "70.00"], [None, "Fee", "2.00"]]
+    assert [x["page"] for x in t.locations] == [1, 2, 2]
+
+
+def test_text_wider_than_its_cell_does_not_run_into_the_next():
+    t, = tables([["Invoice", "Customer", "Amount"], ["INV-1", "Asha Traders and Sons, Pune", "46023.50"], ["INV-2", "Ravi", "20"]], width=60)
+    assert t.rows[0] == {"Invoice": "INV-1", "Customer": "Asha Traders and Sons, Pune", "Amount": "46023.50"}
