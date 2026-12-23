@@ -19,6 +19,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
 from .knowledge import known_at
+from .link_history import changing_ids, links_at
 from .profiling import norm_name
 from .row_limits import Rows
 from .visibility import View
@@ -138,6 +139,7 @@ def settle_links(conn: Connection, ids: list[str]) -> None:
         now = "ended" if link_state(x.evidence, at) == "ended" else "active"
         if now != x.status:
             change[now].append(x.id)
+    changing_ids(conn, (*change["ended"], *change["active"]))
     alive = sa.select(T.objects.c.id).where(T.objects.c.status == "active")
     for part in _parts(change["ended"]):
         conn.execute(T.links.update().where(lk.id.in_(part)).values(status="ended", updated_at=T.now()))
@@ -165,11 +167,18 @@ def turn_the_page(engine: Engine) -> str | None:
 
 
 # ---------------------------------------------------------------- reading
+def _names(conn: Connection, ids: Iterable[str]) -> dict[str, Any]:
+    return {r.id: r for part in _parts(ids) for r in conn.execute(sa.select(
+        T.objects.c.id, T.objects.c.title, T.object_types.c.name.label("type")).select_from(T.objects.join(
+            T.object_types, T.object_types.c.id == T.objects.c.object_type_id)).where(T.objects.c.id.in_(part)))}
+
+
 def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, known: date | None = None,
              seen: Rows | None = None) -> dict | None:
     """Every dated row about an object, and with ``on`` what was true that day.
 
-    ``known`` asks what the files and edits of an earlier day said about ``on``. It answers for values only."""
+    ``known`` asks what the files and edits of an earlier day said about ``on``. It does not apply the limits
+    in ``seen`` to links, so the caller refuses it for a limited member."""
     seen = seen or Rows()
     o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid, seen.where())).first()
     if o is None:
@@ -185,9 +194,7 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, kn
     if seen.limited:
         others = seen.among(conn, ws, others)
         links = [x for x in links if (x.target_id if x.source_id == oid else x.source_id) in others]
-    names = {r.id: r for part in _parts(others) for r in conn.execute(sa.select(
-        T.objects.c.id, T.objects.c.title, T.object_types.c.name.label("type")).select_from(T.objects.join(
-            T.object_types, T.object_types.c.id == T.objects.c.object_type_id)).where(T.objects.c.id.in_(part)))}
+    names = _names(conn, others)
     records = {r["record_id"] for r in rows if r["record_id"]} | records_of(links)
     at = standing(conn, records, today())
     key = conn.execute(sa.select(T.object_types.c.key_property).where(T.object_types.c.id == o.object_type_id)).scalar()
@@ -210,7 +217,11 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, kn
         if earlier:
             held, unsure = known_at(conn, oid, datetime.combine(known, time.max, UTC))
             rows = [r for r in held if not view.hides(o.object_type_id, r["property"])]
-            records, links = {r["record_id"] for r in rows if r["record_id"]}, []
+            links, lost = links_at(conn, ws, oid, datetime.combine(known, time.max, UTC))
+            unsure |= lost
+            links = links[:500]
+            names = _names(conn, {x.target_id if x.source_id == oid else x.source_id for x in links})
+            records = {r["record_id"] for r in rows if r["record_id"]} | records_of(links)
         then = standing(conn, records, on)
         values: dict[str, dict] = {}
         for r in rows:
@@ -228,5 +239,5 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, kn
                               "direction": "out" if x.source_id == oid else "in"})
         out["on"] = {"date": on, "values": values, "links": shown}
         if known:
-            out["on"] |= {"known": known.isoformat(), "links_included": not earlier, "incomplete": unsure}
+            out["on"] |= {"known": known.isoformat(), "incomplete": unsure}
     return out

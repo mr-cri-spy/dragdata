@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import link_history
 from . import valid_time as V
 from .pipeline import _h, jsonable, recompute_objects
 from .row_limits import Rows
@@ -394,12 +395,14 @@ def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: 
         raise ValueError("Only objects of the same type can be merged")
     moved_assertions = list(conn.execute(sa.select(T.assertions.c.id).where(T.assertions.c.object_id == merged)).scalars())
     # A link removed by an undo stays removed: it neither moves nor hides a live duplicate.
-    conn.execute(T.links.delete().where(T.links.c.status == "removed", sa.or_(T.links.c.source_id == survivor,
-                                                                              T.links.c.target_id == survivor)))
+    removed = sa.and_(T.links.c.status == "removed", sa.or_(T.links.c.source_id == survivor, T.links.c.target_id == survivor))
+    link_history.changing(conn, removed)
+    conn.execute(T.links.delete().where(removed))
     live = T.links.c.status != "removed"
     out_links = conn.execute(sa.select(T.links).where(T.links.c.source_id == merged, live)).all()
     in_links = conn.execute(sa.select(T.links).where(T.links.c.target_id == merged, live)).all()
     moved_links, disabled_links = [], []
+    link_history.changing_ids(conn, [lk.id for lk in (*out_links, *in_links)])
     for lk in [*out_links, *in_links]:
         src = survivor if lk.source_id == merged else lk.source_id
         tgt = survivor if lk.target_id == merged else lk.target_id
@@ -439,6 +442,7 @@ def undo_merge(conn: Connection, ws: str, merge_id: str) -> dict:
                                           T.records.c.id.in_(sa.select(T.assertions.c.record_id)
                                                              .where(T.assertions.c.id.in_(ids[:5000]))))
                  .values(object_id=m.merged_id))
+    link_history.changing_ids(conn, [*(lk["id"] for lk in undo.get("moved_links", [])), *undo.get("disabled_links", [])])
     for lk in undo.get("moved_links", []):
         conn.execute(T.links.update().where(T.links.c.id == lk["id"]).values(source_id=lk["source"], target_id=lk["target"]))
     for lid in undo.get("disabled_links", []):

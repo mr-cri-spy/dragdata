@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 metadata = sa.MetaData()
 
 
@@ -523,6 +523,17 @@ knowledge_gaps = sa.Table(
     sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"), index=True),
     _ts("since"), _ts("until", True),
     sa.Column("lost", sa.Boolean, nullable=False, default=False))  # what it said then was overwritten
+
+link_states = sa.Table(  # what a link was until it changed; see link_history.py
+    "link_states", metadata, _id(), _ws(),
+    sa.Column("link_id", sa.String(40), nullable=False, index=True),  # the link itself may be gone
+    sa.Column("link_type_id", sa.String(40), nullable=False),
+    sa.Column("source_id", sa.String(40), nullable=False, index=True),
+    sa.Column("target_id", sa.String(40), nullable=False, index=True),
+    sa.Column("status", sa.String(20), nullable=False),
+    sa.Column("evidence", sa.JSON, nullable=False, default=list),
+    sa.Column("first", sa.Integer),  # set when its evidence is the first so many items of the state after it
+    _ts("made"), _ts("since"), _ts("until"))  # when the link was made, and from when until when it was like this
 
 source_runs = sa.Table(
     "source_runs", metadata, _id(), _ws(),

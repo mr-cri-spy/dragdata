@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
-from . import knowledge
+from . import knowledge, link_history
 from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, recompute_objects, type_id_for
 
 ORIGIN = "cashflow_domain_pack"
@@ -753,6 +753,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
             continue
         if old.status != status or old.evidence != proof:
             updates.append({"b_id": old.id, "status": status, "evidence": jsonable(proof[:100]), "updated_at": T.now()})
+    link_history.changing_ids(conn, [u["b_id"] for u in updates])
     for part in _parts(updates):
         conn.execute(T.links.update().where(k.id == sa.bindparam("b_id")), part)
     stats["links_updated"] = len(updates)

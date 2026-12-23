@@ -27,7 +27,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import graphops as G
-from . import knowledge, link_limits
+from . import knowledge, link_history, link_limits
 from . import webhooks as W
 from .auth import ROLES
 from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects
@@ -104,6 +104,7 @@ def connect(conn: Connection, ws: str, lt: str, source_id: str, target_id: str, 
     if why := link_limits.problem(conn, ws, lt, source_id, target_id):
         raise ActionError(why, 409)
     if row is not None:
+        link_history.changing_ids(conn, [lid])
         conn.execute(T.links.update().where(T.links.c.id == lid).values(status="active", evidence=evidence,
                                                                         updated_at=T.now()))
     else:
@@ -135,6 +136,7 @@ def undo_effects(conn: Connection, ws: str, effects: list[dict], actor: str) -> 
             knowledge.resume(conn, ws, e["replaced"])
             recompute_objects(conn, ws, {obj.id}, None, f"undone by {actor}")
         elif e["op"] == "add_link":
+            link_history.changing_ids(conn, [e["link_id"]])
             conn.execute(T.links.update().where(T.links.c.workspace_id == ws, T.links.c.id == e["link_id"]).values(
                 status="removed", updated_at=T.now()))
         elif e["op"] == "merge_objects":

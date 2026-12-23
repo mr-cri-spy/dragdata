@@ -22,7 +22,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import EXTRACTION_VERSION
 from . import db as T
-from . import knowledge
+from . import knowledge, link_history
 from . import valid_time as V
 from .discovery import TablePlan, plan_table, property_name
 from .renames import current_names
@@ -293,6 +293,9 @@ class GraphWriter:
             for i in range(0, len(inserts), 1000):
                 self.conn.execute(T.links.insert(), inserts[i:i + 1000])
             if updates:
+                back = {r.id for r in existing.values() if r.status == "removed"}
+                link_history.changing_ids(self.conn, [u["lid"] for u in updates if u["lid"] in back])
+                link_history.changing_ids(self.conn, [u["lid"] for u in updates if u["lid"] not in back], adding=True)
                 self.conn.execute(T.links.update().where(T.links.c.id == sa.bindparam("lid")), updates)
             self.stats["links_created"] += len(inserts)
         self.record_rows, self.assertion_rows, self.period_rows = [], [], []
@@ -578,6 +581,7 @@ def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
                 changed.append({"lid": lk.id, "evidence": kept, "status": lk.status if kept else "removed",
                                 "updated_at": T.now()})
     if changed:
+        link_history.changing_ids(conn, [c["lid"] for c in changed])
         conn.execute(T.links.update().where(T.links.c.id == sa.bindparam("lid")), changed)
     return set(touched)
 
@@ -586,6 +590,7 @@ def remove_file(conn: Connection, ws: str, file_id: str, reason: str) -> set[str
     """Delete what was read from a file and work out the graph again without it. The stored bytes are the caller's."""
     touched = withdraw_file(conn, ws, file_id)
     knowledge.file_forgotten(conn, file_id)
+    link_history.file_forgotten(conn, ws, file_id)
     conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == file_id))
     conn.execute(T.assertions.delete().where(T.assertions.c.file_id == file_id))
     conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == file_id))
@@ -601,8 +606,9 @@ def _retire(conn: Connection, ws: str, ids: set[str]) -> None:
     for c in chunks:
         conn.execute(T.objects.update().where(T.objects.c.id.in_(c)).values(status="retired", updated_at=T.now()))
         # "dormant" links return with the object, unlike removed ones.
-        conn.execute(T.links.update().where(T.links.c.status == "active", sa.or_(
-            T.links.c.source_id.in_(c), T.links.c.target_id.in_(c))).values(status="dormant", updated_at=T.now()))
+        theirs = (T.links.c.status == "active", sa.or_(T.links.c.source_id.in_(c), T.links.c.target_id.in_(c)))
+        link_history.changing(conn, *theirs)
+        conn.execute(T.links.update().where(*theirs).values(status="dormant", updated_at=T.now()))
     for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
             T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "duplicate",
             T.review_tasks.c.status == "open")).all() if ids else []:
@@ -617,9 +623,10 @@ def _revive(conn: Connection, ids: set[str]) -> None:
         conn.execute(T.objects.update().where(T.objects.c.id.in_(c)).values(status="active", updated_at=T.now()))
     living = sa.select(T.objects.c.id).where(T.objects.c.status == "active")
     for c in chunks:
-        conn.execute(T.links.update().where(
-            T.links.c.status == "dormant", sa.or_(T.links.c.source_id.in_(c), T.links.c.target_id.in_(c)),
-            T.links.c.source_id.in_(living), T.links.c.target_id.in_(living)).values(status="active", updated_at=T.now()))
+        theirs = (T.links.c.status == "dormant", sa.or_(T.links.c.source_id.in_(c), T.links.c.target_id.in_(c)),
+                  T.links.c.source_id.in_(living), T.links.c.target_id.in_(living))
+        link_history.changing(conn, *theirs)
+        conn.execute(T.links.update().where(*theirs).values(status="active", updated_at=T.now()))
 
 
 def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: str | None, reason: str,
@@ -825,6 +832,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
         withdrawn |= withdraw_file(conn, ws, file_row.supersedes)
         conn.execute(T.files.update().where(T.files.c.id == file_row.supersedes).values(status="SUPERSEDED"))
     knowledge.file_forgotten(conn, fid)
+    link_history.file_forgotten(conn, ws, fid)
     conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == fid))
     conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
     conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
