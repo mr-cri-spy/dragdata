@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Download, FilePlus2, RotateCcw, Square, Trash2, UploadCloud, X } from "lucide-react";
 import { API, post, type FileRow, type JobEvent } from "../api";
 import { PageHead } from "../components/Shell";
-import { DeleteFile } from "../components/impact";
+import { DeleteFile, PreviewUpload } from "../components/impact";
 import { Async, Badge, Empty, PipelineRail, StatusPill, Tabs, useAction, useApi } from "../components/ui";
 import { bytes, clock, stamp, when } from "../format";
 import { furthestStage, useEvents, useOnEvents, useSession, useUploads, type LocalUpload } from "../state";
@@ -19,6 +19,8 @@ const PHASE_LABEL: Record<string, string> = {
 };
 
 function DropZone({ onFiles, disabled }: { onFiles: (f: File[]) => void; disabled?: boolean }) {
+  const [trying, setTrying] = useState<File | null>(null);
+  const one = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const { health } = useSession();
@@ -58,6 +60,15 @@ function DropZone({ onFiles, disabled }: { onFiles: (f: File[]) => void; disable
       <button className="btn primary" onClick={() => input.current?.click()} disabled={disabled}>
         <FilePlus2 /> Choose files
       </button>
+      <input
+        ref={one} type="file" hidden accept={exts.join(",")} aria-label="Choose a file to preview" data-testid="preview-input"
+        onChange={(e) => {
+          setTrying(e.target.files?.[0] ?? null);
+          e.target.value = "";
+        }}
+      />
+      <button className="btn" onClick={() => one.current?.click()} disabled={disabled} title="See what a file would change before you upload it">Preview a file</button>
+      {trying && <PreviewUpload file={trying} onClose={() => setTrying(null)} onUpload={() => onFiles([trying])} />}
     </div>
   );
 }

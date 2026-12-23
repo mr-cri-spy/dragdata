@@ -5,12 +5,15 @@ Two answers, both exact and without a model:
 * ``usage`` reads the definitions. For one object type it lists the columns that feed each property,
   and every interface, metric, rule, action and automatic request that reads or sets it.
 * ``without_file`` deletes the file for real inside a transaction, measures the result and rolls it back.
-  It runs the same code as the delete itself, so the preview cannot disagree with what would happen.
+  ``with_file`` does the same with a file that is not uploaded yet. Both run the same code as the delete
+  and the load themselves, so a preview cannot follow other rules than what would happen.
 """
 from __future__ import annotations
 
+import hashlib
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
@@ -19,10 +22,13 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from . import measures as M
-from .pipeline import remove_file
+from .extract import detect_format, extract
+from .pipeline import _profiles, earlier_file, plan_tables, remove_file, write_extraction
 from .visibility import EVERYTHING
 
 MAX_VALUES = 60_000  # values of one file that a preview will take out and put back, a few seconds
+MAX_COLUMNS = 500  # in all tables of a previewed file
+MAX_BYTES = 5 * 1024 * 1024  # of a file that is previewed before it is uploaded
 MAX_MEASURES = 25
 
 
@@ -135,19 +141,29 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
 
 
 # --------------------------------------------------------------------------- a file that is not there
-def without_file(engine: Engine, ws: str, file_id: str) -> dict:
-    """What deleting the file would change: objects, links, and the value of each metric and rule before and after."""
-    with engine.connect() as conn, conn.begin() as tx:
+@contextmanager
+def _taken_back(engine: Engine) -> Iterator[Connection]:
+    """A transaction that is always rolled back, and that gives up rather than hold up a real change.
+
+    It sees one state of the data from start to end, so what others change meanwhile is not taken for its own effect."""
+    how = {"isolation_level": "REPEATABLE READ"} if engine.dialect.name == "postgresql" else {}
+    with engine.connect().execution_options(**how) as conn, conn.begin() as tx:
         try:
             if conn.dialect.name == "postgresql":  # give up before a real load has to wait for a preview
                 conn.execute(sa.text("SET LOCAL lock_timeout = '1s'"))
-            return _without(conn, ws, file_id)
+            yield conn
         except sa.exc.OperationalError as exc:
-            if getattr(exc.orig, "sqlstate", None) in ("55P03", "40P01") or "locked" in str(exc.orig):
+            if getattr(exc.orig, "sqlstate", None) in ("55P03", "40P01", "40001") or "locked" in str(exc.orig):
                 raise Busy("DataGram is changing the same objects right now. Try again in a moment") from exc
             raise
         finally:
             tx.rollback()
+
+
+def without_file(engine: Engine, ws: str, file_id: str) -> dict:
+    """What deleting the file would change: objects, links, and the value of each metric and rule before and after."""
+    with _taken_back(engine) as conn:
+        return _without(conn, ws, file_id)
 
 
 def _without(conn: Connection, ws: str, file_id: str) -> dict:
@@ -186,18 +202,97 @@ def _without(conn: Connection, ws: str, file_id: str) -> dict:
         what = "removed" if now != "active" else "changed" if left != props else "unchanged"
         counts[tid][what] += 1
     new = {n: _value(conn, ws, n) for n in old}
-
-    def shown(n: str) -> dict:
-        a, b = {**old[n]}, new[n]
-        was, now = a.pop("groups"), b["groups"]
-        changed = sum(was.get(g) != now.get(g) for g in was.keys() | now.keys())
-        return {**a, "after": b["before"], "problem": b["problem"], "groups_changed": changed,
-                "moved": a["before"] != b["before"] or changed > 0}
     return {"measured": True, "note": None, "links_removed": max(0, had - links()),
             "objects": [{"type": types[tid]["name"] if tid in types else "Unknown", "removed": c["removed"], "changed": c["changed"],
                          "unchanged": c["unchanged"]} for tid, c in sorted(counts.items(), key=lambda x: -x[1]["removed"])],
-            "measures": [shown(n) for n in old],
+            "measures": [_moved(old[n], new[n]) for n in old],
             "measures_not_checked": max(0, len(names) - MAX_MEASURES)}
+
+
+def _moved(old: dict, new: dict) -> dict:
+    """One metric or rule before and after."""
+    was, now = old["groups"], new["groups"]
+    changed = sum(was.get(g) != now.get(g) for g in was.keys() | now.keys())
+    return {**{k: v for k, v in old.items() if k != "groups"}, "after": new["before"], "problem": new["problem"],
+            "groups_changed": changed, "moved": old["before"] != new["before"] or changed > 0}
+
+
+# --------------------------------------------------------------------------- a file that is not there yet
+def with_file(engine: Engine, ws: str, name: str, data: bytes, user_id: str, max_rows: int) -> dict:
+    """What uploading this file would change. It is loaded for real, measured, and taken back."""
+    digest = hashlib.sha256(data).hexdigest()
+    fmt = detect_format(name) or ""
+    out: dict = {"measured": False, "note": None, "filename": name, "replaces": None, "tables": [], "warnings": []}
+    with engine.connect() as conn:
+        same, replaced = earlier_file(conn, ws, name, digest)
+    if same:
+        return {**out, "note": f"{same.filename} already holds exactly this content, so uploading it changes nothing"}
+    extraction = extract(fmt, data, name, max_rows)
+    out |= {"replaces": {"filename": replaced.filename, "created_at": replaced.created_at} if replaced else None,
+            "warnings": [*extraction.warnings, *([extraction.needs_review] if extraction.needs_review else [])]}
+    columns = sum(len(t.columns) for t in extraction.tables)
+    if columns > MAX_COLUMNS:  # each one is profiled, even in a file with no rows
+        return {**out, "note": f"This file has {columns:,} columns, too many to try out here"}
+    values = sum(len(t.rows) * len(t.columns) for t in extraction.tables)
+    with engine.connect() as conn:
+        # Loading it takes back what the earlier version says, which is as much work as deleting that version.
+        taken = conn.execute(sa.select(sa.func.count()).select_from(T.assertions).where(
+            T.assertions.c.workspace_id == ws, T.assertions.c.file_id == replaced.id)).scalar_one() if replaced else 0
+        small = values + taken <= MAX_VALUES
+        profiles = [_profiles(t) for t in extraction.tables] if small else []
+        plans = plan_tables(conn, ws, extraction, profiles) if small else []
+        before = {d.source_part or d.name: {c["name"] for c in d.columns} for d in conn.execute(sa.select(
+            T.datasets).where(T.datasets.c.file_id == replaced.id, T.datasets.c.kind == "table"))} if replaced else {}
+    for n, t in enumerate(extraction.tables):
+        had = before.get(t.part or t.name)
+        out["tables"].append({"name": t.name, "type": plans[n].type_name if small else None, "rows": len(t.rows),
+                              "columns_added": [c for c in t.columns if had is not None and c not in had],
+                              "columns_missing": sorted((had or set()) - set(t.columns))})
+    gone = [p for p in before if p not in {t.part or t.name for t in extraction.tables}]
+    if gone:
+        out["warnings"].append(f"The earlier version also had the table {', '.join(sorted(gone))}")
+    if not small:
+        both = f" and the version it replaces holds {taken:,}" if taken else ""
+        return {**out, "note": f"This file holds {values:,} values{both}, too many to try out here"}
+    fid = T.new_id("fil")
+    with _taken_back(engine) as conn:
+        now, tried = T.now(), conn.begin_nested()
+        conn.execute(T.files.insert().values(
+            id=fid, workspace_id=ws, filename=name, format=fmt, content_type="", size_bytes=len(data), declared_sha256=digest,
+            sha256=digest, storage_key="", uploaded_by=user_id, supersedes=replaced.id if replaced else None, summary={},
+            status="QUEUED", created_at=now, updated_at=now))
+        row = conn.execute(sa.select(T.files).where(T.files.c.id == fid)).one()
+        ids = write_extraction(conn, ws, "preview", row, extraction, profiles, plans).touched
+        types = G._type_map(conn, ws)
+        after, links_after = _objects(conn, ids), _links(conn, ws)
+        names = _touched_measures(conn, ws, {tid for tid, *_ in after.values()})
+        new = {n: _value(conn, ws, n) for n in names[:MAX_MEASURES]}
+        tried.rollback()  # the same view of the data, without the file
+        was, links_before = _objects(conn, ids), _links(conn, ws)
+        old = {n: _value(conn, ws, n) for n in new}
+    counts: dict[str, Counter] = defaultdict(Counter)
+    for oid, (tid, active, props) in after.items():
+        had_it = oid in was and was[oid][1]
+        if active or had_it:
+            counts[tid]["new" if not had_it else "removed" if not active else "unchanged" if was[oid][2] == props else "changed"] += 1
+    return {**out, "measured": True, "links_added": len(links_after - links_before), "links_removed": len(links_before - links_after),
+            "objects": [{"type": types[tid]["name"], **{k: c[k] for k in ("new", "changed", "removed", "unchanged")}}
+                        for tid, c in sorted(counts.items(), key=lambda x: (-x[1].total(), types[x[0]]["name"]))],
+            "measures": [_moved(old[n], new[n]) for n in new], "measures_not_checked": max(0, len(names) - MAX_MEASURES)}
+
+
+def _objects(conn: Connection, ids: Iterable[str]) -> dict[str, tuple[str, bool, dict]]:
+    """Type, whether it is in the graph, and properties of each object."""
+    o, wanted, out = T.objects.c, sorted(ids), {}
+    for i in range(0, len(wanted), 500):
+        for r in conn.execute(sa.select(o.id, o.object_type_id, o.status, o.properties).where(o.id.in_(wanted[i:i + 500]))):
+            out[r.id] = (r.object_type_id, r.status == "active", r.properties)
+    return out
+
+
+def _links(conn: Connection, ws: str) -> set[str]:
+    lk = T.links.c
+    return set(conn.execute(sa.select(lk.id).where(lk.workspace_id == ws, lk.status == "active")).scalars())
 
 
 def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str]:

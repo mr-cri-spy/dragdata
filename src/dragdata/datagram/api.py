@@ -28,10 +28,10 @@ from . import valid_time as V
 from .ai import ask_question, provider_status
 from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_verify, hash_password,
                    require_csrf, require_role, token_digest, user_from_request, verify_password)
-from .extract import FORMATS, detect_format
+from .extract import FORMATS, ExtractionError, detect_format
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
-from .pipeline import ACTIVE_STATES, TERMINAL, emit, jsonable, recompute_objects, remove_file
+from .pipeline import ACTIVE_STATES, TERMINAL, earlier_file, emit, jsonable, recompute_objects, remove_file
 from .renames import RenameError, only_feeder, rename_property, why_not
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
@@ -40,6 +40,10 @@ from .visibility import limit as limit_property
 from .visibility import renamed as rename_limit
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+
+
+def _safe_name(filename: str) -> str:
+    return SAFE_NAME.sub("_", filename.replace("\\", "/").split("/")[-1]).strip() or "file"
 
 
 class ChatMessage(BaseModel):
@@ -477,7 +481,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None), T.files.c.duplicate_of.is_(None),
                 T.files.c.status.notin_(["FAILED", "CANCELLED", "CREATED"]))).scalar()
             for f in body.files:
-                name = SAFE_NAME.sub("_", f.filename.replace("\\", "/").split("/")[-1]).strip() or "file"
+                name = _safe_name(f.filename)
                 fmt = detect_format(name)
                 fid = T.new_id("fil")
                 base = {"client_name": f.filename, "file_id": fid, "filename": name}
@@ -495,14 +499,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 if used + f.size > settings.workspace_quota_bytes:
                     out.append({**base, "status": "REJECTED", "error": "Workspace storage quota would be exceeded"})
                     continue
-                dup = conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(
-                    T.files.c.workspace_id == ws, T.files.c.sha256 == f.sha256, T.files.c.deleted_at.is_(None),
-                    T.files.c.status.notin_(["FAILED", "CANCELLED", "CREATED", "UPLOADED", "DUPLICATE",
-                                               "SUPERSEDED"]))).first()  # going back to an earlier version is a change
-                prev_same_name = conn.execute(sa.select(T.files.c.id).where(
-                    T.files.c.workspace_id == ws, T.files.c.filename == name, T.files.c.deleted_at.is_(None),
-                    T.files.c.duplicate_of.is_(None), T.files.c.status.in_(
-                        ["COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW"])).order_by(T.files.c.created_at.desc())).scalar()
+                dup, replaced = earlier_file(conn, ws, name, f.sha256)
                 key = f"ws/{ws}/files/{fid}/{name}"
                 values = dict(id=fid, workspace_id=ws, batch_id=body.batch_id, filename=name, format=fmt,
                               content_type=f.content_type[:120], size_bytes=f.size, declared_sha256=f.sha256,
@@ -518,8 +515,8 @@ def build_router(rt: Runtime) -> APIRouter:
                     out.append({**base, "status": "DUPLICATE", "duplicate_of": dup.id,
                                 "message": f"Identical content already uploaded as {dup.filename}"})
                     continue
-                if prev_same_name and prev_same_name != fid:
-                    values["supersedes"] = prev_same_name
+                if replaced:
+                    values["supersedes"] = replaced.id
                 conn.execute(T.files.insert().values(**values, status="CREATED"))
                 signed = store.presign_put(key, f.content_type)
                 used += f.size
@@ -533,6 +530,35 @@ def build_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "upload.authorised", body.batch_id,
                   {"files": [(o["filename"], o["status"]) for o in out]})
         return {"items": out}
+
+    @router.post("/workspaces/{ws}/uploads/preview")
+    async def preview_upload(ws: str, request: Request, filename: str = Query(max_length=300),
+                             user: dict = Depends(current_user)) -> dict:
+        """What uploading the file in the request body would change. Nothing is stored."""
+        def allowed() -> None:
+            with engine.connect() as conn:
+                ws_guard(conn, ws, user, "editor")
+        await run_in_threadpool(allowed)
+        name = _safe_name(filename)
+        if detect_format(name) is None:
+            raise HTTPException(422, "Unsupported file type")
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf += chunk
+            if len(buf) > impact.MAX_BYTES:
+                raise HTTPException(413, f"A preview takes files up to {impact.MAX_BYTES // (1024 * 1024)} MB. "
+                                         "You can still upload this one")
+        if not buf:
+            raise HTTPException(422, "The file is empty")
+        try:
+            seen = await run_in_threadpool(impact.with_file, engine, ws, name, bytes(buf), user["id"], settings.max_rows_per_file)
+        except impact.Busy as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ExtractionError as exc:
+            raise HTTPException(422, exc.message) from exc
+        await run_in_threadpool(allowed)  # again: they may have lost the role, or the sight of a property, meanwhile
+        await run_in_threadpool(guard(engine), request)
+        return jsonable(seen)
 
     def _file(conn, ws: str, fid: str):
         f = conn.execute(sa.select(T.files).where(T.files.c.id == fid, T.files.c.workspace_id == ws,

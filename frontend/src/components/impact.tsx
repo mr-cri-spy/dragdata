@@ -1,7 +1,8 @@
 import { Link, useParams } from "react-router-dom";
-import { ArrowRight, Trash2 } from "lucide-react";
-import { del } from "../api";
-import { num, show } from "../format";
+import { useEffect, useState } from "react";
+import { ArrowRight, Trash2, UploadCloud } from "lucide-react";
+import { del, postFile } from "../api";
+import { num, show, stamp } from "../format";
 import { Async, Badge, Empty, Modal, useAction, useApi } from "./ui";
 
 // ------------------------------------------------------------------ before a file is deleted
@@ -18,19 +19,12 @@ function value(v: number | string | null, percent: boolean) {
   return percent ? `${num(Math.round(n * 10000) / 100)}%` : num(n);
 }
 
-function Changes({ d }: { d: FileImpact }) {
-  if (!d.measured) return <p className="small">{d.note}.</p>;
+/** The metrics and rules that move, and how many do not. */
+function Measures({ d }: { d: { measures: Moved[]; measures_not_checked: number } }) {
   const moved = d.measures.filter((m) => m.moved || m.problem);
   const still = d.measures.length - moved.length;
   return (
     <>
-      {d.objects.length === 0 ? <p className="small">No object in the graph comes from this file.</p> : (
-        <div className="table-wrap"><table className="data">
-          <thead><tr><th>Objects</th><th className="num">Removed</th><th className="num">Changed</th><th className="num">Not affected</th></tr></thead>
-          <tbody>{d.objects.map((o) => <tr key={o.type}><td style={{ fontWeight: 500 }}>{o.type}</td><td className="num">{num(o.removed)}</td><td className="num">{num(o.changed)}</td><td className="num">{num(o.unchanged)}</td></tr>)}</tbody>
-        </table></div>
-      )}
-      {d.links_removed > 0 && <p className="small">{num(d.links_removed)} {d.links_removed === 1 ? "link goes" : "links go"} away.</p>}
       {moved.length > 0 && (
         <div className="table-wrap"><table className="data" data-testid="moved">
           <thead><tr><th>Metric or rule</th><th className="num">Now</th><th className="num">After</th></tr></thead>
@@ -46,6 +40,74 @@ function Changes({ d }: { d: FileImpact }) {
       {still > 0 && <p className="small muted">{moved.length ? `${still} other ${still === 1 ? "metric or rule keeps its" : "metrics and rules keep their"} value.` : "No metric or rule changes its value."}</p>}
       {d.measures_not_checked > 0 && <p className="small muted">{d.measures_not_checked} more use this data and were not worked out.</p>}
     </>
+  );
+}
+
+function Changes({ d }: { d: FileImpact }) {
+  if (!d.measured) return <p className="small">{d.note}.</p>;
+  return (
+    <>
+      {d.objects.length === 0 ? <p className="small">No object in the graph comes from this file.</p> : (
+        <div className="table-wrap"><table className="data">
+          <thead><tr><th>Objects</th><th className="num">Removed</th><th className="num">Changed</th><th className="num">Not affected</th></tr></thead>
+          <tbody>{d.objects.map((o) => <tr key={o.type}><td style={{ fontWeight: 500 }}>{o.type}</td><td className="num">{num(o.removed)}</td><td className="num">{num(o.changed)}</td><td className="num">{num(o.unchanged)}</td></tr>)}</tbody>
+        </table></div>
+      )}
+      {d.links_removed > 0 && <p className="small">{num(d.links_removed)} {d.links_removed === 1 ? "link goes" : "links go"} away.</p>}
+      <Measures d={d} />
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ before a file is uploaded
+interface UploadImpact {
+  measured: boolean; note: string | null; filename: string; warnings: string[];
+  replaces: { filename: string; created_at: string } | null;
+  tables: { name: string; type: string | null; rows: number; columns_added: string[]; columns_missing: string[] }[];
+  objects?: { type: string; new: number; changed: number; removed: number; unchanged: number }[];
+  links_added?: number; links_removed?: number; measures?: Moved[]; measures_not_checked?: number;
+}
+
+/** Shows what a file would do, worked out by loading it and taking it back, before the person uploads it. */
+export function PreviewUpload({ file, onClose, onUpload }: { file: File; onClose: () => void; onUpload: () => void }) {
+  const { ws = "" } = useParams();
+  const [d, setD] = useState<UploadImpact | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    postFile<UploadImpact>(`/workspaces/${ws}/uploads/preview?filename=${encodeURIComponent(file.name)}`, file)
+      .then((x) => current && setD(x), (e: Error) => current && setError(e.message));
+    return () => { current = false; };
+  }, [ws, file]);
+  return (
+    <Modal title={`What ${file.name} would change`} onClose={onClose} footer={<>
+      <button className="btn" onClick={onClose}>Do not upload</button>
+      <button className="btn primary" disabled={!d && !error} onClick={() => { onClose(); onUpload(); }}><UploadCloud size={13} /> Upload it</button>
+    </>}>
+      {error && <p className="small" role="alert" style={{ color: "var(--bad)" }}>{error}</p>}
+      {!d && !error && <p className="small muted" role="status">Trying the file out. Nothing is stored.</p>}
+      {d && <div className="stack" data-testid="preview">
+        {d.replaces ? <p className="small">It replaces the version from {stamp(d.replaces.created_at)}. What only that version says goes away.</p>
+          : d.tables.length > 0 && <p className="small">No file here has this name, so it adds to what is there.</p>}
+        {d.tables.map((t) => (t.columns_missing.length > 0 || t.columns_added.length > 0) && (
+          <div key={t.name} className="note-box small">
+            {d.tables.length > 1 && <div><strong>{t.name}</strong></div>}
+            {t.columns_missing.length > 0 && <div><strong>Columns that are gone:</strong> {t.columns_missing.join(", ")}</div>}
+            {t.columns_added.length > 0 && <div><strong>New columns:</strong> {t.columns_added.join(", ")}</div>}
+          </div>
+        ))}
+        {d.warnings.map((w) => <p key={w} className="small muted">{w}</p>)}
+        {d.note && <p className="small">{d.note}.</p>}
+        {d.objects && d.objects.length > 0 && (
+          <div className="table-wrap"><table className="data">
+            <thead><tr><th>Objects</th><th className="num">New</th><th className="num">Changed</th><th className="num">Removed</th><th className="num">Same</th></tr></thead>
+            <tbody>{d.objects.map((o) => <tr key={o.type}><td style={{ fontWeight: 500 }}>{o.type}</td><td className="num">{num(o.new)}</td><td className="num">{num(o.changed)}</td><td className="num">{num(o.removed)}</td><td className="num">{num(o.unchanged)}</td></tr>)}</tbody>
+          </table></div>
+        )}
+        {d.measured && <p className="small">{num(d.links_added ?? 0)} new links, and {num(d.links_removed ?? 0)} removed.</p>}
+        {d.measures && <Measures d={{ measures: d.measures, measures_not_checked: d.measures_not_checked ?? 0 }} />}
+      </div>}
+    </Modal>
   );
 }
 

@@ -15,6 +15,7 @@ import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
@@ -545,6 +546,17 @@ def ingest_document(w: GraphWriter, extraction: Extraction, file_row) -> str:
 # Property recomputation, conflicts and duplicate suggestions
 # ---------------------------------------------------------------------------
 
+def earlier_file(conn: Connection, ws: str, name: str, sha256: str) -> tuple[sa.Row | None, sa.Row | None]:
+    """The file that already holds this exact content, and the file of the same name that a new one replaces."""
+    f = T.files.c
+    here = sa.select(f.id, f.filename, f.created_at).where(f.workspace_id == ws, f.deleted_at.is_(None))
+    same = conn.execute(here.where(f.sha256 == sha256, f.status.notin_(
+        ["FAILED", "CANCELLED", "CREATED", "UPLOADED", "DUPLICATE", "SUPERSEDED"]))).first()  # going back to an earlier version is a change
+    replaced = conn.execute(here.where(f.filename == name, f.duplicate_of.is_(None), f.status.in_(
+        ["COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW"])).order_by(f.created_at.desc())).first()
+    return same, replaced
+
+
 def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
     """Stop a file from supporting the graph: it was replaced, deleted or is being read again.
 
@@ -787,6 +799,99 @@ def _profiles(table: Table) -> dict[str, dict]:
     return {c: profile_column(c, [r.get(c) for r in table.rows]) for c in table.columns}
 
 
+def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: list[dict[str, dict]]) -> list[TablePlan]:
+    """How each table maps to the ontology, knowing the types that exist and those of the tables before it."""
+    concepts = _existing_concepts(conn, ws)
+    plans = []
+    for t, prof in zip(extraction.tables, profiles):
+        plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows)
+        concepts.add(plan.concept)
+        concepts.update(plan.link_concepts())
+        plans.append(plan)
+    return plans
+
+
+def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extraction: Extraction,
+                     profiles: list[dict[str, dict]], plans: list[TablePlan]) -> GraphWriter:
+    """Put what was read from a file into the graph. The load job keeps the result, and a preview takes it back."""
+    fid = file_row.id
+    # Reprocessing replaces this file's own evidence; identities are deterministic. An older version
+    # of the same file steps back first, so that only what the new one still says stays in the graph.
+    withdrawn = withdraw_file(conn, ws, fid)
+    if file_row.supersedes:
+        withdrawn |= withdraw_file(conn, ws, file_row.supersedes)
+        conn.execute(T.files.update().where(T.files.c.id == file_row.supersedes).values(status="SUPERSEDED"))
+    conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
+    conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
+    conn.execute(T.records.delete().where(T.records.c.file_id == fid))
+    old_ds = conn.execute(sa.select(T.datasets).where(T.datasets.c.file_id == fid)).mappings().all()
+    old_by_part = {d["source_part"] or d["name"]: d for d in old_ds}
+    w = GraphWriter(conn, ws, job_id, fid, file_row.filename)
+    dataset_ids = []
+    for t, prof, plan in zip(extraction.tables, profiles, plans):
+        cols = list(prof.values())
+        quality = quality_findings(cols, plan.key_column, len(t.rows), history=plan.period is not None)
+        if t.notes:
+            quality += [{"severity": "info", "column": None, "code": "EXTRACTION_NOTE", "message": n}
+                        for n in t.notes]
+        prev = old_by_part.get(t.part or t.name)
+        ds_name = t.name if not file_row.dataset_name else (
+            file_row.dataset_name if len(extraction.tables) == 1 else f"{file_row.dataset_name} / {t.part or t.name}")
+        column_meta = [{"name": c, "type": prof[c]["type"]} for c in t.columns]
+        if prev:
+            ds_id = prev["id"]
+            version = prev["schema_version"] + (1 if prev["columns"] != column_meta else 0)
+            conn.execute(T.datasets.update().where(T.datasets.c.id == ds_id).values(
+                name=ds_name, row_count=len(t.rows), columns=column_meta, profile=jsonable(prof),
+                quality=jsonable(quality), schema_version=version, updated_at=T.now()))
+            conn.execute(T.mappings.delete().where(T.mappings.c.dataset_id == ds_id))
+        else:
+            ds_id = T.new_id("ds")
+            version = 1
+            conn.execute(T.datasets.insert().values(
+                id=ds_id, workspace_id=ws, name=ds_name, kind="table", file_id=fid, source_part=t.part or t.name,
+                row_count=len(t.rows), columns=column_meta, profile=jsonable(prof),
+                quality=jsonable(quality), schema_version=1, created_at=T.now(), updated_at=T.now()))
+        if not prev or version != prev["schema_version"]:
+            conn.execute(T.schema_versions.insert().values(
+                id=T.new_id("sv"), workspace_id=ws, dataset_id=ds_id, version=version, columns=column_meta,
+                file_id=fid, created_at=T.now()))
+        dataset_ids.append(ds_id)
+        ingest_table(w, t, prof, plan, ds_id)
+    doc_oid = None
+    if extraction.blocks or file_row.format in ("pdf", "docx", "txt", "md"):
+        doc_oid = ingest_document(w, extraction, file_row)
+        if not extraction.tables:
+            prev = old_by_part.get("document")
+            if prev is None:
+                conn.execute(T.datasets.insert().values(
+                    id=T.new_id("ds"), workspace_id=ws, name=file_row.filename, kind="document", file_id=fid,
+                    source_part="document", object_type_id=type_id_for(ws, DOCUMENT_CONCEPT),
+                    row_count=len(extraction.blocks), columns=[], profile={}, quality=[],
+                    schema_version=1, created_at=T.now(), updated_at=T.now()))
+    w.touched |= withdrawn
+    # New identities may be mentioned in documents uploaded earlier.
+    if w.created and not doc_oid:
+        keys, titles = mention_index(conn, ws, only_ids=w.created)
+        if keys or titles:
+            blocks = conn.execute(sa.select(T.doc_blocks.c.object_id, T.doc_blocks.c.file_id,
+                                            T.doc_blocks.c.location, T.doc_blocks.c.text)
+                                  .where(T.doc_blocks.c.workspace_id == ws).limit(20000)).all()
+            n = link_mentions(conn, ws, [(b.object_id, b.file_id, b.location, b.text) for b in blocks],
+                              keys, titles, job_id)
+            w.stats["mentions_linked"] += n
+            w.stats["links_created"] += n
+    merged = set(conn.execute(sa.select(T.objects.c.id).where(
+        T.objects.c.workspace_id == ws, T.objects.c.merged_into.is_not(None))).scalars())
+    w.touched = {_resolve_owner_object(conn, ws, o) if o in merged else o for o in w.touched}
+    rstats = recompute_objects(conn, ws, w.touched, job_id, f"ingested {file_row.filename}", withdrawn)
+    w.stats["objects_updated"] = max(rstats["objects_updated"] - w.stats["objects_created"] - w.stats["stubs_created"], 0)
+    w.stats["conflicts"] = rstats["conflicts"]
+    w.stats["objects_retired"] = rstats["objects_retired"]
+    w.stats["objects_touched"] = len(w.touched)
+    return w
+
+
 def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes: int, max_rows: int) -> str:
     with engine.connect() as conn:
         job = conn.execute(sa.select(T.jobs).where(T.jobs.c.id == job_id)).first()
@@ -814,13 +919,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
 
         emit(engine, ws, job_id, fid, "SCHEMA_DISCOVERY", "Discovering keys, types and relationships")
         with engine.connect() as conn:
-            concepts = _existing_concepts(conn, ws)
-        plans = []
-        for t, prof in zip(extraction.tables, profiles):
-            plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows)
-            concepts.add(plan.concept)
-            concepts.update(plan.link_concepts())
-            plans.append(plan)
+            plans = plan_tables(conn, ws, extraction, profiles)
         emit(engine, ws, job_id, fid, "SCHEMA_DISCOVERY", "Ontology proposal ready", {"proposals": [
             {"table": t.name, "object_type": p.type_name, "key": p.key_column, "title": p.title_column,
              "links": [pascal(c) for c in p.link_concepts()], "rationale": p.rationale}
@@ -833,80 +932,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
         _check_cancel(engine, job_id)
         emit(engine, ws, job_id, fid, "GRAPH_UPDATING", "Writing objects, links and evidence")
         with engine.begin() as conn:
-            # Reprocessing replaces this file's own evidence; identities are deterministic. An older version
-            # of the same file steps back first, so that only what the new one still says stays in the graph.
-            withdrawn = withdraw_file(conn, ws, fid)
-            if file_row.supersedes:
-                withdrawn |= withdraw_file(conn, ws, file_row.supersedes)
-                conn.execute(T.files.update().where(T.files.c.id == file_row.supersedes).values(status="SUPERSEDED"))
-            conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
-            conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
-            conn.execute(T.records.delete().where(T.records.c.file_id == fid))
-            old_ds = conn.execute(sa.select(T.datasets).where(T.datasets.c.file_id == fid)).mappings().all()
-            old_by_part = {d["source_part"] or d["name"]: d for d in old_ds}
-            w = GraphWriter(conn, ws, job_id, fid, file_row.filename)
-            dataset_ids = []
-            for t, prof, plan in zip(extraction.tables, profiles, plans):
-                cols = list(prof.values())
-                quality = quality_findings(cols, plan.key_column, len(t.rows), history=plan.period is not None)
-                if t.notes:
-                    quality += [{"severity": "info", "column": None, "code": "EXTRACTION_NOTE", "message": n}
-                                for n in t.notes]
-                prev = old_by_part.get(t.part or t.name)
-                ds_name = t.name if not file_row.dataset_name else (
-                    file_row.dataset_name if len(extraction.tables) == 1 else f"{file_row.dataset_name} / {t.part or t.name}")
-                column_meta = [{"name": c, "type": prof[c]["type"]} for c in t.columns]
-                if prev:
-                    ds_id = prev["id"]
-                    version = prev["schema_version"] + (1 if prev["columns"] != column_meta else 0)
-                    conn.execute(T.datasets.update().where(T.datasets.c.id == ds_id).values(
-                        name=ds_name, row_count=len(t.rows), columns=column_meta, profile=jsonable(prof),
-                        quality=jsonable(quality), schema_version=version, updated_at=T.now()))
-                    conn.execute(T.mappings.delete().where(T.mappings.c.dataset_id == ds_id))
-                else:
-                    ds_id = T.new_id("ds")
-                    version = 1
-                    conn.execute(T.datasets.insert().values(
-                        id=ds_id, workspace_id=ws, name=ds_name, kind="table", file_id=fid, source_part=t.part or t.name,
-                        row_count=len(t.rows), columns=column_meta, profile=jsonable(prof),
-                        quality=jsonable(quality), schema_version=1, created_at=T.now(), updated_at=T.now()))
-                if not prev or version != prev["schema_version"]:
-                    conn.execute(T.schema_versions.insert().values(
-                        id=T.new_id("sv"), workspace_id=ws, dataset_id=ds_id, version=version, columns=column_meta,
-                        file_id=fid, created_at=T.now()))
-                dataset_ids.append(ds_id)
-                ingest_table(w, t, prof, plan, ds_id)
-            doc_oid = None
-            if extraction.blocks or file_row.format in ("pdf", "docx", "txt", "md"):
-                doc_oid = ingest_document(w, extraction, file_row)
-                if not extraction.tables:
-                    prev = old_by_part.get("document")
-                    if prev is None:
-                        conn.execute(T.datasets.insert().values(
-                            id=T.new_id("ds"), workspace_id=ws, name=file_row.filename, kind="document", file_id=fid,
-                            source_part="document", object_type_id=type_id_for(ws, DOCUMENT_CONCEPT),
-                            row_count=len(extraction.blocks), columns=[], profile={}, quality=[],
-                            schema_version=1, created_at=T.now(), updated_at=T.now()))
-            w.touched |= withdrawn
-            # New identities may be mentioned in documents uploaded earlier.
-            if w.created and not doc_oid:
-                keys, titles = mention_index(conn, ws, only_ids=w.created)
-                if keys or titles:
-                    blocks = conn.execute(sa.select(T.doc_blocks.c.object_id, T.doc_blocks.c.file_id,
-                                                    T.doc_blocks.c.location, T.doc_blocks.c.text)
-                                          .where(T.doc_blocks.c.workspace_id == ws).limit(20000)).all()
-                    n = link_mentions(conn, ws, [(b.object_id, b.file_id, b.location, b.text) for b in blocks],
-                                      keys, titles, job_id)
-                    w.stats["mentions_linked"] += n
-                    w.stats["links_created"] += n
-            merged = set(conn.execute(sa.select(T.objects.c.id).where(
-                T.objects.c.workspace_id == ws, T.objects.c.merged_into.is_not(None))).scalars())
-            w.touched = {_resolve_owner_object(conn, ws, o) if o in merged else o for o in w.touched}
-            rstats = recompute_objects(conn, ws, w.touched, job_id, f"ingested {file_row.filename}", withdrawn)
-            w.stats["objects_updated"] = max(rstats["objects_updated"] - w.stats["objects_created"] - w.stats["stubs_created"], 0)
-            w.stats["conflicts"] = rstats["conflicts"]
-            w.stats["objects_retired"] = rstats["objects_retired"]
-            w.stats["objects_touched"] = len(w.touched)
+            w = write_extraction(conn, ws, job_id, file_row, extraction, profiles, plans)
         _check_cancel(engine, job_id)
 
         emit(engine, ws, job_id, fid, "VALIDATING", "Validating graph integrity and flagging duplicates")

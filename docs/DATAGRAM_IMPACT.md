@@ -23,6 +23,28 @@ the preview and the delete cannot follow different rules.
 | Fresh | The numbers are true when the dialog opens. A file loaded before the owner confirms can change them |
 | Failed | If the preview fails, the delete button stays off until a retry works |
 
+## Before a file is uploaded
+
+**Uploads, Preview a file** shows what a file would do, and stores nothing until you choose **Upload it**:
+
+- whether it replaces an earlier version (the same file name), and which columns are gone or new;
+- how many objects of each type are new, changed, removed or the same, and how many links come and go;
+- each metric and rule that would move, with its value now and after.
+
+It works like the delete preview. The file is loaded by the same function as a real upload
+(`pipeline.write_extraction`), measured, and taken back.
+
+| Rule | How it works |
+|---|---|
+| Who | Editors and owners. An editor from whom a property is hidden is refused, because "same" or "changed" would give hidden values away |
+| Large files | Up to 5 MB. If the file and the version it replaces hold more than 60,000 values, only its columns are compared. A file with more than 500 columns is not looked at |
+| Changes by others | The preview compares two views of the same moment. If someone uploads the same file name before you do, your upload replaces theirs |
+| Same content | A file that is already here changes nothing, and the preview says so |
+| Other work | As with a delete, it gives up after one second if a load is changing the same objects |
+
+It does not count possible duplicates, which are looked for after a load. The call is
+`POST /api/dg/workspaces/{ws}/uploads/preview?filename=...` with the file as the body.
+
 ## What uses a type or a property
 
 **Ontology, What uses this** lists for each property of an object type:
@@ -42,8 +64,8 @@ for the same file). The index is added when the app starts.
 
 ## Not covered
 
-- What a changed file would do, before it is uploaded.
+- What a scheduled pull would do. A pull that loses columns or half its rows waits for a person instead.
 - CashFlow records. Deleting a file does not remove them.
 - Exports, webhooks and saved links outside DataGram.
 
-Code: `src/dragdata/datagram/impact.py`. Tests: `tests/datagram/test_impact.py`.
+Code: `src/dragdata/datagram/impact.py`. Tests: `tests/datagram/test_impact.py` and `test_upload_preview.py`.
