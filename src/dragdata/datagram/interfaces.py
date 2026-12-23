@@ -4,10 +4,14 @@ A ``Party`` interface can have a name, a phone and a city, and say which propert
 of Supplier holds each one. Search, metrics, rules, the ask box and agents can then use Party
 instead of naming every type. An interface stores no values. It only says where to read them, so
 every number still leads to the same objects and source rows, and hidden properties stay hidden.
+
+An interface can extend others. ``Buyer`` over ``Party`` has every property of Party and its own, and
+Party covers every type that Buyer covers. Only what a person wrote is stored; ``_resolve`` adds the rest.
 """
 from __future__ import annotations
 
 import re
+from graphlib import CycleError, TopologicalSorter
 from typing import Any, Literal
 
 import sqlalchemy as sa
@@ -39,64 +43,171 @@ class Implementation(_Strict):
 class InterfaceDefinition(_Strict):
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9]{1,59}$")
     description: str = Field(default="", max_length=1000)
-    properties: list[InterfaceProperty] = Field(min_length=1, max_length=30)
-    implementations: list[Implementation] = Field(min_length=1, max_length=50)
+    extends: list[str] = Field(default_factory=list, max_length=5)  # ids of other interfaces
+    properties: list[InterfaceProperty] = Field(max_length=30)
+    implementations: list[Implementation] = Field(max_length=50)  # none, when others that extend it cover the types
 
     @model_validator(mode="after")
     def _shape(self) -> InterfaceDefinition:
         names = {p.name for p in self.properties}
+        if not names and not self.extends:
+            raise ValueError("Add at least one property")
         if len({n.casefold() for n in names}) != len(self.properties):
             raise ValueError("Two properties have the same name")
         if len({i.object_type_id for i in self.implementations}) != len(self.implementations):
             raise ValueError("An object type is listed twice")
         for i in self.implementations:
-            if extra := set(i.properties) - names:
+            if (extra := set(i.properties) - names) and not self.extends:  # else checked with the inherited ones
                 raise ValueError(f"{sorted(extra)[0]!r} is not a property of this interface")
-        for p in self.properties:
-            if not any(p.name in i.properties for i in self.implementations):
-                raise ValueError(f"No object type provides {p.name!r}")
         return self
 
 
-def _problem(d: InterfaceDefinition, types: dict[str, dict]) -> str | None:
+def _problem(shape: dict, types: dict[str, dict]) -> str | None:
     """Why the interface cannot be used as written, for example after a property was renamed."""
-    for i in d.implementations:
-        t = types.get(i.object_type_id)
+    if shape["clash"]:
+        why, tid = shape["clash"]
+        return why.replace("{type}", types[tid]["name"] if tid in types else "An object type")
+    if not shape["implementations"]:
+        return "It needs at least one object type"
+    for i in shape["implementations"]:
+        t = types.get(i["object_type_id"])
         if t is None or t["status"] == "rejected":
             return f"{t['name'] if t else 'An object type'} is no longer in the ontology"
         kinds = {p["name"]: p.get("type") for p in t["properties"]}
-        for p in d.properties:
-            mine = i.properties.get(p.name)
+        for p in shape["properties"]:
+            mine = i["properties"].get(p["name"])
             if mine is None:
-                if p.required:
-                    return f"{t['name']} does not say which property is its {p.name}"
+                if p["required"]:
+                    return f"{t['name']} does not say which property is its {p['name']}"
             elif mine not in kinds:
                 return f"{t['name']} has no property {mine}"
-            elif kinds[mine] not in _FITS.get(p.type, {kinds[mine]}):
-                return f"{p.name} is a {p.type}, but {mine} of {t['name']} is a {kinds[mine]}"
+            elif kinds[mine] not in _FITS.get(p["type"], {kinds[mine]}):
+                return f"{p['name']} is a {p['type']}, but {mine} of {t['name']} is a {kinds[mine]}"
     return None
+
+
+# --------------------------------------------------------------------------- interfaces that extend others
+def _above(rows: dict[str, dict], clash: dict[str, tuple[str, str]]) -> tuple[dict[str, list[str]], list[str]]:
+    """The interfaces each one extends, without circles, and an order that puts those before it."""
+    ups: dict[str, list[str]] = {}
+    for iid, d in rows.items():
+        listed = dict.fromkeys(d.get("extends", []))
+        ups[iid] = [up for up in listed if up in rows]
+        if len(ups[iid]) < len(listed):
+            clash[iid] = ("An interface it extends was deleted", "")
+    try:
+        return ups, list(TopologicalSorter(ups).static_order())
+    except CycleError:
+        pass
+
+    def reaches(start: str, goal: str) -> bool:
+        seen, todo = {start}, [start]
+        while todo:
+            if (x := todo.pop()) == goal:
+                return True
+            todo += [up for up in ups[x] if up not in seen]
+            seen.update(ups[x])
+        return False
+
+    circular = {(iid, up) for iid in rows for up in ups[iid] if reaches(up, iid)}
+    for iid, up in sorted(circular):
+        clash.setdefault(iid, (f"{rows[iid]['name']} and {rows[up]['name']} extend each other", ""))
+    ups = {iid: [up for up in above if (iid, up) not in circular] for iid, above in ups.items()}
+    return ups, list(TopologicalSorter(ups).static_order())
+
+
+def _resolve(rows: dict[str, dict]) -> dict[str, dict]:
+    """Each interface with what it inherits: properties from those it extends, types from those that extend it.
+
+    ``clash`` says why the parts do not fit together, and about which type. Each interface is worked out
+    once, from the finished ones next to it, however many ways lead to it."""
+    clash: dict[str, tuple[str, str]] = {}
+    ups, order = _above(rows, clash)
+    properties: dict[str, dict[str, dict]] = {}
+    for iid in order:
+        found: dict[str, dict] = {}
+        taken: dict[str, dict] = {}  # the same, by name without capitals
+        for up in ups[iid]:
+            for p in properties[up].values():
+                p = {**p, "source": p.get("source") or rows[up]["name"]}
+                have = taken.setdefault(p["name"].casefold(), p)
+                if have["name"] != p["name"]:
+                    clash.setdefault(iid, (f"{have['name']} from {have['source']} and {p['name']} from {p['source']} "
+                                           "differ only in capital letters", ""))
+                elif have["type"] != p["type"]:
+                    clash.setdefault(iid, (f"{p['name']} is a {have['type']} in {have['source']} and a {p['type']} in {rows[up]['name']}", ""))
+                have["required"] = have["required"] or p["required"]
+                found.setdefault(p["name"], have)
+        for p in rows[iid]["properties"]:
+            if theirs := taken.get(p["name"].casefold()):
+                clash.setdefault(iid, (f"{p['name']} already comes from {theirs['source']}", ""))
+            found.setdefault(p["name"], dict(p))
+        properties[iid] = found
+
+    below: dict[str, list[str]] = {iid: [] for iid in rows}
+    for low in rows:
+        for up in ups[low]:
+            below[up].append(low)
+    covers: dict[str, dict[str, tuple[str, dict]]] = {}  # type id -> (the interface that lists it, its properties)
+    for iid in reversed(order):
+        # A name that is no longer inherited is passed over, so a property can be taken off the one above.
+        names = properties[iid].keys()
+        mine = {i["object_type_id"]: (rows[iid]["name"], {k: v for k, v in i["properties"].items() if k in names})
+                for i in rows[iid]["implementations"]}
+        for low in below[iid]:
+            for tid, (where, m) in covers[low].items():
+                m = {k: v for k, v in m.items() if k in names}
+                if mine.setdefault(tid, (where, m))[1] != m:
+                    clash.setdefault(iid, (f"{{type}} is matched differently in {mine[tid][0]} and {where}. "
+                                           "List it in only one of them", tid))
+        covers[iid] = mine
+    return {iid: {"properties": list(properties[iid].values()), "clash": clash.get(iid), "implementations": [
+        {"object_type_id": tid, "properties": m, **({} if where == d["name"] else {"source": where})}
+        for tid, (where, m) in covers[iid].items()]} for iid, d in rows.items()}
+
+
+def _rows(conn: Connection, ws: str) -> dict[str, Any]:
+    i = T.interfaces
+    return {r.id: r for r in conn.execute(sa.select(i).where(i.c.workspace_id == ws).order_by(i.c.name))}
+
+
+def _one_at_a_time(conn: Connection, ws: str) -> None:
+    """Interfaces depend on each other, so two changes in one workspace wait for each other."""
+    w = T.workspaces.c.id
+    conn.execute(sa.select(w).where(w == ws).with_for_update(key_share=True)).all()
 
 
 # --------------------------------------------------------------------------- definitions
 def save(conn: Connection, ws: str, d: InterfaceDefinition, user: dict) -> str:
-    types = G._type_map(conn, ws)
-    if problem := _problem(d, types):
-        raise ActionError(problem)
+    _one_at_a_time(conn, ws)
+    types, i, rows = G._type_map(conn, ws), T.interfaces, _rows(conn, ws)
     if any(t["name"].casefold() == d.name.casefold() for t in types.values()):
         raise ActionError(f"An object type is already called {d.name}", 409)
-    i = T.interfaces
-    old = conn.execute(sa.select(i).where(i.c.workspace_id == ws, sa.func.lower(i.c.name) == d.name.lower())).first()
+    if set(d.extends) - set(rows):
+        raise ActionError("An interface it extends does not exist")
+    old = next((r for r in rows.values() if r.name.casefold() == d.name.casefold()), None)
+    if old and old.definition.get("extends") and "extends" not in d.model_fields_set:  # a page from before the update
+        raise ActionError(f"{d.name} extends another interface, and this request does not say so. Reload the page and try again", 409)
+    iid = old.id if old else T.new_id("if")
+    # Without the key when there is nothing to say, so an older DataGram can still read the definition.
+    definition = d.model_dump(mode="json", exclude=set() if d.extends else {"extends"})
+    now = {k: r.definition for k, r in rows.items()}
+    before, after = _resolve(now), _resolve({**now, iid: definition})
+    if iid in d.extends:
+        raise ActionError("An interface cannot extend itself")
+    if problem := _problem(after[iid], types):
+        raise ActionError(problem)
+    names = {p["name"] for p in after[iid]["properties"]}
+    for x in d.implementations:
+        if extra := set(x.properties) - names:
+            raise ActionError(f"{sorted(extra)[0]!r} is not a property of this interface")
+    if empty := [p.name for p in d.properties if not any(p.name in x["properties"] for x in after[iid]["implementations"])]:
+        raise ActionError(f"No object type provides {empty[0]!r}")
+    _still_work(conn, ws, types, rows, before, after, iid)
+    values = {"name": d.name, "definition": definition, "updated_at": T.now()}
     if old:
-        gone = {p["name"] for p in old.definition["properties"]} - {p.name for p in d.properties}
-        for title, used in _users(conn, ws, old.id):
-            if lost := gone & used:
-                raise ActionError(f"{title!r} uses {sorted(lost)[0]}. Edit or delete it first", 409)
-    values = {"name": d.name, "definition": d.model_dump(mode="json"), "updated_at": T.now()}
-    if old:
-        iid = old.id
         conn.execute(i.update().where(i.c.id == iid).values(version=old.version + 1, **values))
     else:
-        iid = T.new_id("if")
         conn.execute(i.insert().values(id=iid, workspace_id=ws, version=1, created_by=user["id"], created_at=T.now(), **values))
     _record_ontology_change(conn, ws, {"op": f"{'update' if old else 'create'}_interface", "name": d.name,
                                        "types": [types[x.object_type_id]["name"] for x in d.implementations]},
@@ -104,13 +215,38 @@ def save(conn: Connection, ws: str, d: InterfaceDefinition, user: dict) -> str:
     return iid
 
 
+def _still_work(conn: Connection, ws: str, types: dict, rows: dict, before: dict, after: dict, changed: str) -> None:
+    """Refuse a change that takes something away from a metric, a rule, an action or another interface."""
+    for iid, shape in after.items():
+        if iid not in before:
+            continue
+        gone = {p["name"] for p in before[iid]["properties"]} - {p["name"] for p in shape["properties"]}
+        # An interface may be told to cover less. One that only relied on the changed one may not lose a type quietly.
+        left = set() if iid == changed else (
+            {x["object_type_id"] for x in before[iid]["implementations"]} - {x["object_type_id"] for x in shape["implementations"]})
+        for title, used in _users(conn, ws, iid) if gone or left else ():
+            if lost := gone & used:
+                raise ActionError(f"{title!r} uses {sorted(lost)[0]}. Edit or delete it first", 409)
+            if missing := sorted(types[t]["name"] for t in left if t in types):
+                raise ActionError(f"{title!r} uses {rows[iid].name}, which would no longer cover {missing[0]}. "
+                                  f"List {missing[0]} in {rows[iid].name} first", 409)
+        if iid != changed and (problem := _problem(shape, types)) and not _problem(before[iid], types):
+            raise ActionError(f"{rows[iid].name} would stop working: {problem}", 409)
+
+
 def delete(conn: Connection, ws: str, name: str, user: dict) -> None:
+    _one_at_a_time(conn, ws)
     i = T.interfaces
     row = conn.execute(sa.select(i).where(i.c.workspace_id == ws, i.c.name == name)).first()
     if row is None:
         raise ActionError("Interface not found", 404)
     if used := _users(conn, ws, row.id):
         raise ActionError(f"{used[0][0]!r} uses {name}. Delete it first", 409)
+    rows = _rows(conn, ws)
+    if low := next((r.name for r in rows.values() if row.id in r.definition.get("extends", [])), None):
+        raise ActionError(f"{low} extends {name}. Edit or delete it first", 409)
+    now = {k: r.definition for k, r in rows.items()}
+    _still_work(conn, ws, G._type_map(conn, ws), rows, _resolve(now), _resolve({k: d for k, d in now.items() if k != row.id}), row.id)
     conn.execute(i.delete().where(i.c.id == row.id))
     _record_ontology_change(conn, ws, {"op": "delete_interface", "name": name}, actor=user["email"])
 
@@ -131,11 +267,14 @@ def _users(conn: Connection, ws: str, iid: str) -> list[tuple[str, set[str]]]:
 
 
 def list_interfaces(conn: Connection, ws: str) -> list[dict]:
-    i = T.interfaces
-    types = G._type_map(conn, ws)
-    return [{**r.definition, "id": r.id, "version": r.version,
-             "problem": _problem(InterfaceDefinition.model_validate(r.definition), types)}
-            for r in conn.execute(sa.select(i).where(i.c.workspace_id == ws).order_by(i.c.name))]
+    """Every interface with all it covers. ``own`` holds the parts written on the interface itself."""
+    types, rows = G._type_map(conn, ws), _rows(conn, ws)
+    shapes = _resolve({k: r.definition for k, r in rows.items()})
+    return [{**r.definition, "id": k, "version": r.version, "extends": r.definition.get("extends", []),
+             "properties": shapes[k]["properties"], "implementations": shapes[k]["implementations"],
+             "own": {part: r.definition[part] for part in ("properties", "implementations")},
+             "problem": _problem(shapes[k], types)}
+            for k, r in rows.items()]
 
 
 # --------------------------------------------------------------------------- reading through one
