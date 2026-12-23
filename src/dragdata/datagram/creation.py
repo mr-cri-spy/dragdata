@@ -15,7 +15,7 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import graphops as G
 from . import link_limits
-from .actions import ActionDefinition, ActionError, CreateEdit, add_properties, connect
+from .actions import ActionDefinition, ActionError, CreateEdit, LinkedError, add_properties, connect
 from .discovery import property_name
 from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, recompute_objects, type_id_for
 from .profiling import normalize_key, singular, tokens
@@ -117,7 +117,7 @@ def check(conn: Connection, ws: str, d: ActionDefinition, params: dict, about_id
             continue
         ends = (about_id, None) if e.direction == "out" else (None, about_id)
         if why := link_limits.problem(conn, ws, e.link_type_id or "", *ends):
-            raise ActionError(why, 409)
+            raise LinkedError(why, 409)  # the limit or the other link can go, so a rule tries again
         if e.key and e.key in params:
             t = types[e.object_type_id or ""]
             _same(conn, ws, t, _given_key(t, params[e.key]))

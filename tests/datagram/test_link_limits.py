@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import pytest
 
+from dragdata.datagram import automations as AU
+from dragdata.datagram import link_limits
+
 from .test_actions import _mcp
 from .test_creating_actions import _bill, _invoice
 from .test_creating_actions import w as w  # noqa: PLC0414  the fixture
@@ -53,6 +56,36 @@ def test_both_sides_are_counted(split):
     found = split.get(f"ontology/links/{split.link}/over")
     assert found["total"] == _link(split)["over_limit"] == 2  # I1 has two customers, and C2 two invoices
     assert {i["side"] for i in found["items"]} == {"one_target", "one_source"}
+
+
+def test_the_worst_come_first_whichever_side_they_are_on(w, dg, monkeypatch):
+    """I1 to I3 are on two customers each, and C2 has three invoices. A short list still starts with C2."""
+    dg.upload(w.ws, [("again.csv", b"invoice_id,customer_id,amount,status\nI1,C2,1,open\nI2,C1,1,open\nI3,C1,1,open\n"),
+                     ("third.csv", b"invoice_id,customer_id,amount,status\nI3,C2,1,open\n")])
+    _limit(w, one_target=True, one_source=True)
+    monkeypatch.setattr(link_limits, "LISTED", 2)
+    found = w.get(f"ontology/links/{w.link}/over")
+    assert [i["count"] for i in found["items"]] == [3, 3]
+    assert {i["id"] for i in found["items"]} == {w.ids["C1"], w.ids["C2"]}
+    assert found["total"] == 5
+
+
+def test_a_rule_asks_again_once_the_limit_is_gone(w, dg):
+    _invoice(w)
+    _limit(w, **{_sides(w)[1]: True})
+    w.call("PUT", "measures", {"kind": "rule", "name": "big", "title": "Big limits", "object_type_id": w.type_id,
+                               "conditions": [{"property": "creditLimit", "op": "gte", "value": 5000}]})
+    w.call("POST", "automations", {"rule": "big", "action": "bill", "parameters": {"number": "I9", "amount": 5}})
+
+    def check():
+        with dg.rt.engine.begin() as conn:
+            AU.wake(conn, w.ws)
+        assert AU.check_one(dg.rt.engine)
+        return w.get("automations")["items"][0]["result"]
+    first = check()
+    assert first["asked"] == 0 and "already linked to" in first["refused"][0]["reason"]
+    _limit(w)
+    assert check()["asked"] == 2
 
 
 def test_an_action_cannot_go_over_the_limit(w):

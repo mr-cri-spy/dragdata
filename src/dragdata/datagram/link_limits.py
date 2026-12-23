@@ -77,7 +77,7 @@ def over(conn: Connection, ws: str, link_type_id: str) -> dict:
     if link_type_id not in G._link_type_map(conn, ws):
         raise LookupError("Link type not found")
     lk, held, o = T.links.c, limits(conn, ws).get(link_type_id, {}), T.objects.c
-    items, total = [], 0
+    worst, total = [], 0
     for side in SIDES:
         if not held.get(side):
             continue
@@ -86,11 +86,14 @@ def over(conn: Connection, ws: str, link_type_id: str) -> dict:
         q = sa.select(mine.label("id"), n).where(lk.workspace_id == ws, lk.link_type_id == link_type_id,
                                                  lk.status == "active").group_by(mine).having(n > 1)
         total += conn.execute(sa.select(sa.func.count()).select_from(q.subquery())).scalar_one()
-        for r in conn.execute(q.order_by(n.desc(), mine).limit(LISTED - len(items))).all():
-            linked = conn.execute(sa.select(o.id, o.title).join(T.links, other == o.id).where(
-                lk.link_type_id == link_type_id, lk.status == "active", mine == r.id).order_by(o.title, o.id).limit(NAMED))
-            title = conn.execute(sa.select(o.title).where(o.id == r.id)).scalar()
-            items.append({"side": side, "id": r.id, "title": title, "count": r.n, "linked": [dict(x) for x in linked.mappings()]})
+        worst += [(-r.n, side, r.id) for r in conn.execute(q.order_by(n.desc(), mine).limit(LISTED))]
+    items = []
+    for less, side, oid in sorted(worst)[:LISTED]:
+        mine, other = _ends(side)
+        linked = conn.execute(sa.select(o.id, o.title).join(T.links, other == o.id).where(
+            lk.link_type_id == link_type_id, lk.status == "active", mine == oid).order_by(o.title, o.id).limit(NAMED))
+        title = conn.execute(sa.select(o.title).where(o.id == oid)).scalar()
+        items.append({"side": side, "id": oid, "title": title, "count": -less, "linked": [dict(x) for x in linked.mappings()]})
     return {"total": total, "items": items}
 
 
