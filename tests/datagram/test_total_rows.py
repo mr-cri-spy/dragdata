@@ -117,6 +117,16 @@ def test_a_total_of_marked_amounts_is_left_out():
     assert [r["party"] for r in t.rows] == ["A", "B"] and "Line 4 holds totals" in t.notes[0]
 
 
+def test_a_total_without_the_mark_of_the_rows_above_it():
+    assert read('party,balance\nA,"1,200.00 Dr"\nB,200.00 Cr\nTotal,"1,000.00"\n')[2] == [
+        "Line 4 holds totals and was left out, so that nothing is counted twice"]
+
+
+def test_a_percentage_near_the_sum_is_not_a_total():
+    assert len(read("item,share\nA,20%\nB,30%\n,49.5%\n")[0]) == 3
+    assert len(read("item,share\nA,20%\nB,30%\n,50%\n")[0]) == 2
+
+
 def test_a_total_in_a_word_or_markdown_table_is_left_out():
     docx = pytest.importorskip("docx")
     doc = docx.Document()

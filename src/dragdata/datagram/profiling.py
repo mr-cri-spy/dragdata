@@ -105,6 +105,8 @@ def read_number(value, mark: str | None = None) -> Decimal | None:
     n = parse_number(m[1])
     if n is None or (m[2] == "%") != (mark == "percent"):
         return None
+    if mark == "dr_cr" and n < 0:
+        return None  # (20) Cr says "below zero" twice, which may mean either side
     return n / 100 if mark == "percent" else -n if m[2].lower() == "cr" else n
 
 
