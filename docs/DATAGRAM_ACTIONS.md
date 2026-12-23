@@ -51,7 +51,18 @@ each of that customer's open invoices on hold:
 - An edit whose optional input is left blank changes nothing.
 - The run appears in the history of every record it changed.
 - One edit can change at most 200 linked records. More than that is refused, not cut short.
-- It follows one link, not a chain. The property must exist and cannot be the identity key.
+- The property must exist and cannot be the identity key.
+- `then` goes one link further, and changes the records linked to the linked ones. "Stop credit" can then
+  stop the shipments of that customer's invoices:
+
+  ```json
+  {"op": "set_linked", "link_type_id": "lt_invoice_customer", "then": {"link_type_id": "lt_shipment_invoice"},
+   "property": "state", "value": "stopped", "only_if": {"property": "state", "op": "eq", "value": "ready"}}
+  ```
+
+  The records in between are not changed, and `only_if` is about the records at the end. The object
+  itself is never one of them. All the rules above hold: the same preview, approval, undo and limit of 200.
+  A second edit without `then` can change the records in between in the same run.
 - `direction` (`out` or `in`) is needed only when the link joins two objects of the same type.
 - An action on an interface cannot do this, because each type has its own links.
 - A person who cannot see the property on the linked type cannot run or approve the action, and does
@@ -158,7 +169,7 @@ A change to a linked record also carries its own `object`, with the id, type, ke
 
 ## Limits today
 
-- An action changes one object, its links and the records directly linked to it. It can create records linked to that object. It cannot merge objects.
+- An action changes one object, its links and the records one or two links away. It can create records linked to that object. It cannot merge objects.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this
   history and send no webhook.

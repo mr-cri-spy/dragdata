@@ -281,12 +281,22 @@ class SetEdit(_Sets):
     op: Literal["set_property"]
 
 
+class Step(_Strict):
+    """A second link to follow, from the records that the first one reaches."""
+    link_type_id: str = Field(max_length=40)
+    direction: Literal["out", "in"] | None = None  # "out" when the record in between is the link's source
+    from_type_id: str | None = Field(default=None, max_length=40)  # of the records in between, filled in on saving
+
+
 class LinkedEdit(_Sets):
-    """Set ``property`` on every record linked to the object, or only on those where ``only_if`` holds."""
+    """Set ``property`` on every record linked to the object, or only on those where ``only_if`` holds.
+
+    With ``then``, the records changed are the ones linked to those, one link further away."""
     op: Literal["set_linked"]
     link_type_id: str = Field(max_length=40)
     direction: Literal["out", "in"] | None = None  # "out" when the action's object is the link's source
-    object_type_id: str | None = Field(default=None, max_length=40)  # of the linked records, filled in on saving
+    object_type_id: str | None = Field(default=None, max_length=40)  # of the records it changes, filled in on saving
+    then: Step | None = None
     only_if: Only | None = None
 
 
@@ -348,11 +358,25 @@ class ActionDefinition(_Strict):
         for e in self.edits:
             if isinstance(e, CreateEdit) and e.key and (e.key not in params or params[e.key].type not in ("text", "number")):
                 raise ValueError("the key of a new record must be a text or number parameter")
-        targets = [(getattr(e, "link_type_id", None), getattr(e, "direction", None), e.property)
-                   for e in self.edits if isinstance(e, _Sets)]
+        targets = [(*(x for s in _steps(e) for x in (s.link_type_id, s.direction)), e.property) if isinstance(e, LinkedEdit)
+                   else (e.property,) for e in self.edits if isinstance(e, _Sets)]
         if len(set(targets)) != len(targets):
             raise ValueError("an action can set each property once")
         return self
+
+
+def _steps(e: LinkedEdit) -> list[LinkedEdit | Step]:
+    """The links that ``e`` follows, in order."""
+    return [e, e.then] if e.then else [e]
+
+
+def _stored(d: ActionDefinition) -> dict:
+    """``d`` as it is saved. ``then`` is left out where it is not used, so an older version can still read those."""
+    out = d.model_dump(mode="json")
+    for e in out["edits"]:
+        if e.get("then", 0) is None:
+            del e["then"]
+    return out
 
 
 _KINDS = {"number": "decimal", "date": "date", "boolean": "boolean"}
@@ -387,7 +411,7 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     old = conn.execute(sa.select(T.action_types).where(T.action_types.c.workspace_id == ws,
                                                        T.action_types.c.name == d.name)).first()
     # The column must name a real object type. For an interface it holds one of its types; the definition decides.
-    values = {"title": d.title, "object_type_id": next(iter(own)), "definition": d.model_dump(mode="json"),
+    values = {"title": d.title, "object_type_id": next(iter(own)), "definition": _stored(d),
               "status": "active", "updated_at": T.now()}
     if old:
         conn.execute(T.action_types.update().where(T.action_types.c.id == old.id).values(
@@ -407,20 +431,31 @@ def _resolve(conn: Connection, ws: str, about: Target, e: LinkedEdit) -> LinkedE
     if about.is_interface:
         raise ActionError(f"{about.name} covers several types, which have different links. "
                           "To change linked records too, make the action for one type")
-    lt = G._link_type_map(conn, ws).get(e.link_type_id)
-    if lt is None or lt["status"] == "rejected" or about.id not in (lt["source_type_id"], lt["target_type_id"]):
-        raise ActionError(f"{about.name} has no such link")
-    source, target = lt["source_type_id"], lt["target_type_id"]
-    if source == target and e.direction is None:
-        raise ActionError(f"“{lt['name']}” joins two of the same type, so say the direction: out or in")
-    direction = e.direction or ("out" if source == about.id else "in")
-    mine, other = (source, target) if direction == "out" else (target, source)
-    if mine != about.id:
-        raise ActionError(f"“{lt['name']}” does not run in that direction from {about.name}")
+    direction, other = _follow(conn, ws, about.id, about.name, e)
+    then = e.then
+    if then:
+        between = other
+        way, other = _follow(conn, ws, between, G._type_map(conn, ws)[between]["name"], then)
+        then = then.model_copy(update={"direction": way, "from_type_id": between})
     _check_property(conn, other, e.property)
     if e.only_if and e.only_if.property not in {p["name"] for p in G._type_map(conn, ws)[other]["properties"]}:
         raise ActionError(f"{e.only_if.property!r} is not a property of {G._type_map(conn, ws)[other]['name']}")
-    return e.model_copy(update={"direction": direction, "object_type_id": other})
+    return e.model_copy(update={"direction": direction, "object_type_id": other, "then": then})
+
+
+def _follow(conn: Connection, ws: str, type_id: str, name: str, step: LinkedEdit | Step) -> tuple[str, str]:
+    """The direction of ``step`` from an object of ``type_id``, and the type it leads to."""
+    lt = G._link_type_map(conn, ws).get(step.link_type_id)
+    if lt is None or lt["status"] == "rejected" or type_id not in (lt["source_type_id"], lt["target_type_id"]):
+        raise ActionError(f"{name} has no such link")
+    source, target = lt["source_type_id"], lt["target_type_id"]
+    if source == target and step.direction is None:
+        raise ActionError(f"“{lt['name']}” joins two of the same type, so say the direction: out or in")
+    direction = step.direction or ("out" if source == type_id else "in")
+    mine, other = (source, target) if direction == "out" else (target, source)
+    if mine != type_id:
+        raise ActionError(f"“{lt['name']}” does not run in that direction from {name}")
+    return direction, other
 
 
 def add_properties(conn: Connection, ws: str, type_id: str, action: str, sets: Sequence[_Sets],
@@ -545,7 +580,10 @@ def list_action_types(conn: Connection, ws: str, view: View, object_type_id: str
                     "applies_to_names": [types[t]["name"] for t in on if t in types],
                     "left_out": list(left.values()), "problem": problem,
                     "also_changes": [{"type": types.get(e["object_type_id"], {}).get("name"), "property": e["property"],
-                                      "link": links.get(e["link_type_id"], {}).get("name")}
+                                      "link": links.get(e["link_type_id"], {}).get("name"),
+                                      "then": {"type": types.get(e["then"]["from_type_id"], {}).get("name"),
+                                               "link": links.get(e["then"]["link_type_id"], {}).get("name")}
+                                      if e.get("then") else None}  # "type" is what the second link starts from
                                      for e in r.definition["edits"] if e["op"] == "set_linked"],
                     "creates": [{"type": types.get(e["object_type_id"], {}).get("name"),
                                  "link": links.get(e["link_type_id"], {}).get("name"),
@@ -650,6 +688,25 @@ def _run_checks(d: ActionDefinition, obj, params: dict) -> None:
             raise ActionError(c.message, 409)
 
 
+def _reached(ws: str, e: LinkedEdit, object_id: str) -> sa.Select:
+    """The ids of the records that the links of ``e`` lead to from the object, which is never one of them."""
+    froms: Any = None
+    at: Any = object_id
+    where, order = [], []
+    for step in _steps(e):
+        t = T.links.alias()
+        mine, far = (t.c.source_id, t.c.target_id) if step.direction == "out" else (t.c.target_id, t.c.source_id)
+        froms = t if froms is None else froms.join(t, mine == at)
+        where += [t.c.workspace_id == ws, t.c.link_type_id == step.link_type_id, t.c.status == "active", far != object_id]
+        if at is object_id:
+            where.append(mine == object_id)
+        else:  # a record in between that is no longer there leads nowhere
+            where.append(at.in_(sa.select(T.objects.c.id).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active")))
+        at = far
+        order.append(t.c.id)
+    return sa.select(at).select_from(froms).where(*where).order_by(*order)
+
+
 def _linked(conn: Connection, ws: str, d: ActionDefinition, object_id: str, given: Collection[str],
             lock: bool = True) -> list[list]:
     """For each linked edit, the records it would change now. None for one whose optional input is not in ``given``.
@@ -657,7 +714,7 @@ def _linked(conn: Connection, ws: str, d: ActionDefinition, object_id: str, give
     The links are locked with the records, so nobody can take a record off the list before the change is saved.
     The object was locked before them, so two runs that point at each other can deadlock. PostgreSQL then stops one."""
     out: list[list] = []
-    o, lk = T.objects.c, T.links.c
+    o = T.objects.c
     try:
         # A savepoint, so the caller can still record the refusal after a deadlock.
         with conn.begin_nested() if lock and conn.dialect.name == "postgresql" else nullcontext():
@@ -667,9 +724,7 @@ def _linked(conn: Connection, ws: str, d: ActionDefinition, object_id: str, give
                 if e.parameter and e.parameter not in given:
                     out.append([])
                     continue
-                mine, other = (lk.source_id, lk.target_id) if e.direction == "out" else (lk.target_id, lk.source_id)
-                q = sa.select(other).where(lk.workspace_id == ws, lk.link_type_id == e.link_type_id, lk.status == "active",
-                                           mine == object_id, other != object_id).order_by(lk.id)
+                q = _reached(ws, e, object_id)
                 ids = sorted(set(conn.execute(q.with_for_update(read=True) if lock else q).scalars()))
                 rows: list = []
                 for i in range(0, len(ids), 500):
