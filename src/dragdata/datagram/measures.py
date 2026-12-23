@@ -3,8 +3,8 @@
 A **metric** is a number: a count, sum, average, minimum, maximum or distinct count of one object
 type, optionally filtered and grouped. A **rule** lists the objects that need attention because all
 of its conditions hold. Both report exactly which objects they used and how many they left out, so
-a number can be traced to its objects, and from there to its source rows. Definitions are data:
-nothing here evaluates an expression, and no model is called.
+a number can be traced to its objects, and from there to its source rows. Definitions are data, and no
+model is called. A property can be a formula, which ``formulas`` works out.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from pydantic import Field, model_validator
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _Strict, compare
@@ -30,6 +31,7 @@ from .row_limits import Rows
 from .visibility import View
 
 EVERY_ROW = Rows()
+CURRENCY = re.compile(r"currency(_?code)?", re.I)
 MAX_GROUPS = 50
 MAX_POINTS = 31
 MAX_PARTS = 10  # other metrics that one is worked out from, however deep
@@ -109,13 +111,15 @@ class MeasureDefinition(_Strict):
 
 
 def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: View) -> I.Target:
-    t = I.target(conn, ws, d.object_type_id)
+    t = F.target(conn, ws, d.object_type_id)
     if t is None:
         raise ActionError("Object type not found", 404)
     if t.problem:
         raise ActionError(f"The {t.name} interface needs attention: {t.problem}")
     known = {p["name"] for p in t.properties}
     for p in d.properties():
+        if t.calculated and (problem := t.calculated.problems.get(p)):
+            raise ActionError(f"The formula {p} needs attention: {problem}")
         if p not in known:
             raise ActionError(f"{p!r} is not a property of {t.name}")
         if t.hides(view, p):
@@ -181,6 +185,8 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     With ``past``, the objects are those known at the end of that day, and "today" in a condition is that day.
     """
     today = past[1] if past else T.now().date()
+    made = t.calculated
+    formulas = [n for n in made.ready if n in d.properties() or CURRENCY.fullmatch(n)] if made else []
     tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
              for c in d.conditions]
     degree = past[0].degree(end_of(today)) if past else {
@@ -197,6 +203,8 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
             left_out["referenced_only"] += 1
             continue
         props = t.read(o.object_type_id, o.properties)
+        if made and formulas:
+            props = {**props, **made.values(props, formulas, today)}
         if all(compare(_left(c, props, degree, o, t), c.op, v) for c, v in tests):
             yield o, props
 
@@ -334,14 +342,14 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     """The value now, or at the end of the day in ``past``, with how many objects made it up, how many could not
     be used, and a warning if they mix currencies."""
     types = G._type_map(conn, ws)
-    t = I.target(conn, ws, d.object_type_id)
+    t = F.target(conn, ws, d.object_type_id)
     if t is None:
         raise ActionError("Object type not found", 404)
     left_out: Counter = Counter()
     groups: dict[str | None, list] = defaultdict(list)
     values, currencies, nodes = [], set(), []
     currency = next((p["name"] for p in t.properties
-                     if re.fullmatch(r"currency(_?code)?", p["name"], re.I)), None)
+                     if CURRENCY.fullmatch(p["name"])), None)
     for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen):
         v = props.get(d.property) if d.property else o.id
         if d.property:
@@ -393,7 +401,7 @@ class _History:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day
         # Values from before a rename are stored under the old name, so counting them would show a false drop.
-        used = set(d.properties())
+        used = {b for p in d.properties() for b in t.behind(p)}
         self.renamed = self.past.renamed_on({(tid, p if m is None else m.get(p, p)) for tid, m in t.maps.items() for p in used})
         if self.renamed and (self.first_day is None or self.renamed[1].date() > self.first_day):
             self.first_day = self.renamed[1].date()

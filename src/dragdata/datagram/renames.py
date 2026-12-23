@@ -67,6 +67,9 @@ def why_not(conn: Connection, t: Any, old: str, new: str) -> tuple[str, int] | N
         return "That is its name already", 422
     if any(n.casefold() == new.casefold() for n in names - {old}):
         return f"{t['name']} already has a property {new}", 409
+    f = T.calculated_properties.c
+    if any(n.casefold() == new.casefold() for n in conn.execute(sa.select(f.name).where(f.object_type_id == t["id"])).scalars()):
+        return f"A formula of {t['name']} is already called {new}", 409
     if new == "name" and t["title_property"] != old:
         return "“name” is what an object is called, so only the title property can have that name", 422
     a, o = T.assertions.c, T.objects.c
@@ -78,7 +81,8 @@ def why_not(conn: Connection, t: Any, old: str, new: str) -> tuple[str, int] | N
 
 def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str, actor: str) -> dict:
     """Rename a property everywhere. Returns how many objects have it and the titles of the definitions updated."""
-    from .pipeline import _record_ontology_change  # it reads former names from here
+    from .formulas import renamed as in_formulas  # these two read former names from here
+    from .pipeline import _record_ontology_change
     t = conn.execute(sa.select(T.object_types).where(
         T.object_types.c.workspace_id == ws, T.object_types.c.id == type_id).with_for_update(key_share=True)).mappings().first()
     if t is None:
@@ -105,7 +109,7 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
     row_limits.renamed(conn, ws, type_id, old, new)
     changed = _objects(conn, ws, type_id, old, new, now)
     _requests(conn, ws, type_id, old, new)
-    updated = _definitions(conn, ws, type_id, old, new)
+    updated = [*in_formulas(conn, ws, type_id, old, new), *_definitions(conn, ws, type_id, old, new)]
     _record_ontology_change(conn, ws, {"op": "rename_property", "type": t["name"], "property": old, "to": new,
                                        "updated": updated}, actor=actor)
     return {"objects": changed, "updated": updated}

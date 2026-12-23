@@ -12,7 +12,8 @@ Every result says:
 - how many it left out, and why: no value, not a number, or only mentioned by another record
 - whether it mixes currencies, when the type has a `currency` property
 
-Sums use exact decimal arithmetic. No model is called and no expression is evaluated.
+Sums use exact decimal arithmetic. No model is called. A property can also be
+a [formula](DATAGRAM_FORMULAS.md), which is read by a small parser and never run as code.
 
 ## Definition
 

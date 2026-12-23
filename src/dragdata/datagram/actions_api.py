@@ -14,6 +14,7 @@ from . import actions as AX
 from . import automations as AU
 from . import cashflow_feed as F
 from . import db as T
+from . import formulas as FX
 from . import interfaces as I
 from . import measures as M
 from . import sources as S
@@ -185,6 +186,29 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "editor")
             I.delete(conn, ws, name, user)
             audit(conn, ws, user, "interface.deleted", name, {})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- calculated properties
+    @router.post("/workspaces/{ws}/ontology/types/{tid}/formulas/preview")
+    def try_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user)) -> dict:
+        """What a formula gives on a few objects. Nothing is saved."""
+        with change() as conn:
+            return jsonable(FX.preview(conn, ws, tid, body, View.load(conn, ws, require_role(conn, ws, user, "editor"))))
+
+    @router.put("/workspaces/{ws}/ontology/types/{tid}/formulas")
+    def save_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"))
+            FX.save(conn, ws, tid, body, view, user)
+            audit(conn, ws, user, "formula.saved", tid, {"name": body.name})
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}/ontology/types/{tid}/formulas/{name}")
+    def delete_formula(ws: str, tid: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            FX.delete(conn, ws, tid, name, user)
+            audit(conn, ws, user, "formula.deleted", tid, {"name": name})
         return {"ok": True}
 
     @router.get("/workspaces/{ws}/measures/suggestions")

@@ -63,7 +63,7 @@ def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, param
 
 def _matching(conn: Connection, ws: str, d: M.MeasureDefinition, type_ids: set[str]) -> dict[str, int]:
     """Every object the action can change that meets the rule now, with its version."""
-    about = M.I.target(conn, ws, d.object_type_id)
+    about = M.F.target(conn, ws, d.object_type_id)
     assert about is not None  # _load checked it
     return {o.id: o.version for o, _ in M._matching(conn, ws, d, about, Counter()) if o.object_type_id in type_ids}
 
@@ -84,9 +84,9 @@ def still_matches(conn: Connection, ws: str, payload: dict, object_id: str) -> b
 
 def _reads(conn: Connection, ws: str, d: M.MeasureDefinition) -> list[list[str]]:
     """The properties a match gives something away about, under each type's own names."""
-    about = M.I.target(conn, ws, d.object_type_id)
+    about = M.F.target(conn, ws, d.object_type_id)
     assert about is not None  # _load checked it
-    names = {c.property for c in d.conditions if c.property}
+    names = {b for c in d.conditions if c.property for b in about.behind(c.property)}
     pairs = {(tid, p if m is None else m.get(p)) for tid, m in about.maps.items() for p in names}
     return sorted([tid, p] for tid, p in pairs if p)
 

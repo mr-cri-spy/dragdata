@@ -24,7 +24,7 @@ from . import actions as AX
 from . import graphops as G
 from . import groups as GP
 from . import measures as M
-from . import impact, knowledge, link_limits, row_limits
+from . import formulas, impact, knowledge, link_limits, row_limits
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -1031,13 +1031,16 @@ def build_router(rt: Runtime) -> APIRouter:
             for v in conn.execute(sa.select(T.property_visibility).where(T.property_visibility.c.workspace_id == ws)):
                 limits.setdefault(v.object_type_id, {})[v.property] = v.visible_to
             interfaces = list_interfaces(conn, ws)
+            calculated = formulas.listed(conn, ws)
             sizes = link_limits.summary(conn, ws)
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
         return {"object_types": [{**t, "object_count": counts.get(t["id"], 0), "properties": [
-                    {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer")} for p in t["properties"]]}
+                    {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer")} for p in t["properties"]],
+                                  "formulas": calculated.get(t["id"], [])}
                                  for t in types],
                 "interfaces": interfaces,
+                "formula_functions": [{"use": use, "what": what} for _, use, what in formulas.FUNCTIONS.values()],
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
                 "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
@@ -1207,9 +1210,11 @@ def build_router(rt: Runtime) -> APIRouter:
     def get_object(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
             role = ws_guard(conn, ws, user)
-            d = G.object_detail(conn, ws, oid, View.load(conn, ws, role), Rows.load(conn, ws, user["id"], role))
-        if d is None:
-            raise HTTPException(404, "Object not found")
+            view = View.load(conn, ws, role)
+            d = G.object_detail(conn, ws, oid, view, Rows.load(conn, ws, user["id"], role))
+            if d is None:
+                raise HTTPException(404, "Object not found")
+            d["calculated"] = formulas.on_object(conn, ws, d, view)
         return d
 
     @router.get("/workspaces/{ws}/objects/{oid}/timeline")

@@ -169,7 +169,7 @@ export function Measures() {
   const reload = () => { state.reload(); ideas.reload(); };
   useOnEvents(reload, 3000);
   const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
-  const about: About[] = [...types, ...(onto.data?.interfaces ?? []).filter((i) => !i.problem)];
+  const about: About[] = [...types.map((t) => ({ ...t, properties: [...t.properties, ...t.formulas.filter((f) => !f.problem)] })), ...(onto.data?.interfaces ?? []).filter((i) => !i.problem)];
   const remove = (m: Measure) => canEdit && <button className="btn sm ghost icon" aria-label={`Delete ${m.title}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/measures/${m.name}`), "Deleted").then((r) => { if (r) reload(); })}><Trash2 size={13} /></button>;
   return (
     <>

@@ -34,6 +34,7 @@ from sqlalchemy.engine import Engine
 from .. import __version__
 from . import db as T
 from . import actions as AX
+from . import formulas as F
 from . import graphops as G
 from . import impact as IM
 from . import interfaces as I
@@ -193,13 +194,16 @@ class DataGramMCP:
             ltypes = G._link_type_map(conn, self.ws)
             shapes = I.list_interfaces(conn, self.ws)
             held = link_limits.in_words(conn, self.ws)
+            made = F.listed(conn, self.ws)
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active")
                 .group_by(T.objects.c.object_type_id)).all())
         return {"object_types": [{"id": t["id"], "name": t["name"], "key_property": t["key_property"],
                                   "title_property": t["title_property"], "status": t["status"],
                                   "objects": counts.get(t["id"], 0),
-                                  "properties": [{"name": p["name"], "type": p.get("type")} for p in t["properties"]]}
+                                  "properties": [{"name": p["name"], "type": p.get("type")} for p in t["properties"]],
+                                  "calculated_properties": [{k: f[k] for k in ("name", "type", "formula", "description")}
+                                                            for f in made.get(t["id"], []) if not f["problem"]]}
                                  for t in types.values() if t["status"] != "rejected"],
                 "interfaces": [{"name": i["name"], "description": i["description"], "properties": i["properties"],
                                 "extends": [x["name"] for x in shapes if x["id"] in i["extends"]],
@@ -235,6 +239,8 @@ class DataGramMCP:
             if known and not on:
                 raise ToolError("Give the day it is about in 'on' as well")
             d = G.object_detail(conn, self.ws, a["object_id"], view)
+            if d is not None:
+                d["calculated"] = F.on_object(conn, self.ws, d, view)
             if d is not None and on:
                 d["on"] = (V.timeline(conn, self.ws, a["object_id"], on, view, known and date.fromisoformat(known)) or {}).get("on")
         if d is None:

@@ -5,6 +5,7 @@ import { patch, put } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Modal, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { RenameProperty } from "../components/rename";
+import { Formulas, type Formula, type FormulaFunction } from "../components/formulas";
 import { ActionTypesPanel, RunHistory } from "../components/actions";
 import { UsageModal } from "../components/impact";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
@@ -17,13 +18,13 @@ const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and ow
 
 export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
-  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role }[]; version: number; object_count: number;
+  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role }[]; version: number; object_count: number; formulas: Formula[];
 }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
-interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
+interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; formula_functions: FormulaFunction[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
 interface Action { id: string; name: string; required_role: string; allowed: boolean; audit_action: string; rollback: string; times_used: number }
 
-function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: string; canEdit: boolean; isOwner: boolean; onChanged: () => void }) {
+function TypeCard({ t, functions, ws, canEdit, isOwner, onChanged }: { t: ObjectType; functions: FormulaFunction[]; ws: string; canEdit: boolean; isOwner: boolean; onChanged: () => void }) {
   const { run, busy } = useAction();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(t.name);
@@ -93,6 +94,7 @@ function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: s
         {t.properties.some((p) => p.visible_to !== "viewer") && (
           <p className="xs muted">Agents, AI services and webhooks never receive a limited property. Text inside uploaded documents is not covered.</p>
         )}
+        <Formulas type={t} functions={functions} canEdit={canEdit && t.status !== "rejected"} onChanged={onChanged} />
         {!renaming && (
           <div className="row wrap">
             <button className="btn sm" onClick={() => setAsking("usage")}>What uses this</button>
@@ -189,7 +191,7 @@ export function Ontology() {
               ]} />
               {tab === "types" && (d.object_types.length === 0 ? <div className="panel"><Empty title="No object types yet"><p>Upload files and DataGram will propose types from their columns.</p></Empty></div> : (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: 16 }}>
-                  {d.object_types.map((t) => <TypeCard key={t.id} t={t} ws={ws} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
+                  {d.object_types.map((t) => <TypeCard key={t.id} t={t} functions={d.formula_functions} ws={ws} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
                 </div>
               ))}
               {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} links={d.link_types} canEdit={canEdit} onChanged={state.reload} />}
