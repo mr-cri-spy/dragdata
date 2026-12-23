@@ -140,7 +140,7 @@ export function UsageModal({ type, onClose, onReject }: { type: { id: string; na
   const state = useApi<Usage>(`/workspaces/${ws}/ontology/types/${type.id}/usage`);
   const uses = (d: Usage, p: string | null) => d.used_by.flatMap((u) => u.reads.filter((r) => r.property === p).map((r) => ({ ...u, how: r.how })));
   const list = (items: (Usage["used_by"][number] & { how: string })[]) => items.map((u) => (
-    <div key={u.kind + u.name}>{u.title} <span className="xs muted">{u.kind === "automation" ? "automatic request" : u.kind}, {u.how}</span></div>
+    <div key={u.kind + u.name}>{u.title} <span className="xs muted">{u.kind === "automation" ? "automatic request" : u.kind === "member" ? "limited member" : u.kind}, {u.how}</span></div>
   ));
   return (
     <Modal wide title={onReject ? `Reject ${type.name}?` : `What uses ${type.name}`} onClose={onClose} footer={onReject && <>

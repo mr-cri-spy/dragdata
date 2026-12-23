@@ -18,6 +18,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import row_limits
 from .visibility import current_names
 from .visibility import renamed as rename_limit
 
@@ -101,6 +102,7 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
     conn.execute(m.update().where(m.c.workspace_id == ws, m.c.object_type_id == type_id, m.c.property_name == old)
                  .values(property_name=new))
     rename_limit(conn, type_id, old, new)
+    row_limits.renamed(conn, ws, type_id, old, new)
     changed = _objects(conn, ws, type_id, old, new, now)
     _requests(conn, ws, type_id, old, new)
     updated = _definitions(conn, ws, type_id, old, new)

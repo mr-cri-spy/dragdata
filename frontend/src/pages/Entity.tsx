@@ -50,7 +50,9 @@ export function EntityPage() {
   const { ws = "", oid = "" } = useParams();
   const nav = useNavigate();
   const { workspaces } = useSession();
-  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const own = workspaces.find((w) => w.id === ws);
+  const limited = own?.limited ?? false;
+  const canEdit = !limited && (own?.role ?? "viewer") !== "viewer";
   const state = useApi<ObjectDetail>(`/workspaces/${ws}/objects/${oid}`, [ws, oid]);
   const time = useApi<Timeline>(`/workspaces/${ws}/objects/${oid}/timeline`, [ws, oid]);
   const periods = time.data?.periods ?? [];
@@ -59,7 +61,7 @@ export function EntityPage() {
   const [merging, setMerging] = useState(false);
   const [action, setAction] = useState<ActionType | null>(null);
   const [choosing, setChoosing] = useState(false);
-  const actionTypes = useApi<{ role: string; items: ActionType[] }>(`/workspaces/${ws}/action-types`, [ws]);
+  const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited ? null : `/workspaces/${ws}/action-types`, [ws]);
   const [linking, setLinking] = useState(false);
   const [linkName, setLinkName] = useState("related to");
   const [openSources, setOpenSources] = useState<string | null>(null);
@@ -79,8 +81,8 @@ export function EntityPage() {
               sub={<span className="row wrap"><TypeChip name={o.type} />{o.key && <span className="mono xs">{o.key_property}: {o.key}</span>}<span className="xs faint">version {o.version}, updated {when(o.updated_at)}</span>{o.stub && <Badge>Referenced by other records but not yet seen in its own source</Badge>}{o.status !== "active" && <Badge tone="warn">{o.status}</Badge>}</span>}
               actions={
                 <>
-                  <Link className="btn" to={`/w/${ws}/graph?focus=${oid}`}><Network /> In graph</Link>
-                  <Link className="btn" to={`/w/${ws}/lineage/${oid}`}><GitBranch /> Lineage</Link>
+                  {!limited && <Link className="btn" to={`/w/${ws}/graph?focus=${oid}`}><Network /> In graph</Link>}
+                  {!limited && <Link className="btn" to={`/w/${ws}/lineage/${oid}`}><GitBranch /> Lineage</Link>}
                   {canEdit && o.status === "active" && available.length > 0 && <button className="btn primary" onClick={() => setChoosing(true)}><Zap /> Actions</button>}
                   {canEdit && o.status === "active" && <button className="btn" onClick={() => setEditing(null)}><Pencil /> Edit property</button>}
                   {canEdit && o.status === "active" && <button className="btn" onClick={() => setLinking(true)}><Link2 /> Link</button>}
@@ -98,7 +100,7 @@ export function EntityPage() {
             )}
             {o.conflicts?.length > 0 && (
               <div className="note-box" style={{ marginBottom: 16 }}>
-                Sources disagree on {o.conflicts.map((c) => c.property).join(", ")}. <Link to={`/w/${ws}/reviews`}>Resolve in the review queue</Link>.
+                Sources disagree on {o.conflicts.map((c) => c.property).join(", ")}.{!limited && <> <Link to={`/w/${ws}/reviews`}>Resolve in the review queue</Link>.</>}
               </div>
             )}
             <Tabs label="Object sections" value={tab} onChange={setTab} tabs={[
@@ -106,7 +108,7 @@ export function EntityPage() {
               ...(periods.length ? [{ id: "time" as const, label: `Over time (${periods.length})` }] : []),
               { id: "links", label: `Links (${d.links.length})` },
               { id: "sources", label: `Source files (${d.source_files.length})` },
-              { id: "history", label: "History and undo" },
+              ...(limited ? [] : [{ id: "history" as const, label: "History and undo" }]),
             ]} />
             {tab === "properties" && (
               <div className="panel">
@@ -171,7 +173,7 @@ export function EntityPage() {
                 })}
               </div>
             )}
-            {tab === "time" && <OverTime ws={ws} oid={oid} periods={periods} today={time.data?.today ?? ""} />}
+            {tab === "time" && <OverTime ws={ws} oid={oid} periods={periods} today={time.data?.today ?? ""} past={!limited} />}
             {tab === "links" && (
               <div className="panel">
                 {d.links.length === 0 ? <Empty title="No links" /> : (
@@ -201,7 +203,7 @@ export function EntityPage() {
                     <tbody>
                       {d.source_files.map((f) => (
                         <tr key={f.id}>
-                          <td><Link to={`/w/${ws}/datasets?file=${f.id}`}>{f.filename}</Link></td>
+                          <td>{limited ? f.filename : <Link to={`/w/${ws}/datasets?file=${f.id}`}>{f.filename}</Link>}</td>
                           <td className="mono xs">{f.format}</td>
                           <td className="num">{f.assertions}</td>
                           <td><Badge>{f.status.toLowerCase()}</Badge></td>

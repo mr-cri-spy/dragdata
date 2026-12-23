@@ -5,6 +5,8 @@ import { API, get, post, type FileRow, type Health, type JobEvent, type User, ty
 interface Session {
   user: User;
   workspaces: Workspace[];
+  /** False until the first list of workspaces has come back. */
+  ready: boolean;
   refreshWorkspaces: () => Promise<Workspace[]>;
   health: Health | null;
   logout: () => Promise<void>;
@@ -18,6 +20,7 @@ export function useSession(): Session {
 
 export function SessionProvider({ user, onLogout, children }: { user: User; onLogout: () => void; children: ReactNode }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [ready, setReady] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
   const refreshWorkspaces = useCallback(async () => {
     const r = await get<{ items: Workspace[] }>("/workspaces");
@@ -25,7 +28,7 @@ export function SessionProvider({ user, onLogout, children }: { user: User; onLo
     return r.items;
   }, []);
   useEffect(() => {
-    refreshWorkspaces().catch(() => {});
+    refreshWorkspaces().catch(() => {}).finally(() => setReady(true));
     get<Health>("/system/health").then(setHealth).catch(() => {});
   }, [refreshWorkspaces]);
   const logout = useCallback(async () => {
@@ -35,7 +38,7 @@ export function SessionProvider({ user, onLogout, children }: { user: User; onLo
       onLogout();
     }
   }, [onLogout]);
-  return <SessionCtx.Provider value={{ user, workspaces, refreshWorkspaces, health, logout }}>{children}</SessionCtx.Provider>;
+  return <SessionCtx.Provider value={{ user, workspaces, ready, refreshWorkspaces, health, logout }}>{children}</SessionCtx.Provider>;
 }
 
 export const LAST_WS_KEY = "datagram.workspace";

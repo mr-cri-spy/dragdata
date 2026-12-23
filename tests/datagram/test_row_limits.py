@@ -1,0 +1,165 @@
+"""Members who see only some objects: every way of reading data is tried, as for hidden properties."""
+from __future__ import annotations
+
+import pytest
+
+from dragdata.datagram.row_limits import OPEN
+from dragdata.datagram.visibility import CLEARED
+
+from .conftest import H
+from .test_visibility import Seeded
+
+SECRETS = ("Bharat", "bharat", "C3", "5550177777", "5550155555", "O2")
+
+
+class Limited(Seeded):
+    """Sees the customers in Pune, and every order."""
+
+    def __init__(self, dg, role="viewer"):
+        super().__init__(dg, "viewer")
+        types = {t["name"]: t["id"] for t in self.get("ontology")["object_types"]}
+        self.order = types["Order"]
+        self.pune = {"object_type_id": self.type_id, "property": "city", "values": ["Pune"]}
+        self.member_client = self.member("sales@example.com", role)
+        self.uid = next(m["id"] for m in self.get("members")["items"] if m["email"] == "sales@example.com")
+
+    def see(self, sees, status=200, client=None, uid=None):
+        return self.call("PUT", f"members/{uid or self.uid}/limit", {"sees": sees}, status, client)
+
+    def titles(self, path="objects?size=200"):
+        return {o["title"] for o in self.get(path, self.member_client)["items"]}
+
+
+@pytest.fixture
+def s(dg):
+    return Limited(dg)
+
+
+@pytest.mark.parametrize("role", ["viewer", "editor"])
+def test_no_route_shows_an_object_that_is_not_theirs(dg, role):
+    s = Limited(dg, role)
+    assert s.see([s.pune])["objects"] == 2
+    seen = s.everything(s.member_client)
+    assert [u for u, (_, text) in seen.items() if any(x in text for x in SECRETS)] == []
+    assert any(any(x in text for x in SECRETS) for _, text in s.everything(s.c).values())
+    answered = {u.split(s.ws, 1)[1].split("/")[1].split("?")[0] if "/" in u.split(s.ws, 1)[1] else "" for u, (code, _) in seen.items() if code == 200}
+    assert answered == {"", "objects"}
+    assert s.titles() == {"Asha Traders", "Asha Trader"}
+
+
+def test_only_the_open_routes_answer(s):
+    s.see([s.pune])
+    paths = {(m.upper(), p) for p, ms in s.dg.app.openapi()["paths"].items() for m in ms}
+    assert OPEN <= paths and OPEN <= CLEARED
+    for method, path in sorted(paths):
+        if "{ws}" not in path or (method, path) in OPEN:
+            continue
+        url = path.replace("{ws}", s.ws)
+        r = s.member_client.request(method, url.replace("{", "").replace("}", ""), json={}, headers=H)
+        assert r.status_code == 403 and "part of this workspace" in r.text, (method, path, r.status_code)
+
+
+def test_an_object_that_is_not_theirs_does_not_exist(s):
+    s.see([s.pune])
+    for tail in ("", "/timeline", "/timeline?on=2026-01-01"):
+        r = s.member_client.get(f"/api/dg/workspaces/{s.ws}/objects/{s.ids['C3']}{tail}")
+        assert r.status_code == 404
+        assert s.member_client.get(f"/api/dg/workspaces/{s.ws}/objects/{s.ids['C1']}{tail}").status_code == 200
+    assert s.get("objects?q=bharat", s.member_client)["total"] == 0
+
+
+def test_links_lead_only_to_their_objects(s):
+    s.see([{"object_type_id": s.order, "property": None, "values": []}])
+    orders = s.get("objects?size=50", s.member_client)["items"]
+    assert {o["key"].upper() for o in orders} == {"O1", "O2"}
+    for o in orders:
+        assert s.get(f"objects/{o['id']}")["links"]  # the owner sees the customer
+        assert s.get(f"objects/{o['id']}", s.member_client)["links"] == []
+        assert s.get(f"objects/{o['id']}/timeline?on=2030-01-01", s.member_client)["on"]["links"] == []
+    s.see([{"object_type_id": s.order, "property": None, "values": []}, s.pune])
+    links = {o["key"].upper(): [x["other"]["title"] for x in s.get(f"objects/{o['id']}", s.member_client)["links"]] for o in orders}
+    assert links == {"O1": ["Asha Traders"], "O2": []}
+
+
+def test_an_object_moves_in_and_out_with_its_value(s):
+    s.see([s.pune])
+    s.call("POST", f"objects/{s.ids['C3']}/properties", {"property": "city", "value": "Pune"})
+    assert "Bharat Foods" in s.titles()
+    s.call("POST", f"objects/{s.ids['C3']}/properties", {"property": "city", "value": "Delhi"})
+    assert "Bharat Foods" not in s.titles()
+
+
+def test_an_undone_merge_does_not_name_the_other_object(s):
+    s.see([s.pune])
+    c1 = s.ids["C1"]
+    s.dg.upload(s.ws, [("nicknames.csv", b"customer_id,nickname\nC3,Bharat ji\n")])
+    merge = s.call("POST", f"objects/{c1}/merge", {"other_id": s.ids["C3"]})
+    mid = merge.get("merge_id") or next(m["id"] for m in s.get("merges")["items"])
+    s.call("POST", f"merges/{mid}/undo")
+    assert "Bharat" in s.c.get(f"/api/dg/workspaces/{s.ws}/objects/{c1}").text  # an owner still finds it in the versions
+    url = f"/api/dg/workspaces/{s.ws}/objects/{c1}"
+    assert "Bharat" not in s.member_client.get(url).text
+    assert "Bharat" not in s.member_client.get(url + "/timeline?on=2030-01-01").text
+    assert s.member_client.get(url + "/timeline?on=2030-01-01&known=2030-01-01").status_code == 403
+
+
+def test_a_new_type_and_an_empty_list_show_nothing(s):
+    s.see([])
+    assert s.titles() == set()
+    s.see([s.pune])
+    s.dg.upload(s.ws, [("suppliers.csv", b"supplier_id,name\nS1,Zen Mills\nS2,Omega\n")])
+    assert s.titles() == {"Asha Traders", "Asha Trader"}
+
+
+def test_the_limit_outlives_role_changes_and_renames(s):
+    s.see([s.pune])
+    s.call("POST", "members", {"email": "sales@example.com", "role": "editor"})
+    assert s.titles() == {"Asha Traders", "Asha Trader"}
+    s.call("POST", f"ontology/types/{s.type_id}/rename-property", {"property": "city", "to": "town"})
+    assert s.titles() == {"Asha Traders", "Asha Trader"}
+    s.call("DELETE", f"members/{s.uid}")
+    s.call("POST", "members", {"email": "sales@example.com", "role": "viewer"})
+    assert s.titles() == {"Asha Traders", "Asha Trader"}
+    s.see(None)
+    assert "Bharat Foods" in s.titles()
+
+
+def test_numbers_can_be_chosen_too(s):
+    found = {i["value"]: i["count"] for i in s.get(f"ontology/types/{s.type_id}/values?property=creditLimit")["items"]}
+    low = next(v for v in found if v.startswith("100"))
+    s.see([{"object_type_id": s.type_id, "property": "creditLimit", "values": [low]}])
+    assert s.titles() == {"Bharat Foods"}
+
+
+def test_only_an_owner_sets_it_and_never_on_an_owner(s):
+    ed = s.member("ed@example.com", "editor")
+    s.see([s.pune], 403, ed)
+    assert ed.get(f"/api/dg/workspaces/{s.ws}/ontology/types/{s.type_id}/values?property=city").status_code == 403
+    assert all(m["sees"] is None for m in s.get("members", ed)["items"])
+    owner = next(m["id"] for m in s.get("members")["items"] if m["role"] == "owner")
+    s.see([s.pune], 422, uid=owner)
+    s.see([s.pune], 404, uid="usr_nobody")
+    for wrong in ({"object_type_id": "nope"}, {"values": []}, {"property": "nope"}, {"property": None}):
+        s.see([{**s.pune, **wrong}], 422)
+    s.see([s.pune, s.pune], 422)
+    assert s.see([s.pune])["ok"]
+    assert next(m for m in s.get("members")["items"] if m["id"] == s.uid)["sees"] == [s.pune]
+    used = [u for u in s.get(f"ontology/types/{s.type_id}/usage")["used_by"] if u["kind"] == "member"]
+    assert used[0]["title"] == "sales@example.com" and used[0]["reads"][0]["property"] == "city"
+    assert not any(u["kind"] == "member" for u in s.get(f"ontology/types/{s.type_id}/usage", ed)["used_by"])
+
+
+def test_the_lists_outside_the_workspace_say_little(s):
+    s.see([s.pune])
+    w = next(w for w in s.member_client.get("/api/dg/workspaces").json()["items"] if w["id"] == s.ws)
+    assert w["limited"] is True and w["objects"] is None and w["files"] is None
+    full = s.c.get(f"/api/dg/assistant/status?workspace_id={s.ws}").json()["tips"]
+    none = s.member_client.get("/api/dg/assistant/status").json()["tips"]
+    assert s.member_client.get(f"/api/dg/assistant/status?workspace_id={s.ws}").json()["tips"] == none != full
+
+
+def test_a_hidden_property_stays_hidden(s):
+    s.see([s.pune])
+    s.limit("phone", "editor")
+    d = s.get(f"objects/{s.ids['C1']}", s.member_client)
+    assert "phone" not in d["object"]["properties"] and d["object"]["hidden_properties"] == ["phone"]

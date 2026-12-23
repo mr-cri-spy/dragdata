@@ -115,7 +115,9 @@ export interface User { id: string; email: string; name: string; is_admin: boole
 export interface Workspace {
   id: string; name: string; description?: string; role: "owner" | "editor" | "viewer";
   created_at: string; settings: { auto_apply_deterministic?: boolean; external_ai?: boolean };
-  files: number; objects: number; links: number;
+  /** Shown only some objects. The counts are then empty. */
+  limited: boolean;
+  files: number | null; objects: number | null; links: number | null;
 }
 export interface JobEvent {
   id: number; workspace_id: string; job_id: string | null; file_id: string | null; state: string;

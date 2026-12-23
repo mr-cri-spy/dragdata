@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { ApiError, get, onUnauthorized, request, type User } from "./api";
+import { LimitedArea } from "./components/limited";
 import { Shell } from "./components/Shell";
 import { Loading, ToastProvider } from "./components/ui";
 import { EventsProvider, LAST_WS_KEY, SessionProvider, UploadProvider, useSession } from "./state";
@@ -25,6 +26,9 @@ import { Connect } from "./pages/Connect";
 
 function WorkspaceArea({ children }: { children: ReactNode }) {
   const { ws = "" } = useParams();
+  const { workspaces, ready } = useSession();
+  if (!ready) return <Loading />;
+  if (workspaces.find((w) => w.id === ws)?.limited) return <LimitedArea ws={ws} key={ws} />;
   return (
     <EventsProvider ws={ws} key={ws}>
       <Shell>{children}</Shell>
