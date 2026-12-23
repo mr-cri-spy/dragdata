@@ -34,6 +34,33 @@ limit. Every type that Buyer covers also counts as a Party, and each object is c
 - Older versions of DataGram cannot read an interface that extends another, or one that lists no type
   itself. The others are stored as before.
 
+## Links that the types share
+
+An interface can also name links. `documents` of Party can be the invoices of a customer and the bills of
+a supplier. A metric or a rule can then count them, and an action can change them, on every type at once.
+
+```json
+"links": [{"name": "documents"}],
+"implementations": [
+  {"object_type_id": "…", "properties": {"name": "name"},
+   "links": {"documents": {"link_type_id": "lt_…", "direction": "in"}}}
+]
+```
+
+- `direction` is `out` when objects of that type are the link's source, and `in` when they are its target.
+- Every type must say which of its links is meant. If only some types have such a link, put it on an
+  interface that covers those types and extends this one.
+- A condition or a linked change uses the shared name as its `link_type_id`.
+- A condition on a shared link counts one direction only. For a link between two people, `boss` and `team` can
+  be the two directions of the same link type.
+- A linked change needs the property on the records at the end of the link. A type whose linked records do not
+  have it is left out, and the Ontology page says why.
+- If a property of those linked records is renamed, the action follows the new name by itself.
+- A link that a metric, a rule or an action uses cannot be taken off the interface.
+- If a link type is rejected, the interface reports the problem and stops answering.
+- The OWL export makes the shared link a property above each type's own link, or above its inverse.
+- Older versions of DataGram cannot read an interface that names a link. The others are stored as before.
+
 ## The suggestion
 
 DataGram suggests `Party` when at least two types hold a name and contact details. It compares
@@ -49,7 +76,7 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `GET /ontology` | viewer | Includes `interfaces` with everything each one covers. `own` is what is written on the interface itself, and `problem` says why one no longer fits its types |
 | `GET /objects?type_id={interface id}` | viewer | Objects of every type it covers, with the shared values in `shared` |
 | `GET /ontology/interfaces/suggestion` | editor | The suggested definition, or `null` |
-| `PUT /ontology/interfaces` | editor | Creates it, or saves a new version. `extends` is a list of interface ids. It may be left out, unless the saved interface extends one: then send it, or `[]` to stop extending |
+| `PUT /ontology/interfaces` | editor | Creates it, or saves a new version. `extends` is a list of interface ids. It may be left out, unless the saved interface extends one: then send it, or `[]` to stop extending. The same goes for `links` |
 | `DELETE /ontology/interfaces/{name}` | editor | Refused while a metric, a rule or an action uses it |
 
 ```json
@@ -87,5 +114,6 @@ then use the shared names, and each type's own property is read or changed.
 
 ## Limits
 
-- A rule about an interface cannot use link counts, because each type has its own links.
+- A shared link covers one link type of each object type, not several.
+- An interface cannot limit how many records a shared link may lead to. [Link limits](DATAGRAM_LINK_LIMITS.md) are set on each link type.
 - A customer and a supplier that are the same company stay two objects.

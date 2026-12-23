@@ -4,6 +4,7 @@ import { Check, Plus, Trash2, Undo2, X } from "lucide-react";
 import { del, get, post, put, qs, type NodeView } from "../api";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi, type Loaded } from "./ui";
 import { show, stamp } from "../format";
+import { waysFrom } from "../ways";
 import type { Interface } from "./interfaces";
 
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object";
@@ -233,16 +234,18 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const shape = interfaces.find((i) => i.id === typeId);
   const readable = ((type ?? shape)?.properties ?? []).map((p) => p.name);
   const props = readable.filter((n) => n !== type?.key_property);
-  // One choice for each way to follow a link from this type: "<link id>:<direction>".
-  const waysFrom = (from?: TypeInfo) => !from ? [] : links.filter((l) => l.status !== "rejected").flatMap((l) => (["out", "in"] as const).flatMap((dir) => {
-    const [mine, far] = dir === "out" ? [l.source_type_id, l.target_type_id] : [l.target_type_id, l.source_type_id];
-    const other = types.find((t) => t.id === far);
-    return mine === from.id && other ? [{ value: `${l.id}:${dir}`, other, label: `${other.name}, by “${l.name}”${mine === far ? (dir === "out" ? " (from this one)" : " (to this one)") : ""}` }] : [];
-  }));
-  const ways = waysFrom(type);
+  // The ways to follow a link from this type. For an interface these are its shared links, and what is offered to
+  // change is what the records at the end have in common.
+  const ways = shape ? shape.links.map((l) => {
+    const ends = [...new Map(shape.implementations.flatMap((x) => waysFrom({ id: x.object_type_id }, types, links)
+      .filter((w) => w.value === `${x.links[l.name]?.link_type_id}:${x.links[l.name]?.direction}`)).map((w) => [w.other.id, w.other])).values()];
+    const other: TypeInfo = { id: "", status: "", key_property: null, name: ends.map((t) => t.name).join(" or "),
+      properties: (ends[0]?.properties ?? []).filter((p) => ends.every((t) => t.key_property !== p.name && t.properties.some((q) => q.name === p.name))) };
+    return { value: l.name, other, label: `${l.name} (${other.name})` };
+  }) : waysFrom(type, types, links);
   const reached = (r: LinkedRow) => {  // the type its first link leads to, and the one it changes
     const near = ways.find((w) => w.value === r.link)?.other;
-    return { near, far: r.then ? waysFrom(near).find((w) => w.value === r.then)?.other : near };
+    return { near, far: r.then ? waysFrom(near, types, links).find((w) => w.value === r.then)?.other : near };
   };
   const makes = types.find((t) => t.id === made);
   const madeName = makes?.name ?? (newType.trim() || "new record");
@@ -338,7 +341,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
           return (
             <div key={i} className="row wrap">
               <select className="input" style={{ width: 230 }} aria-label="Which linked records" value={r.link} onChange={(e) => set({ link: e.target.value, then: "", property: "", when: "" })}><option value="">Every linked…</option>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>
-              {near && <select className="input" style={{ width: 230 }} aria-label="Go one link further" value={r.then} onChange={(e) => set({ then: e.target.value, property: "", when: "" })}><option value="">Change the {near.name}</option>{waysFrom(near).map((w) => <option key={w.value} value={w.value}>Go on to its {w.label}</option>)}</select>}
+              {near && !shape && <select className="input" style={{ width: 230 }} aria-label="Go one link further" value={r.then} onChange={(e) => set({ then: e.target.value, property: "", when: "" })}><option value="">Change the {near.name}</option>{waysFrom(near, types, links).map((w) => <option key={w.value} value={w.value}>Go on to its {w.label}</option>)}</select>}
               <select className="input" style={{ width: 150 }} aria-label="Property to change on them" value={r.property} onChange={(e) => set({ property: e.target.value })}><option value="">Property…</option>{far?.properties.filter((p) => p.name !== far.key_property).map((p) => <option key={p.name}>{p.name}</option>)}</select>
               <select className="input" style={{ width: 160 }} aria-label="Where their value comes from" value={r.source} onChange={(e) => set({ source: e.target.value })}><option value="value">This value</option>{inputs.filter((x) => x.target.trim() && x.type !== "object").map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}<option value="today">Date it is applied</option><option value="submitted_by">Who asked for it</option></select>
               {r.source === "value" && <input className="input" style={{ width: 120 }} aria-label="Value for them" value={r.value} onChange={(e) => set({ value: e.target.value })} />}

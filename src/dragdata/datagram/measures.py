@@ -124,8 +124,9 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
     for c in d.conditions:
         lt = links.get(c.link_type_id or "")
         if c.link_type_id and t.is_interface:
-            raise ActionError("Links belong to one object type, so a condition on an interface cannot count them")
-        if c.link_type_id and (lt is None or t.id not in (lt["source_type_id"], lt["target_type_id"])):
+            if c.link_type_id not in t.link_names:
+                raise ActionError(f"{c.link_type_id!r} is not a shared link of {t.name}. Add it to the interface first")
+        elif c.link_type_id and (lt is None or t.id not in (lt["source_type_id"], lt["target_type_id"])):
             raise ActionError(f"A condition uses a link type that does not touch {t.name}")
     return t
 
@@ -182,15 +183,11 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     today = past[1] if past else T.now().date()
     tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
              for c in d.conditions]
-    degree: dict[str, Counter] = past[0].degree(end_of(today)) if past else {}
-    for c in d.conditions:
-        if not past and c.link_type_id and c.link_type_id not in degree:
-            degree[c.link_type_id] = Counter()
-            for end in (T.links.c.source_id, T.links.c.target_id):
-                for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
-                        T.links.c.workspace_id == ws, T.links.c.link_type_id == c.link_type_id,
-                        T.links.c.status == "active", *([end == only] if only else [])).group_by(end)):
-                    degree[c.link_type_id][oid] += n
+    degree = past[0].degree(end_of(today)) if past else {
+        (lt, way): Counter({oid: n for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
+            T.links.c.workspace_id == ws, T.links.c.link_type_id == lt, T.links.c.status == "active",
+            *([end == only] if only else [])).group_by(end))})
+        for lt in link_types(t, d) for way, end in (("out", T.links.c.source_id), ("in", T.links.c.target_id))}
     rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(T.objects).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else []),
@@ -200,14 +197,20 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
             left_out["referenced_only"] += 1
             continue
         props = t.read(o.object_type_id, o.properties)
-        if all(compare(_left(c, props, degree, o.id), c.op, v) for c, v in tests):
+        if all(compare(_left(c, props, degree, o, t), c.op, v) for c, v in tests):
             yield o, props
 
 
-def _left(c: Condition, props: dict, degree: dict[str, Counter], oid: str):
+def link_types(t: I.Target, d: MeasureDefinition) -> set[str]:
+    """The link types whose links the conditions count, on any of the object types."""
+    return {t.way(tid, c.link_type_id).link_type_id for c in d.conditions if c.link_type_id for tid in t.type_ids}
+
+
+def _left(c: Condition, props: dict, degree: dict[tuple[str, str], Counter], o: sa.Row | State, t: I.Target):
     if c.property:
         return props.get(c.property)
-    n = degree[c.link_type_id or ""][oid]
+    lt, direction = t.way(o.object_type_id, c.link_type_id or "")
+    n = sum(degree[lt, way][o.id] for way in ("out", "in") if direction in (None, way))
     return None if n == 0 and c.op in ("is_set", "is_empty") else n  # "is empty" means "has no such link"
 
 
@@ -385,7 +388,7 @@ class _History:
         self.conn, self.ws, self.d, self.view = conn, ws, d, view
         t = _check_references(conn, ws, d, view)
         try:
-            self.past = Past(conn, ws, t.type_ids, {c.link_type_id for c in d.conditions if c.link_type_id})
+            self.past = Past(conn, ws, t.type_ids, link_types(t, d))
         except TooMuchHistory as exc:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day

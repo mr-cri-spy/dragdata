@@ -133,11 +133,11 @@ def test_the_wrong_direction_is_refused(w):
     assert "direction" in str(_save(w, 422, _edit(w, direction="in" if d["direction"] == "out" else "out")))
 
 
-def test_an_action_on_an_interface_cannot_follow_a_link(w):
+def test_an_action_on_an_interface_cannot_follow_a_link_that_is_not_shared(w):
     w.call("PUT", "ontology/interfaces", {"name": "Party", "properties": [{"name": "city"}], "implementations": [
         {"object_type_id": w.type_id, "properties": {"city": "city"}}]})
     party = w.get("ontology")["interfaces"][0]["id"]
-    assert "one type" in str(_save(w, 422, object_type_id=party, edits=[_edit(w)]))
+    assert "not a shared link" in str(_save(w, 422, object_type_id=party, edits=[_edit(w)]))
 
 
 def test_too_many_linked_records_are_refused_and_nothing_changes(w, monkeypatch):

@@ -18,6 +18,7 @@ from contextlib import contextmanager
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
+from . import actions as AX
 from . import db as T
 from . import graphops as G
 from . import interfaces as I
@@ -69,7 +70,8 @@ def _joined(reads: list[dict]) -> list[dict]:
 
 def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
     names: dict[str, dict[str, str] | None] = {type_id: None}  # what a definition may be about -> its names for our properties
-    for i in I.list_interfaces(conn, ws):
+    shapes = I.list_interfaces(conn, ws)
+    for i in shapes:
         for x in i["implementations"]:
             if x["object_type_id"] == type_id:
                 names[i["id"]] = x["properties"]
@@ -100,7 +102,7 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
             pairs.append((d.group_by, "groups by it"))
         pairs += [(c.property, "a condition") for c in d.conditions if c.property]
         got = reads(d.object_type_id, pairs or [(None, "counts these objects")])
-        if d.object_type_id not in names and any(c.link_type_id in links for c in d.conditions):
+        if d.object_type_id not in names and _counts(shapes, d) & links.keys():
             got = [{"property": None, "how": "a condition on links"}]
         return got
 
@@ -122,7 +124,10 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
         if any(p.get("object_type_id") in names for p in ad["parameters"]):
             got.append({"property": None, "how": "asks for one as an input"})
-        for e in ad["edits"]:
+        edits = ad["edits"]
+        if ad["object_type_id"].startswith("if_") and any(e["op"] == "set_linked" for e in edits):
+            edits = _on_each_type(conn, ws, ad)
+        for e in edits:
             if e["op"] == "set_linked" and e["object_type_id"] == type_id:
                 got.append({"property": e["property"], "how": "changes it on linked records"})
                 if e.get("only_if"):
@@ -146,6 +151,23 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
         if both and auto.measure_id in titles and auto.action_type_id in titles:
             yield {"kind": "automation", "name": auto.id, "title": f"{titles[auto.measure_id]}, then {titles[auto.action_type_id]}",
                    "reads": [{"property": p, "how": "through its rule or action"} for p in both]}
+
+
+def _on_each_type(conn: Connection, ws: str, definition: dict) -> list[dict]:
+    """The edits of an action on an interface, as each type it works on would make them."""
+    try:
+        _, own, _ = AX.per_type(conn, ws, AX.ActionDefinition.model_validate(definition))
+    except AX.ActionError:  # the interface needs fixing first
+        return []
+    return [e for d in own.values() for e in d.model_dump(mode="json")["edits"]]
+
+
+def _counts(shapes: list[dict], d: M.MeasureDefinition) -> set[str]:
+    """The link types that the conditions of ``d`` count. An interface can stand for several with one name."""
+    named = {c.link_type_id for c in d.conditions if c.link_type_id}
+    shape = next((i for i in shapes if i["id"] == d.object_type_id), None)
+    return named if shape is None else {own["link_type_id"] for x in shape["implementations"]
+                                        for name, own in x["links"].items() if name in named}
 
 
 # --------------------------------------------------------------------------- a file that is not there
@@ -305,13 +327,14 @@ def _links(conn: Connection, ws: str) -> set[str]:
 
 def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str]:
     """Metrics and rules that read one of these types, directly, through an interface, a link or another metric."""
-    shapes = {i["id"]: {x["object_type_id"] for x in i["implementations"]} for i in I.list_interfaces(conn, ws)}
+    interfaces = I.list_interfaces(conn, ws)
+    shapes = {i["id"]: {x["object_type_id"] for x in i["implementations"]} for i in interfaces}
     links = {k for k, lt in G._link_type_map(conn, ws).items() if type_ids & {lt["source_type_id"], lt["target_type_id"]}}
     m = T.measures.c
     rows = [M.MeasureDefinition.model_validate(d) for d in conn.execute(sa.select(m.definition).where(
         m.workspace_id == ws).order_by(m.kind, m.title)).scalars()]
     direct = {d.name for d in rows if shapes.get(d.object_type_id, {d.object_type_id}) & type_ids
-              or any(c.link_type_id in links for c in d.conditions)}
+              or _counts(interfaces, d) & links}
     saved = {d.name: d for d in rows}
     return [d.name for d in rows if d.name in direct or any(p.name in direct for p in M.parts_of(d, saved))]
 

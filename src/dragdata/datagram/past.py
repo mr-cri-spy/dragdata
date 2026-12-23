@@ -137,9 +137,9 @@ class Past:
             if s and s.object_type_id in self.wanted:
                 yield s
 
-    def degree(self, at: datetime) -> dict[str, Counter]:
-        """How many links of each type every object had, counting only links to objects that were there."""
-        out: dict[str, Counter] = defaultdict(Counter)
+    def degree(self, at: datetime) -> dict[tuple[str, str], Counter]:
+        """How many links of each type left ("out") and reached ("in") every object, of those between objects that were there."""
+        out: dict[tuple[str, str], Counter] = defaultdict(Counter)
         if not self.links:
             return out
         moved = G._links_as_of(self.conn, self.ws, at)
@@ -148,8 +148,8 @@ class Past:
                 continue
             s, t, live = moved.get(lk.id, (lk.source_id, lk.target_id, lk.status != "merged"))
             if live and self._at(self.lives.get(s), at) and self._at(self.lives.get(t), at):
-                out[lk.link_type_id][s] += 1
-                out[lk.link_type_id][t] += 1
+                out[lk.link_type_id, "out"][s] += 1
+                out[lk.link_type_id, "in"][t] += 1
         return out
 
     def renamed_on(self, props: set[tuple[str, str]]) -> tuple[str, datetime] | None:

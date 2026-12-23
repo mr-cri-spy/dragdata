@@ -396,7 +396,7 @@ def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: 
     moved_assertions = list(conn.execute(sa.select(T.assertions.c.id).where(T.assertions.c.object_id == merged)).scalars())
     # A link removed by an undo stays removed: it neither moves nor hides a live duplicate.
     removed = sa.and_(T.links.c.status == "removed", sa.or_(T.links.c.source_id == survivor, T.links.c.target_id == survivor))
-    link_history.changing(conn, removed)
+    link_history.changing(conn, removed, going=True)
     conn.execute(T.links.delete().where(removed))
     live = T.links.c.status != "removed"
     out_links = conn.execute(sa.select(T.links).where(T.links.c.source_id == merged, live)).all()

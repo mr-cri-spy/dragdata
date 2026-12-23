@@ -96,6 +96,9 @@ class View:
                     e.get("property"), (e.get("only_if") or {}).get("property"),
                     *(v["property"] for v in e.get("values") or []))):
                 return False
+        # On an interface the records at the end of a shared link differ by type, so what is changed there cannot be told.
+        if self and any(e["op"] == "set_linked" and not e.get("object_type_id") for e in (definition or {}).get("edits") or []):
+            return False
         gone = self.hidden.get(type_id or "")
         if not gone:
             return True

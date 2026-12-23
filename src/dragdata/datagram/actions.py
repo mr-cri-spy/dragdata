@@ -389,7 +389,8 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     about, own, left_out = per_type(conn, ws, d)
     from . import creation  # it builds on this module
     d = d.model_copy(update={"edits": [
-        _resolve(conn, ws, about, e) if isinstance(e, LinkedEdit) else
+        _shared(about, e) if isinstance(e, LinkedEdit) and about.is_interface else
+        _resolve(conn, ws, about.id, about.name, e) if isinstance(e, LinkedEdit) else
         creation.resolve(conn, ws, about, d, e, user) if isinstance(e, CreateEdit) else e for e in d.edits]})
     try:  # with the directions filled in, two edits can turn out to be the same one
         ActionDefinition.model_validate(d.model_dump(mode="json"))
@@ -428,12 +429,17 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     return aid
 
 
-def _resolve(conn: Connection, ws: str, about: Target, e: LinkedEdit) -> LinkedEdit:
+def _shared(about: Target, e: LinkedEdit) -> LinkedEdit:
+    """``e`` as an interface keeps it: its link is a shared one, so each type fills in the rest for itself."""
+    if e.link_type_id not in about.link_names:
+        raise ActionError(f"{e.link_type_id!r} is not a shared link of {about.name}. Add it to the interface first")
+    return e.model_copy(update={"direction": None, "object_type_id": None,
+                                "then": e.then and e.then.model_copy(update={"from_type_id": None})})
+
+
+def _resolve(conn: Connection, ws: str, type_id: str, name: str, e: LinkedEdit) -> LinkedEdit:
     """``e`` with the direction and the type of the linked records filled in, once it is known to work."""
-    if about.is_interface:
-        raise ActionError(f"{about.name} covers several types, which have different links. "
-                          "To change linked records too, make the action for one type")
-    direction, other = _follow(conn, ws, about.id, about.name, e)
+    direction, other = _follow(conn, ws, type_id, name, e)
     then = e.then
     if then:
         between = other
@@ -485,8 +491,9 @@ def add_properties(conn: Connection, ws: str, type_id: str, action: str, sets: S
 
 
 # --------------------------------------------------------------------------- one type, or an interface over several
-def _own(d: ActionDefinition, names: dict[str, str], t: dict) -> ActionDefinition | str:
+def _own(conn: Connection, ws: str, d: ActionDefinition, about: Target, t: dict) -> ActionDefinition | str:
     """``d`` under the property names of one type, or why that type cannot use it."""
+    names = about.maps[t["id"]] or {}
     wanted = [x.property for x in (*d.checks, *d.edits) if isinstance(x, Check | SetEdit) and x.property]
     if missing := next((p for p in wanted if p not in names), None):
         return f"{t['name']} does not say which property is its {missing}"
@@ -495,10 +502,41 @@ def _own(d: ActionDefinition, names: dict[str, str], t: dict) -> ActionDefinitio
         return f"{t['key_property']} identifies each {t['name']}, so an action cannot change it"
     if len(set(sets)) != len(sets):
         return f"It would set the same property of {t['name']} twice"
+    edits: list = []
+    seen: list[tuple] = []
+    for e in d.edits:
+        if isinstance(e, SetEdit):
+            e = e.model_copy(update={"property": names[e.property]})
+        elif isinstance(e, LinkedEdit):
+            if e.link_type_id not in about.link_names:
+                return f"{about.name} no longer has a link {e.link_type_id}"
+            try:
+                e = _on_type(conn, ws, about, t, e)
+            except ActionError as exc:
+                return str(exc)
+            seen.append((*((s.link_type_id, s.direction) for s in _steps(e)), e.property))
+        edits.append(e)
+    if len(set(seen)) != len(seen):
+        return f"It would set the same property of the records linked to {t['name']} twice"
     return d.model_copy(update={
-        "object_type_id": t["id"],
-        "checks": [c.model_copy(update={"property": names[c.property]}) if c.property else c for c in d.checks],
-        "edits": [e.model_copy(update={"property": names[e.property]}) if isinstance(e, SetEdit) else e for e in d.edits]})
+        "object_type_id": t["id"], "edits": edits,
+        "checks": [c.model_copy(update={"property": names[c.property]}) if c.property else c for c in d.checks]})
+
+
+def _on_type(conn: Connection, ws: str, about: Target, t: dict, e: LinkedEdit) -> LinkedEdit:
+    """``e``, written for an interface, with the link that one of its types has.
+
+    Its properties are looked up under the name they have now: a rename cannot rewrite a definition that is also
+    about records of other types."""
+    e = e.model_copy(update=about.way(t["id"], e.link_type_id)._asdict())
+    types = G._type_map(conn, ws)
+    _, other = _follow(conn, ws, t["id"], t["name"], e)
+    if e.then:
+        _, other = _follow(conn, ws, other, types[other]["name"], e.then)
+    now = current_names(types[other]["properties"])
+    only = e.only_if and e.only_if.model_copy(update={"property": now.get(e.only_if.property, e.only_if.property)})
+    return _resolve(conn, ws, t["id"], t["name"], e.model_copy(update={
+        "property": now.get(e.property, e.property), "only_if": only}))
 
 
 def per_type(conn: Connection, ws: str, d: ActionDefinition) -> tuple[Target, dict[str, ActionDefinition], dict[str, str]]:
@@ -512,7 +550,7 @@ def per_type(conn: Connection, ws: str, d: ActionDefinition) -> tuple[Target, di
     if about.problem:
         raise ActionError(f"The interface {about.name} needs fixing first: {about.problem}", 409)
     types = G._type_map(conn, ws)
-    found = {tid: _own(d, names or {}, types[tid]) for tid, names in about.maps.items()}
+    found = {tid: _own(conn, ws, d, about, types[tid]) for tid in about.maps}
     return (about, {k: v for k, v in found.items() if isinstance(v, ActionDefinition)},
             {k: v for k, v in found.items() if isinstance(v, str)})
 
@@ -581,16 +619,26 @@ def list_action_types(conn: Connection, ws: str, view: View, object_type_id: str
         out.append({**r.definition, "id": r.id, "version": r.version, "object_type": name, "applies_to": on,
                     "applies_to_names": [types[t]["name"] for t in on if t in types],
                     "left_out": list(left.values()), "problem": problem,
-                    "also_changes": [{"type": types.get(e["object_type_id"], {}).get("name"), "property": e["property"],
-                                      "link": links.get(e["link_type_id"], {}).get("name"),
-                                      "then": {"type": types.get(e["then"]["from_type_id"], {}).get("name"),
-                                               "link": links.get(e["then"]["link_type_id"], {}).get("name")}
-                                      if e.get("then") else None}  # "type" is what the second link starts from
-                                     for e in r.definition["edits"] if e["op"] == "set_linked"],
+                    "also_changes": _also_changes(
+                        [own[t].model_dump(mode="json") for t in ([object_type_id] if object_type_id else on)]
+                        if ident.startswith("if_") else [r.definition], types, links),
                     "creates": [{"type": types.get(e["object_type_id"], {}).get("name"),
                                  "link": links.get(e["link_type_id"], {}).get("name"),
                                  "properties": [v["property"] for v in e["values"]]}
                                 for e in r.definition["edits"] if e["op"] == "create_object"]})
+    return out
+
+
+def _also_changes(definitions: list[dict], types: dict[str, dict], links: dict[str, dict]) -> list[dict]:
+    """What each linked edit changes. An interface has one definition for each of its types, and each is listed once."""
+    out: list[dict] = []
+    for e in (e for d in definitions for e in d["edits"] if e["op"] == "set_linked"):
+        one = {"type": types.get(e["object_type_id"], {}).get("name"), "property": e["property"],
+               "link": links.get(e["link_type_id"], {}).get("name"),
+               "then": {"type": types.get(e["then"]["from_type_id"], {}).get("name"),  # what the second link starts from
+                        "link": links.get(e["then"]["link_type_id"], {}).get("name")} if e.get("then") else None}
+        if one not in out:
+            out.append(one)
     return out
 
 

@@ -4,16 +4,20 @@ import { Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { del, put, type NodeView } from "../api";
 import type { ObjectType } from "../pages/Ontology";
 import { show } from "../format";
+import { waysFrom } from "../ways";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 
 interface Prop { name: string; type: string; required: boolean; source?: string }
-interface Covers { object_type_id: string; properties: Record<string, string>; source?: string }
-interface Definition { name: string; description: string; extends?: string[]; properties: Prop[]; implementations: Covers[] }
+interface OwnLink { link_type_id: string; direction: "out" | "in" }
+interface Covers { object_type_id: string; properties: Record<string, string>; links?: Record<string, OwnLink>; source?: string }
+interface SharedLink { name: string; source?: string }
+type LinkTypes = Parameters<typeof waysFrom>[2];
+interface Definition { name: string; description: string; extends?: string[]; properties: Prop[]; links?: SharedLink[]; implementations: Covers[] }
 /** `properties` and `implementations` include what comes from other interfaces. `own` is what is written on this one. */
-export interface Interface extends Definition { id: string; version: number; extends: string[]; own: { properties: Prop[]; implementations: Covers[] }; problem: string | null }
+export interface Interface extends Definition { id: string; version: number; extends: string[]; links: SharedLink[]; implementations: (Covers & { links: Record<string, OwnLink> })[]; own: { properties: Prop[]; links: SharedLink[]; implementations: Covers[] }; problem: string | null }
 const KINDS: [string, string][] = [["text", "Text"], ["decimal", "Number"], ["integer", "Whole number"], ["date", "Date"], ["datetime", "Date and time"], ["boolean", "Yes or no"], ["email", "Email"]];
 
-export function InterfacesPanel({ ws, items, types, canEdit, onChanged }: { ws: string; items: Interface[]; types: ObjectType[]; canEdit: boolean; onChanged: () => void }) {
+export function InterfacesPanel({ ws, items, types, links, canEdit, onChanged }: { ws: string; items: Interface[]; types: ObjectType[]; links: LinkTypes; canEdit: boolean; onChanged: () => void }) {
   const usable = types.filter((t) => t.status !== "rejected");
   const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? "Removed type";
   const idea = useApi<{ suggestion: Definition | null }>(canEdit ? `/workspaces/${ws}/ontology/interfaces/suggestion` : null, [ws, canEdit, items.length]);
@@ -25,7 +29,7 @@ export function InterfacesPanel({ ws, items, types, canEdit, onChanged }: { ws: 
   return (
     <div className="stack">
       <div className="row between wrap">
-        <p className="small muted" style={{ margin: 0, maxWidth: 640 }}>An interface is one shape that several types share. For example, Party can cover customers and suppliers, so one search, question or metric reads both. An interface can extend another one and add to it.</p>
+        <p className="small muted" style={{ margin: 0, maxWidth: 640 }}>An interface is one shape that several types share. For example, Party can cover customers and suppliers, so one search, question or metric reads both. It can also name a link they share, so one metric or action follows the invoices of customers and the bills of suppliers. An interface can extend another one and add to it.</p>
         {canEdit && usable.length > 0 && <button className="btn primary" onClick={() => setEditing({ from: blank, isNew: true })}><Plus size={14} /> New interface</button>}
       </div>
       {suggestion && (
@@ -51,11 +55,13 @@ export function InterfacesPanel({ ws, items, types, canEdit, onChanged }: { ws: 
             <thead><tr><th>{it.name}</th>{it.implementations.map((i) => <th key={i.object_type_id}><TypeChip name={nameOf(i.object_type_id)} />{i.source && <span className="xs faint"> through {i.source}</span>}</th>)}</tr></thead>
             <tbody>{it.properties.map((p) => (
               <tr key={p.name}><td>{p.name} {p.required && <Badge>required</Badge>}{p.source && <span className="xs faint"> from {p.source}</span>}</td>{it.implementations.map((i) => <td key={i.object_type_id} className="mono xs">{i.properties[p.name] ?? "–"}</td>)}</tr>
+            ))}{it.links.map((l) => (
+              <tr key={`link ${l.name}`}><td>{l.name} <Badge tone="info">link</Badge>{l.source && <span className="xs faint"> from {l.source}</span>}</td>{it.implementations.map((i) => <td key={i.object_type_id} className="small">{waysFrom({ id: i.object_type_id }, types, links).find((w) => w.value === wayOf(i.links[l.name]))?.label ?? "–"}</td>)}</tr>
             ))}</tbody>
           </table></div>
         </section>
       ))}
-      {editing && <Edit ws={ws} types={usable} others={items} start={editing.from} isNew={editing.isNew} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged(); }} />}
+      {editing && <Edit ws={ws} links={links} types={usable} others={items} start={editing.from} isNew={editing.isNew} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged(); }} />}
       {showing && <Objects ws={ws} it={showing} onClose={() => setShowing(null)} />}
     </div>
   );
@@ -78,7 +84,9 @@ function Objects({ ws, it, onClose }: { ws: string; it: Interface; onClose: () =
   );
 }
 
-function Edit({ ws, types, others, start, isNew, onClose, onSaved }: { ws: string; types: ObjectType[]; others: Interface[]; start: Definition; isNew: boolean; onClose: () => void; onSaved: () => void }) {
+const wayOf = (l?: OwnLink) => (l ? `${l.link_type_id}:${l.direction}` : "");
+
+function Edit({ ws, types, links, others, start, isNew, onClose, onSaved }: { ws: string; types: ObjectType[]; links: LinkTypes; others: Interface[]; start: Definition; isNew: boolean; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(start.name);
   const [description, setDescription] = useState(start.description);
   const [props, setProps] = useState<Prop[]>(start.properties);
@@ -114,7 +122,21 @@ function Edit({ ws, types, others, start, isNew, onClose, onSaved }: { ws: strin
       ...filled[id], ...Object.fromEntries(theirs.flatMap((x, i) => (x && picked[id] && (picked[id][i] || !x.required) ? [[x.name, picked[id][i]]] : []))) }])));
     setProps(props.filter((_, i) => keep[i]));
     setPicked(Object.fromEntries(Object.entries(picked).map(([id, row]) => [id, row.filter((_, i) => keep[i])])));
+    const inheritedLink = (name: string) => o.links.find((x) => x.name.toLowerCase() === name.toLowerCase())?.name;
+    setFilledWays({ ...filledWays, ...Object.fromEntries(shared.flatMap((l) => Object.entries(inheritedLink(l.name) ? l.ways : {}).filter(([, v]) => v).map(([id, v]) => [`${id} ${inheritedLink(l.name)}`, v]))) });
+    setShared(shared.filter((l) => !inheritedLink(l.name)));
   };
+  // A shared link has one choice for each type: the way that type follows it.
+  const [shared, setShared] = useState<{ name: string; ways: Record<string, string> }[]>((start.links ?? []).map((l) => ({
+    name: l.name, ways: Object.fromEntries(start.implementations.map((i) => [i.object_type_id, wayOf(i.links?.[l.name])])) })));
+  const [filledWays, setFilledWays] = useState<Record<string, string>>({});  // by "<type id> <link>"
+  const inheritedLinks = [...new Map(parents.flatMap((o) => o.links.map((l) => [l.name, { ...l, source: l.source ?? o.name }]))).values()];
+  const wayFor = (t: ObjectType, name: string) => filledWays[`${t.id} ${name}`] ?? wayOf([start, ...parents]
+    .map((o) => o.implementations.find((i) => i.object_type_id === t.id)?.links?.[name]).find(Boolean));
+  const linkRows = [
+    ...inheritedLinks.map((l) => ({ name: l.name, source: l.source, way: (t: ObjectType) => wayFor(t, l.name), pick: (t: ObjectType, v: string) => setFilledWays({ ...filledWays, [`${t.id} ${l.name}`]: v }), i: -1 })),
+    ...shared.map((l, i) => ({ name: l.name, source: "", way: (t: ObjectType) => l.ways[t.id] ?? "", pick: (t: ObjectType, v: string) => setShared(shared.map((x, j) => (j === i ? { ...x, ways: { ...x.ways, [t.id]: v } } : x))), i })),
+  ];
   const { run, busy } = useAction();
   const chosen = types.filter((t) => picked[t.id]);
   const toggle = (id: string, on: boolean) => {
@@ -133,13 +155,14 @@ function Edit({ ws, types, others, start, isNew, onClose, onSaved }: { ws: strin
     setPicked(Object.fromEntries(Object.entries(picked).map(([id, row]) => [id, [...row, ""]])));
   };
   const save = () => run(() => put(`/workspaces/${ws}/ontology/interfaces`, {
-    name, description, extends: above, properties: props.map(({ name: n, type, required }) => ({ name: n, type, required })),
-    implementations: chosen.map((t) => ({ object_type_id: t.id, properties: Object.fromEntries([...inherited.map((p) => [p.name, filler(t, p.name)]), ...props.map((p, i) => [p.name, picked[t.id][i]])].filter(([, v]) => v)) })),
+    name, description, extends: above, links: shared.map((l) => ({ name: l.name })), properties: props.map(({ name: n, type, required }) => ({ name: n, type, required })),
+    implementations: chosen.map((t) => ({ object_type_id: t.id, properties: Object.fromEntries([...inherited.map((p) => [p.name, filler(t, p.name)]), ...props.map((p, i) => [p.name, picked[t.id][i]])].filter(([, v]) => v)),
+      links: Object.fromEntries(linkRows.filter((l) => l.way(t)).map((l) => { const [link_type_id, direction] = l.way(t).split(":"); return [l.name, { link_type_id, direction }]; })) })),
   }), "Interface saved").then((r) => { if (r) onSaved(); });
   return (
     <Modal title={isNew ? "New interface" : `Edit ${start.name}`} onClose={onClose} wide footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || !/^[A-Za-z][A-Za-z0-9]+$/.test(name) || !(props.length || above.length) || props.some((p) => !p.name)} onClick={save}>Save</button>
+      <button className="btn primary" disabled={busy || !/^[A-Za-z][A-Za-z0-9]+$/.test(name) || !(props.length || above.length) || props.some((p) => !p.name) || shared.some((l) => !/^[A-Za-z][A-Za-z0-9]*$/.test(l.name))} onClick={save}>Save</button>
     </>}>
       <Field label="Name (letters and numbers, such as Party)"><input className="input" value={name} disabled={!isNew} onChange={(e) => setName(e.target.value)} /></Field>
       <Field label="Description (optional)"><input className="input" value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
@@ -170,6 +193,18 @@ function Edit({ ws, types, others, start, isNew, onClose, onSaved }: { ws: strin
         ))}</tbody>
       </table></div>
       <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={add}><Plus size={13} /> Add a property</button>
+      {linkRows.length > 0 && <div className="table-wrap"><table className="data" data-testid="shared-links">
+        <thead><tr><th>Shared link</th>{chosen.map((t) => <th key={t.id}>{t.name}</th>)}<th /></tr></thead>
+        <tbody>{linkRows.map((l) => (
+          <tr key={l.i < 0 ? `from-${l.name}` : l.i}>
+            <td>{l.i < 0 ? <>{l.name} <span className="xs faint">from {l.source}</span></> : <input className="input" style={{ width: 130 }} placeholder="documents" aria-label={`Shared link ${l.i + 1}`} value={l.name} onChange={(e) => setShared(shared.map((x, j) => (j === l.i ? { ...x, name: e.target.value } : x)))} />}</td>
+            {chosen.map((t) => <td key={t.id}><select className="input" aria-label={`${l.name} of ${t.name}`} value={l.way(t)} onChange={(e) => l.pick(t, e.target.value)}>
+              <option value="">Choose…</option>{waysFrom(t, types, links).map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select></td>)}
+            <td>{l.i >= 0 && <button type="button" className="btn sm ghost icon" aria-label={`Remove the link ${l.name}`} onClick={() => setShared(shared.filter((_, j) => j !== l.i))}><Trash2 size={13} /></button>}</td>
+          </tr>
+        ))}</tbody>
+      </table></div>}
+      <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setShared([...shared, { name: "", ways: Object.fromEntries(chosen.map((t) => { const w = waysFrom(t, types, links); return [t.id, w.length === 1 ? w[0].value : ""]; })) }])}><Plus size={13} /> Add a link</button>
     </Modal>
   );
 }

@@ -224,3 +224,13 @@ def test_two_files_deleted_at_once_are_both_forgotten(w):
     with w.dg.rt.engine.connect() as conn:
         left = conn.execute(sa.select(T.link_states.c.evidence).where(T.link_states.c.id == "ls_two")).scalar_one()
     assert left == [{"file_id": "f_one", "gone": True}, {"file_id": "f_two", "gone": True}]
+
+
+def test_a_link_taken_out_by_an_older_version_on_the_day_of_a_merge_is_unknown(w):
+    with w.dg.rt.engine.begin() as conn:
+        lk = T.links.c
+        conn.execute(T.links.update().where(sa.or_(lk.source_id == w.id("O2"), lk.target_id == w.id("O2")))
+                     .values(status="removed", updated_at=T.now()))
+    assert links(w, "C1", 5) == (["O1"], True)
+    w.post(f"objects/{w.id('C1')}/merge", {"other_id": w.id("C2")})
+    assert links(w, "C1", 5) == (["O1"], True)

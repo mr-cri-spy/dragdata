@@ -1,0 +1,244 @@
+"""Links that the types of an interface share, so one metric, rule or action can follow all of them."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+import sqlalchemy as sa
+from rdflib import OWL, RDFS
+
+from dragdata.datagram import db as T
+from dragdata.datagram import impact
+from dragdata.datagram.semantic_export import ontology_rdf, workspace_ns
+
+from .test_actions import Client, _mcp
+from .test_interfaces import CUSTOMERS, SUPPLIERS
+
+INVOICES = b"invoice_id,customer_id,amount,status\nI1,C1,100,open\nI2,C1,200,paid\nI3,C2,300,open\n"
+BILLS = b"bill_id,supplier_id,amount,status\nB1,S1,50,open\nB2,S1,60,open\nB3,S1,70,open\n"
+
+
+@pytest.fixture
+def w(dg):
+    c = Client.__new__(Client)
+    c.dg, c.c, c.ws = dg, dg.client, dg.workspace()
+    dg.upload(c.ws, [("customers.csv", CUSTOMERS), ("suppliers.csv", SUPPLIERS)])
+    dg.upload(c.ws, [("invoices.csv", INVOICES), ("bills.csv", BILLS)])
+    onto = c.get("ontology")
+    c.types = {t["name"]: t["id"] for t in onto["object_types"]}
+    c.ids = {o["key"].upper(): o["id"] for o in c.get("objects?size=50")["items"]}
+    c.links = {}
+    for near, far in (("Customer", "Invoice"), ("Supplier", "Bill")):
+        lt = next(x for x in onto["link_types"] if {x["source_type_id"], x["target_type_id"]} == {c.types[near], c.types[far]})
+        c.links[near] = {"link_type_id": lt["id"], "direction": "out" if lt["source_type_id"] == c.types[near] else "in"}
+    c.maps = {i["object_type_id"]: i["properties"] for i in c.get("ontology/interfaces/suggestion")["suggestion"]["implementations"]}
+    c.party = _interface(c)["id"]
+    return c
+
+
+def _interface(w, status=200, own=None, drop=(), **over):
+    """``own``: the link of each type. ``drop``: parts that the request does not send at all."""
+    own = w.links if own is None else own
+    body = {"name": "Party", "properties": [{"name": "name", "required": True}, {"name": "phone"}, {"name": "city"}],
+            "links": [{"name": "documents"}], "implementations": [
+                {"object_type_id": w.types[n], "properties": w.maps[w.types[n]], "links": {"documents": own[n]} if n in own else {}}
+                for n in ("Customer", "Supplier")], **over}
+    return w.call("PUT", "ontology/interfaces", {k: v for k, v in body.items() if k not in drop}, status)
+
+
+def _metric(w, status=200, name="busy", **over):
+    return w.call("PUT", "measures", {
+        "kind": "metric", "name": name, "title": "Busy parties", "object_type_id": w.party,
+        "conditions": [{"link_type_id": "documents", "op": "gte", "value": 2}], **over}, status)
+
+
+def _action(w, status=200, edit=None, **over):
+    return w.call("PUT", "action-types", {
+        "name": "stop", "title": "Stop documents", "object_type_id": w.party, "requires_approval": False,
+        "edits": [{"op": "set_linked", "link_type_id": "documents", "property": "status", "value": "on hold",
+                   "only_if": {"property": "status", "op": "eq", "value": "open"}, **(edit or {})}], **over}, status)
+
+
+def _run(w, key, status=200, client=None):
+    return w.call("POST", "action-types/stop/runs", {"object_id": w.ids[key], "parameters": {}}, status, client)
+
+
+def _statuses(w):
+    return {k: w.props(k)["status"] for k in ("I1", "I2", "I3", "B1", "B2", "B3")}
+
+
+OPEN = {"I1": "open", "I2": "paid", "I3": "open", "B1": "open", "B2": "open", "B3": "open"}
+
+
+# --------------------------------------------------------------------------- the definition
+def test_every_type_must_say_which_link_is_the_shared_one(w):
+    assert "does not say which link is its documents" in _interface(w, 422, {"Customer": w.links["Customer"]})["detail"]
+    # The supplier's link does not touch a customer, and the customer's runs one way only.
+    assert "no longer has the link" in _interface(w, 422, {**w.links, "Customer": w.links["Supplier"]})["detail"]
+    way = w.links["Customer"]
+    back = {**way, "direction": "in" if way["direction"] == "out" else "out"}
+    assert "no longer has the link" in _interface(w, 422, {**w.links, "Customer": back})["detail"]
+
+
+def test_the_definition_is_kept_as_before_when_it_names_no_link(w):
+    _interface(w, name="Plain", own={}, links=[])
+    with w.dg.rt.engine.connect() as conn:
+        d = conn.execute(sa.select(T.interfaces.c.definition).where(T.interfaces.c.name == "Plain")).scalar_one()
+    assert "links" not in d and all("links" not in i for i in d["implementations"])
+
+
+def test_a_page_from_before_the_update_cannot_drop_the_links_by_accident(w):
+    assert "Reload the page" in _interface(w, 409, own={}, drop=("links",))["detail"]
+
+
+def test_an_interface_that_extends_it_has_the_link_too(w):
+    party = {"name": "Party", "properties": [{"name": "name", "required": True}], "links": [{"name": "documents"}]}
+    names = {n: {"name": w.maps[w.types[n]]["name"]} for n in w.links}
+    cover = {n: {"object_type_id": w.types[n], "properties": names[n], "links": {"documents": w.links[n]}} for n in w.links}
+    w.call("PUT", "ontology/interfaces", {**party, "implementations": [cover["Supplier"]]})
+    w.call("PUT", "ontology/interfaces", {"name": "Buyer", "extends": [w.party], "properties": [], "links": [],
+                                          "implementations": [cover["Customer"]]})
+    shapes = {i["name"]: i for i in w.get("ontology")["interfaces"]}
+    assert shapes["Buyer"]["links"] == [{"name": "documents", "source": "Party"}] and shapes["Buyer"]["problem"] is None
+    assert {i["object_type_id"]: i["links"]["documents"] for i in shapes["Party"]["implementations"]} == {
+        w.types[n]: w.links[n] for n in w.links}
+    _metric(w)
+    assert w.get("measures/busy")["result"]["value"] == 2  # Party also counts the customers that only Buyer lists
+    assert "already comes from Party" in w.call("PUT", "ontology/interfaces", {
+        "name": "Buyer", "extends": [w.party], "properties": [], "links": [{"name": "Documents"}],
+        "implementations": [{**cover["Customer"], "links": {"documents": w.links["Customer"], "Documents": w.links["Customer"]}}]},
+        422)["detail"]
+
+
+def test_a_link_in_use_cannot_be_taken_off(w):
+    _metric(w)
+    assert "uses the link documents" in _interface(w, 409, own={}, links=[])["detail"]
+    w.call("DELETE", "measures/busy")
+    _action(w)
+    assert "uses the link documents" in _interface(w, 409, own={}, links=[])["detail"]
+
+
+# --------------------------------------------------------------------------- metrics and rules
+def test_a_metric_counts_each_types_own_links(w):
+    _metric(w)
+    r = w.get("measures/busy")["result"]
+    assert r["value"] == 2 and {o["id"] for o in r["objects"]} == {w.ids["C1"], w.ids["S1"]}
+    _metric(w, name="idle", conditions=[{"link_type_id": "documents", "op": "is_empty"}])
+    assert [o["id"] for o in w.get("measures/idle")["result"]["objects"]] == [w.ids["S2"]]
+
+
+def test_a_metric_can_only_count_a_link_the_interface_names(w):
+    assert "not a shared link of Party" in _metric(w, 422, conditions=[
+        {"link_type_id": w.links["Customer"]["link_type_id"], "op": "is_empty"}])["detail"]
+
+
+def test_a_link_between_two_of_the_same_type_is_counted_one_way(w):
+    w.dg.upload(w.ws, [("people.csv", b"person_id,name\nP1,Asha\nP2,Bose\nP3,Dev\n")])
+    who = next(t for t in w.get("ontology")["object_types"] if t["name"] == "Person")
+    ids = {o["key"].upper(): o["id"] for o in w.get(f"objects?type_id={who['id']}&size=50")["items"]}
+    for k in ("P2", "P3"):
+        w.call("POST", "links", {"source_id": ids[k], "target_id": ids["P1"], "name": "reports to"})
+    lt = next(x for x in w.get("ontology")["link_types"] if x["source_type_id"] == x["target_type_id"] == who["id"])
+    one = {"object_type_id": who["id"], "properties": {"name": "name"}}
+    iid = w.call("PUT", "ontology/interfaces", {
+        "name": "Staff", "properties": [{"name": "name"}], "links": [{"name": "boss"}, {"name": "team"}],
+        "implementations": [{**one, "links": {"boss": {"link_type_id": lt["id"], "direction": "out"},
+                                              "team": {"link_type_id": lt["id"], "direction": "in"}}}]})["id"]
+    for name, link, who_ in (("led", "boss", {"P2", "P3"}), ("leads", "team", {"P1"})):
+        _metric(w, name=name, object_type_id=iid, conditions=[{"link_type_id": link, "op": "is_set"}])
+        assert {o["id"] for o in w.get(f"measures/{name}")["result"]["objects"]} == {ids[k] for k in who_}
+
+
+def test_a_past_day_counts_the_links_known_then(w):
+    _metric(w)
+    past = T.now() - timedelta(days=5)
+    with w.dg.rt.engine.begin() as conn:
+        for t in (T.objects, T.links):
+            conn.execute(t.update().values(created_at=past, updated_at=past))
+    w.dg.upload(w.ws, [("more.csv", b"invoice_id,customer_id,amount,status\nI9,C2,900,open\n")])
+    assert w.get("measures/busy")["result"]["value"] == 3
+    assert w.get(f"measures/busy?on={(past + timedelta(days=2)).date()}")["result"]["value"] == 2
+
+
+def test_an_upload_that_only_adds_links_moves_the_metric_in_the_preview(w):
+    _metric(w)
+    with w.dg.rt.engine.connect() as conn:
+        assert impact._touched_measures(conn, w.ws, {w.types["Bill"]}) == ["busy"]
+
+
+# --------------------------------------------------------------------------- actions
+def test_one_action_changes_invoices_of_a_customer_and_bills_of_a_supplier(w):
+    _action(w)
+    a = w.get("action-types")["items"][0]
+    assert set(a["applies_to_names"]) == {"Customer", "Supplier"} and {x["type"] for x in a["also_changes"]} == {"Invoice", "Bill"}
+    here = w.get(f"action-types?object_type_id={w.types['Supplier']}")["items"][0]
+    assert [x["type"] for x in here["also_changes"]] == ["Bill"]
+    plan = w.get(f"action-types/stop/linked?object_id={w.ids['S1']}")["items"]
+    assert [(p["type"], len(p["records"])) for p in plan] == [("Bill", 3)]
+    first = _run(w, "C1")
+    assert _statuses(w) == {**OPEN, "I1": "on hold"}
+    second = _run(w, "S1")
+    assert _statuses(w) == {**OPEN, "I1": "on hold", "B1": "on hold", "B2": "on hold", "B3": "on hold"}
+    for run in (first, second):
+        w.call("POST", f"action-runs/{run['id']}/undo")
+    assert _statuses(w) == OPEN
+
+
+def test_a_request_is_refused_when_the_interface_was_pointed_at_another_link(w):
+    _action(w, requires_approval=True)
+    _run(w, "S1")
+    task = w.get("reviews")["items"][0]
+    w.call("POST", "links", {"source_id": w.ids["S1"], "target_id": w.ids["B1"], "name": "disputes"})
+    lt = next(x for x in w.get("ontology")["link_types"] if x["name"] == "disputes")
+    _interface(w, own={**w.links, "Supplier": {"link_type_id": lt["id"], "direction": "out"}})
+    assert "interface was changed" in w.call("POST", f"reviews/{task['id']}/resolve", {"decision": "approve"}, 409)["detail"]
+    assert _statuses(w) == OPEN
+
+
+def test_a_type_whose_linked_records_lack_the_property_is_left_out(w):
+    w.call("PUT", "action-types", {"name": "flag", "title": "Flag bill", "object_type_id": w.types["Bill"],
+                                   "edits": [{"op": "set_property", "property": "flag", "value": "yes"}]})
+    _action(w, edit={"property": "flag", "only_if": None})
+    a = next(x for x in w.get("action-types")["items"] if x["name"] == "stop")
+    assert a["applies_to_names"] == ["Supplier"] and "'flag' is not a property of Invoice" in a["left_out"][0]
+    assert "cannot be used here" in _run(w, "C1", 422)["detail"]
+    assert "No type of Party can use" in _action(w, 422, edit={"property": "nothing", "only_if": None})["detail"]
+
+
+def test_an_action_can_only_follow_a_link_the_interface_names(w):
+    assert "not a shared link of Party" in _action(w, 422, edit={"link_type_id": w.links["Customer"]["link_type_id"]})["detail"]
+
+
+def test_an_action_keeps_working_when_a_linked_property_is_renamed(w):
+    _action(w)
+    w.call("POST", f"ontology/types/{w.types['Bill']}/rename-property", {"property": "status", "to": "state"})
+    _run(w, "S1")
+    assert w.props("B1")["state"] == "on hold"
+    _run(w, "C1")
+    assert w.props("I1")["status"] == "on hold"
+
+
+def test_a_hidden_property_on_one_side_closes_only_that_side(w):
+    _action(w, requires_approval=True)
+    _run(w, "S1")
+    other = _run(w, "C1")
+    w.call("PUT", f"ontology/types/{w.types['Bill']}/visibility", {"property": "status", "visible_to": "owner"})
+    editor = w.member("ed@example.com", "editor")
+    assert [r["id"] for r in w.get("action-runs", editor)["items"]] == [other["id"]]
+    assert w.get("action-types", editor)["items"][0]["applies_to_names"] == ["Customer"]
+    _run(w, "S2", 403, editor)
+
+
+def test_usage_agents_and_the_export_show_the_shared_link(w):
+    _metric(w)
+    _action(w)
+    used = {u["name"]: u["reads"] for u in w.get(f"ontology/types/{w.types['Bill']}/usage")["used_by"]}
+    assert used["busy"] == [{"property": None, "how": "a condition on links"}]
+    assert used["stop"] == [{"property": "status", "how": "changes it on linked records, a condition"}]
+    party = next(i for i in _mcp(w)("datagram_ontology")[0]["interfaces"] if i["name"] == "Party")
+    assert set(party["links"]["documents"]) == {"Customer", "Supplier"}
+    with w.dg.rt.engine.connect() as conn:
+        g = ontology_rdf(conn, w.ws)
+    shared = workspace_ns(w.ws)["interface.Party.documents.link"]
+    below = list(g.subjects(RDFS.subPropertyOf, shared))
+    assert len(below) == 2 and all((p, OWL.inverseOf, None) in g or not str(p).endswith(".back") for p in below)

@@ -26,12 +26,13 @@ def _parts(ids: Iterable[str], size: int = 500) -> list[list[str]]:
     return [listed[i:i + size] for i in range(0, len(listed), size)]
 
 
-def changing(conn: Connection, *which: sa.ColumnElement[bool], adding: bool = False) -> None:
-    """The matching links are about to change. ``adding`` when their evidence only gets longer."""
+def changing(conn: Connection, *which: sa.ColumnElement[bool], adding: bool = False, going: bool = False) -> None:
+    """The matching links are about to change. ``adding`` when their evidence only gets longer, ``going`` when they are
+    deleted, so that nothing else will tell that they were ever there."""
     now = T.now()
     midnight = datetime.combine(now.date(), time.min, now.tzinfo)
     today = sa.exists().where(S.link_id == K.id, S.until >= midnight)
-    settled: sa.ColumnElement[bool] = K.updated_at < midnight
+    settled: sa.ColumnElement[bool] = sa.true() if going else K.updated_at < midnight
     if not adding:  # a row of today may count on evidence that is about to go
         settled = sa.or_(settled, today.where(S.first.is_not(None)))
     # Once today has a full row, it says how the day began. A merge does not touch a link's dates, so they cannot tell.
