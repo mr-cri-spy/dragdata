@@ -34,7 +34,7 @@ After each file or scheduled pull finishes, and every 15 minutes, because a rule
 today" can start to match without new data. Edits made by hand are picked up by the 15-minute check
 or by **Check now**. During a long upload the worker still checks one rule a minute between files. On hosting that sleeps when idle, checks wait until the service wakes.
 
-If the rule is deleted, the action is retired, or a property they use is renamed, the page shows the
+If the rule is deleted, the action is retired, or a property they use is removed, the page shows the
 problem. Requests already waiting stay, and can still be approved.
 
 ## API

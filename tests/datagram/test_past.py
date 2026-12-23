@@ -137,10 +137,19 @@ def test_links_are_counted_as_they_were(w):
     assert (points[_day(20)], points[_day(16)], points[_day(15)]) == ({"referenced_only": 1}, {"referenced_only": 1}, {})
 
 
+def test_a_renamed_property_keeps_its_past(w):
+    w.metric()
+    before = w.values()
+    mid = next(m["id"] for m in w.get("ontology")["mappings"] if m["source_column"] == "amount")
+    w.call("PATCH", f"ontology/mappings/{mid}", {"property_name": "netAmount"})  # the only file that has it
+    assert w.values() == before and before[_day(20)] == 300
+
+
 def test_values_under_an_older_name_are_not_shown_as_a_drop(w):
     with w.dg.rt.engine.connect() as conn:
         mid = conn.execute(sa.select(T.mappings.c.id).where(T.mappings.c.workspace_id == w.ws,
                                                             T.mappings.c.source_column == "amount")).scalar()
+    w.rows("b.csv", "invoice_id,amount\nI9,1\n")  # it goes on calling it amount, so only the first file moves
     w.call("PATCH", f"ontology/mappings/{mid}", {"property_name": "netAmount"})
     w.settle(7)
     w.metric(property="netAmount")

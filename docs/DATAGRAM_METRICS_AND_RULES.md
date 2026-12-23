@@ -57,7 +57,7 @@ of that day (UTC). So a new metric has a past at once, and changing a definition
 - "Today" in a condition means the day being shown. "Overdue on 1 December" compares due dates with 1 December.
 - Edits, merges and their undos, deleted files, and links that came and went are all followed.
 - Before DataGram first learnt of the objects there is no value, and the page says so. It never shows a zero there.
-- If a property was renamed, the line starts at the rename, because older values are stored under the older name.
+- A renamed property keeps its past. If a correction moved only one of several files to another name, the line starts at that correction.
 
 ## API
 
@@ -73,8 +73,8 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `PUT /measures` | editor | Create one, or a new version of the one with the same `name` |
 | `DELETE /measures/{name}` | editor | Delete one |
 
-If a property that a definition uses is renamed or removed, the result is replaced by a message
-saying so.
+If a property that a definition uses is renamed, the definition follows
+([details](DATAGRAM_RENAMES.md)). If it is removed, the result is replaced by a message saying so.
 
 ## Limits today
 

@@ -24,7 +24,7 @@ it" column. Everyone sees everything until an owner changes it.
 **Agents count as viewers**, whoever created their token. So do webhooks: the message says the
 property changed, and leaves out both values. Limited values are never sent to an AI service.
 
-A property keeps its limit when a mapping correction renames it, and files uploaded later follow it.
+A property keeps its limit when it is renamed, under its former names too, and files uploaded later follow it.
 
 ## How it is built
 

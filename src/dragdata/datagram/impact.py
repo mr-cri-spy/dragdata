@@ -19,7 +19,6 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from . import measures as M
-from .discovery import property_name
 from .pipeline import remove_file
 from .visibility import EVERYTHING
 
@@ -49,9 +48,7 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict
     found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
              if u["reads"] and (role == "owner" or u["kind"] != "automation")]
     return {"type": {"id": t["id"], "name": t["name"]}, "properties": [p["name"] for p in t["properties"]],
-            "fed_by": [{**{k: r[k] for k in ("column", "table", "file_id", "filename")},
-                        # Loading a link writes the column's value on the linked object under the column's own name.
-                        "property": property_name(r["column"]) if r["kind"] == "link" else r["property"]} for r in fed], "used_by": found}
+            "fed_by": [{k: r[k] for k in ("property", "column", "table", "file_id", "filename")} for r in fed], "used_by": found}
 
 
 def _joined(reads: list[dict]) -> list[dict]:

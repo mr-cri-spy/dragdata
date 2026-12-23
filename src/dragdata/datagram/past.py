@@ -16,6 +16,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import graphops as G
+from .renames import as_named
 
 MAX_STATES = 100_000
 
@@ -88,19 +89,24 @@ class Past:
     def _life(self, o: sa.Row, versions: list, merged: list) -> _Life:
         now = State(o.id, o.object_type_id, o.key_value, o.title, o.properties or {}, bool(o.is_stub), o.source_count)
         states: list[tuple[datetime, State | None]] = []
+        known = self.types.get(o.object_type_id, {}).get("properties") or []
+
+        def named(props: dict, at: datetime) -> dict:
+            now_called = as_named(known, at)
+            return {now_called.get(k, k): x for k, x in props.items()} if now_called else props
         if versions:
             # Before its first version it had what that version replaced.
             first = versions[0]
             before = {k: x for k, x in first.properties.items() if k not in first.changed}
             before.update({k: c["from"] for k, c in first.changed.items() if c.get("from") is not None})
-            states.append((T.aware(o.created_at), self._then(now, before)))
+            states.append((T.aware(o.created_at), self._then(now, named(before, T.aware(o.created_at)))))
             for r in versions:
                 if r.reason.startswith("mapping corrected: "):
-                    for k, c in r.changed.items():
+                    for k, c in named(r.changed, T.aware(r.created_at)).items():
                         if c.get("from") is None:
                             self.renames[(o.object_type_id, k)] = max(
                                 T.aware(r.created_at), self.renames.get((o.object_type_id, k), T.aware(r.created_at)))
-            states += [(T.aware(r.created_at), self._then(now, r.properties) if r.properties else None)
+            states += [(T.aware(r.created_at), self._then(now, named(r.properties, T.aware(r.created_at))) if r.properties else None)
                        for r in versions]
             if states[-1][1] and states[-1][1].properties == now.properties:
                 states[-1] = (states[-1][0], now)
