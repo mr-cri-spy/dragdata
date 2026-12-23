@@ -12,8 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
-from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import sqlalchemy as sa
@@ -21,6 +19,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import knowledge, link_history
+from .cashflow import _day, amount
 from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, recompute_objects, type_id_for
 
 ORIGIN = "cashflow_domain_pack"
@@ -45,34 +44,16 @@ def _key(value: Any) -> str | None:
 
 
 def _decimal(value: Any) -> str | None:
-    if value is None or isinstance(value, bool):
-        return None
-    raw = str(value).strip().replace(",", "").replace("₹", "").replace("$", "").replace("€", "")
-    if not raw:
-        return None
-    negative = raw.startswith("(") and raw.endswith(")")
-    raw = raw[1:-1] if negative else raw
-    try:
-        amount = Decimal(raw)
-    except (InvalidOperation, ValueError):
-        return _text(value)
-    if negative:
-        amount = -amount
-    return format(amount, "f")
+    """The amount the checks work with. Text that is no amount is kept as it is."""
+    found = amount(value)
+    return _text(value) if found is None else format(found, "f")
 
 
 def _date(value: Any) -> str | None:
     if value is None:
         return None
-    if isinstance(value, (date, datetime)):
-        return value.isoformat()
-    raw = str(value).strip()
-    if not raw:
-        return None
-    try:
-        return date.fromisoformat(raw[:10]).isoformat()
-    except ValueError:
-        return raw
+    day = _day(value)
+    return day.isoformat() if day else _text(value)
 
 
 def _present(value: Any) -> bool:

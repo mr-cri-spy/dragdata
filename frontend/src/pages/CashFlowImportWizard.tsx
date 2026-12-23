@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, CheckCircle2, FileSpreadsheet, FileUp, LoaderCircle, X } from "lucide-react";
-import { post, postFile } from "../api";
-import { Badge, useAction } from "../components/ui";
+import { ApiError, post, postFile } from "../api";
+import { Badge, useAction, useToast } from "../components/ui";
 
 export type RecordType = "order" | "delivery" | "invoice" | "payment";
 
@@ -27,6 +27,13 @@ interface FieldSpec {
   label: string;
   required?: boolean;
   aliases: string[];
+}
+interface ImportResult {
+  records_inserted: number;
+  records_updated: number;
+  records_skipped: number;
+  skipped_because: string;
+  day_first_assumed: boolean;
 }
 interface ImportRecord {
   record_type: RecordType;
@@ -111,8 +118,12 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
   const [recordType, setRecordType] = useState<RecordType>("invoice");
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [skipInvalid, setSkipInvalid] = useState(false);
+  const [unreadable, setUnreadable] = useState("");  // what the server said about rows it could not read
+  const [skipUnreadable, setSkipUnreadable] = useState(false);
   const [open, setOpen] = useState(false);
   const { run, busy } = useAction();
+  const toast = useToast();
+  const readAgain = () => { setUnreadable(""); setSkipUnreadable(false); };
 
   const table = preview?.tables[tableIndex] ?? null;
   const fields = FIELDS[recordType];
@@ -177,6 +188,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
     setTableIndex(0);
     setMapping({});
     setSkipInvalid(false);
+    readAgain();
   };
 
   const chooseFile = async (chosen: File) => {
@@ -192,6 +204,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
     setFile(chosen);
     setPreview(null);
     setMapping({});
+    readAgain();
     setOpen(true);
     const isTallyXml = extension === "xml";
     const result = await run(
@@ -215,11 +228,13 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
   };
 
   const changeType = (value: RecordType) => {
+    readAgain();
     setRecordType(value);
     if (table) setMapping(suggestMappings(table.columns, FIELDS[value]));
   };
 
   const changeTable = (index: number) => {
+    readAgain();
     setTableIndex(index);
     const next = preview?.tables[index];
     if (next) {
@@ -234,11 +249,21 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
       ? prepared.records
       : prepared.invalid.length === 0 ? prepared.records : [];
     if (!records.length || !mappedRequired) return;
-    const result = await run(
-      () => post(`/workspaces/${ws}/cashflow/records/import`, { records }),
-      `Imported ${records.length} mapped rows and refreshed exception analysis.`,
-    );
+    const result = await run(async () => {
+      try {
+        return await post<ImportResult>(`/workspaces/${ws}/cashflow/records/import`, { records, skip_unreadable: skipUnreadable });
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 422) setUnreadable(e.message);
+        throw e;
+      }
+    });
     if (result) {
+      const rows = result.records_inserted + result.records_updated;
+      toast([
+        `Imported ${rows.toLocaleString()} rows and ran the checks again.`,
+        result.records_skipped ? `Left out ${result.skipped_because}.` : "",
+        result.day_first_assumed ? "Dates such as 03/04/2026 were read with the day first." : "",
+      ].filter(Boolean).join(" "));
       onImported();
       close();
     }
@@ -310,7 +335,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
                       <select
                         className="input"
                         value={mapping[field.key] ?? ""}
-                        onChange={(event) => setMapping((current) => ({ ...current, [field.key]: event.target.value }))}
+                        onChange={(event) => { readAgain(); setMapping((current) => ({ ...current, [field.key]: event.target.value })); }}
                       >
                         <option value="">Do not map</option>
                         {table.columns.map((column) => <option key={column} value={column}>{column}</option>)}
@@ -338,13 +363,22 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
                     Skip {prepared.invalid.length} rows with missing required values or duplicate IDs; import only the valid rows.
                   </label>
                 )}
+                {unreadable && (
+                  <>
+                    <div className="cf-import-warning" role="alert"><AlertCircle size={15} /><span>{unreadable}</span></div>
+                    <label className="cf-import-skip">
+                      <input type="checkbox" checked={skipUnreadable} onChange={(event) => setSkipUnreadable(event.target.checked)} />
+                      Leave out the rows whose amount or date cannot be read.
+                    </label>
+                  </>
+                )}
                 <div className="table-wrap cf-import-preview-table">
                   <table className="data">
                     <thead><tr><th>Source row</th><th>External ID</th>{fields.filter((item) => item.key !== "external_id" && mapping[item.key]).slice(0, 4).map((item) => <th key={item.key}>{item.label}</th>)}</tr></thead>
                     <tbody>
                       {table.rows.slice(0, 6).map((row, index) => (
                         <tr key={index}>
-                          <td className="mono">{String(table.locations[index]?.row ?? index + 2)}</td>
+                          <td className="mono">{String(table.locations[index]?.row ?? table.locations[index]?.line ?? index + 2)}</td>
                           <td>{mapping.external_id ? asText(row[mapping.external_id]) || <span className="muted">Blank</span> : <span className="muted">Not mapped</span>}</td>
                           {fields.filter((item) => item.key !== "external_id" && mapping[item.key]).slice(0, 4).map((item) => (
                             <td key={item.key}>{asText(row[mapping[item.key]]) || <span className="muted">—</span>}</td>
@@ -360,7 +394,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
                 <span className="small muted">Import is workspace-scoped. Source filename and sheet/row locations are retained with each record.</span>
                 <div className="row wrap">
                   <button className="btn" onClick={close} disabled={busy}>Cancel</button>
-                  <button className="btn primary" onClick={importMappedRows} disabled={!canEdit || busy || !mappedRequired || prepared.records.length === 0 || (prepared.invalid.length > 0 && !skipInvalid)}>
+                  <button className="btn primary" onClick={importMappedRows} disabled={!canEdit || busy || !mappedRequired || prepared.records.length === 0 || (prepared.invalid.length > 0 && !skipInvalid) || (Boolean(unreadable) && !skipUnreadable)}>
                     {busy ? <LoaderCircle size={14} className="spin" /> : <CheckCircle2 size={14} />}
                     Import {prepared.records.length.toLocaleString()} rows <ArrowRight size={14} />
                   </button>

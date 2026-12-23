@@ -17,7 +17,7 @@ CURRENCY_WORDS = {"rs": "INR", "inr": "INR", "usd": "USD", "eur": "EUR", "gbp": 
 _MONEY = r"(?:[$€£₹¥]|(?:rs\.?|inr|usd|eur|gbp)(?![a-z]))"
 # 125,000 and 1,25,000 are the same number: lakh and crore put a comma after every two digits.
 _NUM = re.compile(rf"^(?P<open>\()?\s*(?P<sign>[-+])?\s*{_MONEY}?\s*(?P<sign2>[-+])?\s*"
-                  r"(?P<n>(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?)"
+                  r"(?P<n>(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?)(?:\s*/[-=])?"  # 5,000/- as on bills
                   rf"(?:\s*{_MONEY})?(?P<after>-)?\s*(?P<close>\))?$", re.I)
 _MONEY_WORD = re.compile(r"(?<![a-z])(rs|inr|usd|eur|gbp)(?![a-z])", re.I)
 _PADDED = re.compile(r"0\d+")

@@ -49,8 +49,8 @@ Good to know:
   records, so that the duplicate check can find it.
 - A record imported by hand stays, unless it has the same type and ID. The same invoice imported by hand under
   another ID shows up as a possible duplicate. The window warns when CashFlow already has such records.
-- One date format is used for a whole column when one fits. 03/04/2026 is read as 3 April, unless the column
-  can only be month first.
+- Amounts and dates are read [as in an import by hand](CASHFLOW_INTELLIGENCE.md#dates-and-amounts): 03/04/2026 is
+  3 April, unless another date shows that the month comes first.
 - Stopping it keeps the records, or takes them out if you ask. Deleting the source keeps them.
 
 ## Safety
