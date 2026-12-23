@@ -82,9 +82,17 @@ def save(conn: Connection, ws: str, user_id: str, sees: list[dict] | None) -> No
         raise LookupError("That person is not a member of this workspace")
     if role == "owner" and sees is not None:
         raise ValueError("An owner sees everything. Change their role first")
+    check(conn, ws, sees or [])
+    conn.execute(T.member_limits.delete().where(L.workspace_id == ws, L.user_id == user_id))
+    if sees is not None:
+        conn.execute(T.member_limits.insert().values(workspace_id=ws, user_id=user_id, sees=sees, created_at=T.now()))
+
+
+def check(conn: Connection, ws: str, sees: list[dict]) -> None:
+    """Refuse a limit that names something that does not exist."""
     t = T.object_types.c
     types = {r.id: r for r in conn.execute(sa.select(t.id, t.name, t.properties).where(t.workspace_id == ws))}
-    for s in sees or []:
+    for s in sees:
         kind = types.get(s["object_type_id"])
         if kind is None:
             raise ValueError("That object type does not exist")
@@ -94,11 +102,8 @@ def save(conn: Connection, ws: str, user_id: str, sees: list[dict] | None) -> No
             raise ValueError(f"{kind.name} has no property {s['property']}")
         if s["property"] is not None and not s["values"]:
             raise ValueError(f"Choose at least one value of {s['property']}")
-    if len({s["object_type_id"] for s in sees or []}) < len(sees or []):
+    if len({s["object_type_id"] for s in sees}) < len(sees):
         raise ValueError("Each object type can be on the list once")
-    conn.execute(T.member_limits.delete().where(L.workspace_id == ws, L.user_id == user_id))
-    if sees is not None:
-        conn.execute(T.member_limits.insert().values(workspace_id=ws, user_id=user_id, sees=sees, created_at=T.now()))
 
 
 def of_members(conn: Connection, ws: str) -> dict[str, list[dict]]:
@@ -106,7 +111,12 @@ def of_members(conn: Connection, ws: str) -> dict[str, list[dict]]:
 
 
 def renamed(conn: Connection, ws: str, type_id: str, old: str, new: str) -> None:
+    def after(sees: list[dict]) -> list[dict]:
+        return [{**s, "property": new} if (s["object_type_id"], s["property"]) == (type_id, old) else s for s in sees]
+    g = T.member_groups
+    for r in conn.execute(sa.select(g.c.id, g.c.sees).where(g.c.workspace_id == ws)).all():
+        if after(r.sees) != r.sees:
+            conn.execute(g.update().where(g.c.id == r.id).values(sees=after(r.sees)))
     for uid, sees in of_members(conn, ws).items():
-        after = [{**s, "property": new} if (s["object_type_id"], s["property"]) == (type_id, old) else s for s in sees]
-        if after != sees:
-            conn.execute(T.member_limits.update().where(L.workspace_id == ws, L.user_id == uid).values(sees=after))
+        if after(sees) != sees:
+            conn.execute(T.member_limits.update().where(L.workspace_id == ws, L.user_id == uid).values(sees=after(sees)))
