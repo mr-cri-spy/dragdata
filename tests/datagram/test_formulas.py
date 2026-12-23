@@ -132,3 +132,51 @@ def test_what_uses_a_type_looks_through_every_part(b):
 def test_a_plain_metric_is_saved_as_before(b):
     item = b.get("measures/billed")
     assert "plus" not in item and "minus" not in item
+
+
+# ------------------------------------------------------------------ multiplying on each object
+@pytest.fixture
+def lines(w):
+    """Stock worth 2 x 10.5 + 3 x 4 = 33. One line has no price, and one has words for a quantity."""
+    w.rows("stock_items.csv", "stock_item_id,quantity,unit_price,city\nS1,2,10.5,Pune\nS2,3,4,Delhi\nS3,5,,Pune\nS4,many,7,Pune\n")
+    w.stock = next(t for t in w.get("ontology")["object_types"] if t["name"] == "StockItem")
+    return w
+
+
+def _stock(w, status=200, **over):
+    return w.call("PUT", "measures", {"kind": "metric", "name": "stock", "title": "Value of stock", "object_type_id": w.stock["id"],
+                                      "aggregate": "sum", "property": "quantity", "times": "unitPrice", **over}, status)
+
+
+def test_each_object_is_multiplied_before_adding_up(lines):
+    w = lines
+    _stock(w, group_by="city")
+    r = w.get("measures/stock")["result"]
+    assert (r["value"], r["objects_used"], r["left_out"]) == (33, 2, {"no_value": 1, "not_a_number": 1})
+    assert {g["group"]: g["value"] for g in r["groups"]} == {"Pune": 21, "Delhi": 12}
+    _stock(w)
+    assert {o["title"]: o["value"] for o in w.get("measures/stock")["result"]["objects"]} == {"S1": 21, "S2": 12}
+    said = w.call("POST", "ask", {"question": "what is the value of stock?"})["answer"]
+    assert said.startswith("Value of stock: 33, from 2 StockItem object(s), each quantity times unitPrice.")
+    _stock(w, aggregate="avg")
+    assert w.get("measures/stock")["result"]["value"] == 16.5
+
+
+def test_what_cannot_be_multiplied(lines):
+    for over in ({"times": "nothing"}, {"aggregate": "count_distinct"}, {"aggregate": "count", "property": None}):
+        _stock(lines, 422, **over)
+    lines.call("PUT", "measures", {"kind": "rule", "name": "low", "title": "Low stock", "object_type_id": lines.stock["id"],
+                                   "times": "quantity", "conditions": [{"property": "city", "op": "is_set"}]}, 422)
+
+
+def test_the_second_property_is_followed_like_the_first(lines):
+    w = lines
+    _stock(w)
+    w.call("POST", f"ontology/types/{w.stock['id']}/rename-property", {"property": "unitPrice", "to": "price"})
+    m = w.get("measures/stock")
+    assert (m["times"], m["result"]["value"]) == ("price", 33)
+    assert "multiplies by it" in str(w.get(f"ontology/types/{w.stock['id']}/usage"))
+    viewer = w.member("v@example.com", "viewer")
+    w.call("PUT", f"ontology/types/{w.stock['id']}/visibility", {"property": "price", "visible_to": "editor"})
+    seen = w.get("measures/stock", viewer)
+    assert seen["result"] is None and "hidden" in seen["problem"]

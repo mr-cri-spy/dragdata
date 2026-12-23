@@ -192,7 +192,7 @@ def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str) ->
             if i["object_type_id"] == type_id else i for i in r.definition["implementations"]]})
     x = T.measures
     for r in conn.execute(sa.select(x).where(x.c.workspace_id == ws, x.c.object_type_id == type_id).order_by(x.c.title)).all():
-        d = fix(r.definition, "property", "group_by") or {}
+        d = fix(r.definition, "property", "times", "group_by") or {}
         store(x, r, r.title, {**d, "conditions": [fix(c, "property") for c in d.get("conditions", [])]})
     x = T.action_types  # a retired one too: it can be brought back
     for r in conn.execute(sa.select(x).where(x.c.workspace_id == ws).order_by(x.c.title)).all():

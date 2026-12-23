@@ -68,6 +68,7 @@ class MeasureDefinition(_Strict):
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
     aggregate: Literal["count", "sum", "avg", "min", "max", "count_distinct"] = "count"
     property: PropName | None = None
+    times: PropName | None = None  # each value is first multiplied by this property of the same object
     group_by: PropName | None = None
     plus: list[Name] = Field(default_factory=list, max_length=5)  # other saved metrics to add
     minus: list[Name] = Field(default_factory=list, max_length=5)  # and to take away
@@ -80,17 +81,25 @@ class MeasureDefinition(_Strict):
         if self.kind == "rule":
             if not self.conditions:
                 raise ValueError("a rule needs at least one condition")
-            if self.aggregate != "count" or self.property or self.group_by or self.uses():
+            if self.aggregate != "count" or self.property or self.times or self.group_by or self.uses():
                 raise ValueError("a rule lists objects; use a metric to add numbers up, group or combine them")
         elif (self.aggregate == "count") != (self.property is None):
             raise ValueError("count takes no property, and every other calculation needs one")
+        elif self.times and self.aggregate == "count_distinct":
+            raise ValueError("only numbers can be multiplied, not a count of different values")
         if self.name in (name for _, name in self.uses()):
             raise ValueError("a metric cannot use itself")
+        if self.times and self.property is None:
+            raise ValueError("choose the property to multiply")
         if len({*self.plus, *self.minus}) < len(self.plus) + len(self.minus):
             raise ValueError("each metric can be added or taken away once")
         if self.percent and not self.over:
             raise ValueError("only a metric that is divided by another can be a percentage")
         return self
+
+    def properties(self) -> list[str]:
+        """Every property it reads."""
+        return [p for p in (self.property, self.times, self.group_by, *(c.property for c in self.conditions)) if p]
 
     def uses(self) -> list[tuple[str, str]]:
         """The other metrics it is worked out from, each with what is done with it."""
@@ -104,10 +113,10 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
     if t.problem:
         raise ActionError(f"The {t.name} interface needs attention: {t.problem}")
     known = {p["name"] for p in t.properties}
-    for p in (d.property, d.group_by, *(c.property for c in d.conditions)):
-        if p and p not in known:
+    for p in d.properties():
+        if p not in known:
             raise ActionError(f"{p!r} is not a property of {t.name}")
-        if p and t.hides(view, p):
+        if t.hides(view, p):
             raise ActionError(f"It uses {p}, which is hidden from your role", 403)
     links = G._link_type_map(conn, ws)
     for c in d.conditions:
@@ -317,12 +326,18 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     for o, props in _matching(conn, ws, d, t, left_out, past=past):
         v = props.get(d.property) if d.property else o.id
         if d.property:
-            if v in (None, ""):
+            by = props.get(d.times) if d.times else 1
+            if v in (None, "") or by in (None, ""):
                 left_out["no_value"] += 1
                 continue
             if d.aggregate != "count_distinct" and (v := _number(v)) is None:
                 left_out["not_a_number"] += 1
                 continue
+            if d.times:
+                if (by := _number(by)) is None:
+                    left_out["not_a_number"] += 1
+                    continue
+                v *= by
         values.append(v)
         if currency and props.get(currency):
             currencies.add(str(props[currency]).strip().upper())
@@ -330,7 +345,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
             g = props.get(d.group_by)
             groups[None if g in (None, "") else str(g)].append(v)
         if len(nodes) < sample:
-            nodes.append({**G.node_view(o, types), "value": props.get(d.property) if d.property else None})
+            nodes.append({**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None})
     out: dict = {"value": _aggregate(d.aggregate, values), "objects_used": len(values), "left_out": dict(left_out),
                  "_adds_up": d.aggregate in ("count", "sum", "count_distinct"),
                  "_currencies": currencies if d.aggregate in ("sum", "avg", "min", "max") else set(),
@@ -357,7 +372,7 @@ class _History:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day
         # Values from before a rename are stored under the old name, so counting them would show a false drop.
-        used = {p for p in (d.property, d.group_by, *(c.property for c in d.conditions)) if p}
+        used = set(d.properties())
         self.renamed = self.past.renamed_on({(tid, p if m is None else m.get(p, p)) for tid, m in t.maps.items() for p in used})
         if self.renamed and (self.first_day is None or self.renamed[1].date() > self.first_day):
             self.first_day = self.renamed[1].date()
@@ -475,8 +490,8 @@ def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View
 
 
 def stored(d: MeasureDefinition) -> dict:
-    """As saved. A metric that adds nothing stays readable for a DataGram from before it could."""
-    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus")}
+    """As saved. A metric without the newer parts stays readable for a DataGram from before they existed."""
+    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus", "times")}
 
 
 def used_by(conn: Connection, ws: str, name: str) -> list[str]:
@@ -604,7 +619,8 @@ def say(m: dict) -> str:
     elif r["value"] is None:
         text = f"{m['title']}: no {m['object_type']} object has a usable value."
     else:
-        text = f"{m['title']}: {_shown(r['value'])}, from {r['objects_used']} {m['object_type']} object(s)."
+        text = f"{m['title']}: {_shown(r['value'])}, from {r['objects_used']} {m['object_type']} object(s)"
+        text += f", each {m['property']} times {m['times']}." if m.get("times") else "."
     if skipped:
         text += f" {skipped} were left out because their value is missing or not a number."
     return text + (f" {r['warning']}." if r["warning"] else "")

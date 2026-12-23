@@ -118,7 +118,7 @@ def delete(conn: Connection, ws: str, name: str, user: dict) -> None:
 def _users(conn: Connection, ws: str, iid: str) -> list[tuple[str, set[str]]]:
     """Each metric, rule and action that uses the interface, with the shared properties it needs."""
     m, a = T.measures.c, T.action_types.c
-    found = [(r.title, {r.definition.get("property"), r.definition.get("group_by"),
+    found = [(r.title, {r.definition.get("property"), r.definition.get("times"), r.definition.get("group_by"),
                        *(c.get("property") for c in r.definition.get("conditions", []))})
             for r in conn.execute(sa.select(m.title, m.definition).where(m.workspace_id == ws, m.object_type_id == iid))]
     for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active")):

@@ -23,6 +23,7 @@ Sums use exact decimal arithmetic. No model is called and no expression is evalu
 | `aggregate` | `count`, `sum`, `avg`, `min`, `max`, `count_distinct` | not allowed |
 | `property` | required unless the aggregate is `count` | not allowed |
 | `group_by` | optional | not allowed |
+| `times` | optional: a property to multiply by, on each object, before adding up | not allowed |
 | `plus`, `minus` | optional: names of up to five other metrics to add, and five to take away | not allowed |
 | `over` | optional: the name of another metric to divide by | not allowed |
 | `percent` | show a divided metric as a percentage | not allowed |
@@ -32,6 +33,12 @@ A condition compares a property, or the number of active links of one type. Its 
 replaced by `days_from_today`, so `{"property": "dueDate", "op": "lt", "days_from_today": 0}` means
 "due before today". Dates use the UTC day. The operators are the same as for
 [actions](DATAGRAM_ACTIONS.md).
+
+## Multiplying on each object
+
+"Value of stock" adds up `quantity` with `"times": "unitPrice"`: each object's quantity is multiplied by its
+own price, and the results are added. It works for adding up, average, smallest and largest. An object with
+either value missing is left out and counted, never treated as zero.
 
 ## Working one metric out from others
 
@@ -49,7 +56,7 @@ be about different types, and a part can itself add or take away others.
   involved, however deep.
 - A metric that another uses cannot be deleted. Mixing currencies gives a warning.
 
-**Before going back to an older DataGram,** delete metrics that use `plus` or `minus`. It cannot read them.
+**Before going back to an older DataGram,** delete metrics that use `plus`, `minus` or `times`. It cannot read them.
 
 ## Dividing one metric by another
 
@@ -97,8 +104,8 @@ If a property that a definition uses is renamed, the definition follows
 
 ## Limits today
 
-- A metric covers one object type, and can add, take away and be divided by other metrics. It cannot multiply
-  two metrics, or calculate on each object first, such as quantity times price.
+- A metric covers one object type, and can add, take away and be divided by other metrics. Two metrics cannot
+  be multiplied, and on each object it can only multiply two properties.
 - Results are calculated on each request by reading every object of the type. That suits tens of
   thousands of objects, not millions.
 - The past is what DataGram *knew*, by the day it was told. An old file uploaded today counts from today.

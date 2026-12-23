@@ -87,6 +87,8 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
         if d.property:
             pairs.append((d.property, {"sum": "adds it up", "avg": "averages it", "count_distinct": "counts its different values",
                                        "min": "finds the smallest", "max": "finds the largest"}[d.aggregate]))
+        if d.times:
+            pairs.append((d.times, "multiplies by it"))
         if d.group_by:
             pairs.append((d.group_by, "groups by it"))
         pairs += [(c.property, "a condition") for c in d.conditions if c.property]
