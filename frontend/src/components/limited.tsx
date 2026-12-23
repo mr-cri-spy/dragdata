@@ -39,11 +39,12 @@ export function LimitedArea({ ws }: { ws: string }) {
 }
 
 interface Given { name: string; title: string; kind: "metric" | "rule"; percent: boolean; problem: string | null; result: { value: number | string | null; objects_used: number; warning: string | null; groups?: { group: string | null; value: number | string | null }[]; objects: NodeView[] } | null }
-const amount = (v: number | string | null, percent: boolean) => v === null ? "–" : typeof v !== "number" ? v : percent ? `${(v * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : v.toLocaleString(undefined, { maximumFractionDigits: 2 });
+const amount = (v: number | string | null, percent: boolean) => v === null ? "–" : typeof v !== "number" && !(percent && Number.isFinite(Number(v))) ? v : percent ? `${(Number(v) * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : v.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
 /** The metrics and rules an owner chose, over this member's records only. */
 function Numbers({ ws }: { ws: string }) {
   const state = useApi<{ items: Given[] }>(`/workspaces/${ws}/measures`, [ws]);
+  if (state.error) return <div className="note-box" style={{ marginBottom: 16 }}>Your numbers could not be loaded: {state.error}</div>;
   if (!state.data?.items.length) return null;
   return (
     <section className="panel" aria-label="Your numbers" style={{ marginBottom: 16 }}>
@@ -126,7 +127,7 @@ interface TypeRow { id: string; name: string; object_count: number; properties: 
 export function MemberSees({ ws, member, onDone, onClose }: { ws: string; member: { id: string; email: string; sees: Sees[] | null; measures: string[] }; onDone: () => void; onClose: () => void }) {
   const [sees, setSees] = useState<Sees[] | null>(member.sees);
   const types = useApi<{ object_types: TypeRow[] }>(`/workspaces/${ws}/ontology`, [ws]);
-  const measures = useApi<{ items: { name: string; title: string; conditions: { link_type_id?: string | null }[] }[] }>(`/workspaces/${ws}/measures`, [ws]);
+  const measures = useApi<{ items: { name: string; title: string; counts_links: boolean }[] }>(`/workspaces/${ws}/measures`, [ws]);
   const [given, setGiven] = useState<string[]>(member.measures);
   const { run, busy } = useAction();
   const unfinished = sees?.some((s) => s.property !== null && s.values.length === 0) ?? false;
@@ -180,8 +181,8 @@ export function MemberSees({ ws, member, onDone, onClose }: { ws: string; member
                 <p className="small muted">Each is worked out from the objects they see, and nothing else.</p>
                 <div className="row wrap">
                   {measures.data?.items.map((m) => {
-                    const links = m.conditions.some((c) => c.link_type_id);
-                    return <label key={m.name} className="check" title={links ? "It counts links, and those can lead to objects they do not see" : undefined}><input type="checkbox" disabled={links} checked={given.includes(m.name)} onChange={(e) => setGiven(e.target.checked ? [...given, m.name] : given.filter((n) => n !== m.name))} /> {m.title}</label>;
+                    const links = m.counts_links, on = given.includes(m.name);
+                    return <label key={m.name} className="check" title={links ? "It counts links, and those can lead to objects they do not see" : undefined}><input type="checkbox" disabled={links && !on} checked={on} onChange={(e) => setGiven(e.target.checked ? [...given, m.name] : given.filter((n) => n !== m.name))} /> {m.title}{links && on && <span className="xs" style={{ color: "var(--bad)" }}>counts links now, untick it</span>}</label>;
                   })}
                 </div>
               </div>

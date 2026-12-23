@@ -223,3 +223,33 @@ def test_given_metrics_go_with_the_metric_and_the_limit(s):
     s.see(None)
     s.see([s.pune])
     assert s.get("measures", s.member_client)["items"] == []
+
+
+def test_a_warning_names_no_hidden_currency_and_no_other_metric(s):
+    s.dg.upload(s.ws, [("bills.csv", b"bill_id,amount,fee,currency\nB1,10,1,INR\nB2,20,2,USD\n")])
+    bill = next(t["id"] for t in s.get("ontology")["object_types"] if t["name"] == "Bill")
+    _measure(s, "secret_fees", object_type_id=bill, aggregate="sum", property="fee")
+    _measure(s, "billed", object_type_id=bill, aggregate="sum", property="amount")
+    _measure(s, "counted", object_type_id=bill)
+    for name, uses in (("per_fee", {"over": "secret_fees"}), ("plus_fee", {"plus": ["secret_fees"]})):
+        _measure(s, name, object_type_id=bill, **uses)
+    s.see([{"object_type_id": bill, "property": None, "values": []}], measures=["billed", "per_fee", "plus_fee"])
+
+    def warnings(client):
+        return {m["name"]: m["result"]["warning"] for m in s.get("measures", client)["items"] if m["result"]}
+    mixed = "This mixes amounts in INR, USD. Group by currency, or filter to one"
+    assert warnings(s.member_client) == {"billed": mixed, "per_fee": mixed, "plus_fee": mixed}
+    assert warnings(s.c)["per_fee"] == "Secret fees: " + mixed
+    viewer = s.member("viewer2@example.com", "viewer")
+    s.call("PUT", f"ontology/types/{bill}/visibility", {"property": "currency", "visible_to": "owner"})
+    raw = "".join(c.get(f"/api/dg/workspaces/{s.ws}/{p}").text for c in (s.member_client, viewer) for p in ("measures", "measures/suggestions", "measures/billed/history"))
+    assert "INR" not in raw and "USD" not in raw
+    assert warnings(s.member_client)["billed"] == "This mixes amounts in more than one currency" == warnings(viewer)["billed"]
+    assert warnings(s.c)["billed"] == mixed
+
+
+def test_the_owner_is_told_which_metrics_count_links(s):
+    link = next(x["id"] for x in s.get("ontology")["link_types"] if s.type_id in (x["source_type_id"], x["target_type_id"]))
+    _measure(s, "ordered", conditions=[{"link_type_id": link, "op": "is_set"}])
+    _measure(s, "share", over="ordered")
+    assert {m["name"]: m["counts_links"] for m in s.get("measures")["items"]} == {"ordered": True, "share": True, "top_limit": False}
