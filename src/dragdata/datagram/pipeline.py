@@ -331,6 +331,38 @@ def _resolve_owner_object(conn: Connection, ws: str, owner_id: str) -> str:
     return current
 
 
+_WIDER = {("integer", "decimal"), ("date", "datetime")}
+_TYPED = {"integer", "decimal", "date", "datetime", "boolean"}
+
+
+def _better_kinds(conn: Connection, ws: str, type_id: str, read: list[dict]) -> None:
+    """A property first read as text is a number or a date once no table in use has it as text."""
+    ot, m, d, f = T.object_types.c, T.mappings.c, T.datasets.c, T.files.c
+    type_name, held = conn.execute(sa.select(ot.name, ot.properties).where(ot.id == type_id)).one()
+    names = current_names(held)
+    now = {names.get(p["name"], p["name"]): p for p in read}
+    kinds = {n: p["type"] for n, p in now.items()}
+    wider = {p["name"] for p in held if (p.get("type"), kinds.get(p["name"])) in _WIDER}
+    typed = {p["name"] for p in held if p.get("type") in ("text", "mixed") and p.get("sources")
+             and kinds.get(p["name"]) in _TYPED}
+    if typed:
+        for name, kind, column, columns in conn.execute(sa.select(m.property_name, m.kind, m.source_column, d.columns).join(
+                T.datasets, d.id == m.dataset_id).join(T.files, f.id == d.file_id).where(
+                m.workspace_id == ws, m.object_type_id == type_id, m.property_name.in_(typed),
+                f.deleted_at.is_(None), f.status != "SUPERSEDED")):
+            other = "text" if kind == "link" else {c["name"]: c["type"] for c in columns}.get(column, "text")
+            if (kinds[name], other) in _WIDER:
+                kinds[name] = other
+            elif other not in (kinds[name], "empty") and (other, kinds[name]) not in _WIDER:
+                typed.discard(name)
+    if wider | typed:
+        conn.execute(T.object_types.update().where(ot.id == type_id).values(updated_at=T.now(), properties=jsonable([
+            {**p, "type": kinds[p["name"]], "semantic": now[p["name"]].get("semantic", [])}
+            if p["name"] in wider | typed else p for p in held])))
+        _record_ontology_change(conn, ws, {"op": "change_property_types", "type": type_name,
+                                           "properties": sorted(wider | typed)})
+
+
 def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], plan: TablePlan,
                  dataset_id: str) -> None:
     conn, ws = w.conn, w.ws
@@ -344,6 +376,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
         conn, ws, plan.concept, key_property=property_name(plan.key_column) if plan.key_column else None,
         title_property=property_name(plan.title_column) if plan.title_column else None, properties=props,
         origin="discovered", description=f"Discovered from {table.name}")
+    _better_kinds(conn, ws, type_id, props)
     conn.execute(T.datasets.update().where(T.datasets.c.id == dataset_id).values(object_type_id=type_id))
 
     link_targets: dict[str, tuple[str, str]] = {}
@@ -376,7 +409,9 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
 
     # Preload identities touched by this table in one round trip per type.
     own_keys: set[str] = set()
-    normalized_rows = [{c: normalize_value(v, kinds.get(c, "text")) for c, v in row.items()} for row in table.rows]
+    month_first = {c for c, p in kind_profiles.items() if p.get("day_month") == "month"}
+    normalized_rows = [{c: normalize_value(v, kinds.get(c, "text"), c in month_first) for c, v in row.items()}
+                       for row in table.rows]
     row_keys = [normalize_key(row.get(plan.key_column)) if plan.key_column else
                 "row:" + _h(json.dumps(jsonable(normalized), sort_keys=True), n=16)
                 for row, normalized in zip(table.rows, normalized_rows)]

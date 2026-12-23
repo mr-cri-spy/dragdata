@@ -13,13 +13,24 @@ from decimal import Decimal, InvalidOperation
 
 NULL_MARKERS = {"", "null", "none", "nan", "n/a", "na", "-", "--", "#n/a", "nil", "undefined"}
 CURRENCY = {"$": "USD", "€": "EUR", "£": "GBP", "₹": "INR", "¥": "JPY"}
-_NUM = re.compile(r"^\(?[-+]?[$€£₹¥]?\s*[-+]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?\)?$")
+CURRENCY_WORDS = {"rs": "INR", "inr": "INR", "usd": "USD", "eur": "EUR", "gbp": "GBP"}
+_MONEY = r"(?:[$€£₹¥]|(?:rs\.?|inr|usd|eur|gbp)(?![a-z]))"
+# 125,000 and 1,25,000 are the same number: lakh and crore put a comma after every two digits.
+_NUM = re.compile(rf"^(?P<open>\()?\s*(?P<sign>[-+])?\s*{_MONEY}?\s*(?P<sign2>[-+])?\s*"
+                  r"(?P<n>(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?)"
+                  rf"(?:\s*{_MONEY})?(?P<after>-)?\s*(?P<close>\))?$", re.I)
+_MONEY_WORD = re.compile(r"(?<![a-z])(rs|inr|usd|eur|gbp)(?![a-z])", re.I)
+_PADDED = re.compile(r"0\d+")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 _URL = re.compile(r"^https?://\S+$", re.I)
-_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d", "%d-%m-%Y", "%d %b %Y", "%b %d, %Y",
-                 "%d-%b-%Y", "%Y%m%d")
+_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d", "%d-%m-%Y", "%m-%d-%Y", "%d.%m.%Y", "%d/%m/%y",
+                 "%m/%d/%y", "%d-%m-%y", "%m-%d-%y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y", "%d-%b-%y", "%d %b %y",
+                 "%d %B %Y", "%B %d, %Y", "%Y%m%d")
 _DATETIME_FORMATS = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M",
                      "%Y-%m-%d %H:%M")
+_CLOCKS = ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p")
+_DATE_LIKE = re.compile(r"^(\d{1,4}[-/. ]\w|[a-z]{3,9} \d|\d{8}$)", re.I)
+_DAY_MONTH = re.compile(r"^(\d{1,2})[-/.](\d{1,2})[-/.](?:\d{4}|\d{2})(?!\d)")
 _BOOL = {"true": True, "false": False, "yes": True, "no": False, "y": True, "n": False}
 ID_SUFFIXES = ("id", "number", "num", "no", "code", "key", "ref", "uuid", "sku")
 MONEY_WORDS = ("amount", "price", "cost", "total", "revenue", "balance", "salary", "fee", "payment",
@@ -45,6 +56,7 @@ def is_null(value) -> bool:
 
 
 def parse_number(value) -> Decimal | None:
+    """A number as people write it: 1,25,000 or 125,000, with a currency, and (500), -500 or 500- below zero."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
@@ -54,44 +66,74 @@ def parse_number(value) -> Decimal | None:
             return None
     if not isinstance(value, str):
         return None
-    s = value.strip()
-    if not _NUM.match(s):
+    m = _NUM.match(value.strip())
+    if not m or bool(m["open"]) != bool(m["close"]):
         return None
-    neg = s.startswith("(") and s.endswith(")")
-    s = re.sub(r"[()$€£₹¥,\s+]", "", s)
-    try:
-        d = Decimal(s)
-    except InvalidOperation:
+    signs = [x for x in (m["sign"], m["sign2"], m["after"], m["open"]) if x]
+    if len(signs) > 1:
         return None
-    return -d if neg else d
+    d = Decimal(m["n"].replace(",", ""))
+    return -d if signs and signs[0] != "+" else d
 
 
-def parse_date(value) -> str | None:
+def parse_date(value, month_first: bool = False) -> str | None:
+    """03/04/2026 is 3 April, unless ``month_first``. A day above 12 is a day, wherever it stands."""
     if isinstance(value, (dt.date, dt.datetime)):
         return value.isoformat()
     if not isinstance(value, str):
         return None
     s = value.strip()
-    # Every known format contains digits, so most text needs no parsing.
-    if len(s) < 6 or len(s) > 32 or not any(c.isdigit() for c in s):
+    # Only text that looks like a date is tried, so most text costs nothing.
+    if len(s) < 6 or len(s) > 32 or not _DATE_LIKE.match(s):
         return None
-    return _parse_date_text(s)
+    return _parse_date_text(s, month_first)
 
 
 @functools.lru_cache(maxsize=20_000)
-def _parse_date_text(s: str) -> str | None:
+def _parse_date_text(s: str, month_first: bool = False) -> str | None:
     """Cached: each value is parsed for the profile and again for the graph, and dates repeat."""
     for fmt in _DATETIME_FORMATS:
         try:
             return dt.datetime.strptime(s.rstrip("Z"), fmt).isoformat()
         except ValueError:
             pass
-    for fmt in _DATE_FORMATS:
+    formats = sorted(_DATE_FORMATS, key=lambda f: not f.startswith("%m")) if month_first else _DATE_FORMATS
+    for fmt in formats:
         try:
             return dt.datetime.strptime(s, fmt).date().isoformat()
         except ValueError:
             pass
+    if ":" in s and s[:4].isdigit():
+        try:
+            return dt.datetime.fromisoformat(s).isoformat()  # with a time zone, as databases write it
+        except ValueError:
+            return None
+    day, space, clock = s.partition(" ")
+    if space and ":" in clock:
+        found = _parse_date_text(day, month_first) if _DATE_LIKE.match(day) else None
+        for fmt in _CLOCKS if found else ():
+            try:
+                return f"{found}T{dt.datetime.strptime(clock.strip(), fmt).time().isoformat()}"
+            except ValueError:
+                pass
     return None
+
+
+def day_month_order(values) -> str | None:
+    """What a column of dates like 03/04/2026 shows about its order: "day", "month", "both", or "unknown".
+
+    One value with a number above 12 settles it for the whole column. None if no value is written that way.
+    """
+    first = second = seen = False
+    for v in values:
+        m = _DAY_MONTH.match(v.strip()) if isinstance(v, str) else None
+        if m:
+            a, b = int(m[1]), int(m[2])
+            seen = seen or a != b
+            first, second = first or (a > 12 >= b), second or (b > 12 >= a)
+    if first or second:
+        return "both" if first and second else "day" if first else "month"
+    return "unknown" if seen else None
 
 
 def id_concept(column: str) -> str | None:
@@ -166,6 +208,8 @@ def infer_kind(values: list) -> str:
         return "empty"
     n = len(nonnull)
     counts = Counter()
+    if any(isinstance(v, str) and _PADDED.fullmatch(v.strip()) for v in nonnull):
+        return "text"  # 007 is a code, and as a number it would lose its zeros
     for v in nonnull[:2000]:
         if isinstance(v, bool) or (isinstance(v, str) and v.strip().lower() in _BOOL):
             counts["boolean"] += 1
@@ -209,19 +253,25 @@ def profile_column(name: str, values: list) -> dict:
         nums_f = [float(x) for x in nums if x is not None]
         if nums_f:
             prof.update(min=min(nums_f), max=max(nums_f), mean=round(sum(nums_f) / len(nums_f), 4))
+        if odd := [i for i, v in enumerate(values, start=1) if not is_null(v) and parse_number(v) is None]:
+            prof["unread"] = {"count": len(odd), "first_row": odd[0]}
     if kind in ("date", "datetime"):
-        dates = sorted(d for d in (parse_date(v) for v in nonnull) if d)
+        prof["day_month"] = day_month_order(nonnull)
+        month_first = prof["day_month"] == "month"
+        dates = sorted(d for d in (parse_date(v, month_first) for v in nonnull) if d)
         if dates:
             prof.update(min=dates[0], max=dates[-1])
     lower = norm_name(name)
-    symbols = Counter(sym for v in as_str for sym in CURRENCY if sym in v)
+    symbols = Counter(CURRENCY[sym] for v in as_str for sym in CURRENCY if sym in v)
+    if kind in ("integer", "decimal"):
+        symbols.update(CURRENCY_WORDS[m[1].lower()] for v in as_str if (m := _MONEY_WORD.search(v)))
     semantic = []
     if is_id_like(name):
         semantic.append("identifier")
     if kind in ("integer", "decimal") and (any(w in lower for w in MONEY_WORDS) or symbols):
         semantic.append("monetary")
         if symbols:
-            prof["currency"] = CURRENCY[symbols.most_common(1)[0][0]]
+            prof["currency"] = symbols.most_common(1)[0][0]
         elif "currency" not in prof:
             prof["currency"] = None  # unknown stays unknown
     if kind in ("date", "datetime"):
@@ -234,7 +284,7 @@ def profile_column(name: str, values: list) -> dict:
     return prof
 
 
-def normalize_value(value, kind: str):
+def normalize_value(value, kind: str, month_first: bool = False):
     """Typed value for graph properties; ``None`` for missing. Raw value is kept elsewhere."""
     if is_null(value):
         return None
@@ -249,7 +299,7 @@ def normalize_value(value, kind: str):
             return value
         return _BOOL.get(str(value).strip().lower(), str(value).strip())
     if kind in ("date", "datetime"):
-        return parse_date(value) or str(value).strip()
+        return parse_date(value, month_first) or str(value).strip()
     if isinstance(value, str):
         return re.sub(r"\s+", " ", value.strip())
     return value
@@ -276,6 +326,19 @@ def quality_findings(columns: list[dict], key_column: str | None, rows: int, his
         if c["type"] == "mixed":
             out.append({"severity": "warning", "column": c["name"], "code": "MIXED_TYPES",
                         "message": "Values have inconsistent types"})
+        if c.get("unread"):
+            out.append({"severity": "warning", "column": c["name"], "code": "NOT_A_NUMBER",
+                        # The value itself stays out: this message is shown to people who may not see the column.
+                        "message": f"{c['unread']['count']} value(s) are not numbers and are left out of totals. "
+                                   f"The first is in row {c['unread']['first_row']} of the table"})
+        if c.get("day_month") == "both":
+            out.append({"severity": "warning", "column": c["name"], "code": "MIXED_DATE_ORDER",
+                        "message": "Some dates have the day first and others the month first. Where both are possible, "
+                                   "the day was read first, so 03/04 is 3 April"})
+        if c.get("day_month") == "unknown":
+            out.append({"severity": "info", "column": c["name"], "code": "DATE_ORDER_ASSUMED",
+                        "message": "No date shows whether the day or the month comes first. The day was read first, "
+                                   "so 03/04 is 3 April"})
     if key_column:
         kc = next((c for c in columns if c["name"] == key_column), None)
         if kc and not history and kc["distinct"] < kc["count"] - kc["nulls"]:
