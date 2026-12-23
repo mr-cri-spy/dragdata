@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
@@ -29,6 +30,9 @@ from .visibility import View
 
 MAX_GROUPS = 50
 MAX_POINTS = 31
+MAX_PARTS = 10  # other metrics that one is worked out from, however deep
+DOES = {"plus": "add", "minus": "take away", "over": "divide by"}
+PART = ("value", "objects_used", "left_out", "warning")  # what is shown of each part
 MAX_READS = 300_000  # objects read for one trend, about two seconds; a bigger type gets fewer points
 
 
@@ -64,8 +68,11 @@ class MeasureDefinition(_Strict):
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
     aggregate: Literal["count", "sum", "avg", "min", "max", "count_distinct"] = "count"
     property: PropName | None = None
+    times: PropName | None = None  # each value is first multiplied by this property of the same object
     group_by: PropName | None = None
-    over: Name | None = None  # divide by another saved metric
+    plus: list[Name] = Field(default_factory=list, max_length=5)  # other saved metrics to add
+    minus: list[Name] = Field(default_factory=list, max_length=5)  # and to take away
+    over: Name | None = None  # then divide by another one
     percent: bool = False
     severity: Literal["low", "medium", "high"] = "medium"
 
@@ -74,15 +81,29 @@ class MeasureDefinition(_Strict):
         if self.kind == "rule":
             if not self.conditions:
                 raise ValueError("a rule needs at least one condition")
-            if self.aggregate != "count" or self.property or self.group_by or self.over:
-                raise ValueError("a rule lists objects; use a metric to add numbers up, group or divide them")
+            if self.aggregate != "count" or self.property or self.times or self.group_by or self.uses():
+                raise ValueError("a rule lists objects; use a metric to add numbers up, group or combine them")
         elif (self.aggregate == "count") != (self.property is None):
             raise ValueError("count takes no property, and every other calculation needs one")
-        if self.over == self.name:
-            raise ValueError("a metric cannot be divided by itself")
+        elif self.times and self.aggregate == "count_distinct":
+            raise ValueError("only numbers can be multiplied, not a count of different values")
+        if self.name in (name for _, name in self.uses()):
+            raise ValueError("a metric cannot use itself")
+        if self.times and self.property is None:
+            raise ValueError("choose the property to multiply")
+        if len({*self.plus, *self.minus}) < len(self.plus) + len(self.minus):
+            raise ValueError("each metric can be added or taken away once")
         if self.percent and not self.over:
             raise ValueError("only a metric that is divided by another can be a percentage")
         return self
+
+    def properties(self) -> list[str]:
+        """Every property it reads."""
+        return [p for p in (self.property, self.times, self.group_by, *(c.property for c in self.conditions)) if p]
+
+    def uses(self) -> list[tuple[str, str]]:
+        """The other metrics it is worked out from, each with what is done with it."""
+        return [*(("plus", n) for n in self.plus), *(("minus", n) for n in self.minus), *([("over", self.over)] if self.over else [])]
 
 
 def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: View) -> I.Target:
@@ -92,10 +113,10 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
     if t.problem:
         raise ActionError(f"The {t.name} interface needs attention: {t.problem}")
     known = {p["name"] for p in t.properties}
-    for p in (d.property, d.group_by, *(c.property for c in d.conditions)):
-        if p and p not in known:
+    for p in d.properties():
+        if p not in known:
             raise ActionError(f"{p!r} is not a property of {t.name}")
-        if p and t.hides(view, p):
+        if t.hides(view, p):
             raise ActionError(f"It uses {p}, which is hidden from your role", 403)
     links = G._link_type_map(conn, ws)
     for c in d.conditions:
@@ -107,21 +128,46 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
     return t
 
 
-def _base(conn: Connection, ws: str, d: MeasureDefinition, view: View) -> MeasureDefinition | None:
-    """The metric that ``d`` is divided by, split into the same groups."""
-    if not d.over:
-        return None
-    found = _saved(conn, ws, d.over)
-    if found is None or found[0].kind != "metric":
-        raise ActionError(f"There is no metric named {d.over!r} to divide by")
-    base = found[0]
-    if base.over:
-        raise ActionError(f"{base.title} is itself divided by another metric, so nothing can be divided by it")
-    if d.group_by and base.object_type_id != d.object_type_id:
-        raise ActionError(f"{base.title} is about other objects, so the result cannot be split into groups")
-    base = base.model_copy(update={"group_by": d.group_by})
-    _check_references(conn, ws, base, view)
-    return base
+@dataclass
+class _Formula:
+    """A metric with the metrics it adds, takes away and is divided by, all split into the same groups."""
+    d: MeasureDefinition
+    parts: list[tuple[str, _Formula]]
+
+
+def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: tuple[str, ...] = (),
+             count: Counter | None = None) -> _Formula:
+    """Everything that ``d`` is worked out from. The references of ``d`` itself must already be checked."""
+    path, count, parts = (*path, d.name), Counter() if count is None else count, []
+    for role, name in d.uses():
+        if name in path:
+            raise ActionError(f"{name!r} is worked out from {d.name!r}, so one of them cannot use the other")
+        count["parts"] += 1
+        if count["parts"] > MAX_PARTS:
+            raise ActionError(f"It is worked out from more than {MAX_PARTS} other metrics")
+        found = _saved(conn, ws, name)
+        if found is None or found[0].kind != "metric":
+            raise ActionError(f"There is no metric named {name!r} to {DOES[role]}")
+        part = found[0]
+        if part.over:
+            raise ActionError(f"{part.title} is itself divided by another metric, so "
+                              + ("nothing can be divided by it" if role == "over" else f"it is not an amount to {DOES[role]}"))
+        if d.group_by and part.object_type_id != d.object_type_id:
+            raise ActionError(f"{part.title} is about other objects, so the result cannot be split into groups")
+        part = part.model_copy(update={"group_by": d.group_by})
+        _check_references(conn, ws, part, view)
+        parts.append((role, _formula(conn, ws, part, view, path, count)))
+    return _Formula(d, parts)
+
+
+def parts_of(d: MeasureDefinition, saved: dict[str, MeasureDefinition], seen: frozenset[str] = frozenset()) -> list[MeasureDefinition]:
+    """Every metric ``d`` is worked out from, however deep, for a reader who only wants to know what it reads."""
+    out: list[MeasureDefinition] = []
+    for _, name in d.uses():
+        if name in saved and name not in seen | {d.name}:
+            part = saved[name].model_copy(update={"group_by": d.group_by})
+            out += [part, *parts_of(part, saved, seen | {d.name})]
+    return out
 
 
 # --------------------------------------------------------------------------- evaluation
@@ -179,7 +225,7 @@ def _aggregate(kind: str, values: list) -> int | float | str | None:
 
 def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
              past: tuple[Past, date] | None = None) -> dict:
-    """What ``_tally`` finds for a metric or rule that is not divided by another one."""
+    """What ``_tally`` finds for a metric or rule that uses no other metric."""
     return _public(_tally(conn, ws, d, sample, past))
 
 
@@ -194,7 +240,7 @@ def _divide(top: dict, base: MeasureDefinition, bottom: dict) -> dict:
         return None if x is None or not y else _plain((x / y).quantize(Decimal("0.000001")))
     out = {**top, "value": ratio(top["value"], bottom["value"]), "divided": top["value"],
            "over": {"name": base.name, "title": base.title,
-                    **{k: bottom[k] for k in ("value", "objects_used", "left_out", "warning")}}}
+                    **{k: bottom[k] for k in PART}}}
     a, b = top["_currencies"], bottom["_currencies"]
     if not out["warning"] and bottom["warning"]:
         out["warning"] = f"{base.title}: {bottom['warning']}"
@@ -205,10 +251,49 @@ def _divide(top: dict, base: MeasureDefinition, bottom: dict) -> dict:
         # A group that only the second metric has is a real zero: none of its objects met the conditions.
         rows = {**{g: {"group": g, "value": 0, "objects": 0} for g in parts}, **{g["group"]: g for g in top["_groups"]}} \
             if top["_adds_up"] else {g["group"]: g for g in top["_groups"]}
-        ranked = _ranked([{**g, "value": ratio(g["value"], parts.get(k))} for k, g in rows.items()])
-        out["groups"], out["groups_hidden"] = ranked[:MAX_GROUPS], max(0, len(ranked) - MAX_GROUPS)
-        out["_groups"] = ranked
+        _show_groups(out, [{**g, "value": ratio(g["value"], parts.get(k))} for k, g in rows.items()])
     return out
+
+
+def _add(own: dict, terms: list[tuple[str, MeasureDefinition, dict]]) -> dict:
+    """A metric with others added or taken away. A sum over no objects counts as zero, a missing average does not."""
+    results = [own, *(r for _, _, r in terms)]
+    signs = [1, *(-1 if role == "minus" else 1 for role, _, _ in terms)]
+
+    def total(values: list) -> int | float | str | None:
+        numbers = [_number(v) for v in values]
+        if all(n is None for n in numbers) or any(n is None and not r["_adds_up"] for n, r in zip(numbers, results)):
+            return None
+        return _plain(sum((k * n for k, n in zip(signs, numbers) if n is not None), Decimal(0)))
+    used = [r["_currencies"] for r in results if r["_currencies"]]
+    out = {**own, "value": total([r["value"] for r in results]), "own": own["value"], "_adds_up": all(r["_adds_up"] for r in results),
+           "_currencies": set().union(*used), "parts": [{"role": role, "name": d.name, "title": d.title,
+                                                         **{k: r[k] for k in PART}} for role, d, r in terms]}
+    if not out["warning"]:
+        out["warning"] = next((f"{d.title}: {r['warning']}" for _, d, r in terms if r["warning"]), None)
+    if not out["warning"] and len(out["_currencies"]) > 1:
+        out["warning"] = f"This puts together amounts in {', '.join(sorted(out['_currencies']))}"
+    if "groups" in own:
+        split = [{g["group"]: g for g in r["_groups"]} for r in results]
+        _show_groups(out, [{"group": k, "value": total([s[k]["value"] if k in s else None for s in split]),
+                            "objects": split[0][k]["objects"] if k in split[0] else 0}
+                           for k in dict.fromkeys(k for s in split for k in s)])
+    return out
+
+
+def _put_together(own: dict, parts: list[tuple[str, MeasureDefinition, dict]]) -> dict:
+    """The metric's own result with its parts: add and take away first, then divide."""
+    terms = [p for p in parts if p[0] != "over"]
+    out = _add(own, terms) if terms else own
+    for role, d, r in parts:
+        if role == "over":
+            out = _divide(out, d, r)
+    return out
+
+
+def _show_groups(out: dict, groups: list[dict]) -> None:
+    out["_groups"] = ranked = _ranked(groups)
+    out["groups"], out["groups_hidden"] = ranked[:MAX_GROUPS], max(0, len(ranked) - MAX_GROUPS)
 
 
 def _ranked(groups: list[dict]) -> list[dict]:
@@ -216,11 +301,10 @@ def _ranked(groups: list[dict]) -> list[dict]:
 
 
 def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample: int = 0, every_group: bool = False) -> dict:
-    """The value now, divided by the other metric if there is one. The references must already be checked."""
-    base = _base(conn, ws, d, view)
-    out = _tally(conn, ws, d, sample)
-    if base is not None:
-        out = _divide(out, base, _tally(conn, ws, base))
+    """The value now, worked out with the other metrics it uses. Its own references must already be checked."""
+    def work(f: _Formula, sample: int) -> dict:
+        return _put_together(_tally(conn, ws, f.d, sample), [(role, p.d, work(p, 0)) for role, p in f.parts])
+    out = work(_formula(conn, ws, d, view), sample)
     if every_group and "groups" in out:
         out["groups"], out["groups_hidden"] = out["_groups"], 0
     return _public(out)
@@ -242,12 +326,18 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     for o, props in _matching(conn, ws, d, t, left_out, past=past):
         v = props.get(d.property) if d.property else o.id
         if d.property:
-            if v in (None, ""):
+            by = props.get(d.times) if d.times else 1
+            if v in (None, "") or by in (None, ""):
                 left_out["no_value"] += 1
                 continue
             if d.aggregate != "count_distinct" and (v := _number(v)) is None:
                 left_out["not_a_number"] += 1
                 continue
+            if d.times:
+                if (by := _number(by)) is None:
+                    left_out["not_a_number"] += 1
+                    continue
+                v *= by
         values.append(v)
         if currency and props.get(currency):
             currencies.add(str(props[currency]).strip().upper())
@@ -255,16 +345,15 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
             g = props.get(d.group_by)
             groups[None if g in (None, "") else str(g)].append(v)
         if len(nodes) < sample:
-            nodes.append({**G.node_view(o, types), "value": props.get(d.property) if d.property else None})
+            nodes.append({**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None})
     out: dict = {"value": _aggregate(d.aggregate, values), "objects_used": len(values), "left_out": dict(left_out),
+                 "_adds_up": d.aggregate in ("count", "sum", "count_distinct"),
                  "_currencies": currencies if d.aggregate in ("sum", "avg", "min", "max") else set(),
                  "warning": None, "as_of": (end_of(past[1]) if past else T.now()).isoformat()}
     if len(currencies) > 1 and d.aggregate in ("sum", "avg", "min", "max") and d.group_by != currency:
         out["warning"] = f"This mixes amounts in {', '.join(sorted(currencies))}. Group by {currency}, or filter to one"
     if d.group_by:
-        ranked = _ranked([{"group": g, "value": _aggregate(d.aggregate, v), "objects": len(v)} for g, v in groups.items()])
-        out["_groups"], out["_adds_up"] = ranked, d.aggregate in ("count", "sum", "count_distinct")
-        out["groups"], out["groups_hidden"] = ranked[:MAX_GROUPS], max(0, len(ranked) - MAX_GROUPS)
+        _show_groups(out, [{"group": g, "value": _aggregate(d.aggregate, v), "objects": len(v)} for g, v in groups.items()])
     if sample:
         out["objects"] = nodes
     return out
@@ -274,7 +363,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
 class _History:
     """One measure on earlier days. The definition is today's; the objects, values and links are the ones known then."""
 
-    def __init__(self, conn: Connection, ws: str, d: MeasureDefinition, view: View):
+    def __init__(self, conn: Connection, ws: str, d: MeasureDefinition, view: View, formula: _Formula | None = None):
         self.conn, self.ws, self.d = conn, ws, d
         t = _check_references(conn, ws, d, view)
         try:
@@ -283,16 +372,22 @@ class _History:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day
         # Values from before a rename are stored under the old name, so counting them would show a false drop.
-        used = {p for p in (d.property, d.group_by, *(c.property for c in d.conditions)) if p}
+        used = set(d.properties())
         self.renamed = self.past.renamed_on({(tid, p if m is None else m.get(p, p)) for tid, m in t.maps.items() for p in used})
         if self.renamed and (self.first_day is None or self.renamed[1].date() > self.first_day):
             self.first_day = self.renamed[1].date()
         else:
             self.renamed = None
-        base = _base(conn, ws, d, view)
-        self.base = _History(conn, ws, base, view) if base else None
-        if self.base and self.base.first_day and (self.first_day is None or self.base.first_day > self.first_day):
-            self.first_day, self.renamed = self.base.first_day, self.base.renamed
+        formula = formula or _formula(conn, ws, d, view)
+        self.parts = [(role, _History(conn, ws, p.d, view, p)) for role, p in formula.parts]
+        for _, h in self.parts:
+            if h.first_day and (self.first_day is None or h.first_day > self.first_day):
+                self.first_day, self.renamed = h.first_day, h.renamed
+
+    @property
+    def size(self) -> int:
+        """Objects read to work out one day."""
+        return len(self.past.lives) + sum(h.size for _, h in self.parts)
 
     @property
     def why(self) -> str:
@@ -312,7 +407,7 @@ class _History:
 
     def _tally(self, day: date, sample: int) -> dict:
         top = _tally(self.conn, self.ws, self.d, sample, None if day == T.now().date() else (self.past, day))
-        return _divide(top, self.base.d, self.base._tally(day, 0)) if self.base else top
+        return _put_together(top, [(role, h.d, h._tally(day, 0)) for role, h in self.parts])
 
 
 def _saved(conn: Connection, ws: str, name: str) -> tuple[MeasureDefinition, sa.Row] | None:
@@ -329,7 +424,7 @@ def history(conn: Connection, ws: str, name: str, view: View, days: int = 30) ->
     past = _History(conn, ws, d, view)
     today = T.now().date()
     start = max(past.first_day or today, today - timedelta(days=days))
-    most = max(6, min(MAX_POINTS, MAX_READS // max(1, len(past.past.lives) + (len(past.base.past.lives) if past.base else 0)))) - 1
+    most = max(6, min(MAX_POINTS, MAX_READS // max(1, past.size))) - 1
     step = max(1, -(-(today - start).days // most))
     asked = [today - timedelta(days=k) for k in range((today - start).days, -1, -1) if k % step == 0]
     if start < asked[0]:
@@ -363,6 +458,8 @@ def say_history(h: dict) -> str:
 
 
 def _shown(v: int | float | str | None, percent: bool = False, unit: str = "%") -> str:
+    if v is None:
+        return "nothing"
     if percent and (n := _number(v)) is not None:
         return f"{_plain((n * 100).quantize(Decimal('0.01'))):,}{unit}"
     return f"{v:,}" if isinstance(v, (int, float)) else str(v)
@@ -371,14 +468,14 @@ def _shown(v: int | float | str | None, percent: bool = False, unit: str = "%") 
 # --------------------------------------------------------------------------- definitions
 def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View) -> str:
     t = _check_references(conn, ws, d, view)
-    _base(conn, ws, d, view)
-    if d.over and (users := divided_by(conn, ws, d.name)):
-        raise ActionError(f"{users[0]} is divided by this metric, so this one cannot be divided too", 409)
+    _formula(conn, ws, d, view)
+    if d.over and (users := used_by(conn, ws, d.name)):
+        raise ActionError(f"{users[0]} uses this metric, so this one cannot be divided too", 409)
     m = T.measures
     old = conn.execute(sa.select(m).where(m.c.workspace_id == ws, m.c.name == d.name)).first()
     if old and old.kind != d.kind:
         raise ActionError(f"A {old.kind} already uses the name {d.name!r}", 409)
-    values = {"title": d.title, "object_type_id": d.object_type_id, "definition": d.model_dump(mode="json"),
+    values = {"title": d.title, "object_type_id": d.object_type_id, "definition": stored(d),
               "updated_at": T.now()}
     if old:
         mid = old.id
@@ -392,11 +489,16 @@ def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View
     return mid
 
 
-def divided_by(conn: Connection, ws: str, name: str) -> list[str]:
-    """Titles of the metrics that divide by ``name``."""
+def stored(d: MeasureDefinition) -> dict:
+    """As saved. A metric without the newer parts stays readable for a DataGram from before they existed."""
+    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus", "times")}
+
+
+def used_by(conn: Connection, ws: str, name: str) -> list[str]:
+    """Titles of the metrics that add, take away or divide by ``name``."""
     m = T.measures.c
     return [r.title for r in conn.execute(sa.select(m.title, m.definition).where(
-        m.workspace_id == ws, m.kind == "metric").order_by(m.title)) if r.definition.get("over") == name]
+        m.workspace_id == ws, m.kind == "metric").order_by(m.title)) if name in (r.definition.get("over"), *r.definition.get("plus", ()), *r.definition.get("minus", ()))]
 
 
 def list_measures(conn: Connection, ws: str, view: View, name: str | None = None, sample: int = 0,
@@ -501,11 +603,14 @@ def say(m: dict) -> str:
     r = m["result"]
     if r is None:
         return f"{m['title']} cannot be calculated: {m['problem']}."
-    if over := r.get("over"):
-        parts = f"{_shown(r['divided'])} divided by {_shown(over['value'])} ({over['title']})"
+    over, terms = r.get("over"), r.get("parts", [])
+    if over or terms:
+        text = _shown(r["own"] if terms else r["divided"]) + "".join(
+            f" {p['role']} {_shown(p['value'])} ({p['title']})" for p in terms)
+        text += (", all" if terms else "") + f" divided by {_shown(over['value'])} ({over['title']})" if over else ""
         value = "no value" if r["value"] is None else _shown(r["value"], m["percent"])
-        lost = sum(v for x in (r, over) for k, v in x["left_out"].items() if k != "referenced_only")
-        return (f"{m['title']}: {value}, which is {parts}."
+        lost = sum(v for x in (r, over or {"left_out": {}}, *terms) for k, v in x["left_out"].items() if k != "referenced_only")
+        return (f"{m['title']}: {value}, which is {text}."
                 + (f" {lost} were left out because their value is missing or not a number." if lost else "")
                 + (f" {r['warning']}." if r["warning"] else ""))
     skipped = sum(v for k, v in r["left_out"].items() if k != "referenced_only")
@@ -514,7 +619,8 @@ def say(m: dict) -> str:
     elif r["value"] is None:
         text = f"{m['title']}: no {m['object_type']} object has a usable value."
     else:
-        text = f"{m['title']}: {_shown(r['value'])}, from {r['objects_used']} {m['object_type']} object(s)."
+        text = f"{m['title']}: {_shown(r['value'])}, from {r['objects_used']} {m['object_type']} object(s)"
+        text += f", each {m['property']} times {m['times']}." if m.get("times") else "."
     if skipped:
         text += f" {skipped} were left out because their value is missing or not a number."
     return text + (f" {r['warning']}." if r["warning"] else "")
