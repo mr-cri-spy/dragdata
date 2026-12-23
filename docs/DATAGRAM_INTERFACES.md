@@ -27,7 +27,12 @@ limit. Every type that Buyer covers also counts as a Party, and each object is c
 - Some changes to Party would break Buyer, or a metric that uses Buyer. They are refused, and the message says why.
 - A type listed in both must be matched the same way. It is simpler to list it only in Buyer.
 - Party cannot be deleted while Buyer extends it.
-- Older versions of DataGram cannot read an interface that extends another. Those that do not are stored as before.
+- If Party covers customers only through Buyer, Buyer cannot be deleted or stop extending Party while
+  a metric, a rule or an action uses Party, or when Party would be left with no type.
+- When Party has a problem, Buyer still works. The OWL export then leaves out Party and the links to it, and
+  `datagram_ontology` names Party and the problem under `interfaces_to_repair`.
+- Older versions of DataGram cannot read an interface that extends another, or one that lists no type
+  itself. The others are stored as before.
 
 ## The suggestion
 
@@ -44,7 +49,7 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `GET /ontology` | viewer | Includes `interfaces` with everything each one covers. `own` is what is written on the interface itself, and `problem` says why one no longer fits its types |
 | `GET /objects?type_id={interface id}` | viewer | Objects of every type it covers, with the shared values in `shared` |
 | `GET /ontology/interfaces/suggestion` | editor | The suggested definition, or `null` |
-| `PUT /ontology/interfaces` | editor | Creates it, or saves a new version. `extends` is an optional list of interface ids |
+| `PUT /ontology/interfaces` | editor | Creates it, or saves a new version. `extends` is a list of interface ids. It may be left out, unless the saved interface extends one: then send it, or `[]` to stop extending |
 | `DELETE /ontology/interfaces/{name}` | editor | Refused while a metric, a rule or an action uses it |
 
 ```json

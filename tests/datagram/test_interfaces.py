@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from rdflib import OWL, RDF, RDFS
 
+from dragdata.datagram.actions import ActionError
+from dragdata.datagram.interfaces import InterfaceDefinition, _resolve, save
 from dragdata.datagram.profiling import is_id_like
 from dragdata.datagram.semantic_export import ontology_rdf, workspace_ns
 
@@ -277,3 +280,98 @@ def test_an_interface_that_extends_nothing_is_stored_as_before(party):
     from dragdata.datagram import db as T
     with party.dg.rt.engine.connect() as conn:
         assert "extends" not in conn.execute(sa.select(T.interfaces.c.definition)).scalar_one()
+
+
+def _below_only(w):
+    """Party covers suppliers itself, and customers only through Buyer."""
+    w.call("PUT", "ontology/interfaces", _own(w, "Party", implementations=[
+        i for i in _own(w, "Party")["implementations"] if i["object_type_id"] == w.sid]))
+
+
+def test_the_one_above_does_not_lose_its_last_type(buyer):
+    buyer.call("PUT", "ontology/interfaces", _own(buyer, "Party", implementations=[]))
+    alone = {"name": "Buyer", "extends": [], "properties": [{"name": "code"}],
+             "implementations": [{"object_type_id": buyer.cid, "properties": {"code": "customerId"}}]}
+    for r in (buyer.call("PUT", "ontology/interfaces", alone, 409), buyer.call("DELETE", "ontology/interfaces/Buyer", None, 409)):
+        assert "Party would stop working" in r["detail"] and "at least one object type" in r["detail"]
+
+
+def test_a_metric_does_not_quietly_lose_a_type_it_reads_through_another_interface(buyer):
+    _below_only(buyer)
+    _metric(buyer)
+    assert "would no longer cover Customer" in buyer.call("DELETE", "ontology/interfaces/Buyer", None, 409)["detail"]
+    buyer.call("DELETE", "measures/by_city")
+    buyer.call("DELETE", "ontology/interfaces/Buyer")
+    assert [i["object_type_id"] for i in _shapes(buyer)["Party"]["implementations"]] == [buyer.sid]
+
+
+def test_a_page_that_does_not_know_about_extending_cannot_undo_it(buyer):
+    old_page = {k: v for k, v in _shapes(buyer)["Buyer"].items() if k in ("name", "description", "implementations")}
+    old_page["properties"] = [{k: p[k] for k in ("name", "type", "required")} for p in _shapes(buyer)["Buyer"]["properties"]]
+    assert "Reload the page" in buyer.call("PUT", "ontology/interfaces", old_page, 409)["detail"]
+    assert _shapes(buyer)["Buyer"]["extends"] == [buyer.party]
+    buyer.call("PUT", "ontology/interfaces", {**old_page, "extends": []})
+    assert _shapes(buyer)["Buyer"]["extends"] == []
+
+
+def test_names_from_two_interfaces_may_not_differ_only_in_capitals(buyer):
+    other = buyer.call("PUT", "ontology/interfaces", {"name": "Place", "properties": [{"name": "City"}], "implementations": [
+        {"object_type_id": buyer.cid, "properties": {"City": "city"}}]})["id"]
+    both = {**buyer.body, "extends": [buyer.party, other]}
+    assert "differ only in capital letters" in buyer.call("PUT", "ontology/interfaces", both, 422)["detail"]
+
+
+def test_an_agent_is_told_about_an_interface_it_cannot_use(buyer):
+    _below_only(buyer)
+    buyer.call("PATCH", f"ontology/types/{buyer.sid}", {"status": "rejected"})
+    seen = _mcp(buyer)("datagram_ontology")[0]
+    assert {i["name"]: i["extends"] for i in seen["interfaces"]} == {"Buyer": ["Party"]}
+    assert seen["interfaces_to_repair"] == [{"name": "Party", "problem": "Supplier is no longer in the ontology"}]
+
+
+def _d(name, *extends, types=()):
+    return {"name": name, "extends": list(extends), "properties": [{"name": f"p{name}", "type": "text", "required": False}],
+            "implementations": [{"object_type_id": t, "properties": {}} for t in types]}
+
+
+def test_many_paths_to_one_interface_are_followed_once():
+    # Every layer extends both of the layer above. Walked path by path this would take 2**60 steps.
+    rows = {"0a": _d("0a"), "0b": _d("0b")}
+    for n in range(1, 60):
+        rows |= {f"{n}{x}": _d(f"{n}{x}", f"{n - 1}a", f"{n - 1}b", f"{n - 1}a", types=("t",) if n == 59 else ()) for x in "ab"}
+    shapes = _resolve(rows)
+    assert len(shapes["59a"]["properties"]) == 119 and [i["object_type_id"] for i in shapes["0a"]["implementations"]] == ["t"]
+    assert not any(s["clash"] for s in shapes.values())
+
+
+def test_a_long_chain_and_a_circle_are_both_read():
+    chain = {str(n): _d(f"C{n}", *([str(n - 1)] if n else [])) for n in range(1500)}
+    assert len(_resolve(chain)["1499"]["properties"]) == 1500
+    shapes = _resolve({"a": _d("A", "b"), "b": _d("B", "a"), "c": _d("C", "a")})
+    assert "extend each other" in shapes["a"]["clash"][0] and "extend each other" in shapes["b"]["clash"][0]
+    assert shapes["c"]["clash"] is None and {p["name"] for p in shapes["c"]["properties"]} == {"pA", "pC"}
+
+
+def test_two_people_cannot_make_a_circle_at_the_same_moment(buyer):
+    engine = buyer.dg.rt.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has one writer at a time")
+    who = {"id": "u", "email": "a@example.com"}
+    place = {"name": "Place", "properties": [{"name": "town"}], "implementations": [
+        {"object_type_id": buyer.cid, "properties": {"town": "city"}}]}
+    pid = buyer.call("PUT", "ontology/interfaces", place)["id"]
+    place["implementations"][0]["properties"] |= {"name": "name", "phone": "phone", "city": "city"}
+    party = _own(buyer, "Party", extends=[pid])
+
+    def the_other_way():
+        with engine.begin() as conn:
+            save(conn, buyer.ws, InterfaceDefinition(**party), who)
+
+    with ThreadPoolExecutor(1) as pool:
+        with engine.begin() as conn:
+            save(conn, buyer.ws, InterfaceDefinition(**{**place, "extends": [buyer.party]}), who)
+            waiting = pool.submit(the_other_way)
+            with pytest.raises(TimeoutError):
+                waiting.result(1)
+        with pytest.raises(ActionError, match="extend each other"):
+            waiting.result(20)

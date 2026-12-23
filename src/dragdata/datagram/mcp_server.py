@@ -202,6 +202,7 @@ class DataGramMCP:
                                 "extends": [x["name"] for x in shapes if x["id"] in i["extends"]],
                                 "types": {types[x["object_type_id"]]["name"]: x["properties"] for x in i["implementations"]}}
                                for i in shapes if i["problem"] is None],
+                "interfaces_to_repair": [{"name": i["name"], "problem": i["problem"]} for i in shapes if i["problem"]],
                 "link_types": [{"name": lt["name"], "from": types.get(lt["source_type_id"], {}).get("name"),
                                 "to": types.get(lt["target_type_id"], {}).get("name"), "via": lt["via_property"],
                                 "why": lt["rationale"], "limit": held.get(lt["id"])} for lt in ltypes.values() if lt["status"] != "rejected"]}

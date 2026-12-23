@@ -89,19 +89,29 @@ function Edit({ ws, types, others, start, isNew, onClose, onSaved }: { ws: strin
   const [above, setAbove] = useState<string[]>(start.extends ?? []);
   const [filled, setFilled] = useState<Record<string, Record<string, string>>>({});
   const parents = others.filter((o) => above.includes(o.id));
-  const inherited = [...new Map(parents.flatMap((o) => o.properties.map((p) => [p.name, { ...p, source: p.source ?? o.name }] as const))).values()];
+  const inherited: Prop[] = [];
+  for (const o of parents) for (const p of o.properties) {
+    const same = inherited.find((x) => x.name === p.name);
+    if (same) same.required ||= p.required; // required by one of them is required here
+    else inherited.push({ ...p, source: p.source ?? o.name });
+  }
+  const before = others.filter((o) => start.extends?.includes(o.id)).flatMap((o) => o.properties.map((p) => p.name));
   // What fills an inherited property: what was chosen here, else what was saved, else what the other interface uses, else the same name.
   const filler = (t: ObjectType, name: string) => {
     const saved = start.implementations.find((i) => i.object_type_id === t.id);
     if (filled[t.id]?.[name] !== undefined) return filled[t.id][name];
-    if (saved && start.extends?.length) return saved.properties[name] ?? "";
+    if (saved && before.includes(name)) return saved.properties[name] ?? "";
     return parents.map((o) => o.implementations.find((i) => i.object_type_id === t.id)?.properties[name]).find(Boolean)
       ?? t.properties.find((x) => x.name.toLowerCase() === name.toLowerCase())?.name ?? "";
   };
   const extend = (o: Interface, on: boolean) => {
     setAbove(on ? [...above, o.id] : above.filter((x) => x !== o.id));
     if (!on) return;
-    const keep = props.map((p) => !o.properties.some((x) => x.name.toLowerCase() === p.name.toLowerCase()));
+    const theirs = props.map((p) => o.properties.find((x) => x.name.toLowerCase() === p.name.toLowerCase())?.name);
+    const keep = theirs.map((n) => !n);
+    // A row that is now inherited keeps the choices made on it.
+    setFilled(Object.fromEntries([...new Set([...Object.keys(filled), ...Object.keys(picked)])].map((id) => [id, {
+      ...filled[id], ...Object.fromEntries(theirs.flatMap((n, i) => (n && picked[id]?.[i] ? [[n, picked[id][i]]] : []))) }])));
     setProps(props.filter((_, i) => keep[i]));
     setPicked(Object.fromEntries(Object.entries(picked).map(([id, row]) => [id, row.filter((_, i) => keep[i])])));
   };
