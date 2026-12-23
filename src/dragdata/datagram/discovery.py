@@ -4,7 +4,8 @@ Rules, in order, with the reason recorded on every mapping:
 
 1. Identifier columns are those named ``<thing> id/number/code/...``. The table's own key is the
    identifier whose concept matches the table name, else one that matches an existing object
-   type, else the first unique, complete identifier.
+   type, else the first unique, complete identifier. One that repeats in an earlier table with the
+   same columns is only unique here by chance, so it is not the key unless it matches the table name.
 2. Other identifier columns become links to the object type of their concept. If that type
    does not exist yet it is created and its objects start as stubs that later files enrich.
 3. Columns prefixed with a linked concept (``account_name`` next to ``account_id``) describe
@@ -88,7 +89,9 @@ def _history_key(id_cols: list[str], unique: list[str], concept: str, existing: 
 
 
 def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
-               existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None) -> TablePlan:
+               existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None,
+               repeats: dict[str, str] | None = None) -> TablePlan:
+    """``repeats`` names the columns that repeat in an earlier table with the same columns, each with that table's name."""
     tconcept = table_concept(table_name)
     id_cols = [c for c in columns if is_id_like(c)]
     complete_unique = [c for c in id_cols
@@ -98,6 +101,10 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     def concept_of(col: str) -> str:
         return id_concept(col) or tconcept
 
+    by_chance = {c: t for c, t in (repeats or {}).items() if not (is_id_like(c) and concept_of(c) == tconcept)}
+    chance = next((c for c in columns if c in by_chance and (c in complete_unique or c == columns[0])
+                   and profiles[c]["uniqueness"] == 1.0), None)
+    complete_unique = [c for c in complete_unique if c not in by_chance]
     key = None
     why = ""
     for c in complete_unique:
@@ -118,7 +125,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     if dated and history:
         key = history
         why = f"'{key}' repeats, once for each '{dated[0]}': the rows are the history of one object"
-    if key is None and columns:
+    if key is None and columns and columns[0] not in by_chance:
         first = columns[0]
         p = profiles[first]
         if p["count"] and p["null_rate"] == 0 and p["uniqueness"] == 1.0 and p["type"] in ("integer", "text", "mixed"):
@@ -126,6 +133,9 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     concept = concept_of(key) if key else tconcept
     if not key:
         why = "no complete, unique identifier: each row becomes its own object identified by its content"
+        if chance:
+            why = (f"'{chance}' is unique here but repeats in '{by_chance[chance]}', which has the same columns, so it is "
+                   "not the key: each row becomes its own object identified by its content")
 
     mappings: list[ColumnMapping] = []
     link_cols: dict[str, str] = {}

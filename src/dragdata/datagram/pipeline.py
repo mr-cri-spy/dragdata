@@ -28,7 +28,7 @@ from .discovery import TablePlan, plan_table, property_name
 from .renames import current_names
 from .duplicates import Matcher
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
-from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings
+from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings, table_concept
 from .storage import ObjectStore
 
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "NEEDS_REVIEW", "PARTIALLY_COMPLETED"}
@@ -840,12 +840,50 @@ def _profiles(table: Table) -> dict[str, dict]:
     return {c: profile_column(c, [r.get(c) for r in table.rows]) for c in table.columns}
 
 
+def _tables_like(conn: Connection, ws: str, t: Table) -> list[tuple[Any, set[str]]]:
+    """Earlier tables of the same kind with the same columns, latest first, and what their columns were read as."""
+    d, f, m = T.datasets.c, T.files.c, T.mappings.c
+    rows = conn.execute(sa.select(d.id, d.name, d.file_id, d.columns, f.filename, f.status).join(
+        T.files, f.id == d.file_id).where(d.workspace_id == ws, d.kind == "table", f.deleted_at.is_(None)).order_by(
+        d.created_at.desc(), d.id)).all()
+    alike = [r for r in rows if {c["name"] for c in r.columns} == set(t.columns) and table_concept(r.name) == table_concept(t.name)][:50]
+    kinds: dict[str, set[str]] = defaultdict(set)
+    for r in conn.execute(sa.select(m.dataset_id, m.kind).where(m.dataset_id.in_([a.id for a in alike]))):
+        kinds[r.dataset_id].add(r.kind)
+    return [(r, kinds[r.id]) for r in alike if kinds[r.id]]
+
+
+def _repeats_before(conn: Connection, ws: str, t: Table) -> dict[str, str]:
+    """Columns that repeat in an earlier table like this one whose rows had no key, each with that table's name."""
+    names = {r.id: r.name for r, kinds in _tables_like(conn, ws, t) if "key" not in kinds}
+    profiles = {r.id: r.profile for r in conn.execute(sa.select(T.datasets.c.id, T.datasets.c.profile).where(
+        T.datasets.c.id.in_(list(names))))}
+    out: dict[str, str] = {}
+    for i, name in names.items():
+        for c, p in (profiles[i] or {}).items():
+            if p.get("count", 0) > p.get("nulls", 0) and p.get("uniqueness", 1) < 0.98:
+                out.setdefault(c, name)
+    return out
+
+
+def _read_with_a_key(conn: Connection, ws: str, t: Table, file_id: str) -> list[dict]:
+    """This table has no key. Say so if an earlier one like it was read by a key that was only unique by chance."""
+    was = sorted({r.filename for r, kinds in _tables_like(conn, ws, t)
+                  if "key" in kinds and r.file_id != file_id and r.status not in ("SUPERSEDED", "DUPLICATE")})
+    if not was:
+        return []
+    more = f" and {len(was) - 1} more" if len(was) > 1 else ""
+    return [{"severity": "warning", "column": None, "code": "READ_DIFFERENTLY",
+             "message": f"'{was[0]}'{more} has the same columns, but was read with a key that repeats here. "
+                        "Reprocess it on the Uploads page, and both are read the same way"}]
+
+
 def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: list[dict[str, dict]]) -> list[TablePlan]:
     """How each table maps to the ontology, knowing the types that exist and those of the tables before it."""
     concepts = _existing_concepts(conn, ws)
     plans = []
     for t, prof in zip(extraction.tables, profiles):
-        plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows)
+        plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=_repeats_before(conn, ws, t))
         concepts.add(plan.concept)
         concepts.update(plan.link_concepts())
         plans.append(plan)
@@ -878,6 +916,8 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
         if t.notes:
             quality += [{"severity": "info", "column": None, "code": "EXTRACTION_NOTE", "message": n}
                         for n in t.notes]
+        if not plan.key_column:
+            quality += _read_with_a_key(conn, ws, t, fid)
         prev = old_by_part.get(t.part or t.name)
         ds_name = t.name if not file_row.dataset_name else (
             file_row.dataset_name if len(extraction.tables) == 1 else f"{file_row.dataset_name} / {t.part or t.name}")

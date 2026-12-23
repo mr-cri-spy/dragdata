@@ -143,11 +143,16 @@ NOISE = {"data", "export", "list", "table", "sheet", "sheet1", "master", "file",
          "details", "detail", "all", "full", "part", "of", "the", "and"}
 
 
+_MONTHS = {w for m in ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+                       "november", "december") for w in (m, m[:3])} | {"sept"}
+
+
 def table_concept(name: str) -> str:
     toks = [t for t in tokens(name.replace("/", " ")) if not t.isdigit() and t not in NOISE
             and not re.fullmatch(r"(19|20)\d\d|\d+[a-z]?|[a-z]\d+", t)]
     if not toks:
         return "record"
+    toks = [t for t in toks if t not in _MONTHS] or toks  # order_lines_feb holds lines, as order_lines_jan does
     return singular(toks[-1])
 
 
