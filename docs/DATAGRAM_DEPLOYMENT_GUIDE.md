@@ -51,6 +51,7 @@ durable long-term storage. Nothing is stored on the Render filesystem.
 
 Optional limits: `DATAGRAM_MAX_FILE_BYTES` (25 MB), `DATAGRAM_MAX_FILES_PER_REQUEST` (100),
 `DATAGRAM_WORKSPACE_QUOTA_BYTES` (250 MB), `DATAGRAM_MAX_ROWS_PER_FILE` (50,000).
+100,000 rows were tested. They need about 480 MB of memory while loading, so raise the limit only on a host with 1 GB.
 
 ### Object storage CORS
 

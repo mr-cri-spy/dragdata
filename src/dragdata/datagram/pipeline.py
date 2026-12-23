@@ -21,6 +21,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import EXTRACTION_VERSION
+from . import bulk, carry
 from . import db as T
 from . import knowledge, link_history
 from . import valid_time as V
@@ -59,6 +60,8 @@ def link_type_id_for(ws: str, src: str, tgt: str, via: str) -> str:
 
 
 def jsonable(value):
+    if value is None or type(value) in (str, int, bool):  # most cells
+        return value
     if isinstance(value, dict):
         return {str(k): jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -256,19 +259,15 @@ class GraphWriter:
         Links keep collecting evidence until the end of a table, so they are written once, not per batch.
         """
         new = list(self.object_rows.values())
-        for i in range(0, len(new), 1000):
-            self.conn.execute(T.objects.insert(), new[i:i + 1000])
+        bulk.insert(self.conn, T.objects, new)
         for i in range(0, len(self.enriched), 500):
             self.conn.execute(T.objects.update().where(T.objects.c.id.in_(self.enriched[i:i + 500])).values(is_stub=False))
             self.conn.execute(T.object_described.insert(), [
                 {"id": T.new_id("od"), "object_id": x, "since": T.now()} for x in self.enriched[i:i + 500]])
         self.object_rows, self.enriched = {}, []
-        for i in range(0, len(self.record_rows), 1000):
-            self.conn.execute(T.records.insert(), self.record_rows[i:i + 1000])
-        for i in range(0, len(self.period_rows), 1000):
-            self.conn.execute(T.value_periods.insert(), self.period_rows[i:i + 1000])
-        for i in range(0, len(self.assertion_rows), 1000):
-            self.conn.execute(T.assertions.insert(), self.assertion_rows[i:i + 1000])
+        bulk.insert(self.conn, T.records, self.record_rows)
+        bulk.insert(self.conn, T.value_periods, self.period_rows)
+        bulk.insert(self.conn, T.assertions, self.assertion_rows)
         if links and self.link_rows:
             # Found by their ends, not their id: a merge can have moved a link onto these objects.
             sources = sorted({src for _, src, _ in self.link_rows})
@@ -284,19 +283,18 @@ class GraphWriter:
                     seen = {json.dumps(e, sort_keys=True) for e in old.evidence}
                     merged = old.evidence + [e for e in row["evidence"] if json.dumps(e, sort_keys=True) not in seen]
                     if len(merged) != len(old.evidence) or old.status == "removed":
-                        updates.append({"lid": old.id, "evidence": jsonable(merged[:200]), "updated_at": T.now(),
+                        updates.append({"id": old.id, "evidence": jsonable(merged[:200]), "updated_at": T.now(),
                                         "status": "active" if old.status == "removed" else old.status})
                     continue
                 inserts.append({"id": f"lnk_{_h(lt, src, tgt)}", "workspace_id": self.ws, "link_type_id": lt, "source_id": src,
                                 "target_id": tgt, "status": "active", "evidence": jsonable(row["evidence"]),
                                 "job_id": self.job_id, "created_at": T.now(), "updated_at": T.now()})
-            for i in range(0, len(inserts), 1000):
-                self.conn.execute(T.links.insert(), inserts[i:i + 1000])
+            bulk.insert(self.conn, T.links, inserts)
             if updates:
                 back = {r.id for r in existing.values() if r.status == "removed"}
-                link_history.changing_ids(self.conn, [u["lid"] for u in updates if u["lid"] in back])
-                link_history.changing_ids(self.conn, [u["lid"] for u in updates if u["lid"] not in back], adding=True)
-                self.conn.execute(T.links.update().where(T.links.c.id == sa.bindparam("lid")), updates)
+                link_history.changing_ids(self.conn, [u["id"] for u in updates if u["id"] in back])
+                link_history.changing_ids(self.conn, [u["id"] for u in updates if u["id"] not in back], adding=True)
+                bulk.update(self.conn, T.links, updates)
             self.stats["links_created"] += len(inserts)
         self.record_rows, self.assertion_rows, self.period_rows = [], [], []
 
@@ -306,7 +304,7 @@ def _assert(w: GraphWriter, oid: str, prop: str, value, record_id: str | None, c
     w.assertion_rows.append({
         "id": T.new_id("as"), "workspace_id": w.ws, "object_id": oid, "original_object_id": oid,
         "property": prop, "value": jsonable(value), "record_id": record_id, "file_id": w.file_id,
-        "source_column": column, "transform": transform, "location": jsonable(location), "active": True,
+        "source_column": column, "transform": transform, "location": location, "active": True,
         "job_id": w.job_id, "created_at": T.now()})
 
 
@@ -364,7 +362,8 @@ def _better_kinds(conn: Connection, ws: str, type_id: str, read: list[dict]) -> 
 
 
 def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], plan: TablePlan,
-                 dataset_id: str) -> None:
+                 dataset_id: str, replaces: str | None = None) -> set[str]:
+    """``replaces`` is the older version of this file. Returns the objects that it no longer says something about."""
     conn, ws = w.conn, w.ws
     kinds = {c: p["type"] for c, p in kind_profiles.items()}
     props = []
@@ -398,12 +397,14 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     named = {tid: current_names(props) for tid, props in conn.execute(sa.select(
         T.object_types.c.id, T.object_types.c.properties).where(
         T.object_types.c.id.in_({type_id_for(ws, m.concept) for m in plan.mappings})))}
+    mapped = set()
     for m in plan.mappings:
         m.property_name = named.get(type_id_for(ws, m.concept), {}).get(m.property_name, m.property_name)
+        link_type_id = link_targets.get(m.concept, (None, None))[1] if m.kind == "link" else None
+        mapped.add((m.column, m.kind, type_id_for(ws, m.concept), m.property_name, link_type_id, m.transform))
         conn.execute(T.mappings.insert().values(
             id=T.new_id("map"), workspace_id=ws, dataset_id=dataset_id, source_column=m.column, kind=m.kind,
-            object_type_id=type_id_for(ws, m.concept), property_name=m.property_name,
-            link_type_id=link_targets.get(m.concept, (None, None))[1] if m.kind == "link" else None,
+            object_type_id=type_id_for(ws, m.concept), property_name=m.property_name, link_type_id=link_type_id,
             transform=m.transform, rationale=m.rationale, evidence=jsonable(m.evidence), status="auto_approved",
             created_at=T.now()))
 
@@ -428,9 +429,18 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
             if seen[k] > 1:
                 repeated += 1
                 row_keys[i] = f"{k}#{seen[k]}"
+    same: set[int] = set()
+    withdrawn: set[str] = set()
+    if replaces:
+        same = carry.unchanged(conn, replaces, table, plan, kind_profiles, row_keys, mapped, w.job_id, w.file_id, w.filename,
+                               dataset_id, jsonable)
+        w.stats["rows_unchanged"] += len(same)
+        withdrawn = withdraw_file(conn, ws, replaces)
     ref_keys: dict[str, set[str]] = defaultdict(set)
-    own_keys.update(k for k in row_keys if k)
-    for row in table.rows:
+    own_keys.update(k for i, k in enumerate(row_keys) if k and i not in same)
+    for i, row in enumerate(table.rows):
+        if i in same:
+            continue
         for m in plan.mappings:
             if m.kind == "link":
                 k = normalize_key(row.get(m.column))
@@ -443,9 +453,11 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     title_col = plan.title_column
     missing_keys = 0
     for idx, (row, loc) in enumerate(zip(table.rows, table.locations), start=1):
+        if idx - 1 in same:
+            continue
         normalized, key = normalized_rows[idx - 1], row_keys[idx - 1]
         rec_id = T.new_id("rec")
-        location = {"file": w.filename, **loc}
+        location = jsonable({"file": w.filename, **loc})  # one for the row and all it says
         oid = None
         if key:
             raw_title = row.get(title_col) if title_col else None
@@ -454,7 +466,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
         else:
             missing_keys += 1
         w.record_rows.append({"id": rec_id, "workspace_id": ws, "dataset_id": dataset_id, "file_id": w.file_id,
-                              "row_number": idx, "location": jsonable(location), "data": jsonable(row),
+                              "row_number": idx, "location": location, "data": jsonable(row),
                               "normalized": jsonable(normalized), "object_id": oid, "job_id": w.job_id,
                               "created_at": T.now()})
         if plan.period and oid:
@@ -490,6 +502,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     w.flush()
     if not plan.key_column:
         _tell_of_same_rows(conn, ws, dataset_id, repeated)
+    return withdrawn
 
 
 def _tell_of_same_rows(conn: Connection, ws: str, dataset_id: str, repeated: int) -> None:
@@ -649,11 +662,11 @@ def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
                 T.links.c.source_id.in_(touched[i:i + 500]), T.links.c.status != "removed")):
             kept = [e for e in lk.evidence if e.get("file_id") != file_id]
             if len(kept) != len(lk.evidence):
-                changed.append({"lid": lk.id, "evidence": kept, "status": lk.status if kept else "removed",
+                changed.append({"id": lk.id, "evidence": kept, "status": lk.status if kept else "removed",
                                 "updated_at": T.now()})
     if changed:
-        link_history.changing_ids(conn, [c["lid"] for c in changed])
-        conn.execute(T.links.update().where(T.links.c.id == sa.bindparam("lid")), changed)
+        link_history.changing_ids(conn, [c["id"] for c in changed])
+        bulk.update(conn, T.links, changed)
     return set(touched)
 
 
@@ -721,13 +734,16 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "conflict",
             T.review_tasks.c.status == "open")).all():
         open_conflicts[str((task.payload or {}).get("object_id"))].append(task)
+    # Where a value stands is only looked at for a conflict, so it is not decoded for every value.
+    said = sa.select(*(c for c in T.assertions.c if c.name != "location"), sa.cast(T.assertions.c.location, sa.Text).label("location"))
     names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
     dated = V.in_use(conn, ws)
+    updates: list[dict] = []
+    versions: list[dict] = []
     for i in range(0, len(ids), 300):
         chunk = ids[i:i + 300]
         objs = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(chunk)))}
-        rows = conn.execute(sa.select(T.assertions).where(T.assertions.c.object_id.in_(chunk),
-                                                          T.assertions.c.active.is_(True))
+        rows = conn.execute(said.where(T.assertions.c.object_id.in_(chunk), T.assertions.c.active.is_(True))
                             .order_by(T.assertions.c.created_at, T.assertions.c.id)).mappings().all()
         # Values that arrived through a person's merge decision are history for the survivor: its own
         # sources keep the displayed value, and identity aliases (key, title) are not raised as conflicts.
@@ -739,8 +755,6 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
         if dated:
             rows = V.true_rows(conn, rows, {o.id: {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
                                             for o in objs.values()}, V.today())
-        updates: list[dict] = []
-        versions: list[dict] = []
         by_obj: dict[str, list] = defaultdict(list)
         for r in rows:
             by_obj[r["object_id"]].append(r)
@@ -757,7 +771,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             values: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
             files = set()
             for a in by_obj.get(oid, []):
-                location = a["location"] or {}
+                location = {} if a["file_id"] else json.loads(a["location"]) or {}
                 source_ref = a["file_id"] or location.get("file") or location.get("source_file")
                 if source_ref:
                     files.add(str(source_ref))
@@ -778,7 +792,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                                 if not all(x["assertion_id"] in merged_in for x in s)}
                 if len(variants) > 1:
                     conflicts.append({"property": prop, "values": [
-                        {"value": json.loads(v), "sources": srcs[:5]} for v, srcs in variants.items()]})
+                        {"value": json.loads(v), "sources": [{**x, "location": json.loads(x["location"])} for x in srcs[:5]]}
+                        for v, srcs in variants.items()]})
             title = obj.title
             tp = tprops[1]
             if tp and props.get(tp) not in (None, ""):
@@ -790,7 +805,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             changed.update({k: {"from": v, "to": None} for k, v in obj.properties.items() if k not in props})
             if changed or conflicts != obj.conflicts or title != obj.title:
                 version = obj.version + 1
-                updates.append({"oid": oid, "properties": jsonable(props), "conflicts": jsonable(conflicts),
+                updates.append({"id": oid, "properties": jsonable(props), "conflicts": jsonable(conflicts),
                                 "title": title[:400], "version": version, "source_count": len(files),
                                 "updated_at": T.now()})
                 if changed:
@@ -809,10 +824,10 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                 if _open_task(conn, ws, "conflict", fp, f"Conflicting {c['property']} for {title}",
                               {"object_id": oid, "property": c["property"], "values": c["values"]}):
                     stats["conflicts"] += 1
-        if updates:
-            conn.execute(T.objects.update().where(T.objects.c.id == sa.bindparam("oid")), updates)
-        if versions:
-            conn.execute(T.object_versions.insert(), versions)
+        if len(updates) >= 2000 or i + 300 >= len(ids):
+            bulk.update(conn, T.objects, updates)
+            bulk.insert(conn, T.object_versions, versions)
+            updates, versions = [], []
     if retire:
         _retire(conn, ws, retire)
     if revive:
@@ -961,9 +976,14 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
     # Reprocessing replaces this file's own evidence; identities are deterministic. An older version
     # of the same file steps back first, so that only what the new one still says stays in the graph.
     withdrawn = withdraw_file(conn, ws, fid)
+    alike = None
     if file_row.supersedes:
+        f = T.files.c
+        if conn.execute(T.files.update().where(f.id == file_row.supersedes, f.status != "SUPERSEDED").values(status="SUPERSEDED")).rowcount \
+                and len(extraction.tables) == 1 and not extraction.blocks:
+            alike = file_row.supersedes
+    if file_row.supersedes and not alike:
         withdrawn |= withdraw_file(conn, ws, file_row.supersedes)
-        conn.execute(T.files.update().where(T.files.c.id == file_row.supersedes).values(status="SUPERSEDED"))
     knowledge.file_forgotten(conn, fid)
     link_history.file_forgotten(conn, ws, fid)
     conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == fid))
@@ -1005,7 +1025,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
                 id=T.new_id("sv"), workspace_id=ws, dataset_id=ds_id, version=version, columns=column_meta,
                 file_id=fid, created_at=T.now()))
         dataset_ids.append(ds_id)
-        ingest_table(w, t, prof, plan, ds_id)
+        withdrawn |= ingest_table(w, t, prof, plan, ds_id, alike)
     tell_again(conn, ws)
     doc_oid = None
     if extraction.blocks or file_row.format in ("pdf", "docx", "txt", "md"):
