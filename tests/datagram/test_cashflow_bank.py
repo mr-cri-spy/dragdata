@@ -171,3 +171,28 @@ def test_a_divided_transfer_is_linked_to_each_invoice(dg):
         links = conn.execute(sa.select(sa.func.count()).select_from(T.links.join(T.link_types, T.link_types.c.id == T.links.c.link_type_id)).where(
             T.links.c.workspace_id == ws, T.link_types.c.name.ilike("allocated%invoice"))).scalar()
     assert links == 2
+
+
+@pytest.mark.parametrize("kept, said", [(2000, "2% TDS on the amount before 18% GST"), (2360, "2% TDS on the whole amount"),
+                                        (10000, "10% TDS on the amount before 18% GST"), (2100, None), (59000, None)])
+def test_a_short_payment_says_which_tds_it_equals_and_asks_for_the_certificate(kept, said):
+    case, = analyse_records([invoice("INV-2201", 118000), line("NEFT INV2201", 118000 - kept)], DAY)
+    assert (case["kind"], case["exposure"]) == ("short_payment", kept)
+    asks = [case["explanation"], case["recommendation"], draft(case)["subject"], draft(case)["message"]]
+    if said:
+        assert f"equals {said}." in asks[0] and f"equals {said}." in asks[3] and all("certificate" in a for a in asks[1:])
+    else:
+        assert not any("TDS" in a for a in asks)
+
+
+def test_a_small_open_amount_is_not_taken_for_tds():
+    case, = analyse_records([invoice("INV-2201", 1000), line("NEFT INV2201", 980)], DAY)
+    assert "TDS" not in case["explanation"]
+
+
+def test_one_transfer_for_several_invoices_less_tds_is_divided():
+    three = [invoice("INV-2201", 118000), invoice("INV-2202", 59001), invoice("INV-2203", 23600)]
+    found = {(c["kind"], c["reference"], c["exposure"]) for c in analyse_records([*three, line("INV2201 INV2202 INV2203", 200601 - 3400)], DAY)}
+    assert found == {("short_payment", "INV-2201", 2000), ("short_payment", "INV-2202", 1000), ("short_payment", "INV-2203", 400)}
+    other = analyse_records([*three, line("INV2201 INV2202 INV2203", 200601 - 3300)], DAY)
+    assert "unmatched_payment" in {c["kind"] for c in other}

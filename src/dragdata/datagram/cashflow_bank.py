@@ -4,8 +4,8 @@ A line pays an invoice only if its narration names exactly one invoice number we
 the checks run, so an invoice that is imported after the statement is found too.
 
 * A line with the reference and the amount of a receipt in the books is that receipt, and is not counted again.
-* A line that names several invoices is divided only if it pays them all exactly. Otherwise, and if it names none, it
-  stays open for a person.
+* A line that names several invoices is divided only if it pays them all exactly, or all of them less one rate of TDS.
+  Otherwise, and if it names none, it stays open for a person.
 """
 from __future__ import annotations
 
@@ -25,6 +25,13 @@ OUT = {"dr", "d", "debit", "withdrawal", "-"}
 _PIECE = re.compile(r"[^\W\d_]+|\d+")
 _INVOICE_WORDS = {"inv", "invoice", "invoices", "bill", "bills"}
 _FILLERS = {"no", "nos", "number", "num"}
+
+
+# TDS that Indian businesses keep back when they pay each other: goods, contractors, services and rent, professional fees.
+# It is taken on the amount before GST where the invoice shows GST apart.
+TDS_RATES = (0.1, 1, 2, 10)
+GST_RATES = (18, 5, 0)
+TDS_FROM = 10_000  # on a small invoice too many sums would look like TDS
 
 
 def _money(attrs: dict[str, Any], field: str = "payment_amount") -> float:
@@ -133,7 +140,27 @@ def _shares(money: float, owed: dict[str, list[tuple[float, float]]]) -> dict[st
             paid = [same[0][part] for same in owed.values()]
             if all(v > 0 for v in paid) and abs(sum(paid) - money) < 1:
                 return {n: same[0][0] for n, same in owed.items()}
+        wholes = {n: same[0][0] for n, same in owed.items()}
+        if min(wholes.values()) >= TDS_FROM:
+            for rate, gst in ((r, g) for r in TDS_RATES for g in GST_RATES):
+                shares = {n: whole - round(_tds(whole, rate, gst)) for n, whole in wholes.items()}
+                if abs(sum(shares.values()) - money) < 1:
+                    return shares
     return {}
+
+
+def _tds(whole: float, rate: float, gst: float) -> float:
+    return whole / (100 + gst) * rate
+
+
+def looks_like_tds(whole: float, still_open: float) -> str:
+    """What TDS the open part of an invoice equals, in words, or nothing. Equal sums are a sign and not a proof."""
+    if whole < TDS_FROM or still_open <= 0:
+        return ""
+    off, rate, gst = min((abs(_tds(whole, r, g) - still_open), r, g) for r in TDS_RATES for g in GST_RATES)
+    if off >= 1:
+        return ""
+    return f"{rate:g}% TDS on " + (f"the amount before {gst}% GST" if gst else "the whole amount")
 
 
 def _joined(texts: list[list[str]], known: dict[str, float]) -> set[str]:

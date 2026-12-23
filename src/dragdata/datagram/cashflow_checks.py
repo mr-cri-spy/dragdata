@@ -12,7 +12,8 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import webhooks as W
-from .cashflow import analyse_records
+from .cashflow import amount, analyse_records
+from .cashflow_bank import looks_like_tds
 from .cashflow_ontology import TYPE_DEFS
 from .cashflow_settings import Checks
 from .pipeline import type_id_for
@@ -147,6 +148,12 @@ _ASK = {
 def draft(case: dict) -> dict:
     """A message for a person to edit. Built from the case's own figures, with no AI and nothing sent."""
     subject, ask = _ASK[case["kind"]]
+    if case["kind"] == "short_payment":
+        whole = ((case.get("evidence") or [{}])[0].get("fields") or {}).get("invoice_amount")
+        if tds := looks_like_tds(float(amount(whole) or 0), float(case["exposure"])):
+            subject, ask = ("TDS certificate for invoice {ref}",
+                            f"The amount still open on this invoice equals {tds}. If you deducted TDS, please send us "
+                            "the TDS certificate. If not, please let us know the reason for the difference.")
     lines = [f"Customer: {case['customer']}", f"Reference: {case['reference'] or 'not recorded'}"]
     if case["order_ref"]:
         lines.append(f"Order: {case['order_ref']}")
