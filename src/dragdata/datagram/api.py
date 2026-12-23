@@ -22,6 +22,7 @@ from . import db as T
 from . import assistant as A
 from . import actions as AX
 from . import graphops as G
+from . import measures as M
 from . import impact, knowledge, link_limits, row_limits
 from . import search as S
 from . import valid_time as V
@@ -99,8 +100,9 @@ class SeesType(BaseModel):
 
 
 class MemberLimitBody(BaseModel):
-    """``sees`` null lifts the limit."""
+    """``sees`` null lifts the limit. ``measures`` names the metrics and rules they get over what they see."""
     sees: list[SeesType] | None = Field(max_length=100)
+    measures: list[str] = Field(default=[], max_length=50)
 
 
 class BatchBody(BaseModel):
@@ -409,10 +411,12 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.connect() as conn:
             role = ws_guard(conn, ws, user)
             limits = row_limits.of_members(conn, ws) if role == "owner" else {}
+            given = M.granted(conn, ws) if limits else {}
             rows = conn.execute(sa.select(T.users.c.id, T.users.c.email, T.users.c.name, T.memberships.c.role)
                                 .select_from(T.memberships.join(T.users, T.users.c.id == T.memberships.c.user_id))
                                 .where(T.memberships.c.workspace_id == ws)).mappings().all()
-        return {"items": [{**r, "sees": None if r["role"] == "owner" else limits.get(r["id"])} for r in rows]}
+        return {"items": [{**r, "sees": None if r["role"] == "owner" else limits.get(r["id"]),
+                           "measures": given.get(r["id"], [])} for r in rows]}
 
     @router.put("/workspaces/{ws}/members/{uid}/limit")
     def limit_member(ws: str, uid: str, body: MemberLimitBody, user: dict = Depends(current_user)) -> dict:
@@ -422,11 +426,12 @@ def build_router(rt: Runtime) -> APIRouter:
             sees = None if body.sees is None else [s.model_dump() for s in body.sees]
             try:
                 row_limits.save(conn, ws, uid, sees)
+                M.grant(conn, ws, uid, [] if sees is None else body.measures)
             except LookupError as exc:
                 raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
-            audit(conn, ws, user, "workspace.member_limited", uid, {"sees": sees})
+            audit(conn, ws, user, "workspace.member_limited", uid, {"sees": sees, "measures": body.measures})
             shown = conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(
                 T.objects.c.workspace_id == ws, T.objects.c.status == "active", Rows(sees).where())).scalar()
         return {"ok": True, "objects": shown}

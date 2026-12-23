@@ -17,7 +17,7 @@ answers "not found", as if it did not exist.
 The object's versions and merges are left out, because an undone merge leaves another object's name there.
 
 Everything else is closed to them, whatever their role: source files and tables, the graph, lineage,
-metrics, reviews, actions, CashFlow, Ask, exports and every change. Pip helps them without the workspace's numbers.
+reviews, actions, CashFlow, Ask, exports and every change. Pip helps them without the workspace's numbers.
 
 - **A type that is not on the list is not shown.** So a new file or a new type stays closed until the owner adds it.
 - **The value now decides.** When a customer moves to another region, they move to that region's people at
@@ -26,11 +26,25 @@ metrics, reviews, actions, CashFlow, Ask, exports and every change. Pip helps th
   added again. Someone who becomes an owner sees everything.
 - [Hidden properties](DATAGRAM_PROPERTY_VISIBILITY.md) stay hidden as well.
 
+### Numbers over their own objects
+
+The owner can also tick saved [metrics and rules](DATAGRAM_METRICS_AND_RULES.md) for them. Each one is worked
+out again from the objects they see, and nothing else, and so is every metric it adds, takes away or is
+divided by. Only what the owner ticks is shown, because the title of a metric can say something by itself.
+
+- **A metric that counts links is refused**, because a count of links tells of objects they do not see. If a
+  metric is changed to count links later, it stops showing a number.
+- They get the value, the groups and up to 50 of their objects behind it. How the metric is defined, its
+  past values and its chart are left out.
+- A metric that reads a property hidden from their role shows no number.
+
+Over the API, add `"measures": ["name", ...]` to the same request. Without it, they get none.
+
 ## How it is built
 
 - `row_limits.py` holds one `Rows` per reader, and gives the database condition that an object must meet.
 - The same gate that guards hidden properties closes every workspace route to a limited member, unless it is
-  in `OPEN`. There are four, all for reading. A new endpoint is therefore closed by default.
+  in `OPEN`. There are five, all for reading. A new endpoint is therefore closed by default.
 - `tests/datagram/test_row_limits.py` calls every workspace route as a limited member, and fails if one that
   is not in `OPEN` answers, or if a `GET` response names an object that is not theirs.
 
@@ -40,5 +54,5 @@ metrics, reviews, actions, CashFlow, Ask, exports and every change. Pip helps th
   customer. Hide that property if it matters.
 - **One member at a time.** There are no groups, and a value is matched exactly as it is stored.
 - **At most 200 values** for one property, and the choice offers the 200 most common.
-- **No metrics for them yet.** A total over only their own objects is not built.
+- **No past values of their numbers.** An undone merge leaves another object's values in the past, so only today is shown.
 - **Agents** cannot be limited this way. They see what a viewer sees.

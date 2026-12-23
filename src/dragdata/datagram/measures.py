@@ -26,8 +26,10 @@ from . import interfaces as I
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _Strict, compare
 from .past import Past, State, TooMuchHistory, end_of
 from .pipeline import _record_ontology_change
+from .row_limits import Rows
 from .visibility import View
 
+EVERY_ROW = Rows()
 MAX_GROUPS = 50
 MAX_POINTS = 31
 MAX_PARTS = 10  # other metrics that one is worked out from, however deep
@@ -172,7 +174,7 @@ def parts_of(d: MeasureDefinition, saved: dict[str, MeasureDefinition], seen: fr
 
 # --------------------------------------------------------------------------- evaluation
 def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
-              only: str | None = None, past: tuple[Past, date] | None = None) -> Iterator[tuple[sa.Row | State, dict]]:
+              only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW) -> Iterator[tuple[sa.Row | State, dict]]:
     """Each object (or just ``only``) that meets the conditions, with its properties under the names the definition uses.
 
     With ``past``, the objects are those known at the end of that day, and "today" in a condition is that day.
@@ -191,8 +193,8 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
                     degree[c.link_type_id][oid] += n
     rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(T.objects).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
-        T.objects.c.status == "active", *([T.objects.c.id == only] if only else [])).order_by(
-        T.objects.c.title, T.objects.c.id))
+        T.objects.c.status == "active", *([T.objects.c.id == only] if only else []),
+        *([seen.where()] if seen.limited else [])).order_by(T.objects.c.title, T.objects.c.id))
     for o in rows:
         if o.is_stub:  # only referred to by another record, so its properties are unknown, not empty
             left_out["referenced_only"] += 1
@@ -300,10 +302,13 @@ def _ranked(groups: list[dict]) -> list[dict]:
     return sorted(groups, key=lambda x: (-(_number(x["value"]) or Decimal(0)), str(x["group"])))
 
 
-def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample: int = 0, every_group: bool = False) -> dict:
-    """The value now, worked out with the other metrics it uses. Its own references must already be checked."""
+def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample: int = 0, every_group: bool = False,
+            seen: Rows = EVERY_ROW) -> dict:
+    """The value now over the objects in ``seen``, worked out with the other metrics it uses.
+
+    Its own references must already be checked."""
     def work(f: _Formula, sample: int) -> dict:
-        return _put_together(_tally(conn, ws, f.d, sample), [(role, p.d, work(p, 0)) for role, p in f.parts])
+        return _put_together(_tally(conn, ws, f.d, sample, seen=seen), [(role, p.d, work(p, 0)) for role, p in f.parts])
     out = work(_formula(conn, ws, d, view), sample)
     if every_group and "groups" in out:
         out["groups"], out["groups_hidden"] = out["_groups"], 0
@@ -311,7 +316,7 @@ def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample:
 
 
 def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
-           past: tuple[Past, date] | None = None) -> dict:
+           past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW) -> dict:
     """The value now, or at the end of the day in ``past``, with how many objects made it up, how many could not
     be used, and a warning if they mix currencies."""
     types = G._type_map(conn, ws)
@@ -323,7 +328,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     values, currencies, nodes = [], set(), []
     currency = next((p["name"] for p in t.properties
                      if re.fullmatch(r"currency(_?code)?", p["name"], re.I)), None)
-    for o, props in _matching(conn, ws, d, t, left_out, past=past):
+    for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen):
         v = props.get(d.property) if d.property else o.id
         if d.property:
             by = props.get(d.times) if d.times else 1
@@ -520,6 +525,56 @@ def list_measures(conn: Connection, ws: str, view: View, name: str | None = None
                 current(conn, ws, d, view, sample, every_group)
         except ActionError as exc:
             item["problem"] = str(exc) if exc.status == 403 or day else f"{exc}. Edit or delete this {d.kind}"
+        out.append(item)
+    return out
+
+
+def counts_links(d: MeasureDefinition, saved: dict[str, MeasureDefinition]) -> bool:
+    return any(c.link_type_id for x in (d, *parts_of(d, saved)) for c in x.conditions)
+
+
+def grant(conn: Connection, ws: str, user_id: str, names: list[str]) -> None:
+    """Choose the metrics and rules a limited member gets. They count nothing outside that member's objects."""
+    m, g = T.measures.c, T.member_measures
+    rows = {r.name: r for r in conn.execute(sa.select(m.id, m.name, m.title, m.definition).where(m.workspace_id == ws))}
+    saved = {k: MeasureDefinition.model_validate(r.definition) for k, r in rows.items()}
+    for n in names:
+        if n not in rows:
+            raise ValueError(f"There is no metric or rule named {n!r}")
+        if counts_links(saved[n], saved):
+            raise ValueError(f"{rows[n].title} counts links, and those can lead to objects they do not see")
+    conn.execute(g.delete().where(g.c.workspace_id == ws, g.c.user_id == user_id))
+    if names:
+        conn.execute(g.insert(), [{"workspace_id": ws, "user_id": user_id, "measure_id": rows[n].id} for n in dict.fromkeys(names)])
+
+
+def granted(conn: Connection, ws: str) -> dict[str, list[str]]:
+    g, m, out = T.member_measures.c, T.measures.c, defaultdict(list)
+    for uid, name in conn.execute(sa.select(g.user_id, m.name).select_from(T.member_measures.join(
+            T.measures, m.id == g.measure_id)).where(g.workspace_id == ws).order_by(m.title)):
+        out[uid].append(name)
+    return dict(out)
+
+
+def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) -> list[dict]:
+    """The metrics and rules a limited member was given, over their own objects. How each is defined is left out,
+    because a condition can name something they do not see."""
+    m = T.measures.c
+    names = granted(conn, ws).get(user_id, [])
+    saved = {r.name: MeasureDefinition.model_validate(r.definition) for r in conn.execute(
+        sa.select(m.name, m.definition).where(m.workspace_id == ws))}
+    out = []
+    for d in (saved[n] for n in names):
+        item: dict = {"name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "severity": d.severity,
+                      "group_by": d.group_by, "result": None, "problem": None}
+        try:
+            if counts_links(d, saved):  # it may have been changed since it was given
+                raise ActionError("It counts links")
+            _check_references(conn, ws, d, view)
+            r = current(conn, ws, d, view, sample=50, seen=seen)
+            item["result"] = {k: r[k] for k in ("value", "objects_used", "left_out", "warning", "groups", "groups_hidden", "objects") if k in r}
+        except ActionError:
+            item["problem"] = "This cannot be worked out for you. Ask a workspace owner"
         out.append(item)
     return out
 

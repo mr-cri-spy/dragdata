@@ -9,7 +9,7 @@ import { stamp, when } from "../format";
 import { useSession } from "../state";
 import { AuditTable } from "./Activity";
 
-interface Member { id: string; email: string; name: string; role: string; sees: Sees[] | null }
+interface Member { id: string; email: string; name: string; role: string; sees: Sees[] | null; measures: string[] }
 interface UserRow { id: string; email: string; name: string; is_admin: boolean; is_active: boolean; created_at: string; last_login_at: string | null }
 export interface PipStatus {
   mode: "guide" | "claude"; source: "none" | "server" | "workspace"; model: string | null;

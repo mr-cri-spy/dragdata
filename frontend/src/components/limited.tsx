@@ -38,6 +38,34 @@ export function LimitedArea({ ws }: { ws: string }) {
   );
 }
 
+interface Given { name: string; title: string; kind: "metric" | "rule"; percent: boolean; problem: string | null; result: { value: number | string | null; objects_used: number; warning: string | null; groups?: { group: string | null; value: number | string | null }[]; objects: NodeView[] } | null }
+const amount = (v: number | string | null, percent: boolean) => v === null ? "–" : typeof v !== "number" ? v : percent ? `${(v * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : v.toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+/** The metrics and rules an owner chose, over this member's records only. */
+function Numbers({ ws }: { ws: string }) {
+  const state = useApi<{ items: Given[] }>(`/workspaces/${ws}/measures`, [ws]);
+  if (!state.data?.items.length) return null;
+  return (
+    <section className="panel" aria-label="Your numbers" style={{ marginBottom: 16 }}>
+      <div className="panel-head"><h2>Your numbers</h2></div>
+      <div className="panel-body stack">
+        {state.data.items.map((m) => (
+          <details key={m.name}>
+            <summary style={{ cursor: "pointer" }}>{m.title}: <strong>{m.result ? amount(m.result.value, m.percent) : "–"}</strong></summary>
+            <div className="stack tight small" style={{ padding: "8px 0 0 18px" }}>
+              {m.problem && <span className="muted">{m.problem}.</span>}
+              {m.result?.warning && <span className="muted">{m.result.warning}.</span>}
+              {m.result?.groups && <table className="data"><tbody>{m.result.groups.map((g) => <tr key={String(g.group)}><td>{g.group ?? "No value"}</td><td className="num">{amount(g.value, m.percent)}</td></tr>)}</tbody></table>}
+              {m.result && <span className="muted">From {num(m.result.objects_used)} of your records{m.result.objects_used > m.result.objects.length && `, showing the first ${m.result.objects.length}`}.</span>}
+              {m.result && <div className="row wrap">{m.result.objects.map((o) => <Link key={o.id} to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link>)}</div>}
+            </div>
+          </details>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 const SIZE = 50;
 function Records({ ws }: { ws: string }) {
   const [params, setParams] = useSearchParams();
@@ -50,6 +78,7 @@ function Records({ ws }: { ws: string }) {
   return (
     <>
       <PageHead title="Your records" sub="A workspace owner chose which records you see. You can read them here." />
+      <Numbers ws={ws} />
       <section className="panel">
         <form className="panel-body row wrap" role="search" onSubmit={(e) => { e.preventDefault(); go({ q: input.trim() }); }}>
           <input className="input grow" style={{ maxWidth: 380 }} value={input} onChange={(e) => setInput(e.target.value)} placeholder="Search your records" aria-label="Search your records" />
@@ -94,9 +123,11 @@ function Records({ ws }: { ws: string }) {
 // ====================================================================== what an owner sets
 interface TypeRow { id: string; name: string; object_count: number; properties: { name: string }[] }
 
-export function MemberSees({ ws, member, onDone, onClose }: { ws: string; member: { id: string; email: string; sees: Sees[] | null }; onDone: () => void; onClose: () => void }) {
+export function MemberSees({ ws, member, onDone, onClose }: { ws: string; member: { id: string; email: string; sees: Sees[] | null; measures: string[] }; onDone: () => void; onClose: () => void }) {
   const [sees, setSees] = useState<Sees[] | null>(member.sees);
   const types = useApi<{ object_types: TypeRow[] }>(`/workspaces/${ws}/ontology`, [ws]);
+  const measures = useApi<{ items: { name: string; title: string; conditions: { link_type_id?: string | null }[] }[] }>(`/workspaces/${ws}/measures`, [ws]);
+  const [given, setGiven] = useState<string[]>(member.measures);
   const { run, busy } = useAction();
   const unfinished = sees?.some((s) => s.property !== null && s.values.length === 0) ?? false;
   const set = (id: string, next: Partial<Sees> | null) => setSees((all) => {
@@ -105,7 +136,7 @@ export function MemberSees({ ws, member, onDone, onClose }: { ws: string; member
     const old = (all ?? []).find((s) => s.object_type_id === id) ?? { object_type_id: id, property: null, values: [] };
     return [...rest, { ...old, ...next }];
   });
-  const save = () => run(() => put(`/workspaces/${ws}/members/${member.id}/limit`, { sees }), "Saved").then((r) => { if (r) { onDone(); onClose(); } });
+  const save = () => run(() => put(`/workspaces/${ws}/members/${member.id}/limit`, { sees, measures: given }), "Saved").then((r) => { if (r) { onDone(); onClose(); } });
   return (
     <Modal wide title={`What ${member.email} sees`} onClose={onClose} footer={
       <>
@@ -119,7 +150,7 @@ export function MemberSees({ ws, member, onDone, onClose }: { ws: string; member
         <label className="check"><input type="radio" name="sees" checked={sees !== null} onChange={() => setSees(member.sees ?? [])} /> Only some objects, to read</label>
         {sees !== null && (
           <>
-            <p className="small muted">They get a list of these objects and nothing else: no source files, graph, metrics, CashFlow or Ask. A value on an object they see can still name another one, such as the customer on an invoice.</p>
+            <p className="small muted">They get a list of these objects and the numbers you tick, but no source files, graph, CashFlow or Ask. A value on an object they see can still name another one, such as the customer on an invoice.</p>
             <Async state={types}>
               {(d) => d.object_types.length === 0 ? <Empty title="No object types yet" /> : (
                 <div className="stack tight">
@@ -143,6 +174,18 @@ export function MemberSees({ ws, member, onDone, onClose }: { ws: string; member
                 </div>
               )}
             </Async>
+            {(measures.data?.items.length ?? 0) > 0 && (
+              <div className="stack tight">
+                <h3>Numbers they get</h3>
+                <p className="small muted">Each is worked out from the objects they see, and nothing else.</p>
+                <div className="row wrap">
+                  {measures.data?.items.map((m) => {
+                    const links = m.conditions.some((c) => c.link_type_id);
+                    return <label key={m.name} className="check" title={links ? "It counts links, and those can lead to objects they do not see" : undefined}><input type="checkbox" disabled={links} checked={given.includes(m.name)} onChange={(e) => setGiven(e.target.checked ? [...given, m.name] : given.filter((n) => n !== m.name))} /> {m.title}</label>;
+                  })}
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>
