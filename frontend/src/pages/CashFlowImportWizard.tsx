@@ -3,7 +3,7 @@ import { AlertCircle, ArrowRight, CheckCircle2, FileSpreadsheet, FileUp, LoaderC
 import { ApiError, post, postFile } from "../api";
 import { Badge, useAction, useToast } from "../components/ui";
 
-export type RecordType = "order" | "delivery" | "invoice" | "payment";
+export type RecordType = "order" | "delivery" | "invoice" | "payment" | "bank";
 
 interface ExtractedTable {
   name: string;
@@ -47,7 +47,8 @@ export const RECORD_TYPES: { value: RecordType; label: string }[] = [
   { value: "order", label: "Sales orders / purchase orders" },
   { value: "delivery", label: "Delivery challans / proof of delivery" },
   { value: "invoice", label: "Sales invoices" },
-  { value: "payment", label: "Bank receipts / payments" },
+  { value: "payment", label: "Receipts from the books" },
+  { value: "bank", label: "Bank statement" },
 ];
 export const FIELDS: Record<RecordType, FieldSpec[]> = {
   order: [
@@ -87,6 +88,13 @@ export const FIELDS: Record<RecordType, FieldSpec[]> = {
     { key: "payment_date", label: "Payment date", aliases: ["payment date", "value date", "transaction date", "credit date"] },
     { key: "bank_ref", label: "Bank reference / UTR", aliases: ["bank ref", "bank reference", "utr number", "utr", "bank narration", "transaction reference"] },
   ],
+  bank: [
+    { key: "payment_date", label: "Date", required: true, aliases: ["date", "txn date", "tran date", "transaction date", "value date", "value dt", "posting date"] },
+    { key: "narration", label: "Narration", required: true, aliases: ["description", "particulars", "details", "remarks", "transaction remarks", "transaction details", "transaction description"] },
+    { key: "payment_amount", label: "Money received (₹)", required: true, aliases: ["deposit", "deposits", "deposit amt", "deposit amount", "deposit amount (inr)", "credit", "credits", "credit amount", "amount received", "amount", "amount (inr)", "transaction amount"] },
+    { key: "side", label: "Credit or debit (if there is one amount column)", aliases: ["dr/cr", "cr/dr", "dr cr", "type", "transaction type", "debit/credit", "credit/debit"] },
+    { key: "bank_ref", label: "Bank reference / UTR", aliases: ["ref no", "reference no", "reference number", "chq/ref no", "chq./ref.no.", "ref no./cheque no.", "cheque number", "utr", "utr number", "transaction id"] },
+  ],
 };
 
 function normaliseHeader(value: string): string {
@@ -99,6 +107,14 @@ export function suggestMappings(columns: string[], fields: FieldSpec[]): Record<
     result[field.key] = columns.find((column) => accepted.includes(normaliseHeader(column))) ?? "";
   }
   return result;
+}
+/** The kind chosen last, unless the columns only fit a bank statement. */
+function likelyType(columns: string[], chosen: RecordType): RecordType {
+  const fits = (type: RecordType) => {
+    const found = suggestMappings(columns, FIELDS[type]);
+    return FIELDS[type].every((field) => !field.required || found[field.key]);
+  };
+  return !fits(chosen) && fits("bank") ? "bank" : chosen;
 }
 function present(value: unknown): boolean {
   return value !== null && value !== undefined && String(value).trim() !== "";
@@ -130,18 +146,21 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
   const requiredFields = fields.filter((field) => field.required);
   const mappedRequired = requiredFields.every((field) => Boolean(mapping[field.key]));
   const prepared = useMemo(() => {
-    if (!table) return { records: [] as ImportRecord[], invalid: [] as number[], duplicates: 0 };
+    if (!table) return { records: [] as ImportRecord[], invalid: [] as number[], duplicates: 0, paidOut: 0 };
     const records: ImportRecord[] = [];
     const invalid: number[] = [];
     const seen = new Set<string>();
     let duplicates = 0;
+    let paidOut = 0;
     table.rows.forEach((row, index) => {
       const values: Record<string, unknown> = {};
       for (const field of fields) {
         const column = mapping[field.key];
         if (column) values[field.key] = row[column];
       }
+      if (recordType === "bank" && !present(values.payment_amount)) { paidOut += 1; return; }
       let externalId = asText(values.external_id);
+      if (recordType === "bank") externalId = `row ${index + 1}`;  // the server works out an ID from what the line says
       if (!externalId && recordType === "invoice" && present(values.invoice_number)) {
         const location = table.locations[index] ?? { row: index + 2 };
         externalId = ["invoice-row", preview?.filename ?? file?.name ?? "file", String(location.sheet ?? location.page ?? ""), String(location.row ?? index + 2), asText(values.invoice_number)].join(":");
@@ -177,7 +196,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
         attributes,
       });
     });
-    return { records, invalid, duplicates };
+    return { records, invalid, duplicates, paidOut };
   }, [table, fields, mapping, requiredFields, recordType, preview?.filename, file?.name]);
 
   const close = () => {
@@ -220,7 +239,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
       setTableIndex(0);
       const first = result.tables[0];
       if (first) {
-        const firstType = first.record_type_hint ?? recordType;
+        const firstType = first.record_type_hint ?? likelyType(first.columns, recordType);
         setRecordType(firstType);
         setMapping(suggestMappings(first.columns, FIELDS[firstType]));
       }
@@ -238,7 +257,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
     setTableIndex(index);
     const next = preview?.tables[index];
     if (next) {
-      const nextType = next.record_type_hint ?? recordType;
+      const nextType = next.record_type_hint ?? likelyType(next.columns, recordType);
       setRecordType(nextType);
       setMapping(suggestMappings(next.columns, FIELDS[nextType]));
     }
@@ -354,6 +373,11 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
                 {!mappedRequired && (
                   <div className="cf-import-warning"><AlertCircle size={15} /><span>Map all required fields before importing.</span></div>
                 )}
+                {recordType === "bank" && mappedRequired && (
+                  <p className="small muted">{prepared.paidOut > 0
+                    ? `Rows left out because they show no money received: ${prepared.paidOut.toLocaleString()}.`
+                    : mapping.side ? "Rows marked as debit are left out." : "Every row counts as money received, except amounts below zero or marked Dr. If payments out are in the same column, choose the credit or debit column."}</p>
+                )}
                 {prepared.duplicates > 0 && (
                   <div className="cf-import-warning"><AlertCircle size={15} /><span>{prepared.duplicates} duplicate record IDs detected in this sheet. Duplicate rows cannot be imported.</span></div>
                 )}
@@ -379,7 +403,7 @@ export function CashFlowImportWizard({ ws, canEdit, onImported }: {
                       {table.rows.slice(0, 6).map((row, index) => (
                         <tr key={index}>
                           <td className="mono">{table.locations[index]?.page ? `Page ${String(table.locations[index].page)}, row ` : ""}{String(table.locations[index]?.row ?? table.locations[index]?.line ?? index + 2)}</td>
-                          <td>{mapping.external_id ? asText(row[mapping.external_id]) || <span className="muted">Blank</span> : <span className="muted">Not mapped</span>}</td>
+                          <td>{recordType === "bank" ? <span className="muted">Automatic</span> : mapping.external_id ? asText(row[mapping.external_id]) || <span className="muted">Blank</span> : <span className="muted">Not mapped</span>}</td>
                           {fields.filter((item) => item.key !== "external_id" && mapping[item.key]).slice(0, 4).map((item) => (
                             <td key={item.key}>{asText(row[mapping[item.key]]) || <span className="muted">—</span>}</td>
                           ))}

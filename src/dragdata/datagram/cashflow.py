@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from .cashflow_bank import as_receipts
 from .cashflow_settings import Checks
 from .profiling import parse_date, parse_number
 
@@ -86,6 +87,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
     """Return explainable cash-flow cases from normalised source records."""
     as_of = as_of or date.today()
     checks = checks or Checks()
+    records, _ = as_receipts(records)
     orders = {
         (r.get("attributes") or {}).get("order_ref", r.get("external_id")): r
         for r in records if r.get("record_type") == "order"
@@ -114,6 +116,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
     }
 
     cases: list[dict[str, Any]] = []
+    open_balances: dict[float, list[str]] = defaultdict(list)
 
     def add_case(
         kind: str,
@@ -207,10 +210,11 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
         order = orders.get(order_ref)
         amount = _number(attrs.get("invoice_amount"))
         linked_receipts = payments_by_invoice.get(normal_number, [])
-        receipt_paid = sum(
-            _number((payment.get("attributes") or {}).get("payment_amount"))
-            for payment in linked_receipts
-        )
+        # A bank line and a receipt in the books may be the same money, so the two are not added either.
+        receipt_paid = max(sum(
+            _number(attributes.get("payment_amount"))
+            for payment in linked_receipts if bool((attributes := payment.get("attributes") or {}).get("_bank_line")) is from_bank
+        ) for from_bank in (False, True))
         invoice_paid = _number(attrs.get("paid_amount"))
         # Both sources may overlap: invoice paid_amount is usually cumulative,
         # while the uploaded receipt export may be a full history or a subset.
@@ -219,6 +223,8 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
         # receipt vouchers were included in the export.
         paid = max(invoice_paid, receipt_paid)
         balance = max(0.0, amount - paid)
+        if balance:
+            open_balances[round(balance, 2)].append(number)
         due = _day(attrs.get("due_date"))
         invoice_date = attrs.get("invoice_date")
         customer = str(attrs.get("customer") or "")
@@ -245,7 +251,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
         if balance > checks.short_payment.minimum_balance and paid > 0:
             evidence = [_evidence(invoice, "invoice_number", "invoice_amount", "paid_amount", "due_date", "order_ref")]
             evidence.extend(
-                _evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref")
+                _evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref", "narration")
                 for payment in linked_receipts
             )
             payment_basis = "the larger of invoice-reported paid amount and linked receipt allocations (not their sum)"
@@ -277,14 +283,21 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
         if invoice_ref and invoice_ref.casefold() in valid_invoice_refs:
             continue
         amount = _number(attrs.get("payment_amount"))
-        evidence = [_evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref")]
+        evidence = [_evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref", "narration")]
+        explanation = "A bank receipt is present, but its invoice reference does not match an invoice number in the analysed records."
+        if attrs.get("_bank_line"):
+            explanation = ("The bank statement shows this money, but its narration names several invoices, so it is not divided."
+                           if attrs.get("_names_invoices") else
+                           "The bank statement shows this money, but its narration names no invoice number in the analysed records.")
+        same = open_balances.get(round(amount, 2), [])
+        hint = f" The amount equals the open balance of invoice {same[0]}, which may be a coincidence." if len(same) == 1 else ""
         add_case(
             "unmatched_payment",
             f"Unmatched receipt · {attrs.get('payment_ref') or payment.get('external_id')}",
             str(attrs.get("customer") or ""), invoice_ref or str(attrs.get("payment_ref") or ""),
             str(attrs.get("order_ref") or ""), amount, _age(attrs.get("payment_date"), as_of), evidence,
-            "A bank receipt is present, but its invoice reference does not match an invoice number in the analysed records.",
-            "Match the bank narration, customer remittance and open receivables before allocating the receipt.",
+            explanation,
+            "Match the bank narration, customer remittance and open receivables before allocating the receipt." + hint,
             [str(payment.get("external_id"))],
         )
 

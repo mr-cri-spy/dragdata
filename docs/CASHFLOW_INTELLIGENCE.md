@@ -144,6 +144,7 @@ viewers, sending is refused, because the message would reveal it.
 - A dedicated CashFlow Intelligence UI with exposure metrics, priority breakdown, source evidence and reviewer actions.
 - A canonical JSON import endpoint and advanced JSON import control for pre-mapped records.
 - A guided CSV/TSV/XLSX/XLSM/XLS/PDF import wizard (a PDF needs a table drawn with lines, or values lined up under their names) that previews the file, supports multi-sheet workbooks, suggests column mappings, validates required fields and duplicate row IDs, and shows a sample before import.
+- **Bank statements** as a kind of record of their own, by hand or on a schedule. Money received is matched to an invoice only if the narration names exactly one invoice number that is known, also as banks write it (`INV-2201` as `INV2201`). A number without letters counts only after the word invoice or bill. The match is worked out each time the checks run, so an invoice imported later is found too. A line with the reference and the amount of a receipt in the books is that receipt; otherwise the larger of the books and the bank counts, never their sum. Any other line becomes an "Unmatched receipt" case, which mentions an invoice whose open balance is the same amount. Money paid out is left out. Statements may overlap: the same line is one record.
 - A read-only TallyPrime XML voucher-export path for sales orders, sales invoices and receipt vouchers. The export is parsed locally by DataGram's upload endpoint, then follows the same review-and-confirm import workflow; receipt allocations are split into invoice-level payment records when Tally includes bill allocations.
 - A bounded tabular preview (up to 5,000 rows per selected table) using DataGram's existing hardened extractors; source file and sheet/row location are retained on imported records.
 - A synthetic Indian B2B demo scenario so the workflow can be explored without uploading real customer or bank data.
@@ -162,7 +163,7 @@ viewers, sending is refused, because the message would reveal it.
 
 ## Next build sequence
 
-1. Add downloadable canonical CSV/XLSX templates and multi-file batch mapping for sales orders, delivery challans, invoices and bank statements.
+1. Add downloadable canonical CSV/XLSX templates and multi-file batch mapping for sales orders, delivery challans and invoices.
 2. Connect cases to DataGram graph objects and file/row lineage rather than storing evidence only inside the cash-flow case.
 3. Add reconciliation matching with explicit tolerances, partial allocations, credit notes and dispute states.
 4. Add role-based assignment, approvals and controlled draft communications. Any external action must require explicit approval and idempotency.

@@ -1,0 +1,119 @@
+"""Bank statement lines as receipts: which invoice they pay, and what is never counted twice."""
+from datetime import date
+
+import pytest
+import sqlalchemy as sa
+
+from dragdata.datagram import db as T
+from dragdata.datagram.cashflow import analyse_records
+from dragdata.datagram.cashflow_bank import as_receipts
+from dragdata.datagram.cashflow_feed import Feed, read_records, read_rows
+
+DAY = date(2026, 12, 20)
+
+
+def invoice(number, amount=1000, **more):
+    return {"id": number, "record_type": "invoice", "external_id": number, "source_file": "s.csv",
+            "attributes": {"invoice_number": number, "invoice_amount": amount, "due_date": "2026-11-01", **more}}
+
+
+def line(narration, amount=1000, **more):
+    return {"id": narration, "record_type": "bank", "external_id": narration, "source_file": "bank.pdf",
+            "attributes": {"narration": narration, "payment_amount": amount, "payment_date": "2026-12-10", **more}}
+
+
+def receipt(amount=1000, **more):
+    return {"id": "r", "record_type": "payment", "external_id": "R1", "source_file": "t.xml",
+            "attributes": {"payment_ref": "R1", "payment_amount": amount, **more}}
+
+
+def paid(narration, *numbers):
+    found, _ = as_receipts([*map(invoice, numbers), line(narration)])
+    return found[-1]["attributes"].get("invoice_ref")
+
+
+@pytest.mark.parametrize("narration, number", [
+    ("NEFT-AXIS0001-ASHA TRADERS-INV2201", "INV-2201"), ("UPI/inv 2201/ravi", "INV-2201"), ("INV-22015 ASHA", None), ("INV/2201-A", "INV/2201-A"),
+    ("RTGS 2026 27 45", None), ("RTGS INVOICE NO 2026-27/45", "2026-27/45"), ("INV-2201 AND INV-2202", None), ("RENT", None)])
+def test_a_line_pays_the_one_invoice_it_names(narration, number):
+    assert paid(narration, "INV-2201", "INV/2201-A", "INV-2202", "2026-27/45") == number
+
+
+def test_two_invoice_numbers_that_a_bank_would_write_alike_are_not_told_apart():
+    assert paid("NEFT INV2201", "INV-2201", "INV/2201") is None
+
+
+def test_money_in_the_books_and_in_the_bank_counts_once():
+    kinds = lambda *r: {(c["kind"], c["exposure"]) for c in analyse_records(list(r), DAY)}  # noqa: E731
+    assert kinds(invoice("INV-2201"), line("NEFT INV2201", 400)) == {("short_payment", 600)}
+    assert kinds(invoice("INV-2201"), line("NEFT INV2201", 400), receipt(400, invoice_ref="INV-2201")) == {("short_payment", 600)}
+    booked = receipt(400, invoice_ref="INV-2201", bank_ref="UTR-AX-882901")
+    assert kinds(invoice("INV-2201"), line("NEFT UTRAX882901 ASHA", 400), booked) == {("short_payment", 600)}
+    assert ("unmatched_payment", 390) in kinds(invoice("INV-2201"), line("NEFT UTRAX882901 ASHA", 390), booked)
+
+
+def test_a_line_without_an_invoice_stays_open_and_says_what_it_equals():
+    case, = [c for c in analyse_records([invoice("INV-2201"), line("CASH DEP")], DAY) if c["kind"] == "unmatched_payment"]
+    assert "names no invoice" in case["explanation"] and "open balance of invoice INV-2201" in case["recommendation"]
+
+
+def rows(*lines):
+    return [{"record_type": "bank", "external_id": "x", "source_file": "b.csv", "attributes": a} for a in lines]
+
+
+def test_money_paid_out_is_left_out_without_refusing_the_file():
+    ok = {"payment_date": "03/04/2026", "narration": "NEFT"}
+    found, left, wrong, _ = read_records(rows(
+        {**ok, "payment_amount": "1,25,000.00"}, {**ok}, {**ok, "payment_amount": "0.00"}, {**ok, "payment_amount": "-5"},
+        {**ok, "payment_amount": "70", "side": "Dr."}, {**ok, "payment_amount": "80", "side": "CR"}))
+    assert [r["attributes"]["payment_amount"] for r in found] == ["125000.00", "80"]
+    assert left == {"money paid out": 4} and wrong is None
+    for bad in ({**ok, "payment_amount": "abc"}, {**ok, "payment_amount": "5", "side": "NEFT"}, {"narration": "Total", "payment_amount": "9"}):
+        assert read_records(rows(bad))[2]
+
+
+def test_a_line_in_two_statements_is_one_and_two_equal_lines_are_two():
+    a = {"payment_date": "03/04/2026", "narration": "UPI  Ravi", "payment_amount": "500"}
+    b = {"payment_date": "2026-04-03", "narration": "UPI Ravi", "payment_amount": "500.00"}
+    ids = lambda *x: [r["external_id"] for r in read_records(rows(*x))[0]]  # noqa: E731
+    assert ids(a) == ids(b) and len(set(ids(a, a))) == 2 and ids(a, a)[0] == ids(a)[0]
+    feed = Feed(record_type="bank", mapping={k: k for k in a})
+    pulled, skipped = read_rows("s", "bank", feed, list(a), [a, {**a, "payment_amount": None}], [{}, {}])
+    assert [r["external_id"] for r in pulled] == ids(a) and skipped == {"money paid out": 1}
+
+
+def test_a_statement_with_only_payments_out_shows_no_money_received():
+    found, left, wrong, _ = read_records(rows({"payment_date": "03/04/2026", "narration": "RENT", "payment_amount": "5,000.00 Dr"}))
+    assert not found and not wrong and left == {"money paid out": 1}
+
+
+def test_a_statement_closes_an_invoice_and_its_receipt_leaves_the_graph_once_the_books_have_it(dg):
+    ws = dg.workspace("Bank statement")
+    url = f"/api/dg/workspaces/{ws}"
+
+    def load(*records, status=200):
+        r = dg.client.post(f"{url}/cashflow/records/import", headers={"x-datagram-client": "web"}, json={"records": list(records)})
+        assert r.status_code == status, r.text
+        return r.json()
+
+    def cases():
+        return {c["kind"] for c in dg.client.get(f"{url}/cashflow/exceptions?status=active").json()["items"]}
+
+    def receipts():
+        o, t = T.objects.c, T.object_types.c
+        with dg.rt.engine.connect() as conn:
+            return conn.execute(sa.select(sa.func.count()).select_from(T.objects.join(T.object_types, t.id == o.object_type_id)).where(
+                o.workspace_id == ws, t.concept == "payment_receipt", o.status == "active")).scalar()
+
+    lines = [{"payment_date": "03/04/2026", "narration": "NEFT UTR AX882901 INV2201", "payment_amount": "1,000.00"},
+             {"payment_date": "04/04/2026", "narration": "RENT"}]
+    bank = [{k: v for k, v in r.items() if k != "id"} for r in rows(*lines)]
+    done = load(*bank)
+    assert (done["records_inserted"], done["records_skipped"], done["skipped_because"]) == (1, 1, "1 with money paid out")
+    assert cases() == {"unmatched_payment"}
+    assert load(*bank)["records_inserted"] == 0
+    load({k: v for k, v in invoice("INV-2201").items() if k != "id"})
+    assert cases() == set() and receipts() == 1
+    load({k: v for k, v in receipt(invoice_ref="INV-2201", bank_ref="AX-882901").items() if k != "id"})
+    assert cases() == set() and receipts() == 1
+    load(*bank[1:], status=422)

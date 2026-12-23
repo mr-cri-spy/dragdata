@@ -23,11 +23,12 @@ from . import automations as AU
 from . import cashflow_checks as C
 from . import db as T
 from .cashflow import amount
+from .cashflow_bank import BANK, IN, OUT, PAID_OUT, line_ids
 from .cashflow_ontology import sync
 from .pipeline import jsonable
 from .profiling import _MARKED, day_month_order, is_null, parse_date
 
-RecordType = Literal["order", "delivery", "invoice", "payment"]
+RecordType = Literal["order", "delivery", "invoice", "payment", "bank"]
 MAX_ROWS = 5000  # as for an import by hand
 FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
     "order": {"required": ("external_id",), "amount": ("po_amount",), "date": ("order_date",),
@@ -38,6 +39,9 @@ FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
                 "date": ("invoice_date", "due_date"), "text": ("invoice_number", "order_ref", "customer", "po_ref")},
     "payment": {"required": ("external_id", "payment_amount"), "amount": ("payment_amount",), "date": ("payment_date",),
                 "text": ("payment_ref", "invoice_ref", "order_ref", "customer", "bank_ref")},
+    # A line of a bank statement. Its ID is worked out from what it says.
+    "bank": {"required": ("payment_date", "narration", "payment_amount"), "amount": ("payment_amount",), "date": ("payment_date",),
+             "text": ("narration", "bank_ref", "side")},
 }
 # What the record's own ID stands for when no column was chosen for it.
 OWN_NAME = {"order": "order_ref", "delivery": "delivery_ref", "invoice": "invoice_number", "payment": "payment_ref"}
@@ -80,12 +84,13 @@ def _day(text: str, month_first: bool = False) -> str | None:
         return (parse_date(text, month_first) or "")[:10] or None
 
 
-def _amounts(field: str, values: list[Any]) -> list[Decimal | None]:
+def _amounts(field: str, values: list[Any], bank: bool = False) -> list[Decimal | None]:
     """Each value as money. Where only some rows are marked Dr or Cr, the side opposite to the field's own is below zero.
 
     An invoice is a debit of the customer, so a Cr among invoices is a credit note. Money received is a credit, so
     a Dr among receipts is money paid out. A mark that every row has says nothing, and is dropped. "5 Cr" is not read
-    in a column of small amounts without any Dr, since it may as well mean 5 crore.
+    in a column of small amounts without any Dr, since it may as well mean 5 crore. In a bank statement a Dr is always
+    money paid out, also if every row has it.
     """
     marked = [_MARKED.match(v.strip()) if isinstance(v, str) else None for v in values]
     marked = [m if m and m[2] != "%" else None for m in marked]
@@ -94,7 +99,7 @@ def _amounts(field: str, values: list[Any]) -> list[Decimal | None]:
     if "cr" in sides and "dr" not in sides and all(abs(n or 0) < 1000 for n, x in zip(found, sides) if x):
         found = [None if x else n for n, x in zip(found, sides)]
     given = {x for x, v in zip(sides, values) if not is_null(v)}
-    against = ("dr" if field in ("payment_amount", "paid_amount") else "cr") if len(given) > 1 else None
+    against = ("dr" if field in ("payment_amount", "paid_amount") else "cr") if len(given) > 1 or bank else None
     return [-n if n is not None and against and x == against else n for n, x in zip(found, sides)]
 
 
@@ -114,7 +119,7 @@ def read_values(kind: str, rows: list[dict[str, Any]]) -> tuple[list[dict[str, A
         at = [i for i, r in enumerate(read) if k in r]
         values = [read[i][k] for i in at]
         if k in f["amount"]:
-            got: list[Any] = _amounts(k, values)
+            got: list[Any] = _amounts(k, values, kind == BANK)
         else:
             days = _dates(values, order)
             got = [v.isoformat()[:10] if isinstance(v, date) else days.get(str(v).strip()) for v in values]
@@ -123,9 +128,21 @@ def read_values(kind: str, rows: list[dict[str, Any]]) -> tuple[list[dict[str, A
             if v is None and problems[i] is None:
                 problems[i] = f"unreadable {k.replace('_', ' ')}"
     for i, r in enumerate(read):
-        if lacking := [k for k in f["required"] if k in rows[i] and k not in r]:
+        if lacking := [k for k in f["required"] if (k in rows[i] or kind == BANK) and k not in r]:
             problems[i] = f"no {lacking[0].replace('_', ' ')}"
+        if kind == BANK:
+            problems[i] = _bank_problem(r, problems[i])
     return read, problems, "unknown" in orders.values() and order is None
+
+
+def _bank_problem(line: dict[str, Any], problem: str | None) -> str | None:
+    side = str(line.get("side") or "").strip().casefold().rstrip(".")
+    if side in OUT or "payment_amount" not in line:
+        return PAID_OUT
+    if side and side not in IN:
+        return "unreadable credit or debit"
+    received = line["payment_amount"]
+    return PAID_OUT if received is not None and received <= 0 else problem
 
 
 def read_records(records: list[dict]) -> tuple[list[dict], Counter, dict | None, bool]:
@@ -159,7 +176,12 @@ def read_records(records: list[dict]) -> tuple[list[dict], Counter, dict | None,
                 if attrs[k] != raw[k]:
                     written[k] = raw[k]
             out[i] = {**records[i], "attributes": attrs | ({"_as_written": written} if written else {})}
-    first = records[min(bad)] if bad else None
+        if kind == BANK:
+            here = [i for i in at if i in out]
+            for i, own in zip(here, line_ids([out[i]["attributes"] for i in here])):
+                out[i]["external_id"] = own
+    wrong = [i for i, why in bad.items() if why != PAID_OUT]  # money paid out is no error, only not looked at
+    first = records[min(wrong)] if wrong else None
     return [out[i] for i in sorted(out)], Counter(bad.values()), first, assumed
 
 
@@ -176,15 +198,16 @@ def read_rows(source_id: str, name: str, feed: Feed, columns: list[str], rows: l
     skipped: Counter = Counter()
     records: dict[str, dict] = {}
     same: Counter = Counter()
+    bank_ids = iter(line_ids([g for g, p in zip(values, problems) if not p]) if kind == BANK else ())
     for got, problem, where in zip(values, problems, locations):
-        if lacking := [k for k in f["required"] if k not in got]:
+        if kind != BANK and (lacking := [k for k in f["required"] if k not in got]):
             skipped[f"no {lacking[0].replace('external_id', 'ID').replace('_', ' ')}"] += 1
             continue
         if problem:
             skipped[problem] += 1
             continue
         attrs: dict[str, Any] = {k: float(v) if k in f["amount"] else str(v).strip() for k, v in got.items()}
-        own = attrs.pop("external_id", None)
+        own = next(bank_ids) if kind == BANK else attrs.pop("external_id", None)
         if own is None:  # invoices only: the same number twice is two records, which is what the duplicate check looks for
             number = attrs["invoice_number"]
             same[number.casefold()] += 1
@@ -196,7 +219,8 @@ def read_rows(source_id: str, name: str, feed: Feed, columns: list[str], rows: l
         if own.casefold() in records:
             skipped["ID used twice"] += 1
             continue
-        attrs.setdefault(OWN_NAME[kind], own)
+        if kind in OWN_NAME:
+            attrs.setdefault(OWN_NAME[kind], own)
         attrs |= {"_source_location": where, "_source_columns": feed.mapping, "_mapping_status": "scheduled_pull", "_source_id": source_id}
         records[own.casefold()] = {"record_type": kind, "external_id": own, "source_file": name, "origin": "imported",
                                    "attributes": jsonable(attrs)}

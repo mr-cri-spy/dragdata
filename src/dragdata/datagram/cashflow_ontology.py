@@ -20,6 +20,7 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import knowledge, link_history
 from .cashflow import _day, amount
+from .cashflow_bank import as_receipts
 from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, recompute_objects, type_id_for
 
 ORIGIN = "cashflow_domain_pack"
@@ -115,7 +116,8 @@ TYPE_DEFS: dict[str, dict[str, Any]] = {
         "properties": [("source_identity", "text", ["identifier"]), ("payment_reference", "text", ["identifier"]),
                        ("invoice_reference", "text", ["identifier"]), ("order_reference", "text", ["identifier"]),
                        ("amount", "decimal", ["monetary"]), ("payment_date", "date", ["temporal"]),
-                       ("bank_reference", "text", ["identifier"]), ("currency", "text", ["currency"])],
+                       ("bank_reference", "text", ["identifier"]), ("narration", "text", ["description"]),
+                       ("currency", "text", ["currency"])],
     },
     "bank_reference": {
         "name": "Bank Reference", "key": "reference", "title": "reference",
@@ -287,6 +289,8 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
 
     What a record in ``removed`` said no longer holds, and an object only it spoke of is retired.
     """
+    records, covered = as_receipts(records)
+    removed = (removed or set()) | covered
     if not records and not exceptions and not removed:
         return {"objects_created": 0, "stubs_enriched": 0, "links_created": 0,
                 "links_updated": 0, "assertions_created": 0, "assertions_deactivated": 0,
@@ -576,7 +580,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
                  "invoice_reference": _text(attrs.get("invoice_ref")),
                  "order_reference": _text(attrs.get("order_ref")),
                  "amount": _decimal(attrs.get("payment_amount")), "payment_date": _date(attrs.get("payment_date")),
-                 "bank_reference": _text(attrs.get("bank_ref")), "currency": _text(attrs.get("currency"))},
+                 "bank_reference": _text(attrs.get("bank_ref")), "narration": _text(attrs.get("narration")), "currency": _text(attrs.get("currency"))},
                 projection_id=record_id, source_file=source_file, source_record_id=record_id,
                 record_type=record_type, external_id=external_id, source_location=source_location,
                 source_columns=source_columns)
