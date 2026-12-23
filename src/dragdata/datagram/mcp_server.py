@@ -79,9 +79,12 @@ TOOLS: list[dict] = [
      "annotations": _RO},
     {"name": "datagram_get_object", "title": "Get object",
      "description": "One object with its properties, conflicts, links and the source files behind each value. "
-                    "With 'on', also the values and links that were true on that day, from files that date their rows.",
+                    "With 'on', also the values and links that were true on that day, from files that date their rows. "
+                    "Add 'known' to get the values for that day as DataGram held them at the end of an earlier day.",
      "inputSchema": _schema({"object_id": _STR, "on": {**_STR, "pattern": r"^\d{4}-\d{2}-\d{2}$",
-                                                       "description": "A date, YYYY-MM-DD"}}, ["object_id"]), "annotations": _RO},
+                                                       "description": "A date, YYYY-MM-DD"},
+                             "known": {**_STR, "pattern": r"^\d{4}-\d{2}-\d{2}$",
+                                       "description": "The day whose knowledge to use, YYYY-MM-DD. Needs 'on'"}}, ["object_id"]), "annotations": _RO},
     {"name": "datagram_neighbors", "title": "Neighbours",
      "description": "Objects linked to an object, up to three hops.",
      "inputSchema": _schema({"object_id": _STR, "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}},
@@ -223,12 +226,15 @@ class DataGramMCP:
 
     def get_object(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            view, on = View.load(conn, self.ws), a.get("on")
-            if on and V.day(on) != on:
-                raise ToolError(f"{on!r} is not a date")
+            view, on, known = View.load(conn, self.ws), a.get("on"), a.get("known")
+            for x in (on, known):
+                if x and V.day(x) != x:
+                    raise ToolError(f"{x!r} is not a date")
+            if known and not on:
+                raise ToolError("Give the day it is about in 'on' as well")
             d = G.object_detail(conn, self.ws, a["object_id"], view)
             if d is not None and on:
-                d["on"] = (V.timeline(conn, self.ws, a["object_id"], on, view) or {}).get("on")
+                d["on"] = (V.timeline(conn, self.ws, a["object_id"], on, view, known and date.fromisoformat(known)) or {}).get("on")
         if d is None:
             raise ToolError("Object not found in this workspace")
         d.pop("versions", None)

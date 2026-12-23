@@ -22,6 +22,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import EXTRACTION_VERSION
 from . import db as T
+from . import knowledge
 from . import valid_time as V
 from .discovery import TablePlan, plan_table, property_name
 from .renames import current_names
@@ -566,8 +567,8 @@ def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
     """
     touched = sorted(set(conn.execute(sa.select(T.assertions.c.object_id).where(
         T.assertions.c.workspace_id == ws, T.assertions.c.file_id == file_id)).scalars()))
-    conn.execute(T.assertions.update().where(T.assertions.c.file_id == file_id).values(active=False))
-    conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == file_id))
+    knowledge.file_replaced(conn, ws, file_id)
+    conn.execute(T.value_periods.update().where(T.value_periods.c.file_id == file_id).values(due=None))  # kept for the past
     changed = []
     for i in range(0, len(touched), 500):
         for lk in conn.execute(sa.select(T.links.c.id, T.links.c.evidence, T.links.c.status).where(
@@ -584,6 +585,8 @@ def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
 def remove_file(conn: Connection, ws: str, file_id: str, reason: str) -> set[str]:
     """Delete what was read from a file and work out the graph again without it. The stored bytes are the caller's."""
     touched = withdraw_file(conn, ws, file_id)
+    knowledge.file_forgotten(conn, file_id)
+    conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == file_id))
     conn.execute(T.assertions.delete().where(T.assertions.c.file_id == file_id))
     conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == file_id))
     conn.execute(T.records.delete().where(T.records.c.file_id == file_id))
@@ -821,6 +824,8 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
     if file_row.supersedes:
         withdrawn |= withdraw_file(conn, ws, file_row.supersedes)
         conn.execute(T.files.update().where(T.files.c.id == file_row.supersedes).values(status="SUPERSEDED"))
+    knowledge.file_forgotten(conn, fid)
+    conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == fid))
     conn.execute(T.assertions.delete().where(T.assertions.c.file_id == fid))
     conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
     conn.execute(T.records.delete().where(T.records.c.file_id == fid))

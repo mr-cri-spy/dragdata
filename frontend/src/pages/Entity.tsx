@@ -171,7 +171,7 @@ export function EntityPage() {
                 })}
               </div>
             )}
-            {tab === "time" && <OverTime ws={ws} oid={oid} periods={periods} />}
+            {tab === "time" && <OverTime ws={ws} oid={oid} periods={periods} today={time.data?.today ?? ""} />}
             {tab === "links" && (
               <div className="panel">
                 {d.links.length === 0 ? <Empty title="No links" /> : (
