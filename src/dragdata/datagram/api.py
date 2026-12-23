@@ -551,12 +551,14 @@ def build_router(rt: Runtime) -> APIRouter:
         if not buf:
             raise HTTPException(422, "The file is empty")
         try:
-            return jsonable(await run_in_threadpool(impact.with_file, engine, ws, name, bytes(buf), user["id"],
-                                                     settings.max_rows_per_file))
+            seen = await run_in_threadpool(impact.with_file, engine, ws, name, bytes(buf), user["id"], settings.max_rows_per_file)
         except impact.Busy as exc:
             raise HTTPException(409, str(exc)) from exc
         except ExtractionError as exc:
             raise HTTPException(422, exc.message) from exc
+        await run_in_threadpool(allowed)  # again: they may have lost the role, or the sight of a property, meanwhile
+        await run_in_threadpool(guard(engine), request)
+        return jsonable(seen)
 
     def _file(conn, ws: str, fid: str):
         f = conn.execute(sa.select(T.files).where(T.files.c.id == fid, T.files.c.workspace_id == ws,

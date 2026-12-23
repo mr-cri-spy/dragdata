@@ -37,7 +37,8 @@ It works like the delete preview. The file is loaded by the same function as a r
 | Rule | How it works |
 |---|---|
 | Who | Editors and owners. An editor from whom a property is hidden is refused, because "same" or "changed" would give hidden values away |
-| Large files | Up to 5 MB. A file with more than 60,000 values shows its columns, but is not tried out |
+| Large files | Up to 5 MB. If the file and the version it replaces hold more than 60,000 values, only its columns are compared. A file with more than 500 columns is not looked at |
+| Changes by others | The preview compares two views of the same moment. If someone uploads the same file name before you do, your upload replaces theirs |
 | Same content | A file that is already here changes nothing, and the preview says so |
 | Other work | As with a delete, it gives up after one second if a load is changing the same objects |
 

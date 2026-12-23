@@ -27,6 +27,7 @@ from .pipeline import _profiles, earlier_file, plan_tables, remove_file, write_e
 from .visibility import EVERYTHING
 
 MAX_VALUES = 60_000  # values of one file that a preview will take out and put back, a few seconds
+MAX_COLUMNS = 500  # in all tables of a previewed file
 MAX_BYTES = 5 * 1024 * 1024  # of a file that is previewed before it is uploaded
 MAX_MEASURES = 25
 
@@ -142,14 +143,17 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
 # --------------------------------------------------------------------------- a file that is not there
 @contextmanager
 def _taken_back(engine: Engine) -> Iterator[Connection]:
-    """A transaction that is always rolled back, and that gives up rather than hold up a real change."""
-    with engine.connect() as conn, conn.begin() as tx:
+    """A transaction that is always rolled back, and that gives up rather than hold up a real change.
+
+    It sees one state of the data from start to end, so what others change meanwhile is not taken for its own effect."""
+    how = {"isolation_level": "REPEATABLE READ"} if engine.dialect.name == "postgresql" else {}
+    with engine.connect().execution_options(**how) as conn, conn.begin() as tx:
         try:
             if conn.dialect.name == "postgresql":  # give up before a real load has to wait for a preview
                 conn.execute(sa.text("SET LOCAL lock_timeout = '1s'"))
             yield conn
         except sa.exc.OperationalError as exc:
-            if getattr(exc.orig, "sqlstate", None) in ("55P03", "40P01") or "locked" in str(exc.orig):
+            if getattr(exc.orig, "sqlstate", None) in ("55P03", "40P01", "40001") or "locked" in str(exc.orig):
                 raise Busy("DataGram is changing the same objects right now. Try again in a moment") from exc
             raise
         finally:
@@ -226,25 +230,33 @@ def with_file(engine: Engine, ws: str, name: str, data: bytes, user_id: str, max
     extraction = extract(fmt, data, name, max_rows)
     out |= {"replaces": {"filename": replaced.filename, "created_at": replaced.created_at} if replaced else None,
             "warnings": [*extraction.warnings, *([extraction.needs_review] if extraction.needs_review else [])]}
-    profiles = [_profiles(t) for t in extraction.tables]
+    columns = sum(len(t.columns) for t in extraction.tables)
+    if columns > MAX_COLUMNS:  # each one is profiled, even in a file with no rows
+        return {**out, "note": f"This file has {columns:,} columns, too many to try out here"}
+    values = sum(len(t.rows) * len(t.columns) for t in extraction.tables)
     with engine.connect() as conn:
-        plans = plan_tables(conn, ws, extraction, profiles)
+        # Loading it takes back what the earlier version says, which is as much work as deleting that version.
+        taken = conn.execute(sa.select(sa.func.count()).select_from(T.assertions).where(
+            T.assertions.c.workspace_id == ws, T.assertions.c.file_id == replaced.id)).scalar_one() if replaced else 0
+        small = values + taken <= MAX_VALUES
+        profiles = [_profiles(t) for t in extraction.tables] if small else []
+        plans = plan_tables(conn, ws, extraction, profiles) if small else []
         before = {d.source_part or d.name: {c["name"] for c in d.columns} for d in conn.execute(sa.select(
             T.datasets).where(T.datasets.c.file_id == replaced.id, T.datasets.c.kind == "table"))} if replaced else {}
-    for t, plan in zip(extraction.tables, plans):
+    for n, t in enumerate(extraction.tables):
         had = before.get(t.part or t.name)
-        out["tables"].append({"name": t.name, "type": plan.type_name, "rows": len(t.rows),
+        out["tables"].append({"name": t.name, "type": plans[n].type_name if small else None, "rows": len(t.rows),
                               "columns_added": [c for c in t.columns if had is not None and c not in had],
                               "columns_missing": sorted((had or set()) - set(t.columns))})
     gone = [p for p in before if p not in {t.part or t.name for t in extraction.tables}]
     if gone:
         out["warnings"].append(f"The earlier version also had the table {', '.join(sorted(gone))}")
-    values = sum(len(t.rows) * len(t.columns) for t in extraction.tables)
-    if values > MAX_VALUES:
-        return {**out, "note": f"This file holds {values:,} values, too many to try out here"}
+    if not small:
+        both = f" and the version it replaces holds {taken:,}" if taken else ""
+        return {**out, "note": f"This file holds {values:,} values{both}, too many to try out here"}
     fid = T.new_id("fil")
     with _taken_back(engine) as conn:
-        now = T.now()
+        now, tried = T.now(), conn.begin_nested()
         conn.execute(T.files.insert().values(
             id=fid, workspace_id=ws, filename=name, format=fmt, content_type="", size_bytes=len(data), declared_sha256=digest,
             sha256=digest, storage_key="", uploaded_by=user_id, supersedes=replaced.id if replaced else None, summary={},
@@ -255,7 +267,7 @@ def with_file(engine: Engine, ws: str, name: str, data: bytes, user_id: str, max
         after, links_after = _objects(conn, ids), _links(conn, ws)
         names = _touched_measures(conn, ws, {tid for tid, *_ in after.values()})
         new = {n: _value(conn, ws, n) for n in names[:MAX_MEASURES]}
-    with engine.connect() as conn:  # as it is, now that the try is taken back
+        tried.rollback()  # the same view of the data, without the file
         was, links_before = _objects(conn, ids), _links(conn, ws)
         old = {n: _value(conn, ws, n) for n in new}
     counts: dict[str, Counter] = defaultdict(Counter)

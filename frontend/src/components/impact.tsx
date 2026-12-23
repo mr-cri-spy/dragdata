@@ -63,7 +63,7 @@ function Changes({ d }: { d: FileImpact }) {
 interface UploadImpact {
   measured: boolean; note: string | null; filename: string; warnings: string[];
   replaces: { filename: string; created_at: string } | null;
-  tables: { name: string; type: string; rows: number; columns_added: string[]; columns_missing: string[] }[];
+  tables: { name: string; type: string | null; rows: number; columns_added: string[]; columns_missing: string[] }[];
   objects?: { type: string; new: number; changed: number; removed: number; unchanged: number }[];
   links_added?: number; links_removed?: number; measures?: Moved[]; measures_not_checked?: number;
 }
@@ -91,6 +91,7 @@ export function PreviewUpload({ file, onClose, onUpload }: { file: File; onClose
           : d.tables.length > 0 && <p className="small">No file here has this name, so it adds to what is there.</p>}
         {d.tables.map((t) => (t.columns_missing.length > 0 || t.columns_added.length > 0) && (
           <div key={t.name} className="note-box small">
+            {d.tables.length > 1 && <div><strong>{t.name}</strong></div>}
             {t.columns_missing.length > 0 && <div><strong>Columns that are gone:</strong> {t.columns_missing.join(", ")}</div>}
             {t.columns_added.length > 0 && <div><strong>New columns:</strong> {t.columns_added.join(", ")}</div>}
           </div>

@@ -84,6 +84,51 @@ def test_a_large_file_still_shows_its_columns(w, monkeypatch):
     assert seen["measured"] is False and "too many" in seen["note"] and seen["tables"][0]["columns_missing"] == ["status"]
 
 
+def test_a_large_earlier_version_counts_too(w, monkeypatch):
+    one = NEXT.split(b"\nO2")[0] + b"\n"  # one row, over a version with many more values
+    monkeypatch.setattr(impact, "MAX_VALUES", 6)
+    seen = _try(w, "orders.csv", one)
+    assert seen["measured"] is False and "the version it replaces holds" in seen["note"]
+    assert seen["tables"][0]["columns_missing"] == ["status"]
+    assert _try(w, "orders_new.csv", one)["measured"]
+
+
+def test_a_very_wide_file_is_not_profiled(w, monkeypatch):
+    monkeypatch.setattr(impact, "MAX_COLUMNS", 3)
+    monkeypatch.setattr(impact, "_profiles", lambda t: pytest.fail("profiled"))
+    seen = _try(w, "wide.csv", b"a,b,c,d\n")
+    assert seen["measured"] is False and "4 columns" in seen["note"] and seen["tables"] == []
+
+
+def test_what_others_change_meanwhile_is_not_counted(w, monkeypatch):
+    engine, real, calls = w.dg.rt.engine, impact._links, []
+    if engine.dialect.name != "postgresql":
+        pytest.skip("SQLite lets nobody else write during a preview")
+
+    def links(conn, ws):
+        calls.append(1)
+        if len(calls) == 2:  # the file has been tried, and the graph as it is comes next
+            with engine.begin() as other:
+                other.execute(T.links.update().where(T.links.c.workspace_id == ws).values(status="removed"))
+        return real(conn, ws)
+    expected = _try(w, "refunds.csv", b"refund_id,order_id,amount\nR1,O1,5\n")
+    monkeypatch.setattr(impact, "_links", links)
+    seen = _try(w, "refunds.csv", b"refund_id,order_id,amount\nR1,O1,5\n")
+    assert len(calls) == 2 and seen["links_added"] == expected["links_added"] == 1 and seen["links_removed"] == 0
+
+
+def test_a_property_hidden_during_the_preview_stops_the_answer(w, monkeypatch):
+    editor, real = w.dg.new_user("ed@example.com"), impact.with_file
+    w.call("POST", "members", {"email": "ed@example.com", "role": "editor"})
+
+    def with_file(*args):
+        seen = real(*args)
+        w.call("PUT", f"ontology/types/{w.types['Customer']['id']}/visibility", {"property": "city", "visible_to": "owner"})
+        return seen
+    monkeypatch.setattr(impact, "with_file", with_file)
+    _try(w, "customers.csv", CUSTOMERS.replace(b"Goa", b"Pune"), 403, client=editor)
+
+
 def test_who_may_preview(w):
     editor, viewer = w.dg.new_user("ed@example.com"), w.dg.new_user("vi@example.com")
     for email, role in (("ed@example.com", "editor"), ("vi@example.com", "viewer")):
