@@ -98,10 +98,8 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
     for r in rows:
         d = saved[r.name]
         got = of(d)
-        if d.over and d.over in saved:
-            got += [{"property": g["property"], "how": f"through {saved[d.over].title}"} 
-                    # the split of the metric above replaces its own
-                    for g in of(saved[d.over].model_copy(update={"group_by": d.group_by}))]
+        for part in M.parts_of(d, saved):
+            got += [{"property": g["property"], "how": f"through {part.title}"} for g in of(part)]
         by_measure[r.id], titles[r.id] = got, d.title
         yield {"kind": d.kind, "name": d.name, "title": d.title, "reads": got}
 
@@ -209,7 +207,8 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
         m.workspace_id == ws).order_by(m.kind, m.title)).scalars()]
     direct = {d.name for d in rows if shapes.get(d.object_type_id, {d.object_type_id}) & type_ids
               or any(c.link_type_id in links for c in d.conditions)}
-    return [d.name for d in rows if d.name in direct or d.over in direct]
+    saved = {d.name: d for d in rows}
+    return [d.name for d in rows if d.name in direct or any(p.name in direct for p in M.parts_of(d, saved))]
 
 
 def _value(conn: Connection, ws: str, name: str) -> dict:

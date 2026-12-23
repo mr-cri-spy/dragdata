@@ -63,7 +63,7 @@ def test_what_a_metric_may_be_divided_by(w):  # noqa: F811
     assert "itself divided" in _share(w, 422, name="again", over="share_open")["detail"]
     w.metric(name="open_ones", title="Open ones", aggregate="count", property=None)
     assert "cannot be divided too" in _share(w, 409, name="how_many", over="open_ones")["detail"]
-    assert "divided by this metric" in w.call("DELETE", "measures/how_many", status=409)["detail"]
+    assert "uses this metric" in w.call("DELETE", "measures/how_many", status=409)["detail"]
     customer = next(t for t in w.get("ontology")["object_types"] if t["name"] == "Customer")
     w.metric(name="customers", title="All customers", object_type_id=customer["id"], aggregate="count", property=None, conditions=[])
     assert "other objects" in _share(w, 422, over="customers", group_by="status")["detail"]

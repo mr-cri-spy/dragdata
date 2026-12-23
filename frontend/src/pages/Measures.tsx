@@ -12,8 +12,9 @@ import type { Interface } from "../components/interfaces";
 import type { ObjectType } from "./Ontology";
 
 interface Condition { property?: string | null; link_type_id?: string | null; op: string; value?: unknown; days_from_today?: number | null }
-interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; group_by?: string | null; over?: string | null; percent?: boolean; severity: "low" | "medium" | "high" }
-interface Result { divided?: number | string | null; over?: { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
+interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; group_by?: string | null; plus?: string[]; minus?: string[]; over?: string | null; percent?: boolean; severity: "low" | "medium" | "high" }
+interface Part { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }
+interface Result { divided?: number | string | null; over?: Part; own?: number | string | null; parts?: (Part & { role: "plus" | "minus" })[]; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
 interface Measure extends Definition { id: string; object_type: string | null; version: number; result: Result | null; problem: string | null }
 interface Suggestion { definition: Definition; object_type: string; why: string; result: Result }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
@@ -21,7 +22,7 @@ interface LinkType { id: string; name: string; source_type_id: string; target_ty
 const LEFT_OUT: Record<string, string> = { no_value: "with no value", not_a_number: "not a number", referenced_only: "only mentioned by other records" };
 const number = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
 const amount = (v: unknown, percent?: boolean) => (percent && v !== null && Number.isFinite(Number(v)) ? `${(Number(v) * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : number(v));
-const leftOut = (r: Pick<Result, "left_out">) => Object.entries(r.left_out).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? k}`).join(", ");
+const leftOut = (r: Pick<Part, "left_out">) => Object.entries(r.left_out).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? k}`).join(", ");
 const TONE = { low: "", medium: "warn", high: "bad" } as const;
 
 function Bars({ groups, hidden, percent }: { groups: NonNullable<Result["groups"]>; hidden: number; percent?: boolean }) {
@@ -40,10 +41,16 @@ function Bars({ groups, hidden, percent }: { groups: NonNullable<Result["groups"
   );
 }
 
-const fresh = (m: Measure) => `${m.version}:${m.result?.value}:${m.result?.objects_used}:${m.result?.over?.value}`;
+const fresh = (m: Measure) => `${m.version}:${m.result?.value}:${m.result?.objects_used}:${[m.result?.over, ...(m.result?.parts ?? [])].map((p) => p?.value).join()}`;
 const RANGES: [number, string][] = [[30, "30 days"], [90, "90 days"], [365, "1 year"]];
 
-const Parts = ({ r }: { r: Result }) => <p className="small muted">{number(r.divided)} divided by {number(r.over?.value)} ({r.over?.title})</p>;
+/** How the value was worked out, with every part's own number. */
+const Parts = ({ r }: { r: Result }) => !r.over && !r.parts ? null : (
+  <p className="small muted" data-testid="parts">
+    {number(r.parts ? r.own : r.divided)}{r.parts?.map((p) => ` ${p.role === "minus" ? "−" : "+"} ${p.value === null ? "nothing" : number(p.value)} (${p.title})`)}
+    {r.over && `${r.parts ? ", all" : ""} divided by ${number(r.over.value)} (${r.over.title})`}
+  </p>
+);
 
 function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Measure; day: string | null; days: number; onClose: () => void }) {
   const [day, setDay] = useState(first);
@@ -55,7 +62,7 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
         <Async state={state}>{(m) => m.result ? (
           <div className="stack tight" data-testid="behind">
             <div className="row wrap"><h3>{day ? `As known at the end of ${dayName(day)}` : "Now"}: {amount(m.result.value, m.percent)}</h3>{day && <button className="btn sm" onClick={() => setDay(null)}>Back to now</button>}</div>
-            {m.result.over && <Parts r={m.result} />}
+            <Parts r={m.result} />
             <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}</p>
             <div style={{ maxHeight: 320, overflow: "auto" }}><table className="data"><tbody>
               {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num">{number(o.value)}</td>}</tr>)}
@@ -76,6 +83,7 @@ type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[] 
 function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; types: About[]; links: LinkType[]; metrics: Measure[]; onDone: () => void; onClose: () => void }) {
   const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", property: "", groupBy: "", over: "", percent: true, severity: "medium" });
   const [rows, setRows] = useState<Row[]>([]);
+  const [terms, setTerms] = useState<{ role: "plus" | "minus"; name: string }[]>([]);
   const { run, busy } = useAction();
   const type = types.find((t) => t.id === f.typeId);
   const props = type?.properties ?? [];
@@ -89,7 +97,7 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
   const ready = name.length >= 2 && f.title.length >= 3 && f.typeId && (isRule ? filled.length > 0 : f.aggregate === "count" || f.property);
   const save = () => run(() => put(`/workspaces/${ws}/measures`, {
     kind: f.kind, name, title: f.title, object_type_id: f.typeId, severity: f.severity,
-    ...(isRule ? {} : { aggregate: f.aggregate, property: f.aggregate === "count" ? null : f.property, group_by: f.groupBy || null, over: f.over || null, percent: !!f.over && f.percent }),
+    ...(isRule ? {} : { aggregate: f.aggregate, property: f.aggregate === "count" ? null : f.property, group_by: f.groupBy || null, plus: terms.filter((t) => t.name && t.role === "plus").map((t) => t.name), minus: terms.filter((t) => t.name && t.role === "minus").map((t) => t.name), over: f.over || null, percent: !!f.over && f.percent }),
     conditions: filled.map((r) => ({
       ...(r.subject.startsWith("link:") ? { link_type_id: r.subject.slice(5) } : { property: r.subject }), op: r.op,
       ...(r.op.startsWith("is_") ? {} : r.today ? { days_from_today: Number(r.value) || 0 } : { value: r.value }),
@@ -99,14 +107,24 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
     <Modal title="New metric or rule" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !ready} onClick={save}>Save</button></>}>
       <Field label="What do you want?"><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as "metric" | "rule" })}><option value="metric">A number to watch</option><option value="rule">A list of things that need attention</option></select></Field>
       <Field label="Title"><input className="input" placeholder={isRule ? "Overdue invoices" : "Total open amount"} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
-      <Field label="About which objects?"><select className="input" value={f.typeId} onChange={(e) => { setF({ ...f, typeId: e.target.value, property: "", groupBy: "", over: "" }); setRows([]); }}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+      <Field label="About which objects?"><select className="input" value={f.typeId} onChange={(e) => { setF({ ...f, typeId: e.target.value, property: "", groupBy: "", over: "" }); setRows([]); setTerms([]); }}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
       {!isRule && <div className="row wrap">
         <Field label="Calculation"><select className="input" value={f.aggregate} onChange={(e) => setF({ ...f, aggregate: e.target.value })}>{AGG.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
         {f.aggregate !== "count" && <Field label="Of this property"><select className="input" value={f.property} onChange={(e) => setF({ ...f, property: e.target.value })}><option value="">Choose…</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>}
-        <Field label="Split by (optional)"><select className="input" value={f.groupBy} onChange={(e) => setF({ ...f, groupBy: e.target.value, over: "" })}><option value="">Do not split</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>
+        <Field label="Split by (optional)"><select className="input" value={f.groupBy} onChange={(e) => { setF({ ...f, groupBy: e.target.value, over: "" }); setTerms([]); }}><option value="">Do not split</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>
+      </div>}
+      {!isRule && bases.length > 0 && <div className="field stack tight"><span>Add or take away other metrics (optional)</span>
+        {terms.map((t, i) => (
+          <div key={i} className="row wrap">
+            <select className="input" style={{ width: 120 }} aria-label="Add or take away" value={t.role} onChange={(e) => setTerms(terms.map((x, j) => (j === i ? { ...x, role: e.target.value as "plus" | "minus" } : x)))}><option value="plus">Add</option><option value="minus">Take away</option></select>
+            <select className="input" style={{ width: 220 }} aria-label="Metric" value={t.name} onChange={(e) => setTerms(terms.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}><option value="">Choose…</option>{bases.filter((m) => m.name === t.name || !terms.some((x) => x.name === m.name)).map((m) => <option key={m.name} value={m.name}>{m.title}</option>)}</select>
+            <button type="button" className="btn sm ghost icon" aria-label="Remove this metric" onClick={() => setTerms(terms.filter((_, j) => j !== i))}><Trash2 size={13} /></button>
+          </div>
+        ))}
+        {terms.length < Math.min(5, bases.length) && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setTerms([...terms, { role: "minus", name: "" }])}><Plus size={13} /> Add a metric</button>}
       </div>}
       {!isRule && bases.length > 0 && <div className="row wrap">
-        <Field label="Divide by another metric (optional)"><select className="input" value={f.over} onChange={(e) => setF({ ...f, over: e.target.value })}><option value="">Do not divide</option>{bases.map((m) => <option key={m.name} value={m.name}>{m.title}</option>)}</select></Field>
+        <Field label={terms.length ? "Then divide by a metric (optional)" : "Divide by another metric (optional)"}><select className="input" value={f.over} onChange={(e) => setF({ ...f, over: e.target.value })}><option value="">Do not divide</option>{bases.map((m) => <option key={m.name} value={m.name}>{m.title}</option>)}</select></Field>
         {f.over && <label className="check small"><input type="checkbox" checked={f.percent} onChange={(e) => setF({ ...f, percent: e.target.checked })} /> Show as a percentage</label>}
       </div>}
       {isRule && <Field label="How serious is it?"><select className="input" value={f.severity} onChange={(e) => setF({ ...f, severity: e.target.value })}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></Field>}
@@ -166,10 +184,10 @@ export function Measures() {
                   <div className="panel-body stack tight">
                     {m.result ? <>
                       <div style={{ fontSize: 28, fontWeight: 600 }}>{amount(m.result.value, m.percent)}</div>
-                      {m.result.over && <Parts r={m.result} />}
+                      <Parts r={m.result} />
                       <Trend ws={ws} name={m.name} title={m.title} days={days} fresh={fresh(m)} percent={m.percent} onPick={(day) => setBehind({ m, day })} />
                       <div className="row wrap small"><button className="btn sm" onClick={() => setBehind({ m, day: null })}>From {m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}</button><TypeChip name={m.object_type} /></div>
-                      {m.result.over && leftOut(m.result.over) && <p className="xs muted">Left out of {m.result.over.title}: {leftOut(m.result.over)}</p>}
+                      {[...(m.result.parts ?? []), ...(m.result.over ? [m.result.over] : [])].filter(leftOut).map((p) => <p key={p.name} className="xs muted">Left out of {p.title}: {leftOut(p)}</p>)}
                       {leftOut(m.result) && <p className="xs muted">Left out: {leftOut(m.result)}</p>}
                       {m.result.warning && <p className="small" style={{ color: "var(--warn)" }}>{m.result.warning}.</p>}
                       {m.result.groups && m.result.groups.length > 0 && <Bars groups={m.result.groups} hidden={m.result.groups_hidden ?? 0} percent={m.percent} />}
