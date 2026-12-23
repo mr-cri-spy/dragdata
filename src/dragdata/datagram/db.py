@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 metadata = sa.MetaData()
 
 
@@ -358,6 +358,13 @@ measures = sa.Table(
     sa.Column("created_by", sa.String(40)),
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "name", name="uq_measure_name"))
+
+# The metrics and rules a limited member gets, worked out over the objects they see.
+member_measures = sa.Table(
+    "member_measures", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("measure_id", sa.String(40), sa.ForeignKey("measures.id", ondelete="CASCADE"), primary_key=True))
 
 # A rule that asks for an action on each object that starts to match it.
 automations = sa.Table(

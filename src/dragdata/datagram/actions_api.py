@@ -20,6 +20,7 @@ from . import sources as S
 from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
 from .pipeline import jsonable
+from .row_limits import Rows
 from .runtime import Runtime
 from .visibility import HIDDEN, View, guard
 
@@ -158,8 +159,9 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/measures")
     def measures(ws: str, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
-            return {"items": jsonable(M.list_measures(conn, ws, view))}
+            role = require_role(conn, ws, user, "viewer")
+            view, rows = View.load(conn, ws, role), Rows.load(conn, ws, user["id"], role)
+            return {"items": jsonable(M.for_member(conn, ws, user["id"], view, rows) if rows.limited else M.list_measures(conn, ws, view))}
 
     # ---------------------------------------------------------------- interfaces
     @router.get("/workspaces/{ws}/ontology/interfaces/suggestion")

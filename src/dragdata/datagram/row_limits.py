@@ -22,7 +22,7 @@ OBJ = T.objects.c
 L = T.member_limits.c
 
 _WS = "/api/dg/workspaces/{ws}"
-OPEN = {("GET", _WS + p) for p in ("", "/objects", "/objects/{oid}", "/objects/{oid}/timeline")}
+OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline")}
 
 
 class Rows:

@@ -23,8 +23,8 @@ class Limited(Seeded):
         self.member_client = self.member("sales@example.com", role)
         self.uid = next(m["id"] for m in self.get("members")["items"] if m["email"] == "sales@example.com")
 
-    def see(self, sees, status=200, client=None, uid=None):
-        return self.call("PUT", f"members/{uid or self.uid}/limit", {"sees": sees}, status, client)
+    def see(self, sees, status=200, client=None, uid=None, measures=()):
+        return self.call("PUT", f"members/{uid or self.uid}/limit", {"sees": sees, "measures": list(measures)}, status, client)
 
     def titles(self, path="objects?size=200"):
         return {o["title"] for o in self.get(path, self.member_client)["items"]}
@@ -43,7 +43,7 @@ def test_no_route_shows_an_object_that_is_not_theirs(dg, role):
     assert [u for u, (_, text) in seen.items() if any(x in text for x in SECRETS)] == []
     assert any(any(x in text for x in SECRETS) for _, text in s.everything(s.c).values())
     answered = {u.split(s.ws, 1)[1].split("/")[1].split("?")[0] if "/" in u.split(s.ws, 1)[1] else "" for u, (code, _) in seen.items() if code == 200}
-    assert answered == {"", "objects"}
+    assert answered == {"", "objects", "measures"} and s.get("measures", s.member_client)["items"] == []
     assert s.titles() == {"Asha Traders", "Asha Trader"}
 
 
@@ -163,3 +163,93 @@ def test_a_hidden_property_stays_hidden(s):
     s.limit("phone", "editor")
     d = s.get(f"objects/{s.ids['C1']}", s.member_client)
     assert "phone" not in d["object"]["properties"] and d["object"]["hidden_properties"] == ["phone"]
+
+
+# ---------------------------------------------------------------- metrics
+def _measure(s, name, **body):
+    s.call("PUT", "measures", {"kind": "metric", "name": name, "title": name.replace("_", " ").capitalize(),
+                               "object_type_id": s.type_id, **body})
+
+
+def test_a_number_covers_only_their_objects(s):
+    _measure(s, "customers")
+    _measure(s, "by_city", group_by="city")
+    _measure(s, "limits", aggregate="sum", property="creditLimit")
+    _measure(s, "limit_each", aggregate="sum", property="creditLimit", over="customers")
+    _measure(s, "bharat", conditions=[{"property": "name", "op": "eq", "value": "Bharat Foods"}])
+    _measure(s, "orders", object_type_id=s.order)
+    s.call("PUT", "measures", {"kind": "rule", "name": "big", "title": "Big limits", "object_type_id": s.type_id,
+                               "conditions": [{"property": "creditLimit", "op": "gt", "value": 5}]})
+    s.see([s.pune], measures=["customers", "by_city", "limits", "limit_each", "big", "orders"])
+    raw = s.member_client.get(f"/api/dg/workspaces/{s.ws}/measures")
+    assert not any(x in raw.text for x in SECRETS) and "Delhi" not in raw.text
+    got = {m["name"]: m for m in raw.json()["items"]}
+    mine = sum(s.props(k)["creditLimit"] for k in ("C1", "C2"))
+    assert set(got) == {"customers", "by_city", "limits", "limit_each", "big", "orders"}
+    assert got["customers"]["result"]["value"] == 2 and got["orders"]["result"]["value"] == 0
+    assert got["by_city"]["result"]["groups"] == [{"group": "Pune", "value": 2, "objects": 2}]
+    assert got["limits"]["result"]["value"] == mine and got["limit_each"]["result"]["value"] == mine / 2
+    assert {o["title"] for o in got["big"]["result"]["objects"]} == {"Asha Traders", "Asha Trader"}
+    assert "conditions" not in got["big"]
+    assert next(m for m in s.get("measures")["items"] if m["name"] == "customers")["result"]["value"] == 3  # the owner's
+
+
+def test_a_metric_that_counts_links_is_not_given(s):
+    link = next(x["id"] for x in s.get("ontology")["link_types"] if s.type_id in (x["source_type_id"], x["target_type_id"]))
+    _measure(s, "ordered")
+    s.see([s.pune], measures=["ordered"])
+    _measure(s, "ordered", conditions=[{"link_type_id": link, "op": "is_set"}])
+    m = s.get("measures", s.member_client)["items"][0]
+    assert m["result"] is None and "cannot be worked out" in m["problem"]
+    _measure(s, "share", over="ordered")
+    for name in ("ordered", "share", "nope"):
+        s.see([s.pune], 422, measures=[name])
+
+
+def test_a_metric_on_a_hidden_property_says_nothing(s):
+    s.see([s.pune], measures=["top_limit"])
+    assert s.get("measures", s.member_client)["items"][0]["result"]["value"]
+    s.limit("creditLimit", "editor")
+    m = s.get("measures", s.member_client)["items"][0]
+    assert m["result"] is None and "creditLimit" not in m["problem"]
+
+
+def test_given_metrics_go_with_the_metric_and_the_limit(s):
+    _measure(s, "customers")
+    s.see([s.pune], measures=["customers", "top_limit"])
+    assert next(m for m in s.get("members")["items"] if m["id"] == s.uid)["measures"] == ["customers", "top_limit"]
+    s.call("DELETE", "measures/customers")
+    assert [m["name"] for m in s.get("measures", s.member_client)["items"]] == ["top_limit"]
+    s.see(None)
+    s.see([s.pune])
+    assert s.get("measures", s.member_client)["items"] == []
+
+
+def test_a_warning_names_no_hidden_currency_and_no_other_metric(s):
+    s.dg.upload(s.ws, [("bills.csv", b"bill_id,amount,fee,currency\nB1,10,1,INR\nB2,20,2,USD\n")])
+    bill = next(t["id"] for t in s.get("ontology")["object_types"] if t["name"] == "Bill")
+    _measure(s, "secret_fees", object_type_id=bill, aggregate="sum", property="fee")
+    _measure(s, "billed", object_type_id=bill, aggregate="sum", property="amount")
+    _measure(s, "counted", object_type_id=bill)
+    for name, uses in (("per_fee", {"over": "secret_fees"}), ("plus_fee", {"plus": ["secret_fees"]})):
+        _measure(s, name, object_type_id=bill, **uses)
+    s.see([{"object_type_id": bill, "property": None, "values": []}], measures=["billed", "per_fee", "plus_fee"])
+
+    def warnings(client):
+        return {m["name"]: m["result"]["warning"] for m in s.get("measures", client)["items"] if m["result"]}
+    mixed = "This mixes amounts in INR, USD. Group by currency, or filter to one"
+    assert warnings(s.member_client) == {"billed": mixed, "per_fee": mixed, "plus_fee": mixed}
+    assert warnings(s.c)["per_fee"] == "Secret fees: " + mixed
+    viewer = s.member("viewer2@example.com", "viewer")
+    s.call("PUT", f"ontology/types/{bill}/visibility", {"property": "currency", "visible_to": "owner"})
+    raw = "".join(c.get(f"/api/dg/workspaces/{s.ws}/{p}").text for c in (s.member_client, viewer) for p in ("measures", "measures/suggestions", "measures/billed/history"))
+    assert "INR" not in raw and "USD" not in raw
+    assert warnings(s.member_client)["billed"] == "This mixes amounts in more than one currency" == warnings(viewer)["billed"]
+    assert warnings(s.c)["billed"] == mixed
+
+
+def test_the_owner_is_told_which_metrics_count_links(s):
+    link = next(x["id"] for x in s.get("ontology")["link_types"] if s.type_id in (x["source_type_id"], x["target_type_id"]))
+    _measure(s, "ordered", conditions=[{"link_type_id": link, "op": "is_set"}])
+    _measure(s, "share", over="ordered")
+    assert {m["name"]: m["counts_links"] for m in s.get("measures")["items"]} == {"ordered": True, "share": True, "top_limit": False}
