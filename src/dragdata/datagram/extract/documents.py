@@ -108,50 +108,76 @@ def _is_table(rows: list[list[str | None]]) -> bool:
     return len(rows[0]) > 2 and sum(c is not None for r in rows[1:] for c in r) * 2 >= len(rows[0]) * (len(rows) - 1)
 
 
+class _PdfTables:
+    """The tables found so far. One that goes on over several pages is one table, with or without its names repeated."""
+
+    def __init__(self) -> None:
+        self.found: list[tuple[Table, list, int, list[int]]] = []  # with its names as written, its last page, and its edges
+
+    def add(self, number: int, at: int, grid) -> bool:
+        """Whether a grid on page ``number`` is a table, or the rest of the last one."""
+        rows = [(n, [_in_one_line(c) for c in r]) for n, r in enumerate(grid.rows, start=1)]
+        rows = [(n, r) for n, r in rows if any(r)]
+        if not rows:
+            return False
+        last = self.found[-1] if self.found else None
+        first = rows[0][1]
+        if last and last[2] == number - 1 and len(last[1]) == len(first) and (
+                first == last[1] or (len(grid.edges) == len(last[3]) and not (_names(first) and all(first))
+                                     and all(abs(a - b) <= 3 for a, b in zip(grid.edges, last[3])))):
+            table, names = last[0], last[1]
+            rows = rows[1:] if first == names else rows
+            if rows and table.rows and rows[0][1][0] is None and _names(rows[0][1]):  # the rest of a row cut in two
+                for name, more in zip(table.columns, rows.pop(0)[1]):
+                    table.rows[-1][name] = " ".join(x for x in (table.rows[-1][name], more) if x) or None
+            self.found[-1] = (table, names, number, last[3])
+        else:
+            h = _header_index([tuple(r) for _, r in rows])
+            rows = rows[h:]
+            if not _is_table([r for _, r in rows]):
+                return False
+            names = rows[0][1]
+            table = Table(name="", part="", columns=unique_headers(names), rows=[], locations=[])
+            self.found.append((table, names, number, grid.edges))
+            rows = rows[1:]
+        table.rows += [dict(zip(table.columns, r)) for _, r in rows]
+        table.locations += [{"page": number, "table": at, "row": n} for n, _ in rows]
+        return True
+
+
 def _pdf_tables(data: bytes, stem: str, max_rows: int, out: Extraction) -> None:
-    """Tables drawn with lines. One that goes on over several pages is one table, with or without its names repeated."""
+    """Tables drawn with lines, and on a page without any, tables whose values are lined up under their names."""
+    from .pdf_columns import columns
     from .pdf_grids import grids, pages
 
     began = time.monotonic()
-    found: list[tuple[Table, list, int, list[int]]] = []  # with its names as written, the page it ends on, and its edges
+    tables = _PdfTables()
     skipped = 0
-    for number, layout in enumerate(pages(data), start=1):
-        if time.monotonic() - began > MAX_TABLE_SECONDS or sum(len(t.rows) for t, *_ in found) > max_rows:
+    doubtful: list[int] = []
+    lined_up: Table | None = None  # the last table without lines
+    for number, read in enumerate(pages(data), start=1):
+        if time.monotonic() - began > MAX_TABLE_SECONDS or sum(len(t.rows) for t, *_ in tables.found) > max_rows:
             out.warnings.append(f"Tables were read up to page {number - 1} only. Later pages were read as text")
             break
         try:
-            for at, grid in enumerate(grids(layout()), start=1):
-                rows = [(n, [_in_one_line(c) for c in r]) for n, r in enumerate(grid.rows, start=1)]
-                rows = [(n, r) for n, r in rows if any(r)]
-                if not rows:
-                    continue
-                last = found[-1] if found else None
-                first = rows[0][1]
-                if last and last[2] == number - 1 and len(last[1]) == len(first) and (
-                        first == last[1] or (len(grid.edges) == len(last[3]) and not (_names(first) and all(first))
-                                             and all(abs(a - b) <= 3 for a, b in zip(grid.edges, last[3])))):
-                    table, names = last[0], last[1]
-                    rows = rows[1:] if first == names else rows
-                    if rows and table.rows and rows[0][1][0] is None and _names(rows[0][1]):  # the rest of a row cut in two
-                        for name, more in zip(table.columns, rows.pop(0)[1]):
-                            table.rows[-1][name] = " ".join(x for x in (table.rows[-1][name], more) if x) or None
-                    found[-1] = (table, names, number, last[3])
-                else:
-                    h = _header_index([tuple(r) for _, r in rows])
-                    rows = rows[h:]
-                    if not _is_table([r for _, r in rows]):
-                        continue
-                    names = rows[0][1]
-                    table = Table(name="", part="", columns=unique_headers(names), rows=[], locations=[])
-                    found.append((table, names, number, grid.edges))
-                    rows = rows[1:]
-                table.rows += [dict(zip(table.columns, r)) for _, r in rows]
-                table.locations += [{"page": number, "table": at, "row": n} for n, _ in rows]
+            layout = read()
+            if any([tables.add(number, at, grid) for at, grid in enumerate(grids(layout), start=1)]):
+                continue
+            last = tables.found[-1] if tables.found else None
+            goes_on = last if last and last[0] is lined_up and last[2] == number - 1 else None
+            there = columns(layout, goes_on[3], goes_on[1]) if goes_on else columns(layout)
+            if there.doubtful:
+                doubtful.append(number)
+            if any([tables.add(number, at, grid) for at, grid in enumerate(there.grids, start=1)]):
+                lined_up = tables.found[-1][0]
         except Exception:  # a drawing with too many lines, or a damaged page. It still has its text
             skipped += 1
     if skipped:
         out.warnings.append(f"Tables could not be read on {skipped} page(s)")
-    for i, (table, *_) in enumerate(found, start=1):
+    if doubtful:
+        out.warnings.append("What looks like a table without lines was read as text only, since its columns are not clear: page "
+                            + ", ".join(map(str, doubtful[:30])))
+    for i, (table, *_) in enumerate(tables.found, start=1):
         table.name, table.part = f"{stem} / table {i}", f"table {i}"
         out.tables.append(leave_out_totals(table))
 

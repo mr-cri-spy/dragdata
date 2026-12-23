@@ -143,7 +143,7 @@ viewers, sending is refused, because the message would reveal it.
 - Audit entries and case-event notes for transitions.
 - A dedicated CashFlow Intelligence UI with exposure metrics, priority breakdown, source evidence and reviewer actions.
 - A canonical JSON import endpoint and advanced JSON import control for pre-mapped records.
-- A guided CSV/TSV/XLSX/XLSM/XLS/PDF import wizard (a PDF needs a table drawn with lines) that previews the file, supports multi-sheet workbooks, suggests column mappings, validates required fields and duplicate row IDs, and shows a sample before import.
+- A guided CSV/TSV/XLSX/XLSM/XLS/PDF import wizard (a PDF needs a table drawn with lines, or values lined up under their names) that previews the file, supports multi-sheet workbooks, suggests column mappings, validates required fields and duplicate row IDs, and shows a sample before import.
 - A read-only TallyPrime XML voucher-export path for sales orders, sales invoices and receipt vouchers. The export is parsed locally by DataGram's upload endpoint, then follows the same review-and-confirm import workflow; receipt allocations are split into invoice-level payment records when Tally includes bill allocations.
 - A bounded tabular preview (up to 5,000 rows per selected table) using DataGram's existing hardened extractors; source file and sheet/row location are retained on imported records.
 - A synthetic Indian B2B demo scenario so the workflow can be explored without uploading real customer or bank data.

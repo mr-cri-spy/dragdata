@@ -8,7 +8,7 @@ from .test_written_values import invoice, total, w  # noqa: F401
 PAGE = "\f"
 
 
-def pdf(*parts, width=90, height=20, repeat=False) -> bytes:
+def pdf(*parts, width=90, height=20, repeat=False, ruled=True) -> bytes:
     """A PDF with texts, and lists of rows as ruled tables. The common makers of PDF files need an image library."""
     pages, y = [[]], 800
 
@@ -34,7 +34,8 @@ def pdf(*parts, width=90, height=20, repeat=False) -> bytes:
                         rows.insert(0, row)
                         row, deep = part[0], height
                 for i, cell in enumerate(row):
-                    pages[-1].append(f"{40 + i * width} {y - deep} {width} {deep} re S")
+                    if ruled:
+                        pages[-1].append(f"{40 + i * width} {y - deep} {width} {deep} re S")
                     for n, line in enumerate(cell.split("\n")):
                         write(43 + i * width, y - 12 - 10 * n, line)
                 y -= deep
@@ -140,3 +141,33 @@ def test_a_row_cut_in_two_by_the_end_of_a_page_is_one_row():
 def test_text_wider_than_its_cell_does_not_run_into_the_next():
     t, = tables([["Invoice", "Customer", "Amount"], ["INV-1", "Asha Traders and Sons, Pune", "46023.50"], ["INV-2", "Ravi", "20"]], width=60)
     assert t.rows[0] == {"Invoice": "INV-1", "Customer": "Asha Traders and Sons, Pune", "Amount": "46023.50"}
+
+
+def test_a_statement_without_lines_over_several_pages():
+    rows = [["Date", "Narration", "Withdrawal", "Balance"]] + [
+        [f"{1 + i % 28:02}/04/2026", f"Paid to\nshop {i}" if i % 3 else f"Fee {i}", "" if i % 2 else "10.00", f"{i},000.00 Cr"]
+        for i in range(1, 91)]
+    for repeat in (False, True):
+        t, = tables("State Bank, Pune", "Name: Asha Traders", rows, "This needs no signature", repeat=repeat, ruled=False)
+        assert [list(r.values()) for r in t.rows] == [[c.replace("\n", " ") or None for c in r] for r in rows[1:]]
+        assert t.locations[0]["page"] == 1 and t.locations[-1]["page"] > 2
+
+
+def test_text_that_only_looks_lined_up_is_not_a_table():
+    letter = ["Dear Asha,", "your order of 3 April 2026 has 2 parts. We sent", "the first on 5 April and ask for 500.00 by May."]
+    assert tables(*letter, [["Date", "03/04/2026", "No.", "7"], ["Place", "Pune", "Page", "1"]], ruled=False) == []
+    assert tables([["Name", "City", "Phone"], ["Asha", "Pune", "on request"], ["Ravi", "Delhi", "none"]], ruled=False) == []
+
+
+def test_columns_that_are_not_clear_are_reported_and_not_guessed():
+    page = pdf([["Date", "Entry", "Out", "In"], ["03/04/2026", "Paid", "1,25,00,000.00", "25,000.00"],
+                ["04/04/2026", "Paid", "1,25,00,000.00", "25,000.00"], ["05/04/2026", "Paid", "5.00", "2.00"]], width=60, ruled=False)
+    found = extract("pdf", page, "bank.pdf", max_rows=100)
+    assert found.tables == [] and "its columns are not clear: page 1" in found.warnings[0]
+
+
+def test_a_row_without_lines_cut_in_two_by_the_end_of_a_page():
+    head = [["Date", "Narration", "Amount"], ["03/04/2026", "Paid to shop", "500.00"], ["04/04/2026", "Paid to shop", "600.00"]]
+    t, = tables(head, PAGE, [["", "number 7 in Pune", ""], ["05/04/2026", "Cash", "70.00"]], ruled=False)
+    assert [list(r.values()) for r in t.rows] == [["03/04/2026", "Paid to shop", "500.00"],
+                                                  ["04/04/2026", "Paid to shop number 7 in Pune", "600.00"], ["05/04/2026", "Cash", "70.00"]]
