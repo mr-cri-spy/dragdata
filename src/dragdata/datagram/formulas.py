@@ -139,6 +139,10 @@ def _concat(args: list[Expr]) -> Expr:
     return Expr(TEXT, lambda env: "".join("" if (v := a.run(env)) is None else say(v) for a in args)[:1000] or None)
 
 
+def _nth(parts: list[str], n: Decimal) -> str | None:
+    return parts[int(n) - 1].strip() or None if 1 <= n <= len(parts) else None
+
+
 def _is_empty(args: list[Expr]) -> Expr:
     _need("is_empty", args, "")
     return Expr(YESNO, lambda env: args[0].run(env) is None)
@@ -167,6 +171,12 @@ FUNCTIONS: dict[str, tuple[Callable[[list[Expr]], Expr], str, str]] = {
     "upper": (_simple("upper", TEXT, str.upper, TEXT), "upper(text)", "Capital letters"),
     "contains": (_simple("contains", YESNO, lambda a, b: b.casefold() in a.casefold(), TEXT, TEXT),
                  "contains(text, part)", "Whether a text has another in it"),
+    "trim": (_simple("trim", TEXT, lambda a: " ".join(a.split()) or None, TEXT), "trim(text)", "Without spaces at the ends or twice in a row"),
+    "replace": (_simple("replace", TEXT, lambda a, old, new: (a.replace(old, new) if old else a)[:1000] or None, TEXT, TEXT, TEXT),
+                "replace(text, old, new)", "Another text in place of a part"),
+    "part": (_simple("part", TEXT, lambda a, by, n: _nth(a.split(by) if by else [a], n), TEXT, TEXT, NUMBER),
+             "part(text, separator, place)", "One part, as in part(\"Pune, India\", \",\", 1)"),
+    "number": (_simple("number", NUMBER, lambda a: _number(a), TEXT), "number(text)", "A text such as 1,250 as a number"),
 }
 
 
@@ -182,6 +192,7 @@ class _Parser:
     def __init__(self, text: str, kinds: dict[str, str]):
         if len(text) > MAX_LENGTH:
             raise FormulaError(f"A formula can have {MAX_LENGTH} characters")
+        self.functions = FUNCTIONS
         self.kinds, self.inputs, self.tokens, self.at, self.depth = kinds, set[str](), list(tokens(text)), 0, 0
 
     def peek(self, *ops: str) -> str | None:
@@ -319,7 +330,7 @@ class _Parser:
         raise FormulaError(f"Something is missing before {value!r}")
 
     def call(self, name: str) -> Expr:
-        found = FUNCTIONS.get(name.lower())
+        found = self.functions.get(name.lower())
         if found is None:
             raise FormulaError(f"There is no function {name!r}. You can use {', '.join(FUNCTIONS)}")
         args: list[Expr] = []

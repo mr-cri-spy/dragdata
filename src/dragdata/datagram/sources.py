@@ -6,6 +6,7 @@
   is no place to type SQL.
 * **A bad pull does not replace good data.** An empty result, a missing column, or less than half the rows of
   the last pull is held until an owner says to load it.
+* **Cleaned on the way in, and only what changed is read,** if an owner says so: see ``source_reading``.
 * **Public internet only**, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
   every redirect. Passwords and tokens are stored encrypted and never returned.
 """
@@ -159,7 +160,7 @@ def _reading(c: Postgres, password: str) -> Iterator[psycopg.Connection]:
             s.shutdown(socket.SHUT_RDWR)
     try:
         with _deadline(cut):
-            conn.read_only = True
+            conn.read_only, conn.isolation_level = True, psycopg.IsolationLevel.REPEATABLE_READ  # one moment for all queries
             for setting, value in (("statement_timeout", f"{MAX_SECONDS}s"), ("timezone", "UTC"), ("datestyle", "ISO")):
                 conn.execute("SELECT set_config(%s, %s, true)", (setting, value))
             yield conn
@@ -184,37 +185,48 @@ def tables(c: Postgres, password: str) -> list[dict]:
     return [{"schema": s, "table": t} for s, t in rows]
 
 
-def read_postgres(c: Postgres, password: str, max_rows: int, max_bytes: int, sample: int = 0) -> tuple[list[str], list[list[str]]]:
+def columns_of(conn: psycopg.Connection, c: Postgres) -> tuple[list[str], dict[str, int]]:
+    """The columns to read, and the type of every column of the table."""
     if not c.table:
         raise SourceError("Choose a table or view")
     source = sql.Identifier(c.db_schema, c.table)
+    types = {d.name: d.type_code for d in conn.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(source)).description or []}
+    if missing := [n for n in c.columns if n not in types]:
+        raise SourceError(f"{c.table} has no column {missing[0]!r}")
+    names = [n for n in types if n in c.columns] if c.columns else list(types)
+    if not names:
+        raise SourceError(f"{c.table} has no columns")
+    return names, types
+
+
+def rows_of(conn: psycopg.Connection, c: Postgres, names: list[str], max_rows: int, max_bytes: int, sample: int = 0,
+            where: sql.Composable = sql.SQL("")) -> list[list[str]]:
+    # As text, cut just past the limit: a huge value is noticed without being fetched whole.
+    fields = sql.SQL(", ").join(sql.SQL("left({}::text, {})").format(sql.Identifier(n), MAX_CELL + 1) for n in names)
+    query = sql.SQL("SELECT {} FROM {} {} LIMIT {}").format(fields, sql.Identifier(c.db_schema, c.table), where, sample or max_rows + 1)
+    rows: list[list[str]] = []
+    size = 0
+    with conn.cursor(name="datagram_pull") as cur:
+        cur.itersize = 500
+        cur.execute(query)  # without values apart: a column may be called "GST %", which would then be taken for one
+        for row in cur:
+            cells = ["" if v is None else v for v in row]
+            for n, v in zip(names, cells):
+                if len(v) > MAX_CELL:
+                    raise SourceError(f"{n} holds a value longer than {MAX_CELL:,} characters. Leave that column out")
+                size += len(v.encode()) + 1
+            if len(rows) >= max_rows:
+                raise SourceError(f"{c.table} has more than {max_rows:,} rows. Pull a view that returns fewer")
+            if size > max_bytes:
+                raise SourceError(f"{c.table} is larger than {max_bytes // (1024 * 1024)} MB. Pull a view that returns less")
+            rows.append(cells)
+    return rows
+
+
+def read_postgres(c: Postgres, password: str, max_rows: int, max_bytes: int, sample: int = 0) -> tuple[list[str], list[list[str]]]:
     with _reading(c, password) as conn:
-        found = [d.name for d in conn.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(source)).description or []]
-        if missing := [n for n in c.columns if n not in found]:
-            raise SourceError(f"{c.table} has no column {missing[0]!r}")
-        names = [n for n in found if n in c.columns] if c.columns else found
-        if not names:
-            raise SourceError(f"{c.table} has no columns")
-        # As text, cut just past the limit: a huge value is noticed without being fetched whole.
-        fields = sql.SQL(", ").join(sql.SQL("left({}::text, {})").format(sql.Identifier(n), MAX_CELL + 1) for n in names)
-        query = sql.SQL("SELECT {} FROM {} LIMIT {}").format(fields, source, sample or max_rows + 1)
-        rows: list[list[str]] = []
-        size = 0
-        with conn.cursor(name="datagram_pull") as cur:
-            cur.itersize = 500
-            cur.execute(query)
-            for row in cur:
-                values = ["" if v is None else v for v in row]
-                for n, v in zip(names, values):
-                    if len(v) > MAX_CELL:
-                        raise SourceError(f"{n} holds a value longer than {MAX_CELL:,} characters. Leave that column out")
-                    size += len(v.encode()) + 1
-                if len(rows) >= max_rows:
-                    raise SourceError(f"{c.table} has more than {max_rows:,} rows. Pull a view that returns fewer")
-                if size > max_bytes:
-                    raise SourceError(f"{c.table} is larger than {max_bytes // (1024 * 1024)} MB. Pull a view that returns less")
-                rows.append(values)
-    return names, rows
+        names, _ = columns_of(conn, c)
+        return names, rows_of(conn, c, names, max_rows, max_bytes, sample)
 
 
 def as_csv(names: list[str], rows: list[list[str]]) -> bytes:
@@ -357,14 +369,16 @@ def _suspicious(old: dict | None, columns: list[str], rows: int) -> str | None:
 def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
              reader: Callable[[Postgres | WebFile, str, Settings], tuple[bytes, str]] | None = None) -> str | None:
     """Run the next due pull. Returns the source id, or None when nothing is due."""
+    from . import source_reading as R
     s, r = T.data_sources, T.source_runs
     now = T.now()
     with engine.begin() as conn:
         living = sa.select(T.workspaces.c.id).where(T.workspaces.c.deleted_at.is_(None))
         row = conn.execute(sa.select(s).where(s.c.next_run_at <= now, s.c.workspace_id.in_(living)).order_by(s.c.next_run_at).limit(1)).mappings().first()
-        # Claimed by moving the next pull forward: if this process dies, another one tries again later.
+        # Claimed by moving the next pull forward: if this process dies, another one tries again later. An owner's yes to a
+        # held pull is for this pull, so it is taken now, and a yes given while this one runs stays for the next.
         if row is None or not conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == row["next_run_at"])
-                                           .values(next_run_at=now + LEASE)).rowcount:
+                                           .values(next_run_at=now + LEASE, accept_changes=False)).rowcount:
             return None
         last = conn.execute(sa.select(r).where(r.c.source_id == row["id"], r.c.status == "loaded")
                             .order_by(r.c.started_at.desc()).limit(1)).mappings().first()
@@ -374,10 +388,14 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     records: list[dict] = []
     try:
         config, secret = _load(row, settings)
-        body, fmt = (reader or read)(config, secret, settings)
+        got = R.obtain(engine, store, settings, row, config, secret, reader or read)
+        body, fmt = got.body, got.fmt
         t = _table(body, fmt, settings)
         out |= {"rows": len(t.rows), "columns": t.columns}
-        why = None if row["accept_changes"] and t.rows else _suspicious(dict(last) if last else None, t.columns, len(t.rows))
+        old, columns, count = dict(last) if last else None, t.columns, len(t.rows)
+        if old and got.promised is not None and t.rows:  # what new steps take away is wanted, what the source lost is not
+            old, columns, count = {"columns": got.promised, "rows": old["rows"]}, got.columns or t.columns, got.source_rows or count
+        why = None if row["accept_changes"] and t.rows else _suspicious(old, columns, count)
         with engine.begin() as conn:
             feed = F.of(conn, row["id"])
             if feed and not why:
@@ -391,7 +409,10 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             key = f"ws/{row['workspace_id']}/files/{fid}/{name}"
             store.write(key, body, "application/octet-stream")
             with engine.begin() as conn:
+                R.still(conn, row, got)
                 state, message = _register(conn, settings, row, fid, name, fmt, key, body)
+                R.remember(conn, settings, row, got, fid if state == "loaded" else "")
+            message = ". ".join(m for m in (message, got.message) if m)
             out |= {"status": state, "message": message, "file_id": fid if state == "loaded" else None}
             if state == "loaded":
                 key = None
@@ -402,7 +423,9 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                 if skipped and did:
                     did += f". Left out: {F.reasons(skipped)}"
                 out["message"] = f"{message}. {did}" if message else did
-    except (SourceError, WebhookError, F.FeedError) as exc:
+    except R.ReadingChanged:
+        out |= {"status": "unchanged", "message": "The steps were changed while this pull ran, so it was not loaded"}
+    except (SourceError, WebhookError, F.FeedError, R.CleaningError) as exc:
         out["message"] = str(exc)
     except Exception as exc:
         log.exception("pull %s failed", row["id"])
@@ -421,29 +444,39 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
         conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(
             next_run_at=now + EVERY[every] if every else None))
         if conn.execute(s.update().where(s.c.id == row["id"]).values(
-                failures=failures, accept_changes=False, every=every if failures else s.c.every)).rowcount:
+                failures=failures, every=every if failures else s.c.every)).rowcount:
             conn.execute(r.insert().values(id=T.new_id("run"), workspace_id=row["workspace_id"], source_id=row["id"],
                                            started_at=now, finished_at=T.now(), **jsonable(out)))
-            old = conn.execute(sa.select(r.c.id).where(r.c.source_id == row["id"], r.c.status != "loaded")
+            gone = conn.execute(sa.select(r.c.id).where(r.c.source_id == row["id"], r.c.status != "loaded")
                                .order_by(r.c.started_at.desc()).offset(KEEP_RUNS)).scalars().all()
-            if old:
-                conn.execute(r.delete().where(r.c.id.in_(old)))
+            if gone:
+                conn.execute(r.delete().where(r.c.id.in_(gone)))
     if out["status"] == "failed":
         log.warning("pull %s failed: %s", row["id"], out["message"])
     return row["id"]
+
+
+def in_use(conn: Connection, src, name: str):
+    """The file that holds the last pull of this source: the next one replaces it, also if it was another kind of file.
+
+    A file of the same name that someone uploaded counts only if nothing pulled is in use any more."""
+    f, r = T.files, T.source_runs
+    pulled = sa.select(r.c.file_id).where(r.c.source_id == src["id"], r.c.status == "loaded")
+    mine = [f.c.workspace_id == src["workspace_id"], sa.or_(f.c.filename == name, f.c.id.in_(pulled)),
+            f.c.deleted_at.is_(None), f.c.duplicate_of.is_(None)]
+    if conn.execute(sa.select(T.jobs.c.id).join(f, f.c.id == T.jobs.c.file_id).where(
+            *mine, T.jobs.c.state.in_(ACTIVE_STATES))).first():
+        raise SourceError("The last pull is still being loaded")
+    return conn.execute(sa.select(f.c.id, f.c.sha256, f.c.storage_key).where(
+        *mine, f.c.status.in_(["COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW"]))
+        .order_by(sa.case((f.c.id.in_(pulled), 0), else_=1), f.c.created_at.desc())).first()
 
 
 def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fmt: str, key: str, body: bytes) -> tuple[str, str]:
     """Queue the pulled file as the next version of the one before it. ('unchanged', why) when there is nothing to do."""
     f, ws = T.files, src["workspace_id"]
     digest = hashlib.sha256(body).hexdigest()
-    mine = [f.c.workspace_id == ws, f.c.filename == name, f.c.deleted_at.is_(None), f.c.duplicate_of.is_(None)]
-    if conn.execute(sa.select(T.jobs.c.id).join(f, f.c.id == T.jobs.c.file_id).where(
-            *mine, T.jobs.c.state.in_(ACTIVE_STATES))).first():
-        raise SourceError("The last pull is still being loaded")
-    before = conn.execute(sa.select(f.c.id, f.c.sha256).where(
-        *mine, f.c.status.in_(["COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW"]))
-        .order_by(f.c.created_at.desc())).first()
+    before = in_use(conn, src, name)
     if before and before.sha256 == digest:
         return "unchanged", "Nothing has changed since the last pull"
     used = conn.execute(sa.select(sa.func.coalesce(sa.func.sum(f.c.size_bytes), 0)).where(
@@ -480,13 +513,18 @@ def overview(conn: Connection, ws: str) -> list[dict]:
     s, r = T.data_sources, T.source_runs
     rows = conn.execute(sa.select(s).where(s.c.workspace_id == ws).order_by(s.c.created_at)).mappings().all()
     feeds = {f.source_id: f for f in conn.execute(sa.select(T.cashflow_feeds).where(T.cashflow_feeds.c.workspace_id == ws))}
+    d = T.source_readings
+    readings = {x.source_id: x for x in conn.execute(sa.select(d.c.source_id, d.c.reading, d.c.whole_at).where(d.c.workspace_id == ws))
+                if x.reading["steps"] or x.reading["key"]}
     out = []
     for x in rows:
+        reading = readings.get(x["id"])
         feed = feeds.get(x["id"])
         runs = conn.execute(sa.select(r).where(r.c.source_id == x["id"]).order_by(r.c.started_at.desc()).limit(10)).mappings().all()
         config = {k: v for k, v in x["config"].items() if k != "ca_certificate"}
         out.append({"id": x["id"], "name": x["name"], "config": config, "every": x["every"], "next_run_at": x["next_run_at"],
                     "cashflow": {"record_type": feed.record_type, "mapping": feed.mapping} if feed else None,
+                    "reading": {**reading.reading, "read_whole_at": reading.whole_at} if reading else None,
                     "stopped": x["failures"] >= STOP_AFTER_FAILURES,
                     "runs": [{k: v for k, v in dict(u).items() if k not in ("workspace_id", "source_id")} for u in runs]})
     return json.loads(json.dumps(jsonable(out)))

@@ -19,6 +19,51 @@ still leads to a file, a row and a column. Each pull replaces the one before it:
 - What another file, a document or a person said stays.
 - If nothing changed, no new file is made.
 
+## Cleaning the rows on the way in
+
+Press **Cleaning** next to a source and add up to 20 steps. They run in order at every pull, before the rows are
+loaded:
+
+| Step | Does |
+|---|---|
+| Keep only rows where | Leaves out rows for which a [formula](DATAGRAM_FORMULAS.md) is not yes, such as `status = "open"` |
+| Calculate a column | A new column, or new values for one that is there, such as `amount * 0.18` |
+| Remove extra spaces | At the ends, and where there are several in a row |
+| Replace values | Whole values, such as Bombay by Mumbai. Capitals do not matter |
+| Fill empty cells, rename a column, leave out columns | What they say |
+| Keep one row for each | The first row for each combination of the chosen columns |
+
+**Try it** shows what each step does to the rows there are now, before anything is saved. For a database that is the
+first 1,000 rows. Saving starts a pull of everything.
+
+- What a column holds (numbers, dates, and in which order) is settled when you save. The same row therefore always
+  gives the same result.
+- When a cell cannot be read, the result of a formula is not known. **Keep only rows where** then leaves the row out,
+  and **Calculate a column** leaves the new cell empty. Each pull says how many rows were left out and how many cells
+  could not be read.
+- New steps may take rows and columns away without a question. If the source itself lost a column or more than half its
+  rows meanwhile, or CashFlow could use fewer than half the rows it used before, that pull is still
+  [held](#a-bad-pull-does-not-replace-good-data).
+- A column counts as numbers when nearly all its values are. For one that is not, write `number(amount)`.
+- `today()` is not allowed here, because rows loaded earlier would go out of date. Use it in a formula of the object
+  type.
+- If a step needs a column that is gone, the pull fails, says which step, and the earlier data stays.
+
+## Reading only what changed
+
+For a PostgreSQL table, an owner can choose two columns in the same window: one that changes when a row does, such as
+`updated_at` or a number that goes up, and one that is different for every row. A pull then reads:
+
+- the rows changed since the last pull, and a little before it (an hour for times, more for times without a zone, one
+  day for dates, 1,000 for numbers), so that a row saved late is not missed
+- the second column of every row, which shows the rows that were deleted, and those added with an old date
+
+The changed rows are put into the last file, and the result is one whole file again. Lineage, checks and history work as
+for any other pull. Everything is read again when a row was added with an old date, when the columns or steps change,
+after a held pull is accepted, and once a week.
+
+A row that changes while its date does not is only found by that weekly reading, or by a pull with `"everything": true`.
+
 ## A bad pull does not replace good data
 
 A pull is **held**, and the earlier data stays in use, when:
@@ -74,7 +119,9 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
 | `POST /sources/look` | Tries a connection: the tables, or the columns and five rows. Stores nothing |
 | `POST /sources` | Adds one, and starts the first pull |
 | `PATCH /sources/{id}` | Changes the schedule: `hour`, `day`, `week` or `null` |
-| `POST /sources/{id}/pull` | Pulls now. `{"accept_changes": true}` loads a held pull |
+| `POST /sources/{id}/pull` | Pulls now. `{"accept_changes": true}` loads a held pull, `{"everything": true}` reads all rows |
+| `POST /sources/{id}/reading/preview` | What cleaning steps would do to the rows there are now. Changes nothing |
+| `PUT /sources/{id}/reading` | Saves `steps`, `changed_by` and `key`, and pulls everything |
 | `GET /sources/{id}/cashflow` | The columns and five rows of the last pull |
 | `POST /sources/{id}/cashflow/preview` | How many rows CashFlow could use. Changes nothing |
 | `PUT /sources/{id}/cashflow` | Uses the source in CashFlow, starting with the last pull |
@@ -85,7 +132,9 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
 
 - One pull has the limits of one upload (50,000 rows and 25 MB by default) and must finish in three
   minutes.
-- It reads the whole table each time, not only what changed.
+- The table must fit in those limits, also when only changes are read. The whole file is loaded again when a row changed.
+- A file on the web is always read whole.
+- An older version of DataGram ignores cleaning steps. After going back to one, a pull is held or loads the rows as they are.
 - Older versions stay in storage and count towards the workspace's quota.
 - A pull runs only while DataGram is running. On a free host that sleeps, it runs after the next visit.
 - To change an address or a password, delete the source and add it again with the same name.
