@@ -1,12 +1,14 @@
 """Which links DataGram knew of at the end of an earlier day."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
 import pytest
 import sqlalchemy as sa
 
 from dragdata.datagram import db as T
+from dragdata.datagram import link_history
 
 from .conftest import H
 from .test_knowledge import Two
@@ -167,3 +169,58 @@ def test_adding_and_then_correcting_in_one_day_keeps_one_full_state(w):
     assert full and set(full) == {1}
     w.wait()
     assert links(w, "C1", 15) == (["O1", "O2"], False)
+
+
+def _forget_states(w):
+    """As if an older version of DataGram, which keeps no states of links, had made the changes so far."""
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.link_states.delete())
+
+
+@pytest.mark.parametrize("how", ["corrected", "merged"])
+def test_a_change_that_was_not_kept_stays_unknown_after_later_changes(w, how):
+    if how == "corrected":
+        w.load("orders.csv", ORDERS.replace("O2,C1", "O2,C2"))
+    else:
+        w.post(f"objects/{w.id('C2')}/merge", {"other_id": w.id("C1")})
+    _forget_states(w)
+    w.wait()
+    assert links(w, "C2", 15)[1]
+    w.load("orders-again.csv", ORDERS.replace("O2,C1", "O2,C2") + "O4,C2,40\n")
+    w.wait()
+    assert w.dg.count(T.link_states) and links(w, "C2", 25)[1]
+    held = ["O2", "O3"] if how == "corrected" else ["O1", "O2", "O3"]
+    assert links(w, "C2", 15) == (held, False) and links(w, "C2", 5) == ([*held, "O4"], False)
+
+
+def test_a_file_that_an_older_version_deleted_counts_for_nothing(w):
+    w.load("orders.csv", ORDERS.replace("O2,C1", "O2,C2"))
+    w.wait()
+    with w.dg.rt.engine.begin() as conn:  # it marks the file, and does not know of the states
+        conn.execute(T.files.update().where(T.files.c.filename == "orders.csv").values(deleted_at=T.now()))
+    assert links(w, "C1", 15) == ([], False)
+
+
+def test_two_files_deleted_at_once_are_both_forgotten(w):
+    """Each request reads the row before the other has written it, unless it is locked."""
+    if w.dg.rt.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has one writer at a time")
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.link_states.insert().values(
+            id="ls_two", workspace_id=w.ws, link_id="lk_x", link_type_id="lt_x", source_id="a", target_id="b", status="active",
+            evidence=[{"file_id": "f_one"}, {"file_id": "f_two"}], made=T.now(), since=T.now(), until=T.now()))
+
+    def forget(fid):
+        with w.dg.rt.engine.begin() as conn:
+            link_history.file_forgotten(conn, w.ws, fid)
+
+    with ThreadPoolExecutor(1) as pool, w.dg.rt.engine.begin() as conn:
+        link_history.file_forgotten(conn, w.ws, "f_one")
+        other = pool.submit(forget, "f_two")
+        with pytest.raises(TimeoutError):
+            other.result(timeout=1)  # it waits for the first to commit
+        conn.commit()
+        other.result(timeout=20)
+    with w.dg.rt.engine.connect() as conn:
+        left = conn.execute(sa.select(T.link_states.c.evidence).where(T.link_states.c.id == "ls_two")).scalar_one()
+    assert left == [{"file_id": "f_one", "gone": True}, {"file_id": "f_two", "gone": True}]

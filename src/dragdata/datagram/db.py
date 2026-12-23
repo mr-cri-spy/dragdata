@@ -533,7 +533,7 @@ link_states = sa.Table(  # what a link was until it changed; see link_history.py
     sa.Column("status", sa.String(20), nullable=False),
     sa.Column("evidence", sa.JSON, nullable=False, default=list),
     sa.Column("first", sa.Integer),  # set when its evidence is the first so many items of the state after it
-    _ts("since"), _ts("until"))
+    _ts("made"), _ts("since"), _ts("until"))  # when the link was made, and from when until when it was like this
 
 source_runs = sa.Table(
     "source_runs", metadata, _id(), _ws(),

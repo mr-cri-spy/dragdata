@@ -14,7 +14,7 @@ from .test_valid_time import CUSTOMERS, LIMITS, World
 
 STAMPS = [(T.assertions, "created_at"), (T.files, "created_at"), (T.knowledge_gaps, "since"), (T.knowledge_gaps, "until"),
           (T.merges, "created_at"), (T.merges, "undone_at"),
-          (T.links, "created_at"), (T.links, "updated_at"), (T.link_states, "since"), (T.link_states, "until")]
+          (T.links, "created_at"), (T.links, "updated_at"), (T.link_states, "made"), (T.link_states, "since"), (T.link_states, "until")]
 
 
 class Two(World):
