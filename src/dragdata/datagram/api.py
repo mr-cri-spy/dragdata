@@ -32,6 +32,7 @@ from .extract import FORMATS, detect_format
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
 from .pipeline import ACTIVE_STATES, TERMINAL, emit, jsonable, recompute_objects, remove_file
+from .renames import RenameError, only_feeder, rename_property, why_not
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
 from .visibility import HIDDEN, View, guard
@@ -119,6 +120,11 @@ class PropertyEdit(BaseModel):
     property: str = Field(min_length=1, max_length=120)
     value: str | float | int | bool | None
     note: str = Field(default="", max_length=500)
+
+
+class RenameBody(BaseModel):
+    property: str = Field(min_length=1, max_length=120)
+    to: str = Field(min_length=1, max_length=120)
 
 
 class VisibilityBody(BaseModel):
@@ -929,6 +935,21 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(404, "Object type not found")
         return found
 
+    def _rename(conn: sa.Connection, ws: str, tid: str, old: str, new: str, user: dict) -> dict:
+        try:
+            done = rename_property(conn, ws, tid, old, new, user["email"])
+        except RenameError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        audit(conn, ws, user, "ontology.property_renamed", tid, {"property": old, "to": new})
+        return done
+
+    @router.post("/workspaces/{ws}/ontology/types/{tid}/rename-property")
+    def rename(ws: str, tid: str, body: RenameBody, user: dict = Depends(current_user)) -> dict:
+        """Rename a property on the type and in everything that uses it."""
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            return _rename(conn, ws, tid, body.property, body.to.strip(), user)
+
     @router.put("/workspaces/{ws}/ontology/types/{tid}/visibility")
     def set_visibility(ws: str, tid: str, body: VisibilityBody, user: dict = Depends(current_user)) -> dict:
         """Choose the lowest role that sees one property's values. Agents and webhooks count as viewers."""
@@ -951,9 +972,16 @@ def build_router(rt: Runtime) -> APIRouter:
             if m is None:
                 raise HTTPException(404, "Mapping not found")
             values = {k: v for k, v in body.model_dump().items() if v is not None}
+            t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == m["object_type_id"])).mappings().first()
+            new = body.property_name if m["kind"] in ("property", "key") and body.property_name != m["property_name"] else None
+            alone = only_feeder(conn, m)
+            if new and t and alone and why_not(conn, t, m["property_name"], new) is None:
+                # Nothing else feeds it, so this is a rename, and what uses the property follows.
+                _rename(conn, ws, t["id"], m["property_name"], new, user)
+                new = None
             conn.execute(T.mappings.update().where(T.mappings.c.id == mid).values(**values))
-            if body.property_name and m["kind"] in ("property", "key"):
-                # Correcting a mapping renames the property on evidence from that dataset only.
+            if new:
+                # Another file feeds it too: only the evidence from this dataset moves to the other name.
                 rec_ids = sa.select(T.records.c.id).where(T.records.c.dataset_id == m["dataset_id"])
                 conn.execute(T.assertions.update().where(T.assertions.c.record_id.in_(rec_ids),
                                                          T.assertions.c.source_column == m["source_column"])
@@ -963,12 +991,17 @@ def build_router(rt: Runtime) -> APIRouter:
                     T.assertions.c.record_id.in_(rec_ids))).scalars())
                 t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == m["object_type_id"])).mappings().first()
                 if t:
-                    props = [p for p in t["properties"] if p["name"] != m["property_name"] or len(p.get("sources", [])) > 1]
+                    old = m["property_name"]
+                    kept = not alone or conn.execute(sa.select(T.assertions.c.id).join(
+                        T.objects, T.objects.c.id == T.assertions.c.object_id).where(
+                        T.objects.c.object_type_id == t["id"], T.assertions.c.property == old).limit(1)).first()
+                    props = [p for p in t["properties"] if p["name"] != old or kept]
                     if not any(p["name"] == body.property_name for p in props):
-                        props.append({"name": body.property_name, "type": "text", "sources": [m["source_column"]]})
+                        kind = next((p["type"] for p in t["properties"] if p["name"] == old), "text")
+                        props.append({"name": body.property_name, "type": kind, "sources": [m["source_column"]]})
                     conn.execute(T.object_types.update().where(T.object_types.c.id == t["id"]).values(
                         properties=jsonable(props), version=t["version"] + 1))
-                recompute_objects(conn, ws, ids, None, f"mapping corrected: {m['source_column']} -> {body.property_name}")
+                recompute_objects(conn, ws, ids, None, f"mapping corrected: {m['source_column']} -> {body.property_name}"[:200])
             from .pipeline import _record_ontology_change
             _record_ontology_change(conn, ws, {"op": "update_mapping", "column": m["source_column"], "changes": values},
                                     actor=user["email"])

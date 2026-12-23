@@ -169,6 +169,12 @@ def reads(conn: Connection, run: Any) -> list:
     return (conn.execute(sa.select(t.payload).where(t.id == run["review_task_id"])).scalar() or {}).get("reads", [])
 
 
+def current_names(properties: list[dict]) -> dict[str, str]:
+    """Former name -> the name now, for names that no property has today."""
+    taken = {p["name"] for p in properties}
+    return {w["name"]: p["name"] for p in properties for w in p.get("was", ()) if w["name"] not in taken}
+
+
 def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -> None:
     """Set the lowest role that sees ``prop``. Raises ``ValueError`` where hiding it would not work."""
     t = conn.execute(sa.select(T.object_types).where(T.object_types.c.workspace_id == ws,
@@ -178,11 +184,13 @@ def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -
     if visible_to != "viewer" and prop in (t["key_property"], t["title_property"], "name"):
         raise ValueError(f"{prop} names the object everywhere, including on the graph, so it cannot be hidden")
     v = T.property_visibility
-    conn.execute(v.delete().where(v.c.object_type_id == type_id, v.c.property == prop))
+    # History keeps the names it had before, so the limit covers those too.
+    names = [prop, *(k for k, now in current_names(t["properties"]).items() if now == prop)]
+    conn.execute(v.delete().where(v.c.object_type_id == type_id, v.c.property.in_(names)))
     if visible_to == "viewer":
         return
-    conn.execute(v.insert().values(id=T.new_id("vis"), workspace_id=ws, object_type_id=type_id, property=prop,
-                                   visible_to=visible_to, created_at=T.now()))
+    conn.execute(v.insert(), [{"id": T.new_id("vis"), "workspace_id": ws, "object_type_id": type_id, "property": p,
+                               "visible_to": visible_to, "created_at": T.now()} for p in names])
     # An object without a name of its own may still carry this value as its title.
     o = T.objects
     for r in conn.execute(sa.select(o.c.id, o.c.title, o.c.key_value, o.c.properties).where(

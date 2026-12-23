@@ -67,7 +67,7 @@ export function DeleteFile({ id, filename, onClose, onDeleted }: { id: string; f
 
 // ------------------------------------------------------------------ what uses a type
 interface Read { property: string | null; how: string }
-interface Usage {
+export interface Usage {
   type: { id: string; name: string }; properties: string[];
   fed_by: { property: string; column: string; table: string; file_id: string; filename: string }[];
   used_by: { kind: string; name: string; title: string; reads: Read[] }[];

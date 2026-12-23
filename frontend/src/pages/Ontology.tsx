@@ -4,6 +4,7 @@ import { Check, Pencil, X } from "lucide-react";
 import { patch, put } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { RenameProperty } from "../components/rename";
 import { ActionTypesPanel, RunHistory } from "../components/actions";
 import { UsageModal } from "../components/impact";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
@@ -16,7 +17,7 @@ const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and ow
 
 export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
-  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; visible_to: Role }[]; version: number; object_count: number;
+  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role }[]; version: number; object_count: number;
 }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number }
 interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
@@ -26,6 +27,7 @@ function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: s
   const { run, busy } = useAction();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(t.name);
+  const [property, setProperty] = useState<string | null>(null);
   const [asking, setAsking] = useState<"usage" | "reject" | null>(null);
   const save = (body: Record<string, unknown>, ok: string) => run(() => patch(`/workspaces/${ws}/ontology/types/${t.id}`, body), ok).then(onChanged);
   return (
@@ -68,7 +70,11 @@ function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: s
             <tbody>
               {t.properties.map((p) => (
                 <tr key={p.name}>
-                  <td>{p.name}{!!p.semantic?.length && <> <Badge tone="prov">{p.semantic}</Badge></>}</td>
+                  <td>
+                    <span className="nowrap">{p.name}{canEdit && !["system", "domain_pack", "cashflow_domain_pack"].includes(t.origin) && <button className="btn sm ghost icon" aria-label={`Rename ${p.name}`} title="Rename" onClick={() => setProperty(p.name)}><Pencil size={12} /></button>}</span>
+                    {!!p.semantic?.length && <> <Badge tone="prov">{p.semantic}</Badge></>}
+                    {!!p.was?.length && <div className="xs muted">was {p.was[p.was.length - 1].name}</div>}
+                  </td>
                   <td className="mono xs muted">{p.type}</td>
                   <td className="mono xs muted truncate" style={{ maxWidth: 180 }}>{(p.sources ?? []).join(", ") || "–"}</td>
                   <td>
@@ -95,6 +101,7 @@ function TypeCard({ t, ws, canEdit, isOwner, onChanged }: { t: ObjectType; ws: s
             {canEdit && <button className="btn sm ghost" onClick={() => { setName(t.name); setRenaming(true); }}><Pencil size={13} /> Rename</button>}
           </div>
         )}
+        {property && <RenameProperty type={t} property={property} onClose={() => setProperty(null)} onRenamed={onChanged} />}
         {asking && <UsageModal type={t} onClose={() => setAsking(null)} onReject={asking === "reject" ? () => save({ status: "rejected" }, `${t.name} rejected`) : undefined} />}
       </div>
     </section>

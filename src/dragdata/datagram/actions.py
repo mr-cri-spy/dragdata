@@ -29,7 +29,7 @@ from . import graphops as G
 from . import webhooks as W
 from .auth import ROLES
 from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects
-from .visibility import EVERYTHING, View
+from .visibility import EVERYTHING, View, current_names
 
 if TYPE_CHECKING:
     from .interfaces import Target
@@ -398,6 +398,8 @@ def _add_properties(conn: Connection, ws: str, d: ActionDefinition, params: dict
             continue
         if e.property == t["key_property"]:
             raise ActionError("An action cannot change the identity key")
+        if e.property in (former := current_names(t["properties"])):
+            raise ActionError(f"{e.property} of {t['name']} is now called {former[e.property]}")
         if e.property not in known:
             if not _NEW_PROPERTY.fullmatch(e.property):
                 raise ActionError(f"{e.property!r} cannot be a new property: use letters, digits and underscores")

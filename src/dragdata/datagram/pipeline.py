@@ -23,6 +23,7 @@ from . import EXTRACTION_VERSION
 from . import db as T
 from . import valid_time as V
 from .discovery import TablePlan, plan_table, property_name
+from .renames import current_names
 from .duplicates import Matcher
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
 from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings
@@ -110,7 +111,8 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
     """Create or extend an object type. ``name`` overrides the display name derived from ``concept``."""
     tid = type_id_for(ws, concept)
     type_name = name or pascal(concept)
-    row = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == tid)).mappings().first()
+    # Locked (on PostgreSQL), so a property cannot be renamed while a file that has it is being loaded.
+    row = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == tid).with_for_update(key_share=True)).mappings().first()
     if row is None:
         conn.execute(T.object_types.insert().values(
             id=tid, workspace_id=ws, name=type_name, concept=concept, key_property=key_property,
@@ -121,8 +123,11 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
                                            "properties": [p["name"] for p in properties]})
         return tid
     existing = {p["name"]: p for p in row["properties"]}
+    names = current_names(row["properties"])
+    key_property, title_property = names.get(key_property or "", key_property), names.get(title_property or "", title_property)
     added = []
     for p in properties:
+        p = {**p, "name": names.get(p["name"], p["name"])}
         if p["name"] not in existing:
             existing[p["name"]] = p
             added.append(p["name"])
@@ -351,7 +356,12 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                                properties=[{"name": m.property_name, "type": kinds.get(m.column, "text"),
                                             "sources": [m.column]}], origin="referenced")
 
+    # A column whose property was renamed feeds the property under its new name.
+    named = {tid: current_names(props) for tid, props in conn.execute(sa.select(
+        T.object_types.c.id, T.object_types.c.properties).where(
+        T.object_types.c.id.in_({type_id_for(ws, m.concept) for m in plan.mappings})))}
     for m in plan.mappings:
+        m.property_name = named.get(type_id_for(ws, m.concept), {}).get(m.property_name, m.property_name)
         conn.execute(T.mappings.insert().values(
             id=T.new_id("map"), workspace_id=ws, dataset_id=dataset_id, source_column=m.column, kind=m.kind,
             object_type_id=type_id_for(ws, m.concept), property_name=m.property_name,
@@ -407,7 +417,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                 tgt_type, lt = link_targets[m.concept]
                 tid = w.object(tgt_type, tkey, str(row.get(m.column)).strip(), stub=True)
                 linked_objects[m.concept] = tid
-                _assert(w, tid, property_name(m.column), normalize_value(row.get(m.column), "text"), rec_id, m.column,
+                _assert(w, tid, m.property_name, normalize_value(row.get(m.column), "text"), rec_id, m.column,
                         "normalize_key", location)
                 if oid:
                     w.link(lt, oid, tid, {"file_id": w.file_id, "record_id": rec_id, "column": m.column,
