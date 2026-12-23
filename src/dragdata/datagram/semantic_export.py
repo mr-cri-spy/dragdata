@@ -182,7 +182,14 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
         g.add((c, DG.isInterface, Literal(True)))
         if i["description"]:
             g.add((c, RDFS.comment, Literal(i["description"])))
+        above = [x for x in d["interfaces"] if x["id"] in i["extends"]]
+        for x in above:
+            g.add((c, RDFS.subClassOf, ns[f"interface.{_local(x['name'])}"]))
         for p in i["properties"]:
+            for x in above:
+                if any(q["name"] == p["name"] for q in x["properties"]):
+                    g.add((ns[f"interface.{_local(i['name'])}.{_local(p['name'])}"], RDFS.subPropertyOf,
+                           ns[f"interface.{_local(x['name'])}.{_local(p['name'])}"]))
             piri = ns[f"interface.{_local(i['name'])}.{_local(p['name'])}"]
             g.add((piri, RDF.type, OWL.DatatypeProperty))
             g.add((piri, RDFS.label, Literal(p["name"])))

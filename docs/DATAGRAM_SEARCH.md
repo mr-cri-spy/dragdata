@@ -40,8 +40,12 @@ if that suggestion finds something. It compares spelling and uses no model.
 
 There is no index: the database reads the workspace's rows for each search. On a 4-core container
 with local PostgreSQL 16, 50,000 customers and their 50,000 source rows, a search took between 0.2
-and 0.7 seconds. The slow end is a query that finds nothing, which also looks for a suggestion. An
-index (`pg_trgm`) is the next step for much larger workspaces.
+and 0.7 seconds. The slow end is a query that finds nothing, which also looks for a suggestion.
+
+A `pg_trgm` index was tried on 200,000 objects and left out. Without it, object searches took 0.3 to
+1.1 seconds. With it, the database found a rare word in a few milliseconds, but a two-letter word still
+read every row. The index took as much space as the objects themselves, which free database plans are
+short of. It is worth adding when a workspace holds several hundred thousand objects.
 
 ## Limits
 

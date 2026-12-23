@@ -18,6 +18,17 @@ property, so deleting it changes no object.
 | MCP | `datagram_ontology` lists interfaces, and `datagram_search` accepts one as its `type` |
 | OWL export | The interface is a class, its types are subclasses, and their properties are subproperties |
 
+## One interface over another
+
+`Buyer` can extend `Party`. It then has every property of Party and can add its own, such as a credit
+limit. Every type that Buyer covers also counts as a Party, and each object is counted once.
+
+- An interface can extend up to five others. Two of them may share a property name if it is the same kind.
+- Some changes to Party would break Buyer, or a metric that uses Buyer. They are refused, and the message says why.
+- A type listed in both must be matched the same way. It is simpler to list it only in Buyer.
+- Party cannot be deleted while Buyer extends it.
+- Older versions of DataGram cannot read an interface that extends another. Those that do not are stored as before.
+
 ## The suggestion
 
 DataGram suggests `Party` when at least two types hold a name and contact details. It compares
@@ -30,10 +41,10 @@ All paths start with `/api/dg/workspaces/{ws}`.
 
 | Call | Role | Does |
 |---|---|---|
-| `GET /ontology` | viewer | Includes `interfaces`, each with a `problem` when it no longer fits its types |
+| `GET /ontology` | viewer | Includes `interfaces` with everything each one covers. `own` is what is written on the interface itself, and `problem` says why one no longer fits its types |
 | `GET /objects?type_id={interface id}` | viewer | Objects of every type it covers, with the shared values in `shared` |
 | `GET /ontology/interfaces/suggestion` | editor | The suggested definition, or `null` |
-| `PUT /ontology/interfaces` | editor | Creates it, or saves a new version |
+| `PUT /ontology/interfaces` | editor | Creates it, or saves a new version. `extends` is an optional list of interface ids |
 | `DELETE /ontology/interfaces/{name}` | editor | Refused while a metric, a rule or an action uses it |
 
 ```json
@@ -72,5 +83,4 @@ then use the shared names, and each type's own property is read or changed.
 ## Limits
 
 - A rule about an interface cannot use link counts, because each type has its own links.
-- An interface cannot extend another interface.
 - A customer and a supplier that are the same company stay two objects.
