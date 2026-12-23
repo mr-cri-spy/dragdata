@@ -253,3 +253,90 @@ def test_the_owner_is_told_which_metrics_count_links(s):
     _measure(s, "ordered", conditions=[{"link_type_id": link, "op": "is_set"}])
     _measure(s, "share", over="ordered")
     assert {m["name"]: m["counts_links"] for m in s.get("measures")["items"]} == {"ordered": True, "share": True, "top_limit": False}
+
+
+# ---------------------------------------------------------------- groups
+def _group(s, status=200, **body):
+    return s.call("PUT", "groups", {"name": "Pune sales", "sees": [s.pune], "members": [s.uid], **body}, status)
+
+
+def _mine(s, uid=None):
+    return next(m for m in s.get("members")["items"] if m["id"] == (uid or s.uid))
+
+
+def test_a_group_limits_everyone_in_it(s):
+    other = s.member("two@example.com", "editor")
+    uid = next(m["id"] for m in s.get("members")["items"] if m["email"] == "two@example.com")
+    gid = _group(s, members=[s.uid, uid], measures=["top_limit"])["id"]
+    for c in (s.member_client, other):
+        assert {o["title"] for o in s.get("objects?size=200", c)["items"]} == {"Asha Traders", "Asha Trader"}
+        assert [m["name"] for m in s.get("measures", c)["items"]] == ["top_limit"]
+    assert _mine(s)["group"] == {"id": gid, "name": "Pune sales"}
+    _group(s, id=gid, sees=[{**s.pune, "values": ["Delhi"]}], members=[s.uid, uid])  # one change reaches both
+    assert s.titles() == {o["title"] for o in s.get("objects?size=200", other)["items"]} == {"Bharat Foods"}
+    assert s.get("measures", other)["items"] == []
+    assert len(s.get("groups")["items"]) == 1
+
+
+def test_nobody_sees_more_because_a_group_went_away(s):
+    gid = _group(s)["id"]
+    before = s.titles()
+    _group(s, id=gid, members=[], sees=[])  # taken out, so the change does not reach them
+    assert s.titles() == before and _mine(s)["group"] is None and _mine(s)["sees"] == [s.pune]
+    _group(s, id=gid)
+    s.call("DELETE", f"groups/{gid}")
+    assert s.titles() == before and s.get("groups")["items"] == []
+    s.call("DELETE", f"groups/{gid}", status=404)
+
+
+def test_a_new_member_starts_in_the_group(s):
+    gid = _group(s, members=[], measures=["top_limit"])["id"]
+    s.call("POST", "members", {"email": "sales@example.com", "role": "editor", "group_id": gid})
+    assert s.titles() == {"Asha Traders", "Asha Trader"} and _mine(s)["measures"] == ["top_limit"]
+    s.call("POST", "members", {"email": "sales@example.com", "role": "owner", "group_id": gid}, 422)
+    s.call("POST", "members", {"email": "sales@example.com", "role": "viewer", "group_id": "nope"}, 404)
+    assert _mine(s)["role"] == "editor"  # a refused change leaves nothing behind
+    s.call("DELETE", "measures/top_limit")
+    s.call("POST", "members", {"email": "sales@example.com", "role": "viewer", "group_id": gid})
+    assert _mine(s)["measures"] == [] and s.get("groups")["items"][0]["measures"] == []
+
+
+def test_someone_is_in_one_group_at_most(s):
+    a = _group(s)["id"]
+    b = _group(s, name="Delhi sales", sees=[{**s.pune, "values": ["Delhi"]}])["id"]
+    assert {g["id"]: g["members"] for g in s.get("groups")["items"]} == {a: [], b: [s.uid]}
+    assert s.titles() == {"Bharat Foods"}
+    s.see(None)  # a limit of their own, or none, takes them out
+    assert _mine(s)["group"] is None and s.get("groups")["items"][0]["members"] == []
+
+
+def test_a_renamed_property_is_renamed_in_the_group(s):
+    gid = _group(s)["id"]
+    s.call("POST", f"ontology/types/{s.type_id}/rename-property", {"property": "city", "to": "town"})
+    assert s.get("groups")["items"][0]["sees"][0]["property"] == "town" == _mine(s)["sees"][0]["property"]
+    _group(s, id=gid, sees=s.get("groups")["items"][0]["sees"])
+    assert s.titles() == {"Asha Traders", "Asha Trader"}
+
+
+def test_wrong_groups_are_refused(s):
+    owner = next(m["id"] for m in s.get("members")["items"] if m["role"] == "owner")
+    _group(s, 422, members=[owner])
+    _group(s, 404, members=["nobody"])
+    _group(s, 404, id="nope")
+    _group(s, 422, name="  ")
+    _group(s, 422, measures=["nope"])
+    _group(s, 422, sees=[{**s.pune, "property": "nope"}])
+    assert s.get("groups")["items"] == [] and _mine(s)["sees"] is None
+    _group(s)
+    _group(s, 422, name="pune SALES")
+    for m, p in (("GET", "groups"), ("PUT", "groups")):
+        s.call(m, p, {"name": "x", "sees": []} if m == "PUT" else None, 403, s.member_client)
+
+
+def test_a_new_member_does_not_get_a_group_metric_that_came_to_count_links(s):
+    _measure(s, "ordered")
+    gid = _group(s, members=[], measures=["ordered"])["id"]
+    link = next(x["id"] for x in s.get("ontology")["link_types"] if s.type_id in (x["source_type_id"], x["target_type_id"]))
+    _measure(s, "ordered", conditions=[{"link_type_id": link, "op": "is_set"}])
+    s.call("POST", "members", {"email": "sales@example.com", "role": "viewer", "group_id": gid})
+    assert s.get("measures", s.member_client)["items"][0]["result"] is None

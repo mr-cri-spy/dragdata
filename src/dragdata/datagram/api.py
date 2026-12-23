@@ -22,6 +22,7 @@ from . import db as T
 from . import assistant as A
 from . import actions as AX
 from . import graphops as G
+from . import groups as GP
 from . import measures as M
 from . import impact, knowledge, link_limits, row_limits
 from . import search as S
@@ -91,6 +92,7 @@ class WorkspacePatch(BaseModel):
 class MemberBody(BaseModel):
     email: str = Field(max_length=320)
     role: Literal["viewer", "editor", "owner"]
+    group_id: str | None = Field(default=None, max_length=40)
 
 
 class SeesType(BaseModel):
@@ -103,6 +105,15 @@ class MemberLimitBody(BaseModel):
     """``sees`` null lifts the limit. ``measures`` names the metrics and rules they get over what they see."""
     sees: list[SeesType] | None = Field(max_length=100)
     measures: list[str] = Field(default=[], max_length=50)
+
+
+class GroupBody(BaseModel):
+    """Everyone in ``members`` sees the same. ``id`` null makes a new group."""
+    id: str | None = Field(default=None, max_length=40)
+    name: str = Field(min_length=1, max_length=120)
+    sees: list[SeesType] = Field(max_length=100)
+    measures: list[str] = Field(default=[], max_length=50)
+    members: list[str] = Field(default=[], max_length=500)
 
 
 class BatchBody(BaseModel):
@@ -412,11 +423,12 @@ def build_router(rt: Runtime) -> APIRouter:
             role = ws_guard(conn, ws, user)
             limits = row_limits.of_members(conn, ws) if role == "owner" else {}
             given = M.granted(conn, ws) if limits else {}
+            groups = GP.of_members(conn, ws) if limits else {}
             rows = conn.execute(sa.select(T.users.c.id, T.users.c.email, T.users.c.name, T.memberships.c.role)
                                 .select_from(T.memberships.join(T.users, T.users.c.id == T.memberships.c.user_id))
                                 .where(T.memberships.c.workspace_id == ws)).mappings().all()
         return {"items": [{**r, "sees": None if r["role"] == "owner" else limits.get(r["id"]),
-                           "measures": given.get(r["id"], [])} for r in rows]}
+                           "measures": given.get(r["id"], []), "group": groups.get(r["id"])} for r in rows]}
 
     @router.put("/workspaces/{ws}/members/{uid}/limit")
     def limit_member(ws: str, uid: str, body: MemberLimitBody, user: dict = Depends(current_user)) -> dict:
@@ -426,7 +438,8 @@ def build_router(rt: Runtime) -> APIRouter:
             sees = None if body.sees is None else [s.model_dump() for s in body.sees]
             try:
                 row_limits.save(conn, ws, uid, sees)
-                M.grant(conn, ws, uid, [] if sees is None else body.measures)
+                M.give(conn, ws, uid, [] if sees is None else M.may_give(conn, ws, body.measures))
+                GP.leave(conn, ws, uid)
             except LookupError as exc:
                 raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
@@ -435,6 +448,41 @@ def build_router(rt: Runtime) -> APIRouter:
             shown = conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(
                 T.objects.c.workspace_id == ws, T.objects.c.status == "active", Rows(sees).where())).scalar()
         return {"ok": True, "objects": shown}
+
+    @router.get("/workspaces/{ws}/groups")
+    def member_groups(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user, "owner")
+            return {"items": GP.listed(conn, ws)}
+
+    @router.put("/workspaces/{ws}/groups")
+    def save_group(ws: str, body: GroupBody, user: dict = Depends(current_user)) -> dict:
+        """Give several members one limit. People taken out of a group keep the limit they had."""
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            name, sees = body.name.strip(), [s.model_dump() for s in body.sees]
+            if not name:
+                raise HTTPException(422, "Give the group a name")
+            try:
+                gid = GP.save(conn, ws, body.id, name, sees, body.measures, body.members)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            audit(conn, ws, user, "workspace.group_saved", gid,
+                  {"name": name, "sees": sees, "measures": body.measures, "members": body.members})
+        return {"id": gid}
+
+    @router.delete("/workspaces/{ws}/groups/{gid}")
+    def delete_group(ws: str, gid: str, user: dict = Depends(current_user)) -> dict:
+        """Its members keep the limit they have."""
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            name = GP.delete(conn, ws, gid)
+            if name is None:
+                raise HTTPException(404, "That group does not exist")
+            audit(conn, ws, user, "workspace.group_deleted", gid, {"name": name})
+        return {"ok": True}
 
     @router.get("/workspaces/{ws}/ontology/types/{tid}/values")
     def property_values(ws: str, tid: str, property: str = Query(max_length=120), user: dict = Depends(current_user)) -> dict:
@@ -452,7 +500,14 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(404, "No user with that email; an administrator must create the account first")
             conn.execute(T.memberships.delete().where(T.memberships.c.workspace_id == ws, T.memberships.c.user_id == uid))
             conn.execute(T.memberships.insert().values(workspace_id=ws, user_id=uid, role=body.role, created_at=T.now()))
-            audit(conn, ws, user, "workspace.member_set", uid, {"role": body.role})
+            if body.group_id:  # in the same transaction, so that they never see more than the group does
+                try:
+                    GP.join(conn, ws, body.group_id, uid)
+                except LookupError as exc:
+                    raise HTTPException(404, str(exc)) from exc
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+            audit(conn, ws, user, "workspace.member_set", uid, {"role": body.role, "group": body.group_id})
         return {"ok": True}
 
     @router.delete("/workspaces/{ws}/members/{uid}")

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Moon, Sun } from "lucide-react";
-import { put, type NodeView } from "../api";
+import { del, put, type NodeView } from "../api";
 import { num, show } from "../format";
 import { EntityPage } from "../pages/Entity";
 import { useSession } from "../state";
@@ -124,73 +124,113 @@ function Records({ ws }: { ws: string }) {
 // ====================================================================== what an owner sets
 interface TypeRow { id: string; name: string; object_count: number; properties: { name: string }[] }
 
-export function MemberSees({ ws, member, onDone, onClose }: { ws: string; member: { id: string; email: string; sees: Sees[] | null; measures: string[] }; onDone: () => void; onClose: () => void }) {
+type Close = { ws: string; onDone: () => void; onClose: () => void };
+const unfinished = (sees: Sees[] | null) => sees?.some((s) => s.property !== null && s.values.length === 0) ?? false;
+const Foot = ({ why, busy, onClose, onSave }: { why: string | false; busy: boolean; onClose: () => void; onSave: () => void }) => (
+  <>
+    {why && <span className="small muted grow">{why}</span>}
+    <button className="btn" onClick={onClose}>Cancel</button>
+    <button className="btn primary" disabled={busy || !!why} onClick={onSave}>Save</button>
+  </>
+);
+
+export function MemberSees({ ws, member, onDone, onClose }: Close & { member: { id: string; email: string; sees: Sees[] | null; measures: string[]; group: { name: string } | null } }) {
   const [sees, setSees] = useState<Sees[] | null>(member.sees);
-  const types = useApi<{ object_types: TypeRow[] }>(`/workspaces/${ws}/ontology`, [ws]);
-  const measures = useApi<{ items: { name: string; title: string; counts_links: boolean }[] }>(`/workspaces/${ws}/measures`, [ws]);
   const [given, setGiven] = useState<string[]>(member.measures);
   const { run, busy } = useAction();
-  const unfinished = sees?.some((s) => s.property !== null && s.values.length === 0) ?? false;
-  const set = (id: string, next: Partial<Sees> | null) => setSees((all) => {
-    const rest = (all ?? []).filter((s) => s.object_type_id !== id);
-    if (!next) return rest;
-    const old = (all ?? []).find((s) => s.object_type_id === id) ?? { object_type_id: id, property: null, values: [] };
-    return [...rest, { ...old, ...next }];
-  });
   const save = () => run(() => put(`/workspaces/${ws}/members/${member.id}/limit`, { sees, measures: given }), "Saved").then((r) => { if (r) { onDone(); onClose(); } });
   return (
-    <Modal wide title={`What ${member.email} sees`} onClose={onClose} footer={
-      <>
-        {unfinished && <span className="small muted grow">Choose at least one value</span>}
-        <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={busy || unfinished} onClick={save}>Save</button>
-      </>
-    }>
+    <Modal wide title={`What ${member.email} sees`} onClose={onClose} footer={<Foot why={unfinished(sees) && "Choose at least one value"} busy={busy} onClose={onClose} onSave={save} />}>
       <div className="stack">
+        {member.group && <div className="note-box">They are in the group {member.group.name}. Saving here takes them out of it.</div>}
         <label className="check"><input type="radio" name="sees" checked={sees === null} onChange={() => setSees(null)} /> Everything their role allows</label>
         <label className="check"><input type="radio" name="sees" checked={sees !== null} onChange={() => setSees(member.sees ?? [])} /> Only some objects, to read</label>
-        {sees !== null && (
-          <>
-            <p className="small muted">They get a list of these objects and the numbers you tick, but no source files, graph, CashFlow or Ask. A value on an object they see can still name another one, such as the customer on an invoice.</p>
-            <Async state={types}>
-              {(d) => d.object_types.length === 0 ? <Empty title="No object types yet" /> : (
-                <div className="stack tight">
-                  {[...d.object_types].sort((a, b) => a.name.localeCompare(b.name)).map((t) => {
-                    const mine = sees.find((s) => s.object_type_id === t.id);
-                    return (
-                      <div key={t.id} className="subtle-box stack tight">
-                        <div className="row between wrap">
-                          <label className="check"><input type="checkbox" checked={!!mine} onChange={(e) => set(t.id, e.target.checked ? {} : null)} /> <TypeChip name={t.name} /> <span className="xs faint">{num(t.object_count)}</span></label>
-                          {mine && (
-                            <select className="input" value={mine.property ?? ""} aria-label={`Which ${t.name} objects`} onChange={(e) => set(t.id, { property: e.target.value || null, values: [] })}>
-                              <option value="">All of them</option>
-                              {t.properties.map((p) => <option key={p.name} value={p.name}>By {p.name}</option>)}
-                            </select>
-                          )}
-                        </div>
-                        {mine?.property && <Values ws={ws} type={t.id} property={mine.property} chosen={mine.values} onChange={(values) => set(t.id, { values })} />}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </Async>
-            {(measures.data?.items.length ?? 0) > 0 && (
-              <div className="stack tight">
-                <h3>Numbers they get</h3>
-                <p className="small muted">Each is worked out from the objects they see, and nothing else.</p>
-                <div className="row wrap">
-                  {measures.data?.items.map((m) => {
-                    const links = m.counts_links, on = given.includes(m.name);
-                    return <label key={m.name} className="check" title={links ? "It counts links, and those can lead to objects they do not see" : undefined}><input type="checkbox" disabled={links && !on} checked={on} onChange={(e) => setGiven(e.target.checked ? [...given, m.name] : given.filter((n) => n !== m.name))} /> {m.title}{links && on && <span className="xs" style={{ color: "var(--bad)" }}>counts links now, untick it</span>}</label>;
-                  })}
-                </div>
-              </div>
-            )}
-          </>
-        )}
+        {sees !== null && <Choose ws={ws} sees={sees} setSees={(f) => setSees((all) => f(all ?? []))} given={given} setGiven={setGiven} />}
       </div>
     </Modal>
+  );
+}
+
+export interface Group { id: string | null; name: string; sees: Sees[]; measures: string[]; members: string[] }
+
+/** One limit for several people. */
+export function GroupSees({ ws, group, people, onDone, onClose }: Close & { group: Group; people: { id: string; email: string; group: { id: string; name: string } | null }[] }) {
+  const [name, setName] = useState(group.name);
+  const [members, setMembers] = useState(group.members);
+  const [sees, setSees] = useState(group.sees);
+  const [given, setGiven] = useState(group.measures);
+  const { run, busy } = useAction();
+  const done = (r: unknown) => { if (r) { onDone(); onClose(); } };
+  const save = () => run(() => put(`/workspaces/${ws}/groups`, { id: group.id, name, sees, measures: given, members }), "Group saved").then(done);
+  return (
+    <Modal wide title={group.id ? group.name : "New group"} onClose={onClose} footer={<Foot why={!name.trim() ? "Give the group a name" : unfinished(sees) && "Choose at least one value"} busy={busy} onClose={onClose} onSave={save} />}>
+      <div className="stack">
+        <Field label="Name"><input className="input" value={name} maxLength={120} placeholder="Pune sales" onChange={(e) => setName(e.target.value)} /></Field>
+        <div className="stack tight">
+          <h3>People</h3>
+          {people.length === 0 && <p className="small muted">Add viewers or editors to the workspace first. Owners see everything.</p>}
+          <div className="row wrap" style={{ maxHeight: 180, overflowY: "auto" }}>
+            {people.map((p) => <label key={p.id} className="check"><input type="checkbox" checked={members.includes(p.id)} onChange={(e) => setMembers(e.target.checked ? [...members, p.id] : members.filter((m) => m !== p.id))} /> {p.email}{p.group && p.group.id !== group.id && <span className="xs faint">now in {p.group.name}</span>}</label>)}
+          </div>
+          {group.members.some((m) => !members.includes(m)) && <p className="small muted">People you take out keep what they see now, until you change it for them.</p>}
+        </div>
+        <h3>What they see</h3>
+        <Choose ws={ws} sees={sees} setSees={setSees} given={given} setGiven={setGiven} />
+        {group.id && <div><button className="btn sm danger" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/groups/${group.id}`), "Group deleted").then(done)}>Delete group</button> <span className="small muted">Its people keep what they see now.</span></div>}
+      </div>
+    </Modal>
+  );
+}
+
+/** The objects and the numbers that a limited member, or a group of them, gets. */
+function Choose({ ws, sees, setSees, given, setGiven }: { ws: string; sees: Sees[]; setSees: (f: (all: Sees[]) => Sees[]) => void; given: string[]; setGiven: (v: string[]) => void }) {
+  const types = useApi<{ object_types: TypeRow[] }>(`/workspaces/${ws}/ontology`, [ws]);
+  const measures = useApi<{ items: { name: string; title: string; counts_links: boolean }[] }>(`/workspaces/${ws}/measures`, [ws]);
+  const set = (id: string, next: Partial<Sees> | null) => setSees((all) => {
+    const rest = all.filter((s) => s.object_type_id !== id);
+    if (!next) return rest;
+    const old = all.find((s) => s.object_type_id === id) ?? { object_type_id: id, property: null, values: [] };
+    return [...rest, { ...old, ...next }];
+  });
+  return (
+    <>
+      <p className="small muted">They get a list of these objects and the numbers you tick, but no source files, graph, CashFlow or Ask. A value on an object they see can still name another one, such as the customer on an invoice.</p>
+      <Async state={types}>
+        {(d) => d.object_types.length === 0 ? <Empty title="No object types yet" /> : (
+          <div className="stack tight">
+            {[...d.object_types].sort((a, b) => a.name.localeCompare(b.name)).map((t) => {
+              const mine = sees.find((s) => s.object_type_id === t.id);
+              return (
+                <div key={t.id} className="subtle-box stack tight">
+                  <div className="row between wrap">
+                    <label className="check"><input type="checkbox" checked={!!mine} onChange={(e) => set(t.id, e.target.checked ? {} : null)} /> <TypeChip name={t.name} /> <span className="xs faint">{num(t.object_count)}</span></label>
+                    {mine && (
+                      <select className="input" value={mine.property ?? ""} aria-label={`Which ${t.name} objects`} onChange={(e) => set(t.id, { property: e.target.value || null, values: [] })}>
+                        <option value="">All of them</option>
+                        {t.properties.map((p) => <option key={p.name} value={p.name}>By {p.name}</option>)}
+                      </select>
+                    )}
+                  </div>
+                  {mine?.property && <Values ws={ws} type={t.id} property={mine.property} chosen={mine.values} onChange={(values) => set(t.id, { values })} />}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Async>
+      {(measures.data?.items.length ?? 0) > 0 && (
+        <div className="stack tight">
+          <h3>Numbers they get</h3>
+          <p className="small muted">Each is worked out from the objects they see, and nothing else.</p>
+          <div className="row wrap">
+            {measures.data?.items.map((m) => {
+              const links = m.counts_links, on = given.includes(m.name);
+              return <label key={m.name} className="check" title={links ? "It counts links, and those can lead to objects they do not see" : undefined}><input type="checkbox" disabled={links && !on} checked={on} onChange={(e) => setGiven(e.target.checked ? [...given, m.name] : given.filter((n) => n !== m.name))} /> {m.title}{links && on && <span className="xs" style={{ color: "var(--bad)" }}>counts links now, untick it</span>}</label>;
+            })}
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

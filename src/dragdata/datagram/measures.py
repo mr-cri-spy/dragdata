@@ -549,9 +549,9 @@ def counts_links(d: MeasureDefinition, saved: dict[str, MeasureDefinition]) -> b
     return any(c.link_type_id for x in (d, *parts_of(d, saved)) for c in x.conditions)
 
 
-def grant(conn: Connection, ws: str, user_id: str, names: list[str]) -> None:
-    """Choose the metrics and rules a limited member gets. They count nothing outside that member's objects."""
-    m, g = T.measures.c, T.member_measures
+def may_give(conn: Connection, ws: str, names: list[str]) -> list[str]:
+    """The ids of metrics and rules that a limited member can get. They count nothing outside that member's objects."""
+    m = T.measures.c
     rows = {r.name: r for r in conn.execute(sa.select(m.id, m.name, m.title, m.definition).where(m.workspace_id == ws))}
     saved = {k: MeasureDefinition.model_validate(r.definition) for k, r in rows.items()}
     for n in names:
@@ -559,9 +559,14 @@ def grant(conn: Connection, ws: str, user_id: str, names: list[str]) -> None:
             raise ValueError(f"There is no metric or rule named {n!r}")
         if counts_links(saved[n], saved):
             raise ValueError(f"{rows[n].title} counts links, and those can lead to objects they do not see")
+    return [rows[n].id for n in dict.fromkeys(names)]
+
+
+def give(conn: Connection, ws: str, user_id: str, ids: list[str]) -> None:
+    g = T.member_measures
     conn.execute(g.delete().where(g.c.workspace_id == ws, g.c.user_id == user_id))
-    if names:
-        conn.execute(g.insert(), [{"workspace_id": ws, "user_id": user_id, "measure_id": rows[n].id} for n in dict.fromkeys(names)])
+    if ids:
+        conn.execute(g.insert(), [{"workspace_id": ws, "user_id": user_id, "measure_id": i} for i in ids])
 
 
 def granted(conn: Connection, ws: str) -> dict[str, list[str]]:

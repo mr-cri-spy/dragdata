@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 metadata = sa.MetaData()
 
 
@@ -456,6 +456,21 @@ member_limits = sa.Table(
     sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("sees", sa.JSON, nullable=False),  # [{object_type_id, property or null, values}]; empty shows nothing
     _ts("created_at"))
+
+# Several members with one limit. ``sees`` is written to member_limits for each of them.
+member_groups = sa.Table(
+    "member_groups", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("sees", sa.JSON, nullable=False),
+    sa.Column("measures", sa.JSON, nullable=False),  # ids; one may have been deleted since
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_member_group_name"))
+
+group_members = sa.Table(
+    "group_members", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("group_id", sa.String(40), sa.ForeignKey("member_groups.id", ondelete="CASCADE"), nullable=False, index=True))
 
 link_limits = sa.Table(
     "ontology_link_limits", metadata, _id(), _ws(),

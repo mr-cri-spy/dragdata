@@ -40,9 +40,26 @@ divided by. Only what the owner ticks is shown, because the title of a metric ca
 
 Over the API, add `"measures": ["name", ...]` to the same request. Without it, they get none.
 
+## Groups
+
+When several people need the same limit, such as the sales team in Pune, make a group: Administration, Members,
+"New group". It has a name, its people, what they see and the numbers they get. A change to the group reaches
+everyone in it. When you add someone to the workspace you can choose their group at once, so they never see
+more than it does.
+
+- **Nobody sees more because a group went away.** People you take out, and everyone in a group you delete, keep
+  the limit they had, until you change it for them.
+- A person is in one group at most. Giving someone a limit of their own takes them out of their group.
+- An owner sees everything, so an owner cannot be put in a group.
+
+Over the API: `GET` and `PUT /workspaces/{ws}/groups`, `DELETE /workspaces/{ws}/groups/{gid}`, and `group_id` when
+adding a member.
+
 ## How it is built
 
 - `row_limits.py` holds one `Rows` per reader, and gives the database condition that an object must meet.
+- `groups.py` writes the limit of a group to each member's own row, so there is one place that decides what
+  someone sees, and going back to the version before groups keeps every limit.
 - The same gate that guards hidden properties closes every workspace route to a limited member, unless it is
   in `OPEN`. There are five, all for reading. A new endpoint is therefore closed by default.
 - `tests/datagram/test_row_limits.py` calls every workspace route as a limited member, and fails if one that
@@ -52,7 +69,8 @@ Over the API, add `"measures": ["name", ...]` to the same request. Without it, t
 
 - **Values that name other objects.** An invoice they may see still shows the name or number of its
   customer. Hide that property if it matters.
-- **One member at a time.** There are no groups, and a value is matched exactly as it is stored.
+- **Groups are made here.** They are not read from a company directory such as Google or Microsoft.
+- **A value is matched exactly** as it is stored.
 - **At most 200 values** for one property, and the choice offers the 200 most common.
 - **No past values of their numbers.** An undone merge leaves another object's values in the past, so only today is shown.
 - **Agents** cannot be limited this way. They see what a viewer sees.
