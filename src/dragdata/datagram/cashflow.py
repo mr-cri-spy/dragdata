@@ -294,7 +294,9 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
         evidence = [_evidence(payment, "payment_ref", "invoice_ref", "payment_amount", "payment_date", "bank_ref", "narration")]
         explanation = "A bank receipt is present, but its invoice reference does not match an invoice number in the analysed records."
         if attrs.get("_bank_line"):
-            explanation = ("The bank statement shows this money, but its narration names several invoices and it is not their exact sum, so it is not divided."
+            explanation = ("The bank statement shows this money, but its narration can be read as more than one invoice number."
+                           if attrs.get("_unsure_invoice") else
+                           "The bank statement shows this money, but its narration names several invoices and it is not their exact sum, so it is not divided."
                            if attrs.get("_names_invoices") else
                            "The bank statement shows this money, but its narration names no invoice number in the analysed records.")
         same = open_balances.get(round(amount, 2), [])

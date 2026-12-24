@@ -179,3 +179,6 @@ def test_a_narration_that_goes_on_with_only_a_number_or_a_date_is_one_row():
                      ["03/11/2026", "CASH", "", "5.00", "915.00"]], ruled=False)
     assert [r["Narration"] for r in table.rows] == ["UPI BILL 26-27 1044", "INT TO 31-10-2026", "CASH"]
     assert [r["Balance"] for r in table.rows] == ["900.00", "910.00", "915.00"]
+    table, = tables([["Date", "Narration", "Debit", "Credit"], ["01/11/2026", "UPI", "-", "400"], ["", "FEE", "10", ""],
+                     ["02/11/2026", "CASH", "-", "5"]], ruled=False)
+    assert [r["Narration"] for r in table.rows] == ["UPI", "FEE", "CASH"], "a line with an amount of its own is a row"

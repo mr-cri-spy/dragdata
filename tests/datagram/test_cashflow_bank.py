@@ -49,6 +49,13 @@ def test_an_invoice_number_that_the_statement_cut_in_two_is_found_but_never_gues
     assert paid("NEFT ASHA SS I/26-27/1055", "SSI/26-27/1055") == "SSI/26-27/1055"
     assert paid("NEFT INV-2201 5 BAGS", "INV-2201", "INV-22015") is None
     assert paid("NEFT INV-2201 5 BAGS", "INV-2201") == "INV-2201"
+    unclear = [invoice("INV-2201"), invoice("INV-22015"), line("NEFT INV-2201 5 BAGS", 2000)]
+    assert "_shares" not in as_receipts(unclear)[0][-1]["attributes"], "one number read in two ways is not two invoices"
+    assert ("unmatched_payment", 2000) in {(c["kind"], c["exposure"]) for c in analyse_records(unclear, DAY)}
+    booked = receipt(1000, invoice_ref="INV-22015", payment_date="2026-12-01")
+    around = [booked, line("A", 5, payment_date="2026-11-28"), line("B", 5, payment_date="2026-12-04"), line("NEFT INV-2201 5 BAGS", 70)]
+    assert not not_in_bank(around, 5), "the only way to read it"
+    assert not_in_bank([*around, *unclear[:2]], 5) == [[booked]], "it may as well be INV-2201"
 
 
 def test_money_in_the_books_and_in_the_bank_counts_once():

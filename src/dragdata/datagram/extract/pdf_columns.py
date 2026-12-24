@@ -147,7 +147,7 @@ def _read(lines: list[Row], start: int, first: int, sides: list[tuple[float, flo
             clear = len(line.parts) < 3
             break
         values = any(_is_value(p.text) for p in line.parts)
-        if values and n > first and rows and 0 not in at and all(rows[-1][c] and not _is_value(rows[-1][c] or "") for c in at):
+        if values and len(at) == 1 and n > first and rows and at[0] and (cell := rows[-1][at[0]]) and not _is_value(cell):
             values = False  # the end of a text that was cut before a number, as in "BILL 26-27" and "1044"
         if n < first and names and names != same and room <= lines[n + 1].y - line.y:
             for p, c in zip(line.parts, at):
