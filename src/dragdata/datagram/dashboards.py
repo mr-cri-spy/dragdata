@@ -49,6 +49,7 @@ class Tile(_Strict):
     page: int = Field(default=0, ge=0, lt=MAX_PAGES)
     follows: str | None = Field(default=None, max_length=40)  # only objects linked to the chosen one of this type
     link: str | None = Field(default=None, max_length=40)  # by this link type, when several lead there
+    then: str | None = Field(default=None, max_length=40)  # and by this one from there, when the chosen one is two links away
     opens: int | None = Field(default=None, ge=0, lt=MAX_PAGES)  # the page to go to when one of a list is chosen
 
     @model_validator(mode="after")
@@ -68,6 +69,8 @@ class Tile(_Strict):
             raise ValueError("only numbers, bars and lists can follow a chosen record")
         if self.link and not self.follows:
             raise ValueError("a link needs a record to follow")
+        if self.then and not self.link:
+            raise ValueError("say which link leads to the records in between")
         if self.opens is not None and self.kind != "list":
             raise ValueError("only a list can open a page")
         return self
@@ -109,7 +112,7 @@ class DashboardBody(_Strict):
         if not self.pages:
             del out["pages"]
         for t in out["tiles"]:
-            for k in ("page", "follows", "link", "opens"):
+            for k in ("page", "follows", "link", "then", "opens"):
                 if t[k] is None or (k == "page" and not t[k]):
                     del t[k]
         return out
@@ -204,21 +207,25 @@ def _followed(conn: Connection, ws: str, tid: str) -> I.Target:
     return about
 
 
-def _ways(conn: Connection, ws: str, t: Tile, d: M.MeasureDefinition) -> tuple[tuple[str, str], ...]:
+def _ways(conn: Connection, ws: str, t: Tile, d: M.MeasureDefinition) -> tuple[M.Way, ...]:
     """The links that lead from the objects ``d`` is about to the record that ``t`` follows."""
     chosen, about = _followed(conn, ws, t.follows or ""), F.target(conn, ws, d.object_type_id)
     if about is None:
         raise ActionError("Object type not found", 404)
     types, links = G._type_map(conn, ws), list(G._link_type_map(conn, ws).values())
-    out: list[tuple[str, str]] = []
+    out: list[M.Way] = []
     for tid in about.type_ids:
+        if t.then:
+            out += [((e.link_type_id, e.own), (f.link_type_id, f.own)) for e in L.ends(types, links, tid) if e.link_type_id == t.link
+                    for f in L.ends(types, links, e.type_id) if f.link_type_id == t.then and f.type_id == chosen.id]
+            continue
         every = [e for e in L.ends(types, links, tid) if e.type_id == chosen.id]
         named = [e for e in every if e.link_type_id == t.link]
         if len(every) > 1 and not named:
             raise ActionError(f"There are several links from {about.name} to {chosen.name}. Choose one: {', '.join(e.link for e in every)}")
-        out += [(e.link_type_id, e.own) for e in named or every]
+        out += [((e.link_type_id, e.own),) for e in named or every]
     if not out:
-        raise ActionError(f"{d.title}: {about.name} has no link to {chosen.name}")
+        raise ActionError(f"{d.title}: {about.name} has no link{'s that lead' if t.then else ''} to {chosen.name}")
     return tuple(out)
 
 
@@ -408,15 +415,21 @@ def renamed(conn: Connection, ws: str, type_id: str, old: str, new: str) -> list
     return changed
 
 
+def followed(t: Tile, links: dict[str, dict]) -> set[str]:
+    """The type a tile follows, and the one in between when that is two links away."""
+    last = links.get(t.then or "")
+    return {x for x in (t.follows, *((last["source_type_id"], last["target_type_id"]) if last else ())) if x}
+
+
 def uses(conn: Connection, ws: str) -> list[dict]:
     """Which types each dashboard lists or measures, and the properties its lists show."""
-    out = []
+    out, links = [], G._link_type_map(conn, ws)
     for r in conn.execute(sa.select(D).where(D.c.workspace_id == ws).order_by(D.c.name)):
         body = DashboardBody(name=r.name, **r.definition)
         reads: list[tuple[str, str | None]] = []
         for t in body.tiles:
             if t.kind != "note" and (about := _about(conn, ws, t)):
-                reads += [(t.follows, None)] if t.follows else []
+                reads += [(x, None) for x in followed(t, links)]
                 reads += [(about, None), *((about, p) for p in (*t.columns, *([t.sort] if t.sort else [])))]
         out.append({"id": r.id, "name": r.name, "reads": reads})
     return out

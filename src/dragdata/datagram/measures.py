@@ -136,26 +136,38 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
     return t
 
 
+Way = tuple[tuple[str, str], ...]  # from an object to the chosen one: link types, each with the end it is left from, "source" or "target"
+
+
 @dataclass(frozen=True)
 class Of:
-    """Only one chosen object, or only the objects linked to it."""
+    """Only one chosen object, or only the objects linked to it, directly or over others."""
     object_id: str
-    ways: tuple[tuple[str, str], ...] = ()  # link types to it, each with the end the other objects are at: "source" or "target"
+    ways: tuple[Way, ...] = ()
 
     @property
     def link_type_ids(self) -> set[str]:
-        return {lt for lt, _ in self.ways}
+        return {lt for way in self.ways for lt, _ in way}
 
     def ids(self, conn: Connection, ws: str, past: tuple[Past, date] | None) -> set[str]:
-        if not self.ways:
-            return {self.object_id}
+        out: set[str] = set() if self.ways else {self.object_id}
+        for way in self.ways:
+            found = {self.object_id}
+            for lt, own in reversed(way):
+                found = self._before(conn, ws, lt, own, found, past)
+            out |= found
+        return out
+
+    @staticmethod
+    def _before(conn: Connection, ws: str, lt: str, own: str, to: set[str], past: tuple[Past, date] | None) -> set[str]:
+        """The objects at the end ``own`` of links that lead to one of ``to``."""
         if past:
-            return {(s, t)[own == "target"] for lt, own in self.ways for s, t in past[0].pairs(end_of(past[1]), lt)
-                    if (s, t)[own == "source"] == self.object_id}
-        k = T.links.c
-        return {i for lt, own in self.ways for a, b in [(k.source_id, k.target_id) if own == "source" else (k.target_id, k.source_id)]
-                for i in conn.execute(sa.select(a).where(k.workspace_id == ws, k.link_type_id == lt, k.status == "active",
-                                                         b == self.object_id)).scalars()}
+            return {(s, t)[own == "target"] for s, t in past[0].pairs(end_of(past[1]), lt) if (s, t)[own == "source"] in to}
+        k, every = T.links.c, sorted(to)
+        a, b = (k.source_id, k.target_id) if own == "source" else (k.target_id, k.source_id)
+        return {i for n in range(0, len(every), 500) for i in conn.execute(sa.select(a).join(T.objects, T.objects.c.id == a).where(
+            k.workspace_id == ws, k.link_type_id == lt, k.status == "active", T.objects.c.status == "active",
+            b.in_(every[n:n + 500]))).scalars()}
 
 
 @dataclass

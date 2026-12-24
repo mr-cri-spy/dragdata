@@ -246,3 +246,26 @@ def test_an_interface_follows_the_chosen_record_through_each_of_its_types(w):
                 pages=["Customers", "One customer"])["id"]
     listed = _show(w, did, page=1, of=_of(w, "Bose"))["tiles"][2]
     assert sorted(o["title"] for o in listed["objects"]) == ["I3", "I4"], "credit notes have no link to a customer, so none is shown"
+
+
+def test_a_list_follows_a_record_two_links_away(w, dg):
+    from dragdata.datagram import db as T
+    dg.upload(w.ws, [("payments.csv", b"payment_id,invoice_id,received\nP1,I1,40\nP2,I3,20\nP3,I4,5\n")])
+    o = w.get("ontology")
+    pay = next(t for t in o["object_types"] if t["name"] == "Payment")["id"]
+    cust = w.types["Customer"]["id"]
+    link = {(k["source_type_id"], k["target_type_id"]): k["id"] for k in o["link_types"]}
+    over = {"page": 1, "follows": cust, "link": link[pay, w.inv], "then": link[w.inv, cust]}
+    w.call("PUT", "measures", {"kind": "metric", "name": "received", "title": "Received", "object_type_id": pay, "aggregate": "sum", "property": "received"})
+    listed = {"kind": "list", "object_type_id": pay, "columns": ["received"], **over}
+    pages = ["Customers", "One customer"]
+    did = _make(w, *_app(w)[:2], listed, {"kind": "number", "measure": "received", **over}, pages=pages)["id"]
+    for day in ({}, {"on": T.now().date().isoformat()}):
+        tiles = _show(w, did, page=1, of=_of(w, "Bose"), **day)["tiles"]
+        assert [x["title"] for x in tiles[2]["objects"]] == ["P2", "P3"] and tiles[3]["result"]["value"] == 25
+    assert any(u["title"] == "Money" for u in w.get(f"ontology/types/{w.inv}/usage")["used_by"]), "the type in between matters too"
+    edges = {(e["from"], e["to"]) for e in w.get("flow")["edges"]}
+    assert (w.inv, did) in edges
+    for wrong, why in (({**listed, "link": None}, "in between"), ({**listed, "then": link[pay, w.inv]}, "no links that lead"),
+                       ({**listed, "link": link[w.inv, cust]}, "no links that lead")):
+        assert why in json.dumps(_make(w, *_app(w)[:2], wrong, pages=pages, status=422, name="Other")["detail"])

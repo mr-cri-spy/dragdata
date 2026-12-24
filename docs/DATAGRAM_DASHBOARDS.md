@@ -22,7 +22,8 @@ dashboard, one button makes a first draft from them.
 
 A number, a chart or a list can follow a chosen record of a type that its objects are linked to. "Open
 invoices" that follow the chosen customer count only that customer's invoices. If two links lead to the same
-type ("billed to" and "guaranteed by"), the editor says which one to follow.
+type ("billed to" and "guaranteed by"), the editor says which one to follow. The record can also be two links
+away: payments follow the chosen customer over their invoices.
 
 - A list of that type gets a **Choose** button on each row. The list can also say which page to open then.
 - Until something is chosen, the tiles say what to choose instead of showing a number for everybody.
@@ -31,7 +32,8 @@ type ("billed to" and "guaranteed by"), the editor says which one to follow.
 - Only the open page is worked out, so many pages do not make one page slow.
 
 **Start with a small application** drafts this for a type: a list to choose from, and a page about the
-chosen one with the lists and metrics of up to five types linked to it. All of it can be changed before it is saved.
+chosen one with the lists and metrics of up to five types linked to it, directly or over one other type. It
+chooses columns that hold data. All of it can be changed before it is saved.
 
 ## Each reader sees their own numbers
 
@@ -67,7 +69,7 @@ address, so a link opens the same view, worked out for whoever opens it.
 
 ## Not built
 
-Following a chosen record over two links (the payments of a customer's invoices), a free layout, own
+Following a chosen record over more than two links, a free layout, own
 buttons and scripts, pages for the public, sharing outside the workspace, and dashboards for members who may see only some objects.
 Foundry's Workshop is a full application builder with many kinds of widget, variables and events. This
 covers its most common shape: a list, the chosen record, what is linked to it, and an action.
