@@ -395,6 +395,7 @@ class DataGramMCP:
                              "object_type": d["object_type"], "object_types": d["applies_to_names"],
                              "input_schema": AX.parameter_schema(d),
                              "checks": [c["message"] for c in d["checks"]],
+                             "looks_up": [k["label"] or k["name"] for k in d.get("lookups", ())],
                              "also_changes": [f"{x['property']} of each {x['type']} linked by {x['then']['link'] if x['then'] else x['link']}"
                                               + (f" to every {x['then']['type']} that is linked by {x['link']}" if x["then"] else "")
                                               for x in d["also_changes"]],

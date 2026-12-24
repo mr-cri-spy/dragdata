@@ -139,7 +139,15 @@ def _lock(conn: Connection, ws: str) -> None:
         conn.execute(sa.text("SELECT pg_advisory_xact_lock(7265201, hashtext(:ws))"), {"ws": ws})
 
 
-def save(conn: Connection, ws: str, body: Saved, view: View, user: dict) -> str:
+def _only_an_owner(conn: Connection, ws: str, qid: str, owner: bool) -> None:
+    """An action does what an owner decided, so an editor cannot change that by changing a query it uses."""
+    a = T.action_types.c
+    if not owner and any(qid == k["query"] for d in conn.execute(sa.select(a.definition).where(
+            a.workspace_id == ws, a.status == "active")).scalars() for k in d.get("lookups", ())):
+        raise ActionError("An action uses this query, so only an owner can change or delete it", 403)
+
+
+def save(conn: Connection, ws: str, body: Saved, view: View, user: dict, owner: bool = False) -> str:
     with Q.Sandbox(Q.tables(conn, ws, view)) as box:
         about = [box.known[n].about for n in box.reads(body.query)[0]]
     lock_types(conn, ws, {i for a in about if a for i in a.type_ids})  # first, as a rename does
@@ -162,6 +170,7 @@ def save(conn: Connection, ws: str, body: Saved, view: View, user: dict) -> str:
             raise ActionError(f"There is already one called {body.name}", 409)
         if now["version"] != body.replaces:
             raise ActionError(f"Someone changed {now['name']} since you opened this page. Look at it under Saved first", 409)
+        _only_an_owner(conn, ws, same, owner)
         conn.execute(S.update().where(S.c.id == same).values(**row))
         return same
     if len(have) >= MAX_PER_WORKSPACE:
@@ -171,11 +180,12 @@ def save(conn: Connection, ws: str, body: Saved, view: View, user: dict) -> str:
     return qid
 
 
-def delete(conn: Connection, ws: str, qid: str, view: View) -> str:
+def delete(conn: Connection, ws: str, qid: str, view: View, owner: bool = False) -> str:
     _lock(conn, ws)
     gone = next((s for s in listed(conn, ws, view) if s["id"] == qid), None)
     if gone is None:
         raise ActionError("It is not there any more", 404)
+    _only_an_owner(conn, ws, qid, owner)
     conn.execute(S.delete().where(S.c.workspace_id == ws, S.c.id == qid))
     return gone["name"]
 
@@ -259,6 +269,19 @@ def renamed(conn: Connection, ws: str, type_id: str, old: str, new: str) -> list
             changed += 1
     return [*([f"{changed} saved quer{'y' if changed == 1 else 'ies'}"] if changed else []),
             *([f"{left} saved quer{'y needs' if left == 1 else 'ies need'} the new name written in by a person"] if left else [])]
+
+
+def behind(box: Q.Sandbox, reads: dict[str, set[str]]) -> set[tuple[str, str]]:
+    """Every (type, property) whose values can be told from an answer, also through formulas and interfaces."""
+    out: set[tuple[str, str]] = set()
+    for name, columns in reads.items():
+        if (about := box.known[name].about) is None:
+            continue
+        for p in (c.prop for c in box.known[name].columns if c.prop and c.name in columns):
+            for b in about.behind(p):
+                out |= {(tid, own) for tid, m in about.maps.items() if (own := b if m is None else m.get(b))}
+            out |= {(tid, far) for tid, far in about.linked_behind(p) if far}
+    return out
 
 
 def uses(conn: Connection, ws: str) -> list[dict]:

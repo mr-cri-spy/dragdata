@@ -9,7 +9,7 @@ interface Plan { total: number; sets: { property: string; value: unknown }[]; wi
 
 /** An action that only fills in properties can run on many objects; the others need a look at each one. */
 export const runsOnMany = (a: ActionType, typeId: string, role: string) => !a.problem && a.applies_to.includes(typeId) && (a.required_role === "editor" || role === "owner")
-  && a.edits.every((e) => e.op === "set_property") && !a.parameters.some((p) => p.type === "object");
+  && !a.lookups?.length && a.edits.every((e) => e.op === "set_property") && !a.parameters.some((p) => p.type === "object");
 
 /** Fill in, see what would change on each object, then run. What runs is exactly what was shown. */
 export function RunOnMany({ ws, action, explored, onDone, onClose }: { ws: string; action: ActionType; explored: unknown; onDone: () => void; onClose: () => void }) {

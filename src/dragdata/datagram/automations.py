@@ -54,6 +54,8 @@ def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, param
     except AX.ActionError as exc:
         raise AX.ActionError(UNSEEN, 403) if exc.status == 403 else exc from exc
     ad = AX.ActionDefinition.model_validate(action.definition)
+    if ad.lookups:
+        raise AX.ActionError("This action looks something up with a saved query, so a person or an agent has to ask for it")
     _, own, _ = AX.per_type(conn, ws, ad)
     both = own.keys() & set(about.type_ids)
     if not both:

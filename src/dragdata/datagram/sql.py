@@ -306,6 +306,15 @@ class Sandbox:
             raise ActionError(f"An input is a colon with a name of at most {MAX_NAME} letters, such as :since, and not {odd[:60]}")
         return found, names
 
+    def width(self, query: str) -> int:
+        """How many columns the answer has."""
+        _, asks = self.reads(query)  # says why if it cannot be read, and opens the kind of database it needs
+        self._guard()
+        cur = self._run(self._ready(query), _Inputs(dict.fromkeys(asks, 1)))  # the tables are empty
+        n = len(cur.description or [])
+        cur.close()
+        return n
+
     def _guard(self, seen: Any = lambda table, column: None) -> None:
         """Only reading, and only the tables of the list."""
         columns = {t.name: {c.name for c in t.columns} for t in self.known.values()}
@@ -366,6 +375,7 @@ class Question(Sandbox):
         self.notes: list[str] = []
         try:
             reads, asks = self.reads(query)
+            self.used = reads
             if left := [n for n in asks if n not in self.inputs]:
                 raise ActionError(f"Give a value for {', '.join(':' + n for n in left)}")
             self.until = time.monotonic() + (seconds or READ_SECONDS)
