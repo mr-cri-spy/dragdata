@@ -23,7 +23,7 @@ from . import interfaces as I
 from . import linked as L
 from . import measures as M
 from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _Strict
-from .dashboards import _known, _order
+from .measures import _known, _order
 from .visibility import View
 
 NUMERIC = ("integer", "decimal", "number", "currency")

@@ -14,7 +14,7 @@ from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 import sqlalchemy as sa
 from pydantic import Field, model_validator
@@ -776,3 +776,17 @@ def say(m: dict) -> str:
     if skipped:
         text += f" {skipped} were left out because their value is missing or not a number."
     return text + (f" {r['warning']}." if r["warning"] else "")
+
+
+# --------------------------------------------------------------------------- showing objects
+def _known(about: I.Target) -> set[str]:
+    """What can be shown. Not a name that a formula and a new column share: it would show another value than was meant."""
+    return {p["name"] for p in about.properties} - (about.calculated.problems.keys() if about.calculated else set())
+
+
+def _order(v: Any) -> tuple:
+    """Numbers before texts. Empty for an object without a value."""
+    if v in (None, ""):
+        return ()
+    n = _number(v)
+    return (0, n, "") if n is not None else (1, 0, str(v).casefold())

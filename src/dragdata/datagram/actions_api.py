@@ -27,6 +27,7 @@ from . import measures as M
 from . import proposals as P
 from . import source_reading as R
 from . import sources as S
+from . import saved_sql as SQ
 from . import sql as Q
 from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
@@ -302,28 +303,60 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with reading(ws, user, draft) as conn:
             return {"items": Q.listed(conn, ws, View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"]))}
 
-    def asked(ws: str, query: str, user: dict, draft: str | None, **limits: int) -> dict:
-        with reading(ws, user, draft) as conn:
-            question = Q.Question(conn, ws, query, View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"]))
+    def answered(question: Q.Question, **limits: int) -> dict:
         with question:  # the workspace's database is not kept waiting while it runs
             try:
                 return question.answer(**limits)
             except AX.ActionError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
 
+    def asked(ws: str, body: Q.SqlBody, user: dict, draft: str | None, **limits: int) -> dict:
+        with reading(ws, user, draft) as conn:
+            question = Q.Question(conn, ws, body.query, View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"]), body.inputs)
+        return answered(question, **limits)
+
     @router.post("/workspaces/{ws}/sql")
     def sql(ws: str, body: Q.SqlBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """The answer to one read-only query over the objects. It changes nothing."""
-        return asked(ws, body.query, user, draft)
+        return asked(ws, body, user, draft)
 
     @router.post("/workspaces/{ws}/sql/export.csv")
     def export_sql(ws: str, body: Q.SqlBody, user: dict = Depends(current_user), draft: P.Draft = None) -> Response:
-        found = asked(ws, body.query, user, draft, rows=E.MAX_EXPORT, chars=20_000_000)
+        found = asked(ws, body, user, draft, rows=E.MAX_EXPORT, chars=20_000_000)
         if found["more"]:
             raise HTTPException(422, f"These are more than {E.MAX_EXPORT:,} rows, or very long ones. Add a condition first")
         with change() as conn:
             audit(conn, ws, user, "objects.exported", "sql", {"rows": len(found["rows"])})
         return Response(Q.as_csv(found), media_type="text/csv", headers={"content-disposition": 'attachment; filename="answer.csv"'})
+
+    @router.get("/workspaces/{ws}/sql/saved")
+    def saved_queries(ws: str, user: dict = Depends(current_user)) -> dict:
+        """The saved ones that this reader may run."""
+        with rt.engine.connect() as conn:
+            role = require_role(conn, ws, user, "viewer")
+            return {"items": jsonable(SQ.listed(conn, ws, View.load(conn, ws, role, user["id"]), editor=role != "viewer"))}
+
+    @router.put("/workspaces/{ws}/sql/saved")
+    def save_query(ws: str, body: SQ.Saved, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
+            qid = SQ.save(conn, ws, body, view, user)
+            audit(conn, ws, user, "query.saved", qid, {"name": body.name})
+        return {"id": qid}
+
+    @router.delete("/workspaces/{ws}/sql/saved/{qid}")
+    def delete_query(ws: str, qid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
+            audit(conn, ws, user, "query.deleted", qid, {"name": SQ.delete(conn, ws, qid, view)})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/sql/saved/{qid}/run")
+    def run_query(ws: str, qid: str, body: SQ.Filled, user: dict = Depends(current_user)) -> dict:
+        """The answer of a saved query for these inputs, for other programs. It changes nothing."""
+        with reading(ws, user, None) as conn:
+            question = SQ.question(conn, ws, View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"]), qid, body.inputs)
+        return answered(question)
 
     @router.get("/workspaces/{ws}/explorations")
     def explorations(ws: str, user: dict = Depends(current_user)) -> dict:

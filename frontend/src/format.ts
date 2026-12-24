@@ -75,3 +75,6 @@ export function typeColor(key: string | null | undefined): string {
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
   return PALETTE[h % PALETTE.length];
 }
+
+/** Names that the server takes as the same, such as Straße and STRASSE. */
+export const folded = (s: string) => [...s].map((c) => (c === "ı" ? c : c.toLowerCase().toUpperCase().toLowerCase())).join("");  // one by one: Σ at the end of a word is no other letter

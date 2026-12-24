@@ -291,7 +291,7 @@ def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str =
             role = require_role(conn, ws, user, "editor")
             if role == "owner" or not reviewed(conn, ws):
                 done = _make(conn, ws, op, at, body, _by(conn, ws, user, role))
-                return {"ok": True, **({} if done.pop("renamed", False) else done)}
+                return {"ok": True, **({"updated": done["updated"]} if done.pop("renamed", False) else done)}
         with taken_back(engine) as conn:  # so that what can never be made is refused while the editor can still correct it
             was = OPS[op].now(conn, ws, at, body)
             title, rows = _words(conn, ws, op, at, body, was)

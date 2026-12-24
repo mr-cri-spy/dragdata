@@ -29,6 +29,7 @@ from datetime import date
 from typing import Any, TextIO
 
 import sqlalchemy as sa
+from pydantic import ValidationError
 from sqlalchemy.engine import Engine
 
 from .. import __version__
@@ -43,6 +44,7 @@ from . import linked as L
 from . import measures as M
 from . import semantic_export as SX
 from . import search as S
+from . import saved_sql as SQ
 from . import sql as Q
 from . import valid_time as V
 from .ai import ask_question
@@ -140,9 +142,12 @@ TOOLS: list[dict] = [
     {"name": "datagram_sql", "title": "Query with SQL",
      "description": "Answer a question that needs joining, grouping or adding up objects with one read-only SQL query (SQLite "
                     "dialect). Call it without a query first to get the tables: one for each object type, interface and link type, "
-                    "with their columns. Every object has _id and _title, and a link table has from_id and to_id. "
+                    "with their columns, and the queries that the team saved. If one of those answers the question, run it by its name; its text comes with the answer. Every object has _id and _title, and a link table has from_id and to_id. "
                     "Read the notes that come with the rows. If a metric in datagram_measures already answers the question, use that.",
-     "inputSchema": _schema({"query": {**_STR, "minLength": 1, "maxLength": Q.MAX_QUERY, "description": "One SELECT. Leave it out to get the tables"},
+     "inputSchema": _schema({"query": {**_STR, "minLength": 1, "maxLength": Q.MAX_QUERY, "description": "One SELECT. Leave it out to get the tables. An input is a colon with a name, such as :since"},
+                             "saved": {**_STR, "description": "The name of a saved query to run instead"},
+                             "inputs": {"type": "object", "description": "A value for each input of the query, by name without the colon",
+                                        "additionalProperties": {"type": ["string", "number", "boolean"]}},
                              "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}}),
      "annotations": _RO},
     {"name": "datagram_actions", "title": "List actions",
@@ -328,19 +333,36 @@ class DataGramMCP:
         return {"review_task_id": task, "created": created, "status": "open",
                 "note": "Proposed only. A workspace editor decides in the review queue; the graph is unchanged."}
 
+    @staticmethod
+    def _saved(items: list[dict]) -> list[dict]:
+        """Every name, and what else fits. The query itself comes with its answer."""
+        room, out = MAX_RESULT_CHARS // 4, []
+        for s in items:
+            full = {k: s[k] for k in ("name", "description", "inputs")}
+            room -= len(json.dumps(full))
+            out.append(full if room > 0 else {"name": s["name"]})
+        return out
+
     def sql(self, a: dict) -> dict:
         with self.engine.connect() as conn:
             view = View.load(conn, self.ws)
-            if not a.get("query"):
+            if a.get("query") and a.get("saved"):
+                raise ToolError("Give a query or the name of a saved one, not both")
+            if not a.get("query") and not a.get("saved"):
                 return {"tables": [{"write": t["write"], "kind": t["kind"], **{k: t[k] for k in ("from", "to") if k in t},
-                                    "columns": {c["write"]: c["type"] or "text" for c in t["columns"]}} for t in Q.listed(conn, self.ws, view)]}
+                                    "columns": {c["write"]: c["type"] or "text" for c in t["columns"]}} for t in Q.listed(conn, self.ws, view)],
+                        "saved": self._saved(SQ.listed(conn, self.ws, view, editor=False))}
             try:
-                question = Q.Question(conn, self.ws, str(a["query"]), view)
+                given = SQ.Filled(inputs=a.get("inputs") or {}).inputs
+                question = SQ.question(conn, self.ws, view, str(a["saved"]), given, by="name") if a.get("saved") else \
+                    Q.Question(conn, self.ws, str(a["query"]), view, given)
+            except ValidationError as exc:
+                raise ToolError("Each input is one text, number, or true or false") from exc
             except AX.ActionError as exc:
                 raise ToolError(str(exc)) from exc
         with question:
             try:
-                return question.answer(int(a.get("limit") or 100), MAX_RESULT_CHARS // 2)
+                return {**question.answer(int(a.get("limit") or 100), MAX_RESULT_CHARS // 2), **({"query": question.query} if a.get("saved") else {})}
             except AX.ActionError as exc:
                 raise ToolError(str(exc)) from exc
 

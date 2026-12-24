@@ -85,6 +85,7 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
     from .explorations import renamed as in_explorations
     from .formulas import renamed as in_formulas
     from .pipeline import _record_ontology_change
+    from .saved_sql import renamed as in_queries
     t = conn.execute(sa.select(T.object_types).where(
         T.object_types.c.workspace_id == ws, T.object_types.c.id == type_id).with_for_update(key_share=True)).mappings().first()
     if t is None:
@@ -115,7 +116,8 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
     shared = conn.execute(sa.select(f.id).where(f.object_type_id == type_id, f.name == old)).first() is not None
     updated = [*([] if shared else in_formulas(conn, ws, type_id, old, new)), *_definitions(conn, ws, type_id, old, new, not shared),
                *([] if shared else in_dashboards(conn, ws, type_id, old, new)),
-               *([] if shared else in_explorations(conn, ws, type_id, old, new))]
+               *([] if shared else in_explorations(conn, ws, type_id, old, new)),
+               *([] if shared else in_queries(conn, ws, type_id, old, new))]
     _record_ontology_change(conn, ws, {"op": "rename_property", "type": t["name"], "property": old, "to": new,
                                        "updated": updated}, actor=actor)
     return {"objects": changed, "updated": updated}

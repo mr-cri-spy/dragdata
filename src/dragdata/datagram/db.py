@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 metadata = sa.MetaData()
 
 
@@ -550,6 +550,14 @@ explorations = sa.Table(
     sa.Column("updated_by", sa.String(320)),
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "name", name="uq_exploration_name"))
+
+saved_queries = sa.Table(
+    "saved_queries", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),  # description, query and inputs; never a result
+    sa.Column("updated_by", sa.String(320)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_saved_query_name"))
 
 checked_questions = sa.Table(
     "checked_questions", metadata, _id(), _ws(),
