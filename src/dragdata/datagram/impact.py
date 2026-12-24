@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import actions as AX
 from . import dashboards as DB
 from . import db as T
+from . import explorations as X
 from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
@@ -45,7 +46,8 @@ class Busy(RuntimeError):
 def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict | None:
     """What feeds each property of one type, and what uses it. ``property`` is null where the whole type is used.
 
-    Automatic requests and limited members are listed for an owner only, as everywhere else."""
+    Automatic requests and limited members are listed for an owner only, as everywhere else.
+    Saved explorations are left out for a viewer: one that filters by a hidden property is not even named to them."""
     types = G._type_map(conn, ws)
     t = types.get(type_id)
     if t is None:
@@ -57,7 +59,7 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict
         m.workspace_id == ws, m.object_type_id == type_id, m.kind.in_(("key", "property", "link", "linked_property")), f.deleted_at.is_(None),
         f.status != "SUPERSEDED").order_by(f.filename, d.name, m.source_column)).mappings().all()
     found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
-             if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member"))]
+             if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member")) and (role != "viewer" or u["kind"] != "exploration")]
     return {"type": {"id": t["id"], "name": t["name"]}, "properties": list(dict.fromkeys([p["name"] for p in t["properties"]] + [x["name"] for x in F.listed(conn, ws).get(type_id, [])])),
             "fed_by": [{k: r[k] for k in ("property", "column", "table", "file_id", "filename")} for r in fed], "used_by": found}
 
@@ -140,6 +142,10 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
     for board in DB.uses(conn, ws):
         got = [r for about, p in board["reads"] for r in reads(about, [(p, "shows it" if p else "shows these objects")])]
         yield {"kind": "dashboard", "name": board["id"], "title": board["name"], "reads": got}
+
+    for kept in X.uses(conn, ws):
+        yield {"kind": "exploration", "name": kept["id"], "title": kept["name"],
+               "reads": [r for about, p, how in kept["reads"] for r in reads(about, [(p, how)])]}
 
     a = T.action_types.c
     by_action: dict[str, list[dict]] = {}

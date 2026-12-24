@@ -1,0 +1,131 @@
+"""Explorations that a team saved under a name.
+
+One stores the steps, filters, comparison, charts and columns of an Explore page, and never a result. Each reader who opens
+it gets what they may see that day. One that filters by a property hidden from a reader is not listed for them, since
+a filter tells what values there are.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import sqlalchemy as sa
+from pydantic import Field, model_validator
+from sqlalchemy.engine import Connection
+
+from . import db as T
+from . import explore as E
+from .actions import ActionError, _Strict
+from .visibility import View
+
+X = T.explorations
+MAX_PER_WORKSPACE = 200
+
+
+class Saved(_Strict):
+    name: str = Field(min_length=1, max_length=80)
+    explored: E.Exploration
+    replace: bool = False  # the one that has this name
+
+    @model_validator(mode="after")
+    def _shape(self) -> Saved:
+        self.name = " ".join(self.name.split())
+        if not self.name:
+            raise ValueError("give it a name")
+        return self
+
+
+def _steps(x: E.Exploration) -> list[E.Step]:
+    return [*x.steps, *(x.against or [])]
+
+
+def _shown_names(x: E.Exploration) -> set[str]:
+    return {*(x.columns or []), *(x.charts or []), *([x.sort] if x.sort else [])}
+
+
+def listed(conn: Connection, ws: str, view: View, editor: bool = True) -> list[dict]:
+    """The ones this reader may open. One that no longer works is listed for editors, who can delete it."""
+    out = []
+    for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(sa.func.lower(X.c.name), X.c.id)):
+        x = E.Exploration.model_validate(r.definition)
+        problem = False
+        hidden = False
+        for s in _steps(x):
+            try:
+                about = E._about(conn, ws, s, view)[1]
+            except ActionError as exc:
+                hidden, problem = hidden or exc.status == 403, True
+            else:
+                last = about if s is x.steps[-1] else None
+                if last:  # the columns and charts are about this type; those hidden from this reader are not even named
+                    x = _without(x, {p for p in _shown_names(x) if last.hides(view, p)})
+        if hidden or problem and not editor:
+            continue
+        out.append({"id": r.id, "name": r.name, "by": r.updated_by, "at": r.updated_at,
+                    "problem": "It uses something that is no longer there" if problem else None,
+                    "explored": None if problem else x.model_dump(mode="json", exclude={"page", "size"})})
+    return out
+
+
+def _without(x: E.Exploration, names: set[str]) -> E.Exploration:
+    return x.model_copy(update={
+        "columns": x.columns and [c for c in x.columns if c not in names], "charts": x.charts and [c for c in x.charts if c not in names],
+        "sort": None if x.sort in names else x.sort}) if names else x
+
+
+def save(conn: Connection, ws: str, body: Saved, view: View, user: dict) -> str:
+    x = body.explored
+    E.run(conn, ws, x.model_copy(update={"page": 0, "size": 1}), view)  # refuses one that cannot be opened
+    have = conn.execute(sa.select(X.c.id, X.c.name).where(X.c.workspace_id == ws)).all()
+    same = next((r.id for r in have if r.name.casefold() == body.name.casefold()), None)
+    values: dict[str, Any] = {"name": body.name, "definition": x.model_dump(mode="json", exclude={"page", "size"}),
+                              "updated_by": user["email"], "updated_at": T.now()}
+    if same:
+        if not body.replace or not any(s["id"] == same for s in listed(conn, ws, view)):  # nobody replaces what they may not see
+            raise ActionError(f"There is already one called {body.name}", 409)
+        conn.execute(X.update().where(X.c.id == same).values(**values))
+        return same
+    if len(have) >= MAX_PER_WORKSPACE:
+        raise ActionError(f"A workspace can keep {MAX_PER_WORKSPACE} of them. Delete one first", 409)
+    xid = T.new_id("ex")
+    conn.execute(X.insert().values(id=xid, workspace_id=ws, created_at=T.now(), **values))
+    return xid
+
+
+def delete(conn: Connection, ws: str, xid: str, view: View) -> str:
+    found = next((s for s in listed(conn, ws, view) if s["id"] == xid), None)
+    if found is None:
+        raise ActionError("It is not there any more", 404)
+    conn.execute(X.delete().where(X.c.workspace_id == ws, X.c.id == xid))
+    return found["name"]
+
+
+# --------------------------------------------------------------------------- when something it uses changes
+def renamed(conn: Connection, ws: str, type_id: str, old: str, new: str) -> list[str]:
+    """Follow a property that got a new name. Returns the names of the explorations that changed."""
+    changed = []
+    for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(X.c.name)).all():
+        x = E.Exploration.model_validate(r.definition)
+        before = x.model_dump(mode="json")
+        for s in _steps(x):
+            if s.object_type_id == type_id:
+                for c in s.conditions:
+                    c.property = new if c.property == old else c.property
+        if x.steps[-1].object_type_id == type_id:
+            x.columns, x.charts = ([new if n == old else n for n in names] if names else names for names in (x.columns, x.charts))
+            x.sort = new if x.sort == old else x.sort
+        if x.model_dump(mode="json") != before:
+            conn.execute(X.update().where(X.c.id == r.id).values(definition=x.model_dump(mode="json", exclude={"page", "size"})))
+            changed.append(r.name)
+    return changed
+
+
+def uses(conn: Connection, ws: str) -> list[dict]:
+    """Which types each one goes through, with the properties it filters by or shows."""
+    out = []
+    for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(sa.func.lower(X.c.name), X.c.id)):
+        x = E.Exploration.model_validate(r.definition)
+        reads: list[tuple[str, str | None, str]] = [(s.object_type_id, None, "goes through these objects") for s in _steps(x)]
+        reads += [(s.object_type_id, c.property, "filters by it") for s in _steps(x) for c in s.conditions if c.property]
+        reads += [(x.steps[-1].object_type_id, p, "shows it") for p in sorted(_shown_names(x))]
+        out.append({"id": r.id, "name": r.name, "reads": reads})
+    return out

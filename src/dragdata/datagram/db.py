@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 metadata = sa.MetaData()
 
 
@@ -521,6 +521,14 @@ dashboards = sa.Table(
     sa.Column("created_by", sa.String(40)), sa.Column("updated_by", sa.String(40)),
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "name", name="uq_dashboard_name"))
+
+explorations = sa.Table(
+    "explorations", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),  # steps, comparison, charts and columns; never a result
+    sa.Column("updated_by", sa.String(320)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_exploration_name"))
 
 member_limits = sa.Table(
     "member_limits", metadata,

@@ -63,7 +63,7 @@ Two areas outside the requested list also matter. Foundry has an application bui
 OSDK, Pilot). DataGram has [dashboards that a team builds itself](DATAGRAM_DASHBOARDS.md), with filters and
 actions. With several pages one becomes a small application: a list, the chosen record, what is linked to it,
 and an action. It has no free layout, variables or scripts. An [Explore page](DATAGRAM_EXPLORE.md) filters objects
-by clicking on charts of their values, steps to linked objects and compares two sets, like the core of Foundry's Object Explorer. DataGram exports OWL, SHACL and OKF, while Foundry documents only
+by clicking on charts of their values, steps to linked objects, compares two sets and keeps a page for the team, like the core of Foundry's Object Explorer. DataGram exports OWL, SHACL and OKF, while Foundry documents only
 a JSON export and warns against depending on its shape.
 
 ### Notes on the closer calls
