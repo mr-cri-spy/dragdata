@@ -104,6 +104,24 @@ linked values.
 One-off edits, manual links and approved agent proposals are stored in the same history and are
 undone the same way.
 
+## One action on many objects
+
+On the [Explore page](DATAGRAM_EXPLORE.md), **Run an action** changes every object that was found, such as putting all open
+invoices of one customer on hold.
+
+- First you see the list: each object with its value now and after, and those left out with the reason. A check that
+  fails, or a value that is already there, leaves an object out.
+- What runs is what was shown. If another object fits by then, or a value, the action or an input has changed, nothing
+  happens and you look at the new list.
+- Either all of them are changed or none is. One request can change at most 200, so a person can still read the list.
+- If the action needs approval, all of them are one request. The checks run again on approval, and one object that fails
+  stops the whole request, with its name.
+- Each object has its own run, in its own history, and can be undone by itself. **Undo all of them** undoes the rest
+  together. If one was changed again since, nothing is undone.
+- Only actions that fill in properties can do this. One that links, creates or changes other records runs on one object
+  at a time, and so does one on objects of several types at once.
+- On a 4-core container with PostgreSQL 16, 193 objects took about five seconds. Free hosting is slower.
+
 ## API
 
 All paths start with `/api/dg/workspaces/{ws}`.
@@ -118,6 +136,9 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `POST /reviews/{id}/resolve` | editor | Approve or reject a waiting run |
 | `GET /action-runs?object_id=` | viewer | History |
 | `POST /action-runs/{id}/undo` | editor | Undo an applied run |
+| `POST /explore/actions/{name}/plan` | editor | What it would do to every object of `explored`, given as for `/explore`, with `parameters`. Changes nothing |
+| `POST /explore/actions/{name}/runs` | editor | The same body with `shown` from the plan and `together`, a name of your choice. Sending it again changes nothing twice |
+| `POST /action-runs/undo` | editor | Undo every run with the same `together` |
 
 ```json
 {
@@ -170,7 +191,7 @@ A change to a linked record also carries its own `object`, with the id, type, ke
 
 ## Limits today
 
-- An action changes one object, its links and the records one or two links away. It can create records linked to that object. It cannot merge objects.
+- An action changes one object, its links and the records one or two links away, or fills in properties on up to 200 objects at once. It can create records linked to that object. It cannot merge objects.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this
   history and send no webhook.

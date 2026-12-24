@@ -19,6 +19,7 @@ from . import db as T
 from . import explore as E
 from . import formulas as FX
 from . import interfaces as I
+from . import many as MA
 from . import measures as M
 from . import proposals as P
 from . import source_reading as R
@@ -253,6 +254,33 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             text, rows = E.export(conn, ws, body, view)
             audit(conn, ws, user, "objects.exported", body.steps[-1].object_type_id, {"rows": rows})
         return Response(text, media_type="text/csv", headers={"content-disposition": 'attachment; filename="objects.csv"'})
+
+    @router.post("/workspaces/{ws}/explore/actions/{name}/plan")
+    def plan_many(ws: str, name: str, body: MA.Many, user: dict = Depends(current_user)) -> dict:
+        """What the action would change on each object found, and which it would leave out. It changes nothing."""
+        with change() as conn:
+            role = require_role(conn, ws, user, "editor")
+            return jsonable(MA.plan(conn, ws, name, body, View.load(conn, ws, role, user["id"]), user, role))
+
+    @router.post("/workspaces/{ws}/explore/actions/{name}/runs")
+    def run_many(ws: str, name: str, body: MA.RunMany, user: dict = Depends(current_user)) -> dict:
+        """Run the action on all of them, or ask for approval of all of them."""
+        with change() as conn:
+            role = require_role(conn, ws, user, "editor")
+            out = MA.run(conn, ws, name, body, View.load(conn, ws, role, user["id"]), user, role)
+            if not out["repeated"]:
+                audit(conn, ws, user, f"action_runs.{'waiting' if out['waiting'] else 'applied'}", body.together,
+                      {"action": name, "objects": out["objects"]})
+        return out
+
+    @router.post("/workspaces/{ws}/action-runs/undo")
+    def undo_many(ws: str, body: MA.Together, user: dict = Depends(current_user)) -> dict:
+        """Undo every run of one action on several objects."""
+        with change() as conn:
+            role = require_role(conn, ws, user, "editor")
+            out = MA.undo(conn, ws, body.together, View.load(conn, ws, role, user["id"]), user, role)
+            audit(conn, ws, user, "action_runs.undone", body.together, out)
+        return out
 
     # ---------------------------------------------------------------- calculated properties
     @router.post("/workspaces/{ws}/ontology/types/{tid}/formulas/preview")
