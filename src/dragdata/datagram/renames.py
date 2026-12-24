@@ -82,6 +82,7 @@ def why_not(conn: Connection, t: Any, old: str, new: str) -> tuple[str, int] | N
 def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str, actor: str) -> dict:
     """Rename a property everywhere. Returns how many objects have it and the titles of the definitions updated."""
     from .dashboards import renamed as in_dashboards  # these read former names from here
+    from .explorations import renamed as in_explorations
     from .formulas import renamed as in_formulas
     from .pipeline import _record_ontology_change
     t = conn.execute(sa.select(T.object_types).where(
@@ -113,7 +114,8 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
     f = T.calculated_properties.c  # where a formula has the old name too, everything else means that formula
     shared = conn.execute(sa.select(f.id).where(f.object_type_id == type_id, f.name == old)).first() is not None
     updated = [*([] if shared else in_formulas(conn, ws, type_id, old, new)), *_definitions(conn, ws, type_id, old, new, not shared),
-               *([] if shared else in_dashboards(conn, ws, type_id, old, new))]
+               *([] if shared else in_dashboards(conn, ws, type_id, old, new)),
+               *([] if shared else in_explorations(conn, ws, type_id, old, new))]
     _record_ontology_change(conn, ws, {"op": "rename_property", "type": t["name"], "property": old, "to": new,
                                        "updated": updated}, actor=actor)
     return {"objects": changed, "updated": updated}

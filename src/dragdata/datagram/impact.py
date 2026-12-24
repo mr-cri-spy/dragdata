@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import actions as AX
 from . import dashboards as DB
 from . import db as T
+from . import explorations as X
 from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
@@ -29,7 +30,7 @@ from .combine import read_by
 from .extract import detect_format, extract
 from .pipeline import _profiles, earlier_file, plan_tables, remove_file, write_extraction
 from .row_limits import of_members
-from .visibility import EVERYTHING
+from .visibility import EVERYTHING, View
 
 MAX_VALUES = 60_000  # values of one file that a preview will take out and put back, a few seconds
 MAX_COLUMNS = 500  # in all tables of a previewed file
@@ -42,10 +43,11 @@ class Busy(RuntimeError):
 
 
 # --------------------------------------------------------------------------- definitions
-def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict | None:
+def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer", view: View | None = None) -> dict | None:
     """What feeds each property of one type, and what uses it. ``property`` is null where the whole type is used.
 
-    Automatic requests and limited members are listed for an owner only, as everywhere else."""
+    Automatic requests and limited members are listed for an owner only, as everywhere else.
+    An editor or owner also gets the saved explorations that ``view`` lets them open."""
     types = G._type_map(conn, ws)
     t = types.get(type_id)
     if t is None:
@@ -56,8 +58,9 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer") -> dict
         T.mappings.join(T.datasets, d.id == m.dataset_id).join(T.files, f.id == d.file_id)).where(
         m.workspace_id == ws, m.object_type_id == type_id, m.kind.in_(("key", "property", "link", "linked_property")), f.deleted_at.is_(None),
         f.status != "SUPERSEDED").order_by(f.filename, d.name, m.source_column)).mappings().all()
+    may = {x["id"] for x in X.listed(conn, ws, view)} if view is not None and role != "viewer" else set()
     found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
-             if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member"))]
+             if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member")) and (u["kind"] != "exploration" or u["name"] in may)]
     return {"type": {"id": t["id"], "name": t["name"]}, "properties": list(dict.fromkeys([p["name"] for p in t["properties"]] + [x["name"] for x in F.listed(conn, ws).get(type_id, [])])),
             "fed_by": [{k: r[k] for k in ("property", "column", "table", "file_id", "filename")} for r in fed], "used_by": found}
 
@@ -141,6 +144,12 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         got = [r for about, p in board["reads"] for r in reads(about, [(p, "shows it" if p else "shows these objects")])]
         yield {"kind": "dashboard", "name": board["id"], "title": board["name"], "reads": got}
 
+    for kept in X.uses(conn, ws):
+        got = [r for about, p, how in kept["reads"] for r in reads(about, [(p, how)])]
+        if any(s.object_type_id not in names and _counts(shapes, s) & links.keys() for s in kept["steps"]):
+            got.append({"property": None, "how": "a condition on links"})
+        yield {"kind": "exploration", "name": kept["id"], "title": kept["name"], "reads": got}
+
     a = T.action_types.c
     by_action: dict[str, list[dict]] = {}
     for act in conn.execute(sa.select(a.id, a.name, a.title, a.definition).where(
@@ -189,7 +198,7 @@ def _on_each_type(conn: Connection, ws: str, definition: dict) -> list[dict]:
     return [e for d in own.values() for e in d.model_dump(mode="json")["edits"]]
 
 
-def _counts(shapes: list[dict], d: M.MeasureDefinition) -> set[str]:
+def _counts(shapes: list[dict], d: M.MeasureDefinition | X.E.Step) -> set[str]:
     """The link types that the conditions of ``d`` count. An interface can stand for several with one name."""
     named = {c.link_type_id for c in d.conditions if c.link_type_id}
     shape = next((i for i in shapes if i["id"] == d.object_type_id), None)

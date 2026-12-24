@@ -6,7 +6,7 @@ name under **Ontology**, with the pencil next to it. The dialog first lists what
 A rename changes the label and no value. In one transaction it updates:
 
 - the property on the type, and on every object with its evidence and conflicts;
-- every interface, metric, rule and action that names it, so their results stay the same;
+- every interface, metric, rule, action, dashboard and saved exploration that names it, so their results stay the same;
 - requests and questions that are waiting for a person, which can still be approved;
 - limits on who sees it, which cover the former names as well.
 
