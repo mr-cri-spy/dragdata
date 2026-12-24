@@ -71,7 +71,8 @@ def _joined(reads: list[dict]) -> list[dict]:
     return [{"property": p, "how": ", ".join(h)} for p, h in out.items()]
 
 
-def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
+def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] | None = None) -> Iterator[dict]:
+    """``every`` is what ``formulas.listed`` gives, for a caller that asks about many types."""
     names: dict[str, dict[str, str] | None] = {type_id: None}  # what a definition may be about -> its names for our properties
     shapes = I.list_interfaces(conn, ws)
     for i in shapes:
@@ -81,7 +82,7 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
                 yield {"kind": "interface", "name": i["name"], "title": i["name"],
                        "reads": [{"property": own, "how": f"as {shared}"} for shared, own in x["properties"].items()]}
 
-    every = F.listed(conn, ws)
+    every = F.listed(conn, ws) if every is None else every
     formulas = every.get(type_id, [])
     behind = {f["name"]: f["reads"] for f in formulas}
     for f in formulas:
