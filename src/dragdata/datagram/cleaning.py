@@ -237,8 +237,8 @@ def _run(step: Any, out: Cleaned, known: dict[str, Kind], key: str) -> None:
 class _Value:
     """A formula over a row of text cells."""
 
-    def __init__(self, expr: Expr, known: dict[str, Kind]):
-        self.expr, self.kind, self.known = expr, expr.kind, dict(known)
+    def __init__(self, expr: Expr, known: dict[str, Kind], inputs: set[str]):
+        self.expr, self.kind, self.known, self.inputs = expr, expr.kind, dict(known), inputs
 
     def __call__(self, row: Row) -> Any:
         try:
@@ -270,4 +270,4 @@ def _formula(text: str, known: dict[str, Kind], kind: str = "") -> tuple[_Value,
         texts = len(failed)
         failed.clear()
         return texts + sum(1 for c, k in used if not P.is_null(row.get(c)) and k.read(row.get(c, "")) is None)
-    return _Value(expr, known), unread
+    return _Value(expr, known, set(p.inputs)), unread

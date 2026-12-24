@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from . import actions as AX
 from . import automations as AU
 from . import cashflow_feed as F
+from . import combine as X
 from . import dashboards as DB
 from . import db as T
 from . import formulas as FX
@@ -53,7 +54,16 @@ class SourceBody(LookBody):
 
 
 class ScheduleBody(BaseModel):
-    every: Literal["hour", "day", "week"] | None
+    every: Literal["change", "hour", "day", "week"] | None  # change: only for a table made from others
+
+
+class CombineBody(BaseModel):
+    config: X.Tables
+    every: Literal["change", "hour", "day", "week"] | None = "change"
+
+
+class NewCombineBody(CombineBody):
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9 _-]*$")
 
 
 class AutomationBody(BaseModel):
@@ -405,12 +415,13 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             return {"id": W.queue_test(conn, ws, wid)}
 
     # ---------------------------------------------------------------- scheduled pulls (owners only)
-    def own_source(conn, ws: str, sid: str) -> str:
-        name = conn.execute(sa.select(T.data_sources.c.name).where(T.data_sources.c.workspace_id == ws,
-                                                                   T.data_sources.c.id == sid)).scalar()
-        if name is None:
+    def own_source(conn, ws: str, sid: str, made: bool | None = None) -> str:
+        """Its name. ``made`` says that it must be a table made from others, or must not be."""
+        s = T.data_sources.c
+        row = conn.execute(sa.select(s.name, s.config).where(s.workspace_id == ws, s.id == sid)).first()
+        if row is None or made not in (None, row.config["kind"] == "tables"):
             raise HTTPException(404, "Source not found")
-        return name
+        return row.name
 
     @router.get("/workspaces/{ws}/sources")
     def sources(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -441,7 +452,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def schedule_source(ws: str, sid: str, body: ScheduleBody, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            name = own_source(conn, ws, sid)
+            name = own_source(conn, ws, sid, made=True if body.every == "change" else None)
             S.schedule(conn, ws, sid, body.every)
             audit(conn, ws, user, "source.scheduled", sid, {"name": name, "every": body.every})
         return {"ok": True}
@@ -460,7 +471,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def try_reading(ws: str, sid: str, body: R.Reading, user: dict, action: str) -> dict:
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            name = own_source(conn, ws, sid)
+            name = own_source(conn, ws, sid, made=False)
             config, secret = R.config_of(conn, rt.settings, ws, sid)
             audit(conn, ws, user, action, sid, {"name": name, "steps": len(body.steps), "only_changes": bool(body.key)})
         try:  # outside the transaction: the other system may be slow
@@ -479,14 +490,70 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         kinds = try_reading(ws, sid, body, user, "source.reading_checked")["kinds"] if body.steps or body.key else {}
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            name = own_source(conn, ws, sid)
+            name = own_source(conn, ws, sid, made=False)
             S.pull_now(conn, ws, sid)  # first, because it waits for a pull that is just storing its file
             R.save(conn, ws, sid, body, kinds)
             audit(conn, ws, user, "source.reading_saved", sid, {"name": name, "reading": body.model_dump(mode="json")})
         return {"ok": True}
 
+    # ---------------------------------------------------------------- tables made from other tables (owners only)
+    @router.get("/workspaces/{ws}/combined")
+    def combined(ws: str, user: dict = Depends(current_user)) -> dict:
+        """The tables that can be combined. Those already made are among the sources."""
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"tables": X.choices(conn, ws)}
+
+    @router.post("/workspaces/{ws}/combined/preview")
+    def preview_combined(ws: str, body: X.Tables, user: dict = Depends(current_user)) -> dict:
+        """What these steps give with the tables as they are now. Changes nothing."""
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+        try:
+            return X.try_out(rt.engine, rt.settings, ws, body)
+        except S.SourceError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.post("/workspaces/{ws}/combined")
+    def add_combined(ws: str, body: NewCombineBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            X.check(conn, ws, body.name.strip(), body.config)
+            sid = S.create(conn, rt.settings, ws, body.name.strip(), body.config, "", body.every, user)
+            audit(conn, ws, user, "combined.created", sid, {"name": body.name, "every": body.every, "steps": len(body.config.steps)})
+        return {"id": sid}
+
+    @router.put("/workspaces/{ws}/combined/{sid}")
+    def save_combined(ws: str, sid: str, body: CombineBody, user: dict = Depends(current_user)) -> dict:
+        """Make it like this from now on, starting now."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid, made=True)
+            X.check(conn, ws, name, body.config, sid)
+            conn.execute(T.data_sources.update().where(T.data_sources.c.id == sid).values(
+                config=body.config.model_dump(mode="json"), every=body.every))
+            S.pull_now(conn, ws, sid, accept_changes=True)  # the owner has seen what it gives
+            audit(conn, ws, user, "combined.saved", sid, {"name": name, "every": body.every, "steps": len(body.config.steps)})
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/records/{rid}/origins")
+    def record_origins(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+        """The rows of other tables that a row of a combined table was made from."""
+        with rt.engine.connect() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user), user["id"])
+            try:
+                found = X.origins_of(conn, ws, rid, view)
+            except PermissionError:
+                raise HTTPException(403, HIDDEN) from None
+        if found is None:
+            raise HTTPException(404, "Row not found")
+        return jsonable(found)
+
     def feed_rows(conn, ws: str, sid: str, feed: F.Feed):
-        name, t = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+        F.C.lock(conn, ws)
+        name, t, fid = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+        if closed := X.closed_to_cashflow(feed.mapping, X.not_for_keys(conn, ws, fid) or ()):
+            raise F.FeedError(closed)
         return name, t, *F.read_rows(sid, name, feed, t.columns, t.rows, t.locations)
 
     @router.get("/workspaces/{ws}/sources/{sid}/cashflow")
@@ -495,7 +562,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             require_role(conn, ws, user, "owner")
             own_source(conn, ws, sid)
-            _, t = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+            _, t, _ = S.last_pull(conn, rt.store, rt.settings, ws, sid)
             return {"columns": t.columns, "total": len(t.rows), "rows": jsonable(t.rows[:5])}
 
     @router.post("/workspaces/{ws}/sources/{sid}/cashflow/preview")

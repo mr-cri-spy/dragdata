@@ -25,6 +25,7 @@ from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
 from . import measures as M
+from .combine import read_by
 from .extract import detect_format, extract
 from .pipeline import _profiles, earlier_file, plan_tables, remove_file, write_extraction
 from .row_limits import of_members
@@ -206,7 +207,8 @@ def _taken_back(engine: Engine) -> Iterator[Connection]:
 def without_file(engine: Engine, ws: str, file_id: str) -> dict:
     """What deleting the file would change: objects, links, and the value of each metric and rule before and after."""
     with _taken_back(engine) as conn:
-        return _without(conn, ws, file_id)
+        name = conn.execute(sa.select(T.files.c.filename).where(T.files.c.id == file_id)).scalar_one()
+        return {"combined": read_by(conn, ws, name), **_without(conn, ws, file_id)}
 
 
 def _without(conn: Connection, ws: str, file_id: str) -> dict:
@@ -265,11 +267,13 @@ def with_file(engine: Engine, ws: str, name: str, data: bytes, user_id: str, max
     """What uploading this file would change. It is loaded for real, measured, and taken back."""
     digest = hashlib.sha256(data).hexdigest()
     fmt = detect_format(name) or ""
-    out: dict = {"measured": False, "note": None, "filename": name, "replaces": None, "tables": [], "warnings": []}
+    out: dict = {"measured": False, "note": None, "filename": name, "replaces": None, "tables": [], "warnings": [], "combined": []}
     with engine.connect() as conn:
         same, replaced = earlier_file(conn, ws, name, digest)
     if same:
         return {**out, "note": f"{same.filename} already holds exactly this content, so uploading it changes nothing"}
+    with engine.connect() as conn:
+        out["combined"] = read_by(conn, ws, replaced.filename if replaced else name)
     extraction = extract(fmt, data, name, max_rows)
     out |= {"replaces": {"filename": replaced.filename, "created_at": replaced.created_at} if replaced else None,
             "warnings": [*extraction.warnings, *([extraction.needs_review] if extraction.needs_review else [])]}

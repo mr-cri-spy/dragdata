@@ -284,6 +284,7 @@ def object_detail(conn: Connection, ws: str, oid: str, view: View, rows: Rows = 
     files = {r.id: dict(r) for r in conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.format,
                                                            T.files.c.created_at, T.files.c.status)
                                                  .where(T.files.c.workspace_id == ws)).mappings()}
+    made = set(conn.execute(sa.select(T.made_files.c.file_id).where(T.made_files.c.workspace_id == ws)).scalars())
     assertions = conn.execute(sa.select(T.assertions).where(T.assertions.c.object_id == oid)
                               .order_by(T.assertions.c.created_at.desc()).limit(2000)).mappings().all()
     by_prop: dict[str, list] = defaultdict(list)
@@ -298,7 +299,7 @@ def object_detail(conn: Connection, ws: str, oid: str, view: View, rows: Rows = 
             by_prop[a["property"]].append({
                 "value": a["value"], "file_id": a["file_id"], "filename": f.get("filename"),
                 "location": a["location"], "column": a["source_column"], "transform": a["transform"],
-                "record_id": a["record_id"], "active": a["active"], "asserted_at": a["created_at"]})
+                "record_id": a["record_id"], "combined": a["file_id"] in made, "active": a["active"], "asserted_at": a["created_at"]})
     versions = conn.execute(sa.select(T.object_versions).where(T.object_versions.c.object_id == oid)
                             .order_by(T.object_versions.c.version.desc()).limit(50)).mappings().all()
     merged_from = conn.execute(sa.select(T.objects.c.id, T.objects.c.title, T.objects.c.key_value)

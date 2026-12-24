@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ArrowDown, ArrowUp, Columns3, Download, ExternalLink, Network } from "lucide-react";
+import { ArrowDown, ArrowUp, Columns3, Combine, Download, ExternalLink, Network } from "lucide-react";
 import { API, patch, qs } from "../api";
+import { CombinedPanel, OriginsModal } from "../components/combine";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { num, pct, show, stamp, when } from "../format";
@@ -21,7 +22,7 @@ export interface Mapping {
   evidence: unknown; status: string; object_type?: string | null; dataset?: string; dataset_id?: string;
 }
 interface DatasetDetailData {
-  dataset: DatasetRow & { profile: Record<string, Profile>; source_part?: string };
+  dataset: DatasetRow & { profile: Record<string, Profile>; source_part?: string; combined: boolean };
   mappings: Mapping[];
   schema_versions: { version: number; columns: { name: string; type: string; hidden?: boolean }[]; created_at: string; file_id?: string }[];
   file: { id: string; filename: string; sha256: string; created_at: string } | null;
@@ -39,10 +40,13 @@ export function Datasets() {
   const state = useApi<{ items: DatasetRow[] }>(`/workspaces/${ws}/datasets`, [ws]);
   useOnEvents(state.reload, 1500);
   const [q, setQ] = useState("");
+  const { workspaces } = useSession();
+  const owner = workspaces.find((w) => w.id === ws)?.role === "owner";
 
   return (
     <>
       <PageHead title="Datasets" sub="Every table, sheet and document extracted from your uploads, with its profile, mappings and quality findings." />
+      {owner && !fileFilter && <CombinedPanel ws={ws} />}
       <div className="panel">
         <div className="panel-head">
           <input className="input" style={{ maxWidth: 320 }} placeholder="Filter datasets" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter datasets by name" />
@@ -89,7 +93,7 @@ function topValues(p: Profile): { value: unknown; count: number }[] {
   return (t as unknown[]).map((x) => (Array.isArray(x) ? { value: x[0], count: Number(x[1]) } : (x as { value: unknown; count: number })));
 }
 
-function Explorer({ ws, did, columns, typeName }: { ws: string; did: string; columns: { name: string; type: string; hidden?: boolean }[]; typeName: string | null }) {
+function Explorer({ ws, did, columns, typeName, combined }: { combined: boolean; ws: string; did: string; columns: { name: string; type: string; hidden?: boolean }[]; typeName: string | null }) {
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(25);
   const [q, setQ] = useState("");
@@ -108,6 +112,7 @@ function Explorer({ ws, did, columns, typeName }: { ws: string; did: string; col
   }, [q]);
   const path = `/workspaces/${ws}/datasets/${did}/rows${qs({ page, size, q: qDebounced, sort, direction: dir, filter_column: fval ? fcol : "", filter_value: fcol ? fval : "" })}`;
   const rows = useApi<RowsData>(path);
+  const [origin, setOrigin] = useState<{ id: string; title: string } | null>(null);
   const visible = columns.filter((c) => !hidden.has(c.name));
   const pages = rows.data ? Math.max(1, Math.ceil(rows.data.total / size)) : 1;
 
@@ -165,6 +170,7 @@ function Explorer({ ws, did, columns, typeName }: { ws: string; did: string; col
                       </th>
                     ))}
                     <th>{typeName ?? "Object"}</th>
+                    {combined && <th>Made from</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -178,6 +184,7 @@ function Explorer({ ws, did, columns, typeName }: { ws: string; did: string; col
                       <td className="nowrap">
                         {r.object_id ? <Link to={`/w/${ws}/objects/${r.object_id}`} aria-label={`Open object for row ${r.row_number}`}><ExternalLink size={13} /> Open</Link> : <span className="faint">–</span>}
                       </td>
+                      {combined && <td><button className="btn sm ghost" aria-label={`Where row ${r.row_number} comes from`} onClick={() => setOrigin({ id: r.id, title: `row ${r.row_number}` })}><Combine size={13} /> Show rows</button></td>}
                     </tr>
                   ))}
                 </tbody>
@@ -197,6 +204,7 @@ function Explorer({ ws, did, columns, typeName }: { ws: string; did: string; col
           </>
         )}
       </Async>
+      {origin && <OriginsModal ws={ws} record={origin} onClose={() => setOrigin(null)} />}
     </div>
   );
 }
@@ -339,7 +347,7 @@ export function DatasetDetail() {
               { id: "schema", label: "Schema versions" },
               { id: "source", label: "Source file" },
             ]} />
-            {tab === "rows" && (d.dataset.columns.length ? <Explorer ws={ws} did={did} columns={d.dataset.columns} typeName={d.dataset.object_type} /> : <div className="panel"><Empty title="This dataset has no tabular rows">{d.dataset.kind === "document" && <p>It is a document. Its text blocks are searchable and linked to the objects they mention.</p>}</Empty></div>)}
+            {tab === "rows" && (d.dataset.columns.length ? <Explorer ws={ws} did={did} columns={d.dataset.columns} typeName={d.dataset.object_type} combined={d.dataset.combined} /> : <div className="panel"><Empty title="This dataset has no tabular rows">{d.dataset.kind === "document" && <p>It is a document. Its text blocks are searchable and linked to the objects they mention.</p>}</Empty></div>)}
             {tab === "columns" && <Profiles profile={d.dataset.profile} columns={d.dataset.columns} />}
             {tab === "quality" && <div className="panel"><QualityList findings={quality} /></div>}
             {tab === "mappings" && <div className="panel"><MappingTable mappings={d.mappings} ws={ws} onChanged={state.reload} /></div>}

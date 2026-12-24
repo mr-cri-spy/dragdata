@@ -74,6 +74,7 @@ class Got:
     # Of a reading that no pull has used yet. Its steps may take rows and columns away, the source itself may not.
     promised: list[str] | None = None  # the columns the source had when the owner saved it
     source_rows: int = 0  # before the steps
+    made: Any = None  # combine.Made, for a table made from other tables
 
 
 class ReadingChanged(Exception):

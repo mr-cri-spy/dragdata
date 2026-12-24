@@ -8,6 +8,7 @@ import { Async, Badge, Empty, Modal, useAction, useApi } from "./ui";
 // ------------------------------------------------------------------ before a file is deleted
 interface Moved { name: string; title: string; kind: "metric" | "rule"; percent: boolean; before: number | string | null; after: number | string | null; problem: string | null; groups_changed: number; moved: boolean }
 interface FileImpact {
+  combined: string[];
   measured: boolean; note: string | null; links_removed: number; measures_not_checked: number;
   objects: { type: string; removed: number; changed: number; unchanged: number }[]; measures: Moved[];
 }
@@ -61,7 +62,7 @@ function Changes({ d }: { d: FileImpact }) {
 
 // ------------------------------------------------------------------ before a file is uploaded
 interface UploadImpact {
-  measured: boolean; note: string | null; filename: string; warnings: string[];
+  measured: boolean; note: string | null; filename: string; warnings: string[]; combined: string[];
   replaces: { filename: string; created_at: string } | null;
   tables: { name: string; type: string | null; rows: number; columns_added: string[]; columns_missing: string[] }[];
   objects?: { type: string; new: number; changed: number; removed: number; unchanged: number }[];
@@ -96,6 +97,7 @@ export function PreviewUpload({ file, onClose, onUpload }: { file: File; onClose
             {t.columns_added.length > 0 && <div><strong>New columns:</strong> {t.columns_added.join(", ")}</div>}
           </div>
         ))}
+        {d.combined.length > 0 && <p className="small">Combined tables that use it: {d.combined.join(", ")}.</p>}
         {d.warnings.map((w) => <p key={w} className="small muted">{w}</p>)}
         {d.note && <p className="small">{d.note}.</p>}
         {d.objects && d.objects.length > 0 && (
@@ -122,7 +124,7 @@ export function DeleteFile({ id, filename, onClose, onDeleted }: { id: string; f
       <button className="btn danger solid" disabled={busy || state.loading || !!state.error} onClick={() => run(() => del(`/workspaces/${ws}/files/${id}`), "File deleted").then((r) => { if (r) { onClose(); onDeleted(); } })}><Trash2 size={13} /> Delete for good</button>
     </>}>
       <p className="small">The stored file and everything read from it are deleted. This cannot be undone. The result below is worked out now, so a file loaded in the meantime can change it.</p>
-      <Async state={state} rows={3}>{(d) => <Changes d={d} />}</Async>
+      <Async state={state} rows={3}>{(d) => <>{d.combined.length > 0 && <p className="note-box small">These combined tables use it, and get no new data until it is back: {d.combined.join(", ")}.</p>}<Changes d={d} /></>}</Async>
     </Modal>
   );
 }
