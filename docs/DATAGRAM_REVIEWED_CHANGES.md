@@ -40,8 +40,8 @@ editor, and the audit log names both people.
 
 ## What it does not do
 
-- Each change is reviewed on its own. There are no branches that hold several changes, so a new formula must be approved
-  before a metric can use it.
+- Outside a [draft](DATAGRAM_DRAFTS.md), each change is reviewed on its own, so a new formula must be approved before a
+  metric can use it. Put both in a draft to have them reviewed together.
 - New files still add types and properties by themselves. "Apply deterministic mappings automatically" controls that.
 - Actions, automations, sources, combined tables and who sees what can be changed by owners only, so they do not wait.
   Dashboards do not wait either, and editors can change them.

@@ -6,7 +6,12 @@ for algorithms (paths, neighbourhoods); nothing lives only in memory.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
+from hashlib import sha256
+from itertools import count
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
@@ -24,7 +29,23 @@ def aware(t: datetime) -> datetime:
     return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
 
 
+UNSUBMITTED = ("draft", "discarded")  # drafts that only the person who made them sees
+_ids: ContextVar[Iterator[str] | None] = ContextVar("ids", default=None)
+
+
+@contextmanager
+def ids_from(seed: str) -> Iterator[None]:
+    """Inside, new ids follow from ``seed``, so making a change again gives what it makes the same ids."""
+    token = _ids.set(sha256(f"{seed}:{n}".encode()).hexdigest() for n in count())
+    try:
+        yield
+    finally:
+        _ids.reset(token)
+
+
 def new_id(prefix: str) -> str:
+    if given := _ids.get():
+        return f"{prefix}_{next(given)[:20]}"
     return f"{prefix}_{uuid.uuid4().hex[:20]}"
 
 

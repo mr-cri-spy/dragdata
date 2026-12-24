@@ -7,6 +7,7 @@ import { Async, Badge, Empty, Modal, StatusPill, Tabs, TypeChip, useAction, useA
 import { RenameProperty } from "../components/rename";
 import { Formulas, type Formula, type FormulaFunction, type LinkedName } from "../components/formulas";
 import { ActionTypesPanel, RunHistory } from "../components/actions";
+import { DraftButton } from "../components/drafts";
 import { UsageModal } from "../components/impact";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { num, stamp } from "../format";
@@ -177,7 +178,8 @@ export function Ontology() {
 
   return (
     <>
-      <PageHead title="Ontology" sub="Object types, link types and field mappings that DataGram proposed from your data. Approve, correct or reject them; every change is versioned." />
+      <PageHead title="Ontology" sub="Object types, link types and field mappings that DataGram proposed from your data. Approve, correct or reject them; every change is versioned."
+        actions={canEdit && <DraftButton ws={ws} />} />
       <Async state={state}>
         {(d) => {
           const names = new Map(d.object_types.map((t) => [t.id, t.name]));

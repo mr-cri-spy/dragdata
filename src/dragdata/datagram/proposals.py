@@ -3,18 +3,19 @@
 Metrics, formulas, interfaces, types, names, link limits and mappings are changed through ``ask``. An owner's change is
 made at once. With ``review_definitions`` on, an editor's change is tried, taken back, and kept as a review task. The
 owner can see what it would change (``effect``) and decides. It is then made as the editor asked for it (``approve``),
-unless the definition has changed since.
+unless the definition has changed since. A task can also hold several changes, one after the other (``drafts``).
 """
 from __future__ import annotations
 
 import hashlib
 import json
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from typing import Any, Literal, NamedTuple
+from contextlib import contextmanager, nullcontext
+from inspect import signature
+from typing import Annotated, Any, Literal, NamedTuple
 
 import sqlalchemy as sa
-from fastapi import HTTPException
+from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection, Engine
 
@@ -26,12 +27,14 @@ from . import link_limits
 from . import measures as M
 from .actions import ActionError
 from .auth import ROLES, membership, require_role
+from .impact import Busy, taken_back
 from .pipeline import _record_ontology_change, jsonable, recompute_objects
 from .renames import RenameError, only_feeder, rename_property, why_not
 from .visibility import View
 from .visibility import renamed as rename_limit
 
 KIND, SETTING = "definition", "review_definitions"
+Draft = Annotated[str | None, Header(alias="X-DataGram-Draft", max_length=40)]  # the draft that a person works in
 
 
 class TypePatch(BaseModel):
@@ -237,6 +240,12 @@ OPS = {
 
 
 # --------------------------------------------------------------------------- made at once, or asked for
+def only_drafted(request: Request, draft: Draft = None) -> None:
+    """Router dependency: while someone works in a draft, a change that cannot be part of it is refused instead of made."""
+    if draft and request.method != "GET" and "draft" not in signature(request.scope["endpoint"]).parameters:
+        raise HTTPException(409, "This cannot be part of a draft. Leave the draft to do it")
+
+
 def reviewed(conn: Connection, ws: str) -> bool:
     return bool((conn.execute(sa.select(T.workspaces.c.settings).where(T.workspaces.c.id == ws)).scalar() or {}).get(SETTING))
 
@@ -250,6 +259,8 @@ def answering() -> Iterator[None]:
         raise HTTPException(exc.status, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except Busy as exc:
+        raise HTTPException(503, str(exc)) from exc
     except sa.exc.IntegrityError as exc:
         raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
 
@@ -261,8 +272,6 @@ def _make(conn: Connection, ws: str, op: str, at: str, body: Any, by: By, approv
         workspace_id=ws, actor_id=(approver or by.user)["id"], created_at=T.now(),
         action=OPS[op].audit.format(kind=getattr(body, "kind", "")), target=done.get("id") or at or body.name,
         detail=jsonable({**detail, **({"asked_by": by.user["email"]} if approver else {})})))
-    if done.pop("renamed", False):
-        done = {}
     return done
 
 
@@ -270,14 +279,18 @@ def _by(conn: Connection, ws: str, user: dict, role: str) -> By:
     return By(user, View.load(conn, ws, role, user["id"]))
 
 
-def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str = "") -> dict:
-    """Make the change, or keep it for an owner to decide."""
+def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str = "", draft: str | None = None) -> dict:
+    """Make the change, keep it for an owner to decide, or put it in a draft."""
+    if draft:
+        from .drafts import add  # it builds on this module
+        return add(engine, ws, user, draft, op, body, at)
     with answering():
         with engine.begin() as conn:
             role = require_role(conn, ws, user, "editor")
             if role == "owner" or not reviewed(conn, ws):
-                return {"ok": True, **_make(conn, ws, op, at, body, _by(conn, ws, user, role))}
-        with _undone(engine) as conn:  # so that what can never be made is refused while the editor can still correct it
+                done = _make(conn, ws, op, at, body, _by(conn, ws, user, role))
+                return {"ok": True, **({} if done.pop("renamed", False) else done)}
+        with taken_back(engine) as conn:  # so that what can never be made is refused while the editor can still correct it
             was = OPS[op].now(conn, ws, at, body)
             title, rows = _words(conn, ws, op, at, body, was)
             _make(conn, ws, op, at, body, _by(conn, ws, user, role))
@@ -298,29 +311,44 @@ def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str =
     return {"ok": True, "proposed": True, "review_id": rid}
 
 
-@contextmanager
-def _undone(engine: Engine) -> Iterator[Connection]:
-    """A transaction of which nothing is kept."""
-    with engine.connect() as conn:
-        tx = conn.begin()
-        try:
-            yield conn
-        finally:
-            tx.rollback()
-
-
-def _asked(conn: Connection, ws: str, task: Any) -> tuple[str, str, Any, By]:
-    """What was asked for, as the person who asked may still make it."""
+def asker(conn: Connection, ws: str, task: Any) -> tuple[dict, str]:
+    """The person who asked, if they may still make changes, and their role."""
     p = task["payload"]
     user = conn.execute(sa.select(T.users).where(T.users.c.id == p["by"], T.users.c.is_active.is_(True))).mappings().first()
     role = membership(conn, ws, dict(user)) if user else None
     if user is None or role is None or ROLES[role] < ROLES["editor"]:
         raise ActionError(f"{p['by_email']} is no longer an editor here. Reject this, or make the change yourself", 409)
-    op, at = p["op"], p["at"]
-    body = OPS[op].body.model_validate(p["body"])
-    if jsonable(OPS[op].now(conn, ws, at, body)) != p["was"]:
-        raise ActionError("This definition has changed since. Reject this and ask for the change again", 409)
-    return op, at, body, _by(conn, ws, dict(user), role)
+    return dict(user), role
+
+
+def steps(task: Any) -> list[dict]:
+    return task["payload"]["steps"] if "steps" in task["payload"] else [task["payload"]]
+
+
+class StepError(ActionError):
+    """One change of a draft cannot be made. ``step`` is its id."""
+    def __init__(self, message: str, step: str):
+        super().__init__(message, 409)
+        self.step = step
+
+
+def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None) -> list[dict]:
+    """Every change of the task in its order, as the person who asked may make it. Returns what each one did."""
+    user, role = asker(conn, ws, task)
+    out = []
+    for s in steps(task):
+        op, at, body = s["op"], s["at"], OPS[s["op"]].body.model_validate(s["body"])
+        try:
+            if jsonable(OPS[op].now(conn, ws, at, body)) != s["was"]:
+                raise ActionError("This definition has changed since. Reject this and ask for the change again" if s is task["payload"]
+                                  else "this definition has changed since", 409)
+            with T.ids_from(s["id"]) if "id" in s else nullcontext():
+                out.append(_make(conn, ws, op, at, body, _by(conn, ws, user, role), approver))
+        except (ActionError, RenameError, LookupError) as exc:
+            if "id" in s:
+                raise StepError(f"{s['title']}: {exc}", s["id"]) from exc
+            raise
+    return out
 
 
 def decide(conn: Connection, ws: str, task: Any, approve: bool, user: dict, role: str) -> dict:
@@ -328,40 +356,45 @@ def decide(conn: Connection, ws: str, task: Any, approve: bool, user: dict, role
     if role != "owner" and (approve or task["payload"]["by"] != user["id"]):
         raise ActionError("An owner decides about this change", 403)
     if approve:
-        op, at, body, by = _asked(conn, ws, task)
-        _make(conn, ws, op, at, body, by, approver=user)
+        make_all(conn, ws, task, approver=user)
     return {"applied": approve}
 
 
 # --------------------------------------------------------------------------- what it would change
 def effect(engine: Engine, ws: str, user: dict, rid: str) -> dict:
     """The change made and taken back, with every metric and rule that differs, as this reader may see them."""
-    with answering(), _undone(engine) as conn:
+    with answering(), taken_back(engine) as conn:
         role = require_role(conn, ws, user, "editor")
         task = _row(conn, ws, T.review_tasks, rid)
         if task is None or task["kind"] != KIND:
             raise HTTPException(404, "Review task not found")
-        if task["status"] != "open":
+        if task["status"] in T.UNSUBMITTED and task["payload"]["by"] != user["id"]:
+            raise HTTPException(404, "Review task not found")
+        if task["status"] not in ("open", "draft"):
             raise HTTPException(409, "This task is already resolved")
+        formulas = {(x["at"], x["body"]["name"]): FX.FormulaBody.model_validate(x["body"]) for x in steps(task) if x["op"] == "save_formula"}
+
+        def tried() -> dict:
+            return {k: _examples(conn, ws, k[0], _formula_now(conn, ws, k[0], f), user, role) for k, f in formulas.items()}
+        before, was = _values(conn, ws, user, role), tried()
         try:
-            op, at, body, by = _asked(conn, ws, task)
-            before, tried = _values(conn, ws, user, role), _examples(conn, ws, op, at, task["payload"]["was"], user, role)
-            done = OPS[op].make(conn, ws, at, body, by)
+            done = make_all(conn, ws, task)
         except (ActionError, RenameError, LookupError) as exc:
             return {"problem": str(exc), "measures": [], "examples": [], "notes": []}
         after = _values(conn, ws, user, role)
         measures = [{"title": (after.get(k) or before[k])[0], "before": before[k][1] if k in before else None,
                      "after": after[k][1] if k in after else None, "groups_differ": k in before and k in after and before[k][1] == after[k][1]}
                     for k in {**before, **after} if (before.get(k) or (0, 0, 0))[1:] != (after.get(k) or (0, 0, 0))[1:]]
-        now = _examples(conn, ws, op, at, body.model_dump(), user, role)
-        examples = [{"title": title, "before": tried.get(oid, (None, None))[1], "after": v} for oid, (title, v) in now.items()]
+        examples = [{"title": f"{k[1]} of {title}" if len(formulas) > 1 else title, "before": was[k].get(oid, (None, None))[1], "after": v}
+                    for k, now in tried().items() for oid, (title, v) in now.items()]
         notes = []
-        if done.get("objects"):
-            notes.append(f"{done['objects']:,} {'object has' if done['objects'] == 1 else 'objects have'} this property.")
-        if done.get("updated"):
-            notes.append(f"Also updated: {', '.join(done['updated'])}.")
-        if op == "limit_link" and (n := link_limits.summary(conn, ws).get(at, {}).get("over_limit")):
-            notes.append(f"{n:,} {'record already has' if n == 1 else 'records already have'} more links than that.")
+        for x, did in zip(steps(task), done, strict=True):
+            if did.get("objects"):
+                notes.append(f"{did['objects']:,} {'object has' if did['objects'] == 1 else 'objects have'} this property.")
+            if did.get("updated"):
+                notes.append(f"Also updated: {', '.join(did['updated'])}.")
+            if x["op"] == "limit_link" and (n := link_limits.summary(conn, ws).get(x["at"], {}).get("over_limit")):
+                notes.append(f"{n:,} {'record already has' if n == 1 else 'records already have'} more links than that.")
     return jsonable({"problem": None, "measures": measures, "examples": examples, "notes": notes})
 
 
@@ -375,9 +408,9 @@ def _values(conn: Connection, ws: str, user: dict, role: str) -> dict[str, tuple
     return out
 
 
-def _examples(conn: Connection, ws: str, op: str, at: str, formula: dict | None, user: dict, role: str) -> dict[str, tuple[str, Any]]:
+def _examples(conn: Connection, ws: str, at: str, formula: dict | None, user: dict, role: str) -> dict[str, tuple[str, Any]]:
     """What a formula gives on the first few objects."""
-    if op != "save_formula" or not formula:
+    if not formula:
         return {}
     try:
         found = FX.preview(conn, ws, at, FX.FormulaBody(**{k: formula[k] for k in ("name", "formula")}), View.load(conn, ws, role, user["id"]))
