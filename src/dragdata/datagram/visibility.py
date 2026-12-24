@@ -312,6 +312,20 @@ CLEARED = {
 }
 
 
+def _hides_cashflow(view: View, ws: str) -> bool:
+    """Whether a field of CashFlow itself is hidden, and not only other columns that a customer may have."""
+    from .cashflow_ontology import TYPE_DEFS
+    from .pipeline import type_id_for
+    return any(view.hides(type_id_for(ws, c), p[0]) for c, d in TYPE_DEFS.items() for p in d["properties"])
+
+
+def sees_cashflow(conn: Connection, ws: str, user_id: str, role: str) -> bool:
+    """What ``guard`` decides for the CashFlow pages, for a page that shows several workspaces."""
+    if role == "owner":
+        return True
+    return not Rows.load(conn, ws, user_id, role).limited and not _hides_cashflow(View.load(conn, ws, role, user_id), ws)
+
+
 def guard(engine: Engine):
     """Router dependency: a route nobody cleared is closed to readers with hidden properties or limited rows."""
     def check(request: Request) -> None:
@@ -330,12 +344,8 @@ def guard(engine: Engine):
             if path in CLEARED:
                 return
             view = View.load(conn, ws, role, user["id"])
-            if view and "/cashflow/" in route.path:
-                from .cashflow_ontology import TYPE_DEFS
-                from .pipeline import type_id_for
-                # These pages show CashFlow's own fields, not other columns a customer may have.
-                if not any(view.hides(type_id_for(ws, c), p[0]) for c, d in TYPE_DEFS.items() for p in d["properties"]):
-                    return
+            if view and "/cashflow/" in route.path and not _hides_cashflow(view, ws):
+                return
         if view:
             raise HTTPException(403, HIDDEN)
     return check

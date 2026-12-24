@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 metadata = sa.MetaData()
 
 
@@ -771,6 +771,38 @@ cashflow_checks = sa.Table(
     sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id")),
     _ts("created_at"),
     sa.UniqueConstraint("workspace_id", "version", name="uq_cashflow_checks_version"))
+
+# TDS recovery (tds.py). One row per tax year: the lines of the last tax credit statement, or of the TDS in the books.
+tds_files = sa.Table(
+    "tds_files", metadata, _id(), _ws(),
+    sa.Column("kind", sa.String(20), nullable=False),  # statement | books
+    sa.Column("year", sa.String(7), nullable=False),  # 2025-26
+    sa.Column("source_file", sa.String(300), nullable=False),
+    sa.Column("origin", sa.String(20), nullable=False, default="imported"),
+    sa.Column("made_on", sa.String(10)),  # the day the statement was made, if it says so
+    sa.Column("lines", sa.JSON, nullable=False),
+    sa.Column("read_by", sa.String(40), sa.ForeignKey("users.id")),
+    _ts("read_at"),
+    sa.UniqueConstraint("workspace_id", "kind", "year", name="uq_tds_file_year"))
+
+# Which customer a tax deduction number (TAN) belongs to, as a person said. No customer: not one, such as a bank.
+tds_links = sa.Table(
+    "tds_links", metadata, _id(), _ws(),
+    sa.Column("tan", sa.String(20), nullable=False),
+    sa.Column("customer", sa.String(200), nullable=False),
+    sa.Column("made_by", sa.String(40), sa.ForeignKey("users.id")),
+    _ts("made_at"),
+    sa.UniqueConstraint("workspace_id", "tan", name="uq_tds_link"))
+
+# Each time a person recorded that a customer was asked.
+tds_asks = sa.Table(
+    "tds_asks", metadata, _id(), _ws(),
+    sa.Column("customer", sa.String(200), nullable=False),
+    sa.Column("year", sa.String(7), nullable=False),
+    sa.Column("amount", sa.Float, nullable=False),
+    sa.Column("note", sa.Text, nullable=False, default=""),
+    sa.Column("asked_by", sa.String(40), sa.ForeignKey("users.id")),
+    _ts("asked_at"))
 
 sa.Index("ix_cashflow_priority", cashflow_exceptions.c.workspace_id, cashflow_exceptions.c.status,
          cashflow_exceptions.c.priority_score)

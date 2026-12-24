@@ -28,6 +28,9 @@ data. The first pack is **US individual income tax (IRS 2025)**, which imports 2
 calculations and form fields with 430 relationships and IRS provenance. Banking, insurance,
 healthcare and logistics packs follow the same pattern.
 
+[TDS Recovery](DATAGRAM_TDS_RECOVERY.md) is the first product built on this core for one job: it finds the tax that customers kept
+back but that a business cannot claim yet, and says whom to ask and until when.
+
 ## Who it is for
 
 - Operations and finance teams reconciling exports from several systems.
