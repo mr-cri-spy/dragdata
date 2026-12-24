@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -24,6 +24,7 @@ from . import db as T
 from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
+from . import linked as L
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _Strict, compare
 from .past import Past, State, TooMuchHistory, end_of
 from .pipeline import _record_ontology_change
@@ -181,14 +182,18 @@ def parts_of(d: MeasureDefinition, saved: dict[str, MeasureDefinition], seen: fr
 
 # --------------------------------------------------------------------------- evaluation
 def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
-              only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW) -> Iterator[tuple[sa.Row | State, dict]]:
+              only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW, also: Iterable[str] = ()) -> Iterator[tuple[sa.Row | State, dict]]:
     """Each object (or just ``only``) that meets the conditions, with its properties under the names the definition uses.
 
-    With ``past``, the objects are those known at the end of that day, and "today" in a condition is that day.
+    ``also`` names formulas to work out besides those it uses. With ``past``, the objects are those known at the end of that day, and "today" in a condition is that day.
     """
     today = past[1] if past else T.now().date()
     made = t.calculated
-    formulas = [n for n in made.ready if n in d.properties() or CURRENCY.fullmatch(n)] if made else []
+    wanted = {*d.properties(), *also}
+    formulas = [n for n in made.ready if n in wanted or CURRENCY.fullmatch(n)] if made else []
+    if made and seen.limited and made.linked_of(formulas):  # they can lead to objects outside ``seen``
+        raise ActionError("It reads linked records")
+    found = L.load(conn, ws, made, formulas, today, [only] if only else None, past) if made and formulas else None
     tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
              for c in d.conditions]
     degree = past[0].degree(end_of(today)) if past else {
@@ -205,8 +210,8 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
             left_out["referenced_only"] += 1
             continue
         props = t.read(o.object_type_id, o.properties)
-        if made and formulas:
-            props = {**props, **made.values(props, formulas, today)}
+        if made and found:
+            props = {**props, **made.values(props, formulas, today, found.of(o.id))}
         if all(compare(_left(c, props, degree, o, t), c.op, v) for c, v in tests):
             yield o, props
 
@@ -393,17 +398,20 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
 class _History:
     """One measure on earlier days. The definition is today's; the objects, values and links are the ones known then."""
 
-    def __init__(self, conn: Connection, ws: str, d: MeasureDefinition, view: View, formula: _Formula | None = None):
+    def __init__(self, conn: Connection, ws: str, d: MeasureDefinition, view: View, formula: _Formula | None = None,
+                 also: Iterable[str] = ()):
         self.conn, self.ws, self.d, self.view = conn, ws, d, view
         t = _check_references(conn, ws, d, view)
         try:
-            self.past = Past(conn, ws, t.type_ids, link_types(t, d))
+            read = t.calculated.linked_of({*d.properties(), *also}) if t.calculated else {}
+            self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {s.way.link_type_id for s in read.values()})
         except TooMuchHistory as exc:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day
         # Values from before a rename are stored under the old name, so counting them would show a false drop.
         used = {b for p in d.properties() for b in t.behind(p)}
-        self.renamed = self.past.renamed_on({(tid, p if m is None else m.get(p, p)) for tid, m in t.maps.items() for p in used})
+        self.renamed = self.past.renamed_on({(tid, p if m is None else m.get(p, p)) for tid, m in t.maps.items() for p in used}
+                                            | {x for p in d.properties() for x in t.linked_behind(p)})
         if self.renamed and (self.first_day is None or self.renamed[1].date() > self.first_day):
             self.first_day = self.renamed[1].date()
         else:
@@ -541,12 +549,12 @@ def list_measures(conn: Connection, ws: str, view: View, name: str | None = None
     names = {k: t["name"] for k, t in G._type_map(conn, ws).items()} | {i["id"]: i["name"] for i in I.list_interfaces(conn, ws)}
     saved = {r.name: MeasureDefinition.model_validate(r.definition) for r in conn.execute(
         sa.select(m.c.name, m.c.definition).where(m.c.workspace_id == ws))}
-    out = []
+    out, reaching = [], F.reaching(conn, ws)
     for r in conn.execute(q.order_by(m.c.kind, m.c.title)).mappings().all():
         item = {**r["definition"], "id": r["id"], "version": r["version"],
                 "object_type": names.get(r["object_type_id"]), "result": None, "problem": None}
         d = MeasureDefinition.model_validate(r["definition"])
-        item["counts_links"] = counts_links(d, saved)  # then a limited member cannot get it
+        item["counts_links"] = counts_links(d, saved, reaching)  # then a limited member cannot get it
         try:  # a property or link type may have been renamed since; say so instead of showing a wrong number
             _check_references(conn, ws, d, view)
             item["result"] = _History(conn, ws, d, view).on(day, sample) if day else \
@@ -557,19 +565,21 @@ def list_measures(conn: Connection, ws: str, view: View, name: str | None = None
     return out
 
 
-def counts_links(d: MeasureDefinition, saved: dict[str, MeasureDefinition]) -> bool:
-    return any(c.link_type_id for x in (d, *parts_of(d, saved)) for c in x.conditions)
+def counts_links(d: MeasureDefinition, saved: dict[str, MeasureDefinition], reaching: Container[tuple[str, str]]) -> bool:
+    """Whether it reads links, itself or through a formula in ``reaching``."""
+    every = (d, *parts_of(d, saved))
+    return any(c.link_type_id for x in every for c in x.conditions) or any((x.object_type_id, p) in reaching for x in every for p in x.properties())
 
 
 def may_give(conn: Connection, ws: str, names: list[str]) -> list[str]:
     """The ids of metrics and rules that a limited member can get. They count nothing outside that member's objects."""
     m = T.measures.c
     rows = {r.name: r for r in conn.execute(sa.select(m.id, m.name, m.title, m.definition).where(m.workspace_id == ws))}
-    saved = {k: MeasureDefinition.model_validate(r.definition) for k, r in rows.items()}
+    saved, reaching = {k: MeasureDefinition.model_validate(r.definition) for k, r in rows.items()}, F.reaching(conn, ws)
     for n in names:
         if n not in rows:
             raise ValueError(f"There is no metric or rule named {n!r}")
-        if counts_links(saved[n], saved):
+        if counts_links(saved[n], saved, reaching):
             raise ValueError(f"{rows[n].title} counts links, and those can lead to objects they do not see")
     return [rows[n].id for n in dict.fromkeys(names)]
 

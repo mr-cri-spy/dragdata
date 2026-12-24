@@ -89,6 +89,7 @@ def _reads(d: M.MeasureDefinition, about: Target) -> list[list[str]]:
     """The properties a match gives something away about, under each type's own names."""
     names = {b for c in d.conditions if c.property for b in about.behind(c.property)}
     pairs = {(tid, p if m is None else m.get(p)) for tid, m in about.maps.items() for p in names}
+    pairs |= {x for c in d.conditions if c.property for x in about.linked_behind(c.property)}
     return sorted([tid, p] for tid, p in pairs if p)
 
 

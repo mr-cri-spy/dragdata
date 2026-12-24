@@ -20,7 +20,7 @@ from . import measures as M
 from .combine import _refs
 
 MANY = 40  # files above this are shown together when they fill the same types
-_FILLS = ("key", "property", "linked_property")
+_FILLS = ("key", "property", "link", "linked_property")  # a column that links to a record also makes that record
 
 
 class _Graph:
@@ -95,8 +95,10 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
         run = last.get(x.id)
         bad = run.status if run and run.status in ("held", "failed") else None
         problem = (f"{bad.capitalize()}: {run.message}" if owner else "The last run did not go through") if bad else None
-        if x.id in made and not problem and (run is None or any(
-                y.created_at > run.started_at for y in files.values() if y.filename in {n["file"] for n in _refs(x.config)})):
+        if x.id in made and run is None:
+            problem = "Not worked out yet"
+        elif x.id in made and run and not problem and any(
+                y.created_at > run.started_at for y in files.values() if y.filename in {n["file"] for n in _refs(x.config)}):
             problem = "Out of date: a table it is made from is newer than its last run"
         g.node(x.id, "combined" if x.id in made else "source", x.name, at=run.started_at if run else None, rows=held.get(x.id) if x.id in made else run.rows if run else None,
                problem=problem,
@@ -132,8 +134,9 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
             if tile.measure in saved:
                 g.edge(saved[tile.measure][0], b.id, "is shown on it")
     shapes = {i["id"]: {x["object_type_id"] for x in i["implementations"]} for i in impact.I.list_interfaces(conn, ws)}
+    formulas = impact.F.listed(conn, ws)
     for tid in types:
-        for u in impact._uses(conn, ws, tid):
+        for u in impact._uses(conn, ws, tid, formulas):
             if not u["reads"]:
                 continue
             how = ", ".join(dict.fromkeys(x["how"] for x in u["reads"]))[:200]
@@ -142,7 +145,8 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
                     g.edge(tid, saved[u["name"]][0], how)
             elif u["kind"] == "action" and u["name"] in actions:
                 g.edge(tid, actions[u["name"]], how)
-            elif u["kind"] == "dashboard" and any(tid == x or tid in shapes.get(x, ()) for x in direct.get(u["name"], ())):
+            elif u["kind"] == "dashboard" and (any(x["how"].startswith("over a link") for x in u["reads"]) or any(
+                    tid == x or tid in shapes.get(x, ()) for x in direct.get(u["name"], ()))):
                 g.edge(tid, u["name"], "is listed on it")
     if owner:
         z = T.automations.c

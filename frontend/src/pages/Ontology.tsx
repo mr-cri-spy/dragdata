@@ -5,7 +5,7 @@ import { patch, put } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Modal, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { RenameProperty } from "../components/rename";
-import { Formulas, type Formula, type FormulaFunction } from "../components/formulas";
+import { Formulas, type Formula, type FormulaFunction, type LinkedName } from "../components/formulas";
 import { ActionTypesPanel, RunHistory } from "../components/actions";
 import { UsageModal } from "../components/impact";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
@@ -18,7 +18,7 @@ const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and ow
 
 export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
-  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[] }[]; version: number; object_count: number; formulas: Formula[];
+  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[] }[]; version: number; object_count: number; formulas: Formula[]; linked: LinkedName[];
 }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
 interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; formula_functions: FormulaFunction[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }

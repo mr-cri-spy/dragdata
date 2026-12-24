@@ -376,12 +376,16 @@ class Target:
     def hides(self, view: View, prop: str) -> bool:
         """True if the reader may not see ``prop`` on any one of the types, or something it is calculated from."""
         if self.calculated and prop in self.calculated.ready:
-            return any(view.hides(self.id, p) for p in self.behind(prop))
+            return self.calculated.hidden(view, self.id, prop)
         return any(view.hides(tid, prop if m is None else m.get(prop)) for tid, m in self.maps.items())
 
     def behind(self, prop: str) -> set[str]:
         """The stored properties that ``prop`` is worked out from, or just ``prop``."""
         return self.calculated.behind(prop) if self.calculated else {prop}
+
+    def linked_behind(self, prop: str) -> set[tuple[str, str]]:
+        """The (type, stored property) pairs of linked records that ``prop`` is worked out from."""
+        return self.calculated.pairs(prop) if self.calculated else set()
 
     @property
     def link_names(self) -> set[str]:
