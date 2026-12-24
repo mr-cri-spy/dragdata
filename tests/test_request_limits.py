@@ -1,5 +1,9 @@
 """Oversized request bodies are refused before they can exhaust a small instance."""
 import json
+import os
+import subprocess
+import sys
+import tempfile
 
 import pytest
 from fastapi import FastAPI, Request
@@ -115,6 +119,23 @@ async def test_streaming_check_stops_reading_once_the_cap_is_passed():
     assert sent[0]["type"] == "http.response.start" and sent[0]["status"] == 413
     assert len(pulled) == 3  # 15 bytes > 10: the remaining chunks are never read
     assert seen == []
+
+
+def test_a_larger_cap_for_one_part_of_the_path():
+    guarded = BodySizeLimitMiddleware(app=None, max_bytes=10, path_limits={"/ws/*/files": 50})
+    assert [guarded._limit_for(p) for p in ("/ws/a/files", "/ws/a/files/preview", "/ws/a/b/files", "/ws/files", "/x/ws/a/files")] == [50, 50, 10, 10, 10]
+
+
+def test_datagram_file_routes_take_whole_files():
+    """The app itself, since the DataGram tests run without this middleware."""
+    code = ("from fastapi.testclient import TestClient; from dragdata.api import app; c = TestClient(app); h = {'x-datagram-client': 'web'}\n"
+            "for p in ('uploads/preview', 'cashflow/files/preview', 'cashflow/tally/preview', 'cashflow/tds/files', 'cashflow/tds/files/preview', 'cashflow/tds/asked'):\n"
+            "    print(c.post(f'/api/dg/workspaces/ws_1/{p}?kind=books&filename=a.csv', content=b'x' * 100_000, headers=h).status_code)")
+    with tempfile.TemporaryDirectory() as home:
+        env = {**os.environ, "DATAGRAM_ENABLED": "true", "DATABASE_URL": f"sqlite:///{home}/dg.db", "DATAGRAM_LOCAL_STORAGE_DIR": home,
+               "DATAGRAM_SESSION_SECRET": "x"}
+        out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ["401"] * 5 + ["413"], out.stderr[-2000:]
 
 
 def test_middleware_rejects_a_non_positive_cap():
