@@ -117,4 +117,4 @@ If a property that a definition uses is renamed, the definition follows
   mentioned got a row of its own is recorded from this release on; before that it counts as having had one.
 - A rule can ask for an action by itself, with a person's approval ([details](DATAGRAM_AUTOMATIONS.md)). It does not
   send email or chat messages.
-- The six CashFlow checks are still separate Python code.
+- The seven CashFlow checks are still separate Python code.
