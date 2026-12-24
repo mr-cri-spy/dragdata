@@ -32,19 +32,19 @@ mention it.
 
 **Where Helix Foundry is ahead:** connectors, reading free text, and a company behind it. **Where DataGram is ahead:**
 the same file always gives the same result at no model cost, changes go through governed actions, history works by day,
-and Indian receivables (TDS, bank statements, Tally exports) work without setup. That last one is what to sell.
+and Indian receivables (TDS, bank statements, standard Tally exports) work without setup. That last one is what to sell.
 
 ## Part by part
 
 | Part of Foundry | Open-source tools | Licence | Decision for DataGram |
 |---|---|---|---|
-| Lineage and catalogue | [OpenMetadata](https://github.com/open-metadata/OpenMetadata), [DataHub](https://github.com/datahub-project/datahub), [Marquez](https://github.com/MarquezProject/marquez) | Apache 2.0 | **Built it.** OpenMetadata alone [asks for](https://docs.open-metadata.org/v2.1.x/deployment/minimum-requirements) 16 GiB of memory, and 8 GiB more for its search engine. DataGram runs in 512 MB |
+| Lineage and catalogue | [OpenMetadata](https://github.com/open-metadata/OpenMetadata), [DataHub](https://github.com/datahub-project/datahub), [Marquez](https://github.com/MarquezProject/marquez) | Apache 2.0 | **Built it.** OpenMetadata alone [asks for](https://docs.open-metadata.org/v2.1.x/deployment/minimum-requirements) 16 GiB of memory, and 8 GiB more for its search engine. DataGram runs in 512 MB with its default limit on rows, and needs 1 GB when that is raised |
 | Pipelines | [Dagster](https://github.com/dagster-io/dagster), [dlt](https://github.com/dlt-hub/dlt) | Apache 2.0 | **Built the simple part.** dlt is the first choice when a customer needs a connector DataGram lacks, since it is a library and not a server |
-| Connectors | [Airbyte](https://github.com/airbytehq/airbyte) | Elastic License 2.0 | **No.** The licence does not allow offering it to others as a managed service |
+| Connectors | [Airbyte](https://github.com/airbytehq/airbyte) | Elastic License 2.0 | **No.** The licence does not allow offering it to others as a hosted service that gives them a large part of its features |
 | Joins over tables | DuckDB, Polars | MIT | **Not used.** DuckDB was timed and was slower than plain Python at DataGram's sizes. Polars was too large to install ([details](DATAGRAM_COMBINED_TABLES.md)) |
 | Metrics | [Cube](https://github.com/cube-js/cube), [MetricFlow](https://github.com/dbt-labs/metricflow) | Apache 2.0, parts of Cube MIT | **Built it.** They measure tables. DataGram's metrics also list the objects behind a number and what was left out |
 | Dashboards | [Superset](https://github.com/apache/superset), [Metabase](https://github.com/metabase/metabase) | Apache 2.0; AGPL with a commercial part | **Built a small one**, so that hidden properties, past days and actions work in it. Superset is the better choice for free exploration of large tables |
-| Applications | [Appsmith](https://github.com/appsmithorg/appsmith), [Budibase](https://github.com/Budibase/budibase), [ToolJet](https://github.com/ToolJet/ToolJet) | Apache 2.0; GPL 3.0; AGPL 3.0 | **Open gap.** Appsmith over DataGram's API is possible today, but would be a second server with its own users |
+| Applications | [Appsmith](https://github.com/appsmithorg/appsmith), [Budibase](https://github.com/Budibase/budibase), [ToolJet](https://github.com/ToolJet/ToolJet) | Apache 2.0; GPL 3.0; AGPL 3.0 | **Built a small one**: pages where tiles follow a chosen record, without code or scripts. For more than that, Appsmith over DataGram's API is possible today, but would be a second server with its own users |
 | Entity resolution | [Splink](https://github.com/moj-analytical-services/splink), [Zingg](https://github.com/zinggAI/zingg) | MIT; AGPL 3.0 | **Built it.** Splink was a little better on two of three test sets and worse on one, but needs settings for each kind of data ([details](DATAGRAM_DUPLICATES.md)). Try it again on a customer's data |
 | Fine-grained access | [OpenFGA](https://github.com/openfga/openfga) | Apache 2.0 | **Built it.** Worth another look if access has to follow teams within teams |
 | Graph storage | [TypeDB](https://github.com/typedb/typedb), [TerminusDB](https://github.com/terminusdb/terminusdb) | MPL 2.0; Apache 2.0 | **PostgreSQL is enough** until a workspace holds millions of objects |
@@ -54,4 +54,4 @@ and Indian receivables (TDS, bank statements, Tally exports) work without setup.
 1. Stop saying that value-level lineage is unique. Say instead that every value is explained, and that no AI model is
    needed for it.
 2. Do not race Helix Foundry on connectors. Add one with dlt when a paying customer needs it.
-3. The largest gap that open source has filled and DataGram has not is building applications.
+3. The largest gap that open source has filled and DataGram has filled only in part is building applications.

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Container, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -136,16 +136,40 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
     return t
 
 
+@dataclass(frozen=True)
+class Of:
+    """Only one chosen object, or only the objects linked to it."""
+    object_id: str
+    ways: tuple[tuple[str, str], ...] = ()  # link types to it, each with the end the other objects are at: "source" or "target"
+
+    @property
+    def link_type_ids(self) -> set[str]:
+        return {lt for lt, _ in self.ways}
+
+    def ids(self, conn: Connection, ws: str, past: tuple[Past, date] | None) -> set[str]:
+        if not self.ways:
+            return {self.object_id}
+        if past:
+            return {(s, t)[own == "target"] for lt, own in self.ways for s, t in past[0].pairs(end_of(past[1]), lt)
+                    if (s, t)[own == "source"] == self.object_id}
+        k = T.links.c
+        return {i for lt, own in self.ways for a, b in [(k.source_id, k.target_id) if own == "source" else (k.target_id, k.source_id)]
+                for i in conn.execute(sa.select(a).where(k.workspace_id == ws, k.link_type_id == lt, k.status == "active",
+                                                         b == self.object_id)).scalars()}
+
+
 @dataclass
 class _Formula:
     """A metric with the metrics it adds, takes away and is divided by, all split into the same groups."""
     d: MeasureDefinition
     parts: list[tuple[str, _Formula]]
+    of: Of | None = None
 
 
 def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: tuple[str, ...] = (),
-             count: Counter | None = None, only: list[Condition] | None = None) -> _Formula:
-    """Everything that ``d`` is worked out from, each part also under the conditions ``only``.
+             count: Counter | None = None, only: list[Condition] | None = None,
+             of: Callable[[MeasureDefinition], Of] | None = None) -> _Formula:
+    """Everything that ``d`` is worked out from, each part also under the conditions ``only``, and over the objects ``of`` says.
 
     The references of ``d`` itself must already be checked."""
     path, count, parts = (*path, d.name), Counter() if count is None else count, []
@@ -166,8 +190,8 @@ def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: 
             raise ActionError(f"{part.title} is about other objects, so the result cannot be split into groups")
         part = part.model_copy(update={"group_by": d.group_by, "conditions": [*part.conditions, *(only or [])]})
         _check_references(conn, ws, part, view)
-        parts.append((role, _formula(conn, ws, part, view, path, count, only)))
-    return _Formula(d, parts)
+        parts.append((role, _formula(conn, ws, part, view, path, count, only, of)))
+    return _Formula(d, parts, of(d) if of else None)
 
 
 def parts_of(d: MeasureDefinition, saved: dict[str, MeasureDefinition], seen: frozenset[str] = frozenset()) -> list[MeasureDefinition]:
@@ -182,7 +206,8 @@ def parts_of(d: MeasureDefinition, saved: dict[str, MeasureDefinition], seen: fr
 
 # --------------------------------------------------------------------------- evaluation
 def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
-              only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW, also: Iterable[str] = ()) -> Iterator[tuple[sa.Row | State, dict]]:
+              only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW, also: Iterable[str] = (),
+              of: Of | None = None) -> Iterator[tuple[sa.Row | State, dict]]:
     """Each object (or just ``only``) that meets the conditions, with its properties under the names the definition uses.
 
     ``also`` names formulas to work out besides those it uses. With ``past``, the objects are those known at the end of that day, and "today" in a condition is that day.
@@ -193,7 +218,8 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     formulas = [n for n in made.ready if n in wanted or CURRENCY.fullmatch(n)] if made else []
     if made and seen.limited and made.linked_of(formulas):  # they can lead to objects outside ``seen``
         raise ActionError("It reads linked records")
-    found = L.load(conn, ws, made, formulas, today, [only] if only else None, past) if made and formulas else None
+    among = of.ids(conn, ws, past) if of else None
+    found = L.load(conn, ws, made, formulas, today, [only] if only else among, past) if made and formulas else None
     tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
              for c in d.conditions]
     degree = past[0].degree(end_of(today)) if past else {
@@ -204,8 +230,11 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(T.objects).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else []),
+        *([T.objects.c.id.in_(among)] if among is not None and len(among) <= 500 else []),
         *([seen.where()] if seen.limited else [])).order_by(T.objects.c.title, T.objects.c.id))
     for o in rows:
+        if among is not None and o.id not in among:
+            continue
         if o.is_stub:  # only referred to by another record, so its properties are unknown, not empty
             left_out["referenced_only"] += 1
             continue
@@ -328,15 +357,15 @@ def _ranked(groups: list[dict]) -> list[dict]:
 
 
 def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample: int = 0, every_group: bool = False,
-            seen: Rows = EVERY_ROW, only: list[Condition] | None = None) -> dict:
+            seen: Rows = EVERY_ROW, only: list[Condition] | None = None, of: Callable[[MeasureDefinition], Of] | None = None) -> dict:
     """The value now over the objects in ``seen``, worked out with the other metrics it uses.
 
     Its own references must already be checked."""
     def work(f: _Formula, sample: int) -> dict:
         if seen.limited and any(c.link_type_id for c in f.d.conditions):  # they can lead to objects outside ``seen``
             raise ActionError("It counts links")
-        return _put_together(_tally(conn, ws, f.d, sample, view=view, seen=seen), [(role, p.d, work(p, 0)) for role, p in f.parts])
-    out = work(_formula(conn, ws, d, view, only=only), sample)
+        return _put_together(_tally(conn, ws, f.d, sample, view=view, seen=seen, of=f.of), [(role, p.d, work(p, 0)) for role, p in f.parts])
+    out = work(_formula(conn, ws, d, view, only=only, of=of), sample)
     if every_group and "groups" in out:
         out["groups"], out["groups_hidden"] = out["_groups"], 0
     if seen.limited:  # without the title of a metric that they were not given
@@ -345,7 +374,7 @@ def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample:
 
 
 def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
-           past: tuple[Past, date] | None = None, view: View | None = None, seen: Rows = EVERY_ROW) -> dict:
+           past: tuple[Past, date] | None = None, view: View | None = None, seen: Rows = EVERY_ROW, of: Of | None = None) -> dict:
     """The value now, or at the end of the day in ``past``, with how many objects made it up, how many could not
     be used, and a warning if they mix currencies."""
     types = G._type_map(conn, ws)
@@ -356,7 +385,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     values, currencies, nodes = [], set(), []
     currency = next((p["name"] for p in t.properties
                      if CURRENCY.fullmatch(p["name"])), None)
-    for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen):
+    for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen, of=of):
         v = props.get(d.property) if d.property else o.id
         if d.property:
             by = props.get(d.times) if d.times else 1
@@ -402,9 +431,12 @@ class _History:
                  also: Iterable[str] = ()):
         self.conn, self.ws, self.d, self.view = conn, ws, d, view
         t = _check_references(conn, ws, d, view)
+        formula = formula or _formula(conn, ws, d, view)
+        self.of = formula.of
         try:
             read = t.calculated.linked_of({*d.properties(), *also}) if t.calculated else {}
-            self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {s.way.link_type_id for s in read.values()})
+            self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {s.way.link_type_id for s in read.values()}
+                             | (self.of.link_type_ids if self.of else set()))
         except TooMuchHistory as exc:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day
@@ -416,7 +448,6 @@ class _History:
             self.first_day = self.renamed[1].date()
         else:
             self.renamed = None
-        formula = formula or _formula(conn, ws, d, view)
         self.parts = [(role, _History(conn, ws, p.d, view, p)) for role, p in formula.parts]
         for _, h in self.parts:
             if h.first_day and (self.first_day is None or h.first_day > self.first_day):
@@ -444,7 +475,7 @@ class _History:
         return _public(self._tally(day, sample))
 
     def _tally(self, day: date, sample: int) -> dict:
-        top = _tally(self.conn, self.ws, self.d, sample, None if day == T.now().date() else (self.past, day), self.view)
+        top = _tally(self.conn, self.ws, self.d, sample, None if day == T.now().date() else (self.past, day), self.view, of=self.of)
         return _put_together(top, [(role, h.d, h._tally(day, 0)) for role, h in self.parts])
 
 

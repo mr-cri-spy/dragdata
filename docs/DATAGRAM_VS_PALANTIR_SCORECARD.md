@@ -34,7 +34,7 @@ December it matched one, and actions, rules and metrics were missing.
 
 - Scale: billions of objects, against files of about 100,000 rows here.
 - Pipelines: code transforms, branches, streaming, and tables of more than 150,000 rows.
-- Building whole applications, and functions written in code.
+- Building any kind of application (DataGram builds one common kind), and functions written in code.
 - Security: stronger markings, and reviewed branches.
 - Agents: building, testing and running them inside the platform.
 - Years of use by large customers. DataGram has not yet been run on a customer's data.
@@ -61,7 +61,8 @@ app signing in through OAuth. Each is tested only against files or servers made 
 
 Two areas outside the requested list also matter. Foundry has an application builder (Workshop,
 OSDK, Pilot). DataGram has [dashboards that a team builds itself](DATAGRAM_DASHBOARDS.md), with filters and
-actions, but no way to build a whole application. DataGram exports OWL, SHACL and OKF, while Foundry documents only
+actions. With several pages one becomes a small application: a list, the chosen record, what is linked to it,
+and an action. It has no free layout, variables or scripts. DataGram exports OWL, SHACL and OKF, while Foundry documents only
 a JSON export and warns against depending on its shape.
 
 ### Notes on the closer calls
@@ -103,7 +104,7 @@ with no connector), DataGram gives a typed graph with no prompt and no model cal
 always gives the same result, and every mapping has a written reason. The pages read show no
 Foundry equivalent to that written reason or to value-level row provenance. This lead rests on a
 design choice, not on something hard to copy.
-Helix Foundry, an open-source product, now also leads each value back to its source row, so this is not
+Helix Foundry, an open-source product, now also leads each value back to its source row or document quote, so this is not
 unique in the market ([details](DATAGRAM_VS_OPEN_SOURCE.md)).
 
 **"On-ramp into Foundry" is unproven, and weak as a sales line.** Foundry documents no OWL or RDF
