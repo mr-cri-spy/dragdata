@@ -1,0 +1,120 @@
+# DataGram metrics and rules
+
+A **metric** is a number, such as "Total open amount". A **rule** is a list of objects that need
+attention, such as "Overdue unpaid invoices". Both are defined once and saved. The Metrics page, the
+ask box and AI agents (through MCP) then all give the same answer.
+
+## Why the numbers can be trusted
+
+Every result says:
+
+- how many objects it used, with a list that leads to each object and its source rows
+- how many it left out, and why: no value, not a number, or only mentioned by another record
+- whether it mixes currencies, when the type has a `currency` property
+
+Sums use exact decimal arithmetic. No model is called. A property can also be
+a [formula](DATAGRAM_FORMULAS.md), which is read by a small parser and never run as code.
+
+## Definition
+
+| Part | Metric | Rule |
+|---|---|---|
+| `object_type_id` | required: a type or an [interface](DATAGRAM_INTERFACES.md) | required |
+| `conditions` | optional filter | at least one, and all must be true |
+| `aggregate` | `count`, `sum`, `avg`, `min`, `max`, `count_distinct` | not allowed |
+| `property` | required unless the aggregate is `count` | not allowed |
+| `group_by` | optional | not allowed |
+| `times` | optional: a property to multiply by, on each object, before adding up | not allowed |
+| `plus`, `minus` | optional: names of up to five other metrics to add, and five to take away | not allowed |
+| `over` | optional: the name of another metric to divide by | not allowed |
+| `percent` | show a divided metric as a percentage | not allowed |
+| `severity` | not used | `low`, `medium` or `high` |
+
+A condition compares a property, or the number of active links of one type. On an interface,
+`link_type_id` holds the name of a [shared link](DATAGRAM_INTERFACES.md#links-that-the-types-share). Its `value` can be
+replaced by `days_from_today`, so `{"property": "dueDate", "op": "lt", "days_from_today": 0}` means
+"due before today". Dates use the UTC day. The operators are the same as for
+[actions](DATAGRAM_ACTIONS.md).
+
+## Multiplying on each object
+
+"Value of stock" adds up `quantity` with `"times": "unitPrice"`: each object's quantity is multiplied by its
+own price, and the results are added. It works for adding up, average, smallest and largest. An object with
+either value missing is left out and counted, never treated as zero.
+
+## Working one metric out from others
+
+"Net billed" adds up the invoices and has `"minus": ["credit_notes"]`. DataGram first adds and takes
+away, then divides by `over` if there is one, so margin is sales, minus costs, over sales. The parts can
+be about different types, and a part can itself add or take away others.
+
+- The page, the ask box and agents show every part: "Net billed: 320, which is 350 minus 30 (Credit notes)".
+- Adding up nothing counts as zero, so a month with no credit notes still has a net. A part with no
+  average, smallest or largest value leaves the whole without a value.
+- The past starts on the day when every part was known.
+- If one part is hidden from a reader, so is the whole.
+- With `group_by`, all parts must be about the same type, and each group is worked out on its own.
+- A divided metric cannot be a part, a metric cannot lead back to itself, and at most ten others can be
+  involved, however deep.
+- A metric that another uses cannot be deleted. Mixing currencies gives a warning.
+
+**Before going back to an older DataGram,** delete metrics that use `plus`, `minus` or `times`. It cannot read them.
+
+## Dividing one metric by another
+
+"Share of invoices overdue" counts the overdue invoices and is `over` the metric "All invoices". The two
+can be about different types, such as open amount per customer. The page, the ask box and agents always
+show both parts, and the past is divided day by day.
+
+- Nothing is divided by zero. The result is then "no value".
+- Both parts must be visible to the reader, or the result is hidden.
+- With `group_by`, both metrics must be about the same type, and each group is divided by its own group.
+- A metric that others use cannot be deleted or be divided itself.
+- Dividing amounts in one currency by amounts in another gives a warning.
+
+## The past
+
+Every metric card has a small chart of the last 30 days, 90 days or year. Choose a day on it to see the
+value and the objects behind it on that day. Rules have the same chart when you open them. The ask box
+answers "total open amount on 1 December 2026" and "how has total open amount changed?", and agents get
+both through `datagram_measures`.
+
+A past value is worked out, not stored: today's definition is applied to what DataGram knew at the end
+of that day (UTC). So a new metric has a past at once, and changing a definition changes the whole line.
+
+- "Today" in a condition means the day being shown. "Overdue on 1 December" compares due dates with 1 December.
+- Edits, merges and their undos, deleted files, and links that came and went are all followed.
+- Before DataGram first learnt of the objects there is no value, and the page says so. It never shows a zero there.
+- A renamed property keeps its past. If a correction moved only one of several files to another name, the line starts at that correction.
+
+## API
+
+All paths start with `/api/dg/workspaces/{ws}`.
+
+| Call | Role | Does |
+|---|---|---|
+| `GET /measures` | viewer | All metrics and rules with current results |
+| `GET /measures/{name}` | viewer | One, with up to 200 of its objects |
+| `GET /measures/{name}?on=2026-12-01` | viewer | The same, as known at the end of that day |
+| `GET /measures/{name}/history?days=30` | viewer | Its value on up to 31 days, from 2 to 730 days back |
+| `GET /measures/suggestions` | viewer | Ideas worked out from the columns and links |
+| `PUT /measures` | editor | Create one, or a new version of the one with the same `name` |
+| `DELETE /measures/{name}` | editor | Delete one |
+
+If a property that a definition uses is renamed, the definition follows
+([details](DATAGRAM_RENAMES.md)). If it is removed, the result is replaced by a message saying so.
+
+## Limits today
+
+- A metric covers one object type, and can add, take away and be divided by other metrics. Two metrics cannot
+  be multiplied, and on each object it can only multiply two properties.
+- Results are calculated on each request by reading every object of the type. That suits tens of
+  thousands of objects, not millions.
+- The past is what DataGram *knew*, by the day it was told. An old file uploaded today counts from today.
+  What a file says was true on a date is a different question, answered by [valid time](DATAGRAM_VALID_TIME.md).
+- A type with over 10,000 objects gets fewer points on the chart, and over 100,000 stored values none.
+- If a link was removed and later came back, the gap is not shown. The day on which an object that was only
+  mentioned got a row of its own is recorded from this release on; before that it counts as having had one.
+- A rule can ask for an action by itself, with a person's approval ([details](DATAGRAM_AUTOMATIONS.md)). It does not
+  send email or chat messages.
+- The seven CashFlow checks are still separate Python code.

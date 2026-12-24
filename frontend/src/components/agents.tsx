@@ -1,0 +1,64 @@
+import { useState } from "react";
+import { Plus } from "lucide-react";
+import { del, post } from "../api";
+import { num, stamp } from "../format";
+import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
+
+interface Token { id: string; name: string; hint: string; scopes: string[]; status: "active" | "expired" | "revoked"; expires_at: string; last_used_at: string | null; calls: number; created_by: string | null; signed_in_from: string | null }
+const TONE = { active: "ok", expired: "warn", revoked: "" } as const;
+
+/** Owners give AI agents access to this workspace here. The API enforces the owner role too. */
+export function AgentsPanel({ ws }: { ws: string }) {
+  const state = useApi<{ items: Token[]; sign_in_url: string | null }>(`/workspaces/${ws}/agent-tokens`, [ws]);
+  const [adding, setAdding] = useState(false);
+  const [token, setToken] = useState<string | null>(null);
+  const [form, setForm] = useState({ name: "", propose: false, days: "30" });
+  const { run, busy } = useAction();
+  const url = `${window.location.origin}/api/dg/mcp`;
+  const add = () => run(() => post<{ token: string }>(`/workspaces/${ws}/agent-tokens`, {
+    name: form.name, scopes: form.propose ? ["read", "propose"] : ["read"], expires_in_days: Number(form.days),
+  })).then((r) => { if (r) { setToken(r.token); setAdding(false); setForm({ name: "", propose: false, days: "30" }); state.reload(); } });
+  return (
+    <div className="panel" data-testid="agents">
+      <div className="panel-head">
+        <div><h2>AI agents</h2><p className="small muted">Let an assistant that supports MCP, such as Claude Code or Cursor, use this workspace. An agent can never change the graph by itself: a person approves every change.</p></div>
+        <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add agent token</button>
+      </div>
+      {state.data?.sign_in_url && <div style={{ padding: "0 16px 12px" }}><Field label="Address for apps that sign in, such as a custom connector in Claude. You then choose what the app may do.">
+        <input className="input mono" readOnly value={state.data.sign_in_url} onFocus={(e) => e.target.select()} /></Field></div>}
+      <Async state={state}>
+        {(d) => d.items.length === 0 ? <Empty title="No agents connected yet" /> : (
+          <div className="table-wrap"><table className="data">
+            <thead><tr><th>Agent</th><th>Can</th><th>Status</th><th>Expires</th><th>Last used</th><th className="num">Calls</th><th /></tr></thead>
+            <tbody>{d.items.map((t) => (
+              <tr key={t.id}>
+                <td><span style={{ fontWeight: 500 }}>{t.name}</span><div className="xs muted">{t.signed_in_from ? <>Signed in from {t.signed_in_from}</> : <>Ends in <span className="mono">{t.hint}</span></>}{t.created_by && <>, added by {t.created_by}</>}</div></td>
+                <td className="small">{t.scopes.includes("propose") ? "Read and propose changes" : "Read"}</td>
+                <td><Badge tone={TONE[t.status]}>{t.status}</Badge></td>
+                <td className="nowrap xs muted">{stamp(t.expires_at)}</td><td className="nowrap xs muted">{t.last_used_at ? stamp(t.last_used_at) : "Never"}</td>
+                <td className="num">{num(t.calls)}</td>
+                <td>{t.status === "active" && <button className="btn sm" aria-label={`Revoke ${t.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/agent-tokens/${t.id}`), "Access revoked").then(state.reload)}>Revoke</button>}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </Async>
+      {adding && (
+        <Modal title="Add agent token" onClose={() => setAdding(false)} footer={<><button className="btn" onClick={() => setAdding(false)}>Cancel</button><button className="btn primary" disabled={busy || !form.name.trim()} onClick={add}>Create token</button></>}>
+          <Field label="Agent name"><input className="input" maxLength={60} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+          <Field label="Expires after"><select className="input" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value })}><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option></select></Field>
+          <label className="check"><input type="checkbox" checked={form.propose} onChange={(e) => setForm({ ...form, propose: e.target.checked })} /> May propose changes for a person to approve</label>
+          <p className="small muted">The agent can read everything in this workspace. The token stops working if you leave the workspace or stop being an owner.</p>
+        </Modal>
+      )}
+      {token && (
+        <Modal title="Copy the token now" onClose={() => setToken(null)} footer={<button className="btn primary" onClick={() => setToken(null)}>I have copied it</button>}>
+          <p className="small">Anyone with this token can read the workspace until it expires. It is shown only once.</p>
+          <Field label="Token"><input className="input mono" readOnly value={token} onFocus={(e) => e.target.select()} /></Field>
+          <Field label="Address"><input className="input mono" readOnly value={url} onFocus={(e) => e.target.select()} /></Field>
+          <Field label="Or add it to Claude Code with this command"><textarea className="input mono" readOnly rows={3} value={`claude mcp add --transport http datagram ${url} --header "Authorization: Bearer ${token}"`} onFocus={(e) => e.target.select()} /></Field>
+        </Modal>
+      )}
+    </div>
+  );
+}

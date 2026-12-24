@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Download, FilePlus2, RotateCcw, Square, Trash2, UploadCloud, X } from "lucide-react";
-import { API, del, post, type FileRow, type JobEvent } from "../api";
+import { API, post, type FileRow, type JobEvent } from "../api";
 import { PageHead } from "../components/Shell";
+import { DeleteFile, PreviewUpload } from "../components/impact";
 import { Async, Badge, Empty, PipelineRail, StatusPill, Tabs, useAction, useApi } from "../components/ui";
 import { bytes, clock, stamp, when } from "../format";
 import { furthestStage, useEvents, useOnEvents, useSession, useUploads, type LocalUpload } from "../state";
@@ -18,6 +19,8 @@ const PHASE_LABEL: Record<string, string> = {
 };
 
 function DropZone({ onFiles, disabled }: { onFiles: (f: File[]) => void; disabled?: boolean }) {
+  const [trying, setTrying] = useState<File | null>(null);
+  const one = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const { health } = useSession();
@@ -57,6 +60,15 @@ function DropZone({ onFiles, disabled }: { onFiles: (f: File[]) => void; disable
       <button className="btn primary" onClick={() => input.current?.click()} disabled={disabled}>
         <FilePlus2 /> Choose files
       </button>
+      <input
+        ref={one} type="file" hidden accept={exts.join(",")} aria-label="Choose a file to preview" data-testid="preview-input"
+        onChange={(e) => {
+          setTrying(e.target.files?.[0] ?? null);
+          e.target.value = "";
+        }}
+      />
+      <button className="btn" onClick={() => one.current?.click()} disabled={disabled} title="See what a file would change before you upload it">Preview a file</button>
+      {trying && <PreviewUpload file={trying} onClose={() => setTrying(null)} onUpload={() => onFiles([trying])} />}
     </div>
   );
 }
@@ -106,6 +118,7 @@ function FileLine({ f, local, events, canEdit, isOwner, onChanged }: {
 }) {
   const { ws = "" } = useParams();
   const [open, setOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const { run, busy } = useAction();
   const { abort } = useUploads();
   const uploading = local && ["uploading", "finalizing"].includes(local.phase);
@@ -140,12 +153,9 @@ function FileLine({ f, local, events, canEdit, isOwner, onChanged }: {
             <button className="btn sm" disabled={busy} onClick={() => act("reprocess", "Reprocessing")}><RotateCcw size={12} /> Reprocess</button>
           )}
           {isOwner && !ACTIVE.has(f.status) && (
-            <button className="btn sm ghost icon" aria-label={`Delete ${f.filename}`} disabled={busy} onClick={() => {
-              if (confirm(`Delete ${f.filename}? Its stored bytes, records and evidence are removed; objects only it supported lose those values.`)) {
-                run(() => del(`/workspaces/${ws}/files/${f.id}`), "File deleted").then(onChanged);
-              }
-            }}><Trash2 size={13} /></button>
+            <button className="btn sm ghost icon" aria-label={`Delete ${f.filename}`} disabled={busy} onClick={() => setDeleting(true)}><Trash2 size={13} /></button>
           )}
+          {deleting && <DeleteFile id={f.id} filename={f.filename} onClose={() => setDeleting(false)} onDeleted={onChanged} />}
         </div>
       </div>
       {f.status === "DUPLICATE" ? (

@@ -9,7 +9,7 @@ import { useOnEvents, useSession } from "../state";
 
 export interface Finding { severity: string; column: string | null; code: string; message: string }
 interface DatasetRow {
-  id: string; name: string; kind: string; row_count: number; columns: { name: string; type: string }[]; quality: Finding[];
+  id: string; name: string; kind: string; row_count: number; columns: { name: string; type: string; hidden?: boolean }[]; quality: Finding[];
   schema_version: number; updated_at: string; file_id: string | null; object_type_id: string | null; filename: string | null; object_type: string | null;
 }
 interface Profile {
@@ -23,10 +23,10 @@ export interface Mapping {
 interface DatasetDetailData {
   dataset: DatasetRow & { profile: Record<string, Profile>; source_part?: string };
   mappings: Mapping[];
-  schema_versions: { version: number; columns: { name: string; type: string }[]; created_at: string; file_id?: string }[];
+  schema_versions: { version: number; columns: { name: string; type: string; hidden?: boolean }[]; created_at: string; file_id?: string }[];
   file: { id: string; filename: string; sha256: string; created_at: string } | null;
 }
-interface RowsData { total: number; page: number; size: number; columns: { name: string; type: string }[]; items: { id: string; row_number: number; location: unknown; data: Record<string, unknown>; normalized: Record<string, unknown>; object_id: string | null }[] }
+interface RowsData { total: number; page: number; size: number; columns: { name: string; type: string; hidden?: boolean }[]; items: { id: string; row_number: number; location: unknown; data: Record<string, unknown>; normalized: Record<string, unknown>; object_id: string | null }[] }
 
 export function severityTone(s: string) {
   return s === "error" || s === "high" ? "bad" : s === "warning" || s === "medium" ? "warn" : "";
@@ -89,7 +89,7 @@ function topValues(p: Profile): { value: unknown; count: number }[] {
   return (t as unknown[]).map((x) => (Array.isArray(x) ? { value: x[0], count: Number(x[1]) } : (x as { value: unknown; count: number })));
 }
 
-function Explorer({ ws, did, columns, typeName }: { ws: string; did: string; columns: { name: string; type: string }[]; typeName: string | null }) {
+function Explorer({ ws, did, columns, typeName }: { ws: string; did: string; columns: { name: string; type: string; hidden?: boolean }[]; typeName: string | null }) {
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(25);
   const [q, setQ] = useState("");
@@ -173,7 +173,7 @@ function Explorer({ ws, did, columns, typeName }: { ws: string; did: string; col
                       <td className="num faint">{r.row_number}</td>
                       {visible.map((c) => {
                         const v = r.data[c.name];
-                        return <td key={c.name} className={v === null || v === undefined || v === "" ? "cell-null" : ""}>{v === null || v === undefined || v === "" ? "empty" : show(v)}</td>;
+                        return <td key={c.name} className={v === null || v === undefined || v === "" ? "cell-null" : ""}>{v === null || v === undefined || v === "" ? (c.hidden ? "hidden" : "empty") : show(v)}</td>;
                       })}
                       <td className="nowrap">
                         {r.object_id ? <Link to={`/w/${ws}/objects/${r.object_id}`} aria-label={`Open object for row ${r.row_number}`}><ExternalLink size={13} /> Open</Link> : <span className="faint">–</span>}
@@ -201,7 +201,7 @@ function Explorer({ ws, did, columns, typeName }: { ws: string; did: string; col
   );
 }
 
-function Profiles({ profile, columns }: { profile: Record<string, Profile>; columns: { name: string; type: string }[] }) {
+function Profiles({ profile, columns }: { profile: Record<string, Profile>; columns: { name: string; type: string; hidden?: boolean }[] }) {
   const list = columns.map((c) => profile?.[c.name]).filter(Boolean) as Profile[];
   if (!list.length) return <div className="panel"><Empty title="No column profile for this dataset" /></div>;
   return (
@@ -214,7 +214,7 @@ function Profiles({ profile, columns }: { profile: Record<string, Profile>; colu
               <tr key={p.name}>
                 <td style={{ fontWeight: 500 }}>{p.name}</td>
                 <td className="mono xs">{p.type}{p.currency ? ` ${p.currency}` : ""}</td>
-                <td>{p.semantic ? <Badge tone="prov">{p.semantic}</Badge> : <span className="faint">–</span>}</td>
+                <td>{p.semantic?.length ? <Badge tone="prov">{([] as string[]).concat(p.semantic).map((x) => x.replace("holds:", "")).join(", ")}</Badge> : <span className="faint">–</span>}</td>
                 <td className="num">
                   <div style={{ minWidth: 70 }}>{pct(1 - (p.null_rate ?? 0))}</div>
                   <div className="bar" style={{ marginTop: 3 }}><i style={{ width: `${(1 - (p.null_rate ?? 0)) * 100}%`, background: (p.null_rate ?? 0) > 0.2 ? "var(--warn)" : "var(--prov)" }} /></div>

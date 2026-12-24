@@ -1,0 +1,557 @@
+"""Workspace-scoped API for configurable actions and their run history."""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date
+from typing import Annotated, Any, Literal
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+
+from . import actions as AX
+from . import automations as AU
+from . import cashflow_feed as F
+from . import dashboards as DB
+from . import db as T
+from . import formulas as FX
+from . import interfaces as I
+from . import measures as M
+from . import source_reading as R
+from . import sources as S
+from . import webhooks as W
+from .auth import require_csrf, require_role, user_from_request
+from .pipeline import jsonable
+from .row_limits import Rows
+from .runtime import Runtime
+from .visibility import HIDDEN, View, guard
+
+
+class RunBody(BaseModel):
+    object_id: str = Field(max_length=40)
+    parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
+    note: str = Field(default="", max_length=500)
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)
+    linked: list[list[Annotated[str, Field(max_length=40)]]] | None = Field(default=None, max_length=20)  # as shown
+
+
+class WebhookBody(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    url: str = Field(min_length=9, max_length=1000)
+    events: list[Literal["action.applied", "action.undone", "cashflow.follow_up"]] = Field(min_length=1, max_length=3)
+
+
+class LookBody(BaseModel):
+    config: S.Config
+    secret: str = Field(default="", max_length=4000, pattern=r"^[^\x00-\x1f]*$")
+
+
+class SourceBody(LookBody):
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9 _-]*$")
+    every: Literal["hour", "day", "week"] | None = "day"
+
+
+class ScheduleBody(BaseModel):
+    every: Literal["hour", "day", "week"] | None
+
+
+class AutomationBody(BaseModel):
+    rule: str = Field(max_length=60)
+    action: str = Field(max_length=60)
+    parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
+
+
+class ActiveBody(BaseModel):
+    active: bool
+
+
+class PullBody(BaseModel):
+    accept_changes: bool = False
+    everything: bool = False  # also of a source that reads only what changed
+
+
+def build_actions_router(rt: Runtime) -> APIRouter:
+    router = APIRouter(prefix="/api/dg", tags=["DataGram actions"], dependencies=[Depends(guard(rt.engine))])
+
+    def current_user(request: Request) -> dict:
+        require_csrf(request)
+        return user_from_request(rt.engine, request)
+
+    @contextmanager
+    def change() -> Iterator[sa.Connection]:
+        """One transaction: a refused action leaves nothing behind."""
+        try:
+            with rt.engine.begin() as conn:
+                yield conn
+        except AX.ActionError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        except (W.WebhookError, S.SourceError, F.FeedError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except sa.exc.IntegrityError as exc:
+            raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
+
+    def audit(conn, ws: str, user: dict, action: str, target: str, detail: dict) -> None:
+        conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=user["id"], action=action, target=target,
+                                                    detail=jsonable(detail), created_at=T.now()))
+
+    @router.get("/workspaces/{ws}/action-types")
+    def action_types(ws: str, object_type_id: str | None = Query(default=None, max_length=40),
+                     user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            role = require_role(conn, ws, user, "viewer")
+            return {"role": role, "items": AX.list_action_types(conn, ws, View.load(conn, ws, role, user["id"]), object_type_id)}
+
+    @router.put("/workspaces/{ws}/action-types")
+    def save(ws: str, body: AX.ActionDefinition, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            aid = AX.save_action_type(conn, ws, body, user)
+            audit(conn, ws, user, "action_type.saved", aid, {"name": body.name})
+        return {"id": aid}
+
+    @router.delete("/workspaces/{ws}/action-types/{aid}")
+    def retire(ws: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """Retire an action. Its history stays, and its applied runs can still be undone."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            if not conn.execute(T.action_types.update().where(
+                    T.action_types.c.workspace_id == ws, T.action_types.c.id == aid,
+                    T.action_types.c.status == "active").values(status="retired", updated_at=T.now())).rowcount:
+                raise HTTPException(404, "Action not found")
+            audit(conn, ws, user, "action_type.retired", aid, {})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/action-types/{name}/runs")
+    def submit(ws: str, name: str, body: RunBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            role = require_role(conn, ws, user, "editor")
+            run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user,
+                            role=role, view=View.load(conn, ws, role, user["id"]), note=body.note, idempotency_key=body.idempotency_key,
+                            expected=body.linked)
+            if not run["repeated"]:
+                audit(conn, ws, user, f"action_run.{run['status']}", run["id"], {"action": name, "object_id": body.object_id})
+        return jsonable(run)
+
+    @router.get("/workspaces/{ws}/action-types/{name}/linked")
+    def linked(ws: str, name: str, object_id: str = Query(max_length=40),
+               given: list[str] = Query(default=[], max_length=20), user: dict = Depends(current_user)) -> dict:
+        """The linked records that running the action on this object would change now. ``given`` names the optional inputs filled in."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            return {"items": AX.linked_records(conn, ws, name, object_id, view, given)}
+
+    @router.get("/workspaces/{ws}/action-runs")
+    def runs(ws: str, object_id: str | None = Query(default=None, max_length=40),
+             user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            return {"items": jsonable(AX.list_runs(conn, ws, view, object_id))}
+
+    @router.post("/workspaces/{ws}/action-runs/{rid}/undo")
+    def undo(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            role = require_role(conn, ws, user, "editor")
+            view = View.load(conn, ws, role, user["id"])
+            run = AX.undo_run(conn, ws, rid, user, role)
+            if not view.allows_effects(conn, run):
+                raise HTTPException(403, HIDDEN)  # and the undo is rolled back
+            audit(conn, ws, user, "action_run.undone", rid, {"action": run["action_name"]})
+        return jsonable(run)
+
+    # ---------------------------------------------------------------- metrics and rules
+    @router.get("/workspaces/{ws}/measures")
+    def measures(ws: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            role = require_role(conn, ws, user, "viewer")
+            view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
+            return {"items": jsonable(M.for_member(conn, ws, user["id"], view, rows) if rows.limited else M.list_measures(conn, ws, view))}
+
+    # ---------------------------------------------------------------- interfaces
+    @router.get("/workspaces/{ws}/ontology/interfaces/suggestion")
+    def suggest_interface(ws: str, user: dict = Depends(current_user)) -> dict:
+        """A starting point read off the property names, or null. It holds no values."""
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "viewer")
+            return {"suggestion": I.suggest(conn, ws)}
+
+    @router.put("/workspaces/{ws}/ontology/interfaces")
+    def save_interface(ws: str, body: I.InterfaceDefinition, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            iid = I.save(conn, ws, body, user)
+            audit(conn, ws, user, "interface.saved", iid, {"name": body.name})
+        return {"id": iid}
+
+    @router.delete("/workspaces/{ws}/ontology/interfaces/{name}")
+    def delete_interface(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            I.delete(conn, ws, name, user)
+            audit(conn, ws, user, "interface.deleted", name, {})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- dashboards
+    @router.get("/workspaces/{ws}/dashboards")
+    def dashboards(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "viewer")
+            return {"items": DB.listed(conn, ws)}
+
+    @router.get("/workspaces/{ws}/dashboards/{board}")
+    def dashboard(ws: str, board: str, on: date | None = None, only: str = Query("[]", max_length=4000),
+                  user: dict = Depends(current_user)) -> dict:
+        """The dashboard worked out for this reader. ``only`` is a JSON list of ``{property, value}`` to filter by."""
+        try:
+            chosen = TypeAdapter(Annotated[list[DB.Chosen], Field(max_length=5)]).validate_json(only)
+        except ValidationError as exc:
+            raise HTTPException(422, "The filters cannot be read") from exc
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            return jsonable(DB.show(conn, ws, board, view, chosen, on))
+
+    def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
+            board = DB.save(conn, ws, board, body, view, user)
+            audit(conn, ws, user, "dashboard.saved", board, {"name": body.name})
+        return {"id": board}
+
+    @router.post("/workspaces/{ws}/dashboards")
+    def new_dashboard(ws: str, body: DB.DashboardBody, user: dict = Depends(current_user)) -> dict:
+        return _keep(ws, None, body, user)
+
+    @router.put("/workspaces/{ws}/dashboards/{board}")
+    def save_dashboard(ws: str, board: str, body: DB.DashboardBody, user: dict = Depends(current_user)) -> dict:
+        return _keep(ws, board, body, user)
+
+    @router.delete("/workspaces/{ws}/dashboards/{board}")
+    def delete_dashboard(ws: str, board: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board)})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- calculated properties
+    @router.post("/workspaces/{ws}/ontology/types/{tid}/formulas/preview")
+    def try_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user)) -> dict:
+        """What a formula gives on a few objects. Nothing is saved."""
+        with change() as conn:
+            return jsonable(FX.preview(conn, ws, tid, body, View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])))
+
+    @router.put("/workspaces/{ws}/ontology/types/{tid}/formulas")
+    def save_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
+            FX.save(conn, ws, tid, body, view, user)
+            audit(conn, ws, user, "formula.saved", tid, {"name": body.name})
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}/ontology/types/{tid}/formulas/{name}")
+    def delete_formula(ws: str, tid: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            FX.delete(conn, ws, tid, name, user)
+            audit(conn, ws, user, "formula.deleted", tid, {"name": name})
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/measures/suggestions")
+    def suggestions(ws: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            return {"items": jsonable(M.suggest(conn, ws, view))}
+
+    @router.get("/workspaces/{ws}/measures/{name}")
+    def measure(ws: str, name: str, on: date | None = None, user: dict = Depends(current_user)) -> dict:
+        """One measure with up to 200 of the objects behind its value, now or at the end of the day ``on``."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            found = M.list_measures(conn, ws, view, name, sample=200, day=on)
+            if not found:
+                raise HTTPException(404, "Metric or rule not found")
+            return jsonable(found[0])
+
+    @router.get("/workspaces/{ws}/measures/{name}/history")
+    def measure_history(ws: str, name: str, days: int = Query(30, ge=2, le=730), user: dict = Depends(current_user)) -> dict:
+        """How the value moved, worked out from what was known at the end of each day."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            found = M.history(conn, ws, name, view, days)
+            if found is None:
+                raise HTTPException(404, "Metric or rule not found")
+            return jsonable(found)
+
+    @router.put("/workspaces/{ws}/measures")
+    def save_measure(ws: str, body: M.MeasureDefinition, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
+            mid = M.save(conn, ws, body, user, view)
+            audit(conn, ws, user, f"{body.kind}.saved", mid, {"name": body.name})
+        return {"id": mid}
+
+    @router.delete("/workspaces/{ws}/measures/{name}")
+    def delete_measure(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "editor")
+            if users := M.used_by(conn, ws, name):
+                raise HTTPException(409, f"{users[0]} uses this metric. Change or delete that one first")
+            if not conn.execute(T.measures.delete().where(T.measures.c.workspace_id == ws,
+                                                          T.measures.c.name == name)).rowcount:
+                raise HTTPException(404, "Metric or rule not found")
+            audit(conn, ws, user, "measure.deleted", name, {})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- automatic requests (owners only)
+    @router.get("/workspaces/{ws}/automations")
+    def automations(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"items": jsonable(AU.overview(conn, ws))}
+
+    @router.post("/workspaces/{ws}/automations/preview")
+    def preview_automation(ws: str, body: AutomationBody, user: dict = Depends(current_user)) -> dict:
+        """How many objects it would ask about today. Nothing is stored."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            return AU.preview(conn, ws, body.rule, body.action, body.parameters)
+
+    @router.post("/workspaces/{ws}/automations")
+    def add_automation(ws: str, body: AutomationBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            aid = AU.create(conn, ws, body.rule, body.action, body.parameters, user)
+            audit(conn, ws, user, "automation.created", aid, {"rule": body.rule, "action": body.action})
+        return {"id": aid}
+
+    def own_automation(conn, ws: str, aid: str) -> None:
+        if conn.execute(sa.select(T.automations.c.id).where(T.automations.c.workspace_id == ws,
+                                                            T.automations.c.id == aid)).first() is None:
+            raise HTTPException(404, "Automatic request not found")
+
+    @router.patch("/workspaces/{ws}/automations/{aid}")
+    def switch_automation(ws: str, aid: str, body: ActiveBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_automation(conn, ws, aid)
+            conn.execute(T.automations.update().where(T.automations.c.id == aid).values(active=body.active,
+                                                                                        next_check_at=T.now()))
+            audit(conn, ws, user, "automation.resumed" if body.active else "automation.paused", aid, {})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/automations/{aid}/check")
+    def check_automation(ws: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """Check now instead of within 15 minutes."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_automation(conn, ws, aid)
+            if not AU.wake(conn, ws, aid):
+                raise HTTPException(409, "It is paused. Resume it first")
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}/automations/{aid}")
+    def delete_automation(ws: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """Stops new requests. Those already waiting stay in the review queue."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_automation(conn, ws, aid)
+            conn.execute(T.automation_matches.delete().where(T.automation_matches.c.automation_id == aid))
+            conn.execute(T.automations.delete().where(T.automations.c.id == aid))
+            audit(conn, ws, user, "automation.deleted", aid, {})
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- webhooks (owners only)
+    @router.get("/workspaces/{ws}/webhooks")
+    def webhooks(ws: str, user: dict = Depends(current_user)) -> dict:
+        d = T.webhook_deliveries
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            hooks = conn.execute(sa.select(T.webhooks.c.id, T.webhooks.c.name, T.webhooks.c.url, T.webhooks.c.events,
+                                           T.webhooks.c.created_at).where(T.webhooks.c.workspace_id == ws)
+                                 .order_by(T.webhooks.c.created_at)).mappings().all()
+            sent = conn.execute(sa.select(d.c.id, d.c.webhook_id, d.c.event, d.c.status, d.c.attempts, d.c.last_status,
+                                          d.c.last_error, d.c.created_at, d.c.next_attempt_at, d.c.delivered_at).where(
+                d.c.workspace_id == ws).order_by(d.c.created_at.desc()).limit(50)).mappings().all()
+        return jsonable({"items": [dict(h) for h in hooks], "deliveries": [dict(s) for s in sent]})
+
+    @router.post("/workspaces/{ws}/webhooks")
+    def add_webhook(ws: str, body: WebhookBody, user: dict = Depends(current_user)) -> dict:
+        """The signing secret is returned here once and never again."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            made = W.create(conn, rt.settings, ws, body.name, body.url, list(body.events), user)
+            audit(conn, ws, user, "webhook.created", made["id"], {"name": body.name, "events": body.events})
+        return made
+
+    def own_webhook(conn, ws: str, wid: str) -> None:
+        if conn.execute(sa.select(T.webhooks.c.id).where(T.webhooks.c.workspace_id == ws,
+                                                         T.webhooks.c.id == wid)).first() is None:
+            raise HTTPException(404, "Webhook not found")
+
+    @router.delete("/workspaces/{ws}/webhooks/{wid}")
+    def delete_webhook(ws: str, wid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_webhook(conn, ws, wid)
+            conn.execute(T.webhook_deliveries.delete().where(T.webhook_deliveries.c.webhook_id == wid))
+            conn.execute(T.webhooks.delete().where(T.webhooks.c.id == wid))
+            audit(conn, ws, user, "webhook.deleted", wid, {})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/webhooks/{wid}/test")
+    def test_webhook(ws: str, wid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_webhook(conn, ws, wid)
+            return {"id": W.queue_test(conn, ws, wid)}
+
+    # ---------------------------------------------------------------- scheduled pulls (owners only)
+    def own_source(conn, ws: str, sid: str) -> str:
+        name = conn.execute(sa.select(T.data_sources.c.name).where(T.data_sources.c.workspace_id == ws,
+                                                                   T.data_sources.c.id == sid)).scalar()
+        if name is None:
+            raise HTTPException(404, "Source not found")
+        return name
+
+    @router.get("/workspaces/{ws}/sources")
+    def sources(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"items": S.overview(conn, ws)}
+
+    @router.post("/workspaces/{ws}/sources/look")
+    def look(ws: str, body: LookBody, user: dict = Depends(current_user)) -> dict:
+        """Try a connection before saving it. Nothing is stored."""
+        with rt.engine.begin() as conn:
+            require_role(conn, ws, user, "owner")
+            audit(conn, ws, user, "source.checked", ws, {"kind": body.config.kind, "host": S.host_of(body.config)})
+        try:
+            return S.look(body.config, body.secret, rt.settings)
+        except (S.SourceError, W.WebhookError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.post("/workspaces/{ws}/sources")
+    def add_source(ws: str, body: SourceBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            sid = S.create(conn, rt.settings, ws, body.name.strip(), body.config, body.secret, body.every, user)
+            audit(conn, ws, user, "source.created", sid, {"name": body.name, "every": body.every})
+        return {"id": sid}
+
+    @router.patch("/workspaces/{ws}/sources/{sid}")
+    def schedule_source(ws: str, sid: str, body: ScheduleBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            S.schedule(conn, ws, sid, body.every)
+            audit(conn, ws, user, "source.scheduled", sid, {"name": name, "every": body.every})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/sources/{sid}/pull")
+    def pull_source(ws: str, sid: str, body: PullBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            S.pull_now(conn, ws, sid, body.accept_changes)
+            if body.everything:
+                R.read_whole(conn, sid)
+            audit(conn, ws, user, "source.pulled", sid, {"name": name, "accept_changes": body.accept_changes, "everything": body.everything})
+        return {"ok": True}
+
+    def try_reading(ws: str, sid: str, body: R.Reading, user: dict, action: str) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            config, secret = R.config_of(conn, rt.settings, ws, sid)
+            audit(conn, ws, user, action, sid, {"name": name, "steps": len(body.steps), "only_changes": bool(body.key)})
+        try:  # outside the transaction: the other system may be slow
+            return R.try_out(config, secret, rt.settings, body)
+        except (S.SourceError, W.WebhookError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.post("/workspaces/{ws}/sources/{sid}/reading/preview")
+    def preview_reading(ws: str, sid: str, body: R.Reading, user: dict = Depends(current_user)) -> dict:
+        """What these cleaning steps do to the rows of the source as they are now. Changes nothing."""
+        return try_reading(ws, sid, body, user, "source.reading_tried")
+
+    @router.put("/workspaces/{ws}/sources/{sid}/reading")
+    def save_reading(ws: str, sid: str, body: R.Reading, user: dict = Depends(current_user)) -> dict:
+        """Clean the rows like this from now on, starting with a pull of everything."""
+        kinds = try_reading(ws, sid, body, user, "source.reading_checked")["kinds"] if body.steps or body.key else {}
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            S.pull_now(conn, ws, sid)  # first, because it waits for a pull that is just storing its file
+            R.save(conn, ws, sid, body, kinds)
+            audit(conn, ws, user, "source.reading_saved", sid, {"name": name, "reading": body.model_dump(mode="json")})
+        return {"ok": True}
+
+    def feed_rows(conn, ws: str, sid: str, feed: F.Feed):
+        name, t = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+        return name, t, *F.read_rows(sid, name, feed, t.columns, t.rows, t.locations)
+
+    @router.get("/workspaces/{ws}/sources/{sid}/cashflow")
+    def feed_columns(ws: str, sid: str, user: dict = Depends(current_user)) -> dict:
+        """The columns and first rows of the last pull, to choose from."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_source(conn, ws, sid)
+            _, t = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+            return {"columns": t.columns, "total": len(t.rows), "rows": jsonable(t.rows[:5])}
+
+    @router.post("/workspaces/{ws}/sources/{sid}/cashflow/preview")
+    def preview_feed(ws: str, sid: str, body: F.Feed, user: dict = Depends(current_user)) -> dict:
+        """How many rows CashFlow could use with this choice of columns. Changes nothing."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_source(conn, ws, sid)
+            _, t, records, skipped = feed_rows(conn, ws, sid, body)
+            return {"total": len(t.rows), "ready": len(records), "skipped": [{"reason": k, "rows": n} for k, n in skipped.most_common()],
+                    "others": F.others(conn, ws, sid, body.record_type)}
+
+    @router.put("/workspaces/{ws}/sources/{sid}/cashflow")
+    def connect_feed(ws: str, sid: str, body: F.Feed, user: dict = Depends(current_user)) -> dict:
+        """Use this source in CashFlow from now on, starting with the last pull."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_source(conn, ws, sid)
+            name, _, records, _ = feed_rows(conn, ws, sid, body)
+            if not records:
+                raise F.FeedError("CashFlow cannot use any row with this choice of columns")
+            F.connect(conn, ws, sid, body, user)
+            audit(conn, ws, user, "source.cashflow_connected", sid, {"name": name, "record_type": body.record_type})
+            return {"message": F.replace(conn, ws, sid, name, records)}
+
+    @router.delete("/workspaces/{ws}/sources/{sid}/cashflow")
+    def disconnect_feed(ws: str, sid: str, remove_records: bool = False, user: dict = Depends(current_user)) -> dict:
+        """Later pulls no longer reach CashFlow. Its records stay unless the owner says to remove them."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.source_id == sid))
+            audit(conn, ws, user, "source.cashflow_disconnected", sid, {"name": name, "remove_records": remove_records})
+            return {"message": F.replace(conn, ws, sid, name, []) if remove_records else "CashFlow keeps its records"}
+
+    @router.delete("/workspaces/{ws}/sources/{sid}")
+    def delete_source(ws: str, sid: str, user: dict = Depends(current_user)) -> dict:
+        """Stops the pulls. What they loaded stays."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            conn.execute(T.source_runs.delete().where(T.source_runs.c.source_id == sid))
+            conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.source_id == sid))
+            conn.execute(T.source_readings.delete().where(T.source_readings.c.source_id == sid))
+            conn.execute(T.data_sources.delete().where(T.data_sources.c.id == sid))
+            audit(conn, ws, user, "source.deleted", sid, {"name": name})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/webhook-deliveries/{mid}/retry")
+    def retry(ws: str, mid: str, user: dict = Depends(current_user)) -> dict:
+        d = T.webhook_deliveries
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            if not conn.execute(d.update().where(d.c.workspace_id == ws, d.c.id == mid, d.c.status == "failed").values(
+                    status="pending", attempts=0, next_attempt_at=T.now())).rowcount:
+                raise HTTPException(409, "Only a failed delivery can be sent again")
+        return {"ok": True}
+
+    return router

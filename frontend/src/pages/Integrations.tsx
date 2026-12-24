@@ -3,6 +3,9 @@ import { Package } from "lucide-react";
 import { post } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, useAction, useApi } from "../components/ui";
+import { AgentsPanel } from "../components/agents";
+import { SourcesPanel } from "../components/sources";
+import { WebhooksPanel } from "../components/webhooks";
 import { bytes, num } from "../format";
 import { useSession } from "../state";
 
@@ -11,7 +14,8 @@ interface Pack { id: string; name: string; description: string; years?: number[]
 export function Integrations() {
   const { ws = "" } = useParams();
   const { health, workspaces } = useSession();
-  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer";
+  const canEdit = role !== "viewer";
   const h = useApi<typeof health>(`/system/health`, []);
   const packs = useApi<{ items: Pack[] }>(`/domain-packs`, []);
   const { run, busy } = useAction();
@@ -34,6 +38,9 @@ export function Integrations() {
                 </tbody>
               </table></div>
             </div>
+            {role === "owner" && <SourcesPanel ws={ws} />}
+            {role === "owner" && <AgentsPanel ws={ws} />}
+            {role === "owner" && <WebhooksPanel ws={ws} />}
             <div className="grid-2">
               <div className="panel">
                 <div className="panel-head"><h2>File formats</h2></div>

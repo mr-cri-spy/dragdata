@@ -6,19 +6,34 @@ from text keep their original string in the record's raw data for lineage.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import re
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 
+from . import content
+
 NULL_MARKERS = {"", "null", "none", "nan", "n/a", "na", "-", "--", "#n/a", "nil", "undefined"}
 CURRENCY = {"$": "USD", "€": "EUR", "£": "GBP", "₹": "INR", "¥": "JPY"}
-_NUM = re.compile(r"^\(?[-+]?[$€£₹¥]?\s*[-+]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?\)?$")
+CURRENCY_WORDS = {"rs": "INR", "inr": "INR", "usd": "USD", "eur": "EUR", "gbp": "GBP"}
+_MONEY = r"(?:[$€£₹¥]|(?:rs\.?|inr|usd|eur|gbp)(?![a-z]))"
+# 125,000 and 1,25,000 are the same number: lakh and crore put a comma after every two digits.
+_NUM = re.compile(rf"^(?P<open>\()?\s*(?P<sign>[-+])?\s*{_MONEY}?\s*(?P<sign2>[-+])?\s*"
+                  r"(?P<n>(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?)(?:\s*/[-=])?"  # 5,000/- as on bills
+                  rf"(?:\s*{_MONEY})?(?P<after>-)?\s*(?P<close>\))?$", re.I)
+_MONEY_WORD = re.compile(r"(?<![a-z])(rs|inr|usd|eur|gbp)(?![a-z])", re.I)
+_MARKED = re.compile(r"^(.*[\d)/=-])\s*\(?(%|dr|cr)\.?\)?$", re.I)  # 18% and 1,200.00 Dr
+_PADDED = re.compile(r"0\d+")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 _URL = re.compile(r"^https?://\S+$", re.I)
-_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d", "%d-%m-%Y", "%d %b %Y", "%b %d, %Y",
-                 "%d-%b-%Y", "%Y%m%d")
+_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d", "%d-%m-%Y", "%m-%d-%Y", "%d.%m.%Y", "%d/%m/%y",
+                 "%m/%d/%y", "%d-%m-%y", "%m-%d-%y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y", "%d-%b-%y", "%d %b %y",
+                 "%d %B %Y", "%B %d, %Y", "%Y%m%d")
 _DATETIME_FORMATS = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M",
                      "%Y-%m-%d %H:%M")
+_CLOCKS = ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p")
+_DATE_LIKE = re.compile(r"^(\d{1,4}[-/. ]\w|[a-z]{3,9} \d|\d{8}$)", re.I)
+_DAY_MONTH = re.compile(r"^(\d{1,2})[-/.](\d{1,2})[-/.](?:\d{4}|\d{2})(?!\d)")
 _BOOL = {"true": True, "false": False, "yes": True, "no": False, "y": True, "n": False}
 ID_SUFFIXES = ("id", "number", "num", "no", "code", "key", "ref", "uuid", "sku")
 MONEY_WORDS = ("amount", "price", "cost", "total", "revenue", "balance", "salary", "fee", "payment",
@@ -44,6 +59,7 @@ def is_null(value) -> bool:
 
 
 def parse_number(value) -> Decimal | None:
+    """A number as people write it: 1,25,000 or 125,000, with a currency, and (500), -500 or 500- below zero."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
@@ -53,37 +69,107 @@ def parse_number(value) -> Decimal | None:
             return None
     if not isinstance(value, str):
         return None
-    s = value.strip()
-    if not _NUM.match(s):
+    m = _NUM.match(value.strip())
+    if not m or bool(m["open"]) != bool(m["close"]):
         return None
-    neg = s.startswith("(") and s.endswith(")")
-    s = re.sub(r"[()$€£₹¥,\s+]", "", s)
-    try:
-        d = Decimal(s)
-    except InvalidOperation:
+    signs = [x for x in (m["sign"], m["sign2"], m["after"], m["open"]) if x]
+    if len(signs) > 1:
         return None
-    return -d if neg else d
+    d = Decimal(m["n"].replace(",", ""))
+    return -d if signs and signs[0] != "+" else d
 
 
-def parse_date(value) -> str | None:
+def marked_as(values) -> str | None:
+    """What the marks behind the numbers of a column mean: "percent", "dr_cr", or None if that is not certain.
+
+    A column mixing 18% with 18 is not settled, since they would be 0.18 and 18. Dr and Cr need a Dr somewhere,
+    because "5 Cr" may mean five crore, and an amount without a mark next to them has to be zero.
+    """
+    seen, bare = set(), False
+    for v in values:
+        if is_null(v):
+            continue
+        m = _MARKED.match(v.strip()) if isinstance(v, str) else None
+        if m:
+            seen.add("percent" if m[2] == "%" else m[2].lower())
+        elif parse_number(v) != 0:
+            bare = True
+        if bare:
+            return None
+    return "percent" if seen == {"percent"} else "dr_cr" if "dr" in seen and "percent" not in seen else None
+
+
+def read_number(value, mark: str | None = None) -> Decimal | None:
+    """A number in a column with these marks. 18% is 0.18, as in Excel. A Dr is above zero and a Cr below it."""
+    m = _MARKED.match(value.strip()) if mark and isinstance(value, str) else None
+    if not m:
+        return parse_number(value)
+    n = parse_number(m[1])
+    if n is None or (m[2] == "%") != (mark == "percent"):
+        return None
+    if mark == "dr_cr" and (n < 0 or "+" in m[1]):
+        return None  # (20) Cr and +20 Cr have two signs, which may mean either side
+    return n / 100 if mark == "percent" else -n if m[2].lower() == "cr" else n
+
+
+def parse_date(value, month_first: bool = False) -> str | None:
+    """03/04/2026 is 3 April, unless ``month_first``. A day above 12 is a day, wherever it stands."""
     if isinstance(value, (dt.date, dt.datetime)):
         return value.isoformat()
     if not isinstance(value, str):
         return None
     s = value.strip()
-    if len(s) < 6 or len(s) > 32:
+    # Only text that looks like a date is tried, so most text costs nothing.
+    if len(s) < 6 or len(s) > 32 or not _DATE_LIKE.match(s):
         return None
+    return _parse_date_text(s, month_first)
+
+
+@functools.lru_cache(maxsize=20_000)
+def _parse_date_text(s: str, month_first: bool = False) -> str | None:
+    """Cached: each value is parsed for the profile and again for the graph, and dates repeat."""
     for fmt in _DATETIME_FORMATS:
         try:
             return dt.datetime.strptime(s.rstrip("Z"), fmt).isoformat()
         except ValueError:
             pass
-    for fmt in _DATE_FORMATS:
+    formats = sorted(_DATE_FORMATS, key=lambda f: not f.startswith("%m")) if month_first else _DATE_FORMATS
+    for fmt in formats:
         try:
             return dt.datetime.strptime(s, fmt).date().isoformat()
         except ValueError:
             pass
+    if ":" in s and s[:4].isdigit():
+        try:
+            return dt.datetime.fromisoformat(s).isoformat()  # with a time zone, as databases write it
+        except ValueError:
+            return None
+    day, space, clock = s.partition(" ")
+    if space and ":" in clock:
+        found = _parse_date_text(day, month_first) if _DATE_LIKE.match(day) else None
+        for fmt in _CLOCKS if found else ():
+            try:
+                return f"{found}T{dt.datetime.strptime(clock.strip(), fmt).time().isoformat()}"
+            except ValueError:
+                pass
     return None
+
+
+def day_month_order(values) -> str | None:
+    """What a column of dates like 03/04/2026 shows about its order: "day", "month", "both", or "unknown".
+
+    One value with a number above 12 settles it for the whole column. None if no value is written that way.
+    """
+    first = second = seen = False
+    for v in values:
+        m = _DAY_MONTH.match(v.strip()) if isinstance(v, str) else None
+        if m:
+            a, b = int(m[1]), int(m[2])
+            seen = seen or a != b
+            first, second = first or (a > 12 >= b), second or (b > 12 >= a)
+    if first or second:
+        return "both" if first and second else "day" if first else "month"
+    return "unknown" if seen else None
 
 
 def id_concept(column: str) -> str | None:
@@ -98,8 +184,14 @@ def id_concept(column: str) -> str | None:
     return None
 
 
+# "Mobile No" and "PIN code" describe the row. They do not refer to a Mobile or a PIN object.
+CONTACT_WORDS = {"phone", "mobile", "cell", "telephone", "tel", "fax", "whatsapp", "contact", "pin", "zip", "postal", "post"}
+
+
 def is_id_like(column: str) -> bool:
     toks = tokens(column)
+    if len(toks) > 1 and toks[-1] != "id" and toks[-2] in CONTACT_WORDS:
+        return False
     return bool(toks) and (toks[-1] in ID_SUFFIXES or norm_name(column) in {"id", "key", "uuid", "sku"})
 
 
@@ -129,11 +221,16 @@ NOISE = {"data", "export", "list", "table", "sheet", "sheet1", "master", "file",
          "details", "detail", "all", "full", "part", "of", "the", "and"}
 
 
+_MONTHS = {w for m in ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+                       "november", "december") for w in (m, m[:3])} | {"sept"}
+
+
 def table_concept(name: str) -> str:
     toks = [t for t in tokens(name.replace("/", " ")) if not t.isdigit() and t not in NOISE
             and not re.fullmatch(r"(19|20)\d\d|\d+[a-z]?|[a-z]\d+", t)]
     if not toks:
         return "record"
+    toks = [t for t in toks if t not in _MONTHS] or toks  # order_lines_feb holds lines, as order_lines_jan does
     return singular(toks[-1])
 
 
@@ -141,18 +238,20 @@ def pascal(concept: str) -> str:
     return "".join(w.capitalize() for w in concept.split()) or "Record"
 
 
-def infer_kind(values: list) -> str:
+def infer_kind(values: list, mark: str | None = None) -> str:
     nonnull = [v for v in values if not is_null(v)]
     if not nonnull:
         return "empty"
     n = len(nonnull)
     counts = Counter()
+    if any(isinstance(v, str) and _PADDED.fullmatch(v.strip()) for v in nonnull):
+        return "text"  # 007 is a code, and as a number it would lose its zeros
     for v in nonnull[:2000]:
         if isinstance(v, bool) or (isinstance(v, str) and v.strip().lower() in _BOOL):
             counts["boolean"] += 1
         elif isinstance(v, int) or (isinstance(v, str) and re.fullmatch(r"[-+]?\d+", v.strip())):
             counts["integer"] += 1
-        elif parse_number(v) is not None:
+        elif read_number(v, mark) is not None:
             counts["decimal"] += 1
         elif parse_date(v):
             counts["datetime" if "T" in parse_date(v) else "date"] += 1
@@ -174,7 +273,8 @@ def infer_kind(values: list) -> str:
 def profile_column(name: str, values: list) -> dict:
     total = len(values)
     nonnull = [v for v in values if not is_null(v)]
-    kind = infer_kind(values)
+    mark = marked_as(values)
+    kind = infer_kind(values, mark)
     as_str = [str(v).strip() for v in nonnull]
     distinct = len(set(as_str))
     top = Counter(as_str).most_common(5)
@@ -186,23 +286,31 @@ def profile_column(name: str, values: list) -> dict:
         "samples": as_str[:5],
     }
     if kind in ("integer", "decimal"):
-        nums = [parse_number(v) for v in nonnull]
+        if mark:
+            prof["mark"] = mark
+        nums = [read_number(v, mark) for v in nonnull]
         nums_f = [float(x) for x in nums if x is not None]
         if nums_f:
             prof.update(min=min(nums_f), max=max(nums_f), mean=round(sum(nums_f) / len(nums_f), 4))
+        if odd := [i for i, v in enumerate(values, start=1) if not is_null(v) and read_number(v, mark) is None]:
+            prof["unread"] = {"count": len(odd), "first_row": odd[0]}
     if kind in ("date", "datetime"):
-        dates = sorted(d for d in (parse_date(v) for v in nonnull) if d)
+        prof["day_month"] = day_month_order(nonnull)
+        month_first = prof["day_month"] == "month"
+        dates = sorted(d for d in (parse_date(v, month_first) for v in nonnull) if d)
         if dates:
             prof.update(min=dates[0], max=dates[-1])
     lower = norm_name(name)
-    symbols = Counter(sym for v in as_str for sym in CURRENCY if sym in v)
+    symbols = Counter(CURRENCY[sym] for v in as_str for sym in CURRENCY if sym in v)
+    if kind in ("integer", "decimal"):
+        symbols.update(CURRENCY_WORDS[m[1].lower()] for v in as_str if (m := _MONEY_WORD.search(v)))
     semantic = []
     if is_id_like(name):
         semantic.append("identifier")
-    if kind in ("integer", "decimal") and (any(w in lower for w in MONEY_WORDS) or symbols):
+    if kind in ("integer", "decimal") and mark != "percent" and (any(w in lower for w in MONEY_WORDS) or symbols or mark):
         semantic.append("monetary")
         if symbols:
-            prof["currency"] = CURRENCY[symbols.most_common(1)[0][0]]
+            prof["currency"] = symbols.most_common(1)[0][0]
         elif "currency" not in prof:
             prof["currency"] = None  # unknown stays unknown
     if kind in ("date", "datetime"):
@@ -211,26 +319,26 @@ def profile_column(name: str, values: list) -> dict:
         semantic.append("categorical")
     if kind == "email":
         semantic.append("contact")
-    prof["semantic"] = semantic
+    prof["semantic"] = semantic + [f"holds:{k}" for k in sorted(content.by_values(nonnull))]
     return prof
 
 
-def normalize_value(value, kind: str):
+def normalize_value(value, kind: str, month_first: bool = False, mark: str | None = None):
     """Typed value for graph properties; ``None`` for missing. Raw value is kept elsewhere."""
     if is_null(value):
         return None
     if kind == "integer":
-        n = parse_number(value)
+        n = read_number(value, mark)
         return int(n) if n is not None and n == n.to_integral_value() else (str(value).strip() if n is None else float(n))
     if kind == "decimal":
-        n = parse_number(value)
+        n = read_number(value, mark)
         return float(n) if n is not None else str(value).strip()
     if kind == "boolean":
         if isinstance(value, bool):
             return value
         return _BOOL.get(str(value).strip().lower(), str(value).strip())
     if kind in ("date", "datetime"):
-        return parse_date(value) or str(value).strip()
+        return parse_date(value, month_first) or str(value).strip()
     if isinstance(value, str):
         return re.sub(r"\s+", " ", value.strip())
     return value
@@ -248,7 +356,7 @@ def normalize_key(value) -> str | None:
     return s.casefold()
 
 
-def quality_findings(columns: list[dict], key_column: str | None, rows: int) -> list[dict]:
+def quality_findings(columns: list[dict], key_column: str | None, rows: int, history: bool = False) -> list[dict]:
     out = []
     for c in columns:
         if c["null_rate"] > 0.2 and rows >= 5:
@@ -257,9 +365,28 @@ def quality_findings(columns: list[dict], key_column: str | None, rows: int) -> 
         if c["type"] == "mixed":
             out.append({"severity": "warning", "column": c["name"], "code": "MIXED_TYPES",
                         "message": "Values have inconsistent types"})
+        if c.get("unread"):
+            out.append({"severity": "warning", "column": c["name"], "code": "NOT_A_NUMBER",
+                        # The value itself stays out: this message is shown to people who may not see the column.
+                        "message": f"{c['unread']['count']} value(s) are not numbers and are left out of totals. "
+                                   f"The first is in row {c['unread']['first_row']} of the table"})
+        if c.get("mark") == "percent":
+            out.append({"severity": "info", "column": c["name"], "code": "PERCENT",
+                        "message": "Percentages are kept as parts of one, as Excel does, so 18% is 0.18"})
+        if c.get("mark") == "dr_cr":
+            out.append({"severity": "info", "column": c["name"], "code": "DR_AND_CR",
+                        "message": "Amounts marked Dr are above zero and amounts marked Cr below it, so a total is the balance"})
+        if c.get("day_month") == "both":
+            out.append({"severity": "warning", "column": c["name"], "code": "MIXED_DATE_ORDER",
+                        "message": "Some dates have the day first and others the month first. Where both are possible, "
+                                   "the day was read first, so 03/04 is 3 April"})
+        if c.get("day_month") == "unknown":
+            out.append({"severity": "info", "column": c["name"], "code": "DATE_ORDER_ASSUMED",
+                        "message": "No date shows whether the day or the month comes first. The day was read first, "
+                                   "so 03/04 is 3 April"})
     if key_column:
         kc = next((c for c in columns if c["name"] == key_column), None)
-        if kc and kc["distinct"] < kc["count"] - kc["nulls"]:
+        if kc and not history and kc["distinct"] < kc["count"] - kc["nulls"]:
             out.append({"severity": "error", "column": key_column, "code": "DUPLICATE_KEYS",
                         "message": f"{kc['count'] - kc['nulls'] - kc['distinct']} repeated key value(s); "
                                    "rows with the same key were merged into one object"})

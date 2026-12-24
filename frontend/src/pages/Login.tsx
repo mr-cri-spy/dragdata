@@ -24,12 +24,26 @@ function Constellation() {
   );
 }
 
-export function Login({ signupEnabled, onAuthed }: { signupEnabled: boolean; onAuthed: (u: User) => void }) {
+/** Why signing in with a company account did not work. */
+const PROBLEMS: Record<string, string> = {
+  expired: "That sign-in took too long or began in another browser. Try again.",
+  cancelled: "The sign-in was cancelled.",
+  failed: "The company directory's answer could not be used. Try again, and tell your administrator if it happens again.",
+  unreachable: "The company directory cannot be reached now. Try again later.",
+  domain: "This account does not belong to your company. Choose your work account.",
+  no_access: "Your account works, but none of your groups has a workspace here. Ask the owner of the workspace.",
+  account_exists: "There is already an account with this email that is not connected to your company account. Ask your administrator.",
+  disabled: "This account is switched off. Ask your administrator.",
+  too_many_groups: "You are in too many groups for the company directory to send them all. Ask your administrator.",
+};
+
+export function Login({ signupEnabled, directory, onAuthed }: { signupEnabled: boolean; directory: string | null; onAuthed: (u: User) => void }) {
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const problem = PROBLEMS[new URLSearchParams(location.search).get("problem") ?? ""];
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     document.title = "Sign in · DataGram";
@@ -51,6 +65,7 @@ export function Login({ signupEnabled, onAuthed }: { signupEnabled: boolean; onA
     }
   };
 
+  const back = location.pathname === "/app/login" ? "/app/" : location.pathname + location.search;
   return (
     <div className="login">
       <section className="login-art">
@@ -67,6 +82,11 @@ export function Login({ signupEnabled, onAuthed }: { signupEnabled: boolean; onA
       <section className="login-form">
         <form onSubmit={submit} className="stack" aria-labelledby="login-title">
           <h2 id="login-title">{mode === "login" ? "Sign in" : "Create an account"}</h2>
+          {directory && mode === "login" && <>
+            {problem && <ErrorBox error={problem} />}
+            <a className="btn primary" style={{ justifyContent: "center", height: 36 }} href={`/api/dg/auth/directory/start?to=${encodeURIComponent(back)}`}>Sign in with {directory}</a>
+            <p className="small muted">Or with an email and a password:</p>
+          </>}
           {mode === "signup" && (
             <Field label="Name">
               <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required />
@@ -82,7 +102,7 @@ export function Login({ signupEnabled, onAuthed }: { signupEnabled: boolean; onA
             />
           </Field>
           {error && <ErrorBox error={error} />}
-          <button className="btn primary" type="submit" disabled={busy} style={{ justifyContent: "center", height: 36 }}>
+          <button className={directory ? "btn" : "btn primary"} type="submit" disabled={busy} style={{ justifyContent: "center", height: 36 }}>
             {busy ? "Working" : mode === "login" ? "Sign in" : "Create account"}
           </button>
           {signupEnabled ? (

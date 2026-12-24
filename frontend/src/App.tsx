@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom";
-import { ApiError, get, onUnauthorized, request, type User } from "./api";
+import { get, onUnauthorized, request, type User } from "./api";
+import { LimitedArea } from "./components/limited";
 import { Shell } from "./components/Shell";
 import { Loading, ToastProvider } from "./components/ui";
 import { EventsProvider, LAST_WS_KEY, SessionProvider, UploadProvider, useSession } from "./state";
@@ -16,12 +17,19 @@ import { EntityPage } from "./pages/Entity";
 import { Lineage } from "./pages/Lineage";
 import { SearchPage } from "./pages/Search";
 import { Reviews } from "./pages/Reviews";
+import { Measures } from "./pages/Measures";
+import { Dashboards } from "./pages/Dashboards";
 import { Integrations } from "./pages/Integrations";
 import { Admin } from "./pages/Admin";
 import { Activity } from "./pages/Activity";
+import { CashFlow } from "./pages/CashFlow";
+import { Connect } from "./pages/Connect";
 
 function WorkspaceArea({ children }: { children: ReactNode }) {
   const { ws = "" } = useParams();
+  const { workspaces, ready } = useSession();
+  if (!ready) return <Loading />;
+  if (workspaces.find((w) => w.id === ws)?.limited) return <LimitedArea ws={ws} key={ws} />;
   return (
     <EventsProvider ws={ws} key={ws}>
       <Shell>{children}</Shell>
@@ -48,6 +56,7 @@ const W = (el: ReactNode) => <WorkspaceArea>{el}</WorkspaceArea>;
 export function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [signupEnabled, setSignupEnabled] = useState(false);
+  const [directory, setDirectory] = useState<string | null>(null);
 
   const check = useCallback(() => {
     request<{ user: User; signup_enabled: boolean }>("GET", "/auth/me", undefined, { quiet401: true })
@@ -55,14 +64,13 @@ export function App() {
         setUser(r.user);
         setSignupEnabled(r.signup_enabled);
       })
-      .catch((e) => {
-        setUser(null);
-        if (!(e instanceof ApiError) || e.status === 401) {
-          get<{ signup_enabled: boolean }>("/auth/config").then((c) => setSignupEnabled(c.signup_enabled)).catch(() => {});
-        }
-      });
+      .catch(() => setUser(null));
   }, []);
   useEffect(check, [check]);
+  // Also for someone who is signed in, since signing out leads to the form without loading the page again.
+  useEffect(() => {
+    get<{ signup_enabled: boolean; directory: string | null }>("/auth/config").then((c) => { setSignupEnabled(c.signup_enabled); setDirectory(c.directory); }).catch(() => {});
+  }, []);
   useEffect(() => onUnauthorized(() => setUser(null)), []);
 
   if (user === undefined) return <Loading rows={3} label="Checking your session" />;
@@ -71,7 +79,7 @@ export function App() {
       <BrowserRouter basename="/app">
         {user === null ? (
           <Routes>
-            <Route path="*" element={<Login signupEnabled={signupEnabled} onAuthed={setUser} />} />
+            <Route path="*" element={<Login signupEnabled={signupEnabled} directory={directory} onAuthed={setUser} />} />
           </Routes>
         ) : (
           <SessionProvider user={user} onLogout={() => setUser(null)}>
@@ -80,8 +88,12 @@ export function App() {
                 <Route path="/" element={<Home />} />
                 <Route path="/login" element={<Navigate to="/" replace />} />
                 <Route path="/workspaces" element={<Workspaces />} />
+                <Route path="/connect" element={<Connect />} />
                 <Route path="/w/:ws" element={<Navigate to="overview" replace />} />
                 <Route path="/w/:ws/overview" element={W(<Overview />)} />
+                <Route path="/w/:ws/dashboards" element={W(<Dashboards />)} />
+                <Route path="/w/:ws/dashboards/:did" element={W(<Dashboards />)} />
+                <Route path="/w/:ws/cashflow" element={W(<CashFlow />)} />
                 <Route path="/w/:ws/uploads" element={W(<Uploads />)} />
                 <Route path="/w/:ws/datasets" element={W(<Datasets />)} />
                 <Route path="/w/:ws/datasets/:did" element={W(<DatasetDetail />)} />
@@ -92,6 +104,7 @@ export function App() {
                 <Route path="/w/:ws/lineage" element={W(<Lineage />)} />
                 <Route path="/w/:ws/lineage/:oid" element={W(<Lineage />)} />
                 <Route path="/w/:ws/search" element={W(<SearchPage />)} />
+                <Route path="/w/:ws/measures" element={W(<Measures />)} />
                 <Route path="/w/:ws/reviews" element={W(<Reviews />)} />
                 <Route path="/w/:ws/integrations" element={W(<Integrations />)} />
                 <Route path="/w/:ws/activity" element={W(<Activity />)} />

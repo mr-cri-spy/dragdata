@@ -120,7 +120,7 @@ def test_updated_file_with_same_name_supersedes_without_conflict(dg):
     people = objects(dg, ws, "Person")
     assert by_key(people, "p1")["properties"]["city"] == "Delhi"
     assert by_key(people, "p1")["conflicts"] == 0
-    assert {p["key"] for p in people} == {"p1", "p2", "p3"}
+    assert {p["key"] for p in people} == {"p1", "p3"}  # no source holds p2 any more
     detail = dg.client.get(f"/api/dg/workspaces/{ws}/objects/{by_key(people, 'p1')['id']}").json()
     assert detail["versions"][0]["changed"]["city"] == {"from": "Pune", "to": "Delhi"}
 
@@ -290,3 +290,18 @@ def test_dataset_rows_paging_sort_filter(dg):
     assert names == sorted(names, reverse=True)
     assert all(i["object_id"] for i in r["items"])
     _ = sa
+
+
+def test_the_same_link_column_spelled_differently_in_a_later_file(dg):
+    """Customer_ID, customer_id and Customer No all say which customer an order belongs to."""
+    ws = dg.workspace()
+    for name, column, order in (("a.csv", "Customer_ID", "O1"), ("b.csv", "customer_id", "O2"),
+                                ("c.csv", "Customer No", "O3")):
+        dg.upload(ws, [(name, f"order_id,{column},amount\n{order},C1,10\n".encode())])
+    files = dg.client.get(f"/api/dg/workspaces/{ws}/files").json()["items"]
+    assert {f["status"] for f in files} == {"COMPLETED"}
+    onto = dg.client.get(f"/api/dg/workspaces/{ws}/ontology").json()
+    assert [lt["name"] for lt in onto["link_types"]] == ["Order → Customer"]
+    customer = by_key(objects(dg, ws, "Customer"), "c1")
+    detail = dg.client.get(f"/api/dg/workspaces/{ws}/objects/{customer['id']}").json()
+    assert sorted(lk["other"]["key"] for lk in detail["links"]) == ["o1", "o2", "o3"]

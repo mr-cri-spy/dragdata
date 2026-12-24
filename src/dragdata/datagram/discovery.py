@@ -4,7 +4,8 @@ Rules, in order, with the reason recorded on every mapping:
 
 1. Identifier columns are those named ``<thing> id/number/code/...``. The table's own key is the
    identifier whose concept matches the table name, else one that matches an existing object
-   type, else the first unique, complete identifier.
+   type, else the first unique, complete identifier. One that repeats in an earlier table with the
+   same columns is only unique here by chance, so it is not the key unless it matches the table name.
 2. Other identifier columns become links to the object type of their concept. If that type
    does not exist yet it is created and its objects start as stubs that later files enrich.
 3. Columns prefixed with a linked concept (``account_name`` next to ``account_id``) describe
@@ -17,7 +18,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .profiling import id_concept, is_id_like, norm_name, pascal, singular, table_concept, tokens
+from .profiling import id_concept, is_id_like, norm_name, normalize_key, pascal, singular, table_concept, tokens
+from .valid_time import date_columns
 
 TITLE_HINTS = ("name", "fullname", "title", "companyname", "displayname", "label", "productname",
                "customername", "accountname", "description", "subject")
@@ -43,6 +45,7 @@ class TablePlan:
     mappings: list[ColumnMapping]
     rationale: str
     linked_titles: dict[str, str] = field(default_factory=dict)  # concept -> column for its title
+    period: tuple[str, str | None] | None = None  # the columns with a row's first and last day
 
     def link_concepts(self) -> list[str]:
         return sorted({m.concept for m in self.mappings if m.kind == "link"})
@@ -71,8 +74,30 @@ def _title_column(columns: list[str], concept: str, exclude: set[str]) -> str | 
     return None
 
 
+def _history_key(id_cols: list[str], unique: list[str], concept: str, existing: set[str], key: str | None,
+                 start: str, rows: list[dict]) -> str | None:
+    """The identifier of a table that has several dated rows for one object, or None for an ordinary table."""
+    def repeats(c: str) -> bool:
+        keys = [normalize_key(r.get(c)) for r in rows]
+        pairs = {(k, str(r.get(start))) for k, r in zip(keys, rows)}
+        return None not in keys and len(set(keys)) < len(rows) and len(pairs) >= 0.98 * len(rows)
+    # Another identifier that happens to be unique in a short file does not count when it comes later.
+    first_unique = min((id_cols.index(c) for c in unique), default=len(id_cols))
+    able = [c for i, c in enumerate(id_cols) if (c == key or i < first_unique) and repeats(c)]
+    return next((c for c in able if (id_concept(c) or concept) == concept), None) or \
+        next((c for c in able if id_concept(c) in existing), None) or next(iter(able), None)
+
+
+def is_own_key(column: str, table_name: str) -> bool:
+    """customer_id in a table of customers: the key by its name, also where it repeats in another file."""
+    concept = table_concept(table_name)
+    return is_id_like(column) and (id_concept(column) or concept) == concept
+
+
 def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
-               existing_concepts: set[str], document: bool = False) -> TablePlan:
+               existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None,
+               repeats: set[str] | None = None) -> TablePlan:
+    """``repeats`` names the columns that repeat in an earlier table with the same columns."""
     tconcept = table_concept(table_name)
     id_cols = [c for c in columns if is_id_like(c)]
     complete_unique = [c for c in id_cols
@@ -82,6 +107,10 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     def concept_of(col: str) -> str:
         return id_concept(col) or tconcept
 
+    by_chance = {c for c in repeats or () if not is_own_key(c, table_name)}
+    chance = next((c for c in columns if c in by_chance and (c in complete_unique or c == columns[0])
+                   and profiles[c]["uniqueness"] == 1.0), None)
+    complete_unique = [c for c in complete_unique if c not in by_chance]
     key = None
     why = ""
     for c in complete_unique:
@@ -97,7 +126,12 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     if key is None and complete_unique:
         key = complete_unique[0]
         why = f"'{key}' is the first complete, unique identifier column"
-    if key is None and columns:
+    dated = date_columns(columns, profiles)
+    history = _history_key(id_cols, complete_unique, tconcept, existing_concepts, key, dated[0], rows) if dated and rows else None
+    if dated and history:
+        key = history
+        why = f"'{key}' repeats, once for each '{dated[0]}': the rows are the history of one object"
+    if key is None and columns and columns[0] not in by_chance:
         first = columns[0]
         p = profiles[first]
         if p["count"] and p["null_rate"] == 0 and p["uniqueness"] == 1.0 and p["type"] in ("integer", "text", "mixed"):
@@ -105,6 +139,10 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     concept = concept_of(key) if key else tconcept
     if not key:
         why = "no complete, unique identifier: each row becomes its own object identified by its content"
+        if chance:
+            # Neither is named: everyone in the workspace reads this, and the column may be hidden from some.
+            why = ("a column that is unique here repeats in an earlier table with the same columns, so it is not the "
+                   "key: each row becomes its own object identified by its content")
 
     mappings: list[ColumnMapping] = []
     link_cols: dict[str, str] = {}
@@ -124,6 +162,10 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         if c == key:
             mappings.append(ColumnMapping(c, "key", concept, property_name(c), "normalize_key", why,
                                           {"uniqueness": p["uniqueness"], "null_rate": p["null_rate"]}))
+            continue
+        if dated and history and c in dated:
+            mappings.append(ColumnMapping(c, "period", concept, property_name(c), "parse_date",
+                                          f"'{c}' says {'from' if c == dated[0] else 'until'} when the row is true", {}))
             continue
         lc = id_concept(c) if is_id_like(c) else None
         if lc and lc in link_cols and link_cols[lc] == c:
@@ -163,7 +205,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         used.add(c)
     title = _title_column([m.column for m in mappings if m.kind == "property"], concept, set())
     return TablePlan(concept=concept, type_name=pascal(concept), key_column=key, title_column=title,
-                     mappings=mappings, rationale=why, linked_titles=linked_titles)
+                     mappings=mappings, rationale=why, linked_titles=linked_titles, period=dated if history else None)
 
 
 def document_concept() -> str:

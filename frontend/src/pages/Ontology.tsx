@@ -1,25 +1,35 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Check, Pencil, X } from "lucide-react";
-import { patch } from "../api";
+import { patch, put } from "../api";
 import { PageHead } from "../components/Shell";
-import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { Async, Badge, Empty, Modal, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { RenameProperty } from "../components/rename";
+import { Formulas, type Formula, type FormulaFunction } from "../components/formulas";
+import { ActionTypesPanel, RunHistory } from "../components/actions";
+import { UsageModal } from "../components/impact";
+import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { num, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { MappingTable, type Mapping } from "./Datasets";
 
+type Role = "viewer" | "editor" | "owner";
+const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and owners", owner: "Owners only" };
+
 export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
-  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null }[]; version: number; object_count: number;
+  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[] }[]; version: number; object_count: number; formulas: Formula[];
 }
-interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number }
-interface OntologyData { object_types: ObjectType[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
+interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
+interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; formula_functions: FormulaFunction[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
 interface Action { id: string; name: string; required_role: string; allowed: boolean; audit_action: string; rollback: string; times_used: number }
 
-function TypeCard({ t, ws, canEdit, onChanged }: { t: ObjectType; ws: string; canEdit: boolean; onChanged: () => void }) {
+function TypeCard({ t, functions, ws, canEdit, isOwner, onChanged }: { t: ObjectType; functions: FormulaFunction[]; ws: string; canEdit: boolean; isOwner: boolean; onChanged: () => void }) {
   const { run, busy } = useAction();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(t.name);
+  const [property, setProperty] = useState<string | null>(null);
+  const [asking, setAsking] = useState<"usage" | "reject" | null>(null);
   const save = (body: Record<string, unknown>, ok: string) => run(() => patch(`/workspaces/${ws}/ontology/types/${t.id}`, body), ok).then(onChanged);
   return (
     <section className="panel" aria-label={`Object type ${t.name}`} data-testid="object-type">
@@ -57,35 +67,108 @@ function TypeCard({ t, ws, canEdit, onChanged }: { t: ObjectType; ws: string; ca
         </dl>
         <div className="table-wrap" style={{ border: "1px solid var(--line)", borderRadius: 4, maxHeight: 220 }}>
           <table className="data">
-            <thead><tr><th>Property</th><th>Type</th><th>From columns</th></tr></thead>
+            <thead><tr><th>Property</th><th>Type</th><th>From columns</th><th>Who sees it</th></tr></thead>
             <tbody>
               {t.properties.map((p) => (
                 <tr key={p.name}>
-                  <td>{p.name}{p.semantic && <> <Badge tone="prov">{p.semantic}</Badge></>}</td>
+                  <td>
+                    <span className="nowrap">{p.name}{canEdit && !["system", "domain_pack", "cashflow_domain_pack"].includes(t.origin) && <button className="btn sm ghost icon" aria-label={`Rename ${p.name}`} title="Rename" onClick={() => setProperty(p.name)}><Pencil size={12} /></button>}</span>
+                    {!!p.semantic?.length && <> <Badge tone="prov">{([] as string[]).concat(p.semantic).map((x) => x.replace("holds:", "")).join(", ")}</Badge></>}
+                    {!!p.was?.length && <div className="xs muted">was {p.was[p.was.length - 1].name}</div>}
+                  </td>
                   <td className="mono xs muted">{p.type}</td>
                   <td className="mono xs muted truncate" style={{ maxWidth: 180 }}>{(p.sources ?? []).join(", ") || "–"}</td>
+                  <td>
+                    {isOwner && ![t.key_property, t.title_property, "name"].includes(p.name) ? (
+                      <select className="input" style={{ height: 26 }} value={p.visible_to} disabled={busy} aria-label={`Who sees ${p.name}`}
+                        onChange={(e) => run(() => put(`/workspaces/${ws}/ontology/types/${t.id}/visibility`, { property: p.name, visible_to: e.target.value }), `${p.name}: ${SEES[e.target.value as Role].toLowerCase()}`).then(onChanged)}>
+                        {(Object.keys(SEES) as Role[]).map((r) => <option key={r} value={r}>{SEES[r]}</option>)}
+                      </select>
+                    ) : <span className="xs muted">{SEES[p.visible_to]}</span>}
+                    {p.labels.map((l) => <span key={l} title="Only owners and people who hold this label see it"> <Badge tone="warn">{l}</Badge></span>)}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-        {canEdit && !renaming && (
+        {t.properties.some((p) => p.visible_to !== "viewer" || p.labels.length > 0) && (
+          <p className="xs muted">Agents, AI services and webhooks never receive a limited property. Text inside uploaded documents is not covered.</p>
+        )}
+        <Formulas type={t} functions={functions} canEdit={canEdit && t.status !== "rejected"} onChanged={onChanged} />
+        {!renaming && (
           <div className="row wrap">
-            {t.status !== "approved" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "approved" }, `${t.name} approved`)}><Check size={13} /> Approve</button>}
-            {t.status !== "rejected" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "rejected" }, `${t.name} rejected`)}><X size={13} /> Reject</button>}
-            <button className="btn sm ghost" onClick={() => { setName(t.name); setRenaming(true); }}><Pencil size={13} /> Rename</button>
+            <button className="btn sm" onClick={() => setAsking("usage")}>What uses this</button>
+            {canEdit && t.status !== "approved" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "approved" }, `${t.name} approved`)}><Check size={13} /> Approve</button>}
+            {canEdit && t.status !== "rejected" && <button className="btn sm" disabled={busy} onClick={() => setAsking("reject")}><X size={13} /> Reject</button>}
+            {canEdit && <button className="btn sm ghost" onClick={() => { setName(t.name); setRenaming(true); }}><Pencil size={13} /> Rename</button>}
           </div>
         )}
+        {property && <RenameProperty type={t} property={property} onClose={() => setProperty(null)} onRenamed={onChanged} />}
+        {asking && <UsageModal type={t} onClose={() => setAsking(null)} onReject={asking === "reject" ? () => save({ status: "rejected" }, `${t.name} rejected`) : undefined} />}
       </div>
     </section>
   );
 }
 
-type OTab = "types" | "links" | "mappings" | "versions" | "actions";
+interface Over { total: number; items: { side: string; id: string; title: string; count: number; linked: { id: string; title: string }[] }[] }
+
+/** The records that have more links than the limit allows. */
+function OverLimit({ ws, link, onClose }: { ws: string; link: LinkType; onClose: () => void }) {
+  const state = useApi<Over>(`/workspaces/${ws}/ontology/links/${link.id}/over`, [ws, link.id]);
+  return (
+    <Modal title={`Too many “${link.name}” links`} onClose={onClose} footer={<button className="btn" onClick={onClose}>Close</button>}>
+      <Async state={state}>
+        {(d) => d.items.length === 0 ? <p className="small">Every record keeps to the limit.</p> : (
+          <div className="stack tight">
+            <p className="small">Each of these should have one link and has more. Either a file is wrong, two records are the same thing, or the limit does not fit your data.</p>
+            <div className="table-wrap"><table className="data">
+              <thead><tr><th>Record</th><th className="num">Links</th><th>Linked to</th></tr></thead>
+              <tbody>{d.items.map((r) => (
+                <tr key={r.side + r.id}>
+                  <td style={{ fontWeight: 500 }}><Link to={`/w/${ws}/objects/${r.id}`}>{r.title}</Link></td>
+                  <td className="num">{num(r.count)}</td>
+                  <td className="small">{r.linked.map((x, i) => <span key={x.id}>{i > 0 && ", "}<Link to={`/w/${ws}/objects/${x.id}`}>{x.title}</Link></span>)}{r.count > r.linked.length && ` and ${num(r.count - r.linked.length)} more`}</td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+            {d.total > d.items.length && <p className="xs muted">Showing {num(d.items.length)} of {num(d.total)}.</p>}
+          </div>
+        )}
+      </Async>
+    </Modal>
+  );
+}
+
+function LinkLimit({ ws, link, source, target, canEdit, onChanged }: { ws: string; link: LinkType; source: string; target: string; canEdit: boolean; onChanged: () => void }) {
+  const { run, busy } = useAction();
+  const [showing, setShowing] = useState(false);
+  const words: Record<string, string> = {
+    none: "Any number", one_target: `One ${target} for each ${source}`, one_source: `One ${source} for each ${target}`, both: "One to one",
+  };
+  const now = link.one_target && link.one_source ? "both" : link.one_target ? "one_target" : link.one_source ? "one_source" : "none";
+  const fits = link.link_count === 0 || now !== "none" ? null : link.most_targets === 1 && link.most_sources === 1 ? "both" : link.most_targets === 1 ? "one_target" : link.most_sources === 1 ? "one_source" : null;
+  return (
+    <>
+      {canEdit && link.status !== "rejected" ? (
+        <select className="input" style={{ height: 26 }} value={now} disabled={busy} aria-label={`How many ${link.name} links`}
+          onChange={(e) => { const v = e.target.value; run(() => put(`/workspaces/${ws}/ontology/links/${link.id}/limit`, { one_target: v === "one_target" || v === "both", one_source: v === "one_source" || v === "both" }), "Limit saved").then(onChanged); }}>
+          {Object.entries(words).map(([k, w]) => <option key={k} value={k}>{w}</option>)}
+        </select>
+      ) : <span className="small">{words[now]}</span>}
+      {fits && <div className="xs muted">So far: {words[fits].charAt(0).toLowerCase() + words[fits].slice(1)}</div>}
+      {link.over_limit > 0 && <div><button className="btn sm ghost" onClick={() => setShowing(true)}><Badge tone="warn">{num(link.over_limit)} over the limit</Badge></button></div>}
+      {showing && <OverLimit ws={ws} link={link} onClose={() => setShowing(false)} />}
+    </>
+  );
+}
+
+type OTab = "types" | "interfaces" | "links" | "mappings" | "versions" | "actions";
 export function Ontology() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
-  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer";
+  const canEdit = role !== "viewer";
   const state = useApi<OntologyData>(`/workspaces/${ws}/ontology`, [ws]);
   const actions = useApi<{ role: string; items: Action[] }>(`/workspaces/${ws}/actions`, [ws]);
   useOnEvents(state.reload, 1500);
@@ -101,6 +184,7 @@ export function Ontology() {
             <>
               <Tabs label="Ontology sections" value={tab} onChange={setTab} tabs={[
                 { id: "types", label: `Object types (${d.object_types.length})` },
+                { id: "interfaces", label: `Interfaces (${d.interfaces.length})` },
                 { id: "links", label: `Link types (${d.link_types.length})` },
                 { id: "mappings", label: `Mappings (${d.mappings.length})` },
                 { id: "versions", label: "Version history" },
@@ -108,14 +192,15 @@ export function Ontology() {
               ]} />
               {tab === "types" && (d.object_types.length === 0 ? <div className="panel"><Empty title="No object types yet"><p>Upload files and DataGram will propose types from their columns.</p></Empty></div> : (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: 16 }}>
-                  {d.object_types.map((t) => <TypeCard key={t.id} t={t} ws={ws} canEdit={canEdit} onChanged={state.reload} />)}
+                  {d.object_types.map((t) => <TypeCard key={t.id} t={t} functions={d.formula_functions} ws={ws} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
                 </div>
               ))}
+              {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} links={d.link_types} canEdit={canEdit} onChanged={state.reload} />}
               {tab === "links" && (
                 <div className="panel">
                   {d.link_types.length === 0 ? <Empty title="No link types yet" /> : (
                     <div className="table-wrap"><table className="data">
-                      <thead><tr><th>Link</th><th>From</th><th>To</th><th>Via</th><th className="num">Links</th><th>Why</th><th>Status</th></tr></thead>
+                      <thead><tr><th>Link</th><th>From</th><th>To</th><th>Via</th><th className="num">Links</th><th>How many</th><th>Why</th><th>Status</th></tr></thead>
                       <tbody>
                         {d.link_types.map((l) => (
                           <tr key={l.id}>
@@ -124,6 +209,7 @@ export function Ontology() {
                             <td><TypeChip name={names.get(l.target_type_id)} /></td>
                             <td className="mono xs">{l.via_property ?? "–"}</td>
                             <td className="num">{num(l.link_count)}</td>
+                            <td><LinkLimit ws={ws} link={l} source={names.get(l.source_type_id) ?? "record"} target={names.get(l.target_type_id) ?? "record"} canEdit={canEdit} onChanged={state.reload} /></td>
                             <td className="small" style={{ maxWidth: 380 }}>{l.rationale ?? "–"}</td>
                             <td><StatusPill state={l.status} /></td>
                           </tr>
@@ -158,11 +244,14 @@ export function Ontology() {
                 </div>
               )}
               {tab === "actions" && (
+                <div className="stack">
+                <ActionTypesPanel ws={ws} links={d.link_types} interfaces={d.interfaces} types={d.object_types.filter((t) => t.status !== "rejected")} onChanged={state.reload} />
+                <div className="panel"><div className="panel-head"><h2>Recent changes</h2></div><RunHistory ws={ws} canEdit={canEdit} /></div>
                 <div className="panel">
                   <Async state={actions}>
                     {(a) => (
                       <>
-                        <div className="panel-head"><span className="small muted">Actions anyone can take on this ontology, with who may take them and how to undo them. Your role: <Badge>{a.role}</Badge></span></div>
+                        <div className="panel-head"><span className="small muted">Built-in actions, with who may take them and how to undo them. Your role: <Badge>{a.role}</Badge></span></div>
                         <div className="table-wrap"><table className="data">
                           <thead><tr><th>Action</th><th>Needs role</th><th>You can</th><th>Audit record</th><th>Rollback</th><th className="num">Used</th></tr></thead>
                           <tbody>
@@ -181,6 +270,7 @@ export function Ontology() {
                       </>
                     )}
                   </Async>
+                </div>
                 </div>
               )}
             </>

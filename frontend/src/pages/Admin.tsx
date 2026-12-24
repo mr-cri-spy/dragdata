@@ -2,13 +2,16 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { KeyRound, Trash2, UserPlus } from "lucide-react";
 import { del, patch, post, put } from "../api";
+import { DirectoryPanel } from "../components/directory";
+import { LabelsPanel } from "../components/labels";
+import { GroupSees, MemberSees, type Group, type Sees } from "../components/limited";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Field, Modal, Tabs, useAction, useApi } from "../components/ui";
 import { stamp, when } from "../format";
 import { useSession } from "../state";
 import { AuditTable } from "./Activity";
 
-interface Member { id: string; email: string; name: string; role: string }
+interface Member { id: string; email: string; name: string; role: string; sees: Sees[] | null; measures: string[]; group: { id: string; name: string } | null; from_directory: boolean }
 interface UserRow { id: string; email: string; name: string; is_admin: boolean; is_active: boolean; created_at: string; last_login_at: string | null }
 export interface PipStatus {
   mode: "guide" | "claude"; source: "none" | "server" | "workspace"; model: string | null;
@@ -61,6 +64,14 @@ function WorkspaceSettings({ ws }: { ws: string }) {
   const [desc, setDesc] = useState(w?.description ?? "");
   useEffect(() => { setName(w?.name ?? ""); setDesc(w?.description ?? ""); }, [w?.name, w?.description]);
   const members = useApi<{ items: Member[] }>(`/workspaces/${ws}/members`, [ws]);
+  const [limiting, setLimiting] = useState<Member | null>(null);
+  const groups = useApi<{ items: Group[] }>(isOwner ? `/workspaces/${ws}/groups` : null, [ws, isOwner]);
+  const [grouping, setGrouping] = useState<Group | null>(null);
+  const [memGroup, setMemGroup] = useState("");
+  const again = () => { members.reload(); groups.reload(); };
+  // A rule of the directory gives labels, and a deleted label leaves the rules, so each panel loads again after the other.
+  const [rulesSaved, setRulesSaved] = useState(0);
+  const [labelsSaved, setLabelsSaved] = useState(0);
   const [memEmail, setMemEmail] = useState("");
   const [memRole, setMemRole] = useState("editor");
   const [deleting, setDeleting] = useState(false);
@@ -94,30 +105,49 @@ function WorkspaceSettings({ ws }: { ws: string }) {
         <div className="panel-head"><h2>Members</h2></div>
         <Async state={members}>
           {(d) => (
-            <table className="data">
+            <div className="table-wrap"><table className="data">
               <thead><tr><th>Person</th><th>Role</th><th /></tr></thead>
               <tbody>
                 {d.items.map((m) => (
                   <tr key={m.id}>
                     <td>{m.name || m.email}<div className="xs muted">{m.email}</div></td>
-                    <td><Badge>{m.role}</Badge></td>
-                    <td className="num">{isOwner && <button className="btn sm ghost" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/members/${m.id}`), "Member removed").then(members.reload)} aria-label={`Remove ${m.email}`}>Remove</button>}</td>
+                    <td><Badge>{m.role}</Badge>{m.sees && <> <Badge tone="warn">{m.group ? m.group.name : "sees some objects"}</Badge></>}{m.from_directory && <> <Badge tone="info">company directory</Badge></>}</td>
+                    <td className="num nowrap">{isOwner && m.role !== "owner" && <button className="btn sm ghost" onClick={() => setLimiting(m)} aria-label={`Choose what ${m.email} sees`}>What they see</button>}{isOwner && <button className="btn sm ghost" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/members/${m.id}`), "Member removed").then(again)} aria-label={`Remove ${m.email}`}>Remove</button>}</td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
         </Async>
         {isOwner && (
-          <form className="panel-body row wrap" style={{ borderTop: "1px solid var(--line)" }} onSubmit={(e) => { e.preventDefault(); run(() => post(`/workspaces/${ws}/members`, { email: memEmail, role: memRole }), "Member added").then((r) => { if (r) { setMemEmail(""); members.reload(); } }); }}>
+          <form className="panel-body row wrap" style={{ borderTop: "1px solid var(--line)" }} onSubmit={(e) => { e.preventDefault(); run(() => post(`/workspaces/${ws}/members`, { email: memEmail, role: memRole, group_id: memRole === "owner" ? null : memGroup || null }), "Member added").then((r) => { if (r) { setMemEmail(""); again(); } }); }}>
             <input className="input grow" style={{ maxWidth: 300 }} type="email" placeholder="Email of an existing account" value={memEmail} onChange={(e) => setMemEmail(e.target.value)} aria-label="Member email" required />
             <select className="input" value={memRole} onChange={(e) => setMemRole(e.target.value)} aria-label="Role">
               <option value="viewer">Viewer</option><option value="editor">Editor</option><option value="owner">Owner</option>
             </select>
+            {memRole !== "owner" && (groups.data?.items.length ?? 0) > 0 && (
+              <select className="input" value={memGroup} onChange={(e) => setMemGroup(e.target.value)} aria-label="Group">
+                <option value="">Group (optional)</option>{groups.data?.items.map((g) => <option key={g.id} value={g.id ?? ""}>In {g.name}</option>)}
+              </select>
+            )}
             <button className="btn"><UserPlus /> Add or change role</button>
           </form>
         )}
+        {isOwner && (
+          <div className="panel-body row wrap" style={{ borderTop: "1px solid var(--line)" }}>
+            <strong className="small">Groups</strong>
+            {groups.data?.items.map((g) => <button key={g.id} className="btn sm" onClick={() => setGrouping(g)}>{g.name} <span className="xs faint">{g.members.length}</span></button>)}
+            <button className="btn sm ghost" onClick={() => setGrouping({ id: null, name: "", sees: [], measures: [], members: [] })}>New group</button>
+            <span className="small muted">People in a group see the same objects, to read.</span>
+          </div>
+        )}
+        {grouping && <GroupSees ws={ws} group={grouping} people={(members.data?.items ?? []).filter((m) => m.role !== "owner")} onDone={again} onClose={() => setGrouping(null)} />}
+        {limiting && <MemberSees ws={ws} member={limiting} onDone={again} onClose={() => setLimiting(null)} />}
       </section>
+
+      {isOwner && <LabelsPanel key={`${members.data?.items.length} ${rulesSaved}`} ws={ws} people={members.data?.items ?? []} onSaved={() => setLabelsSaved((n) => n + 1)} />}
+
+      {isOwner && <DirectoryPanel key={`rules ${labelsSaved}`} ws={ws} onSaved={() => { again(); setRulesSaved((n) => n + 1); }} />}
 
       {isOwner && (
         <section className="panel" style={{ borderColor: "color-mix(in srgb, var(--bad) 40%, var(--line))" }}>
@@ -145,6 +175,7 @@ function WorkspaceSettings({ ws }: { ws: string }) {
 
 function Users() {
   const state = useApi<{ items: UserRow[] }>(`/admin/users`, []);
+  const { user: me } = useSession();
   const [form, setForm] = useState({ email: "", name: "", password: "", is_admin: false });
   const { run, busy } = useAction();
   return (
@@ -153,7 +184,7 @@ function Users() {
         <Async state={state}>
           {(d) => (
             <div className="table-wrap"><table className="data">
-              <thead><tr><th>Person</th><th>Administrator</th><th>Active</th><th>Created</th><th>Last sign-in</th></tr></thead>
+              <thead><tr><th>Person</th><th>Administrator</th><th>Active</th><th>Created</th><th>Last sign-in</th><th /></tr></thead>
               <tbody>
                 {d.items.map((u) => (
                   <tr key={u.id}>
@@ -162,6 +193,7 @@ function Users() {
                     <td>{u.is_active ? <Badge tone="ok">Active</Badge> : <Badge>Disabled</Badge>}</td>
                     <td className="nowrap muted">{stamp(u.created_at)}</td>
                     <td className="nowrap muted">{when(u.last_login_at)}</td>
+                    <td className="num">{u.id !== me.id && <button className="btn sm ghost" disabled={busy} aria-label={`Switch ${u.is_active ? "off" : "on"} ${u.email}`} onClick={() => run(() => patch(`/admin/users/${u.id}`, { is_active: !u.is_active }), u.is_active ? "Account switched off" : "Account switched on").then(state.reload)}>{u.is_active ? "Switch off" : "Switch on"}</button>}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,4 +1,8 @@
-"""Portable, deterministic OKF v0.3 bundle interchange for DragData.
+"""DataGram knowledge bundle 0.3: portable, deterministic JSON interchange for DragData.
+
+Historically called the "OKF bundle". It is not Google's Open Knowledge Format (Markdown with
+YAML front matter); that format is produced by ``dragdata.datagram.semantic_export.okf_bundle``.
+The format identifier ``org.dragdata.okf-bundle`` and the module name are kept for compatibility.
 
 The bundle is a transport format, not a replacement for the RDF/OWL ontology,
 source documents, hybrid retrieval, or the deterministic calculation engine.

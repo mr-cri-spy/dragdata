@@ -10,7 +10,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 
 from . import db as T
-from .pipeline import ensure_link_type, ensure_object_type, jsonable, link_type_id_for, object_id_for, type_id_for
+from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, type_id_for
 from .profiling import norm_name
 
 PACKS = {
@@ -76,9 +76,8 @@ def import_pack(conn, ws: str, pack: str, tax_year: int = 2025) -> dict:
     for s, t, d in g.edges(data=True):
         src_t, tgt_t = type_ids[g.nodes[s]["kind"]], type_ids[g.nodes[t]["kind"]]
         rel = d["relationship"]
-        lt = link_type_id_for(ws, src_t, tgt_t, rel)
-        ensure_link_type(conn, ws, src_t, tgt_t, rel, rel.replace("_", " ").title(), "IRS tax pack relationship",
-                         status="approved")
+        lt = ensure_link_type(conn, ws, src_t, tgt_t, rel, rel.replace("_", " ").title(),
+                              "IRS tax pack relationship", status="approved")
         from .pipeline import _h
         sid, tid = object_id_for(ws, src_t, s.casefold()), object_id_for(ws, tgt_t, t.casefold())
         lid = f"lnk_{_h(lt, sid, tid)}"

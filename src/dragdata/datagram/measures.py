@@ -1,0 +1,711 @@
+"""Metrics and rules a workspace defines as data, evaluated over the graph.
+
+A **metric** is a number: a count, sum, average, minimum, maximum or distinct count of one object
+type, optionally filtered and grouped. A **rule** lists the objects that need attention because all
+of its conditions hold. Both report exactly which objects they used and how many they left out, so
+a number can be traced to its objects, and from there to its source rows. Definitions are data, and no
+model is called. A property can be a formula, which ``formulas`` works out.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Literal
+
+import sqlalchemy as sa
+from pydantic import Field, model_validator
+from sqlalchemy.engine import Connection
+
+from . import db as T
+from . import formulas as F
+from . import graphops as G
+from . import interfaces as I
+from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _Strict, compare
+from .past import Past, State, TooMuchHistory, end_of
+from .pipeline import _record_ontology_change
+from .row_limits import Rows
+from .visibility import EVERYTHING, View
+
+EVERY_ROW = Rows()
+CURRENCY = re.compile(r"currency(_?code)?", re.I)
+MAX_GROUPS = 50
+MAX_POINTS = 31
+MAX_PARTS = 10  # other metrics that one is worked out from, however deep
+DOES = {"plus": "add", "minus": "take away", "over": "divide by"}
+PART = ("value", "objects_used", "left_out", "warning")  # what is shown of each part
+MAX_READS = 300_000  # objects read for one trend, about two seconds; a bigger type gets fewer points
+
+
+class Condition(_Strict):
+    """``property <op> value``, or a comparison on how many links of one type the object has."""
+    property: PropName | None = None
+    link_type_id: str | None = Field(default=None, max_length=40)
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty"]
+    value: Scalar | list[Scalar] | None = None
+    days_from_today: int | None = Field(default=None, ge=-36500, le=36500)
+
+    @model_validator(mode="after")
+    def _shape(self) -> Condition:
+        if (self.property is None) == (self.link_type_id is None):
+            raise ValueError("a condition reads exactly one property or one link type")
+        if self.op in ("is_set", "is_empty"):
+            if self.value is not None or self.days_from_today is not None:
+                raise ValueError(f"{self.op} takes no value")
+            return self
+        if (self.value is None) == (self.days_from_today is None):
+            raise ValueError(f"{self.op} needs either value or days_from_today")
+        if (self.op in ("in", "not_in")) != isinstance(self.value, list):
+            raise ValueError("in and not_in take a list, other comparisons take one value")
+        return self
+
+
+class MeasureDefinition(_Strict):
+    kind: Literal["metric", "rule"]
+    name: Name
+    title: str = Field(min_length=3, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    object_type_id: str = Field(max_length=40)
+    conditions: list[Condition] = Field(default_factory=list, max_length=20)
+    aggregate: Literal["count", "sum", "avg", "min", "max", "count_distinct"] = "count"
+    property: PropName | None = None
+    times: PropName | None = None  # each value is first multiplied by this property of the same object
+    group_by: PropName | None = None
+    plus: list[Name] = Field(default_factory=list, max_length=5)  # other saved metrics to add
+    minus: list[Name] = Field(default_factory=list, max_length=5)  # and to take away
+    over: Name | None = None  # then divide by another one
+    percent: bool = False
+    severity: Literal["low", "medium", "high"] = "medium"
+
+    @model_validator(mode="after")
+    def _shape(self) -> MeasureDefinition:
+        if self.kind == "rule":
+            if not self.conditions:
+                raise ValueError("a rule needs at least one condition")
+            if self.aggregate != "count" or self.property or self.times or self.group_by or self.uses():
+                raise ValueError("a rule lists objects; use a metric to add numbers up, group or combine them")
+        elif (self.aggregate == "count") != (self.property is None):
+            raise ValueError("count takes no property, and every other calculation needs one")
+        elif self.times and self.aggregate == "count_distinct":
+            raise ValueError("only numbers can be multiplied, not a count of different values")
+        if self.name in (name for _, name in self.uses()):
+            raise ValueError("a metric cannot use itself")
+        if self.times and self.property is None:
+            raise ValueError("choose the property to multiply")
+        if len({*self.plus, *self.minus}) < len(self.plus) + len(self.minus):
+            raise ValueError("each metric can be added or taken away once")
+        if self.percent and not self.over:
+            raise ValueError("only a metric that is divided by another can be a percentage")
+        return self
+
+    def properties(self) -> list[str]:
+        """Every property it reads."""
+        return [p for p in (self.property, self.times, self.group_by, *(c.property for c in self.conditions)) if p]
+
+    def uses(self) -> list[tuple[str, str]]:
+        """The other metrics it is worked out from, each with what is done with it."""
+        return [*(("plus", n) for n in self.plus), *(("minus", n) for n in self.minus), *([("over", self.over)] if self.over else [])]
+
+
+def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: View) -> I.Target:
+    t = F.target(conn, ws, d.object_type_id)
+    if t is None:
+        raise ActionError("Object type not found", 404)
+    if t.problem:
+        raise ActionError(f"The {t.name} interface needs attention: {t.problem}")
+    known = {p["name"] for p in t.properties}
+    for p in d.properties():
+        if t.calculated and (problem := t.calculated.problems.get(p)):
+            raise ActionError(f"The formula {p} needs attention: {problem}")
+        if p not in known:
+            raise ActionError(f"{p!r} is not a property of {t.name}")
+        if t.hides(view, p):
+            raise ActionError(f"It uses {p}, which is hidden from your role", 403)
+    links = G._link_type_map(conn, ws)
+    for c in d.conditions:
+        lt = links.get(c.link_type_id or "")
+        if c.link_type_id and t.is_interface:
+            if c.link_type_id not in t.link_names:
+                raise ActionError(f"{c.link_type_id!r} is not a shared link of {t.name}. Add it to the interface first")
+        elif c.link_type_id and (lt is None or t.id not in (lt["source_type_id"], lt["target_type_id"])):
+            raise ActionError(f"A condition uses a link type that does not touch {t.name}")
+    return t
+
+
+@dataclass
+class _Formula:
+    """A metric with the metrics it adds, takes away and is divided by, all split into the same groups."""
+    d: MeasureDefinition
+    parts: list[tuple[str, _Formula]]
+
+
+def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: tuple[str, ...] = (),
+             count: Counter | None = None, only: list[Condition] | None = None) -> _Formula:
+    """Everything that ``d`` is worked out from, each part also under the conditions ``only``.
+
+    The references of ``d`` itself must already be checked."""
+    path, count, parts = (*path, d.name), Counter() if count is None else count, []
+    for role, name in d.uses():
+        if name in path:
+            raise ActionError(f"{name!r} is worked out from {d.name!r}, so one of them cannot use the other")
+        count["parts"] += 1
+        if count["parts"] > MAX_PARTS:
+            raise ActionError(f"It is worked out from more than {MAX_PARTS} other metrics")
+        found = _saved(conn, ws, name)
+        if found is None or found[0].kind != "metric":
+            raise ActionError(f"There is no metric named {name!r} to {DOES[role]}")
+        part = found[0]
+        if part.over:
+            raise ActionError(f"{part.title} is itself divided by another metric, so "
+                              + ("nothing can be divided by it" if role == "over" else f"it is not an amount to {DOES[role]}"))
+        if d.group_by and part.object_type_id != d.object_type_id:
+            raise ActionError(f"{part.title} is about other objects, so the result cannot be split into groups")
+        part = part.model_copy(update={"group_by": d.group_by, "conditions": [*part.conditions, *(only or [])]})
+        _check_references(conn, ws, part, view)
+        parts.append((role, _formula(conn, ws, part, view, path, count, only)))
+    return _Formula(d, parts)
+
+
+def parts_of(d: MeasureDefinition, saved: dict[str, MeasureDefinition], seen: frozenset[str] = frozenset()) -> list[MeasureDefinition]:
+    """Every metric ``d`` is worked out from, however deep, for a reader who only wants to know what it reads."""
+    out: list[MeasureDefinition] = []
+    for _, name in d.uses():
+        if name in saved and name not in seen | {d.name}:
+            part = saved[name].model_copy(update={"group_by": d.group_by})
+            out += [part, *parts_of(part, saved, seen | {d.name})]
+    return out
+
+
+# --------------------------------------------------------------------------- evaluation
+def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
+              only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW) -> Iterator[tuple[sa.Row | State, dict]]:
+    """Each object (or just ``only``) that meets the conditions, with its properties under the names the definition uses.
+
+    With ``past``, the objects are those known at the end of that day, and "today" in a condition is that day.
+    """
+    today = past[1] if past else T.now().date()
+    made = t.calculated
+    formulas = [n for n in made.ready if n in d.properties() or CURRENCY.fullmatch(n)] if made else []
+    tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
+             for c in d.conditions]
+    degree = past[0].degree(end_of(today)) if past else {
+        (lt, way): Counter({oid: n for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
+            T.links.c.workspace_id == ws, T.links.c.link_type_id == lt, T.links.c.status == "active",
+            *([end == only] if only else [])).group_by(end))})
+        for lt in link_types(t, d) for way, end in (("out", T.links.c.source_id), ("in", T.links.c.target_id))}
+    rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(T.objects).where(
+        T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
+        T.objects.c.status == "active", *([T.objects.c.id == only] if only else []),
+        *([seen.where()] if seen.limited else [])).order_by(T.objects.c.title, T.objects.c.id))
+    for o in rows:
+        if o.is_stub:  # only referred to by another record, so its properties are unknown, not empty
+            left_out["referenced_only"] += 1
+            continue
+        props = t.read(o.object_type_id, o.properties)
+        if made and formulas:
+            props = {**props, **made.values(props, formulas, today)}
+        if all(compare(_left(c, props, degree, o, t), c.op, v) for c, v in tests):
+            yield o, props
+
+
+def link_types(t: I.Target, d: MeasureDefinition) -> set[str]:
+    """The link types whose links the conditions count, on any of the object types."""
+    return {t.way(tid, c.link_type_id).link_type_id for c in d.conditions if c.link_type_id for tid in t.type_ids}
+
+
+def _left(c: Condition, props: dict, degree: dict[tuple[str, str], Counter], o: sa.Row | State, t: I.Target):
+    if c.property:
+        return props.get(c.property)
+    lt, direction = t.way(o.object_type_id, c.link_type_id or "")
+    n = sum(degree[lt, way][o.id] for way in ("out", "in") if direction in (None, way))
+    return None if n == 0 and c.op in ("is_set", "is_empty") else n  # "is empty" means "has no such link"
+
+
+def _aggregate(kind: str, values: list) -> int | float | str | None:
+    if kind == "count":
+        return len(values)
+    if kind == "count_distinct":
+        return len({str(v).strip().casefold() for v in values})
+    if not values:
+        return None
+    if kind == "sum":
+        return _plain(sum(values, Decimal(0)))
+    if kind == "avg":
+        return _plain((sum(values, Decimal(0)) / len(values)).quantize(Decimal("0.0001")))
+    return _plain(min(values) if kind == "min" else max(values))
+
+
+def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
+             past: tuple[Past, date] | None = None, view: View | None = None) -> dict:
+    """What ``_tally`` finds for a metric or rule that uses no other metric."""
+    return _public(_tally(conn, ws, d, sample, past, view))
+
+
+def _public(result: dict) -> dict:
+    return {k: v for k, v in result.items() if not k.startswith("_")}
+
+
+def _money(result: dict, some: str = "more than one currency") -> str:
+    """The currencies of a result, or ``some`` if the reader may not see that property."""
+    return ", ".join(sorted(result["_currencies"])) if result["_named"] else some
+
+
+def _divide(top: dict, base: MeasureDefinition, bottom: dict) -> dict:
+    """One result over another. The parts stay visible, and nothing is ever divided by zero."""
+    def ratio(a, b) -> int | float | str | None:
+        x, y = _number(a), _number(b)
+        return None if x is None or not y else _plain((x / y).quantize(Decimal("0.000001")))
+    out = {**top, "value": ratio(top["value"], bottom["value"]), "divided": top["value"],
+           "over": {"name": base.name, "title": base.title,
+                    **{k: bottom[k] for k in PART}}, "_named": top["_named"] and bottom["_named"]}
+    a, b = top["_currencies"], bottom["_currencies"]
+    if not out["warning"] and bottom["warning"]:
+        out["warning"], out["_warning"] = f"{base.title}: {bottom['warning']}", bottom["_warning"]
+    elif not out["warning"] and a and b and a != b:
+        out["warning"] = out["_warning"] = ("This divides amounts in one currency by amounts in another" if not out["_named"] else
+                                            f"This divides amounts in {_money(top)} by amounts in {_money(bottom)}")
+    if "groups" in top:
+        parts = {g["group"]: g["value"] for g in bottom["_groups"]}
+        # A group that only the second metric has is a real zero: none of its objects met the conditions.
+        rows = {**{g: {"group": g, "value": 0, "objects": 0} for g in parts}, **{g["group"]: g for g in top["_groups"]}} \
+            if top["_adds_up"] else {g["group"]: g for g in top["_groups"]}
+        _show_groups(out, [{**g, "value": ratio(g["value"], parts.get(k))} for k, g in rows.items()])
+    return out
+
+
+def _add(own: dict, terms: list[tuple[str, MeasureDefinition, dict]]) -> dict:
+    """A metric with others added or taken away. A sum over no objects counts as zero, a missing average does not."""
+    results = [own, *(r for _, _, r in terms)]
+    signs = [1, *(-1 if role == "minus" else 1 for role, _, _ in terms)]
+
+    def total(values: list) -> int | float | str | None:
+        numbers = [_number(v) for v in values]
+        if all(n is None for n in numbers) or any(n is None and not r["_adds_up"] for n, r in zip(numbers, results)):
+            return None
+        return _plain(sum((k * n for k, n in zip(signs, numbers) if n is not None), Decimal(0)))
+    used = [r["_currencies"] for r in results if r["_currencies"]]
+    out = {**own, "value": total([r["value"] for r in results]), "own": own["value"], "_adds_up": all(r["_adds_up"] for r in results),
+           "_currencies": set().union(*used), "_named": all(r["_named"] for r in results), "parts": [{"role": role, "name": d.name, "title": d.title,
+                                                         **{k: r[k] for k in PART}} for role, d, r in terms]}
+    if not out["warning"]:
+        out["warning"], out["_warning"] = next(((f"{d.title}: {r['warning']}", r["_warning"]) for _, d, r in terms if r["warning"]),
+                                               (None, None))
+    if not out["warning"] and len(out["_currencies"]) > 1:
+        out["warning"] = out["_warning"] = f"This puts together amounts in {_money(out)}"
+    if "groups" in own:
+        split = [{g["group"]: g for g in r["_groups"]} for r in results]
+        _show_groups(out, [{"group": k, "value": total([s[k]["value"] if k in s else None for s in split]),
+                            "objects": split[0][k]["objects"] if k in split[0] else 0}
+                           for k in dict.fromkeys(k for s in split for k in s)])
+    return out
+
+
+def _put_together(own: dict, parts: list[tuple[str, MeasureDefinition, dict]]) -> dict:
+    """The metric's own result with its parts: add and take away first, then divide."""
+    terms = [p for p in parts if p[0] != "over"]
+    out = _add(own, terms) if terms else own
+    for role, d, r in parts:
+        if role == "over":
+            out = _divide(out, d, r)
+    return out
+
+
+def _show_groups(out: dict, groups: list[dict]) -> None:
+    out["_groups"] = ranked = _ranked(groups)
+    out["groups"], out["groups_hidden"] = ranked[:MAX_GROUPS], max(0, len(ranked) - MAX_GROUPS)
+
+
+def _ranked(groups: list[dict]) -> list[dict]:
+    return sorted(groups, key=lambda x: (-(_number(x["value"]) or Decimal(0)), str(x["group"])))
+
+
+def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample: int = 0, every_group: bool = False,
+            seen: Rows = EVERY_ROW, only: list[Condition] | None = None) -> dict:
+    """The value now over the objects in ``seen``, worked out with the other metrics it uses.
+
+    Its own references must already be checked."""
+    def work(f: _Formula, sample: int) -> dict:
+        if seen.limited and any(c.link_type_id for c in f.d.conditions):  # they can lead to objects outside ``seen``
+            raise ActionError("It counts links")
+        return _put_together(_tally(conn, ws, f.d, sample, view=view, seen=seen), [(role, p.d, work(p, 0)) for role, p in f.parts])
+    out = work(_formula(conn, ws, d, view, only=only), sample)
+    if every_group and "groups" in out:
+        out["groups"], out["groups_hidden"] = out["_groups"], 0
+    if seen.limited:  # without the title of a metric that they were not given
+        out["warning"] = out["_warning"]
+    return _public(out)
+
+
+def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
+           past: tuple[Past, date] | None = None, view: View | None = None, seen: Rows = EVERY_ROW) -> dict:
+    """The value now, or at the end of the day in ``past``, with how many objects made it up, how many could not
+    be used, and a warning if they mix currencies."""
+    types = G._type_map(conn, ws)
+    # Checked again on what is read here: a formula may have been edited since, and now use something hidden.
+    t = _check_references(conn, ws, d, view or EVERYTHING)
+    left_out: Counter = Counter()
+    groups: dict[str | None, list] = defaultdict(list)
+    values, currencies, nodes = [], set(), []
+    currency = next((p["name"] for p in t.properties
+                     if CURRENCY.fullmatch(p["name"])), None)
+    for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen):
+        v = props.get(d.property) if d.property else o.id
+        if d.property:
+            by = props.get(d.times) if d.times else 1
+            if v in (None, "") or by in (None, ""):
+                left_out["no_value"] += 1
+                continue
+            if d.aggregate != "count_distinct" and (v := _number(v)) is None:
+                left_out["not_a_number"] += 1
+                continue
+            if d.times:
+                if (by := _number(by)) is None:
+                    left_out["not_a_number"] += 1
+                    continue
+                v *= by
+        values.append(v)
+        if currency and props.get(currency):
+            currencies.add(str(props[currency]).strip().upper())
+        if d.group_by:
+            g = props.get(d.group_by)
+            groups[None if g in (None, "") else str(g)].append(v)
+        if len(nodes) < sample:
+            nodes.append({**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None})
+    out: dict = {"value": _aggregate(d.aggregate, values), "objects_used": len(values), "left_out": dict(left_out),
+                 "_adds_up": d.aggregate in ("count", "sum", "count_distinct"),
+                 "_named": not (view and currency and t.hides(view, currency)), "_warning": None,
+                 "_currencies": currencies if d.aggregate in ("sum", "avg", "min", "max") else set(),
+                 "warning": None, "as_of": (end_of(past[1]) if past else T.now()).isoformat()}
+    if len(currencies) > 1 and d.aggregate in ("sum", "avg", "min", "max") and d.group_by != currency:
+        out["warning"] = out["_warning"] = f"This mixes amounts in {_money(out)}" + (
+            f". Group by {currency}, or filter to one" if out["_named"] else "")
+    if d.group_by:
+        _show_groups(out, [{"group": g, "value": _aggregate(d.aggregate, v), "objects": len(v)} for g, v in groups.items()])
+    if sample:
+        out["objects"] = nodes
+    return out
+
+
+# --------------------------------------------------------------------------- the past
+class _History:
+    """One measure on earlier days. The definition is today's; the objects, values and links are the ones known then."""
+
+    def __init__(self, conn: Connection, ws: str, d: MeasureDefinition, view: View, formula: _Formula | None = None):
+        self.conn, self.ws, self.d, self.view = conn, ws, d, view
+        t = _check_references(conn, ws, d, view)
+        try:
+            self.past = Past(conn, ws, t.type_ids, link_types(t, d))
+        except TooMuchHistory as exc:
+            raise ActionError(str(exc), 413) from exc
+        self.first_day = self.past.first_day
+        # Values from before a rename are stored under the old name, so counting them would show a false drop.
+        used = {b for p in d.properties() for b in t.behind(p)}
+        self.renamed = self.past.renamed_on({(tid, p if m is None else m.get(p, p)) for tid, m in t.maps.items() for p in used})
+        if self.renamed and (self.first_day is None or self.renamed[1].date() > self.first_day):
+            self.first_day = self.renamed[1].date()
+        else:
+            self.renamed = None
+        formula = formula or _formula(conn, ws, d, view)
+        self.parts = [(role, _History(conn, ws, p.d, view, p)) for role, p in formula.parts]
+        for _, h in self.parts:
+            if h.first_day and (self.first_day is None or h.first_day > self.first_day):
+                self.first_day, self.renamed = h.first_day, h.renamed
+
+    @property
+    def size(self) -> int:
+        """Objects read to work out one day."""
+        return len(self.past.lives) + sum(h.size for _, h in self.parts)
+
+    @property
+    def why(self) -> str:
+        """Why nothing is known before the first day."""
+        if self.renamed:
+            return f"{self.renamed[0]} had another name until then"
+        return "that is when DataGram first learnt of these objects"
+
+    def on(self, day: date, sample: int = 0) -> dict:
+        today = T.now().date()
+        if day > today:
+            raise ActionError("That day has not happened yet")
+        if day < today and (self.first_day is None or day < self.first_day):
+            since = f"Nothing is known before {self.first_day}: {self.why}" if self.first_day else "There is no data yet"
+            raise ActionError(since, 404)
+        return _public(self._tally(day, sample))
+
+    def _tally(self, day: date, sample: int) -> dict:
+        top = _tally(self.conn, self.ws, self.d, sample, None if day == T.now().date() else (self.past, day), self.view)
+        return _put_together(top, [(role, h.d, h._tally(day, 0)) for role, h in self.parts])
+
+
+def _saved(conn: Connection, ws: str, name: str) -> tuple[MeasureDefinition, sa.Row] | None:
+    row = conn.execute(sa.select(T.measures).where(T.measures.c.workspace_id == ws, T.measures.c.name == name)).first()
+    return (MeasureDefinition.model_validate(row.definition), row) if row else None
+
+
+def history(conn: Connection, ws: str, name: str, view: View, days: int = 30) -> dict | None:
+    """The value at the end of up to 31 evenly spaced days, and now. A large type gets fewer days."""
+    found = _saved(conn, ws, name)
+    if found is None:
+        return None
+    d, row = found
+    past = _History(conn, ws, d, view)
+    today = T.now().date()
+    start = max(past.first_day or today, today - timedelta(days=days))
+    most = max(6, min(MAX_POINTS, MAX_READS // max(1, past.size))) - 1
+    step = max(1, -(-(today - start).days // most))
+    asked = [today - timedelta(days=k) for k in range((today - start).days, -1, -1) if k % step == 0]
+    if start < asked[0]:
+        asked = [start, *asked]  # so that the first known day is always there
+    points = []
+    for day in asked:
+        r = past.on(day)
+        points.append({"on": day.isoformat(), "value": r["value"], "objects_used": r["objects_used"],
+                       "left_out": r["left_out"], "warning": r["warning"]})
+    return {"name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "version": row.version, "days": days, "points": points,
+            "first_day": past.first_day.isoformat() if past.first_day else None,
+            "note": f"Nothing is known before {past.first_day}: {past.why}" if past.first_day and past.first_day > today - timedelta(days=days) else None}
+
+
+def say_history(h: dict) -> str:
+    """One or two plain sentences for how a measure moved."""
+    known = [p for p in h["points"] if p["value"] is not None]
+    if len(known) < 2:
+        return f"{h['title']}: there is no earlier value to compare with. {h['note'] or 'No past day has a usable value'}."
+    first, last = known[0], known[-1]
+    pc = h["percent"]
+    text = f"{h['title']}: {_shown(first['value'], pc)} on {first['on']}, {_shown(last['value'], pc)} on {last['on']}"
+    a, b = _number(first["value"]), _number(last["value"])
+    if a is not None and b is not None:
+        text += " (no change)" if a == b else f" ({'up' if b > a else 'down'} {_shown(_plain(abs(b - a)), pc, ' points')})"
+        top = max(known, key=lambda p: _number(p["value"]) or Decimal(0))
+        if top["value"] not in (first["value"], last["value"]):
+            text += f". The highest was {_shown(top['value'], pc)} on {top['on']}"
+    warning = next((p["warning"] for p in reversed(known) if p["warning"]), None)
+    return text + "." + (f" {warning}." if warning else "") + (f" {h['note']}." if h["note"] else "")
+
+
+def _shown(v: int | float | str | None, percent: bool = False, unit: str = "%") -> str:
+    if v is None:
+        return "nothing"
+    if percent and (n := _number(v)) is not None:
+        return f"{_plain((n * 100).quantize(Decimal('0.01'))):,}{unit}"
+    return f"{v:,}" if isinstance(v, (int, float)) else str(v)
+
+
+# --------------------------------------------------------------------------- definitions
+def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View) -> str:
+    t = _check_references(conn, ws, d, view)
+    _formula(conn, ws, d, view)
+    if d.over and (users := used_by(conn, ws, d.name)):
+        raise ActionError(f"{users[0]} uses this metric, so this one cannot be divided too", 409)
+    m = T.measures
+    old = conn.execute(sa.select(m).where(m.c.workspace_id == ws, m.c.name == d.name)).first()
+    if old and old.kind != d.kind:
+        raise ActionError(f"A {old.kind} already uses the name {d.name!r}", 409)
+    values = {"title": d.title, "object_type_id": d.object_type_id, "definition": stored(d),
+              "updated_at": T.now()}
+    if old:
+        mid = old.id
+        conn.execute(m.update().where(m.c.id == mid).values(version=old.version + 1, **values))
+    else:
+        mid = T.new_id("ms")
+        conn.execute(m.insert().values(id=mid, workspace_id=ws, kind=d.kind, name=d.name, version=1,
+                                       created_by=user["id"], created_at=T.now(), **values))
+    _record_ontology_change(conn, ws, {"op": f"{'update' if old else 'create'}_{d.kind}", "type": t.name,
+                                       "name": d.name}, actor=user["email"])
+    return mid
+
+
+def stored(d: MeasureDefinition) -> dict:
+    """As saved. A metric without the newer parts stays readable for a DataGram from before they existed."""
+    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus", "times")}
+
+
+def used_by(conn: Connection, ws: str, name: str) -> list[str]:
+    """Titles of the metrics that add, take away or divide by ``name``."""
+    m = T.measures.c
+    return [r.title for r in conn.execute(sa.select(m.title, m.definition).where(
+        m.workspace_id == ws, m.kind == "metric").order_by(m.title)) if name in (r.definition.get("over"), *r.definition.get("plus", ()), *r.definition.get("minus", ()))]
+
+
+def list_measures(conn: Connection, ws: str, view: View, name: str | None = None, sample: int = 0,
+                  day: date | None = None, every_group: bool = False) -> list[dict]:
+    """Each measure with its value now, or at the end of ``day``. ``every_group`` lifts the limit on groups."""
+    m = T.measures
+    q = sa.select(m).where(m.c.workspace_id == ws)
+    if name:
+        q = q.where(m.c.name == name)
+    names = {k: t["name"] for k, t in G._type_map(conn, ws).items()} | {i["id"]: i["name"] for i in I.list_interfaces(conn, ws)}
+    saved = {r.name: MeasureDefinition.model_validate(r.definition) for r in conn.execute(
+        sa.select(m.c.name, m.c.definition).where(m.c.workspace_id == ws))}
+    out = []
+    for r in conn.execute(q.order_by(m.c.kind, m.c.title)).mappings().all():
+        item = {**r["definition"], "id": r["id"], "version": r["version"],
+                "object_type": names.get(r["object_type_id"]), "result": None, "problem": None}
+        d = MeasureDefinition.model_validate(r["definition"])
+        item["counts_links"] = counts_links(d, saved)  # then a limited member cannot get it
+        try:  # a property or link type may have been renamed since; say so instead of showing a wrong number
+            _check_references(conn, ws, d, view)
+            item["result"] = _History(conn, ws, d, view).on(day, sample) if day else \
+                current(conn, ws, d, view, sample, every_group)
+        except ActionError as exc:
+            item["problem"] = str(exc) if exc.status == 403 or day else f"{exc}. Edit or delete this {d.kind}"
+        out.append(item)
+    return out
+
+
+def counts_links(d: MeasureDefinition, saved: dict[str, MeasureDefinition]) -> bool:
+    return any(c.link_type_id for x in (d, *parts_of(d, saved)) for c in x.conditions)
+
+
+def may_give(conn: Connection, ws: str, names: list[str]) -> list[str]:
+    """The ids of metrics and rules that a limited member can get. They count nothing outside that member's objects."""
+    m = T.measures.c
+    rows = {r.name: r for r in conn.execute(sa.select(m.id, m.name, m.title, m.definition).where(m.workspace_id == ws))}
+    saved = {k: MeasureDefinition.model_validate(r.definition) for k, r in rows.items()}
+    for n in names:
+        if n not in rows:
+            raise ValueError(f"There is no metric or rule named {n!r}")
+        if counts_links(saved[n], saved):
+            raise ValueError(f"{rows[n].title} counts links, and those can lead to objects they do not see")
+    return [rows[n].id for n in dict.fromkeys(names)]
+
+
+def give(conn: Connection, ws: str, user_id: str, ids: list[str]) -> None:
+    g = T.member_measures
+    conn.execute(g.delete().where(g.c.workspace_id == ws, g.c.user_id == user_id))
+    if ids:
+        conn.execute(g.insert(), [{"workspace_id": ws, "user_id": user_id, "measure_id": i} for i in ids])
+
+
+def granted(conn: Connection, ws: str) -> dict[str, list[str]]:
+    g, m, out = T.member_measures.c, T.measures.c, defaultdict(list)
+    for uid, name in conn.execute(sa.select(g.user_id, m.name).select_from(T.member_measures.join(
+            T.measures, m.id == g.measure_id)).where(g.workspace_id == ws).order_by(m.title)):
+        out[uid].append(name)
+    return dict(out)
+
+
+def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) -> list[dict]:
+    """The metrics and rules a limited member was given, over their own objects. How each is defined is left out,
+    because a condition can name something they do not see."""
+    m, g = T.measures.c, T.member_measures.c
+    out = []
+    for r in conn.execute(sa.select(m.definition).select_from(T.member_measures.join(T.measures, m.id == g.measure_id)).where(
+            g.workspace_id == ws, g.user_id == user_id).order_by(m.title)).all():
+        d = MeasureDefinition.model_validate(r.definition)
+        item: dict = {"name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "severity": d.severity,
+                      "group_by": d.group_by, "result": None, "problem": None}
+        try:
+            _check_references(conn, ws, d, view)
+            now = current(conn, ws, d, view, sample=50, seen=seen)
+            item["result"] = {k: now[k] for k in ("value", "objects_used", "left_out", "warning", "groups", "groups_hidden", "objects") if k in now}
+        except ActionError:  # it may count links, or use something hidden from them, since it was given
+            item["problem"] = "This cannot be worked out for you. Ask a workspace owner"
+        out.append(item)
+    return out
+
+
+def _slug(text: str) -> str:
+    s = re.sub(r"([a-z])([A-Z])", r"\1_\2", text).lower()
+    return re.sub(r"^[^a-z]+|_+$", "", re.sub(r"[^a-z0-9]+", "_", s))[:60].rstrip("_")
+
+
+def _words(name: str) -> str:
+    return _slug(name).replace("_", " ")
+
+
+def suggest(conn: Connection, ws: str, view: View, limit: int = 12) -> list[dict]:
+    """Useful starting points read off the ontology. Deterministic, and saved only if a person picks one."""
+    have = set(conn.execute(sa.select(T.measures.c.name).where(T.measures.c.workspace_id == ws)).scalars())
+    counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
+        T.objects.c.workspace_id == ws, T.objects.c.status == "active", T.objects.c.is_stub.is_(False))
+        .group_by(T.objects.c.object_type_id)).all())
+    types = G._type_map(conn, ws)
+    links = list(G._link_type_map(conn, ws).values())
+    ranked = []
+    for t in sorted(types.values(), key=lambda t: -counts.get(t["id"], 0)):
+        if not counts.get(t["id"]) or t["status"] == "rejected":
+            continue
+        label = _words(t["name"])
+        for p in t["properties"]:
+            words = set(_words(p["name"]).split())
+            if p["name"] == t["key_property"] or view.hides(t["id"], p["name"]):
+                continue
+            if p.get("type") in ("integer", "decimal") and words & {"amount", "total", "balance", "value", "outstanding"}:
+                ranked.append((0, {"kind": "metric", "title": f"Total {_words(p['name'])} of {label}s", "aggregate": "sum",
+                                   "property": p["name"]}, t, "It adds up a money or amount column"))
+            elif "due" in words and p.get("type") in ("date", "datetime"):
+                ranked.append((1, {"kind": "rule", "title": f"{label.capitalize()}s past their {_words(p['name'])}",
+                                   "conditions": [{"property": p["name"], "op": "lt", "days_from_today": 0}]}, t,
+                               "It compares a due date with today. Add a condition to leave out settled ones"))
+            elif words & {"status", "stage", "category", "city", "region"}:
+                ranked.append((2, {"kind": "metric", "title": f"{label.capitalize()}s by {_words(p['name'])}",
+                                   "group_by": p["name"]}, t, "It counts objects in each group"))
+        for lt in links:
+            if lt["source_type_id"] == t["id"] and lt["status"] != "rejected" and lt["target_type_id"] in types:
+                other = _words(types[lt["target_type_id"]]["name"])
+                ranked.append((1, {"kind": "rule", "title": f"{label.capitalize()}s with no {other}",
+                                   "conditions": [{"link_type_id": lt["id"], "op": "is_empty"}]}, t,
+                               f"It finds each {label} that is not linked to a {other}"))
+    out: list[dict] = []
+    for _, body, t, why in sorted(ranked, key=lambda r: r[0]):
+        name = _slug(body["title"])
+        if name in have or not re.fullmatch(r"[a-z][a-z0-9_]{1,59}", name):
+            continue
+        have.add(name)
+        d = MeasureDefinition(name=name, object_type_id=t["id"], **body)
+        out.append({"definition": d.model_dump(mode="json"), "object_type": t["name"], "why": why,
+                    "result": evaluate(conn, ws, d, view=view)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+# --------------------------------------------------------------------------- answering questions
+def _bag(text: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"[a-z0-9]+", _words(text))} - {
+        "", "of", "the", "a", "by", "with", "their", "all", "how", "many", "what", "i", "is", "are", "in", "for", "and"}
+
+
+def match_question(conn: Connection, ws: str, question: str, view: View, day: date | None = None) -> dict | None:
+    """The saved measure whose whole title appears in the question. The most specific one wins."""
+    asked = _bag(question)
+    best: tuple[int, str] | None = None
+    for r in conn.execute(sa.select(T.measures.c.name, T.measures.c.title).where(T.measures.c.workspace_id == ws)
+                          .order_by(T.measures.c.name)):
+        words = _bag(r.title)
+        if words and words <= asked and (best is None or len(words) > best[0]):
+            best = (len(words), r.name)
+    return list_measures(conn, ws, view, best[1], sample=50, day=day)[0] if best else None
+
+
+def say(m: dict) -> str:
+    """One plain sentence for a measure's result."""
+    r = m["result"]
+    if r is None:
+        return f"{m['title']} cannot be calculated: {m['problem']}."
+    over, terms = r.get("over"), r.get("parts", [])
+    if over or terms:
+        text = _shown(r["own"] if terms else r["divided"]) + "".join(
+            f" {p['role']} {_shown(p['value'])} ({p['title']})" for p in terms)
+        text += (", all" if terms else "") + f" divided by {_shown(over['value'])} ({over['title']})" if over else ""
+        value = "no value" if r["value"] is None else _shown(r["value"], m["percent"])
+        lost = sum(v for x in (r, over or {"left_out": {}}, *terms) for k, v in x["left_out"].items() if k != "referenced_only")
+        return (f"{m['title']}: {value}, which is {text}."
+                + (f" {lost} were left out because their value is missing or not a number." if lost else "")
+                + (f" {r['warning']}." if r["warning"] else ""))
+    skipped = sum(v for k, v in r["left_out"].items() if k != "referenced_only")
+    if m["kind"] == "rule":
+        text = f"{m['title']}: {r['value']} {m['object_type']} object(s) need attention."
+    elif r["value"] is None:
+        text = f"{m['title']}: no {m['object_type']} object has a usable value."
+    else:
+        text = f"{m['title']}: {_shown(r['value'])}, from {r['objects_used']} {m['object_type']} object(s)"
+        text += f", each {m['property']} times {m['times']}." if m.get("times") else "."
+    if skipped:
+        text += f" {skipped} were left out because their value is missing or not a number."
+    return text + (f" {r['warning']}." if r["warning"] else "")

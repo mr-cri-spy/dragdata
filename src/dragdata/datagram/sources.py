@@ -1,0 +1,530 @@
+"""Scheduled pulls: read a table from an outside system on a schedule, through the ordinary file path.
+
+* **A pull is a file.** The rows are saved as ``<name>.csv`` and loaded like an upload, so every value still
+  leads to a file, a row and a column, and a newer pull replaces the one before it.
+* **Read only.** PostgreSQL is read in a READ ONLY transaction, from one table or view the owner named. There
+  is no place to type SQL.
+* **A bad pull does not replace good data.** An empty result, a missing column, or less than half the rows of
+  the last pull is held until an owner says to load it.
+* **Cleaned on the way in, and only what changed is read,** if an owner says so: see ``source_reading``.
+* **Public internet only**, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
+  every redirect. Passwords and tokens are stored encrypted and never returned.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import http.client
+import io
+import json
+import logging
+import os
+import re
+import socket
+import ssl
+import tempfile
+import threading
+import urllib.parse
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import timedelta
+from typing import Annotated, Literal
+
+import certifi
+import psycopg
+import sqlalchemy as sa
+from cryptography.fernet import InvalidToken
+from psycopg import sql
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.engine import Connection, Engine
+
+from . import cashflow_feed as F
+from . import db as T
+from .config import Settings
+from .extract import ExtractionError, extract
+from .pipeline import ACTIVE_STATES, jsonable
+from .storage import ObjectStore
+from .webhooks import WebhookError, _PinnedConnection, check_url, resolve
+
+log = logging.getLogger("datagram.sources")
+EVERY = {"hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(days=7)}
+LEASE = timedelta(minutes=10)
+MAX_SECONDS = 180  # for one pull, whatever the other side does
+MAX_CELL = 20_000
+MAX_PER_WORKSPACE = 20
+STOP_AFTER_FAILURES = 5
+KEEP_RUNS = 50
+_SHEET = re.compile(r"^/spreadsheets/d/([A-Za-z0-9_-]{20,})(?:/|$)")
+_TYPES = {"text/csv": "csv", "application/json": "json",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx"}
+
+
+class SourceError(ValueError):
+    pass
+
+
+class _Config(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Postgres(_Config):
+    kind: Literal["postgres"]
+    host: str = Field(min_length=3, max_length=253, pattern=r"^[A-Za-z0-9.-]+$")
+    port: int = Field(default=5432, ge=1024, le=65535)
+    database: str = Field(min_length=1, max_length=63)
+    user: str = Field(min_length=1, max_length=200)
+    db_schema: str = Field(default="public", alias="schema", min_length=1, max_length=63)
+    table: str = Field(default="", max_length=63)
+    columns: list[Annotated[str, Field(max_length=63)]] = Field(default_factory=list, max_length=500)  # empty: all
+    ca_certificate: str = Field(default="", max_length=20_000)  # for servers that sign their own certificate
+
+
+class WebFile(_Config):
+    kind: Literal["web"]
+    url: str = Field(min_length=9, max_length=2000)
+
+    @model_validator(mode="after")
+    def _address(self) -> WebFile:
+        self.url = csv_link(self.url)
+        return self
+
+
+Config = Annotated[Postgres | WebFile, Field(discriminator="kind")]
+
+
+def csv_link(url: str) -> str:
+    """The address itself, or for a Google Sheet the address that downloads the open tab as CSV."""
+    u = check_url(url.strip())
+    m = _SHEET.match(u.path) if (u.hostname or "").lower() == "docs.google.com" else None
+    if m is None:
+        return url.strip()
+    gid = (urllib.parse.parse_qs(u.fragment).get("gid") or urllib.parse.parse_qs(u.query).get("gid") or [""])[0]
+    return f"https://docs.google.com/spreadsheets/d/{m[1]}/export?format=csv" + (f"&gid={gid}" if gid.isdigit() else "")
+
+
+def host_of(c: Postgres | WebFile) -> str:
+    return c.host if isinstance(c, Postgres) else urllib.parse.urlsplit(c.url).hostname or ""
+
+
+# --------------------------------------------------------------------------- reading
+@contextmanager
+def _deadline(stop: Callable[[], None]) -> Iterator[None]:
+    """Cut the connection if the other side stops answering or trickles data for ever."""
+    fired = threading.Event()
+
+    def fire() -> None:
+        fired.set()
+        stop()
+    timer = threading.Timer(MAX_SECONDS, fire)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+        if fired.is_set():  # a cut connection can look like the end of the data
+            raise ValueError("cut")
+    except (psycopg.Error, OSError, http.client.HTTPException, ValueError) as exc:
+        if fired.is_set():
+            raise SourceError(f"The other system took longer than {MAX_SECONDS // 60} minutes") from exc
+        raise
+    finally:
+        timer.cancel()
+
+
+def _connect(c: Postgres, password: str) -> psycopg.Connection:
+    address = resolve(c.host)
+    ca = certifi.where()
+    made = None
+    try:
+        if c.ca_certificate:
+            fd, made = tempfile.mkstemp(suffix=".pem")
+            with os.fdopen(fd, "w") as f:
+                f.write(c.ca_certificate)
+            ca = made
+        return psycopg.connect(host=c.host, hostaddr=address, port=c.port, dbname=c.database, user=c.user,
+                               password=password, sslmode="verify-full", sslrootcert=ca, connect_timeout=10,
+                               application_name="DataGram", prepare_threshold=None)
+    finally:
+        if made:
+            os.unlink(made)
+
+
+@contextmanager
+def _reading(c: Postgres, password: str) -> Iterator[psycopg.Connection]:
+    try:
+        conn = _connect(c, password)
+    except psycopg.Error as exc:
+        raise SourceError(f"Could not connect: {_first_line(exc)}") from exc
+
+    def cut() -> None:
+        with socket.socket(fileno=os.dup(conn.fileno())) as s:
+            s.shutdown(socket.SHUT_RDWR)
+    try:
+        with _deadline(cut):
+            conn.read_only, conn.isolation_level = True, psycopg.IsolationLevel.REPEATABLE_READ  # one moment for all queries
+            for setting, value in (("statement_timeout", f"{MAX_SECONDS}s"), ("timezone", "UTC"), ("datestyle", "ISO")):
+                conn.execute("SELECT set_config(%s, %s, true)", (setting, value))
+            yield conn
+    except psycopg.Error as exc:
+        raise SourceError(f"The database refused: {_first_line(exc)}") from exc
+    finally:
+        conn.close()
+
+
+def _first_line(exc: Exception) -> str:
+    text = str(exc).strip().splitlines()
+    return text[0][:300] if text else type(exc).__name__
+
+
+def tables(c: Postgres, password: str) -> list[dict]:
+    """Tables and views this login can read, without the system's own."""
+    with _reading(c, password) as conn:
+        rows = conn.execute("""SELECT n.nspname, r.relname FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace
+            WHERE r.relkind IN ('r', 'v', 'm', 'p', 'f') AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'
+            AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(r.oid, 'SELECT')
+            ORDER BY 1, 2 LIMIT 500""").fetchall()
+    return [{"schema": s, "table": t} for s, t in rows]
+
+
+def columns_of(conn: psycopg.Connection, c: Postgres) -> tuple[list[str], dict[str, int]]:
+    """The columns to read, and the type of every column of the table."""
+    if not c.table:
+        raise SourceError("Choose a table or view")
+    source = sql.Identifier(c.db_schema, c.table)
+    types = {d.name: d.type_code for d in conn.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(source)).description or []}
+    if missing := [n for n in c.columns if n not in types]:
+        raise SourceError(f"{c.table} has no column {missing[0]!r}")
+    names = [n for n in types if n in c.columns] if c.columns else list(types)
+    if not names:
+        raise SourceError(f"{c.table} has no columns")
+    return names, types
+
+
+def rows_of(conn: psycopg.Connection, c: Postgres, names: list[str], max_rows: int, max_bytes: int, sample: int = 0,
+            where: sql.Composable = sql.SQL("")) -> list[list[str]]:
+    # As text, cut just past the limit: a huge value is noticed without being fetched whole.
+    fields = sql.SQL(", ").join(sql.SQL("left({}::text, {})").format(sql.Identifier(n), MAX_CELL + 1) for n in names)
+    query = sql.SQL("SELECT {} FROM {} {} LIMIT {}").format(fields, sql.Identifier(c.db_schema, c.table), where, sample or max_rows + 1)
+    rows: list[list[str]] = []
+    size = 0
+    with conn.cursor(name="datagram_pull") as cur:
+        cur.itersize = 500
+        cur.execute(query)  # without values apart: a column may be called "GST %", which would then be taken for one
+        for row in cur:
+            cells = ["" if v is None else v for v in row]
+            for n, v in zip(names, cells):
+                if len(v) > MAX_CELL:
+                    raise SourceError(f"{n} holds a value longer than {MAX_CELL:,} characters. Leave that column out")
+                size += len(v.encode()) + 1
+            if len(rows) >= max_rows:
+                raise SourceError(f"{c.table} has more than {max_rows:,} rows. Pull a view that returns fewer")
+            if size > max_bytes:
+                raise SourceError(f"{c.table} is larger than {max_bytes // (1024 * 1024)} MB. Pull a view that returns less")
+            rows.append(cells)
+    return rows
+
+
+def read_postgres(c: Postgres, password: str, max_rows: int, max_bytes: int, sample: int = 0) -> tuple[list[str], list[list[str]]]:
+    with _reading(c, password) as conn:
+        names, _ = columns_of(conn, c)
+        return names, rows_of(conn, c, names, max_rows, max_bytes, sample)
+
+
+def as_csv(names: list[str], rows: list[list[str]]) -> bytes:
+    """Sorted, because a database returns rows in any order and the same rows must give the same file."""
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow(names)
+    w.writerows(sorted(rows))
+    return out.getvalue().encode()
+
+
+def fetch(url: str, token: str, max_bytes: int, opener: Callable[[str], http.client.HTTPConnection] | None = None) -> tuple[bytes, str]:
+    """Download a file. The token goes only to the host the owner typed, never to a redirect."""
+    first = check_url(url).hostname
+    for _ in range(4):
+        u = check_url(url)
+        host = u.hostname or ""
+        if host == "accounts.google.com":
+            raise SourceError("Google asked for a sign-in. In the sheet, choose Share and set it to anyone with the link")
+        conn = opener(host) if opener else _PinnedConnection(host, resolve(host))
+
+        def cut(c: http.client.HTTPConnection = conn) -> None:
+            if c.sock is not None:
+                c.sock.shutdown(socket.SHUT_RDWR)
+        try:
+            with _deadline(cut):
+                head = {"user-agent": "DataGram-Pull/1", "accept-encoding": "identity"}
+                if token and host == first:
+                    head["authorization"] = f"Bearer {token}"
+                conn.request("GET", urllib.parse.urlunsplit(("", "", u.path or "/", u.query, "")), headers=head)
+                r = conn.getresponse()
+                if r.status in (301, 302, 303, 307, 308):
+                    url = urllib.parse.urljoin(url, r.headers.get("location") or "")
+                    continue
+                if r.status != 200:
+                    raise SourceError(f"The address answered {r.status}")
+                if (r.headers.get("content-encoding") or "identity").lower() != "identity":
+                    raise SourceError("The address sends compressed data, which is not supported")
+                body = r.read(max_bytes + 1)
+                if r.length and len(body) <= max_bytes:
+                    raise SourceError("The connection ended before the whole file arrived")
+                kind = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+        except (OSError, http.client.HTTPException) as exc:
+            raise SourceError("The server's certificate is not valid" if isinstance(exc, ssl.SSLCertVerificationError)
+                              else f"Could not connect ({type(exc).__name__})") from exc
+        finally:
+            conn.close()
+        if len(body) > max_bytes:
+            raise SourceError(f"The file is larger than {max_bytes // (1024 * 1024)} MB")
+        if kind == "text/html":
+            raise SourceError("The address answered with a web page, not a file")
+        ext = os.path.splitext(u.path)[1].lower().lstrip(".")
+        return body, _TYPES.get(kind) or (ext if ext in _TYPES.values() else "csv")
+    raise SourceError("The address redirects too many times")
+
+
+def read(c: Postgres | WebFile, secret: str, settings: Settings) -> tuple[bytes, str]:
+    if isinstance(c, WebFile):
+        return fetch(c.url, secret, settings.max_file_bytes)
+    names, rows = read_postgres(c, secret, settings.max_rows_per_file, settings.max_file_bytes)
+    return as_csv(names, rows), "csv"
+
+
+def look(c: Postgres | WebFile, secret: str, settings: Settings) -> dict:
+    """What an owner sees before saving: the tables, or the columns and a few rows."""
+    if isinstance(c, Postgres):
+        if not c.table:
+            return {"tables": tables(c, secret)}
+        names, rows = read_postgres(c, secret, settings.max_rows_per_file, settings.max_file_bytes, sample=5)
+        return {"columns": names, "rows": [[v[:200] for v in r] for r in rows]}
+    body, fmt = read(c, secret, settings)
+    t = _table(body, fmt, settings)
+    return {"columns": t.columns, "rows": [[str(r.get(n) if r.get(n) is not None else "")[:200] for n in t.columns] for r in t.rows[:5]]}
+
+
+def _table(body: bytes, fmt: str, settings: Settings):
+    try:
+        found = extract(fmt, body, f"pull.{fmt}", settings.max_rows_per_file)
+    except ExtractionError as exc:
+        raise SourceError(f"The file could not be read: {exc.message}") from exc
+    if not found.tables:
+        raise SourceError("The file holds no table")
+    return max(found.tables, key=lambda t: len(t.rows))
+
+
+# --------------------------------------------------------------------------- definitions
+def _load(row, settings: Settings) -> tuple[Postgres | WebFile, str]:
+    from .assistant import _fernet
+    c = row["config"]
+    config = Postgres.model_validate(c) if c["kind"] == "postgres" else WebFile.model_validate(c)
+    try:
+        return config, _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
+    except InvalidToken as exc:
+        raise SourceError("The saved password can no longer be read. Delete this source and add it again") from exc
+
+
+def create(conn: Connection, settings: Settings, ws: str, name: str, config: Postgres | WebFile, secret: str,
+           every: str | None, user: dict) -> str:
+    from .assistant import _fernet
+    s = T.data_sources
+    if isinstance(config, Postgres) and not config.table:
+        raise SourceError("Choose a table or view")
+    names = list(conn.execute(sa.select(s.c.name).where(s.c.workspace_id == ws)).scalars())
+    if len(names) >= MAX_PER_WORKSPACE:
+        raise SourceError(f"A workspace can have at most {MAX_PER_WORKSPACE} sources")
+    if name.casefold() in {n.casefold() for n in names}:
+        raise SourceError(f"There is already a source called {name}")
+    sid = T.new_id("src")
+    conn.execute(s.insert().values(
+        id=sid, workspace_id=ws, name=name, config=config.model_dump(mode="json", by_alias=True),
+        ciphertext=_fernet(settings).encrypt(secret.encode()).decode(), every=every, next_run_at=T.now(),
+        accept_changes=False, failures=0, created_by=user["id"], created_at=T.now()))
+    return sid
+
+
+def pull_now(conn: Connection, ws: str, source_id: str, accept_changes: bool = False) -> None:
+    conn.execute(T.data_sources.update().where(T.data_sources.c.workspace_id == ws, T.data_sources.c.id == source_id)
+                 .values(next_run_at=T.now(), accept_changes=accept_changes, failures=0))
+
+
+def schedule(conn: Connection, ws: str, source_id: str, every: str | None) -> None:
+    conn.execute(T.data_sources.update().where(T.data_sources.c.workspace_id == ws, T.data_sources.c.id == source_id)
+                 .values(every=every, failures=0, next_run_at=T.now() + EVERY[every] if every else None))
+
+
+# --------------------------------------------------------------------------- pulling
+def _suspicious(old: dict | None, columns: list[str], rows: int) -> str | None:
+    """Why this pull should not silently replace the last one."""
+    if rows == 0:
+        return "The source returned no rows"
+    if old is None:
+        return None
+    if gone := [c for c in old["columns"] if c not in columns]:
+        return f"The column {gone[0]} is missing" + (f", and {len(gone) - 1} more" if len(gone) > 1 else "")
+    if rows * 2 < old["rows"]:
+        return f"The number of rows fell from {old['rows']:,} to {rows:,}"
+    return None
+
+
+def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
+             reader: Callable[[Postgres | WebFile, str, Settings], tuple[bytes, str]] | None = None) -> str | None:
+    """Run the next due pull. Returns the source id, or None when nothing is due."""
+    from . import source_reading as R
+    s, r = T.data_sources, T.source_runs
+    now = T.now()
+    with engine.begin() as conn:
+        living = sa.select(T.workspaces.c.id).where(T.workspaces.c.deleted_at.is_(None))
+        row = conn.execute(sa.select(s).where(s.c.next_run_at <= now, s.c.workspace_id.in_(living)).order_by(s.c.next_run_at).limit(1)).mappings().first()
+        # Claimed by moving the next pull forward: if this process dies, another one tries again later. An owner's yes to a
+        # held pull is for this pull, so it is taken now, and a yes given while this one runs stays for the next.
+        if row is None or not conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == row["next_run_at"])
+                                           .values(next_run_at=now + LEASE, accept_changes=False)).rowcount:
+            return None
+        last = conn.execute(sa.select(r).where(r.c.source_id == row["id"], r.c.status == "loaded")
+                            .order_by(r.c.started_at.desc()).limit(1)).mappings().first()
+    out: dict = {"status": "failed", "message": "", "rows": None, "columns": [], "file_id": None}
+    key = None
+    feed: F.Feed | None = None
+    records: list[dict] = []
+    try:
+        config, secret = _load(row, settings)
+        got = R.obtain(engine, store, settings, row, config, secret, reader or read)
+        body, fmt = got.body, got.fmt
+        t = _table(body, fmt, settings)
+        out |= {"rows": len(t.rows), "columns": t.columns}
+        old, columns, count = dict(last) if last else None, t.columns, len(t.rows)
+        if old and got.promised is not None and t.rows:  # what new steps take away is wanted, what the source lost is not
+            old, columns, count = {"columns": got.promised, "rows": old["rows"]}, got.columns or t.columns, got.source_rows or count
+        why = None if row["accept_changes"] and t.rows else _suspicious(old, columns, count)
+        with engine.begin() as conn:
+            feed = F.of(conn, row["id"])
+            if feed and not why:
+                records, skipped = F.read_rows(row["id"], f"{row['name']}.{fmt}", feed, t.columns, t.rows, t.locations)
+                why = None if row["accept_changes"] and records else F.suspicious(conn, row["workspace_id"], row["id"], records, skipped)
+        if why:
+            out |= {"status": "held", "message": why}
+        else:
+            fid = T.new_id("fil")
+            name = f"{row['name']}.{fmt}"
+            key = f"ws/{row['workspace_id']}/files/{fid}/{name}"
+            store.write(key, body, "application/octet-stream")
+            with engine.begin() as conn:
+                R.still(conn, row, got)
+                state, message = _register(conn, settings, row, fid, name, fmt, key, body)
+                R.remember(conn, settings, row, got, fid if state == "loaded" else "")
+            message = ". ".join(m for m in (message, got.message) if m)
+            out |= {"status": state, "message": message, "file_id": fid if state == "loaded" else None}
+            if state == "loaded":
+                key = None
+            if feed:  # also when the file is the same: the last try may have stopped halfway
+                with engine.begin() as conn:
+                    same = F.of(conn, row["id"]) == feed  # unless an owner changed or stopped it meanwhile
+                    did = F.replace(conn, row["workspace_id"], row["id"], f"{row['name']}.{fmt}", records) if same else ""
+                if skipped and did:
+                    did += f". Left out: {F.reasons(skipped)}"
+                out["message"] = f"{message}. {did}" if message else did
+    except R.ReadingChanged:
+        out |= {"status": "unchanged", "message": "The steps were changed while this pull ran, so it was not loaded"}
+    except (SourceError, WebhookError, F.FeedError, R.CleaningError) as exc:
+        out["message"] = str(exc)
+    except Exception as exc:
+        log.exception("pull %s failed", row["id"])
+        out["message"] = f"Something went wrong ({type(exc).__name__})"
+        if out["status"] in ("loaded", "unchanged"):  # the file itself is safe
+            out["message"] = f"CashFlow could not be updated ({type(exc).__name__}). The next pull tries again"
+    if key:
+        try:
+            store.delete(key)
+        except Exception:
+            log.warning("could not remove the unused file of pull %s", row["id"])
+    failures = row["failures"] + 1 if out["status"] == "failed" else 0
+    every = row["every"] if failures < STOP_AFTER_FAILURES else None
+    with engine.begin() as conn:
+        # Unless someone asked for another pull or changed the schedule meanwhile.
+        conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(
+            next_run_at=now + EVERY[every] if every else None))
+        if conn.execute(s.update().where(s.c.id == row["id"]).values(
+                failures=failures, every=every if failures else s.c.every)).rowcount:
+            conn.execute(r.insert().values(id=T.new_id("run"), workspace_id=row["workspace_id"], source_id=row["id"],
+                                           started_at=now, finished_at=T.now(), **jsonable(out)))
+            gone = conn.execute(sa.select(r.c.id).where(r.c.source_id == row["id"], r.c.status != "loaded")
+                               .order_by(r.c.started_at.desc()).offset(KEEP_RUNS)).scalars().all()
+            if gone:
+                conn.execute(r.delete().where(r.c.id.in_(gone)))
+    if out["status"] == "failed":
+        log.warning("pull %s failed: %s", row["id"], out["message"])
+    return row["id"]
+
+
+def in_use(conn: Connection, src, name: str):
+    """The file that holds the last pull of this source: the next one replaces it, also if it was another kind of file.
+
+    A file of the same name that someone uploaded counts only if nothing pulled is in use any more."""
+    f, r = T.files, T.source_runs
+    pulled = sa.select(r.c.file_id).where(r.c.source_id == src["id"], r.c.status == "loaded")
+    mine = [f.c.workspace_id == src["workspace_id"], sa.or_(f.c.filename == name, f.c.id.in_(pulled)),
+            f.c.deleted_at.is_(None), f.c.duplicate_of.is_(None)]
+    if conn.execute(sa.select(T.jobs.c.id).join(f, f.c.id == T.jobs.c.file_id).where(
+            *mine, T.jobs.c.state.in_(ACTIVE_STATES))).first():
+        raise SourceError("The last pull is still being loaded")
+    return conn.execute(sa.select(f.c.id, f.c.sha256, f.c.storage_key).where(
+        *mine, f.c.status.in_(["COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW"]))
+        .order_by(sa.case((f.c.id.in_(pulled), 0), else_=1), f.c.created_at.desc())).first()
+
+
+def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fmt: str, key: str, body: bytes) -> tuple[str, str]:
+    """Queue the pulled file as the next version of the one before it. ('unchanged', why) when there is nothing to do."""
+    f, ws = T.files, src["workspace_id"]
+    digest = hashlib.sha256(body).hexdigest()
+    before = in_use(conn, src, name)
+    if before and before.sha256 == digest:
+        return "unchanged", "Nothing has changed since the last pull"
+    used = conn.execute(sa.select(sa.func.coalesce(sa.func.sum(f.c.size_bytes), 0)).where(
+        f.c.workspace_id == ws, f.c.deleted_at.is_(None), f.c.duplicate_of.is_(None),
+        f.c.status.notin_(["FAILED", "CANCELLED", "CREATED"]))).scalar()
+    if used + len(body) > settings.workspace_quota_bytes:
+        raise SourceError("The workspace's storage is full. Delete old files to go on")
+    now, jid = T.now(), T.new_id("job")
+    conn.execute(f.insert().values(
+        id=fid, workspace_id=ws, filename=name, format=fmt, content_type="application/octet-stream",
+        size_bytes=len(body), declared_sha256=digest, sha256=digest, storage_key=key, status="QUEUED",
+        supersedes=before.id if before else None, uploaded_by=src["created_by"], summary={}, created_at=now, updated_at=now))
+    conn.execute(T.jobs.insert().values(id=jid, workspace_id=ws, file_id=fid, kind="ingest", state="QUEUED", attempts=0,
+                                        max_attempts=3, cancel_requested=False, stats={}, created_at=now))
+    conn.execute(T.job_events.insert().values(
+        workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED", created_at=now,
+        message=f"{name}: pulled from {src['name']}, queued for processing"[:500], detail={"source_id": src["id"], "sha256": digest}))
+    return "loaded", ""
+
+
+def last_pull(conn: Connection, store: ObjectStore, settings: Settings, ws: str, source_id: str):
+    """The table of the last good pull, and the file's name. Read from storage, not from the source."""
+    f, r = T.files, T.source_runs
+    row = conn.execute(sa.select(f.c.storage_key, f.c.format, f.c.filename).select_from(r.join(f, f.c.id == r.c.file_id)).where(
+        r.c.workspace_id == ws, r.c.source_id == source_id, r.c.status == "loaded", f.c.deleted_at.is_(None))
+        .order_by(r.c.started_at.desc()).limit(1)).first()
+    if row is None:
+        raise SourceError("Pull this source once first")
+    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings)
+
+
+def overview(conn: Connection, ws: str) -> list[dict]:
+    """Every source with its recent pulls. The password is never part of it."""
+    s, r = T.data_sources, T.source_runs
+    rows = conn.execute(sa.select(s).where(s.c.workspace_id == ws).order_by(s.c.created_at)).mappings().all()
+    feeds = {f.source_id: f for f in conn.execute(sa.select(T.cashflow_feeds).where(T.cashflow_feeds.c.workspace_id == ws))}
+    d = T.source_readings
+    readings = {x.source_id: x for x in conn.execute(sa.select(d.c.source_id, d.c.reading, d.c.whole_at).where(d.c.workspace_id == ws))
+                if x.reading["steps"] or x.reading["key"]}
+    out = []
+    for x in rows:
+        reading = readings.get(x["id"])
+        feed = feeds.get(x["id"])
+        runs = conn.execute(sa.select(r).where(r.c.source_id == x["id"]).order_by(r.c.started_at.desc()).limit(10)).mappings().all()
+        config = {k: v for k, v in x["config"].items() if k != "ca_certificate"}
+        out.append({"id": x["id"], "name": x["name"], "config": config, "every": x["every"], "next_run_at": x["next_run_at"],
+                    "cashflow": {"record_type": feed.record_type, "mapping": feed.mapping} if feed else None,
+                    "reading": {**reading.reading, "read_whole_at": reading.whole_at} if reading else None,
+                    "stopped": x["failures"] >= STOP_AFTER_FAILURES,
+                    "runs": [{k: v for k, v in dict(u).items() if k not in ("workspace_id", "source_id")} for u in runs]})
+    return json.loads(json.dumps(jsonable(out)))

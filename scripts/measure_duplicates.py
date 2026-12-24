@@ -1,0 +1,179 @@
+"""Measure duplicate suggestions against labelled pairs: precision, recall and F1.
+
+    python scripts/measure_duplicates.py                   # synthetic Indian trade data, made here
+    python scripts/measure_duplicates.py --public DIR      # plus public benchmarks saved in DIR
+
+Two synthetic sets use different names and random seeds. Constants in ``duplicates.py`` may be
+changed while looking at ``trade-dev`` only; ``trade-test`` and the public sets are for reporting.
+The synthetic businesses are random combinations of common words. DIR may hold Febrl ``dataset1.csv`` to
+``dataset3.csv`` (synthetic people) and ``fodors.csv``, ``zagats.csv`` and ``gold.csv``
+(restaurants); docs/DATAGRAM_DUPLICATES.md says where they come from.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import difflib
+import json
+import random
+import re
+import time
+from collections import defaultdict
+from dataclasses import dataclass
+from itertools import combinations
+from pathlib import Path
+
+from dragdata.datagram.duplicates import Matcher
+
+Pair = tuple[str, str]
+
+
+@dataclass
+class Labelled:
+    name: str
+    records: list[tuple[str, str, dict]]
+    truth: set[Pair]
+
+
+NAMES = {
+    "dev": (["Asha", "Ganesh", "Lakshmi", "Bharat", "Sai", "Balaji", "Krishna", "Durga", "Annapurna", "Shree Ram", "Vinayak",
+             "Mahavir", "Navrang", "Padma", "Surya", "Tirupati", "Jai Hind", "Kaveri", "Nandi", "Om Shakti"],
+            ["Traders", "Steel", "Textiles", "Foods", "Electronics", "Medical Stores", "Enterprises", "Hardware"]),
+    "test": (["Meenakshi", "Hanuman", "Saraswati", "Venkateshwara", "Chamundi", "Rajdhani", "Sagar", "Himalaya", "Godavari",
+              "Akash", "Swastik", "Narmada", "Royal", "Kohinoor", "Amrit", "Deccan", "Malabar", "Vaishnavi", "Gokul", "Triveni"],
+             ["Agencies", "Industries", "Motors", "Pharma", "Logistics", "Agro Products", "Paper Mart", "Plastics"])}
+CITIES = [("Pune", "411"), ("Mumbai", "400"), ("Bengaluru", "560"), ("Chennai", "600"), ("Delhi", "110"),
+          ("Hyderabad", "500"), ("Jaipur", "302"), ("Kochi", "682"), ("Surat", "395"), ("Indore", "452")]
+OTHER_CITY = {"Bengaluru": "Bangalore", "Mumbai": "Bombay", "Chennai": "Madras", "Delhi": "New Delhi", "Kochi": "Cochin"}
+STREETS = ["MG Road", "Station Road", "Gandhi Nagar", "Nehru Street", "Market Yard", "Industrial Area", "Temple Street"]
+SHORT = {"Enterprises": "Ent", "Industries": "Inds", "Agencies": "Agency", "Traders": "Trading Co", "Electronics": "Elec",
+         "Logistics": "Logistic", "Medical Stores": "Medicals", "Products": "Prod", "Hardware": "Hardwares"}
+SPELL = [("ee", "i"), ("sh", "s"), ("v", "w"), ("a", "aa"), ("th", "t"), ("i", "ee"), ("u", "oo"), ("ksh", "x")]
+
+
+def _typo(r: random.Random, s: str) -> str:
+    i = r.randrange(1, max(2, len(s) - 1))
+    return r.choice([s[:i] + s[i + 1:], s[:i] + s[i:i + 1] * 2 + s[i + 1:], s[:i - 1] + s[i:i + 1] + s[i - 1:i] + s[i + 1:]])
+
+
+def _rename(r: random.Random, name: str) -> str:
+    for _ in range(r.choice([1, 1, 2])):
+        kind = r.randrange(6)
+        if kind == 0:
+            name = _typo(r, name)
+        elif kind == 1:
+            name = r.choice(["M/s ", "M/S. ", "The "]) + name
+        elif kind == 2:
+            name += r.choice([" Pvt Ltd", " Private Limited", " (P) Ltd.", " LLP"])
+        elif kind == 3:
+            for full, short in SHORT.items():
+                name = name.replace(full, short)
+        elif kind == 4:
+            old, new = r.choice(SPELL)
+            name = name.replace(old, new, 1)
+        else:
+            name = name.upper()
+    return name
+
+
+def trade(split: str, n: int = 1500, seed: int = 7) -> Labelled:
+    """Customers from two ledgers. Different businesses often share a name, a city or a phone exchange."""
+    r = random.Random(f"{split}-{seed}")
+    first, line = NAMES[split]
+    records: list[tuple[str, str, dict]] = []
+    truth: set[Pair] = set()
+    for i in range(n):
+        city, pin = r.choice(CITIES)
+        name = f"{r.choice(first)} {r.choice(line)}" if r.random() < 0.7 else f"{r.choice(first)} {r.choice(first)} {r.choice(line)}"
+        gst = f"{r.randrange(1, 37):02d}{''.join(r.choices('ABCDEFGHIJKLMNOPQRSTUVWXYZ', k=5))}{r.randrange(1000, 9999)}{r.choice('ABCDEFGH')}1Z{r.randrange(10)}"
+        props = {"city": city, "pincode": f"{pin}{r.randrange(1, 60):03d}", "phone": f"9{r.randrange(10**8, 10**9)}",
+                 "address": f"{r.randrange(1, 400)} {r.choice(STREETS)}", "gstin": gst, "segment": r.choice(["Retail", "Wholesale"]),
+                 "creditLimit": float(r.randrange(1, 50) * 1000)}
+        props = {k: v for k, v in props.items() if r.random() > {"gstin": 0.5, "phone": 0.25, "address": 0.2}.get(k, 0.03)}
+        records.append((f"a{i}", name, props))
+        if r.random() < 0.15:
+            copy = dict(props, creditLimit=float(r.randrange(1, 50) * 1000), segment=r.choice(["Retail", "Wholesale"]))
+            for k in list(copy):
+                if r.random() < {"gstin": 0.5, "phone": 0.35, "address": 0.35, "pincode": 0.2, "city": 0.1}.get(k, 0):
+                    del copy[k]
+            if "phone" in copy and r.random() < 0.5:
+                copy["phone"] = r.choice(["+91 ", "0", "+91-"]) + copy["phone"][:5] + r.choice([" ", ""]) + copy["phone"][5:]
+            if "phone" in copy and r.random() < 0.15:
+                copy["phone"] = f"9{r.randrange(10**8, 10**9)}"
+            if "city" in copy and r.random() < 0.3:
+                copy["city"] = OTHER_CITY.get(copy["city"], copy["city"])
+            if "address" in copy and r.random() < 0.5:
+                copy["address"] = copy["address"].replace("Road", "Rd").replace("Street", "St") + r.choice(["", ", 1st Floor"])
+            records.append((f"b{i}", _rename(r, name), copy))
+            truth.add((f"a{i}", f"b{i}"))
+    r.shuffle(records)
+    return Labelled(f"trade-{split}", records, truth)
+
+
+def public(folder: Path) -> list[Labelled]:
+    out = []
+    for k in (1, 2, 3):
+        path = folder / f"dataset{k}.csv"
+        if path.exists():
+            groups: dict[str, list[str]] = defaultdict(list)
+            people = []
+            for row in csv.DictReader(path.open(encoding="utf-8"), skipinitialspace=True):
+                rid = row.pop("rec_id").strip()
+                groups[rid.split("-")[1]].append(rid)
+                name = f"{row.pop('given_name') or ''} {row.pop('surname') or ''}".strip()
+                people.append((rid, name, {a: v.strip() for a, v in row.items() if v and v.strip()}))
+            out.append(Labelled(f"febrl-{k}", people, {(min(p), max(p)) for g in groups.values() for p in combinations(g, 2)}))
+    if (folder / "gold.csv").exists():
+        places = [(p + row.pop("id"), row.pop("name"), row) for p, f in (("f", "fodors.csv"), ("z", "zagats.csv"))
+                  for row in csv.DictReader((folder / f).open(encoding="utf-8"))]
+        gold = {("f" + g["fodors_id"], "z" + g["zagats_id"]) for g in csv.DictReader((folder / "gold.csv").open(encoding="utf-8"))}
+        out.append(Labelled("restaurants", places, gold))
+    return out
+
+
+def titles_only(records) -> set[Pair]:
+    """What DataGram did before: the first three letters agree and the names are at least 86% alike."""
+    def norm(s: str) -> str:
+        s = re.sub(r"[^a-z0-9 ]+", " ", s.casefold())
+        s = re.sub(r"\b(inc|ltd|llc|corp|corporation|co|limited|plc|pvt|the|mr|mrs|ms|dr)\b", " ", s)
+        return re.sub(r"\s+", " ", s).strip()
+    blocks = defaultdict(list)
+    for rid, title, _ in records:
+        t = norm(title)
+        if len(t) >= 4:
+            blocks[t[:3]].append((rid, t))
+    return {(min(a, b), max(a, b)) for group in blocks.values() for (a, x), (b, y) in combinations(group, 2)
+            if difflib.SequenceMatcher(None, x, y).ratio() >= 0.86}
+
+
+def grade(found: set[Pair], truth: set[Pair]) -> dict:
+    hit = len(found & truth)
+    p, r = hit / len(found) if found else 0.0, hit / len(truth)
+    return {"suggested": len(found), "right": hit, "precision": round(p, 3), "recall": round(r, 3),
+            "f1": round(2 * p * r / (p + r), 3) if hit else 0.0}
+
+
+def main(argv: list[str] | None = None) -> list[dict]:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--public", type=Path)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    rows = []
+    for d in [trade("dev"), trade("test"), *(public(args.public) if args.public else [])]:
+        for method, run in (("titles only", lambda: titles_only(d.records)),
+                            ("evidence", lambda: {(m.a, m.b) for m in Matcher(d.records).matches()})):
+            start = time.perf_counter()
+            found = run()
+            rows.append({"set": d.name, "records": len(d.records), "true pairs": len(d.truth), "method": method,
+                         **grade(found, d.truth), "seconds": round(time.perf_counter() - start, 1)})
+    if args.json:
+        print(json.dumps(rows, indent=1))
+    else:
+        print("| " + " | ".join(rows[0]) + " |\n|" + "---|" * len(rows[0]))
+        for row in rows:
+            print("| " + " | ".join(str(v) for v in row.values()) + " |")
+    return rows
+
+
+if __name__ == "__main__":
+    main()

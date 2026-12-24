@@ -4,11 +4,77 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import re
 import warnings
+from collections import Counter
+from decimal import Decimal
 
+from ..profiling import is_null, marked_as, parse_date, parse_number, read_number
 from . import Extraction, ExtractionError, Table, check_zip_safety, unique_headers
 
 ENCODINGS = ("utf-8-sig", "utf-16", "cp1252", "latin-1")
+
+
+_MONEY = r"(?:rs\.?|inr|usd|eur|gbp|[₹$€£¥])"
+_TOTAL = re.compile(rf"(?:(?:grand|sub|net|overall)[\s-]*)?totals?\s*(?:\(?{_MONEY}\)?)?\s*:?", re.I)
+_CURRENCY = re.compile(_MONEY, re.I)
+
+
+def _numbers(row: dict, marks: dict[str, str | None]) -> dict[str, Decimal]:
+    return {c: n for c, v in row.items() if (n := read_number(v, marks.get(c))) is not None}
+
+
+def leave_out_totals(table: Table) -> Table:
+    """Take out rows that add up the ones above, or every amount would count twice. The table's notes say which.
+
+    Such a row starts with a word such as "Total", and the rest is numbers. Without the word, all its numbers have to be the
+    sums of at least two rows, and its empty first cell the only one. Above the last row, one number has to be the sum, as in a list a "Total" can be a value.
+    """
+    def start(row: dict) -> str:
+        return next((str(v).strip() for v in row.values() if not is_null(v)), "")
+
+    listed = [r for r in table.rows if not _TOTAL.fullmatch(start(r))]  # a total is often written without the Dr of the rows above
+    marks = {c: marked_as([r.get(c) for r in listed]) for c in table.columns}
+    near = {c: Decimal("0.0001" if m == "percent" else "0.01") for c, m in marks.items()}
+    group: Counter = Counter()  # since the last subtotal
+    whole: Counter = Counter()
+    kept: list[int] = []
+    left: list[tuple[int, bool]] = []
+    gaps = False  # a row above has an empty first cell too, so an empty one says nothing
+    for i, row in enumerate(table.rows):
+        numbers = _numbers(row, marks)
+        first = start(row)
+        named = bool(_TOTAL.fullmatch(first))
+        last = i == len(table.rows) - 1
+        if kept and (numbers or (named and last)) and (named or is_null(row.get(table.columns[0]))) and not any(
+                c not in numbers and not is_null(v) and not _CURRENCY.fullmatch(str(v).strip())
+                for c, v in row.items() if not (named and str(v).strip() == first)):
+            adds_up = [any(abs(n - sums[c]) <= near.get(c, Decimal("0.01")) for sums in (group, whole)) for c, n in numbers.items()]
+            if (named and (any(adds_up) or last)) or (
+                    not named and not gaps and len(kept) > 1 and all(adds_up) and any(numbers.values())):
+                left.append((i, any(adds_up) or not numbers))
+                group = Counter()
+                continue
+        kept.append(i)
+        gaps = gaps or is_null(row.get(table.columns[0]))
+        group.update(numbers)
+        whole.update(numbers)
+    if not left:
+        return table
+
+    def place(i: int) -> str:
+        where = table.locations[i]
+        if "page" in where:
+            return f"Row {where['row']} of a table on page {where['page']}"
+        return f"Row {where['row']}" if "row" in where else f"Line {where['line']}"
+
+    for i, right in left[:5]:
+        table.notes.append(f"{place(i)} holds totals and was left out, so that nothing is counted twice" + (
+            "" if right else ". Its numbers are not the sums of the rows above it, so check the file"))
+    if len(left) > 5:
+        table.notes.append(f"{len(left) - 5} more row(s) with totals were left out")
+    table.rows, table.locations = [table.rows[i] for i in kept], [table.locations[i] for i in kept]
+    return table
 
 
 def decode_text(data: bytes) -> tuple[str, str]:
@@ -35,19 +101,22 @@ def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
     except csv.Error:
         pass
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    rows_raw = []
+    numbered = []
+    start = 1  # the line a row starts on: a quoted value can run over several lines
     for i, row in enumerate(reader):
         if i > max_rows + 1:
             raise ExtractionError("RESOURCE_LIMIT", f"More than {max_rows} rows")
-        rows_raw.append(row)
-    rows_raw = [r for r in rows_raw if any(c.strip() for c in r)]
-    if not rows_raw:
+        if any(c.strip() for c in row):
+            numbered.append((start, row))
+        start = reader.line_num + 1
+    if not numbered:
         raise ExtractionError("EMPTY_FILE", "No rows found")
-    header = unique_headers(rows_raw[0])
+    h = _below_title([r for _, r in numbered], 0)
+    header = unique_headers(numbered[h][1])
     out = Extraction(metadata={"encoding": encoding, "delimiter": delimiter})
     rows, locs = [], []
     ragged = 0
-    for line_no, raw in enumerate(rows_raw[1:], start=2):
+    for line_no, raw in numbered[h + 1:]:
         if len(raw) != len(header):
             ragged += 1
         if len(raw) > len(header):
@@ -66,8 +135,28 @@ def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
         out.warnings.append(f"{ragged} row(s) had a different number of fields than the header")
     columns = header + (["_overflow"] if any("_overflow" in r for r in rows) else [])
     name = filename.rsplit(".", 1)[0]
-    out.tables.append(Table(name=name, part="", columns=columns, rows=rows, locations=locs))
+    notes = [f"{h} line(s) above the header were treated as titles"] if h else []
+    out.tables.append(leave_out_totals(Table(name=name, part="", columns=columns, rows=rows, locations=locs, notes=notes)))
     return out
+
+
+def _names(row) -> bool:
+    """Whether a row can be column names: words, and years such as 2024 beside them."""
+    cells = [c for c in row if not is_null(c)]
+    years = [c for c in cells if re.fullmatch(r"(19|20)\d\d", str(c).strip())]
+    return len(cells) > len(years) and all(
+        c in years or (isinstance(c, str) and parse_number(c) is None and not parse_date(c)) for c in cells)
+
+
+def _below_title(rows: list, start: int) -> int:
+    """The row with the column names, if ``start`` is only a title. A title such as "Period, Jan 2026" ends early."""
+    ends = [max((i for i, c in enumerate(row, start=1) if c is not None and str(c).strip()), default=0) for row in rows[:50]]
+    usual = Counter(ends).most_common(1)[0][0]
+    if ends[start] >= usual:
+        return start
+    # It is too short. It is a title if a full line of names follows, with values under it.
+    below = next((n for n in range(start + 1, len(ends[:15])) if ends[n] >= usual), len(rows))
+    return below if below + 1 < len(rows) and _names(rows[below]) and not _names(rows[below + 1]) else start
 
 
 def _cell(value):
@@ -83,8 +172,8 @@ def _cell(value):
 def _header_index(rows: list[tuple]) -> int:
     for i, row in enumerate(rows[:15]):
         filled = [c for c in row if c is not None and str(c).strip() != ""]
-        if len(filled) >= 2 and all(isinstance(c, str) for c in filled):
-            return i
+        if len(filled) >= 2 and (all(isinstance(c, str) for c in filled) or _names(row)):
+            return _below_title(rows, i)
     for i, row in enumerate(rows[:15]):
         if any(c is not None and str(c).strip() != "" for c in row):
             return i
@@ -109,19 +198,28 @@ def extract_xlsx(data: bytes, filename: str, max_rows: int) -> Extraction:
     for ws in values_wb.worksheets:
         if ws.sheet_state != "visible":
             out.warnings.append(f"Sheet {ws.title!r} is hidden; extracted anyway")
-        formulas = 0
+        formulas = empty = 0
         fws = formula_wb[ws.title]
-        for row in fws.iter_rows(values_only=True):
-            formulas += sum(1 for c in row if isinstance(c, str) and c.startswith("="))
+        for row, results in zip(fws.iter_rows(values_only=True), ws.iter_rows(values_only=True)):
+            for c, result in zip(row, results):
+                if isinstance(c, str) and c.startswith("="):
+                    formulas += 1
+                    empty += result is None
             if formulas > 100000:
                 break
-        merged = [str(r) for r in ws.merged_cells.ranges]
+        merged = len(ws.merged_cells.ranges)
+        spread = {}  # words of a merged cell stand for all its rows; a number does not, or it would count twice
+        for area in ws.merged_cells.ranges:
+            value = ws.cell(area.min_row, area.min_col).value
+            if area.max_row > area.min_row and area.max_row - area.min_row < max_rows and isinstance(
+                    value, str) and value.strip() and parse_number(value) is None:
+                spread.update({(n, area.min_col - 1): value for n in range(area.min_row + 1, area.max_row + 1)})
         numbered = []
         for excel_row, row in enumerate(ws.iter_rows(values_only=True), start=1):
             if excel_row > max_rows + 20:
                 raise ExtractionError("RESOURCE_LIMIT", f"Sheet {ws.title!r} has more than {max_rows} rows")
             if any(c is not None and str(c).strip() != "" for c in row):
-                numbered.append((excel_row, row))
+                numbered.append((excel_row, tuple(spread.get((excel_row, i), c) for i, c in enumerate(row)) if spread else row))
         if not numbered:
             continue
         h = _header_index([r for _, r in numbered])
@@ -134,10 +232,14 @@ def extract_xlsx(data: bytes, filename: str, max_rows: int) -> Extraction:
             notes.append(f"{h} line(s) above the header were treated as titles")
         if formulas:
             notes.append(f"{formulas} formula cell(s): cached values used, formulas not executed")
+        if empty:
+            notes.append(f"{empty} formula cell(s) have no saved result and were read as empty. Open the file in Excel or "
+                         "LibreOffice, save it, and load it again")
         if merged:
-            notes.append(f"{len(merged)} merged range(s): value kept in the top-left cell")
-        out.tables.append(Table(name=f"{stem} / {ws.title}" if len(values_wb.worksheets) > 1 else stem,
-                                part=ws.title, columns=header, rows=table_rows, locations=locs, notes=notes))
+            notes.append(f"{merged} merged range(s): words stand for every row of the range, numbers only for its first")
+        out.tables.append(leave_out_totals(Table(
+            name=f"{stem} / {ws.title}" if len(values_wb.worksheets) > 1 else stem, part=ws.title, columns=header,
+            rows=table_rows, locations=locs, notes=notes)))
     if not out.tables:
         raise ExtractionError("EMPTY_FILE", "The workbook has no data")
     return out
@@ -177,8 +279,9 @@ def extract_xls(data: bytes, filename: str, max_rows: int) -> Extraction:
         header = unique_headers(list(rows[h][1]))
         table_rows = [{header[i]: r[i] if i < len(r) else None for i in range(len(header))} for _, r in rows[h + 1:]]
         locs = [{"sheet": sheet.name, "row": n} for n, _ in rows[h + 1:]]
-        out.tables.append(Table(name=f"{stem} / {sheet.name}" if book.nsheets > 1 else stem, part=sheet.name,
-                                columns=header, rows=table_rows, locations=locs))
+        out.tables.append(leave_out_totals(Table(
+            name=f"{stem} / {sheet.name}" if book.nsheets > 1 else stem, part=sheet.name, columns=header,
+            rows=table_rows, locations=locs)))
     if not out.tables:
         raise ExtractionError("EMPTY_FILE", "The workbook has no data")
     return out

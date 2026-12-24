@@ -32,5 +32,5 @@ def build_runtime(settings: Settings, start_worker: bool = True) -> Runtime:
     store = build_store(settings)
     worker = None
     if start_worker and settings.worker_enabled:
-        worker = Worker(engine, store, settings.max_file_bytes, settings.max_rows_per_file)
+        worker = Worker(engine, store, settings.max_file_bytes, settings.max_rows_per_file, settings=settings)
     return Runtime(settings, engine, store, worker)

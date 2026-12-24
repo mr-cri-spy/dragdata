@@ -1,0 +1,230 @@
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { Plus, Sparkles, Trash2 } from "lucide-react";
+import { del, put, type NodeView } from "../api";
+import { PageHead } from "../components/Shell";
+import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
+import { show } from "../format";
+import { useOnEvents, useSession } from "../state";
+import { AutomationsPanel } from "../components/automations";
+import { Trend, dayName } from "../components/trend";
+import type { Interface } from "../components/interfaces";
+import type { ObjectType } from "./Ontology";
+
+interface Condition { property?: string | null; link_type_id?: string | null; op: string; value?: unknown; days_from_today?: number | null }
+interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; times?: string | null; group_by?: string | null; plus?: string[]; minus?: string[]; over?: string | null; percent?: boolean; severity: "low" | "medium" | "high" }
+interface Part { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }
+export interface Result { divided?: number | string | null; over?: Part; own?: number | string | null; parts?: (Part & { role: "plus" | "minus" })[]; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
+export interface Measure extends Definition { id: string; object_type: string | null; version: number; result: Result | null; problem: string | null }
+interface Suggestion { definition: Definition; object_type: string; why: string; result: Result }
+interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
+
+const LEFT_OUT: Record<string, string> = { no_value: "with no value", not_a_number: "not a number", referenced_only: "only mentioned by other records" };
+export const number = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
+export const amount = (v: unknown, percent?: boolean) => (percent && v !== null && Number.isFinite(Number(v)) ? `${(Number(v) * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : number(v));
+export const leftOut = (r: Pick<Part, "left_out">) => Object.entries(r.left_out).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? k}`).join(", ");
+const TONE = { low: "", medium: "warn", high: "bad" } as const;
+
+/** One bar for each group. With ``onPick`` a group can be chosen, to filter by it. */
+export function Bars({ groups, hidden, percent, onPick }: { groups: NonNullable<Result["groups"]>; hidden: number; percent?: boolean; onPick?: (group: string | null) => void }) {
+  const top = Math.max(...groups.map((g) => Math.abs(Number(g.value) || 0)), 0) || 1;
+  return (
+    <table className="data"><tbody>
+      {groups.slice(0, 8).map((g) => (
+        <tr key={String(g.group)}>
+          <td className="small" style={{ width: "35%" }}>{onPick ? <button type="button" className="btn sm ghost" title="Show only these" onClick={() => onPick(g.group)}>{g.group ?? "No value"}</button> : g.group ?? "No value"}</td>
+          <td><div aria-hidden style={{ height: 8, borderRadius: 4, background: "var(--accent)", width: `${Math.max(2, (Math.abs(Number(g.value) || 0) / top) * 100)}%` }} /></td>
+          <td className="num" style={{ width: "25%" }}>{amount(g.value, percent)}</td>
+        </tr>
+      ))}
+      {groups.length + hidden > 8 && <tr><td colSpan={3} className="xs muted">{groups.length + hidden - 8} more groups</td></tr>}
+    </tbody></table>
+  );
+}
+
+const fresh = (m: Measure) => `${m.version}:${m.result?.value}:${m.result?.objects_used}:${[m.result?.over, ...(m.result?.parts ?? [])].map((p) => p?.value).join()}`;
+const RANGES: [number, string][] = [[30, "30 days"], [90, "90 days"], [365, "1 year"]];
+
+/** How the value was worked out, with every part's own number. */
+const Parts = ({ r }: { r: Result }) => !r.over && !r.parts ? null : (
+  <p className="small muted" data-testid="parts">
+    {number(r.parts ? r.own : r.divided)}{r.parts?.map((p) => ` ${p.role === "minus" ? "−" : "+"} ${p.value === null ? "nothing" : number(p.value)} (${p.title})`)}
+    {r.over && `${r.parts ? ", all" : ""} divided by ${number(r.over.value)} (${r.over.title})`}
+  </p>
+);
+
+function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Measure; day: string | null; days: number; onClose: () => void }) {
+  const [day, setDay] = useState(first);
+  const state = useApi<Measure>(`/workspaces/${ws}/measures/${about.name}${day ? `?on=${day}` : ""}`, [ws, about.name, day]);
+  return (
+    <Modal title={about.title} onClose={onClose}>
+      <div className="stack">
+        <Trend ws={ws} name={about.name} title={about.title} days={days} fresh={fresh(about)} percent={about.percent} onPick={setDay} />
+        <Async state={state}>{(m) => m.result ? (
+          <div className="stack tight" data-testid="behind">
+            <div className="row wrap"><h3>{day ? `As known at the end of ${dayName(day)}` : "Now"}: {amount(m.result.value, m.percent)}</h3>{day && <button className="btn sm" onClick={() => setDay(null)}>Back to now</button>}</div>
+            <Parts r={m.result} />
+            {m.times && <p className="small muted">Each value is {m.property} × {m.times} of one object.</p>}
+            <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}</p>
+            <div style={{ maxHeight: 320, overflow: "auto" }}><table className="data"><tbody>
+              {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num">{number(o.value)}</td>}</tr>)}
+            </tbody></table></div>
+          </div>
+        ) : <p className="small">{m.problem}.</p>}</Async>
+      </div>
+    </Modal>
+  );
+}
+
+const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"]];
+const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["count_distinct", "Different values of"]];
+interface Row { subject: string; op: string; value: string; today: boolean }
+
+type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[]; links?: { name: string }[] };
+
+function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; types: About[]; links: LinkType[]; metrics: Measure[]; onDone: () => void; onClose: () => void }) {
+  const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", property: "", times: "", groupBy: "", over: "", percent: true, severity: "medium" });
+  const [rows, setRows] = useState<Row[]>([]);
+  const [terms, setTerms] = useState<{ role: "plus" | "minus"; name: string }[]>([]);
+  const { run, busy } = useAction();
+  const type = types.find((t) => t.id === f.typeId);
+  const props = type?.properties ?? [];
+  const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? "object";
+  const touching = type?.links?.map((l) => ({ id: l.name, label: l.name })) ?? links.filter((l) => l.status !== "rejected" && (l.source_type_id === f.typeId || l.target_type_id === f.typeId))
+    .map((l) => ({ id: l.id, label: `${nameOf(l.source_type_id === f.typeId ? l.target_type_id : l.source_type_id)} (${l.name})` }));
+  const change = (i: number, c: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...c } : r)));
+  const filled = rows.filter((r) => r.subject);
+  const isRule = f.kind === "rule";
+  const multiplies = ["sum", "avg", "min", "max"].includes(f.aggregate);
+  const bases = metrics.filter((m) => !m.over && !m.problem && (!f.groupBy || m.object_type_id === f.typeId));
+  const name = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 60);
+  const ready = name.length >= 2 && f.title.length >= 3 && f.typeId && (isRule ? filled.length > 0 : f.aggregate === "count" || f.property);
+  const save = () => run(() => put(`/workspaces/${ws}/measures`, {
+    kind: f.kind, name, title: f.title, object_type_id: f.typeId, severity: f.severity,
+    ...(isRule ? {} : { aggregate: f.aggregate, property: f.aggregate === "count" ? null : f.property, times: multiplies ? f.times || null : null, group_by: f.groupBy || null, plus: terms.filter((t) => t.name && t.role === "plus").map((t) => t.name), minus: terms.filter((t) => t.name && t.role === "minus").map((t) => t.name), over: f.over || null, percent: !!f.over && f.percent }),
+    conditions: filled.map((r) => ({
+      ...(r.subject.startsWith("link:") ? { link_type_id: r.subject.slice(5) } : { property: r.subject }), op: r.op,
+      ...(r.op.startsWith("is_") ? {} : r.today ? { days_from_today: Number(r.value) || 0 } : { value: r.value }),
+    })),
+  }), "Saved").then((r) => { if (r) { onDone(); onClose(); } });
+  return (
+    <Modal title="New metric or rule" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !ready} onClick={save}>Save</button></>}>
+      <Field label="What do you want?"><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as "metric" | "rule" })}><option value="metric">A number to watch</option><option value="rule">A list of things that need attention</option></select></Field>
+      <Field label="Title"><input className="input" placeholder={isRule ? "Overdue invoices" : "Total open amount"} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
+      <Field label="About which objects?"><select className="input" value={f.typeId} onChange={(e) => { setF({ ...f, typeId: e.target.value, property: "", times: "", groupBy: "", over: "" }); setRows([]); setTerms([]); }}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+      {!isRule && <div className="row wrap">
+        <Field label="Calculation"><select className="input" value={f.aggregate} onChange={(e) => setF({ ...f, aggregate: e.target.value })}>{AGG.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+        {f.aggregate !== "count" && <Field label="Of this property"><select className="input" value={f.property} onChange={(e) => setF({ ...f, property: e.target.value })}><option value="">Choose…</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>}
+        {multiplies && <Field label="Times (optional)"><select className="input" value={f.times} onChange={(e) => setF({ ...f, times: e.target.value })}><option value="">Nothing</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>}
+        <Field label="Split by (optional)"><select className="input" value={f.groupBy} onChange={(e) => { setF({ ...f, groupBy: e.target.value, over: "" }); setTerms([]); }}><option value="">Do not split</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>
+      </div>}
+      {!isRule && bases.length > 0 && <div className="field stack tight"><span>Add or take away other metrics (optional)</span>
+        {terms.map((t, i) => (
+          <div key={i} className="row wrap">
+            <select className="input" style={{ width: 120 }} aria-label="Add or take away" value={t.role} onChange={(e) => setTerms(terms.map((x, j) => (j === i ? { ...x, role: e.target.value as "plus" | "minus" } : x)))}><option value="plus">Add</option><option value="minus">Take away</option></select>
+            <select className="input" style={{ width: 220 }} aria-label="Metric" value={t.name} onChange={(e) => setTerms(terms.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}><option value="">Choose…</option>{bases.filter((m) => m.name === t.name || !terms.some((x) => x.name === m.name)).map((m) => <option key={m.name} value={m.name}>{m.title}</option>)}</select>
+            <button type="button" className="btn sm ghost icon" aria-label="Remove this metric" onClick={() => setTerms(terms.filter((_, j) => j !== i))}><Trash2 size={13} /></button>
+          </div>
+        ))}
+        {terms.length < Math.min(5, bases.length) && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setTerms([...terms, { role: "minus", name: "" }])}><Plus size={13} /> Add a metric</button>}
+      </div>}
+      {!isRule && bases.length > 0 && <div className="row wrap">
+        <Field label={terms.length ? "Then divide by a metric (optional)" : "Divide by another metric (optional)"}><select className="input" value={f.over} onChange={(e) => setF({ ...f, over: e.target.value })}><option value="">Do not divide</option>{bases.map((m) => <option key={m.name} value={m.name}>{m.title}</option>)}</select></Field>
+        {f.over && <label className="check small"><input type="checkbox" checked={f.percent} onChange={(e) => setF({ ...f, percent: e.target.checked })} /> Show as a percentage</label>}
+      </div>}
+      {isRule && <Field label="How serious is it?"><select className="input" value={f.severity} onChange={(e) => setF({ ...f, severity: e.target.value })}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></Field>}
+      <div className="field stack tight"><span>{isRule ? "When all of these are true" : "Only include objects where (optional)"}</span>
+        {rows.map((r, i) => (
+          <div key={i} className="row wrap">
+            <select className="input" style={{ width: 170 }} aria-label="Condition on" value={r.subject} onChange={(e) => change(i, { subject: e.target.value, ...(e.target.value.startsWith("link:") ? { op: "is_empty", today: false } : {}) })}>
+              <option value="">Choose…</option>
+              <optgroup label="Property">{props.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</optgroup>
+              {touching.length > 0 && <optgroup label="Number of links">{touching.map((l) => <option key={l.id} value={`link:${l.id}`}>{l.label}</option>)}</optgroup>}
+            </select>
+            <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => change(i, { op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{r.subject.startsWith("link:") && v === "is_empty" ? "is none" : r.subject.startsWith("link:") && v === "is_set" ? "is one or more" : l}</option>)}</select>
+            {!r.op.startsWith("is_") && <>
+              <input className="input" style={{ width: 90 }} aria-label={r.today ? "Days from today" : "Value"} inputMode={r.today ? "numeric" : undefined} value={r.value} onChange={(e) => change(i, { value: e.target.value })} />
+              {!r.subject.startsWith("link:") && <label className="check xs"><input type="checkbox" checked={r.today} onChange={(e) => change(i, { today: e.target.checked, value: e.target.checked ? "0" : "" })} /> days from today</label>}
+            </>}
+            <button type="button" className="btn sm ghost icon" aria-label="Remove this condition" onClick={() => setRows(rows.filter((_, j) => j !== i))}><Trash2 size={13} /></button>
+          </div>
+        ))}
+        <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setRows([...rows, { subject: "", op: "eq", value: "", today: false }])}><Plus size={13} /> Add a condition</button>
+      </div>
+    </Modal>
+  );
+}
+
+export function Measures() {
+  const { ws = "" } = useParams();
+  const { workspaces } = useSession();
+  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer";
+  const canEdit = role !== "viewer";
+  const state = useApi<{ items: Measure[] }>(`/workspaces/${ws}/measures`, [ws]);
+  const ideas = useApi<{ items: Suggestion[] }>(canEdit ? `/workspaces/${ws}/measures/suggestions` : null, [ws, canEdit]);
+  const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[] }>(`/workspaces/${ws}/ontology`, [ws]);
+  const [defining, setDefining] = useState(false);
+  const [behind, setBehind] = useState<{ m: Measure; day: string | null } | null>(null);
+  const [days, setDays] = useState(30);
+  const { run, busy } = useAction();
+  const reload = () => { state.reload(); ideas.reload(); onto.reload(); };
+  useOnEvents(reload, 3000);
+  const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
+  const about: About[] = [...types.map((t) => ({ ...t, properties: [...t.properties, ...t.formulas.filter((f) => !f.problem)] })), ...(onto.data?.interfaces ?? []).filter((i) => !i.problem)];
+  const remove = (m: Measure) => canEdit && <button className="btn sm ghost icon" aria-label={`Delete ${m.title}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/measures/${m.name}`), "Deleted").then((r) => { if (r) reload(); })}><Trash2 size={13} /></button>;
+  return (
+    <>
+      <PageHead title="Metrics and rules" sub="Numbers to watch and lists that need attention. Each one leads back to its objects, and from there to the source rows. People, the ask box and AI agents all get the same number."
+        actions={canEdit && types.length > 0 && <button className="btn primary" onClick={() => setDefining(true)}><Plus /> New metric or rule</button>} />
+      <Async state={state}>{(d) => {
+        const metrics = d.items.filter((m) => m.kind === "metric"), rules = d.items.filter((m) => m.kind === "rule");
+        return (
+          <div className="stack loose">
+            {d.items.length === 0 && <div className="panel"><Empty title="No metrics or rules yet"><p>{types.length ? "Pick one of the ideas below, or define your own." : "Upload files first. DataGram then suggests metrics from your columns."}</p></Empty></div>}
+            {d.items.length > 0 && <label className="row small"><span>Show the past</span><select className="input" style={{ width: 120 }} value={days} onChange={(e) => setDays(Number(e.target.value))}>{RANGES.map(([n, l]) => <option key={n} value={n}>{l}</option>)}</select></label>}
+            {metrics.length > 0 && <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
+              {metrics.map((m) => (
+                <section key={m.id} className="panel" aria-label={m.title} data-testid="metric">
+                  <div className="panel-head"><h3>{m.title}</h3>{remove(m)}</div>
+                  <div className="panel-body stack tight">
+                    {m.result ? <>
+                      <div style={{ fontSize: 28, fontWeight: 600 }}>{amount(m.result.value, m.percent)}</div>
+                      <Parts r={m.result} />
+                      {m.times && <p className="small muted">Each value is {m.property} × {m.times}</p>}
+                      <Trend ws={ws} name={m.name} title={m.title} days={days} fresh={fresh(m)} percent={m.percent} onPick={(day) => setBehind({ m, day })} />
+                      <div className="row wrap small"><button className="btn sm" onClick={() => setBehind({ m, day: null })}>From {m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}</button><TypeChip name={m.object_type} /></div>
+                      {[...(m.result.parts ?? []), ...(m.result.over ? [m.result.over] : [])].filter(leftOut).map((p) => <p key={p.name} className="xs muted">Left out of {p.title}: {leftOut(p)}</p>)}
+                      {leftOut(m.result) && <p className="xs muted">Left out: {leftOut(m.result)}</p>}
+                      {m.result.warning && <p className="small" style={{ color: "var(--warn)" }}>{m.result.warning}.</p>}
+                      {m.result.groups && m.result.groups.length > 0 && <Bars groups={m.result.groups} hidden={m.result.groups_hidden ?? 0} percent={m.percent} />}
+                    </> : <p className="small" style={{ color: "var(--warn)" }}>{m.problem}.</p>}
+                  </div>
+                </section>
+              ))}
+            </div>}
+            {rules.length > 0 && <div className="panel"><div className="panel-head"><h2>Rules</h2></div>
+              <div className="table-wrap"><table className="data" data-testid="rules">
+                <thead><tr><th>Rule</th><th>About</th><th>Seriousness</th><th>Needs attention</th><th /></tr></thead>
+                <tbody>{rules.map((m) => (
+                  <tr key={m.id}><td style={{ fontWeight: 500 }}>{m.title}</td><td><TypeChip name={m.object_type} /></td><td><Badge tone={TONE[m.severity]}>{m.severity}</Badge></td>
+                    <td>{m.result ? (m.result.value ? <button className="btn sm" onClick={() => setBehind({ m, day: null })}>{number(m.result.value)} to look at</button> : <span className="row"><Badge tone="ok">None</Badge><button className="btn sm ghost" aria-label={`See the past of ${m.title}`} onClick={() => setBehind({ m, day: null })}>See the past</button></span>) : <span className="small">{m.problem}.</span>}</td>
+                    <td>{remove(m)}</td></tr>
+                ))}</tbody>
+              </table></div></div>}
+            {role === "owner" && <AutomationsPanel ws={ws} rules={rules} interfaces={onto.data?.interfaces ?? []} />}
+            {ideas.data && ideas.data.items.length > 0 && <div className="panel">
+              <div className="panel-head"><div><h2 className="row"><Sparkles size={15} aria-hidden /> Ideas from your data</h2><p className="small muted">Worked out from your columns and links. No AI model is called and nothing is saved until you add it.</p></div></div>
+              <div className="table-wrap"><table className="data" data-testid="ideas"><thead><tr><th>Idea</th><th>Today</th><th>Why</th><th /></tr></thead><tbody>
+                {ideas.data.items.map((s) => (
+                  <tr key={s.definition.name}><td style={{ fontWeight: 500 }}>{s.definition.title}</td><td>{s.definition.group_by ? `${s.result.groups?.length ?? 0} groups` : number(s.result.value)}</td><td className="small muted">{s.why}</td>
+                    <td><button className="btn sm" aria-label={`Add ${s.definition.title}`} disabled={busy} onClick={() => run(() => put(`/workspaces/${ws}/measures`, s.definition), "Added").then((r) => { if (r) reload(); })}><Plus size={13} /> Add</button></td></tr>
+                ))}
+              </tbody></table></div></div>}
+          </div>
+        );
+      }}</Async>
+      {defining && <Define ws={ws} types={about} links={onto.data?.link_types ?? []} metrics={(state.data?.items ?? []).filter((m) => m.kind === "metric")} onDone={reload} onClose={() => setDefining(false)} />}
+      {behind && <Behind ws={ws} m={behind.m} day={behind.day} days={days} onClose={() => setBehind(null)} />}
+    </>
+  );
+}

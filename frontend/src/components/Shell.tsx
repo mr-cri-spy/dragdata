@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
-  Activity, Boxes, CircleCheckBig, Database, GitBranch, Inbox, LayoutDashboard, Menu, Moon, Network,
-  PlugZap, Search, Settings2, ShieldCheck, Sun, UploadCloud,
+  Activity, Boxes, ChartColumn, CircleCheckBig, Database, GitBranch, Inbox, LayoutDashboard, LayoutGrid, Menu, Moon, Network,
+  PlugZap, Search, Settings2, ShieldCheck, Sun, UploadCloud, Wallet,
 } from "lucide-react";
 import { get } from "../api";
 import { useEvents, useOnEvents, useSession, LAST_WS_KEY } from "../state";
@@ -103,14 +103,20 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
         <div className="nav-group">
           {link("overview", <LayoutDashboard />, "Overview")}
+          {link("dashboards", <LayoutGrid />, "Dashboards")}
           {link("uploads", <UploadCloud />, "Uploads", counts && counts.active_jobs > 0 ? <span className="nav-count">{counts.active_jobs} running</span> : null)}
           {link("datasets", <Database />, "Datasets")}
           {link("quality", <CircleCheckBig />, "Data quality")}
         </div>
         <div className="nav-group">
+          <div className="nav-heading">Solutions</div>
+          {link("cashflow", <Wallet />, "CashFlow Intelligence")}
+        </div>
+        <div className="nav-group">
           <div className="nav-heading">Knowledge</div>
           {link("ontology", <Boxes />, "Ontology")}
           {link("graph", <Network />, "Graph")}
+          {link("measures", <ChartColumn />, "Metrics and rules")}
           {link("search", <Search />, "Search and ask")}
           {link("reviews", <Inbox />, "Review queue", counts && counts.pending_reviews > 0 ? <span className="nav-count alert">{counts.pending_reviews}</span> : null)}
           {link("lineage", <GitBranch />, "Lineage")}

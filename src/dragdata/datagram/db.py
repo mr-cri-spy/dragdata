@@ -11,12 +11,17 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 15
 metadata = sa.MetaData()
 
 
 def now() -> datetime:
     return datetime.now(UTC)
+
+
+def aware(t: datetime) -> datetime:
+    """UTC with a time zone. SQLite returns naive datetimes; they are always UTC here."""
+    return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
 
 
 def new_id(prefix: str) -> str:
@@ -218,6 +223,13 @@ objects = sa.Table(
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "object_type_id", "key_value", name="uq_object_identity"))
 
+# When an object that was only referred to first got a row of its own. Objects that always had one are not listed.
+object_described = sa.Table(
+    "graph_object_described", metadata, _id(),
+    sa.Column("object_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    _ts("since"))
+
 object_versions = sa.Table(
     "graph_object_versions", metadata, _id(), _ws(),
     sa.Column("object_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"),
@@ -303,6 +315,338 @@ merges = sa.Table(
     sa.Column("review_task_id", sa.String(40)),
     _ts("created_at"), _ts("undone_at", True))
 
+action_types = sa.Table(
+    "action_types", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("title", sa.String(120), nullable=False),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("status", sa.String(20), nullable=False, default="active"),  # active | retired
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_action_type_name"))
+
+action_runs = sa.Table(
+    "action_runs", metadata, _id(), _ws(),
+    sa.Column("action_type_id", sa.String(40), sa.ForeignKey("action_types.id", ondelete="SET NULL")),
+    sa.Column("action_name", sa.String(60), nullable=False),
+    sa.Column("action_version", sa.Integer, nullable=False),
+    sa.Column("object_id", sa.String(40), index=True),
+    sa.Column("parameters", sa.JSON, nullable=False, default=dict),
+    sa.Column("status", sa.String(20), nullable=False),  # waiting | applied | rejected | undone | withdrawn
+    sa.Column("submitted_by", sa.String(320), nullable=False),
+    sa.Column("submitted_by_id", sa.String(40)),
+    sa.Column("via", sa.String(20), nullable=False),  # app | agent | rule
+    sa.Column("decided_by", sa.String(40)),
+    sa.Column("review_task_id", sa.String(40)),
+    sa.Column("effects", sa.JSON, nullable=False, default=list),
+    sa.Column("note", sa.Text, nullable=False, default=""),
+    sa.Column("idempotency_key", sa.String(120)),
+    _ts("created_at"), _ts("decided_at", True), _ts("undone_at", True),
+    sa.UniqueConstraint("workspace_id", "idempotency_key", name="uq_action_run_key"))
+
+measures = sa.Table(
+    "measures", metadata, _id(), _ws(),
+    sa.Column("kind", sa.String(20), nullable=False),  # metric | rule
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("title", sa.String(120), nullable=False),
+    sa.Column("object_type_id", sa.String(40), nullable=False),  # an object type or an interface
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_measure_name"))
+
+# The metrics and rules a limited member gets, worked out over the objects they see.
+member_measures = sa.Table(
+    "member_measures", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("measure_id", sa.String(40), sa.ForeignKey("measures.id", ondelete="CASCADE"), primary_key=True))
+
+# A rule that asks for an action on each object that starts to match it.
+automations = sa.Table(
+    "automations", metadata, _id(), _ws(),
+    sa.Column("measure_id", sa.String(40), nullable=False),  # the rule; it may be deleted later
+    sa.Column("action_type_id", sa.String(40), sa.ForeignKey("action_types.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("parameters", sa.JSON, nullable=False, default=dict),
+    sa.Column("active", sa.Boolean, nullable=False, default=True),
+    _ts("next_check_at"), _ts("checked_at", True),
+    _ts("lease_expires_at", True),  # set while a worker is checking it
+    sa.Column("result", sa.JSON),  # what the last check found
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"),
+    sa.UniqueConstraint("measure_id", "action_type_id", name="uq_automation_pair"),
+    sa.Index("ix_automation_due", "next_check_at"))
+
+automation_matches = sa.Table(
+    "automation_matches", metadata,
+    sa.Column("automation_id", sa.String(40), sa.ForeignKey("automations.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("object_id", sa.String(40), primary_key=True),
+    sa.Column("run_id", sa.String(40)),  # null when the action refused this object
+    sa.Column("tried", sa.String(40), nullable=False),  # object version and action version at that time
+    sa.Column("problem", sa.Text),
+    _ts("created_at"))
+
+interfaces = sa.Table(
+    "ontology_interfaces", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("version", sa.Integer, nullable=False, default=1),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_interface_name"))
+
+webhooks = sa.Table(
+    "webhooks", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("url", sa.String(1000), nullable=False),
+    sa.Column("events", sa.JSON, nullable=False, default=list),
+    sa.Column("ciphertext", sa.Text, nullable=False),  # signing secret, encrypted
+    sa.Column("active", sa.Boolean, nullable=False, default=True),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"))
+
+agent_tokens = sa.Table(
+    "agent_tokens", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("token_hash", sa.String(64), nullable=False, unique=True),  # SHA-256; the token is never stored
+    sa.Column("hint", sa.String(8), nullable=False),
+    sa.Column("scopes", sa.JSON, nullable=False, default=list),  # read | propose
+    sa.Column("created_by", sa.String(40), nullable=False),
+    _ts("created_at"), _ts("expires_at"), _ts("revoked_at", nullable=True), _ts("last_used_at", nullable=True),
+    sa.Column("calls", sa.Integer, nullable=False, default=0))
+
+# An agent that signs in gets a row in agent_tokens, the grant, and short-lived tokens here that lead to it.
+oauth_codes = sa.Table(
+    "oauth_codes", metadata, _id(), _ws(),
+    sa.Column("code_hash", sa.String(64), nullable=False, unique=True),
+    sa.Column("user_id", sa.String(40), nullable=False),
+    sa.Column("client_id", sa.String(500), nullable=False),
+    sa.Column("client_name", sa.String(120), nullable=False),
+    sa.Column("redirect_uri", sa.String(1000), nullable=False),
+    sa.Column("code_challenge", sa.String(64), nullable=False),
+    sa.Column("scopes", sa.JSON, nullable=False),
+    sa.Column("grant_days", sa.Integer, nullable=False),
+    sa.Column("grant_id", sa.String(40)),
+    _ts("created_at"), _ts("expires_at"), _ts("used_at", nullable=True))
+
+oauth_tokens = sa.Table(
+    "oauth_tokens", metadata, _id(), _ws(),
+    sa.Column("grant_id", sa.String(40), sa.ForeignKey("agent_tokens.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("kind", sa.String(10), nullable=False),  # access | refresh
+    sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
+    sa.Column("client_id", sa.String(500), nullable=False),
+    _ts("created_at"), _ts("expires_at"), _ts("used_at", nullable=True))
+
+property_visibility = sa.Table(
+    "property_visibility", metadata, _id(), _ws(),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False),
+    sa.Column("property", sa.String(120), nullable=False),
+    sa.Column("visible_to", sa.String(10), nullable=False),  # editor | owner: the lowest role that sees the values
+    _ts("created_at"),
+    sa.UniqueConstraint("object_type_id", "property", name="uq_property_visibility"))
+
+# A security label, such as "Payroll". See labels.py.
+labels = sa.Table(
+    "security_labels", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("kinds", sa.JSON, nullable=False),  # kinds of content it covers by itself, also in files that come later
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_security_label_name"))
+
+label_properties = sa.Table(
+    "security_label_properties", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("property", sa.String(120), primary_key=True))
+
+label_people = sa.Table(
+    "security_label_people", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
+
+# Labels that a rule of the company directory gave, so that it takes back those and not what an owner gave by hand.
+directory_labels = sa.Table(
+    "directory_labels", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
+
+# Someone who signs in with a company account. See directory.py.
+directory_accounts = sa.Table(
+    "directory_accounts", metadata, _id(),
+    sa.Column("issuer", sa.String(300), nullable=False),
+    sa.Column("subject", sa.String(300), nullable=False),  # the directory's own id, which never changes hands
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("groups", sa.JSON, nullable=False),  # at their last sign-in
+    _ts("created_at"), _ts("last_at"),
+    sa.UniqueConstraint("issuer", "subject", name="uq_directory_account"))
+
+directory_rules = sa.Table(
+    "directory_rules", metadata, _id(), _ws(),
+    sa.Column("position", sa.Integer, nullable=False),
+    sa.Column("directory_group", sa.String(200), nullable=False),
+    sa.Column("note", sa.String(200), nullable=False),
+    sa.Column("role", sa.String(20), nullable=False),  # viewer | editor
+    sa.Column("group_id", sa.String(40), sa.ForeignKey("member_groups.id")),  # a group with a rule cannot be deleted
+    sa.Column("labels", sa.JSON, nullable=False),
+    _ts("created_at"))
+
+# Members who are here because of a rule, not because an owner added them.
+directory_members = sa.Table(
+    "directory_members", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
+
+# A property worked out from others when it is read. See formulas.py.
+calculated_properties = sa.Table(
+    "calculated_properties", metadata, _id(), _ws(),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("formula", sa.Text, nullable=False),
+    sa.Column("description", sa.String(300), nullable=False),
+    sa.Column("created_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("object_type_id", "name", name="uq_calculated_property"))
+
+dashboards = sa.Table(
+    "dashboards", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),  # tiles and filters; never a number
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("created_by", sa.String(40)), sa.Column("updated_by", sa.String(40)),
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_dashboard_name"))
+
+member_limits = sa.Table(
+    "member_limits", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("sees", sa.JSON, nullable=False),  # [{object_type_id, property or null, values}]; empty shows nothing
+    _ts("created_at"))
+
+# Several members with one limit. ``sees`` is written to member_limits for each of them.
+member_groups = sa.Table(
+    "member_groups", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("sees", sa.JSON, nullable=False),
+    sa.Column("measures", sa.JSON, nullable=False),  # ids; one may have been deleted since
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_member_group_name"))
+
+group_members = sa.Table(
+    "group_members", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("group_id", sa.String(40), sa.ForeignKey("member_groups.id", ondelete="CASCADE"), nullable=False, index=True))
+
+link_limits = sa.Table(
+    "ontology_link_limits", metadata, _id(), _ws(),
+    sa.Column("link_type_id", sa.String(40), sa.ForeignKey("ontology_link_types.id", ondelete="CASCADE"),
+              nullable=False, unique=True),
+    sa.Column("one_target", sa.Boolean, nullable=False),  # each source has at most one target
+    sa.Column("one_source", sa.Boolean, nullable=False),
+    _ts("created_at"))
+
+webhook_deliveries = sa.Table(
+    "webhook_deliveries", metadata, _id(), _ws(),
+    sa.Column("webhook_id", sa.String(40), sa.ForeignKey("webhooks.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("event", sa.String(40), nullable=False),
+    sa.Column("payload", sa.JSON, nullable=False),
+    sa.Column("status", sa.String(20), nullable=False),  # pending | delivered | failed
+    sa.Column("attempts", sa.Integer, nullable=False, default=0),
+    sa.Column("last_status", sa.Integer),
+    sa.Column("last_error", sa.Text, nullable=False, default=""),
+    _ts("next_attempt_at"), _ts("created_at"), _ts("delivered_at", True),
+    sa.Index("ix_webhook_due", "status", "next_attempt_at"))
+
+data_sources = sa.Table(
+    "data_sources", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("config", sa.JSON, nullable=False),
+    sa.Column("ciphertext", sa.Text, nullable=False),  # password or token, encrypted
+    sa.Column("every", sa.String(10)),  # hour | day | week, or null for by hand only
+    _ts("next_run_at", True),
+    sa.Column("accept_changes", sa.Boolean, nullable=False, default=False),  # an owner said to load a held pull
+    sa.Column("failures", sa.Integer, nullable=False, default=0),
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
+    _ts("created_at"),
+    sa.Index("ix_source_due", "next_run_at"))
+
+# From when to when a row of a history file is true. Only rows of tables that say so are here.
+value_periods = sa.Table(
+    "value_periods", metadata,
+    sa.Column("record_id", sa.String(40), sa.ForeignKey("extracted_records.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("file_id", sa.String(40), nullable=False, index=True),
+    sa.Column("object_id", sa.String(40), nullable=False, index=True),  # as loaded; a later merge does not change it
+    sa.Column("valid_from", sa.String(10)),
+    sa.Column("valid_to", sa.String(10)),  # the last day it is true
+    sa.Column("due", sa.String(10), index=True))  # the next day it starts or ends
+
+# While a value, or every value of a file, did not count. Without ``until`` it still does not.
+knowledge_gaps = sa.Table(
+    "knowledge_gaps", metadata, _id(), _ws(),
+    sa.Column("assertion_id", sa.String(40), sa.ForeignKey("source_assertions.id", ondelete="CASCADE"), index=True),
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"), index=True),
+    _ts("since"), _ts("until", True),
+    sa.Column("lost", sa.Boolean, nullable=False, default=False))  # what it said then was overwritten
+
+link_states = sa.Table(  # what a link was until it changed; see link_history.py
+    "link_states", metadata, _id(), _ws(),
+    sa.Column("link_id", sa.String(40), nullable=False, index=True),  # the link itself may be gone
+    sa.Column("link_type_id", sa.String(40), nullable=False),
+    sa.Column("source_id", sa.String(40), nullable=False, index=True),
+    sa.Column("target_id", sa.String(40), nullable=False, index=True),
+    sa.Column("status", sa.String(20), nullable=False),
+    sa.Column("evidence", sa.JSON, nullable=False, default=list),
+    sa.Column("first", sa.Integer),  # set when its evidence is the first so many items of the state after it
+    _ts("made"), _ts("since"), _ts("until"))  # when the link was made, and from when until when it was like this
+
+source_runs = sa.Table(
+    "source_runs", metadata, _id(), _ws(),
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("status", sa.String(20), nullable=False),  # loaded | unchanged | held | failed
+    sa.Column("message", sa.Text, nullable=False, default=""),
+    sa.Column("rows", sa.Integer),
+    sa.Column("columns", sa.JSON, nullable=False, default=list),
+    sa.Column("file_id", sa.String(40)),
+    _ts("started_at"), _ts("finished_at"))
+
+# How the rows of a source are read: its cleaning steps, and where the last pull stopped when only changes are read.
+source_readings = sa.Table(
+    "source_readings", metadata,
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("version", sa.String(40), nullable=False),  # new when an owner changes it, so a running pull cannot mark it as read
+    sa.Column("reading", sa.JSON, nullable=False),
+    sa.Column("kinds", sa.JSON, nullable=False),  # column -> how its cells are read, settled when it was saved
+    sa.Column("mark", sa.String(60)),  # rows changed before this were read; null: read everything
+    sa.Column("columns", sa.JSON, nullable=False, default=list),  # of the source, before cleaning
+    sa.Column("left_out", sa.Text, nullable=False, default=""),  # which rows of the source are not in the file, as short hashes
+    sa.Column("file_id", sa.String(40)),
+    _ts("whole_at", True))  # null: no pull has used it yet
+
+# What the rows of a source are to CashFlow. Each pull then replaces the records of the one before it.
+cashflow_feeds = sa.Table(
+    "cashflow_feeds", metadata,
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("record_type", sa.String(30), nullable=False),
+    sa.Column("mapping", sa.JSON, nullable=False),  # CashFlow field -> column of the source
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
+    _ts("created_at"))
+
+# The last day the CashFlow checks ran because a day passed.
+cashflow_days = sa.Table(
+    "cashflow_days", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("checked_on", sa.String(10), nullable=False))
+
 audit_events = sa.Table(
     "audit_events", metadata,
     sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
@@ -313,8 +657,64 @@ audit_events = sa.Table(
     sa.Column("detail", sa.JSON, nullable=False, default=dict),
     _ts("created_at"))
 
+
+cashflow_records = sa.Table(
+    "cashflow_records", metadata, _id(), _ws(),
+    sa.Column("record_type", sa.String(30), nullable=False),
+    sa.Column("external_id", sa.String(120), nullable=False),
+    sa.Column("source_file", sa.String(300), nullable=False),
+    sa.Column("origin", sa.String(20), nullable=False, default="imported"),
+    sa.Column("attributes", sa.JSON, nullable=False, default=dict),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "record_type", "external_id", name="uq_cashflow_record_identity"))
+
+cashflow_exceptions = sa.Table(
+    "cashflow_exceptions", metadata, _id(), _ws(),
+    sa.Column("fingerprint", sa.String(64), nullable=False),
+    sa.Column("kind", sa.String(50), nullable=False, index=True),
+    sa.Column("title", sa.String(300), nullable=False),
+    sa.Column("customer", sa.String(200), nullable=False, default=""),
+    sa.Column("reference", sa.String(120), nullable=False, default=""),
+    sa.Column("order_ref", sa.String(120), nullable=False, default=""),
+    sa.Column("exposure", sa.Float, nullable=False, default=0),
+    sa.Column("age_days", sa.Integer, nullable=False, default=0),
+    sa.Column("priority_score", sa.Integer, nullable=False, default=0),
+    sa.Column("priority", sa.String(12), nullable=False, default="low"),
+    sa.Column("score_factors", sa.JSON, nullable=False, default=dict),
+    sa.Column("evidence", sa.JSON, nullable=False, default=list),
+    sa.Column("explanation", sa.Text, nullable=False, default=""),
+    sa.Column("recommendation", sa.Text, nullable=False, default=""),
+    sa.Column("status", sa.String(20), nullable=False, default="open", index=True),
+    sa.Column("resolved_by", sa.String(40), sa.ForeignKey("users.id")),
+    _ts("created_at"), _ts("updated_at"), _ts("resolved_at", True),
+    sa.UniqueConstraint("workspace_id", "fingerprint", name="uq_cashflow_exception_fingerprint"))
+
+cashflow_events = sa.Table(
+    "cashflow_events", metadata, _id(), _ws(),
+    sa.Column("exception_id", sa.String(40), sa.ForeignKey("cashflow_exceptions.id", ondelete="CASCADE"),
+              nullable=False, index=True),
+    sa.Column("actor_id", sa.String(40), sa.ForeignKey("users.id")),
+    sa.Column("action", sa.String(40), nullable=False),
+    sa.Column("note", sa.Text, nullable=False, default=""),
+    sa.Column("detail", sa.JSON, nullable=False, default=dict),
+    _ts("created_at"))
+
+cashflow_checks = sa.Table(
+    "cashflow_checks", metadata, _id(), _ws(),
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("created_by", sa.String(40), sa.ForeignKey("users.id")),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "version", name="uq_cashflow_checks_version"))
+
+sa.Index("ix_cashflow_priority", cashflow_exceptions.c.workspace_id, cashflow_exceptions.c.status,
+         cashflow_exceptions.c.priority_score)
+sa.Index("ix_cashflow_records_type", cashflow_records.c.workspace_id, cashflow_records.c.record_type)
+
 sa.Index("ix_records_ds_row", records.c.dataset_id, records.c.row_number)
 sa.Index("ix_assert_obj_prop", assertions.c.object_id, assertions.c.property)
+# Deleting a row looks for the values read from it. Without this, deleting a file took 27 s for 12,000 rows.
+assert_record = sa.Index("ix_assert_record", assertions.c.record_id)
 sa.Index("ix_objects_title", objects.c.workspace_id, objects.c.title)
 sa.Index("ix_events_ws_id", job_events.c.workspace_id, job_events.c.id)
 
@@ -343,9 +743,12 @@ def make_engine(url: str) -> Engine:
 
 
 def migrate(engine: Engine) -> None:
-    """Create tables that do not exist and record the schema version (idempotent)."""
-    metadata.create_all(engine)
+    """Create tables (and one index) that do not exist and record the schema version (idempotent)."""
     with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":  # the web service and the worker can start together
+            conn.execute(sa.text("SELECT pg_advisory_xact_lock(7265198)"))
+        metadata.create_all(conn)
+        assert_record.create(conn, checkfirst=True)  # added later, and create_all leaves existing tables alone
         have = conn.execute(sa.select(schema_migrations.c.version)).scalars().all()
         if SCHEMA_VERSION not in have:
             conn.execute(schema_migrations.insert().values(version=SCHEMA_VERSION, applied_at=now()))

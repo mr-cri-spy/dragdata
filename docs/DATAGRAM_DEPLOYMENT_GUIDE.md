@@ -41,6 +41,8 @@ durable long-term storage. Nothing is stored on the Render filesystem.
 | `DATAGRAM_S3_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` | Neon storage credential (scopes `storage:read`, `storage:write`) |
 | `DATAGRAM_SESSION_SECRET` | random, at least 32 bytes |
 | `DATAGRAM_SECRETS_KEY` | random, at least 32 bytes (encrypts owners' Anthropic keys; do not rotate without re-entering keys) |
+| `DATAGRAM_PUBLIC_URL` | the address people open, such as `https://datagram.example.com`. Turns on sign-in for AI apps. On Render it can be left out, because Render provides the address; set it when you use your own domain |
+| `DATAGRAM_OIDC_ISSUER` and others | optional: [sign-in with a company account](DATAGRAM_COMPANY_SIGN_IN.md) |
 | `DATAGRAM_BOOTSTRAP_EMAIL` / `_PASSWORD` / `_NAME` | first administrator (created once) |
 | `DATAGRAM_COOKIE_SECURE` | `true` |
 | `DATAGRAM_ALLOW_SIGNUP` | `false` |
@@ -50,6 +52,7 @@ durable long-term storage. Nothing is stored on the Render filesystem.
 
 Optional limits: `DATAGRAM_MAX_FILE_BYTES` (25 MB), `DATAGRAM_MAX_FILES_PER_REQUEST` (100),
 `DATAGRAM_WORKSPACE_QUOTA_BYTES` (250 MB), `DATAGRAM_MAX_ROWS_PER_FILE` (50,000).
+100,000 rows were tested. They need about 480 MB of memory while loading, so raise the limit only on a host with 1 GB.
 
 ### Object storage CORS
 

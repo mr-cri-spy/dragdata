@@ -72,6 +72,29 @@ export async function request<T = unknown>(
   return data as T;
 }
 
+export async function postFile<T>(path: string, file: File): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(API + path, {
+      method: "POST",
+      headers: { Accept: "application/json", "X-DataGram-Client": "web" },
+      credentials: "same-origin",
+      body: file,
+    });
+  } catch {
+    throw new ApiError(0, "Cannot reach the server. Check your connection.");
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = text; }
+  }
+  if (!res.ok) {
+    if (res.status === 401) unauthorizedListeners.forEach((fn) => fn());
+    throw new ApiError(res.status, detailMessage(data, res.status));
+  }
+  return data as T;
+}
 export const get = <T,>(p: string, signal?: AbortSignal) => request<T>("GET", p, undefined, { signal });
 export const post = <T,>(p: string, body?: unknown) => request<T>("POST", p, body ?? {});
 export const patch = <T,>(p: string, body: unknown) => request<T>("PATCH", p, body);
@@ -92,7 +115,9 @@ export interface User { id: string; email: string; name: string; is_admin: boole
 export interface Workspace {
   id: string; name: string; description?: string; role: "owner" | "editor" | "viewer";
   created_at: string; settings: { auto_apply_deterministic?: boolean; external_ai?: boolean };
-  files: number; objects: number; links: number;
+  /** Shown only some objects. The counts are then empty. */
+  limited: boolean;
+  files: number | null; objects: number | null; links: number | null;
 }
 export interface JobEvent {
   id: number; workspace_id: string; job_id: string | null; file_id: string | null; state: string;
