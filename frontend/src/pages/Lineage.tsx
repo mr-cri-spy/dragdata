@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import { get, qs, type NodeView } from "../api";
+import { FlowView } from "../components/flow";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, TypeChip, describeLocation, useApi } from "../components/ui";
 import { show, stamp } from "../format";
@@ -89,8 +90,8 @@ export function Lineage() {
   if (!oid) {
     return (
       <>
-        <PageHead title="Lineage" sub="File, source location, raw record, mapping, property, object and the links that depend on it." />
-        <Picker />
+        <PageHead title="Lineage" sub="What feeds what in this workspace, and where each value of an object came from." />
+        <div className="stack loose"><FlowView ws={ws} /><Picker /></div>
       </>
     );
   }
