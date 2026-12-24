@@ -17,6 +17,7 @@ import { EntityPage } from "./pages/Entity";
 import { Lineage } from "./pages/Lineage";
 import { SearchPage } from "./pages/Search";
 import { Explore } from "./pages/Explore";
+import { Sql } from "./pages/Sql";
 import { Reviews } from "./pages/Reviews";
 import { Measures } from "./pages/Measures";
 import { Dashboards } from "./pages/Dashboards";
@@ -105,6 +106,7 @@ export function App() {
                 <Route path="/w/:ws/lineage" element={W(<Lineage />)} />
                 <Route path="/w/:ws/lineage/:oid" element={W(<Lineage />)} />
                 <Route path="/w/:ws/explore" element={W(<Explore />)} />
+                <Route path="/w/:ws/sql" element={W(<Sql />)} />
                 <Route path="/w/:ws/search" element={W(<SearchPage />)} />
                 <Route path="/w/:ws/measures" element={W(<Measures />)} />
                 <Route path="/w/:ws/reviews" element={W(<Reviews />)} />

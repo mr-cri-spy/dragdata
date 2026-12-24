@@ -52,6 +52,13 @@ export function show(v: unknown): string {
   return String(v);
 }
 
+/** Hands the person a CSV file. The mark at its start tells Excel that it is UTF-8. */
+export function saveCsv(text: unknown, name: string) {
+  const url = URL.createObjectURL(new Blob(["\ufeff", String(text)], { type: "text/csv" }));
+  Object.assign(document.createElement("a"), { href: url, download: `${name}.csv` }).click();
+  URL.revokeObjectURL(url);
+}
+
 export function title(s: string): string {
   return s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 }

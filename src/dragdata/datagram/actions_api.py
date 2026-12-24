@@ -27,6 +27,7 @@ from . import measures as M
 from . import proposals as P
 from . import source_reading as R
 from . import sources as S
+from . import sql as Q
 from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
 from .pipeline import jsonable
@@ -295,6 +296,34 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             text, rows = E.export(conn, ws, body, view)
             audit(conn, ws, user, "objects.exported", body.steps[-1].object_type_id, {"rows": rows})
         return Response(text, media_type="text/csv", headers={"content-disposition": 'attachment; filename="objects.csv"'})
+
+    @router.get("/workspaces/{ws}/sql/tables")
+    def sql_tables(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        with reading(ws, user, draft) as conn:
+            return {"items": Q.listed(conn, ws, View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"]))}
+
+    def asked(ws: str, query: str, user: dict, draft: str | None, **limits: int) -> dict:
+        with reading(ws, user, draft) as conn:
+            question = Q.Question(conn, ws, query, View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"]))
+        with question:  # the workspace's database is not kept waiting while it runs
+            try:
+                return question.answer(**limits)
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.post("/workspaces/{ws}/sql")
+    def sql(ws: str, body: Q.SqlBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """The answer to one read-only query over the objects. It changes nothing."""
+        return asked(ws, body.query, user, draft)
+
+    @router.post("/workspaces/{ws}/sql/export.csv")
+    def export_sql(ws: str, body: Q.SqlBody, user: dict = Depends(current_user), draft: P.Draft = None) -> Response:
+        found = asked(ws, body.query, user, draft, rows=E.MAX_EXPORT, chars=20_000_000)
+        if found["more"]:
+            raise HTTPException(422, f"These are more than {E.MAX_EXPORT:,} rows, or very long ones. Add a condition first")
+        with change() as conn:
+            audit(conn, ws, user, "objects.exported", "sql", {"rows": len(found["rows"])})
+        return Response(Q.as_csv(found), media_type="text/csv", headers={"content-disposition": 'attachment; filename="answer.csv"'})
 
     @router.get("/workspaces/{ws}/explorations")
     def explorations(ws: str, user: dict = Depends(current_user)) -> dict:
