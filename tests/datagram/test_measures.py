@@ -94,7 +94,9 @@ def test_suggestions_come_from_the_data_and_can_be_saved(w):
     assert {"Total amount of invoices", "Invoices with no customer", "Invoices by status"} <= titles
     pick = next(s for s in got if s["definition"]["title"] == "Total amount of invoices")
     assert pick["result"]["value"] == 351
-    w.call("PUT", "measures", pick["definition"])
+    w.call("POST", f"ontology/types/{w.inv['id']}/rename-property", {"property": "amount", "to": "total_amount"})
+    assert "Total amount of invoices" in {s["definition"]["title"] for s in w.get("measures/suggestions")["items"]}
+    w.call("PUT", "measures", {**pick["definition"], "property": "total_amount"})
     assert pick["definition"]["name"] not in {s["definition"]["name"] for s in w.get("measures/suggestions")["items"]}
 
 

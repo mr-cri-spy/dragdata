@@ -33,6 +33,7 @@ from .visibility import EVERYTHING, View
 
 EVERY_ROW = Rows()
 CURRENCY = re.compile(r"currency(_?code)?", re.I)
+OF_AMOUNTS = ("sum", "avg", "min", "max")  # the results that mixed currencies spoil
 MAX_GROUPS = 50
 MANY = 2_000  # objects to follow links from
 MAX_POINTS = 31
@@ -231,7 +232,8 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     today = past[1] if past else T.now().date()
     made = t.calculated
     wanted = {*d.properties(), *also}
-    formulas = [n for n in made.ready if n in wanted or CURRENCY.fullmatch(n)] if made else []
+    # On a past day only what _History has read is there to work a currency out from.
+    formulas = [n for n in made.ready if n in wanted or CURRENCY.fullmatch(n) and (past is None or d.aggregate in OF_AMOUNTS)] if made else []
     if made and seen.limited and made.linked_of(formulas):  # they can lead to objects outside ``seen``
         raise ActionError("It reads linked records")
     among = of.ids(conn, ws, past) if of else None
@@ -427,9 +429,9 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     out: dict = {"value": _aggregate(d.aggregate, values), "objects_used": len(values), "left_out": dict(left_out),
                  "_adds_up": d.aggregate in ("count", "sum", "count_distinct"),
                  "_named": not (view and currency and t.hides(view, currency)), "_warning": None,
-                 "_currencies": currencies if d.aggregate in ("sum", "avg", "min", "max") else set(),
+                 "_currencies": currencies if d.aggregate in OF_AMOUNTS else set(),
                  "warning": None, "as_of": (end_of(past[1]) if past else T.now()).isoformat()}
-    if len(currencies) > 1 and d.aggregate in ("sum", "avg", "min", "max") and d.group_by != currency:
+    if len(currencies) > 1 and d.aggregate in OF_AMOUNTS and d.group_by != currency:
         out["warning"] = out["_warning"] = f"This mixes amounts in {_money(out)}" + (
             f". Group by {currency}, or filter to one" if out["_named"] else "")
     if d.group_by:
@@ -450,16 +452,19 @@ class _History:
         formula = formula or _formula(conn, ws, d, view)
         self.of = formula.of
         try:
-            read = t.calculated.linked_of({*d.properties(), *also}) if t.calculated else {}
+            made = t.calculated
+            money = {n for n in made.ready if CURRENCY.fullmatch(n)} if made and d.aggregate in OF_AMOUNTS else set()  # as _matching
+            read = made.linked_of({*d.properties(), *also, *money}) if made else {}
             self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {x.way.link_type_id for s in read.values() for x in s.reach()}
                              | (self.of.link_type_ids if self.of else set()))
         except TooMuchHistory as exc:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day
         # Values from before a rename are stored under the old name, so counting them would show a false drop.
-        used = {b for p in d.properties() for b in t.behind(p)}
+        names = {*d.properties(), *money}
+        used = {b for p in names for b in t.behind(p)}
         self.renamed = self.past.renamed_on({(tid, p if m is None else m.get(p, p)) for tid, m in t.maps.items() for p in used}
-                                            | {x for p in d.properties() for x in t.linked_behind(p)})
+                                            | {x for p in names for x in t.linked_behind(p)})
         if self.renamed and (self.first_day is None or self.renamed[1].date() > self.first_day):
             self.first_day = self.renamed[1].date()
         else:
@@ -693,7 +698,7 @@ def suggest(conn: Connection, ws: str, view: View, limit: int = 12) -> list[dict
             if p["name"] == t["key_property"] or view.hides(t["id"], p["name"]):
                 continue
             if p.get("type") in ("integer", "decimal") and words & {"amount", "total", "balance", "value", "outstanding"}:
-                ranked.append((0, {"kind": "metric", "title": f"Total {_words(p['name'])} of {label}s", "aggregate": "sum",
+                ranked.append((0, {"kind": "metric", "title": f"{'' if 'total' in words else 'total '}{_words(p['name'])} of {label}s".capitalize(), "aggregate": "sum",
                                    "property": p["name"]}, t, "It adds up a money or amount column"))
             elif "due" in words and p.get("type") in ("date", "datetime"):
                 ranked.append((1, {"kind": "rule", "title": f"{label.capitalize()}s past their {_words(p['name'])}",

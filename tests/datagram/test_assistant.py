@@ -13,7 +13,7 @@ def test_guide_mode_without_any_key(dg):
     ws = dg.workspace()
     st = dg.client.get("/api/dg/assistant/status", params={"workspace_id": ws}).json()
     assert st["mode"] == "guide" and st["source"] == "none"
-    assert "Upload" in st["tips"][0]["text"] or st["tips"][0]["action"]["to"] == "upload"
+    assert st["tips"][0]["action"]["to"] == "uploads"
     r = dg.client.post("/api/dg/assistant/chat", headers=H, json={
         "workspace_id": ws, "messages": [{"role": "user", "content": "what is this?"}]}).json()
     assert r["mode"] == "guide" and r["reply"]
@@ -120,3 +120,17 @@ def test_claude_error_falls_back_to_guide_mode_with_reason(dg, monkeypatch):
     assert len(plain_calls) == 1 and "fallbacks" not in plain_calls[0]
     assert body["mode"] == "guide" and "credit balance is too low" in body["notice"]
     assert KEY not in r.text
+
+
+def test_every_tip_leads_to_a_page_that_exists():
+    from pathlib import Path
+
+    from dragdata.datagram.assistant import guide_tips
+
+    app = (Path(__file__).parents[2] / "frontend/src/App.tsx").read_text()
+    busy = {"files": 3, "processing": 1, "failed_files": 1, "files_needing_review": 1, "open_duplicate_reviews": 1,
+            "open_conflict_reviews": 1, "object_types": [{"name": "Invoice", "objects": 2}]}
+    quiet = {k: 0 for k in busy} | {"files": 3, "object_types": busy["object_types"]}
+    tips = guide_tips({"files": 0}) + guide_tips(busy) + guide_tips(quiet)
+    to = {t["action"]["to"] for t in tips if t["action"]}
+    assert to == {"uploads", "reviews", "graph", "search"} and all(f'"/w/:ws/{p}"' in app for p in to)

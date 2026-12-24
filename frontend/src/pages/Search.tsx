@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { MessageSquareText, Search as SearchIcon } from "lucide-react";
+import { ListChecks, MessageSquareText, Search as SearchIcon } from "lucide-react";
 import { post, type EdgeView, type NodeView } from "../api";
+import { CheckedQuestions, KeepQuestion, type Kept } from "../components/checked";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, ErrorBox, SourceChip, TypeChip, useApi } from "../components/ui";
 import { num, show } from "../format";
@@ -37,6 +38,9 @@ function Ask({ ws }: { ws: string }) {
   const [res, setRes] = useState<AskData | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const owner = w?.role === "owner";
+  const kept = useApi<{ items: Kept[] }>(owner ? `/workspaces/${ws}/checked-questions` : null);
+  const [keep, setKeep] = useState<"answer" | "empty" | null>(null);
   const ask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!question.trim()) return;
@@ -51,7 +55,7 @@ function Ask({ ws }: { ws: string }) {
     }
   };
   const examples = ["how many customers", "orders for Acme Corporation", "objects with conflicts", "payments over 1000"];
-  return (
+  return (<>
     <section className="panel" aria-label="Ask a question">
       <div className="panel-head">
         <h2 className="row"><MessageSquareText size={16} /> Ask the graph</h2>
@@ -80,6 +84,7 @@ function Ask({ ws }: { ws: string }) {
               {res.ai_error && <p className="small" style={{ color: "var(--warn)", marginTop: 6 }}>The external summary failed ({res.ai_error}); the answer above is deterministic.</p>}
               <div className="xs faint" style={{ marginTop: 6 }}>Engine: {res.engine}</div>
             </div>
+            {owner && <div><button className="btn sm" onClick={() => setKeep("answer")}><ListChecks size={13} /> Keep as a checked question</button></div>}
             {res.plan.length > 0 && (
               <div>
                 <div className="small muted" style={{ marginBottom: 4 }}>How it was answered</div>
@@ -104,7 +109,10 @@ function Ask({ ws }: { ws: string }) {
         )}
       </div>
     </section>
-  );
+    {owner && <CheckedQuestions ws={ws} state={kept} onNew={() => setKeep("empty")} />}
+    {keep && <KeepQuestion ws={ws} onClose={() => setKeep(null)} onDone={() => { setKeep(null); kept.reload(); }}
+      start={keep === "answer" && res ? { question: res.question, says: res.answer.length <= 200 ? [res.answer] : [], finds: res.answer.length <= 200 ? [] : res.nodes.slice(0, 5).map((n) => n.title) } : undefined} />}
+  </>);
 }
 
 export function SearchPage() {

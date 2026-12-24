@@ -22,7 +22,7 @@ interface Suggestion { definition: Definition; object_type: string; why: string;
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
 
 const LEFT_OUT: Record<string, string> = { no_value: "with no value", not_a_number: "not a number", referenced_only: "only mentioned by other records" };
-export const number = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
+export const number = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: Math.abs(v) < 100 ? 4 : 2 }) : show(v));
 export const amount = (v: unknown, percent?: boolean) => (percent && v !== null && Number.isFinite(Number(v)) ? `${(Number(v) * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : number(v));
 export const leftOut = (r: Pick<Part, "left_out">) => Object.entries(r.left_out).map(([k, n]) => `${n} ${LEFT_OUT[k] ?? k}`).join(", ");
 const TONE = { low: "", medium: "warn", high: "bad" } as const;

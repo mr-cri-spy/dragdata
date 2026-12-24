@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from . import actions as AX
 from . import automations as AU
 from . import cashflow_feed as F
+from . import checked as CQ
 from . import combine as X
 from . import dashboards as DB
 from . import db as T
@@ -316,6 +317,43 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
             audit(conn, ws, user, "exploration.deleted", xid, {"name": KE.delete(conn, ws, xid, view)})
         return {"ok": True}
+
+    @router.get("/workspaces/{ws}/checked-questions")
+    def checked_questions(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            return {"items": jsonable(CQ.listed(conn, ws))}
+
+    @router.post("/workspaces/{ws}/checked-questions")
+    def new_checked_question(ws: str, body: CQ.Check, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            cid = CQ.save(conn, ws, body, user)
+            audit(conn, ws, user, "checked_question.saved", cid, {})  # every member reads this list, so not what it asks
+        return {"id": cid}
+
+    @router.put("/workspaces/{ws}/checked-questions/{cid}")
+    def change_checked_question(ws: str, cid: str, body: CQ.Check, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            CQ.save(conn, ws, body, user, cid)
+            audit(conn, ws, user, "checked_question.saved", cid, {})
+        return {"id": cid}
+
+    @router.delete("/workspaces/{ws}/checked-questions/{cid}")
+    def delete_checked_question(ws: str, cid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            CQ.delete(conn, ws, cid)
+            audit(conn, ws, user, "checked_question.deleted", cid, {})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/checked-questions/{cid}/ask")
+    def ask_checked_question(ws: str, cid: str, user: dict = Depends(current_user)) -> dict:
+        """Ask it now and say whether the answer is as it should be. It changes nothing."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            return jsonable(CQ.ask_again(conn, ws, rt.settings, cid))
 
     @router.post("/workspaces/{ws}/explore/actions/{name}/plan")
     def plan_many(ws: str, name: str, body: MA.Many, user: dict = Depends(current_user)) -> dict:
