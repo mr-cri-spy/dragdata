@@ -451,7 +451,7 @@ class _History:
         self.of = formula.of
         try:
             read = t.calculated.linked_of({*d.properties(), *also}) if t.calculated else {}
-            self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {s.way.link_type_id for s in read.values()}
+            self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {x.way.link_type_id for s in read.values() for x in s.reach()}
                              | (self.of.link_type_ids if self.of else set()))
         except TooMuchHistory as exc:
             raise ActionError(str(exc), 413) from exc

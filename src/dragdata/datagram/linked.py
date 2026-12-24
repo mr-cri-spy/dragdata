@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from .formulas import Calculated, Expr
     from .past import Past
 
+FAR = 2  # links that a formula can reach over, one after the other
 FUNCTIONS = {
     "count": ("count(Linked, condition)", "How many linked records there are. The condition can be left out"),
     "total": ("total(Linked, value, condition)", "A value of each linked record, added up. The condition can be left out"),
@@ -66,7 +67,19 @@ class Linked:
 
     @property
     def pairs(self) -> set[tuple[str, str]]:
+        """The (type, stored property) pairs behind it, also those of records one link further."""
+        return self.near | {p for n in self.names for p in self.way.calculated.pairs(n)}
+
+    @property
+    def near(self) -> set[tuple[str, str]]:
+        """The same for the linked records alone."""
         return {(self.way.type_id, p) for n in self.names for p in self.way.calculated.behind(n)}
+
+    def reach(self) -> Iterator[Linked]:
+        """This, and what the formulas it adds up read over a link of their own."""
+        yield self
+        for s in self.way.calculated.linked_of(sorted(self.names)).values():
+            yield from s.reach()
 
 
 def ends(types: dict[str, dict], links: Iterable[dict], type_id: str) -> list[End]:
@@ -141,8 +154,9 @@ def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], tod
             owners[b].add(a)
         tallies: list[dict[str, list]] = [defaultdict(list) for _ in specs]
         reads = {n for s in specs for n in s.names}
+        further = load(conn, ws, way.calculated, reads, today, None if ids is None else owners.keys(), past)  # how far is limited where they are read
         for oid, props in _records(conn, ws, way, owners, ids, past):
-            get = way.calculated.reader(props, reads, today)
+            get = way.calculated.reader(props or {}, reads, today, dict.fromkeys(further.specs) if props is None else further.of(oid))
             for s, tally in zip(specs, tallies):
                 counts = True if s.only is None else _run(s.only, get, today)
                 if counts is False:
@@ -197,21 +211,21 @@ def _pairs(conn: Connection, ws: str, way: Way, ids: Collection[str] | None, pas
 
 
 def _records(conn: Connection, ws: str, way: Way, wanted: Collection[str], ids: Collection[str] | None,
-             past: tuple[Past, date] | None) -> Iterator[tuple[str, dict]]:
-    """The linked records with their values. One that was only referred to has none."""
+             past: tuple[Past, date] | None) -> Iterator[tuple[str, dict | None]]:
+    """The linked records with their values. None for one that was only referred to: nothing is known about it."""
     if past:
         from .past import end_of
         for oid in wanted:
             if state := past[0].state(oid, end_of(past[1])):
-                yield oid, {} if state.is_stub else state.properties
+                yield oid, None if state.is_stub else state.properties
         return
     o = T.objects.c
     q = sa.select(o.id, o.properties, o.is_stub).where(o.workspace_id == ws, o.status == "active")
     if ids is None and len(wanted) > 500:
         for r in conn.execute(q.where(o.object_type_id == way.type_id)):
             if r.id in wanted:
-                yield r.id, {} if r.is_stub else r.properties or {}
+                yield r.id, None if r.is_stub else r.properties or {}
         return
     for some in _parts(wanted):
         for r in conn.execute(q.where(o.id.in_(some))):
-            yield r.id, {} if r.is_stub else r.properties or {}
+            yield r.id, None if r.is_stub else r.properties or {}

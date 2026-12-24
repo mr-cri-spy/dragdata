@@ -68,7 +68,7 @@ function EditFormula({ type, functions, old, onClose, onSaved }: { type: About; 
       </div>
       <Field label="What it means (optional)"><input className="input" value={description} maxLength={300} onChange={(e) => setDescription(e.target.value)} /></Field>
       <details className="more"><summary>What a formula can do</summary>
-        <p className="small">Use + - * / and brackets, compare with = != &lt; &lt;= &gt; &gt;=, and join conditions with and, or, not. Put text in quotes. Taking one date from another gives days. To add up linked records, name them first, then the value of each one: <span className="mono">total(Invoice, amount - paid, due &lt; today())</span>.</p>
+        <p className="small">Use + - * / and brackets, compare with = != &lt; &lt;= &gt; &gt;=, and join conditions with and, or, not. Put text in quotes. Taking one date from another gives days. To add up linked records, name them first, then the value of each one: <span className="mono">total(Invoice, amount - paid, due &lt; today())</span>. The value can be a formula of theirs, which may read what is linked to them.</p>
         <table className="data"><tbody>{functions.map((f) => <tr key={f.use}><td><button type="button" className="btn sm ghost mono xs" onClick={() => insert(f.use)}>{f.use}</button></td><td className="small">{f.what}</td></tr>)}</tbody></table>
       </details>
     </Modal>
