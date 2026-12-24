@@ -292,7 +292,7 @@ CLEARED = {
                                  "/action-runs", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history", "/dashboards", "/dashboards/{board}")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
-                                  "/action-types/{name}/runs", "/action-runs/{rid}/undo")),
+                                  "/action-types/{name}/runs", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv")),
     ("PUT", _WS + "/measures"),
     ("POST", _WS + "/dashboards"),
     ("PUT", _WS + "/dashboards/{board}"),

@@ -604,3 +604,13 @@ fieldset.choices legend { padding: 0 0 6px; }
 .flow-node.k-type { border-color: var(--prov); }
 .flow-link { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
 .flow-link:hover { text-decoration: underline; }
+/* ------------------------------------------------------------------ explore */
+.explore-bar { display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: var(--t-sm); text-align: left; cursor: pointer; }
+.explore-bar:hover:not(:disabled) { background: var(--surface-2); }
+.explore-bar:disabled { cursor: default; color: var(--text-2); }
+.explore-bar .track i { display: block; height: 8px; border-radius: 0 4px 4px 0; background: var(--accent); }
+.explore-bar .n { font-variant-numeric: tabular-nums; }
+.explore-sums { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; }
+.explore-sums dt { font-size: var(--t-xs); color: var(--text-2); }
+.explore-sums dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.explore-head { display: inline-flex; align-items: center; white-space: nowrap; }

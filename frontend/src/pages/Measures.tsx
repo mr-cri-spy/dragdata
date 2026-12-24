@@ -9,9 +9,10 @@ import { useOnEvents, useSession } from "../state";
 import { AutomationsPanel } from "../components/automations";
 import { Trend, dayName } from "../components/trend";
 import type { Interface } from "../components/interfaces";
+import { exploreLink } from "./Explore";
 import type { ObjectType } from "./Ontology";
 
-interface Condition { property?: string | null; link_type_id?: string | null; op: string; value?: unknown; days_from_today?: number | null }
+export interface Condition { property?: string | null; link_type_id?: string | null; op: string; value?: unknown; days_from_today?: number | null }
 interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; times?: string | null; group_by?: string | null; plus?: string[]; minus?: string[]; over?: string | null; percent?: boolean; severity: "low" | "medium" | "high" }
 interface Part { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }
 export interface Result { divided?: number | string | null; over?: Part; own?: number | string | null; parts?: (Part & { role: "plus" | "minus" })[]; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
@@ -65,7 +66,7 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
             <div className="row wrap"><h3>{day ? `As known at the end of ${dayName(day)}` : "Now"}: {amount(m.result.value, m.percent)}</h3>{day && <button className="btn sm" onClick={() => setDay(null)}>Back to now</button>}</div>
             <Parts r={m.result} />
             {m.times && <p className="small muted">Each value is {m.property} × {m.times} of one object.</p>}
-            <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}</p>
+            <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}{!day && <> <Link to={exploreLink(ws, { steps: [{ object_type_id: about.object_type_id, conditions: about.conditions }] })}>Explore them</Link></>}</p>
             <div style={{ maxHeight: 320, overflow: "auto" }}><table className="data"><tbody>
               {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num">{number(o.value)}</td>}</tr>)}
             </tbody></table></div>
@@ -76,7 +77,7 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
   );
 }
 
-const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"]];
+export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"]];
 const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["count_distinct", "Different values of"]];
 interface Row { subject: string; op: string; value: string; today: boolean }
 

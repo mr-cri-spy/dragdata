@@ -34,6 +34,7 @@ from .visibility import EVERYTHING, View
 EVERY_ROW = Rows()
 CURRENCY = re.compile(r"currency(_?code)?", re.I)
 MAX_GROUPS = 50
+MANY = 2_000  # objects to follow links from
 MAX_POINTS = 31
 MAX_PARTS = 10  # other metrics that one is worked out from, however deep
 DOES = {"plus": "add", "minus": "take away", "over": "divide by"}
@@ -165,9 +166,11 @@ class Of:
             return {(s, t)[own == "target"] for s, t in past[0].pairs(end_of(past[1]), lt) if (s, t)[own == "source"] in to}
         k, every = T.links.c, sorted(to)
         a, b = (k.source_id, k.target_id) if own == "source" else (k.target_id, k.source_id)
-        return {i for n in range(0, len(every), 500) for i in conn.execute(sa.select(a).join(T.objects, T.objects.c.id == a).where(
-            k.workspace_id == ws, k.link_type_id == lt, k.status == "active", T.objects.c.status == "active",
-            b.in_(every[n:n + 500]))).scalars()}
+        there = sa.select(a, b).join(T.objects, T.objects.c.id == a).where(
+            k.workspace_id == ws, k.link_type_id == lt, k.status == "active", T.objects.c.status == "active")
+        if len(every) > MANY:  # reading every link once is then much faster than asking for them in parts
+            return {i for i, end in conn.execute(there) if end in to}
+        return {i for n in range(0, len(every), 500) for i, _ in conn.execute(there.where(b.in_(every[n:n + 500])))}
 
 
 @dataclass

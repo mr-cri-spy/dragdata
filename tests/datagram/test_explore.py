@@ -1,0 +1,141 @@
+"""Explore: filters, charts whose bars add up and filter to what they count, steps over links, and nothing hidden shown."""
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+from dragdata.datagram import explore as E
+
+from .conftest import H
+from .test_actions import Client
+
+
+@pytest.fixture
+def w(dg):
+    c = Client(dg)
+    dg.upload(c.ws, [
+        ("customers.csv", b"customer_id,name,city\nC1,Asha,Pune\nC2,Bose,Goa\nC3,Chand,Pune\n"),
+        ("invoices.csv", b"invoice_id,customer_id,amount,paid,status,due_date\nI1,C1,100,40,Open,2026-01-05\nI2,C1,200,200,Paid,2026-02-11\n"
+                         b"I3,C2,70,,Open,2026-04-01\nI4,C2,5,0,Paid,\nI5,C1,-20,0,Open,2026-04-30\n")])
+    c.types = {t["name"]: t for t in c.get("ontology")["object_types"]}
+    c.inv, c.cust = c.types["Invoice"]["id"], c.types["Customer"]["id"]
+    c.call("PUT", f"ontology/types/{c.inv}/formulas", {"name": "balance", "formula": "amount - first(paid, 0)"})
+    c.link = next(x["id"] for x in c.get("ontology")["link_types"] if {x["source_type_id"], x["target_type_id"]} == {c.inv, c.cust})
+    return c
+
+
+def _ask(w, *steps, client=None, status=200, **over):
+    return w.call("POST", "explore", {"steps": list(steps), **over}, status, client)
+
+
+def _titles(d):
+    return [o["title"] for o in d["objects"]]
+
+
+def _charts(d):
+    return {c["property"]: c for c in d["charts"]}
+
+
+def test_a_whole_type(w):
+    d = _ask(w, {"object_type_id": w.inv})
+    assert (d["total"], _titles(d)) == (5, ["I1", "I2", "I3", "I4", "I5"])
+    charts = _charts(d)
+    assert "invoiceId" not in charts and [(b["label"], b["count"]) for b in charts["status"]["bars"]] == [("Open", 3), ("Paid", 2)]
+    assert (charts["amount"]["sum"], charts["amount"]["avg"], charts["amount"]["min"], charts["amount"]["max"]) == (355, 71, -20, 200)
+    due = charts["dueDate"]
+    assert [(b["label"], b["count"]) for b in due["bars"]] == [("2026-01", 1), ("2026-02", 1), ("2026-03", 0), ("2026-04", 2)] and due["without"] == 1
+    assert charts["balance"]["sum"] == 115 and {"name": "balance", "type": "decimal", "formula": True} in d["properties"]
+    assert [(x["type"], x["count"]) for x in d["links"]] == [("Customer", 2)]
+
+
+def test_each_bar_filters_to_exactly_what_it_counts(w):
+    for c in _ask(w, {"object_type_id": w.inv})["charts"]:
+        assert sum(b["count"] for b in c["bars"]) + c["without"] == 5, c
+        for b in c["bars"]:
+            only = [{"property": c["property"], **o} for o in b["only"]]
+            assert _ask(w, {"object_type_id": w.inv, "conditions": only})["total"] == b["count"], (c["property"], b)
+
+
+@pytest.mark.parametrize("many", [0, 2_000])
+def test_steps_follow_links(w, monkeypatch, many):
+    monkeypatch.setattr("dragdata.datagram.measures.MANY", many)
+    pune = {"object_type_id": w.cust, "conditions": [{"property": "city", "op": "eq", "value": "Pune"}]}
+    d = _ask(w, pune, {"object_type_id": w.inv, "link": w.link, "conditions": [{"property": "balance", "op": "gt", "value": 0}]})
+    assert _titles(d) == ["I1"] and d["steps"] == [{"type": "Customer", "total": 2}, {"type": "Invoice", "total": 1}]
+    back = _ask(w, {"object_type_id": w.inv, "conditions": [{"property": "amount", "op": "lt", "value": 10}]}, {"object_type_id": w.cust, "link": w.link})
+    assert _titles(back) == ["Asha", "Bose"]
+    none = _ask(w, {"object_type_id": w.cust, "conditions": [{"property": "city", "op": "eq", "value": "Oslo"}]}, {"object_type_id": w.inv, "link": w.link})
+    assert (none["total"], none["charts"], none["columns"]) == (0, [], [])
+    assert "no such link" in _ask(w, pune, {"object_type_id": w.cust, "link": w.link}, status=422)["detail"]
+    _ask(w, pune, {"object_type_id": w.inv}, status=422)
+    _ask(w, {**pune, "link": w.link}, status=422)
+
+
+def test_columns_sorting_and_pages(w):
+    d = _ask(w, {"object_type_id": w.inv}, columns=["balance", "nope"], charts=["status"], sort="balance", descending=True, size=2)
+    assert [(o["title"], o["values"]) for o in d["objects"]] == [("I3", [70]), ("I1", [60])]
+    assert d["columns_left_out"] == 1 and [c["property"] for c in d["charts"]] == ["status"]
+    assert _titles(_ask(w, {"object_type_id": w.inv}, sort="balance", descending=True, size=2, page=2)) == ["I5"]
+    assert _titles(_ask(w, {"object_type_id": w.inv}, sort="dueDate"))[-1] == "I4", "without a value last"
+    assert _titles(_ask(w, {"object_type_id": w.inv}, sort="dueDate", descending=True))[-1] == "I4"
+
+
+def test_a_saved_metric_has_the_same_objects(w):
+    only = [{"property": "balance", "op": "gt", "value": 0}, {"property": "dueDate", "op": "gte", "value": "2026-01-01"}]
+    w.call("PUT", "measures", {"kind": "metric", "name": "late", "title": "Late ones", "object_type_id": w.inv, "conditions": only})
+    assert w.get("measures/late")["result"]["value"] == _ask(w, {"object_type_id": w.inv, "conditions": only})["total"] == 2
+
+
+def test_a_reader_gets_nothing_that_is_hidden_from_them(w):
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "paid", "visible_to": "editor"})
+    v = w.member("v@example.com", "viewer")
+    d = _ask(w, {"object_type_id": w.inv}, client=v)
+    for name in ("paid", "balance"):
+        assert name not in {p["name"] for p in d["properties"]} | {*d["columns"]} | {*_charts(d)}
+        assert "hidden" in _ask(w, {"object_type_id": w.inv, "conditions": [{"property": name, "op": "gt", "value": 1}]}, client=v, status=403)["detail"]
+        assert _titles(_ask(w, {"object_type_id": w.inv}, client=v, sort=name)) == ["I1", "I2", "I3", "I4", "I5"]
+    # Nor on a step before the last one.
+    _ask(w, {"object_type_id": w.inv, "conditions": [{"property": "paid", "op": "gt", "value": 1}]}, {"object_type_id": w.cust, "link": w.link}, client=v, status=403)
+    text = _csv(w, v, columns=["amount", "paid", "balance"])
+    assert text.splitlines()[0] == "Name,amount"
+
+
+def _csv(w, client, **over):
+    r = client.post(f"/api/dg/workspaces/{w.ws}/explore/export.csv", json={"steps": [{"object_type_id": w.inv}], **over}, headers=H)
+    assert r.status_code == 200, r.text
+    return r.text
+
+
+def test_export_and_a_limited_member(w, dg):
+    dg.upload(w.ws, [("invoices2.csv", b"invoice_id,customer_id,amount,paid,status,due_date\nI6,C1,1,0,=1+1,\n")])
+    rows = _csv(w, w.c, columns=["status", "amount"], sort="amount").splitlines()
+    assert rows[:3] == ["Name,status,amount", "I5,Open,-20", "I6,'=1+1,1"] and len(rows) == 7
+    assert w.get("audit")["items"][0]["action"] == "objects.exported"
+    v = w.member("v@example.com", "viewer")
+    uid = next(m["id"] for m in w.get("members")["items"] if m["email"] == "v@example.com")
+    w.call("PUT", f"members/{uid}/limit", {"sees": [{"object_type_id": w.cust, "property": "city", "values": ["Goa"]}]})
+    _ask(w, {"object_type_id": w.inv}, client=v, status=403)
+    _ask(w, {"object_type_id": w.inv}, client=dg.new_user("stranger@example.com"), status=404)
+
+
+def test_mixed_currencies_are_said(w, dg):
+    dg.upload(w.ws, [("bills.csv", b"bill_id,total,currency\nB1,10,INR\nB2,20,USD\nB3,30,INR\n")])
+    bill = next(t["id"] for t in w.get("ontology")["object_types"] if t["name"] == "Bill")
+    assert "INR, USD" in _charts(_ask(w, {"object_type_id": bill}))["total"]["warning"]
+    assert "warning" not in _charts(_ask(w, {"object_type_id": bill, "conditions": [{"property": "currency", "op": "eq", "value": "inr"}]}))["total"]
+
+
+@pytest.mark.parametrize("values", [[1, 2], [0, 100], [-5, 5], [0.1, 0.35, 0.9], [1, 1_000_000_000], [99, 101], [-0.003, 12.5, 7], [3, 3], [0, 9], [10, 80]])
+def test_ranges_cover_every_number_once(values):
+    bars, _ = E._numbers(values)
+    assert 1 <= len(bars) <= E.MAX_BARS and sum(b["count"] for b in bars) == len(values)
+    for v in values if len(bars) > 1 else []:
+        assert sum(Decimal(str(b["label"])) <= Decimal(str(v)) < Decimal(str(b["to"])) for b in bars) == 1
+
+
+@pytest.mark.parametrize("values, n", [(["2026-01-31", "2026-02-02"], 3), (["2024-02-29", "2026-01-01"], 24), (["1990-01-01", "2026-05-05"], 37),
+                                       (["2026-01-01", "9999-12-31"], 2), (["9999-12-31", "9999-12-31"], 1), (["9999-01-01", "9999-12-31"], 12)])
+def test_dates_of_any_span(values, n):
+    bars, more = E._dates(values)
+    assert len(bars) == n and sum(b["count"] for b in bars) + more == 2

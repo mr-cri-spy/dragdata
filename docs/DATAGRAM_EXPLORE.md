@@ -1,0 +1,45 @@
+# Explore
+
+The Explore page answers questions nobody prepared a metric for. It works like the core of Foundry's
+[Object Explorer](https://www.palantir.com/docs/foundry/object-explorer/overview/): start with a kind of object, narrow it
+down, and go on to what is linked.
+
+1. Choose a kind of object, or an interface. DataGram shows how many there are, up to six charts, and a list.
+2. Click a bar to keep only those objects, or add a filter by hand. Every chart and the list follow.
+3. Go to what is linked. From "open invoices above 20,000" one click leads to the customers who have them. Up to four
+   kinds of object can follow each other, and each can have its own filters.
+4. Keep the result. **Save** makes it a metric or a rule, which dashboards, the ask box and agents can then use.
+   **Export CSV** gives all the objects, not only the page shown. The address keeps your place, so it can be shared.
+
+## What the charts show
+
+| Values | Bars | Also shown |
+|---|---|---|
+| Text, yes or no | The twelve most common values, and how many more there are | How many objects have no value |
+| Numbers | Up to twelve ranges of the same round width. A range includes its first number and not its last | Total, average, smallest, largest |
+| Dates | Days, months or years, with the empty ones in between. Over 40 years or more, the twelve years with the most dates | |
+
+A bar always filters to exactly the objects it counts: two spellings that a filter takes as equal are one bar. Keys and
+names get no chart by themselves, since each object has its own. Totals over amounts in several currencies carry a warning.
+
+## Who sees what
+
+- A property hidden from a reader is not offered, not charted and not exported, and neither is a formula that uses it.
+  An address that filters by one is refused. So is an earlier step that does.
+- What is explored stays after the `#` of the address, which browsers do not send to a server. It does stay in the
+  browser's history.
+- An export is written to the audit log with the number of rows.
+- A member who is limited to some objects cannot use Explore. They have the lists and metrics they were given.
+
+## Limits
+
+- Foundry's page can also compare two sets, show them on a map and run an action on all of them at once. This one cannot.
+- Everything is as it is today. Metrics, once saved, also show past days.
+- Only the last kind of object is saved or exported, and only a search of one kind can be saved as a metric.
+- Links between two objects of the same type are not followed, as their two ends mean different things.
+- Objects are read one by one, like a metric does. On a 4-core container with PostgreSQL 16, 50,000 objects took about
+  two seconds, and following their 50,000 links about as long. Free hosting is slower. An export stops at 100,000 objects.
+- Objects that other records only mention are left out and counted.
+
+API: `POST /api/dg/workspaces/{ws}/explore` and `.../explore/export.csv` with `steps`, `columns`, `charts`, `sort`,
+`descending`, `page` and `size`.
