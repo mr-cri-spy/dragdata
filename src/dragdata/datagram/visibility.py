@@ -121,6 +121,7 @@ class View:
         if definition:
             names = {e["property"] for part in ("checks", "edits") for e in definition.get(part) or []
                      if e.get("property") and not e.get("object_type_id")}
+            names |= {i["property"] for k in definition.get("lookups") or [] for i in k["inputs"] if i.get("property")}
             if definition.get("object_type_id") != type_id:
                 own = (about.maps.get(type_id or "") if about else None) or {}
                 if names - own.keys():
@@ -292,7 +293,7 @@ CLEARED = {
                                  "/action-runs", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history", "/dashboards", "/dashboards/{board}", "/explorations", "/drafts", "/drafts/{rid}", "/sql/tables", "/sql/saved")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
-                                  "/action-types/{name}/runs", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run",
+                                  "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run",
                                   "/explore/actions/{name}/plan", "/explore/actions/{name}/runs", "/action-runs/undo",
                                   "/drafts", "/drafts/{rid}/finish", "/drafts/{rid}/take-back")),
     ("DELETE", _WS + "/drafts/{rid}"),

@@ -10,8 +10,9 @@ checks and history.
 |---|---|
 | Object type | The kind of object the action changes, or an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party` to cover several |
 | Parameters | The inputs: text, number, date, yes/no, choice, or another object |
-| Checks | Conditions on a property or an input, each with the message to show when it fails |
-| Edits | Set a property (from an input, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, or [create a record](#creating-a-record) |
+| Lookups | Up to three values that a [saved query](#values-that-a-saved-query-works-out) works out when the action runs |
+| Checks | Conditions on a property, an input or a lookup, each with the message to show when it fails |
+| Edits | Set a property (from an input, a lookup, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, or [create a record](#creating-a-record) |
 | Role | Who may run and approve it: editors, or owners only |
 | Approval | Whether a person's request waits for someone else. A request from an agent or from a [rule](DATAGRAM_AUTOMATIONS.md) always waits |
 
@@ -29,6 +30,29 @@ or retire one, and each save makes a new version.
 - All edits in a run succeed together or not at all.
 - Undo reverses the edits, newest first. It refuses if someone has changed the same value since.
 - Pass an `idempotency_key` when submitting to make a retry safe.
+
+## Values that a saved query works out
+
+A check often needs more than the object itself: what a customer owes over all of their invoices, or how many orders are
+late. An owner can let a [saved SQL query](DATAGRAM_SQL.md#inputs-and-saved-queries) work that out when the action runs. A check can
+then refuse the action, and an edit can write the value. This is what a function behind an action does in Foundry, with SQL
+for the function.
+
+On the Ontology page, under **Actions**, choose **Work out a value** in a new action. Pick the query and say what fills in
+each of its inputs: the object's own `_id`, one of its properties, something the person fills in, today's date or a fixed
+value. The query has to give one value.
+
+- The person sees the value before they send the request, and the reviewer sees the values that will be written. They are
+  worked out again when the action runs and again on approval. If a value that would be written is not the same as the
+  one shown, the action is refused and says so.
+- Runs of the same action wait for each other, so two orders at once cannot both pass a limit that only one of them fits.
+  Another action, an import or an edit by hand can still change the records in between.
+- The query sees only what every member may see. If it reads something that is hidden from some members, the action is
+  refused for everyone until an owner changes it.
+- While an action uses a query, only an owner can change or delete that query.
+- An empty answer counts as blank: a check on it fails, except "is empty" and "is not", and nothing is written.
+- It has two seconds to read the objects and two for the query. Such an action runs on one object at a time, and a rule
+  cannot ask for it yet.
 
 ## Changing linked records
 
@@ -119,7 +143,7 @@ invoices of one customer on hold.
 - Each object has its own run, in its own history, and can be undone by itself. **Undo all of them** undoes the rest
   together. If one was changed again since, nothing is undone.
 - Only actions that fill in properties can do this. One that links, creates or changes other records runs on one object
-  at a time, and so does one on objects of several types at once.
+  at a time, and so does one with a value from a saved query, or on objects of several types at once.
 - On a 4-core container with PostgreSQL 16, 193 objects took about five seconds. Free hosting is slower.
 
 ## API
@@ -132,7 +156,8 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `PUT /action-types` | owner | Create one, or a new version of the one with the same `name` |
 | `DELETE /action-types/{id}` | owner | Retire one. Its history stays |
 | `GET /action-types/{name}/linked?object_id=&given=` | viewer | The linked records it would change now. `given` names each optional input that is filled in |
-| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked}`. `linked` is optional: the record ids that were shown, one list for each linked edit |
+| `POST /action-types/{name}/worked-out` | viewer | What its saved queries work out for `{object_id, parameters}`, and why it would be refused, if so. Changes nothing |
+| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup |
 | `POST /reviews/{id}/resolve` | editor | Approve or reject a waiting run |
 | `GET /action-runs?object_id=` | viewer | History |
 | `POST /action-runs/{id}/undo` | editor | Undo an applied run |
@@ -154,6 +179,14 @@ All paths start with `/api/dg/workspaces/{ws}`.
   "required_role": "editor",
   "requires_approval": true
 }
+```
+
+With a saved query, the definition also holds:
+
+```json
+"lookups": [{"name": "owes", "label": "Owes in total", "query": "sq_...", "type": "number",
+             "inputs": [{"name": "customer", "special": "object_id"}, {"name": "more", "parameter": "amount"}]}],
+"checks": [{"lookup": "owes", "op": "lte", "value": 400000, "message": "That is over the credit limit"}]
 ```
 
 Check operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `is_set`, `is_empty`. Values
