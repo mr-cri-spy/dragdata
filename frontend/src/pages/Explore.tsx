@@ -76,10 +76,14 @@ function ChartCard({ c, total, others, onPick, onDrop }: { c: Chart; total: numb
   );
 }
 
+const numeric = (properties: Found["properties"], name: string) => ["integer", "decimal", "number", "currency"].includes(properties.find((p) => p.name === name)?.type ?? "");
+/** An amount can be stored as text, "81066.00", so that no digit is lost. */
+const asNumber = (d: Found, i: number, v: unknown) => typeof v === "number" || (typeof v === "string" && numeric(d.properties, d.columns[i]) && /^-?\d{1,12}(\.\d+)?$/.test(v));
+
 function AddFilter({ properties, onAdd }: { properties: Found["properties"]; onAdd: (c: Condition) => void }) {
   const [c, setC] = useState({ property: "", op: "eq", value: "" });
   const bare = c.op.startsWith("is_"), typed = c.value.trim();
-  const isNumber = ["integer", "decimal", "number", "currency"].includes(properties.find((p) => p.name === c.property)?.type ?? "");
+  const isNumber = numeric(properties, c.property);
   const add = (e: FormEvent) => {
     e.preventDefault();
     onAdd({ property: c.property, op: c.op, ...(bare ? {} : { value: isNumber && /^-?\d{1,15}(\.\d+)?$/.test(typed) ? Number(typed) : typed }) });
@@ -243,10 +247,10 @@ export function Explore() {
                 <div className="panel-head"><h2>{num(d.total)} {d.total === 1 ? "object" : "objects"}</h2>
                   {d.columns.length < MAX_COLUMNS && <select className="input" style={{ width: 170 }} aria-label="Add a column" value="" onChange={(e) => go({ columns: [...d.columns, e.target.value], page: x.page })}><option value="">Add a column…</option>{d.properties.filter((p) => !d.columns.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}</div>
                 <div className="table-wrap"><table className="data" data-testid="objects">
-                  <thead><tr><th>Name</th>{d.columns.map((c, i) => <th key={c} className={d.objects.some((o) => typeof o.values[i] === "number") ? "num" : ""} aria-sort={x.sort === c ? (x.descending ? "descending" : "ascending") : undefined}><span className="explore-head">
+                  <thead><tr><th>Name</th>{d.columns.map((c, i) => <th key={c} className={d.objects.some((o) => asNumber(d, i, o.values[i])) ? "num" : ""} aria-sort={x.sort === c ? (x.descending ? "descending" : "ascending") : undefined}><span className="explore-head">
                     <button type="button" className="btn sm ghost" title={`Order by ${c}`} onClick={() => go({ sort: c, descending: x.sort === c && !x.descending })}>{c}{x.sort === c && (x.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}</button>
                     <button type="button" className="btn sm ghost icon" aria-label={`Remove the column ${c}`} onClick={() => go({ columns: d.columns.filter((o) => o !== c), page: x.page })}><X size={11} /></button></span></th>)}</tr></thead>
-                  <tbody>{d.objects.map((o) => <tr key={o.id}><td style={{ fontWeight: 500, minWidth: 110 }}><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td>{o.values.map((v, i) => <Fragment key={d.columns[i]}><td className={typeof v === "number" ? "num" : ""}>{typeof v === "number" ? number(v) : show(v)}</td></Fragment>)}</tr>)}</tbody>
+                  <tbody>{d.objects.map((o) => <tr key={o.id}><td style={{ fontWeight: 500, minWidth: 110 }}><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td>{o.values.map((v, i) => <Fragment key={d.columns[i]}><td className={asNumber(d, i, v) ? "num" : ""}>{asNumber(d, i, v) ? number(Number(v)) : show(v)}</td></Fragment>)}</tr>)}</tbody>
                 </table></div>
                 {(d.total > SIZE || leftOut(d) || d.columns_left_out > 0) && <div className="panel-body row wrap small">
                   {d.total > SIZE && <><button className="btn sm" disabled={!x.page} onClick={() => go({ page: (x.page ?? 0) - 1 })}>Previous</button><span>{num((x.page ?? 0) * SIZE + 1)} to {num(Math.min(d.total, ((x.page ?? 0) + 1) * SIZE))} of {num(d.total)}</span><button className="btn sm" disabled={((x.page ?? 0) + 1) * SIZE >= d.total} onClick={() => go({ page: (x.page ?? 0) + 1 })}>Next</button></>}

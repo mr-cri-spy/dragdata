@@ -48,6 +48,7 @@ both sets are shown side by side: large invoices with open ones, or the customer
 A bar always filters to exactly the objects it counts: two spellings that a filter takes as equal are one bar. Keys and
 names get no chart by themselves, since each object has its own, and neither does text that a program wrote for another
 one, such as JSON. Totals over amounts in several currencies carry a warning.
+Amounts that CashFlow keeps as text, so that no digit is lost, are charted as the numbers they are.
 Numbers of 30 digits or more, and ones that small, are charted as text, because a filter compares them as text too.
 
 ## Who sees what

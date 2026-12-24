@@ -231,3 +231,19 @@ def test_text_written_for_programs_gets_no_chart_by_itself(w, dg):
     job = next(t["id"] for t in w.get("ontology")["object_types"] if t["name"] == "Job")
     assert [*_charts(_ask(w, {"object_type_id": job}))] == ["state"]
     assert [*_charts(_ask(w, {"object_type_id": job}, charts=["settings"]))] == ["settings"]
+
+
+def test_amounts_that_cashflow_keeps_as_text_are_charted_as_numbers(w):
+    w.call("POST", "cashflow/demo/load", {})
+    inv = next(t["id"] for t in w.get("ontology")["object_types"] if t["name"] == "SalesInvoice")
+    d = _ask(w, {"object_type_id": inv}, columns=["amount"])
+    amounts = [o["values"][0] for o in d["objects"] if o["values"][0]]
+    assert amounts and all(isinstance(v, str) for v in amounts)
+    c = _charts(d)["amount"]
+    assert c["kind"] == "number" and c["sum"] == sum(float(v) for v in amounts)
+    for b in c["bars"]:
+        if b["count"]:
+            assert _ask(w, {"object_type_id": inv, "conditions": [{"property": "amount", **o} for o in b["only"]]})["total"] == b["count"]
+    # Digits in a text property stay text: a code is not an amount.
+    assert E._chart("n", [(None, {"n": "7"}), (None, {"n": "8"})], typed="text")["kind"] == "text"
+    assert E._chart("n", [(None, {"n": "7"}), (None, {"n": "x"})], typed="decimal")["kind"] == "text"

@@ -26,6 +26,7 @@ from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _St
 from .dashboards import _known, _order
 from .visibility import View
 
+NUMERIC = ("integer", "decimal", "number", "currency")
 MAX_STEPS, MAX_CHARTS, MAX_BARS, MAX_EXPORT = 4, 8, 12, 100_000
 COUNT_LINKS_UP_TO = 5_000  # objects; beyond that it would take longer than the page itself
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
@@ -141,7 +142,8 @@ def run(conn: Connection, ws: str, x: Exploration, view: View) -> dict:
     either = [*{o.id: (o, v) for o, v in [*here, *(there or [])]}.values()]
     kind = G._type_map(conn, ws).get(about.id) or {}
     own: set[str | None] = {kind.get("key_property"), kind.get("title_property")}
-    charts = [c for n in x.charts if n in names and (c := _chart(n, here, there))] if x.charts is not None else _pick(seen, own, here, there)
+    typed = {p["name"]: p.get("type") for p in seen}
+    charts = [c for n in x.charts if n in names and (c := _chart(n, here, there, typed[n]))] if x.charts is not None else _pick(seen, own, here, there)
     charts = [{**c, "warning": w} if c["kind"] == "number" and (w := _mixed(about, c["property"], either, view)) else c for c in charts]
     columns = [n for n in x.columns if n in names] if x.columns is not None else _columns(seen, own, found)
     page = _sorted(found, x, names)[x.page * x.size:(x.page + 1) * x.size]
@@ -194,8 +196,10 @@ def _has(v: Any) -> bool:
     return v not in (None, "")
 
 
-def _kind(values: list[Any]) -> str:
-    if values and all(isinstance(v, (int, float, Decimal)) and _number(v) is not None for v in values):  # else a filter takes them as text
+def _kind(values: list[Any], typed: str | None = None) -> str:
+    """``typed`` is the type of the property. An amount can be stored as text, "81066.00", so that no digit is lost."""
+    plain = (int, float, Decimal, str) if typed in NUMERIC else (int, float, Decimal)
+    if values and all(isinstance(v, plain) and _number(v) is not None for v in values):  # else a filter takes them as text
         return "number"
     return "date" if values and all(isinstance(v, str) and _is_day(v) for v in values) else "text"
 
@@ -217,11 +221,12 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
     for p in seen:
         values = [v[p["name"]] for _, v in found if _has(v.get(p["name"]))]
         different = len({str(v).casefold() for v in values})
-        if p["name"] in own or different < 2 or (_kind(values) == "text" and different > max(MAX_BARS, len(values) // 2)):
+        kind = _kind(values, p.get("type"))
+        if p["name"] in own or different < 2 or (kind == "text" and different > max(MAX_BARS, len(values) // 2)):
             continue
-        if _kind(values) == "text" and (different == len(values) or any(str(v).startswith(("{", "[")) for v in values)):
+        if kind == "text" and (different == len(values) or any(str(v).startswith(("{", "[")) for v in values)):
             continue
-        out.append(_chart(p["name"], here, there))
+        out.append(_chart(p["name"], here, there, p.get("type")))
     return [c for c in out if c][:6]
 
 
@@ -232,13 +237,13 @@ def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict
     return [n for n in full if n in best]
 
 
-def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None) -> dict | None:
+def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None, typed: str | None = None) -> dict | None:
     """With ``there``, the same bars are counted for both sets."""
     ours, theirs = ([v[name] for _, v in found if _has(v.get(name))] for found in (here, there or []))
     values = [*ours, *theirs]
     if not values:
         return None
-    kind = _kind(values)
+    kind = _kind(values, typed)
     with localcontext(WIDE):
         bars, more = {"number": _numbers, "date": _dates, "text": _texts}[kind](values)
         if there is not None:
