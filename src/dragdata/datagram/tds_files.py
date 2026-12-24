@@ -96,13 +96,13 @@ def unzip(name: str, data: bytes, password: str) -> tuple[str, bytes]:
             it, locked = inside[0], bool(inside[0].flag_bits & 1)
             if it.file_size > MAX_ZIPPED:
                 raise ExtractionError("RESOURCE_LIMIT", "The file inside the zip file is too large")
+            if it.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or it.flag_bits & 0x40:  # also AES, which Python cannot open
+                raise ExtractionError("UNSUPPORTED", "This kind of zip file cannot be opened here. Open it yourself and choose the file inside it")
             if locked and not password:
                 raise ExtractionError("PASSWORD", "The zip file has a password")
             try:
                 with box.open(it, pwd=password.encode() if locked else None) as f:
                     out = f.read(MAX_ZIPPED + 1)
-            except NotImplementedError as exc:
-                raise ExtractionError("UNSUPPORTED", "This kind of zip file cannot be opened here. Open it yourself and choose the file inside it") from exc
             except (RuntimeError, zipfile.BadZipFile, zlib.error, EOFError) as exc:
                 if locked:  # a wrong password may also show only as damaged content
                     raise ExtractionError("PASSWORD", "The password does not open the zip file") from exc

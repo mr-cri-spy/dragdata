@@ -326,9 +326,9 @@ def test_a_statement_finds_its_client(t):
     ask(t.c, status=401, **key)
 
 
-def _zip(**files):
+def _zip(how=zipfile.ZIP_DEFLATED, **files):
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as box:
+    with zipfile.ZipFile(out, "w", how) as box:
         for name, text in files.items():
             box.writestr(name.replace("_", "."), text)
     return out.getvalue()
@@ -339,7 +339,7 @@ def test_zip_files_that_are_refused(monkeypatch):
     damaged = bytearray(_zip(a_txt="hello " * 50))
     damaged[40] ^= 255
     monkeypatch.setattr("dragdata.datagram.tds_files.MAX_ZIPPED", 1000)
-    for data, code in ((_zip(a_txt="x", b_csv="y"), "UNSUPPORTED"), (_zip(a_pdf="x"), "UNSUPPORTED"), (b"PK", "CORRUPT_FILE"),
+    for data, code in ((_zip(a_txt="x", b_csv="y"), "UNSUPPORTED"), (_zip(a_pdf="x"), "UNSUPPORTED"), (_zip(zipfile.ZIP_LZMA, a_txt="x"), "UNSUPPORTED"), (b"PK", "CORRUPT_FILE"),
                        (bytes(damaged), "CORRUPT_FILE"), (_zip(a_txt="0" * 1001), "RESOURCE_LIMIT")):
         with pytest.raises(ExtractionError) as got:
             unzip("a.zip", data, "")
