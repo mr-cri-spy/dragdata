@@ -1,11 +1,11 @@
 """TDS recovery: which tax that customers kept back is missing in the statement, whom to ask, and by when."""
 from __future__ import annotations
 
-import csv
+import base64
 import io
 import time
 import zipfile
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import openpyxl
 import pytest
@@ -14,7 +14,7 @@ from dragdata.datagram import db as T
 from dragdata.datagram import tds
 from dragdata.datagram.extract import ExtractionError
 from dragdata.datagram.pipeline import type_id_for
-from dragdata.datagram.tds_files import read_books, read_statement
+from dragdata.datagram.tds_files import read_books, read_statement, unzip
 
 from .conftest import H
 
@@ -92,7 +92,7 @@ def test_lines_that_cannot_be_read_are_said():
     assert "no TAN" in sorted(got.unread)[2]
 
 
-@pytest.mark.parametrize("name,data,word", [("26as.zip", b"PK", "zip"), ("26as.pdf", b"%PDF", "PDF"), ("x.csv", b"a,b\n1,2\n", "No table"),
+@pytest.mark.parametrize("name,data,word", [("26as.pdf", b"%PDF", "PDF"), ("x.csv", b"a,b\n1,2\n", "No table"),
                                             ("x.xlsx", b"nothing", "Office"), ("x.txt", b"a\x00b", "")])
 def test_files_that_are_refused(name, data, word):
     with pytest.raises(ExtractionError) as e:
@@ -255,10 +255,10 @@ class Tax:
     def __init__(self, dg):
         self.dg, self.c, self.ws = dg, dg.client, dg.workspace("Client one")
 
-    def call(self, method, path, status=200, client=None, **kw):
-        r = (client or self.c).request(method, f"/api/dg/workspaces/{self.ws}/cashflow/tds{path}", headers=H, **kw)
+    def call(self, method, path, status=200, client=None, headers=None, **kw):
+        r = (client or self.c).request(method, f"/api/dg/workspaces/{self.ws}/cashflow/tds{path}", headers={**H, **(headers or {})}, **kw)
         assert r.status_code == status, r.text
-        return r.json() if "json" in r.headers.get("content-type", "") else r.text
+        return r.json() if "json" in r.headers.get("content-type", "") else r.content
 
     def put_file(self, kind, name, data, status=200, step="", **kw):
         return self.call("POST", f"/files{step}?kind={kind}&filename={name}", status, content=data, **kw)
@@ -267,6 +267,130 @@ class Tax:
 @pytest.fixture
 def t(dg):
     return Tax(dg)
+
+
+def _paper(t):
+    """Each table of the working paper, as rows by the names of the columns."""
+    book = openpyxl.load_workbook(io.BytesIO(t.call("GET", "/report.xlsx")))
+    out = {}
+    for sheet in book:
+        head, *rows = sheet.iter_rows(values_only=True)
+        out[sheet.title] = [dict(zip(head, row, strict=True)) for row in rows]
+    return out
+
+
+# A made-up statement in a zip file, as the tax site gives it. Python cannot make such a file.
+OPENS = "01042010"  # its password, a made-up day
+ZIP = base64.b64decode(
+    "UEsDBBQACQAIALKwmF3tnkVQOwEAACECAAATAAAAQUJDREUxMjM0Ri0yMDI1LnR4dJlRVEec5U6Sd4O5i8HEywYdmOZw5Y84EDXuW7Cr0qaKz+sTY9EdUi"
+    "UqBtAOADeRgg8AFEqhFAfjvvh7GniFtvdyeYQvFn9/jaHgkovH1gp8w5YJM/h5+KoJ+m6r3vgbtxRGWIVb0/EyrZdFTIFfKStBKWX6ydQVEZuRDt7FThNV"
+    "WEiQ4HdXtvhRUxIbZ1KIYALDJqVR+1KFTnOMAXi7YMWiWm6DINeAPVjWlQzgheuuOIrAwOVj4pZNtDs7NEMx/Li/vTBcWkhzi7X6Ik8ZS2F7kRCyUi2NuJ"
+    "M0oPQAx8eyn+ZbkhMpk6Zt0MDlsYV9PSomQm4GEtEkr0xbr7C8QRckcI3dwlUaKdgPb6tkZOjfyPkIFyHPlWoSse8FhQwPD6gcThKGTtZY3BVZTRKU1Qep"
+    "iMKBYVYtbmW6glBLBwjtnkVQOwEAACECAABQSwECHgMUAAkACACysJhd7Z5FUDsBAAAhAgAAEwAAAAAAAAABAAAApIEAAAAAQUJDREUxMjM0Ri0yMDI1Ln"
+    "R4dFBLBQYAAAAAAQABAEEAAAB8AQAAAAA=")
+
+
+def test_the_zip_file_of_the_tax_site(t):
+    url = "/files{}?kind=statement&filename=ABCDE1234F.zip"
+    assert "has a password" in t.call("POST", url.format("/preview"), 423, content=ZIP)["detail"]
+    assert "does not open" in t.call("POST", url.format("/preview"), 423, content=ZIP, headers={"x-file-password": OPENS[::-1]})["detail"]
+    key = {"x-file-password": OPENS}
+    got = t.call("POST", url.format("/preview"), content=ZIP, headers=key)
+    assert (got["filename"], got["lines"], got["tds"], got["made_on"], got["years"]) == ("PAN-2025.txt", 1, 100, "2026-07-10", ["2025-26"])
+    t.call("POST", url.format(""), content=ZIP, headers=key)
+    assert [f["source_file"] for f in t.call("GET", "")["files"]] == ["PAN-2025.txt"]
+    with t.dg.rt.engine.connect() as conn:
+        assert OPENS not in str(conn.execute(T.audit_events.select()).all())
+
+
+def test_a_statement_finds_its_client(t):
+    def ask(client, data=ZIP, status=200, **headers):
+        r = client.post("/api/dg/tds/files/preview?filename=ABCDE1234F.zip", content=data, headers={**H, **headers})
+        assert r.status_code == status, r.text
+        return r.json()
+    key = {"x-file-password": OPENS}
+    ask(t.c, status=423)
+    got = ask(t.c, **key)
+    assert (got["owner"], got["filename"], got["tds"], got["client"], got["replaces"]) == ("SAMPLE (MADE UP)", "PAN-2025.txt", 100, None, [])
+    t.ws = t.dg.workspace("Sample (made up) Pvt. Ltd.")
+    t.call("POST", "/files?kind=statement&filename=a.zip", content=ZIP, headers=key)
+    got = ask(t.c, **key)
+    assert got["client"] == {"id": t.ws, "name": "Sample (made up) Pvt. Ltd."} and [x["year"] for x in got["replaces"]] == ["2025-26"]
+    # Nobody learns of a client that they may not change.
+    viewer = t.dg.new_user("v@example.com")
+    assert t.c.post(f"/api/dg/workspaces/{t.ws}/members", json={"email": "v@example.com", "role": "viewer"}, headers=H).status_code == 200
+    assert (ask(viewer, **key)["client"], ask(viewer, **key)["same_name"]) == (None, 0)
+    t.dg.workspace("SAMPLE (MADE UP)")
+    assert (ask(t.c, **key)["client"], ask(t.c, **key)["same_name"]) == (None, 2)
+    t.c.cookies.clear()
+    ask(t.c, status=401, **key)
+
+
+def _zip(how=zipfile.ZIP_DEFLATED, **files):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", how) as box:
+        for name, text in files.items():
+            box.writestr(name.replace("_", "."), text)
+    return out.getvalue()
+
+
+def test_zip_files_that_are_refused(monkeypatch):
+    assert unzip("a.zip", _zip(a_txt="x", readme_pdf="y"), "not needed") == ("a.txt", b"x")
+    damaged = bytearray(_zip(a_txt="hello " * 50))
+    damaged[40] ^= 255
+    monkeypatch.setattr("dragdata.datagram.tds_files.MAX_ZIPPED", 1000)
+    for data, code in ((_zip(a_txt="x", b_csv="y"), "UNSUPPORTED"), (_zip(a_pdf="x"), "UNSUPPORTED"), (_zip(zipfile.ZIP_LZMA, a_txt="x"), "UNSUPPORTED"), (b"PK", "CORRUPT_FILE"),
+                       (bytes(damaged), "CORRUPT_FILE"), (_zip(a_txt="0" * 1001), "RESOURCE_LIMIT")):
+        with pytest.raises(ExtractionError) as got:
+            unzip("a.zip", data, "")
+        assert got.value.code == code
+
+
+def test_what_to_do_next():
+    def step(ask, asked=None, made="2026-07-10", fix_by="2027-03-31"):
+        return tds.next_step({"ask": ask, "fix_by": fix_by}, made, asked, TODAY)
+    long_ago, lately = date(2026, 11, 1), date(2026, 12, 10)
+    assert step(0) == ("", None) and step(100) == ("write", None) and step(100, fix_by=None) == ("too_late", None)
+    assert step(100, (lately, 100)) == ("wait", date(2026, 12, 31))
+    assert step(100, (long_ago, 100)) == ("check", None)  # the statement is older than the letter
+    assert step(100, (long_ago, 100), made="2026-11-21") == ("check", None)
+    assert step(100, (long_ago, 100), made="2026-11-22") == ("remind", None)
+    assert step(250, (lately, 100)) == ("write", None)  # more is missing since
+
+
+def test_a_reminder_when_a_newer_statement_still_does_not_show_it(t):
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    paid = today - timedelta(days=400)
+    t.put_file("books", "b.csv", f"Date,Party Name,TDS Amount,Invoice No\n{paid},Asha Ltd,100,A1\n{paid},Asha Ltd,70,A2\n")
+    other = f"BOSE,DEMB10002S,194C,{paid},F,5000,7,7\n"
+    t.call("POST", f"/files?kind=statement&filename=s.csv&made_on={today - timedelta(days=60)}", content=HEAD + other)
+    who = {"customer": "Asha Ltd", "year": tds.year_of(paid)}
+    first = t.call("GET", "/letter", params=who)
+    assert "eminder" not in str(first)
+    t.call("POST", "/asked", json={**who, "amount": first["amount"], "letter_id": first["letter_id"]})
+
+    def todo():
+        return [(p["client"], p["customer"], p["ask"], p["next"], p["times"]) for p in t.c.get("/api/dg/tds/clients").json()["todo"]]
+    assert todo() == [("Client one", "Asha Ltd", 170, "wait", 1)]
+    with t.dg.rt.engine.begin() as conn:
+        conn.execute(T.tds_asks.update().values(asked_at=T.now() - timedelta(days=30)))
+    assert todo()[0][3] == "check"
+    old = t.call("GET", "")["files"]
+    over = next(f["id"] for f in old if f["kind"] == "statement")
+    row = f"ASHA LTD,DEMA10001K,194C,{paid},F,5000,100,100\n"
+    t.call("POST", f"/files?kind=statement&filename=s2.csv&over={over}&made_on={today - timedelta(days=1)}", content=HEAD + other + row)
+    assert todo() == [("Client one", "Asha Ltd", 70, "remind", 1)]
+    mine = t.c.get("/api/dg/tds/clients").json()["items"][0]
+    assert mine["put_right"] == 100
+    again = t.call("GET", "/letter", params=who)
+    assert again["subject"].startswith("Reminder: ") and "reminder of our letter of" in again["message"] and "A1" not in again["message"]
+    paper = _paper(t)["To ask"][0]
+    assert (paper["Customer"], paper["Ask for"], paper["Asked for"], paper["Next"]) == ("Asha Ltd", 70, 170, "Send a reminder")
+
+
+def test_the_day_of_a_statement_above_its_table():
+    got = read_statement("a.csv", ("Data updated till 9-Jun-2025\n" + HEAD + "ASHA LTD,DEMA10001K,194C,02-May-2024,F,5000,(100.00),(100.00)\n").encode())
+    assert got.made_on == "2025-06-09" and got.lines[0]["tds"] == -100
 
 
 def test_from_files_to_a_letter(t):
@@ -289,8 +413,8 @@ def test_from_files_to_a_letter(t):
     t.call("GET", "/letter", 409, params={"customer": "Deccan Buildtech", "year": party["year"]})
     t.call("DELETE", "/deductors/DEMD10004D")
     t.call("DELETE", "/deductors/DEMD10004D", 404)
-    rows = list(csv.DictReader(io.StringIO(t.call("GET", "/report.csv"))))
-    assert sum(float(r["TDS"]) for r in rows if r["Result"] in ("Not reported", "Reported, not final")) == 195_000
+    rows = _paper(t)["All sums"]
+    assert sum(r["TDS"] for r in rows if r["Result"] in ("Not reported", "Reported, not final")) == 195_000
     mine = t.c.get("/api/dg/tds/clients").json()
     assert mine["closed"] == 0 and [(c["name"], c["ask"], c["customers"], c["not_asked"], c["example"]) for c in mine["items"]] == [("Client one", 195_000, 4, 3, True)]
 
@@ -345,7 +469,9 @@ def test_unread_lines_need_a_yes(t):
 
 def test_a_formula_in_a_name_stays_text(t):
     t.put_file("books", "b.csv", "Date,Party Name,TDS Amount\n2025-05-02,=HYPERLINK(1),100\n")
-    assert "'=HYPERLINK(1)" in t.call("GET", "/report.csv")
+    book = openpyxl.load_workbook(io.BytesIO(t.call("GET", "/report.xlsx")))
+    cell = book["All sums"]["A2"]
+    assert (cell.value, cell.data_type) == ("=HYPERLINK(1)", "s")
 
 
 def test_who_may_see_and_change_it(t):
@@ -362,7 +488,7 @@ def test_who_may_see_and_change_it(t):
     t.put_file("statement", "a.csv", HEAD, 403, step="/preview", client=viewer)
     assert t.c.get(f"/api/dg/workspaces/{t.ws}/cashflow/tds").status_code == 200
     assert stranger.get(f"/api/dg/workspaces/{t.ws}/cashflow/tds").status_code in (403, 404)
-    assert stranger.get("/api/dg/tds/clients").json() == {"items": [], "closed": 0}
+    assert stranger.get("/api/dg/tds/clients").json() == {"items": [], "closed": 0, "todo": [], "todo_count": 0}
     assert len(viewer.get("/api/dg/tds/clients").json()["items"]) == 1
     # A field of CashFlow that is hidden from viewers closes the page, and the workspace drops out of the client list.
     assert t.c.post(f"/api/dg/workspaces/{t.ws}/cashflow/demo/load", headers=H).status_code == 200
@@ -370,4 +496,4 @@ def test_who_may_see_and_change_it(t):
                 json={"property": "amount", "visible_to": "owner"}, headers=H)
     assert r.status_code == 200, r.text
     t.call("GET", "", 403, viewer)
-    assert viewer.get("/api/dg/tds/clients").json() == {"items": [], "closed": 1}
+    assert viewer.get("/api/dg/tds/clients").json() == {"items": [], "closed": 1, "todo": [], "todo_count": 0}

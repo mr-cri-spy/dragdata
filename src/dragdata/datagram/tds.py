@@ -28,6 +28,8 @@ from .tds_files import year_of
 
 DAYS_TO_SHOW = 10  # until a report that was filed on its last day stands in the statement
 ASK = ("missing", "not_final")
+REMIND_AFTER = 21  # days for a customer to correct its report, and for the tax site to show it
+STEPS = ("remind", "write", "check", "wait", "too_late")
 STATES = (*ASK, "refresh", "unread", "early", "no_statement", "found")
 _STATUS = {"U": "the deposit of the tax was not found (status U)", "P": "it is provisional (status P)",
            "O": "more was claimed than was deposited (status O)"}
@@ -379,13 +381,37 @@ def _sums(lines: list[dict[str, Any]]) -> set[tuple]:
     return out
 
 
+# --------------------------------------------------------------------------- what to do next
+def _asked_for_all(party: dict[str, Any], asked: float) -> bool:
+    return party["ask"] < asked + 1
+
+
+def next_step(party: dict[str, Any], made_on: str | None, asked: tuple[date, float] | None, today: date) -> tuple[str, date | None]:
+    """What to do about a customer now, and from which day. ``asked`` is the day of the last letter and its sum.
+
+    A reminder needs a statement that was made after the customer had time to correct. An older one cannot show that it did."""
+    if not party["ask"]:
+        return "", None
+    if not party["fix_by"]:
+        return "too_late", None
+    if asked is None or not _asked_for_all(party, asked[1]):  # never asked, or more is missing since
+        return "write", None
+    again = asked[0] + timedelta(days=REMIND_AFTER)
+    if today < again:
+        return "wait", again
+    return ("remind" if (_day(made_on) or date.min) >= again else "check"), None
+
+
 # --------------------------------------------------------------------------- the letter
-def letter(party: dict[str, Any], made_on: str | None) -> dict[str, str]:
+def letter(party: dict[str, Any], made_on: str | None, asked: tuple[date, float] | None = None) -> dict[str, str]:
     """What to write to a customer, from the figures alone. A person reads it, changes it and sends it."""
     new = party["year"] >= "2026-27"
     form, paper = ("Form 168", "Form 131") if new else ("Form 26AS", "Form 16A")
     seen = f" of {_said(_day(made_on))}" if made_on else ""
+    again = asked is not None and _asked_for_all(party, asked[1])
     text = ["Hello,"]
+    if asked and again:
+        text.append(f"This is a reminder of our letter of {_said(asked[0])}.")
     for state, intro in (("missing", f"You kept back TDS on the payments below, but our {form}{seen} does not show it:"),
                          ("not_final", f"These are in our {form}{seen}, but we cannot claim them yet:")):
         items = [i for i in party["items"] if i["state"] == state]
@@ -410,7 +436,7 @@ def letter(party: dict[str, Any], made_on: str | None) -> dict[str, str]:
     if any(i["from"] == "short_payment" and i["state"] in ASK for i in party["items"]):
         text.append("If a difference was not TDS, please tell us what it was for.")
     text.append("Thank you.")
-    return {"subject": f"TDS missing in our {form} for {party['year']}: {rupees(party['ask'])}", "message": "\n\n".join(text)}
+    return {"subject": f"{'Reminder: ' if again else ''}TDS missing in our {form} for {party['year']}: {rupees(party['ask'])}", "message": "\n\n".join(text)}
 
 
 # --------------------------------------------------------------------------- made-up data
