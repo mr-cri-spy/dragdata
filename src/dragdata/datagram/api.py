@@ -32,6 +32,7 @@ from . import valid_time as V
 from .ai import ask_question, provider_status
 from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_verify, hash_password,
                    membership, require_csrf, require_role, token_digest, user_from_request, verify_password)
+from .combine import changed
 from .extract import FORMATS, ExtractionError, detect_format
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
@@ -622,6 +623,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 labels.look(conn, ws)
             for tid, prop in sorted(labels.covered(conn, ws)[lid]):
                 no_title(conn, tid, prop)
+            changed(conn, ws)
             audit(conn, ws, user, "workspace.label_saved", lid, body.model_dump(exclude={"id"}))
         return {"id": lid}
 
@@ -633,6 +635,7 @@ def build_router(rt: Runtime) -> APIRouter:
             name = labels.delete(conn, ws, lid)
             if name is None:
                 raise HTTPException(404, "That label does not exist")
+            changed(conn, ws)
             audit(conn, ws, user, "workspace.label_deleted", lid, {"name": name})
         return {"ok": True}
 
@@ -942,6 +945,7 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             f = _file(conn, ws, fid)
             touched = remove_file(conn, ws, fid, f"file {f.filename} deleted")
+            changed(conn, ws, f.filename)
             audit(conn, ws, user, "file.deleted", fid, {"objects_affected": len(touched)})
         store.delete(f.storage_key)
         return {"ok": True, "objects_affected": len(touched)}
@@ -1121,7 +1125,8 @@ def build_router(rt: Runtime) -> APIRouter:
                                     .order_by(T.schema_versions.c.version)).mappings().all()
             f = conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.sha256, T.files.c.created_at)
                              .where(T.files.c.id == d["file_id"])).mappings().first()
-        return {"dataset": {**d, "columns": view.columns_of(did, d["columns"]),
+            combined = conn.execute(sa.select(T.made_files.c.file_id).where(T.made_files.c.file_id == d["file_id"])).first() is not None
+        return {"dataset": {**d, "combined": combined, "columns": view.columns_of(did, d["columns"]),
                             "profile": view.row(did, d["profile"])}, "mappings": [dict(m) for m in maps],
                 "schema_versions": [{**v, "columns": view.columns_of(did, v["columns"])} for v in versions],
                 "file": dict(f) if f else None}
@@ -1269,6 +1274,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
+            changed(conn, ws)
             audit(conn, ws, user, "ontology.visibility_set", tid, body.model_dump())
         return {"ok": True}
 

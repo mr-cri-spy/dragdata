@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 metadata = sa.MetaData()
 
 
@@ -569,7 +569,7 @@ data_sources = sa.Table(
     sa.Column("name", sa.String(80), nullable=False),
     sa.Column("config", sa.JSON, nullable=False),
     sa.Column("ciphertext", sa.Text, nullable=False),  # password or token, encrypted
-    sa.Column("every", sa.String(10)),  # hour | day | week, or null for by hand only
+    sa.Column("every", sa.String(10)),  # hour | day | week | change (of a table it reads), or null for by hand only
     _ts("next_run_at", True),
     sa.Column("accept_changes", sa.Boolean, nullable=False, default=False),  # an owner said to load a held pull
     sa.Column("failures", sa.Integer, nullable=False, default=0),
@@ -630,6 +630,27 @@ source_readings = sa.Table(
     sa.Column("left_out", sa.Text, nullable=False, default=""),  # which rows of the source are not in the file, as short hashes
     sa.Column("file_id", sa.String(40)),
     _ts("whole_at", True))  # null: no pull has used it yet
+
+# A file made from other tables (combine.py), and where its rows and columns come from.
+made_files = sa.Table(
+    "made_files", metadata,
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("source_id", sa.String(40), nullable=False, index=True),
+    sa.Column("origins", sa.LargeBinary),  # the records each line was made from, compressed; only of the version in use
+    sa.Column("columns", sa.JSON, nullable=False),  # column -> the properties it was worked out from
+    sa.Column("conditions", sa.JSON, nullable=False),  # the properties that decided which rows there are
+    sa.Column("used", sa.JSON, nullable=False),  # those, and the ones that rows were matched by
+    sa.Column("hidden", sa.JSON, nullable=False),  # the columns that not everyone could see when it was made
+    _ts("made_at"))
+
+# A property that was worked out from another one, which may be hidden from some people.
+derived_properties = sa.Table(
+    "derived_properties", metadata, _ws(),
+    sa.Column("object_type_id", sa.String(40), primary_key=True),  # written before the type itself, so no foreign key
+    sa.Column("property", sa.String(120), primary_key=True),
+    sa.Column("from_type_id", sa.String(40), primary_key=True),
+    sa.Column("from_property", sa.String(120), primary_key=True))
 
 # What the rows of a source are to CashFlow. Each pull then replaces the records of the one before it.
 cashflow_feeds = sa.Table(

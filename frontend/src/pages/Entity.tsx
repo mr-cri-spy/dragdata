@@ -5,11 +5,12 @@ import { post, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, SourceChip, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { PickObject, RunAction, RunHistory, type ActionType } from "../components/actions";
+import { OriginsModal } from "../components/combine";
 import { OverTime, type Timeline } from "../components/timeline";
 import { show, stamp, when } from "../format";
 import { useSession } from "../state";
 
-interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; active: boolean; asserted_at: string }
+interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; combined: boolean; active: boolean; asserted_at: string }
 interface Conflict { property: string; values: { value: unknown; sources: { file_id: string; filename: string; location: unknown; assertion_id: string }[] }[] }
 export interface ObjectDetail {
   object: Omit<NodeView, "conflicts"> & { properties: Record<string, unknown>; hidden_properties: string[]; conflicts: Conflict[]; version: number; created_at: string; updated_at: string; merged_into: string | null; key_property: string | null; title_property: string | null };
@@ -65,6 +66,7 @@ export function EntityPage() {
   const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited ? null : `/workspaces/${ws}/action-types`, [ws]);
   const [linking, setLinking] = useState(false);
   const [linkName, setLinkName] = useState("related to");
+  const [origin, setOrigin] = useState<{ id: string; title: string } | null>(null);
   const [openSources, setOpenSources] = useState<string | null>(null);
   const { run, busy } = useAction();
 
@@ -158,7 +160,7 @@ export function EntityPage() {
                               {srcs.map((s, i) => (
                                 <tr key={i}>
                                   <td>{show(s.value)}</td>
-                                  <td>{s.filename ? <SourceChip filename={s.filename} location={s.location} /> : <span className="small">manual or review</span>}</td>
+                                  <td>{s.filename ? <SourceChip filename={s.filename} location={s.location} /> : <span className="small">manual or review</span>}{s.combined && s.active && s.record_id && !limited && <button className="btn sm ghost" onClick={() => setOrigin({ id: s.record_id!, title: `this row of ${s.filename}` })}>Made from</button>}</td>
                                   <td className="mono xs">{s.column ?? "–"}</td>
                                   <td className="mono xs">{s.transform ?? "–"}</td>
                                   <td>{s.active ? <Badge tone="ok">active</Badge> : <Badge>history</Badge>}</td>
@@ -180,6 +182,7 @@ export function EntityPage() {
                 ))}
               </div>
             )}
+            {origin && <OriginsModal ws={ws} record={origin} onClose={() => setOrigin(null)} />}
             {tab === "time" && <OverTime ws={ws} oid={oid} periods={periods} today={time.data?.today ?? ""} past={!limited} />}
             {tab === "links" && (
               <div className="panel">

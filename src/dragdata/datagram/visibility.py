@@ -11,6 +11,7 @@ in ``CLEARED`` to a reader with something hidden, and the cleared routes apply t
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
@@ -50,6 +51,8 @@ class View:
                 hidden[tid].add(prop)
         for tid, prop in labels.unseen(conn, ws, user_id) if role != "owner" else ():
             hidden[tid].add(prop)
+        if hidden:
+            _follow(conn, ws, hidden)
         columns: dict[str, set[str]] = defaultdict(set)
         if hidden:
             m = T.mappings.c
@@ -58,6 +61,11 @@ class View:
                     m.workspace_id == ws, m.object_type_id.in_(list(hidden)))):
                 if prop in hidden.get(tid, ()):
                     columns[did].add(column)
+            d, made, seen = T.datasets.c, T.made_files.c, cls(hidden)
+            for did, worked_out, conditions in conn.execute(sa.select(d.id, made.columns, made.conditions).join(
+                    T.made_files, made.file_id == d.file_id).where(made.workspace_id == ws)):
+                if gone := hidden_columns(worked_out, conditions, seen):
+                    columns[did].update(gone)
         return cls(dict(hidden), dict(columns))
 
     # ------------------------------------------------------------------ objects
@@ -171,6 +179,28 @@ class View:
 EVERYTHING = View()
 
 
+def hidden_columns(columns: dict[str, dict], conditions: Iterable[Any], view: View) -> list[str]:
+    """The columns this reader may not see, because of what they were worked out from."""
+    if any(view.hides(t, p) for t, p in conditions):
+        return sorted(columns)
+    return sorted(n for n, c in columns.items() if any(view.hides(t, p) for t, p in c["reads"]))
+
+
+def _follow(conn: Connection, ws: str, hidden: dict[str, set[str]]) -> None:
+    """Hide also what a combined table worked out from something hidden, and what was worked out from that."""
+    d = T.derived_properties.c
+    follows: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+    for tid, prop, from_type, from_prop in conn.execute(sa.select(
+            d.object_type_id, d.property, d.from_type_id, d.from_property).where(d.workspace_id == ws)):
+        follows[(from_type, from_prop)].append((tid, prop))
+    todo = [(t, p) for t, props in hidden.items() for p in props] if follows else []
+    while todo:
+        for tid, prop in follows.get(todo.pop(), ()):
+            if prop not in hidden[tid]:
+                hidden[tid].add(prop)
+                todo.append((tid, prop))
+
+
 def reads(conn: Connection, run: Any) -> list:
     """The (type, property) pairs behind a run that waited for approval. One that did not has them in its effects."""
     if not run["review_task_id"]:
@@ -217,6 +247,12 @@ def no_title(conn: Connection, type_id: str, prop: str) -> None:
 def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
     """A renamed property stays hidden under both names, because history keeps the old one."""
     labels.renamed(conn, type_id, old, new)
+    d = T.derived_properties
+    here = d.c.object_type_id == type_id
+    have = {tuple(r) for r in conn.execute(sa.select(d.c.from_type_id, d.c.from_property).where(here, d.c.property == new))}
+    for r in conn.execute(sa.select(d).where(here, d.c.property == old)).mappings().all():
+        if (r["from_type_id"], r["from_property"]) not in have:
+            conn.execute(d.insert().values({**r, "property": new}))
     v = T.property_visibility
     row = conn.execute(sa.select(v).where(v.c.object_type_id == type_id, v.c.property == old)).mappings().first()
     if row is None or conn.execute(sa.select(v.c.id).where(v.c.object_type_id == type_id, v.c.property == new)).first():
@@ -241,7 +277,7 @@ CLEARED = {
     ("DELETE", _WS + "/ontology/interfaces/{name}"),
     # These apply the View.
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
-                                 "/datasets/{did}/export.csv",
+                                 "/datasets/{did}/export.csv", "/records/{rid}/origins",
                                  "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/reviews", "/search", "/audit",
                                  "/action-runs", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history", "/dashboards", "/dashboards/{board}")),

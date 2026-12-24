@@ -96,10 +96,12 @@ def is_own_key(column: str, table_name: str) -> bool:
 
 def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
                existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None,
-               repeats: set[str] | None = None) -> TablePlan:
-    """``repeats`` names the columns that repeat in an earlier table with the same columns."""
-    tconcept = table_concept(table_name)
-    id_cols = [c for c in columns if is_id_like(c)]
+               repeats: set[str] | None = None, plain: set[str] | None = None, whole: bool = False) -> TablePlan:
+    """``repeats`` names the columns that repeat in an earlier table with the same columns, and ``plain`` those that can
+    only be a property, because some people may not see them. ``whole`` takes the whole name of the table for its type."""
+    plain = plain or set()
+    tconcept = table_concept(table_name, whole)
+    id_cols = [c for c in columns if is_id_like(c) and c not in plain]
     complete_unique = [c for c in id_cols
                        if profiles[c]["count"] and profiles[c]["null_rate"] <= 0.05
                        and profiles[c]["uniqueness"] >= 0.98]
@@ -131,7 +133,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     if dated and history:
         key = history
         why = f"'{key}' repeats, once for each '{dated[0]}': the rows are the history of one object"
-    if key is None and columns and columns[0] not in by_chance:
+    if key is None and columns and columns[0] not in by_chance | plain:
         first = columns[0]
         p = profiles[first]
         if p["count"] and p["null_rate"] == 0 and p["uniqueness"] == 1.0 and p["type"] in ("integer", "text", "mixed"):
@@ -167,7 +169,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
             mappings.append(ColumnMapping(c, "period", concept, property_name(c), "parse_date",
                                           f"'{c}' says {'from' if c == dated[0] else 'until'} when the row is true", {}))
             continue
-        lc = id_concept(c) if is_id_like(c) else None
+        lc = id_concept(c) if c in id_cols else None
         if lc and lc in link_cols and link_cols[lc] == c:
             exists = lc in existing_concepts
             mappings.append(ColumnMapping(
@@ -179,7 +181,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
             continue
         n = norm_name(c)
         owner = next((lc2 for pref, lc2 in linked_prefix.items() if n.startswith(pref) and len(n) > len(pref)), None)
-        if owner:
+        if owner and c not in plain:
             rest = c
             toks = tokens(c)
             ctoks = owner.split()
