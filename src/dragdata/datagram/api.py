@@ -34,6 +34,7 @@ from .auth import (COOKIE, SESSION_HOURS, LoginThrottle, create_session, dummy_v
                    membership, require_csrf, require_role, token_digest, user_from_request, verify_password)
 from .combine import changed
 from .extract import FORMATS, ExtractionError, detect_format
+from .flow import flow
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
 from .pipeline import ACTIVE_STATES, TERMINAL, earlier_file, emit, jsonable, recompute_objects, remove_file
@@ -1238,6 +1239,12 @@ def build_router(rt: Runtime) -> APIRouter:
                     recompute_objects(conn, ws, ids, None, "title property changed")
             audit(conn, ws, user, "ontology.type_updated", tid, values)
         return {"ok": True}
+
+    @router.get("/workspaces/{ws}/flow")
+    def data_flow(ws: str, user: dict = Depends(current_user)) -> dict:
+        """Where data comes in, what is made from it and what uses it. For readers from whom nothing is hidden."""
+        with engine.connect() as conn:
+            return jsonable(flow(conn, ws, ws_guard(conn, ws, user)))
 
     @router.get("/workspaces/{ws}/ontology/types/{tid}/usage")
     def type_usage(ws: str, tid: str, user: dict = Depends(current_user)) -> dict:

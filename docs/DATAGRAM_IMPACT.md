@@ -56,6 +56,27 @@ It does not count possible duplicates, which are looked for after a load. The ca
 
 Rejecting a type shows the same list first. An AI agent gets it with the MCP tool `datagram_usage`.
 
+## The whole flow at once
+
+**Lineage** opens with a map of the workspace, read from left to right: pulls and files, the
+[combined tables](DATAGRAM_COMBINED_TABLES.md) made from them, the object types they fill, and the metrics, rules, dashboards
+and actions that use those. Choosing a step lights up everything it comes from and everything it reaches, and lists both.
+
+- A combined table says when its last run failed or was held, and when a table it is made from is newer than that run.
+- With more than 40 files, files that fill the same types are drawn as one step. A file that a combined table or a pull
+  names keeps its own step.
+- Only owners see pulls and automatic requests, as elsewhere. A reader with a hidden property or limited objects is refused.
+- The map is drawn from the same definitions as "What uses this", so the two agree. The call is
+  `GET /api/dg/workspaces/{ws}/flow`.
+
+Open-source lineage tools were considered: Marquez with OpenLineage, DataHub and OpenMetadata, all under Apache 2.0. They
+collect lineage from many separate systems, and each is a service of its own to host. DataGram already holds every
+definition in one database, so it reads them there. Sending OpenLineage events to such a tool is not built.
+
+Not on the map: schedules, saved or shared maps, and starting a run from it. Foundry's
+[Data Lineage](https://www.palantir.com/docs/foundry/data-lineage/overview/) has more ways to
+[colour its graph](https://www.palantir.com/docs/foundry/data-lineage/node-coloring/), such as permissions, build time and storage.
+
 ## Speed
 
 Measured on one container with local PostgreSQL 16: a preview for a file of 12,000 rows and five
@@ -68,4 +89,4 @@ for the same file). The index is added when the app starts.
 - CashFlow records. Deleting a file does not remove them.
 - Exports, webhooks and saved links outside DataGram.
 
-Code: `src/dragdata/datagram/impact.py`. Tests: `tests/datagram/test_impact.py` and `test_upload_preview.py`.
+Code: `src/dragdata/datagram/impact.py` and `flow.py`. Tests: `tests/datagram/test_impact.py`, `test_flow.py` and `test_upload_preview.py`.

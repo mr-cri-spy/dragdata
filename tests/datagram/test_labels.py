@@ -11,9 +11,9 @@ from dragdata.datagram.mcp_server import DataGramMCP
 from .test_visibility import SECRET, Seeded, _leaks
 
 PEOPLE = b"""employee_id,employee_name,city,monthly_salary,pan,reference,contact_number
-E1,Asha Rao,Pune,90210,ABCPR1234F,HDFC0001234,9820012345
-E2,Ravi Shah,Goa,90377,AAAPS5678K,ICIC0004321,9820054321
-E3,Meera Nair,Pune,90455,BBBPN4321L,SBIN0009876,9820099999
+E1,Asha Rao,Pune,7290215,ABCPR1234F,HDFC0001234,9820012345
+E2,Ravi Shah,Goa,7290377,AAAPS5678K,ICIC0004321,9820054321
+E3,Meera Nair,Pune,7290455,BBBPN4321L,SBIN0009876,9820099999
 """
 
 
@@ -69,7 +69,7 @@ def test_a_kind_of_content_is_covered_in_files_that_come_later(s):
     assert seen["object"]["hidden_properties"] == ["contactNumber", "monthlySalary", "pan", "reference"]
     assert seen["object"]["properties"]["city"] == "Pune"
     text = "".join(t for _, t in s.everything(viewer).values())
-    assert not [v for v in ("90210", "ABCPR1234F", "HDFC0001234", "9820012345") if v in text]
+    assert not [v for v in ("7290215", "ABCPR1234F", "HDFC0001234", "9820012345") if v in text]
     item = s.get("labels")["items"][0]
     assert {"pan", "reference"} <= {c["property"] for c in item["covers"]} and item["not_covered"] == []
 
@@ -116,7 +116,7 @@ def test_a_new_name_does_not_uncover_what_the_old_one_told(s):
     o = next(o for o in s.get("objects?size=200")["items"] if o["title"] == "Asha Rao")
     s.call("POST", f"ontology/types/{o['type_id']}/rename-property", {"property": "monthlySalary", "to": "compensation"})
     assert s.get(f"objects/{o['id']}", viewer)["object"]["hidden_properties"] == ["compensation", "monthlySalary"]
-    assert "90210" not in "".join(t for _, t in s.everything(viewer).values())
+    assert "7290215" not in "".join(t for _, t in s.everything(viewer).values())
 
 
 def test_a_labelled_value_never_becomes_a_title(s):
@@ -147,15 +147,15 @@ def test_a_file_that_was_not_read_is_only_for_owners(s):
 
 
 def test_external_ai_gets_the_answer_without_labels(s, monkeypatch):
-    s.dg.upload(s.ws, [("prices.csv", b"contract_id,contract_name,monthly_salary,valid_from,valid_to\nK1,Harbour,90210,2026-01-01,2026-12-31\n")])
+    s.dg.upload(s.ws, [("prices.csv", b"contract_id,contract_name,monthly_salary,valid_from,valid_to\nK1,Harbour,7290215,2026-01-01,2026-12-31\n")])
     s.label("Payroll", kinds=["pay"], props=())
     sent = []
     monkeypatch.setattr(ai, "provider_status", lambda settings: {"configured": True})
     monkeypatch.setattr(ai, "_external_summary", lambda settings, q, result: sent.append(str(result)) or "ok")
     s.call("PATCH", "", {"settings": {"external_ai": True}})
     r = s.call("POST", "ask", {"question": "salary of Harbour on 2026-03-01", "use_ai": True})
-    assert "90210" in r["answer"] and r["ai_summary"] == "ok"
-    assert sent and "90210" not in sent[0]
+    assert "7290215" in r["answer"] and r["ai_summary"] == "ok"
+    assert sent and "7290215" not in sent[0]
 
 
 def test_only_an_owner_sets_labels_and_mistakes_are_refused(s):
