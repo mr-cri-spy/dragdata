@@ -234,6 +234,7 @@ export function useAction() {
         const r = await fn();
         // In some workspaces an editor's change to a definition waits for an owner.
         if ((r as { proposed?: boolean } | undefined)?.proposed) toast("Sent to an owner to approve. You find it in the review queue.");
+        else if ((r as { drafted?: boolean } | undefined)?.drafted) toast("Added to your draft");
         else if (ok) toast(ok);
         return r;
       } catch (e) {

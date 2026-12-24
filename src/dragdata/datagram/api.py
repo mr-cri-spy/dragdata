@@ -27,6 +27,7 @@ from . import groups as GP
 from . import measures as M
 from . import proposals as P
 from . import directory as DIR
+from . import drafts as DR
 from . import formulas, impact, knowledge, labels, link_limits, linked, row_limits
 from . import search as S
 from . import valid_time as V
@@ -204,7 +205,7 @@ class AskBody(BaseModel):
 
 
 def build_router(rt: Runtime) -> APIRouter:
-    router = APIRouter(prefix="/api/dg", tags=["DataGram"], dependencies=[Depends(guard(rt.engine))])
+    router = APIRouter(prefix="/api/dg", tags=["DataGram"], dependencies=[Depends(guard(rt.engine)), Depends(P.only_drafted)])
     engine, store, settings = rt.engine, rt.store, rt.settings
     throttle = LoginThrottle()
 
@@ -1158,8 +1159,8 @@ def build_router(rt: Runtime) -> APIRouter:
 
     # ---------------------------------------------------------------- ontology
     @router.get("/workspaces/{ws}/ontology")
-    def ontology(ws: str, user: dict = Depends(current_user)) -> dict:
-        with engine.connect() as conn:
+    def ontology(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        with DR.reading(engine, ws, user, draft) if draft else engine.connect() as conn:
             ws_guard(conn, ws, user)
             types = conn.execute(sa.select(T.object_types).where(T.object_types.c.workspace_id == ws)
                                  .order_by(T.object_types.c.created_at)).mappings().all()
@@ -1194,8 +1195,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
 
     @router.patch("/workspaces/{ws}/ontology/types/{tid}")
-    def patch_type(ws: str, tid: str, body: P.TypePatch, user: dict = Depends(current_user)) -> dict:
-        return P.ask(engine, ws, user, "update_type", body, tid)
+    def patch_type(ws: str, tid: str, body: P.TypePatch, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(engine, ws, user, "update_type", body, tid, draft=draft)
 
     @router.get("/workspaces/{ws}/flow")
     def data_flow(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -1204,9 +1205,9 @@ def build_router(rt: Runtime) -> APIRouter:
             return jsonable(flow(conn, ws, ws_guard(conn, ws, user)))
 
     @router.get("/workspaces/{ws}/ontology/types/{tid}/usage")
-    def type_usage(ws: str, tid: str, user: dict = Depends(current_user)) -> dict:
+    def type_usage(ws: str, tid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """What feeds each property of a type, and what would notice if it changed."""
-        with engine.connect() as conn:
+        with DR.reading(engine, ws, user, draft) if draft else engine.connect() as conn:
             role = ws_guard(conn, ws, user)
             found = impact.usage(conn, ws, tid, role, View.load(conn, ws, role, user["id"]))
         if found is None:
@@ -1214,9 +1215,9 @@ def build_router(rt: Runtime) -> APIRouter:
         return found
 
     @router.post("/workspaces/{ws}/ontology/types/{tid}/rename-property")
-    def rename(ws: str, tid: str, body: P.RenameBody, user: dict = Depends(current_user)) -> dict:
+    def rename(ws: str, tid: str, body: P.RenameBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Rename a property on the type and in everything that uses it."""
-        return P.ask(engine, ws, user, "rename_property", body, tid)
+        return P.ask(engine, ws, user, "rename_property", body, tid, draft=draft)
 
     @router.put("/workspaces/{ws}/ontology/types/{tid}/visibility")
     def set_visibility(ws: str, tid: str, body: VisibilityBody, user: dict = Depends(current_user)) -> dict:
@@ -1234,14 +1235,14 @@ def build_router(rt: Runtime) -> APIRouter:
         return {"ok": True}
 
     @router.put("/workspaces/{ws}/ontology/links/{lid}/limit")
-    def limit_link(ws: str, lid: str, body: P.LinkLimitBody, user: dict = Depends(current_user)) -> dict:
+    def limit_link(ws: str, lid: str, body: P.LinkLimitBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Say that a record may have only one link of this type, at either end or both."""
-        return P.ask(engine, ws, user, "limit_link", body, lid)
+        return P.ask(engine, ws, user, "limit_link", body, lid, draft=draft)
 
     @router.get("/workspaces/{ws}/ontology/links/{lid}/over")
-    def over_limit(ws: str, lid: str, user: dict = Depends(current_user)) -> dict:
+    def over_limit(ws: str, lid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """The records that have more links than the limit allows."""
-        with engine.connect() as conn:
+        with DR.reading(engine, ws, user, draft) if draft else engine.connect() as conn:
             ws_guard(conn, ws, user)
             try:
                 return link_limits.over(conn, ws, lid)
@@ -1249,8 +1250,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(404, str(exc)) from exc
 
     @router.patch("/workspaces/{ws}/ontology/mappings/{mid}")
-    def patch_mapping(ws: str, mid: str, body: P.MappingPatch, user: dict = Depends(current_user)) -> dict:
-        return P.ask(engine, ws, user, "update_mapping", body, mid)
+    def patch_mapping(ws: str, mid: str, body: P.MappingPatch, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(engine, ws, user, "update_mapping", body, mid, draft=draft)
 
     # ---------------------------------------------------------------- objects & graph
     @router.get("/workspaces/{ws}/objects")
@@ -1442,7 +1443,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def reviews(ws: str, status: str = "open", user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
             view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
-            q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == ws)
+            q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == ws, T.review_tasks.c.status.notin_(T.UNSUBMITTED))
             if status != "all":
                 q = q.where(T.review_tasks.c.status == status)
             rows = view.tasks(conn, conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(300)).mappings().all())

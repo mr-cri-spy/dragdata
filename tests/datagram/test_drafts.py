@@ -1,0 +1,179 @@
+"""Drafts: several changes that build on each other, seen before they are made, and made all together or not at all."""
+from __future__ import annotations
+
+import pytest
+import sqlalchemy as sa
+
+from dragdata.datagram import db as T
+
+from .conftest import H
+from .test_proposals import _measure, _open, w  # noqa: F401
+
+BALANCE = {"name": "balance", "formula": "amount - first(paid, 0)"}
+
+
+def _in(w, d, method, path, body=None, status=200, client=None):  # noqa: F811
+    r = (client or w.ed).request(method, f"/api/dg/workspaces/{w.ws}/{path}", json=body or {}, headers={**H, "X-DataGram-Draft": d})
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+def _start(w, name="Quarter end", client=None):  # noqa: F811
+    return w.call("POST", "drafts", {"name": name}, client=client or w.ed)["id"]
+
+
+def _show(w, d, client=None):  # noqa: F811
+    return w.call("GET", f"drafts/{d}", client=client or w.ed)
+
+
+@pytest.fixture
+def d(w):  # noqa: F811
+    """A formula, a metric that adds it up, and a new name for a property that the formula reads."""
+    d = _start(w)
+    at = f"ontology/types/{w.inv}"
+    assert _in(w, d, "PUT", f"{at}/formulas", BALANCE)["drafted"]
+    _in(w, d, "PUT", "measures", {**w.due, "name": "open", "title": "Open balance", "property": "balance"})
+    _in(w, d, "POST", f"{at}/rename-property", {"property": "paid", "to": "received"})
+    return d
+
+
+def _live(w):  # noqa: F811
+    t = next(t for t in w.get("ontology")["object_types"] if t["id"] == w.inv)
+    return {p["name"] for p in t["properties"]}, {f["name"] for f in t["formulas"]}, {m["name"] for m in w.get("measures")["items"]}
+
+
+def test_changes_build_on_each_other_and_nothing_else_moves(w, d):  # noqa: F811
+    before = _live(w)
+    assert "paid" in before[0] and before[1] == set() and before[2] == {"due"}
+    assert _in(w, d, "GET", "measures/open")["result"]["value"] == 130
+    t = next(t for t in _in(w, d, "GET", "ontology")["object_types"] if t["id"] == w.inv)
+    assert "received" in {p["name"] for p in t["properties"]} and t["formulas"][0]["formula"] == "amount - first(received, 0)"
+    found = _in(w, d, "POST", "explore", {"steps": [{"object_type_id": w.inv, "conditions": [{"property": "balance", "op": "gt", "value": 60}]}]})
+    assert [o["title"] for o in found["objects"]] == ["I3"]
+    assert _live(w) == before and _open(w) == []
+    shown = _show(w, d)
+    assert [c["title"] for c in shown["changes"]] == ["Add formula balance of Invoice", "Add metric Open balance", "Rename paid to received of Invoice"]
+    assert shown["waits"] and shown["mine"] and shown["problem"] is None
+    assert [(x["name"], x["changes"], x["status"]) for x in w.call("GET", "drafts", client=w.ed)["items"]] == [("Quarter end", 3, "draft")]
+
+
+def test_an_owner_sees_the_whole_effect_and_makes_all_of_it(w, d):  # noqa: F811
+    w.call("GET", f"drafts/{d}", None, 404)  # not handed in yet
+    assert w.call("POST", f"drafts/{d}/finish", client=w.ed) == {"proposed": True}
+    _in(w, d, "PUT", "measures", w.due, 409)
+    (task,) = _open(w)
+    assert task["title"] == "Quarter end: 3 changes" and len(task["payload"]["steps"]) == 3
+    seen = w.get(f"reviews/{d}/effect")
+    assert seen["measures"] == [{"title": "Open balance", "before": None, "after": "130", "groups_differ": False}]
+    assert len(seen["examples"]) == 3 and {e["before"] for e in seen["examples"]} == {None}, seen["examples"]
+    assert _in(w, d, "GET", "measures/open", client=w.c)["result"]["value"] == 130, "an owner can look around in it"
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"}, 403, w.ed)
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    assert _measure(w, "open")["result"]["value"] == 130 and "received" in _live(w)[0]
+    log = [a for a in w.get("audit")["items"] if a["action"] in ("formula.saved", "metric.saved", "ontology.property_renamed")][:3]
+    assert len(log) == 3 and all(a["detail"]["asked_by"] == "ed@example.test" for a in log)
+    assert "finished" in _in(w, d, "GET", "ontology", status=409)["detail"]
+
+
+def test_without_review_the_person_makes_them(w, d):  # noqa: F811
+    w.call("PATCH", "", {"settings": {"review_definitions": False}})
+    assert not _show(w, d)["waits"]
+    assert w.call("POST", f"drafts/{d}/finish", client=w.ed) == {"applied": True}
+    assert _measure(w, "open")["result"]["value"] == 130 and w.call("GET", "drafts", client=w.ed)["items"] == []
+
+
+def test_taking_one_out(w, d):  # noqa: F811
+    formula, metric, name = (c["id"] for c in _show(w, d)["changes"])
+    assert "Open balance" in w.call("DELETE", f"drafts/{d}/changes/{formula}", None, 409, w.ed)["detail"]
+    w.call("DELETE", f"drafts/{d}/changes/{metric}", client=w.ed)
+    w.call("DELETE", f"drafts/{d}/changes/{formula}", client=w.ed)
+    assert [c["id"] for c in _show(w, d)["changes"]] == [name] and _show(w, d)["problem"] is None
+    w.call("DELETE", f"drafts/{d}/changes/{metric}", None, 404, w.ed)
+    w.call("DELETE", f"drafts/{d}/changes/{name}", client=w.ed)
+    assert "no changes" in w.call("POST", f"drafts/{d}/finish", None, 422, w.ed)["detail"]
+    w.call("DELETE", f"drafts/{d}", client=w.ed)
+    assert w.call("GET", "drafts", client=w.ed)["items"] == []
+
+
+def test_the_same_definition_twice(w):  # noqa: F811
+    d = _start(w)
+    _in(w, d, "PUT", "measures", {**w.due, "aggregate": "avg"})
+    _in(w, d, "PUT", "measures", {**w.due, "aggregate": "max"})
+    one, two = _show(w, d)["changes"]
+    assert two["rows"] == [["Calculation", "avg", "max"]]
+    w.call("DELETE", f"drafts/{d}/changes/{one['id']}", client=w.ed)
+    assert _show(w, d)["changes"][0]["rows"] == [["Calculation", "sum", "max"]]
+    assert _in(w, d, "GET", "measures/due")["result"]["value"] == 200 and _measure(w)["result"]["value"] == 370
+
+
+def test_when_a_definition_changes_meanwhile(w, d):  # noqa: F811
+    w.call("POST", f"ontology/types/{w.inv}/rename-property", {"property": "paid", "to": "settled"})
+    shown = _show(w, d)
+    assert shown["problem_at"] == shown["changes"][0]["id"] and shown["problem"].startswith("Add formula balance of Invoice: ")
+    _in(w, d, "GET", "ontology", status=409)
+    w.call("POST", f"drafts/{d}/finish", client=w.ed)
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"}, 409)
+    assert _live(w)[1] == set(), "all or nothing"
+    w.call("POST", f"drafts/{d}/take-back", client=w.ed)
+    for c in shown["changes"]:
+        w.call("DELETE", f"drafts/{d}/changes/{c['id']}", client=w.ed)
+    assert _show(w, d)["problem"] is None
+
+
+def test_a_metric_over_an_interface_that_only_the_draft_has(w):  # noqa: F811
+    d = _start(w)
+    _in(w, d, "PUT", "ontology/interfaces", {"name": "Owed", "properties": [{"name": "total", "type": "integer"}],
+                                             "implementations": [{"object_type_id": w.inv, "properties": {"total": "amount"}}]})
+    iid = _in(w, d, "GET", "ontology")["interfaces"][0]["id"]
+    assert _in(w, d, "GET", "ontology")["interfaces"][0]["id"] == iid
+    _in(w, d, "PUT", "measures", {**w.due, "name": "all", "title": "All owed", "object_type_id": iid, "property": "total"})
+    w.call("POST", f"drafts/{d}/finish", client=w.ed)
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    assert w.get("ontology")["interfaces"][0]["id"] == iid and _measure(w, "all")["result"]["value"] == 370
+
+
+def test_who_may_do_what(w, d):  # noqa: F811
+    other, viewer = w.member("other@example.test", "editor"), w.member("v@example.test", "viewer")
+    for client, status in ((other, 404), (viewer, 403)):
+        _in(w, d, "GET", "ontology", status=status, client=client)
+        _in(w, d, "PUT", "measures", w.due, status, client)
+        for method, path in (("GET", ""), ("DELETE", ""), ("POST", "/finish"), ("POST", "/take-back")):
+            w.call(method, f"drafts/{d}{path}", None, status, client)
+    _in(w, d, "GET", "ontology", status=404, client=w.c)  # an owner sees it once it is handed in
+    w.call("GET", f"reviews/{d}/effect", None, 404)
+    assert d not in str(w.get("reviews?status=all")) and d not in str(w.get("reviews?status=draft"))
+    w.call("POST", f"drafts/{d}/finish", client=w.ed)
+    _in(w, d, "PUT", "measures", w.due, 403, w.c)  # an owner looks, but the changes are the author's
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "paid", "visible_to": "owner"})
+    for client in (w.ed, w.c):  # the author may no longer use this property, so nobody can make it for them
+        assert "hidden" in _in(w, d, "GET", "measures", status=409, client=client)["detail"]
+    w.call("POST", f"drafts/{d}/take-back", client=w.ed)
+    w.call("DELETE", f"drafts/{d}", client=w.ed)
+    assert d not in str(w.get("reviews?status=all"))
+    _in(w, "rv_nothing", "GET", "ontology", status=404)
+
+
+def test_limits(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("dragdata.datagram.drafts.MAX_DRAFTS", 1)
+    monkeypatch.setattr("dragdata.datagram.drafts.MAX_STEPS", 1)
+    d = _start(w)
+    w.call("POST", "drafts", {"name": "Second"}, 409, w.ed)
+    w.call("POST", "drafts", {"name": "  "}, 422, w.ed)
+    _in(w, d, "PUT", "measures", {**w.due, "property": "nothing"}, 422)
+    _in(w, d, "PUT", "measures", {**w.due, "aggregate": "avg"})
+    _in(w, d, "PUT", "measures", {**w.due, "aggregate": "max"}, 409)
+
+
+def test_what_cannot_be_drafted_is_not_made_live(w, d):  # noqa: F811
+    at = f"ontology/types/{w.inv}/visibility"
+    assert "Leave the draft" in _in(w, d, "PUT", at, {"property": "amount", "visible_to": "owner"}, 409, w.c)["detail"]
+    _in(w, d, "PUT", "explorations", {"name": "x", "explored": {"steps": [{"object_type_id": w.inv}]}}, 409)
+
+
+def test_a_draft_gives_way_to_a_real_change(w, d):  # noqa: F811
+    if w.dg.rt.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has one writer")
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(sa.select(T.objects.c.id).where(T.objects.c.object_type_id == w.inv).with_for_update()).all()
+        assert "Try again" in _in(w, d, "GET", "ontology", status=503)["detail"]
+    _in(w, d, "GET", "ontology")
