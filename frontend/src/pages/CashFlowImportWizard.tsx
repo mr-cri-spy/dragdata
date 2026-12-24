@@ -79,13 +79,13 @@ export const FIELDS: Record<RecordType, FieldSpec[]> = {
     { key: "due_date", label: "Due date", aliases: ["due date", "payment due date", "pay by", "credit due date"] },
   ],
   payment: [
-    { key: "external_id", label: "Payment record ID", required: true, aliases: ["payment id", "transaction id", "receipt id", "bank row id", "utr", "reference id", "tally voucher id"] },
+    { key: "external_id", label: "Payment record ID", required: true, aliases: ["payment id", "transaction id", "receipt id", "receipt no", "receipt number", "voucher no", "voucher number", "bank row id", "utr", "reference id", "tally voucher id"] },
     { key: "payment_ref", label: "Payment reference", aliases: ["payment ref", "receipt number", "receipt no", "utr", "bank reference", "transaction reference"] },
     { key: "invoice_ref", label: "Invoice reference", aliases: ["invoice ref", "invoice number", "invoice no", "bill reference", "against invoice"] },
     { key: "order_ref", label: "Sales order reference", aliases: ["order ref", "order reference", "sales order", "so number", "order number"] },
     { key: "customer", label: "Customer / remitter", aliases: ["customer name", "remitter", "payer", "account name", "client"] },
     { key: "payment_amount", label: "Payment amount (₹)", required: true, aliases: ["payment amount", "amount received", "credit amount", "deposit", "amount", "credit"] },
-    { key: "payment_date", label: "Payment date", aliases: ["payment date", "value date", "transaction date", "credit date"] },
+    { key: "payment_date", label: "Payment date", aliases: ["payment date", "receipt date", "voucher date", "value date", "transaction date", "credit date", "date"] },
     { key: "bank_ref", label: "Bank reference / UTR", aliases: ["bank ref", "bank reference", "utr number", "utr", "bank narration", "transaction reference"] },
   ],
   bank: [
@@ -108,13 +108,16 @@ export function suggestMappings(columns: string[], fields: FieldSpec[]): Record<
   }
   return result;
 }
-/** The kind chosen last, unless the columns only fit a bank statement. */
+/** The kind chosen last, unless its columns are missing and those of a bank statement, or of one other kind, are there. */
 function likelyType(columns: string[], chosen: RecordType): RecordType {
   const fits = (type: RecordType) => {
     const found = suggestMappings(columns, FIELDS[type]);
     return FIELDS[type].every((field) => !field.required || found[field.key]);
   };
-  return !fits(chosen) && fits("bank") ? "bank" : chosen;
+  if (fits(chosen)) return chosen;
+  if (fits("bank")) return "bank";
+  const others = (Object.keys(FIELDS) as RecordType[]).filter(fits);
+  return others.length === 1 ? others[0] : chosen;
 }
 function present(value: unknown): boolean {
   return value !== null && value !== undefined && String(value).trim() !== "";

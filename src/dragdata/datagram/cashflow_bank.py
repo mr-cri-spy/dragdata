@@ -60,11 +60,16 @@ def line_ids(lines: list[dict[str, Any]]) -> list[str]:
 
 
 class _Names:
-    """Finds known names in a text by whole pieces, so INV-22 is not found in INV-220."""
+    """Finds known names in a text by whole pieces, so INV-22 is not found in INV-220.
+
+    Statements cut a narration after so many letters, also inside a number, so a name may have one piece more than it
+    should. Such a name does not win over a shorter one inside it: "INV-2201 5" may be either, and then both are found.
+    """
 
     def __init__(self, names: dict[str, set[str]]):
         self.names = names
-        self.longest = max((len(_pieces(n)) for group in names.values() for n in group), default=0)
+        self.size = {key: max(len(_pieces(n)) for n in group) for key, group in names.items()}
+        self.longest = max(self.size.values(), default=0) + 1
 
     def find(self, text: Any) -> set[str]:
         pieces = _pieces(text)
@@ -76,7 +81,8 @@ class _Names:
                 if key not in self.names or (key.isdigit() and not _after_invoice(pieces, i)):
                     continue
                 hits.append((i, j, key))
-        inner = {h for h in hits for o in hits if o != h and o[0] <= h[0] and h[1] <= o[1]}
+        inner = {h for h in hits for o in hits if o != h and o[0] <= h[0] and h[1] <= o[1]
+                 and o[1] - o[0] < self.size[o[2]]}
         return {n for h in hits if h not in inner for n in self.names[h[2]]}
 
 

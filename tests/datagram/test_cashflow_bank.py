@@ -44,6 +44,13 @@ def test_two_invoice_numbers_that_a_bank_would_write_alike_are_not_told_apart():
     assert paid("NEFT INV2201", "INV-2201", "INV/2201") is None
 
 
+def test_an_invoice_number_that_the_statement_cut_in_two_is_found_but_never_guessed():
+    assert paid("RTGS/EVERLINE TOOLS/SSI/26-2 7/1055/PAYMENT", "SSI/26-27/1055", "SSI/26-27/1056") == "SSI/26-27/1055"
+    assert paid("NEFT ASHA SS I/26-27/1055", "SSI/26-27/1055") == "SSI/26-27/1055"
+    assert paid("NEFT INV-2201 5 BAGS", "INV-2201", "INV-22015") is None
+    assert paid("NEFT INV-2201 5 BAGS", "INV-2201") == "INV-2201"
+
+
 def test_money_in_the_books_and_in_the_bank_counts_once():
     kinds = lambda *r: {(c["kind"], c["exposure"]) for c in analyse_records(list(r), DAY)}  # noqa: E731
     assert kinds(invoice("INV-2201"), line("NEFT INV2201", 400)) == {("short_payment", 600)}
