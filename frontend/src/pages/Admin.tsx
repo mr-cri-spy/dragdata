@@ -95,6 +95,9 @@ function WorkspaceSettings({ ws }: { ws: string }) {
             Allow external AI for this workspace{health?.ai.configured ? ` (provider: ${health.ai.provider})` : " (no provider is configured, so nothing would be sent)"}
           </label>
           <p className="xs muted">When allowed, Ask can send object titles and types from results to the provider. Uploaded documents and row values are never sent.</p>
+          <label className="check"><input type="checkbox" disabled={!isOwner || busy} checked={!!w.settings?.review_definitions} onChange={(e) => setSetting("review_definitions", e.target.checked)} />
+            An owner approves what editors change in definitions (metrics, rules, formulas, interfaces, types, property names, link limits and mappings)
+          </label>
           {isOwner && <div><button className="btn primary" disabled={busy || !name.trim()}>Save</button></div>}
         </form>
       </section>
