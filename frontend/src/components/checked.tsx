@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ListChecks, Pencil, Plus, Trash2 } from "lucide-react";
 import { del, post, put } from "../api";
 import { Async, Badge, Empty, Field, Modal, useAction, type Loaded } from "./ui";
@@ -16,6 +16,7 @@ const verdict = (ok: boolean) => <Badge tone={ok ? "ok" : "bad"}>{ok ? "Right" :
 export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Loaded<{ items: Kept[] }>; onNew: () => void }) {
   const at = `/workspaces/${ws}/checked-questions`;
   const [got, setGot] = useState<Record<string, Tried>>({});
+  const changed = useRef<Record<string, number>>({});  // how often each was changed, to drop an answer about the old one
   const [asking, setAsking] = useState<string | null>(null);
   const [edit, setEdit] = useState<Kept | null>(null);
   const [going, setGoing] = useState<string | null>(null);
@@ -25,9 +26,10 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
     setGot({});
     for (const x of items) {
       setAsking(x.id);
+      const before = changed.current[x.id];
       const r = await run(() => post<Tried>(`${at}/${x.id}/ask`));
       if (r === undefined) break;
-      setGot((g) => ({ ...g, [x.id]: r }));
+      if (changed.current[x.id] === before) setGot((g) => ({ ...g, [x.id]: r }));
     }
     setAsking(null);
   };
@@ -61,7 +63,7 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
           </tbody></table></div>
         </div>;
       }}</Async>
-      {edit && <KeepQuestion ws={ws} start={edit} id={edit.id} onClose={() => setEdit(null)} onDone={() => { setGot((g) => { const { [edit.id]: _, ...rest } = g; return rest; }); setEdit(null); state.reload(); }} />}
+      {edit && <KeepQuestion ws={ws} start={edit} id={edit.id} onClose={() => setEdit(null)} onDone={() => { changed.current[edit.id] = (changed.current[edit.id] ?? 0) + 1; setGot((g) => { const { [edit.id]: _, ...rest } = g; return rest; }); setEdit(null); state.reload(); }} />}
     </section>
   );
 }
