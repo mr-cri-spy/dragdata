@@ -67,7 +67,7 @@ def _plan(conn: Connection, ws: str, name: str, m: Many, view: View, user: dict,
         raise ActionError(f"This action needs the {d.required_role} role", 403)
     if not all(isinstance(e, SetEdit) for e in d.edits):
         raise ActionError("This action also links, creates or changes other records, so it runs on one object at a time")
-    about, found, _, _ = E._find(conn, ws, m.explored, view)
+    about, found = E._find(conn, ws, m.explored, view)
     if about.is_interface:
         raise ActionError(f"{about.name} is an interface. Choose one object type first")
     if len(found) > MAX_MANY:

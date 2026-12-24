@@ -168,3 +168,66 @@ def test_ranges_cover_every_number_once(values):
 def test_dates_of_any_span(values, n):
     bars, more = E._dates(values)
     assert len(bars) == n and sum(b["count"] for b in bars) + more == 2
+
+
+# --------------------------------------------------------------------------- comparing two sets
+def _where(w, prop, op, value, type_id=None):
+    return {"object_type_id": type_id or w.inv, "conditions": [{"property": prop, "op": op, "value": value}]}
+
+
+def test_two_sets_are_compared(w):
+    big, unpaid = _where(w, "amount", "gte", 70), _where(w, "status", "eq", "open")
+    d = _ask(w, big, against=[unpaid])  # I1, I2, I3 against I1, I3, I5
+    assert _titles(d) == ["I1", "I2", "I3"] and d["against"] == {
+        "total": 3, "both": 2, "here": 1, "there": 1, "left_out": {}, "steps": [{"type": "Invoice", "total": 3}]}
+    charts = _charts(d)
+    assert [(b["label"], b["count"], b["other"]) for b in charts["status"]["bars"]] == [("Open", 2, 3), ("Paid", 1, 0)]
+    assert (charts["amount"]["sum"], charts["amount"]["other"]["sum"], charts["amount"]["other"]["min"]) == (370, 150, -20)
+    assert charts["paid"]["without"] == 1 and charts["paid"]["other"]["without"] == 1
+    for keep, there in (("both", ["I1", "I3"]), ("here", ["I2"]), ("there", ["I5"]), ("either", ["I1", "I2", "I3", "I5"])):
+        d = _ask(w, big, against=[unpaid], keep=keep)
+        assert (_titles(d), d["total"], d["links"]) == (there, len(there), []) and _charts(d) == charts
+        rows = _csv(w, w.c, steps=[big], against=[unpaid], keep=keep, columns=["amount"]).splitlines()
+        assert [r.split(",")[0] for r in rows[1:]] == there
+    assert _ask(w, big)["against"] is None and "other" not in _charts(_ask(w, big))["amount"]
+
+
+def test_customers_of_one_month_and_not_of_the_other(w):
+    to = {"object_type_id": w.cust, "link": w.link}
+    d = _ask(w, _where(w, "status", "eq", "Open"), to, against=[_where(w, "dueDate", "lt", "2026-03-01"), to], keep="here")
+    assert _titles(d) == ["Bose"] and (d["against"]["both"], d["against"]["there"]) == (1, 0)
+
+
+def test_each_bar_counts_both_sets_as_its_filter_does(w):
+    a, b = _where(w, "amount", "lt", 150), _where(w, "amount", "gte", 5)
+    for c in _ask(w, a, against=[b])["charts"]:
+        for bar in c["bars"]:
+            only = [{"property": c["property"], **o} for o in bar["only"]]
+            for one, n in ((a, bar["count"]), (b, bar["other"])):
+                assert _ask(w, {**one, "conditions": [*one["conditions"], *only]})["total"] == n, (c["property"], bar)
+
+
+@pytest.mark.parametrize("ours, theirs", [([0.1, 0.35], [0.9, -4]), ([1, 1_000_000_000], [7]), ([3], [3]), ([], [1, 2]), ([1.5, 2.25], []), ([10**24], [2 * 10**24, 5]),
+                                          (["2026-01-31"], ["2026-02-02", "2025-12-01T10:00:00"]), (["9999-12-31"], ["2026-01-01"]), (["a", "A"], ["b", "1", 1])])
+def test_both_sets_share_the_bars(ours, theirs):
+    here, there = ([(None, {"n": v}) for v in vs] for vs in (ours, theirs))
+    c = E._chart("n", here, there)
+    assert sum(b["count"] for b in c["bars"]) == len(ours) and sum(b["other"] for b in c["bars"]) == len(theirs)
+
+
+def test_what_cannot_be_compared(w):
+    one = {"object_type_id": w.inv}
+    _ask(w, one, against=[{"object_type_id": w.cust}], status=422)
+    _ask(w, one, keep="both", status=422)
+    _ask(w, one, against=[{**one, "link": w.link}], status=422)
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "paid", "visible_to": "editor"})
+    v = w.member("v@example.com", "viewer")
+    assert "hidden" in _ask(w, one, against=[_where(w, "paid", "gt", 1)], client=v, status=403)["detail"]
+    assert "paid" not in _charts(_ask(w, one, against=[_where(w, "amount", "gt", 1)], client=v))
+
+
+def test_text_written_for_programs_gets_no_chart_by_itself(w, dg):
+    dg.upload(w.ws, [("jobs.csv", b'job_id,settings,state\nJ1,"{""a"": 1}",on\nJ2,"{""a"": 1}",off\nJ3,"{""a"": 2}",on\n')])
+    job = next(t["id"] for t in w.get("ontology")["object_types"] if t["name"] == "Job")
+    assert [*_charts(_ask(w, {"object_type_id": job}))] == ["state"]
+    assert [*_charts(_ask(w, {"object_type_id": job}, charts=["settings"]))] == ["settings"]
