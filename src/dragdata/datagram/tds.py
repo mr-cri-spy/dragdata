@@ -7,15 +7,18 @@ sum is looked for among the statement's lines of the same customer. What is left
 * **not_final**: it is reported, but the tax office does not hold the money for it yet. Ask the customer.
 * **refresh**: the statement was made before the customer had to report. Download a newer one first.
 * **early**: the customer's report for that quarter is not due yet. Nothing to do.
+* **unread**: lines of the statement could not be read, so it may be there. Repair the file first.
 * **no_statement**: no statement of that tax year was read.
 * **found**: it is there.
 
-No AI, and nothing is guessed: sums that are equal are matched one to one, or as the whole of a quarter or a year.
+No AI, and nothing is guessed: sums that are equal to the rupee are matched one to one, or as the whole of a quarter or a year.
 """
 from __future__ import annotations
 
+import heapq
+import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from typing import Any
 
@@ -25,7 +28,7 @@ from .tds_files import year_of
 
 DAYS_TO_SHOW = 10  # until a report that was filed on its last day stands in the statement
 ASK = ("missing", "not_final")
-STATES = (*ASK, "refresh", "early", "no_statement", "found")
+STATES = (*ASK, "refresh", "unread", "early", "no_statement", "found")
 _STATUS = {"U": "the deposit of the tax was not found (status U)", "P": "it is provisional (status P)",
            "O": "more was claimed than was deposited (status O)"}
 # What a payment is for. The codes from 1001 replaced the section numbers in tax year 2026-27.
@@ -81,32 +84,32 @@ def _day(value: Any) -> date | None:
 # --------------------------------------------------------------------------- what was kept back
 def kept_back(records: list[dict[str, Any]], books: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
     """Each sum of TDS that a customer kept back: from the books, and from short payments that the books do not show."""
-    out = []
-    same: dict[tuple[str, int], int] = defaultdict(int)
-    refs = set()
-    for line in books:
-        out.append({"customer": line["customer"], "date": line["date"], "year": line["year"], "tds": line["tds"],
-                    "invoice": line.get("invoice_ref", ""), "from": "books", "why": "",
-                    "evidence": [{"file": line["file"], "at": line["at"]}]})
-        same[(key_of(line["customer"]), round(line["tds"]))] += 1
-        if line.get("invoice_ref"):
-            refs.add(line["invoice_ref"].casefold())
-    out = _settled(out)
     invoices = {str((r.get("attributes") or {}).get("invoice_number") or r.get("external_id")).strip().casefold(): r
                 for r in records if r.get("record_type") == "invoice"}
+    out = _settled([{"customer": line["customer"], "date": line["date"], "year": line["year"], "tds": line["tds"],
+                     "invoice": line.get("invoice_ref", ""), "from": "books", "why": "",
+                     "evidence": [{"file": line["file"], "at": line["at"]}]} for line in books])
+    refs = {i["invoice"].casefold() for i in out if i["invoice"]}
+    loose: dict[tuple[str, int], list[date]] = defaultdict(list)  # booked without an invoice that is known here
+    for i in out:
+        if i["invoice"].casefold() not in invoices:
+            loose[(key_of(i["customer"]), _whole(i["tds"]))].append(date.fromisoformat(i["date"]))
     for case in analyse_records(records, today):
         if case["kind"] != "short_payment":
             continue
-        record = invoices.get(case["reference"].strip().casefold())
-        attrs = (record or {}).get("attributes") or {}
+        ref = case["reference"].strip().casefold()
+        attrs = (invoices.get(ref) or {}).get("attributes") or {}
         why = looks_like_tds(float(amount(attrs.get("invoice_amount")) or 0), case["exposure"])
         paid_on = [d for e in case["evidence"] if (d := _day(e["fields"].get("payment_date")))]
         day = _day(attrs.get("invoice_date")) or min(paid_on, default=None)
-        if not why or not day or case["reference"].strip().casefold() in refs:
+        if not why or not day or ref in refs:
             continue
-        near = next((k for n in (0, -1, 1) if same[k := (key_of(case["customer"]), round(case["exposure"]) + n)] > 0), None)
-        if near:  # the books have it, without the invoice number
-            same[near] -= 1
+        # TDS is booked with the invoice or with the receipt, so not long before the one or after the other.
+        booked = [(abs((d - day).days), n, d) for n in (0, -1, 1)
+                  for d in loose.get((key_of(case["customer"]), _whole(case["exposure"]) + n), ()) if -31 <= (d - day).days <= 200]
+        if booked:
+            _, n, d = min(booked)
+            loose[(key_of(case["customer"]), _whole(case["exposure"]) + n)].remove(d)
             continue
         out.append({"customer": case["customer"], "date": day.isoformat(), "year": year_of(day), "tds": case["exposure"],
                     "invoice": case["reference"], "from": "short_payment", "why": why,
@@ -114,49 +117,105 @@ def kept_back(records: list[dict[str, Any]], books: list[dict[str, Any]], today:
     return out
 
 
-def _settled(lines: list[dict[str, Any]], tan: bool = False) -> list[dict[str, Any]]:
-    """The lines without those that a later line takes back in full."""
-    gone: set[int] = set()
-    waiting: dict[tuple, list[int]] = defaultdict(list)
+def _whole(sum_: float) -> int:
+    return math.floor(sum_ + 0.5)
 
-    def key(line: dict[str, Any]) -> tuple:
-        return (line["tan"], line["section"], line["date"]) if tan else (key_of(line["customer"]), line["year"])
-    for i, line in enumerate(lines):
-        if line["tds"] > 0:
-            waiting[(*key(line), round(line["tds"], 2))].append(i)
-    for i, line in enumerate(lines):
-        if line["tds"] < 0 and (hit := waiting[(*key(line), round(-line["tds"], 2))]):
-            gone |= {i, hit.pop()}
-    return [line for i, line in enumerate(lines) if i not in gone]
+
+def _settled(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Entries of the books, less what others take back: from the same invoice, else an equal sum, else the newest of the customer."""
+    left = [dict(line) for line in lines]
+    newest_last = sorted((x for x in left if x["tds"] > 0), key=lambda x: (not x["invoice"], x["date"]))
+    backs = [{**x, "tds": -x["tds"]} for x in left if x["tds"] < 0]
+
+    def key(line: dict[str, Any], same_invoice: bool, equal: bool) -> tuple:
+        return (key_of(line["customer"]), line["year"], line["invoice"].casefold() if same_invoice else "", round(line["tds"], 2) if equal else 0)
+    for same_invoice, equal in ((True, True), (True, False), (False, True), (False, False)):
+        stacks: dict[tuple, list[dict]] = defaultdict(list)
+        for line in newest_last:
+            if line["tds"] >= 0.01:
+                stacks[key(line, same_invoice, equal)].append(line)
+        for back in backs:
+            if same_invoice and not back["invoice"]:
+                continue
+            stack = stacks.get(key(back, same_invoice, equal), [])
+            while stack and back["tds"] >= 0.01:
+                part = min(back["tds"], stack[-1]["tds"])
+                stack[-1]["tds"], back["tds"] = round(stack[-1]["tds"] - part, 2), round(back["tds"] - part, 2)
+                stack[-1]["evidence"] = stack[-1]["evidence"] + back["evidence"]
+                if stack[-1]["tds"] < 0.01:
+                    stack.pop()
+    return [line for line in left if line["tds"] >= 0.01]
 
 
 # --------------------------------------------------------------------------- comparing
+def _credits(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The lines of the statement, less what other lines for the same customer, section and day take back."""
+    left = [{**line, "less": []} for line in lines]
+    of: dict[tuple, list[dict]] = defaultdict(list)
+    for line in left:
+        if line["tds"] > 0:
+            of[(line["tan"], line["section"], line["date"])].append(line)
+    for back in (line for line in left if line["tds"] < 0):
+        same = [x for x in of[(back["tan"], back["section"], back["date"])] if x["tds"] >= -back["tds"] - 0.01]
+        if same:
+            line = min(same, key=lambda x: x["tds"])
+            for k in ("tds", "deposited", "paid"):
+                line[k] = round(line[k] + back[k], 2)
+            line["less"].append({"file": back["file"], "at": back["at"]})
+            back["tds"] = 0
+    return [line for line in left if abs(line["tds"]) >= 0.01]
+
+
+def _nearest(wanted: list[tuple[int, int]], given: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Pairs two lists of (day, number), the nearest days first. Neighbours on the line of days are enough to look at."""
+    line = sorted([(d, 0, i) for d, i in wanted] + [(d, 1, j) for d, j in given])
+    before, after = [n - 1 for n in range(len(line))], [n + 1 for n in range(len(line))]
+    heap: list[tuple[int, int, int]] = []
+
+    def look(a: int, b: int) -> None:
+        if a >= 0 and b < len(line) and line[a][1] != line[b][1] and line[b][0] - line[a][0] <= 400:
+            heapq.heappush(heap, (line[b][0] - line[a][0], a, b))  # it may be reported for the next tax year, but not for any
+    for n in range(len(line) - 1):
+        look(n, n + 1)
+    gone: set[int] = set()
+    out = []
+    while heap:
+        _, a, b = heapq.heappop(heap)
+        if a in gone or b in gone:
+            continue
+        gone |= {a, b}
+        w, g = (a, b) if line[a][1] == 0 else (b, a)
+        out.append((line[w][2], line[g][2]))
+        left, right = before[a], after[b]
+        if left >= 0:
+            after[left] = right
+        if right < len(line):
+            before[right] = left
+        look(left, right)
+    return out
+
+
 def _match(wanted: list[dict[str, Any]], given: list[dict[str, Any]]) -> None:
     """Gives each line in ``wanted`` the lines of the statement that show it, under ``credits``."""
-    by_sum: dict[int, list[int]] = defaultdict(list)
-    for j, g in enumerate(given):
-        by_sum[round(g["tds"])].append(j)
-    pairs = []
-    for i, w in enumerate(wanted):
-        for whole in (-1, 0, 1):
-            for j in by_sum.get(round(w["tds"]) + whole, ()):
-                g = given[j]
-                if abs(g["tds"] - w["tds"]) < 1:
-                    apart = abs((date.fromisoformat(g["date"]) - date.fromisoformat(w["date"])).days)
-                    if apart <= 400:  # it may be reported for the next tax year, but not for any
-                        pairs.append((g["year"] != w["year"], apart, i, j))
     used: set[int] = set()
-    for _, _, i, j in sorted(pairs):
-        if "credits" not in wanted[i] and j not in used:
-            wanted[i]["credits"] = [given[j]]
-            used.add(j)
+    for same_year in (True, False):
+        for whole in (_whole, math.floor, math.ceil):  # one side may be rounded, up or down
+            groups: dict[tuple, tuple[list, list]] = defaultdict(lambda: ([], []))
+            for i, w in enumerate(wanted):
+                if "credits" not in w:
+                    groups[(whole(w["tds"]), w["year"] if same_year else "")][0].append((date.fromisoformat(w["date"]).toordinal(), i))
+            for j, g in enumerate(given):
+                if j not in used:
+                    groups[(whole(g["tds"]), g["year"] if same_year else "")][1].append((date.fromisoformat(g["date"]).toordinal(), j))
+            for ws, gs in groups.values():
+                for i, j in _nearest(ws, gs) if ws and gs else ():
+                    wanted[i]["credits"] = [given[j]]
+                    used.add(j)
 
-    def period(line: dict[str, Any], whole_year: bool) -> tuple:
-        return line["year"], 0 if whole_year else quarter(date.fromisoformat(line["date"]))
     for whole_year in (False, True):  # customers often report one sum for several invoices, or several for one
-        for p in {period(w, whole_year) for w in wanted if "credits" not in w}:
-            left = [w for w in wanted if "credits" not in w and period(w, whole_year) == p]
-            free = [j for j, g in enumerate(given) if j not in used and period(g, whole_year) == p]
+        for p in {_period(w, whole_year) for w in wanted if "credits" not in w}:
+            left = [w for w in wanted if "credits" not in w and _period(w, whole_year) == p]
+            free = [j for j, g in enumerate(given) if j not in used and _period(g, whole_year) == p]
             if free and abs(sum(w["tds"] for w in left) - sum(given[j]["tds"] for j in free)) < 1:
                 for w in left:
                     w["credits"] = [given[j] for j in free]
@@ -165,13 +224,22 @@ def _match(wanted: list[dict[str, Any]], given: list[dict[str, Any]]) -> None:
         g["used"] = j in used
 
 
+def _period(line: dict[str, Any], whole_year: bool) -> tuple:
+    return line["year"], 0 if whole_year else quarter(date.fromisoformat(line["date"]))
+
+
+def _problem(credits: list[dict[str, Any]]) -> str:
+    """Why lines of the statement cannot be claimed yet."""
+    if poor := next((c["status"] for c in credits if c["status"] not in ("", "F")), None):
+        return _STATUS.get(poor, f"its status is {poor}")
+    short = sum(c["tds"] - c["deposited"] for c in credits)
+    return f"{rupees(short)} of the tax was not deposited" if short >= 1 else ""
+
+
 def _judge(item: dict[str, Any], statement: dict[str, Any] | None, today: date) -> tuple[str, str]:
     if credits := item.get("credits"):
-        poor = next((c for c in credits if c["status"] not in ("", "F")), None)
-        if poor:
-            return "not_final", f"The statement shows it, but {_STATUS.get(poor['status'], 'its status is ' + poor['status'])}"
-        if (short := sum(c["tds"] - c["deposited"] for c in credits)) >= 1:
-            return "not_final", f"The statement shows it, but {rupees(short)} of the tax was not deposited"
+        if problem := _problem(credits):
+            return "not_final", f"The statement shows it, but {problem}"
         if credits[0]["year"] != item["year"]:
             return "found", f"The statement shows it in {credits[0]['year']}, not in {item['year']}. Check in which year to claim it"
         return "found", "" if len(credits) == 1 else f"{len(credits)} lines of the statement add up to it"
@@ -183,6 +251,9 @@ def _judge(item: dict[str, Any], statement: dict[str, Any] | None, today: date) 
         return "no_statement", f"No statement of {item['year']} has been read"
     if (_day(statement["made_on"]) or date.min) <= due + timedelta(days=DAYS_TO_SHOW):
         return "refresh", f"The statement is of {_said(_day(statement['made_on']))}, before the reports of this quarter were in"
+    if statement["unread"]:
+        n = statement["unread"]
+        return "unread", f"The statement does not show it, but {n:,} {'line' if n == 1 else 'lines'} of the file could not be read. Repair the file first"
     return "missing", "The statement has no such sum from this customer"
 
 
@@ -194,7 +265,7 @@ def compare(records: list[dict[str, Any]], files: list[dict[str, Any]], links: d
     """Everything the page shows. ``files`` are the rows of ``tds_files``, ``links`` says which customer a TAN is."""
     statements = {f["year"]: f for f in files if f["kind"] == "statement"}
     books = [line for f in files if f["kind"] == "books" for line in f["lines"]]
-    credits = _settled([dict(line) for f in statements.values() for line in f["lines"]], tan=True)
+    credits = _credits([line for f in statements.values() for line in f["lines"]])
     items = kept_back(records, books, today)
 
     names: dict[str, str] = {}  # one spelling per customer
@@ -247,38 +318,60 @@ def compare(records: list[dict[str, Any]], files: list[dict[str, Any]], links: d
                 "extra": got["extra"], "deductors": [{"tan": t, "how": how[t]} for t, o in owner.items() if o == who]})
     parties.sort(key=lambda p: (-p["ask"], -p["refresh"], -p["extra_sum"], p["customer"].casefold(), p["year"]))
     unknown = _unknown(credits, owner, parties)
+    other: dict[str, list[dict[str, str]]] = defaultdict(list)
+    for u in unknown:
+        for m in u["maybe"]:
+            if m["equal_sums"]:
+                other[m["customer"]].append({"tan": u["tan"], "name": u["name"]})
     for p in parties:  # before writing to a customer, look whether it reports under another name
-        p["maybe"] = [{"tan": u["tan"], "name": u["name"]} for u in unknown if p["ask"]
-                      and p["customer"] in [m["customer"] for m in u["maybe"] if m["equal_sums"]]]
+        p["maybe"] = other[p["customer"]] if p["ask"] else []
+    called = {c["tan"]: c["name"] for c in credits}
     return {"parties": parties, "unknown": unknown,
-            "ignored": [{"tan": t, "name": next(c["name"] for c in credits if c["tan"] == t)} for t, o in owner.items() if o == ""],
+            "ignored": [{"tan": t, "name": called[t]} for t, o in owner.items() if o == ""],
             "customers": sorted(names.values(), key=str.casefold),
             "totals": {k: round(sum(p[k] for p in parties), 2) for k in (*STATES, "ask", "extra_sum")}}
 
 
 def _shown(c: dict[str, Any]) -> dict[str, Any]:
-    return {**{k: v for k, v in c.items() if k != "used"}, "section_name": section_name(c["section"])}
+    return {**{k: v for k, v in c.items() if k != "used"}, "section_name": section_name(c["section"]), "problem": _problem([c])}
 
 
 def _unknown(credits: list[dict[str, Any]], owner: dict[str, str | None], parties: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Customers of the statement that the books do not know by that name, with who they may be. A person decides."""
+    sums: dict[tuple, set[str]] = defaultdict(set)  # sums, and totals of a quarter or a year, that are still looked for
+    words: dict[str, set[str]] = defaultdict(set)
+    for p in parties:
+        for word in p["key"].split():
+            words[word].add(p["customer"])
+        for key in _sums([i for i in p["items"] if i["state"] != "found"]):
+            sums[key].add(p["customer"])
+    lines: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for c in credits:
+        if owner[c["tan"]] is None:
+            lines[c["tan"]].append(c)
     out = []
-    for tan in [t for t, o in owner.items() if o is None]:
-        lines = [c for c in credits if c["tan"] == tan]
-        words = set(key_of(lines[0]["name"]).split())
-        sums = {round(c["tds"]) for c in lines}
-        marks: dict[str, tuple[int, int]] = {}
-        for p in parties:
-            equal = len({round(i["tds"]) for i in p["items"] if i["state"] != "found"} & sums)
-            shared = len(words & set(p["key"].split()))
-            if equal or shared:
-                old = marks.get(p["customer"], (0, 0))
-                marks[p["customer"]] = (old[0] + equal, max(old[1], shared))
-        best = sorted(marks.items(), key=lambda m: (-m[1][0], -m[1][1], m[0]))[:3]
-        out.append({"tan": tan, "name": lines[0]["name"], "tds": round(sum(c["tds"] for c in lines), 2), "lines": len(lines),
-                    "years": sorted({c["year"] for c in lines}),
-                    "maybe": [{"customer": n, "equal_sums": e, "shared_words": s} for n, (e, s) in best]})
+    for tan, own in lines.items():
+        keys = _sums(own)
+        equal = Counter(n for key in keys if len(key) == 1 for n in sums.get(key, ()))
+        for n in {n for key in keys if len(key) > 1 for n in sums.get(key, ())} - set(equal):
+            equal[n] = 1
+        shared = Counter(n for word in set(key_of(own[0]["name"]).split()) for n in words.get(word, ()))
+        best = sorted({*equal, *shared}, key=lambda n: (-equal[n], -shared[n], n))[:3]
+        out.append({"tan": tan, "name": own[0]["name"], "tds": round(sum(c["tds"] for c in own), 2), "lines": len(own),
+                    "years": sorted({c["year"] for c in own}), "problem": _problem(own),
+                    "maybe": [{"customer": n, "equal_sums": equal[n], "shared_words": shared[n]} for n in best]})
     return sorted(out, key=lambda u: -u["tds"])
+
+
+def _sums(lines: list[dict[str, Any]]) -> set[tuple]:
+    """The sums by which lines can be matched: each one, and the total of several in a quarter or a year."""
+    out: set[tuple] = {(_whole(line["tds"]),) for line in lines}
+    for whole_year in (False, True):
+        total: dict[tuple, list[float]] = defaultdict(list)
+        for line in lines:
+            total[_period(line, whole_year)].append(line["tds"])
+        out |= {(*p, _whole(sum(t))) for p, t in total.items()}
+    return out
 
 
 # --------------------------------------------------------------------------- the letter

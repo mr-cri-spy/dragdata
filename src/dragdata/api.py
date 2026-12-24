@@ -24,12 +24,16 @@ app = FastAPI(
 )
 # Refuse oversized bodies before they are buffered (default 64 KiB; DRAGDATA_MAX_BODY_BYTES).
 # DataGram (off unless DATAGRAM_ENABLED=true) uploads to object storage through signed URLs;
-# only its development local-storage route gets a larger, explicit cap.
+# only its development local-storage route, and the routes that read one file from the request
+# after checking who sent it, get a larger, explicit cap.
 from .datagram.config import load_settings as _dg_settings  # noqa: E402
 
 _DG = _dg_settings()
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes_from_env(),
-                   path_limits={"/api/dg/local-store/": _DG.max_file_bytes} if _DG.enabled else None)
+                   path_limits={"/api/dg/local-store/": _DG.max_file_bytes, **{
+                       f"/api/dg/workspaces/*/{route}": _DG.max_file_bytes for route in (
+                           "uploads/preview", "cashflow/files/preview", "cashflow/tally/preview", "cashflow/tds/files")}}
+                   if _DG.enabled else None)
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
 # Finite and bounded: NaN/Infinity would otherwise surface as `null` results.

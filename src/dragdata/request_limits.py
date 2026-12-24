@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 
 from starlette.exceptions import HTTPException
@@ -61,11 +62,13 @@ class BodySizeLimitMiddleware:
         self.max_bytes = max_bytes
         # Explicit, larger caps for named path prefixes only (DataGram's signed local-storage
         # upload route). Every other route keeps the default cap.
-        self.path_limits = dict(path_limits or {})
+        # A "*" stands for one part of the path, such as the id of a workspace.
+        self.path_limits = [(re.compile("[^/]+".join(re.escape(part) for part in prefix.split("*"))), limit)
+                            for prefix, limit in (path_limits or {}).items()]
 
     def _limit_for(self, path: str) -> int:
-        for prefix, limit in self.path_limits.items():
-            if path.startswith(prefix):
+        for prefix, limit in self.path_limits:
+            if prefix.match(path):
                 return limit
         return self.max_bytes
 

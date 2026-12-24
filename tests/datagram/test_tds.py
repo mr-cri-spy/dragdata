@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import csv
 import io
+import time
+import zipfile
 from datetime import date
 
 import openpyxl
 import pytest
 
+from dragdata.datagram import db as T
 from dragdata.datagram import tds
 from dragdata.datagram.extract import ExtractionError
 from dragdata.datagram.pipeline import type_id_for
@@ -22,7 +25,7 @@ HEAD = "Name of Deductor,TAN of Deductor,Section,Transaction Date,Status of Book
 def _statement(*rows, made="2026-07-10", year="2025-26"):
     got = read_statement("26as.csv", (HEAD + "\n".join(rows)).encode())
     assert not got.unread, got.unread
-    return {"kind": "statement", "year": year, "made_on": made, "lines": got.lines}
+    return {"kind": "statement", "year": year, "made_on": made, "lines": got.lines, "unread": 0}
 
 
 def _books(*rows, year="2025-26"):
@@ -97,6 +100,22 @@ def test_files_that_are_refused(name, data, word):
     assert word in e.value.message
 
 
+def test_a_sheet_that_breaks_while_it_is_read():
+    book, whole, broken = openpyxl.Workbook(), io.BytesIO(), io.BytesIO()
+    book.active.append(["Date"])
+    book.save(whole)
+    with zipfile.ZipFile(whole) as old, zipfile.ZipFile(broken, "w") as new:
+        for name in old.namelist():
+            new.writestr(name, b"<worksheet><sheetData><row>" if "sheet1" in name else old.read(name))
+    with pytest.raises(ExtractionError):
+        read_statement("x.xlsx", broken.getvalue())
+
+
+def test_an_unread_sum_on_the_other_side_of_the_ledger():
+    got = read_books("b.csv", b"Date,Customer,Debit,Credit\n2025-05-02,Asha,0.00,?\n2025-05-02,Asha,0.00,20\n")
+    assert len(got.unread) == 1 and [x["tds"] for x in got.lines] == [-20]
+
+
 def test_a_ledger_from_tally():
     got = read_books("ledger.csv", b"TDS Receivable\n1-Apr-2025 to 31-Mar-2026\nDate,Particulars,,Vch Type,Debit,Credit\n"
                      b"1-May-2025,To,Asha Ltd,Journal,\"1,500.00\",\n13-May-2025,By,Asha Ltd,Journal,,500.00\n,Closing Balance,,,,1000.00\n")
@@ -118,7 +137,7 @@ def test_nobody_is_asked_too_early():
     book, new = "2026-05-02,Asha Ltd,100,A1", "2026-11-02,Asha Ltd,100,A2"
     files = [_books(book, new, year="2026-27")]
     assert set(_states(files)[1].values()) == {"no_statement", "early"}
-    old = {"kind": "statement", "year": "2026-27", "made_on": "2026-07-20", "lines": []}
+    old = {"kind": "statement", "year": "2026-27", "made_on": "2026-07-20", "lines": [], "unread": 0}
     assert _states([*files, old])[1] == {("Asha Ltd", "A1"): "refresh", ("Asha Ltd", "A2"): "early"}
     assert _states([*files, {**old, "made_on": "2026-12-20"}])[1][("Asha Ltd", "A1")] == "missing"
 
@@ -136,7 +155,7 @@ def test_a_line_that_was_taken_back_shows_nothing():
 
 def test_a_short_payment_nobody_booked_and_a_name_nobody_knows():
     records, statement, ledger = tds.sample(TODAY)
-    files = [{"kind": "statement", "year": "2025-26", "made_on": "2026-07-10", "lines": read_statement("s.txt", statement).lines},
+    files = [{"kind": "statement", "year": "2025-26", "made_on": "2026-07-10", "unread": 0, "lines": read_statement("s.txt", statement).lines},
              {"kind": "books", "year": "2025-26", "made_on": None, "lines": read_books("b.csv", ledger).lines}]
     got, states = _states(files, records)
     assert {k[1] for k, v in states.items() if v == "missing"} == {"TD-103", "TD-105", "TD-108"} and states[("Nilgiri Foods Limited", "TD-107")] == "not_final"
@@ -158,6 +177,67 @@ def test_the_letter_says_only_what_the_files_say():
     assert "Form 26AS" in out["subject"] and "500" in out["subject"]
     for part in ("Invoice A2 of 2 Aug 2025 (Q2)", "Invoice A3 of 2 Feb 2026 (Q4)", "31 Mar 2028", "Form 16A", "10 Jul 2026"):
         assert part in out["message"]
+
+
+def test_entries_that_take_back_others():
+    # The entry for A2 is taken back by its number, and not A1 with the same sum. A part of A3 is taken back.
+    files = [_books("2025-05-02,Asha Ltd,100,A1", "2025-06-02,Asha Ltd,100,A2", "2025-06-09,Asha Ltd,-100,A2", "2025-06-10,Asha Ltd,500,A3",
+                    "2025-06-11,Asha Ltd,-200,A3"), _statement("ZENITH,DEMZ10009Z,194C,02-May-2025,F,5000,7,7")]
+    got, states = _states(files)
+    assert states == {("Asha Ltd", "A1"): "missing", ("Asha Ltd", "A3"): "missing"} and got["totals"]["ask"] == 400
+    # The statement shows 1,000 and then takes 400 back: it does not show 1,000.
+    files = [_books("2025-05-02,Asha Ltd,1000,A1"), _statement("ASHA LTD,DEMA10001K,194C,02-May-2025,F,9000,1000,1000",
+                                                               "ASHA LTD,DEMA10001K,194C,02-May-2025,F,-4000,-400,-400")]
+    got, states = _states(files)
+    assert states == {("Asha Ltd", "A1"): "missing"} and got["parties"][0]["extra_sum"] == 600 and got["parties"][0]["extra"][0]["less"]
+
+
+def _paid_short(number, customer, day, whole, paid):
+    return [{"record_type": "invoice", "external_id": number, "source_file": "s.csv", "origin": "imported", "attributes": {
+                "invoice_number": number, "customer": customer, "invoice_amount": whole, "invoice_date": day, "due_date": day}},
+            {"record_type": "payment", "external_id": "R" + number, "source_file": "r.csv", "origin": "imported", "attributes": {
+                "payment_ref": "R" + number, "invoice_ref": number, "customer": customer, "payment_amount": paid, "payment_date": day}}]
+
+
+def test_a_booked_sum_hides_only_its_own_short_payment():
+    records = _paid_short("A", "Asha Ltd", "2025-05-02", 10_000, 9_000) + _paid_short("B", "Asha Ltd", "2025-05-03", 10_000, 9_000)
+    empty = {"kind": "statement", "year": "2025-26", "made_on": "2026-07-10", "lines": [], "unread": 0}
+    assert set(_states([empty, _books("2025-05-02,Asha Ltd,1000,A")], records)[1]) == {("Asha Ltd", "A"), ("Asha Ltd", "B")}
+    # Without a number it is one of the two, and the other is still not booked.
+    assert _states([empty, _books("2025-05-20,Asha Ltd,1000,")], records)[0]["totals"]["ask"] == 2_000
+    # A sum of another year is not this one, and one that was taken back is none.
+    assert _states([empty, _books("2024-05-20,Asha Ltd,1000,", year="2024-25")], records)[0]["totals"]["missing"] == 2_000
+    assert _states([empty, _books("2025-05-20,Asha Ltd,1000,", "2025-05-21,Asha Ltd,-1000,")], records)[0]["totals"]["ask"] == 2_000
+
+
+def test_a_statement_with_lines_left_out_shows_nothing_to_be_missing():
+    files = [_books("2025-05-02,Asha Ltd,100,A1"), {**_statement("BOSE,DEMB10002S,194C,02-May-2025,F,5000,7,7"), "unread": 2}]
+    assert _states(files)[1] == {("Asha Ltd", "A1"): "unread"} and not _states(files)[0]["totals"]["ask"]
+
+
+def test_another_name_with_the_total_of_a_quarter():
+    files = [_books("2025-05-02,Asha Ltd,100,A1", "2025-06-02,Asha Ltd,150,A2"), _statement("ZENITH,DEMZ10009Z,194C,30-Jun-2025,U,9000,250,250")]
+    got = _states(files)[0]
+    assert got["parties"][0]["maybe"] == [{"tan": "DEMZ10009Z", "name": "ZENITH"}] and got["unknown"][0]["problem"]
+
+
+def test_a_line_that_is_not_in_the_books_says_when_it_cannot_be_claimed():
+    files = [_books("2025-05-02,Asha Ltd,100,A1"), _statement("ASHA LTD,DEMA10001K,194C,02-May-2025,U,9000,200,200", "ASHA LTD,DEMA10001K,194C,03-May-2025,F,9000,300,300")]
+    assert [bool(c["problem"]) for c in _states(files)[0]["parties"][0]["extra"]] == [True, False]
+
+
+def test_many_equal_sums_are_matched_quickly_and_nearest_first():
+    n = 4_000
+    files = [{"kind": "books", "year": "2025-26", "made_on": None, "lines": [
+                {"customer": "Asha", "date": "2025-05-02", "year": "2025-26", "tds": 100.0, "invoice_ref": f"A{i}", "file": "b", "at": {"line": i}} for i in range(n)]},
+             {"kind": "statement", "year": "2025-26", "made_on": "2026-07-10", "unread": 0, "lines": [
+                {"tan": "DEMA10001K", "name": "ASHA", "section": "194C", "date": "2025-05-03", "year": "2025-26", "status": "F", "booked_on": None,
+                 "paid": 1.0, "tds": 100.0, "deposited": 100.0, "file": "s", "at": {"line": i}} for i in range(n - 1)]}]
+    start = time.monotonic()
+    assert sorted(_states(files)[1].values()).count("found") == n - 1
+    assert time.monotonic() - start < 5
+    assert sorted(tds._nearest([(10, 0), (20, 1)], [(19, 0), (900, 1)])) == [(1, 0)]
+    assert sorted(tds._nearest([(10, 0), (20, 1)], [(19, 0), (30, 1)])) == [(0, 1), (1, 0)]
 
 
 # ------------------------------------------------------------------ the API
@@ -187,9 +267,12 @@ def test_from_files_to_a_letter(t):
     party = next(p for p in got["parties"] if p["customer"].startswith("Kaveri"))
     who = {"customer": party["customer"], "year": party["year"]}
     assert "TD-103" in t.call("GET", "/letter", params=who)["message"]
-    t.call("POST", "/asked", json=who)
+    letter = t.call("GET", "/letter", params=who)
+    sent = {**who, "amount": letter["amount"], "letter_id": letter["letter_id"]}
+    t.call("POST", "/asked", json=sent)
+    t.call("POST", "/asked", json=sent)  # a second press keeps one entry
     party = next(p for p in t.call("GET", "")["parties"] if p["customer"].startswith("Kaveri"))
-    assert party["asked"][0]["amount"] == 60_000 and party["asked"][0]["by"] == "Admin"
+    assert len(party["asked"]) == 1 and party["asked"][0]["amount"] == 60_000 and party["asked"][0]["by"] == "Admin"
     t.call("PUT", "/deductors/DEMD10004D", json={"customer": "Deccan Buildtech"})
     t.call("PUT", "/deductors/DEMZ99999Z", 404, json={"customer": "Deccan Buildtech"})
     assert t.call("GET", "")["totals"]["ask"] == 125_000
@@ -206,20 +289,39 @@ def test_a_newer_statement_takes_the_place_of_the_old_one(t):
     row = "ASHA LTD,DEMA10001K,194C,02-May-2025,F,5000,100,100\n"
     first = t.put_file("statement", "a.csv", HEAD + row, step="/preview")
     assert (first["lines"], first["tds"], first["years"], first["replaces"]) == (1, 100, ["2025-26"], []) and not t.call("GET", "")["files"]
-    t.put_file("statement", "a.csv", HEAD + row)
+    assert "which day" in t.put_file("statement", "a.csv", HEAD + row, 422)["detail"]
+    t.call("POST", f"/files?kind=statement&filename=a.csv&made_on={date.today().replace(year=date.today().year + 1, day=1)}", 422, content=HEAD + row)
+    t.call("POST", "/files?kind=statement&filename=a.csv&made_on=2026-07-01", content=HEAD + row)
     two = HEAD + row + row.replace("100,100", "50,50")
-    assert t.put_file("statement", "b.csv", two, step="/preview")["replaces"][0]["source_file"] == "a.csv"
-    t.put_file("statement", "b.csv", two)
+    old = t.put_file("statement", "b.csv", two, step="/preview")["replaces"][0]
+    assert old["source_file"] == "a.csv"
+    # Someone who did not see that a file is replaced does not replace it.
+    assert "since you looked" in t.call("POST", "/files?kind=statement&filename=b.csv&made_on=2026-07-02", 409, content=two)["detail"]
+    t.call("POST", f"/files?kind=statement&filename=b.csv&made_on=2026-07-02&over={old['id']}", content=two)
     files = t.call("GET", "")["files"]
     assert [(f["source_file"], f["lines"], f["tds"]) for f in files] == [("b.csv", 2, 150)]
     t.call("DELETE", f"/files/{files[0]['id']}")
     t.call("DELETE", f"/files/{files[0]['id']}", 404)
 
 
+def test_the_example_never_reaches_cashflow(t):
+    t.call("POST", "/demo")
+    assert t.dg.count(T.cashflow_records) == 0 and t.dg.count(T.objects) == 0
+    # The first real file takes the place of the whole example.
+    row = "BOSE LTD,DEMB10002S,194C,02-May-2024,F,5000,100,100\n"
+    t.call("POST", "/files?kind=statement&filename=ABCDE1234F_26AS.csv&made_on=2026-07-01", content=HEAD + row)
+    got = t.call("GET", "")
+    assert [f["source_file"] for f in got["files"]] == ["PAN_26AS.csv"] and got["invoices"] == 0 and got["unknown"][0]["name"] == "BOSE LTD"
+    t.call("DELETE", f"/files/{got['files'][0]['id']}")
+    t.call("POST", "/demo")
+    t.call("DELETE", f"/files/{t.call('GET', '')['files'][0]['id']}")
+    assert t.dg.count(T.tds_files) == 0
+
+
 def test_unread_lines_need_a_yes(t):
     data = HEAD + "ASHA LTD,DEMA10001K,194C,02-May-2025,F,5000,100,100\nASHA LTD,DEMA10001K,194C,02-May-2025,F,5000,?,100\n"
     assert "line 3" in t.put_file("statement", "a.csv", data, 422)["detail"]
-    t.call("POST", "/files?kind=statement&filename=a.csv&skip_unread=true", content=data)
+    t.call("POST", "/files?kind=statement&filename=a.csv&skip_unread=true&made_on=2026-07-01", content=data)
     t.put_file("statement", "a.zip", b"PK", 422)
     t.put_file("statement", "a.csv", b"", 422)
 
@@ -237,7 +339,7 @@ def test_who_may_see_and_change_it(t):
     got = t.call("GET", "", client=viewer)
     who = {"customer": got["parties"][0]["customer"], "year": got["parties"][0]["year"]}
     t.call("GET", "/letter", 403, viewer, params=who)
-    t.call("POST", "/asked", 403, viewer, json=who)
+    t.call("POST", "/asked", 403, viewer, json={**who, "amount": 1, "letter_id": "tda_00000000"})
     t.call("DELETE", f"/files/{got['files'][0]['id']}", 403, viewer)
     t.put_file("statement", "a.csv", HEAD, 403, client=viewer)
     t.put_file("statement", "a.csv", HEAD, 403, step="/preview", client=viewer)
@@ -246,6 +348,7 @@ def test_who_may_see_and_change_it(t):
     assert stranger.get("/api/dg/tds/clients").json() == {"items": [], "closed": 0}
     assert len(viewer.get("/api/dg/tds/clients").json()["items"]) == 1
     # A field of CashFlow that is hidden from viewers closes the page, and the workspace drops out of the client list.
+    assert t.c.post(f"/api/dg/workspaces/{t.ws}/cashflow/demo/load", headers=H).status_code == 200
     r = t.c.put(f"/api/dg/workspaces/{t.ws}/ontology/types/{type_id_for(t.ws, 'sales_invoice')}/visibility",
                 json={"property": "amount", "visible_to": "owner"}, headers=H)
     assert r.status_code == 200, r.text

@@ -775,12 +775,13 @@ cashflow_checks = sa.Table(
 # TDS recovery (tds.py). One row per tax year: the lines of the last tax credit statement, or of the TDS in the books.
 tds_files = sa.Table(
     "tds_files", metadata, _id(), _ws(),
-    sa.Column("kind", sa.String(20), nullable=False),  # statement | books
+    sa.Column("kind", sa.String(20), nullable=False),  # statement | books | records (invoices and receipts of the example)
     sa.Column("year", sa.String(7), nullable=False),  # 2025-26
     sa.Column("source_file", sa.String(300), nullable=False),
     sa.Column("origin", sa.String(20), nullable=False, default="imported"),
-    sa.Column("made_on", sa.String(10)),  # the day the statement was made, if it says so
+    sa.Column("made_on", sa.String(10)),  # the day the statement was made, as it says or as the person said
     sa.Column("lines", sa.JSON, nullable=False),
+    sa.Column("unread", sa.Integer, nullable=False, default=0),  # lines that a person agreed to leave out
     sa.Column("read_by", sa.String(40), sa.ForeignKey("users.id")),
     _ts("read_at"),
     sa.UniqueConstraint("workspace_id", "kind", "year", name="uq_tds_file_year"))

@@ -7,9 +7,9 @@ import { Async, Badge, describeLocation, Empty, Field, Modal, Tabs, useAction, u
 import { saveCsv, stamp } from "../format";
 import { useSession } from "../state";
 
-type State = "missing" | "not_final" | "refresh" | "early" | "no_statement" | "found";
+type State = "missing" | "not_final" | "refresh" | "unread" | "early" | "no_statement" | "found";
 type Kind = "statement" | "books";
-interface Credit { tan: string; name: string; section: string; section_name: string; date: string; status: string; tds: number; deposited: number; file: string; at: Record<string, unknown> }
+interface Credit { tan: string; name: string; section: string; section_name: string; date: string; status: string; tds: number; deposited: number; problem: string; file: string; at: Record<string, unknown>; less: { file: string; at: Record<string, unknown> }[] }
 interface Item {
   date: string; tds: number; invoice: string; from: "books" | "short_payment"; why: string; state: State; reason: string; quarter: number;
   report_due: string; fix_by: string; credits: Credit[]; evidence: { file: string; at: Record<string, unknown> | null }[];
@@ -18,15 +18,15 @@ interface Party extends Record<State, number> {
   customer: string; key: string; year: string; ask: number; extra_sum: number; too_late: number; fix_by: string | null; items: Item[]; extra: Credit[];
   deductors: { tan: string; how: "person" | "name" }[]; maybe: { tan: string; name: string }[]; asked: { asked_at: string; amount: number; by: string | null }[];
 }
-interface Unknown { tan: string; name: string; tds: number; lines: number; years: string[]; maybe: { customer: string; equal_sums: number; shared_words: number }[] }
-interface ReadFile { id: string; kind: Kind; year: string; source_file: string; origin: string; made_on: string; lines: number; tds: number }
+interface Unknown { tan: string; name: string; tds: number; lines: number; years: string[]; problem: string; maybe: { customer: string; equal_sums: number; shared_words: number }[] }
+interface ReadFile { id: string; kind: Kind; year: string; source_file: string; origin: string; made_on: string | null; lines: number; tds: number; unread: number }
 interface Report {
   parties: Party[]; unknown: Unknown[]; ignored: { tan: string; name: string }[]; customers: string[]; files: ReadFile[]; invoices: number;
   totals: Record<State | "ask" | "extra_sum", number>;
 }
 interface Preview {
   filename: string; owner: string; years: string[]; made_on: string | null; lines: number; customers: number; tds: number; unread: string[]; unread_count: number;
-  notes: string[]; replaces: { year: string; source_file: string; lines: number }[];
+  notes: string[]; replaces: { id: string; year: string; source_file: string; lines: number }[];
 }
 interface Client extends Record<State | "ask" | "extra_sum", number> {
   id: string; name: string; customers: number; not_asked: number; unknown: number; fix_by: string | null; statement: string | null; example: boolean;
@@ -34,7 +34,7 @@ interface Client extends Record<State | "ask" | "extra_sum", number> {
 
 const STATE: Record<State, [string, string]> = {
   missing: ["Not reported", "bad"], not_final: ["Reported, not final", "warn"], refresh: ["Get a newer statement", "warn"],
-  early: ["Not due yet", ""], no_statement: ["No statement read", ""], found: ["Found", "ok"],
+  unread: ["Lines cannot be read", "warn"], early: ["Not due yet", ""], no_statement: ["No statement read", ""], found: ["Found", "ok"],
 };
 const KIND: Record<Kind, string> = { statement: "Tax credit statement", books: "TDS in the books" };
 const money = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 0 });
@@ -85,14 +85,14 @@ function Company({ ws }: { ws: string }) {
         return (
           <div className="stack loose">
             {example && <div className="cashflow-demo-note"><Badge tone="info">Example</Badge><span>A made-up company. Its files were read by the same steps as real ones.</span></div>}
-            <FilesPanel files={d.files} invoices={d.invoices} ws={ws} canEdit={canEdit} busy={busy} onChoose={choose}
+            <FilesPanel files={d.files} invoices={d.invoices} example={example} ws={ws} canEdit={canEdit} busy={busy} onChoose={choose}
               onRemove={(f) => change(() => del(`${base}/files/${f.id}`), "Removed")}
               onDemo={() => change(() => post(`${base}/demo`), "Example loaded")} />
             {(hasStatement || d.parties.length > 0) && <>
               <div className="metrics" data-testid="tds-totals">
                 <div className={`metric ${sum("ask") ? "bad" : ""}`}><div className="v">{money(sum("ask"))}</div><div className="l">To ask customers for</div><div className="d">{many(ask.length, "customer")}{nearest ? `, first by ${day(nearest)}` : ""}</div></div>
                 <div className="metric"><div className="v">{money(sum("found"))}</div><div className="l">Found in the statement</div><div className="d">Ready to claim</div></div>
-                <div className="metric"><div className="v">{money(sum("refresh") + sum("early") + sum("no_statement"))}</div><div className="l">Too early to say</div><div className="d">Not due yet, or a newer statement is needed</div></div>
+                <div className="metric"><div className="v">{money(sum("refresh") + sum("unread") + sum("early") + sum("no_statement"))}</div><div className="l">Too early to say</div><div className="d">Not due yet, or a newer or complete statement is needed</div></div>
                 <div className="metric"><div className="v">{money(sum("extra_sum"))}</div><div className="l">Not in your books</div><div className="d">Customers reported it, your books do not show it</div></div>
               </div>
               {d.unknown.length > 0 && <UnknownPanel items={d.unknown} customers={d.customers} canEdit={canEdit} busy={busy}
@@ -122,8 +122,8 @@ function Company({ ws }: { ws: string }) {
               {d.ignored.length > 0 && <p className="small muted">Not customers: {d.ignored.map((i) => <span key={i.tan}>{i.name} ({i.tan}) {canEdit && <button className="btn ghost sm" disabled={busy} onClick={() => change(() => del(`${base}/deductors/${i.tan}`), "Undone")}>Undo</button>} </span>)}</p>}
               <p className="xs muted">This is a comparison of files and not tax advice. The last day to correct follows the two-year rule of the Income-tax Act 2025. Check it with your accountant before you rely on it.</p>
             </>}
-            {upload && <UploadModal {...upload} onClose={() => setUpload(null)} busy={busy} onSave={() => run(
-              () => postFile(`${base}/files?kind=${upload.kind}&filename=${encodeURIComponent(upload.file.name)}&skip_unread=${upload.preview.unread_count > 0}`, upload.file), "File read")
+            {upload && <UploadModal {...upload} onClose={() => setUpload(null)} busy={busy} example={example} onSave={(madeOn) => run(
+              () => postFile(`${base}/files?${new URLSearchParams({ kind: upload.kind, filename: upload.file.name, skip_unread: String(upload.preview.unread_count > 0), over: upload.preview.replaces.map((r) => r.id).join(","), ...(madeOn && { made_on: madeOn }) })}`, upload.file), "File read")
               .then((r) => { if (r) { setUpload(null); report.reload(); } })} />}
             {asking && <AskModal base={base} party={asking} onClose={() => setAsking(null)} onDone={() => { setAsking(null); report.reload(); }} />}
           </div>
@@ -133,8 +133,8 @@ function Company({ ws }: { ws: string }) {
   );
 }
 
-function FilesPanel({ files, invoices, ws, canEdit, busy, onChoose, onRemove, onDemo }: {
-  files: ReadFile[]; invoices: number; ws: string; canEdit: boolean; busy: boolean; onChoose: (k: Kind, f: File) => void; onRemove: (f: ReadFile) => void; onDemo: () => void;
+function FilesPanel({ files, invoices, example, ws, canEdit, busy, onChoose, onRemove, onDemo }: {
+  files: ReadFile[]; invoices: number; example: boolean; ws: string; canEdit: boolean; busy: boolean; onChoose: (k: Kind, f: File) => void; onRemove: (f: ReadFile) => void; onDemo: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [kind, setKind] = useState<Kind>("statement");
@@ -155,31 +155,39 @@ function FilesPanel({ files, invoices, ws, canEdit, busy, onChoose, onRemove, on
         <thead><tr><th>File</th><th>Kind</th><th>Tax year</th><th>As of</th><th className="num">Lines</th><th className="num">TDS</th><th /></tr></thead>
         <tbody>{files.map((f) => <tr key={f.id}>
           <td>{f.source_file}</td><td>{KIND[f.kind]}</td><td>{f.year}</td><td className="nowrap">{f.kind === "statement" ? day(f.made_on) : ""}</td>
-          <td className="num">{f.lines}</td><td className="num">{money(f.tds)}</td>
+          <td className="num">{f.lines}{f.unread > 0 && <div className="xs muted">{f.unread} left out</div>}</td><td className="num">{money(f.tds)}</td>
           <td className="num">{canEdit && <button className="btn ghost icon sm" disabled={busy} aria-label={`Remove ${f.source_file} of ${f.year}`} onClick={() => onRemove(f)}><Trash2 /></button>}</td>
         </tr>)}</tbody>
       </table></div>}
       <div className="panel-body small muted">
         <p><strong>Tax credit statement:</strong> Form 26AS, or Form 168 from tax year 2026-27. Download it as text from the tax site and open the zip file first.</p>
         <p><strong>TDS from the books:</strong> your TDS receivable ledger, for example from Tally, as Excel or CSV with a date, a customer and an amount.</p>
-        <p>{invoices ? `Short payments on the ${many(invoices, "invoice")} of the CashFlow page are used as well.` : <>Invoices and receipts on the <Link to={`/w/${ws}/cashflow`}>CashFlow page</Link> also show TDS that nobody booked.</>}</p>
+        <p>{example ? `Short payments on the ${many(invoices, "invoice")} of the example are used as well. The example is kept apart from your CashFlow data, and goes when you add or remove a file.` : invoices ? `Short payments on the ${many(invoices, "invoice")} of the CashFlow page are used as well.` : <>Invoices and receipts on the <Link to={`/w/${ws}/cashflow`}>CashFlow page</Link> also show TDS that nobody booked.</>}</p>
       </div>
     </section>
   );
 }
 
-function UploadModal({ kind, preview: p, busy, onClose, onSave }: { kind: Kind; preview: Preview; busy: boolean; onClose: () => void; onSave: () => void }) {
+function UploadModal({ kind, preview: p, example, busy, onClose, onSave }: { kind: Kind; preview: Preview; example: boolean; busy: boolean; onClose: () => void; onSave: (madeOn: string) => void }) {
+  const [madeOn, setMadeOn] = useState("");
+  const needsDay = kind === "statement" && !p.made_on;
+  const today = new Date().toLocaleDateString("en-CA");
   return (
     <Modal title={KIND[kind]} onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || p.years.length === 0} onClick={onSave}>{p.unread_count ? `Use it without ${many(p.unread_count, "line")}` : "Use this file"}</button>
+      <button className="btn primary" disabled={busy || p.years.length === 0 || (needsDay && !madeOn)} onClick={() => onSave(madeOn)}>{p.unread_count ? `Use it without ${many(p.unread_count, "line")}` : "Use this file"}</button>
     </>}>
       <p><strong>{p.filename}</strong></p>
       {p.owner && <p>It is the statement of <strong>{p.owner}</strong>. Check that this is the right company.</p>}
       <p>{many(p.lines, "line")} of {many(p.customers, "customer")} with TDS of {money(p.tds)}{p.years.length ? `, for ${p.years.join(", ")}` : ""}{p.made_on ? `, made on ${day(p.made_on)}` : ""}.</p>
       {p.notes.map((n) => <p key={n} className="small muted">{n}.</p>)}
-      {p.replaces.map((r) => <p key={r.year} className="small">It takes the place of {r.source_file} for {r.year} ({many(r.lines, "line")}).</p>)}
-      {p.unread_count > 0 && <div className="note-box"><p>{many(p.unread_count, "line")} cannot be read:</p><ul>{p.unread.map((u) => <li key={u}>{u}</li>)}</ul></div>}
+      {needsDay && <>
+        <Field label="On which day was it downloaded?"><input className="input" type="date" max={today} value={madeOn} onChange={(e) => setMadeOn(e.target.value)} /></Field>
+        <p className="small muted">The file does not say it. The day decides which reports could be in it.</p>
+      </>}
+      {example && <p className="small">The example goes when you use this file.</p>}
+      {!example && p.replaces.map((r) => <p key={r.year} className="small">It takes the place of {r.source_file} for {r.year} ({many(r.lines, "line")}).</p>)}
+      {p.unread_count > 0 && <div className="note-box"><p>{many(p.unread_count, "line")} cannot be read:</p><ul>{p.unread.map((u) => <li key={u}>{u}</li>)}</ul>{kind === "statement" && <p>If you use it without them, nothing of these years counts as not reported, because it may be in those lines.</p>}</div>}
       <p className="small muted">The PAN and the address in the file are not kept.</p>
     </Modal>
   );
@@ -213,7 +221,7 @@ function UnknownPanel({ items, customers, canEdit, busy, onLink }: { items: Unkn
 }
 
 function PartyRows({ p, open, canEdit, onOpen, onAsk, onUnlink }: { p: Party; open: boolean; canEdit: boolean; onOpen: () => void; onAsk: () => void; onUnlink: (tan: string) => void }) {
-  const early = p.refresh + p.early + p.no_statement;
+  const early = p.refresh + p.unread + p.early + p.no_statement;
   return <>
     <tr>
       <td><button className="btn ghost sm" aria-expanded={open} onClick={onOpen}>{open ? "▾" : "▸"} {p.customer}</button></td>
@@ -233,11 +241,11 @@ function PartyRows({ p, open, canEdit, onOpen, onAsk, onUnlink }: { p: Party; op
               <td><Badge tone={STATE[i.state][1]}>{STATE[i.state][0]}</Badge></td>
               <td>{i.invoice || "–"}</td><td className="nowrap">{day(i.date)} (Q{i.quarter})</td><td className="num">{money(i.tds)}</td>
               <td className="small">{i.reason && <div>{i.reason}.</div>}{i.from === "short_payment" && <div>Not in the books as TDS. The payment was short by {i.why}.</div>}{(i.state === "missing" || i.state === "not_final") && <div className="muted">Can be corrected until {day(i.fix_by)}.</div>}</td>
-              <td className="xs muted">{[...i.evidence, ...i.credits].map((e, k) => <div key={k}>{e.file}{e.at ? `, ${describeLocation(e.at)}` : ""}</div>)}</td>
+              <td className="xs muted">{[...i.evidence, ...i.credits.flatMap((c) => [c, ...c.less])].map((e, k) => <div key={k}>{e.file}{e.at ? `, ${describeLocation(e.at)}` : ""}</div>)}</td>
             </tr>)}
             {p.extra.map((c, n) => <tr key={`x${n}`}>
               <td><Badge tone="info">Not in your books</Badge></td><td>–</td><td className="nowrap">{day(c.date)}</td><td className="num">{money(c.tds)}</td>
-              <td className="small">{c.section_name}. The customer reported this. Check that the income and the TDS are booked, then claim it.</td>
+              <td className="small">{c.section_name}. The customer reported this{c.problem ? `, but ${c.problem}. It cannot be claimed yet` : ". Check that the income and the TDS are booked, then claim it"}.</td>
               <td className="xs muted">{c.file}, {describeLocation(c.at)}</td>
             </tr>)}
           </tbody>
@@ -253,7 +261,7 @@ function PartyRows({ p, open, canEdit, onOpen, onAsk, onUnlink }: { p: Party; op
 }
 
 function AskModal({ base, party, onClose, onDone }: { base: string; party: Party; onClose: () => void; onDone: () => void }) {
-  const state = useApi<{ subject: string; message: string }>(`${base}/letter?customer=${encodeURIComponent(party.customer)}&year=${party.year}`, []);
+  const state = useApi<{ subject: string; message: string; amount: number; letter_id: string; maybe: { tan: string; name: string }[] }>(`${base}/letter?customer=${encodeURIComponent(party.customer)}&year=${party.year}`, []);
   const [edited, setEdited] = useState<{ subject: string; message: string } | null>(null);
   const { run, busy } = useAction();
   const now = edited ?? state.data;
@@ -262,10 +270,10 @@ function AskModal({ base, party, onClose, onDone }: { base: string; party: Party
     <Modal title={`Letter to ${party.customer}`} wide onClose={onClose} footer={<>
       <button className="btn" disabled={busy || !now} onClick={() => run(async () => { await navigator.clipboard.writeText(`${now!.subject}\n\n${now!.message}`); return true; }, "Copied")}><Copy /> Copy</button>
       {mail && <a className="btn" href={mail}><Mail /> Open in email</a>}
-      <button className="btn primary" disabled={busy || !now} onClick={() => run(() => post(`${base}/asked`, { customer: party.customer, year: party.year, note: now!.subject }), "Kept that you asked").then((r) => r && onDone())}>I have sent it</button>
+      <button className="btn primary" disabled={busy || !now} onClick={() => run(() => post(`${base}/asked`, { customer: party.customer, year: party.year, note: now!.subject, amount: state.data!.amount, letter_id: state.data!.letter_id }), "Kept that you asked").then((r) => r && onDone())}>I have sent it</button>
     </>}>
-      <Async state={state}>{() => now && <>
-        {party.maybe.length > 0 && <div className="note-box">The statement shows an equal sum from {party.maybe.map((m) => m.name).join(" and ")}. Check whether this is the same customer before you write.</div>}
+      <Async state={state}>{(d) => now && <>
+        {d.maybe.length > 0 && <div className="note-box">The statement shows an equal sum from {d.maybe.map((m) => m.name).join(" and ")}. Check whether this is the same customer before you write.</div>}
         <Field label="Subject"><input className="input" value={now.subject} onChange={(e) => setEdited({ ...now, subject: e.target.value })} /></Field>
         <Field label="Message"><textarea className="input" rows={16} value={now.message} onChange={(e) => setEdited({ ...now, message: e.target.value })} /></Field>
         <p className="small muted">DataGram sends nothing itself. Press “I have sent it” to keep the date.</p>
@@ -277,7 +285,9 @@ function AskModal({ base, party, onClose, onDone }: { base: string; party: Party
 function Clients({ onOpen }: { onOpen: () => void }) {
   const state = useApi<{ items: Client[]; closed: number }>("/tds/clients", []);
   return (
-    <Async state={state}>{(d) => d.items.length === 0 ? (
+    <Async state={state}>{(d) => d.items.length === 0 && d.closed > 0 ? (
+      <Empty title="You may not see these clients">{many(d.closed, "client")} with TDS files cannot be shown, because you may see only a part of the records there.</Empty>
+    ) : d.items.length === 0 ? (
       <Empty title="No client has a TDS file yet">Make one workspace for each client, and add its tax credit statement there.</Empty>
     ) : (
       <section className="panel" data-testid="tds-clients">

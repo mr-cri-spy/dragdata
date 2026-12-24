@@ -98,6 +98,8 @@ def _rows(name: str, data: bytes) -> Iterator[tuple[dict[str, Any], list[Any]]]:
                     sheet.reset_dimensions()
                     for n, row in enumerate(sheet.iter_rows(values_only=True), start=1):
                         yield {"sheet": sheet.title, "row": n}, list(row)
+            except Exception as exc:  # a sheet is parsed only while it is read
+                raise ExtractionError("CORRUPT_FILE", "A sheet of this workbook could not be read") from exc
             finally:
                 book.close()
         return
@@ -286,11 +288,11 @@ def read_books(name: str, data: bytes) -> Read:
         if _NOT_A_PARTY.fullmatch(who) or not (money or back) or (not who and not _said(_at(row, heads, "date"))):
             continue
         got = amount(money) if money else amount(back)
+        if got == 0 and back and money:  # a ledger may write 0.00 on the other side
+            got, money = amount(back), ""
         if got is None or not who:
             out.unread.append(f"{_place(where)}: " + ("no customer" if not who else f"the amount {(money or back)[:30]}"))
             continue
-        if not got and back and money:  # a ledger may write 0.00 on the other side
-            got, money = amount(back) or got, ""
         if got:
             found.append({"customer": who[:200], "date": _said(_at(row, heads, "date")), "tds": float(got if money else -got),
                           "invoice_ref": _said(_at(row, heads, "invoice_ref"))[:120], "file": name, "at": where})

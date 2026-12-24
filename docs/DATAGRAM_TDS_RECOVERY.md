@@ -15,7 +15,8 @@ supplier's name. The supplier can claim it only when the customer has reported i
 | Invoices and receipts | the [CashFlow](CASHFLOW_INTELLIGENCE.md) page | payments that are short by exactly one rate of TDS, which nobody booked |
 
 Before a file is used, a person sees whose statement it is, how much was read, what it replaces, and each line that could
-not be read. A new file takes the place of the old one for the same tax years. The PAN and the address are not kept. A PDF is
+not be read. A new file takes the place of the old one for the same tax years, and is refused if someone else changed them in the meantime. If a statement does not say on which day it was
+made, the person says it. The PAN and the address are not kept, also not in the name of the file. A PDF is
 refused, because an amount in the wrong column would go unnoticed.
 
 ## The results
@@ -25,10 +26,11 @@ refused, because an amount in the wrong column would go unnoticed.
 | Not reported | The customer should have reported it, and the statement does not show it | Ask |
 | Reported, not final | The deposit was not found, is provisional, or is too small | Ask |
 | Get a newer statement | The statement is older than the customer's last day to report | Download it again first |
+| Lines cannot be read | It is not there, but lines of the statement were left out when the file was read | Repair the file first |
 | Not due yet | The customer still has time to report this quarter | Wait |
 | Found | It is there | Claim it |
 
-Sums are matched one to one within a rupee, or as the whole of what is left in a quarter or a year. No AI takes part, and each
+Entries that take back an earlier one are subtracted first. Sums are matched one to one when they are equal to the rupee, or as the whole of what is left in a quarter or a year. No AI takes part, and each
 result names the file and the line it comes from.
 
 A customer may report under another name. The page then asks who that is, and shows whose missing sums are equal. A person
@@ -37,11 +39,14 @@ decides. A customer with such an equal sum has a warning before the letter is wr
 ## Asking
 
 The letter is made from the figures: the invoices, the quarter, the total and the last day to correct. A person changes it
-and sends it. DataGram sends nothing itself. **I have sent it** keeps the date and the amount. **Working paper** is a CSV file
+and sends it. DataGram sends nothing itself. **I have sent it** keeps the date and the amount of
+that letter. **Working paper** is a CSV file
 with each sum, its result and its source.
 
 **All my clients** is for an accountant who keeps one workspace per client. It lists every workspace with a TDS file that the
 person may see, with the sum to ask for and the first last day.
+
+**Load an example** shows a made-up company. It is kept apart from the CashFlow data, and goes when a real file is added.
 
 Viewers can read the page. Editors add files, link names and write letters. If a field of CashFlow is hidden from someone, or
 their rows are limited, the page is closed to them.
