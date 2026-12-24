@@ -1,14 +1,15 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Copy, Download, FileUp, Mail, Trash2 } from "lucide-react";
-import { del, get, post, postFile, put } from "../api";
+import { API, ApiError, del, post, postFile, put } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, describeLocation, Empty, Field, Modal, Tabs, useAction, useApi } from "../components/ui";
-import { saveCsv, stamp } from "../format";
+import { stamp } from "../format";
 import { useSession } from "../state";
 
 type State = "missing" | "not_final" | "refresh" | "unread" | "early" | "no_statement" | "found";
 type Kind = "statement" | "books";
+type Step = "remind" | "write" | "check" | "wait" | "too_late";
 interface Credit { tan: string; name: string; section: string; section_name: string; date: string; status: string; tds: number; deposited: number; problem: string; file: string; at: Record<string, unknown>; less: { file: string; at: Record<string, unknown> }[] }
 interface Item {
   date: string; tds: number; invoice: string; from: "books" | "short_payment"; why: string; state: State; reason: string; quarter: number;
@@ -16,7 +17,7 @@ interface Item {
 }
 interface Party extends Record<State, number> {
   customer: string; key: string; year: string; ask: number; extra_sum: number; too_late: number; fix_by: string | null; items: Item[]; extra: Credit[];
-  deductors: { tan: string; how: "person" | "name" }[]; maybe: { tan: string; name: string }[]; asked: { asked_at: string; amount: number; by: string | null }[];
+  deductors: { tan: string; how: "person" | "name" }[]; maybe: { tan: string; name: string }[]; asked: { asked_at: string; amount: number; by: string | null }[]; next: Step | ""; next_on: string | null; put_right: number;
 }
 interface Unknown { tan: string; name: string; tds: number; lines: number; years: string[]; problem: string; maybe: { customer: string; equal_sums: number; shared_words: number }[] }
 interface ReadFile { id: string; kind: Kind; year: string; source_file: string; origin: string; made_on: string | null; lines: number; tds: number; unread: number }
@@ -29,12 +30,16 @@ interface Preview {
   notes: string[]; replaces: { id: string; year: string; source_file: string; lines: number }[];
 }
 interface Client extends Record<State | "ask" | "extra_sum", number> {
-  id: string; name: string; customers: number; not_asked: number; unknown: number; fix_by: string | null; statement: string | null; example: boolean;
+  id: string; name: string; customers: number; not_asked: number; unknown: number; fix_by: string | null; statement: string | null; example: boolean; put_right: number;
 }
+interface Todo { ws: string; client: string; can_edit: boolean; customer: string; year: string; ask: number; fix_by: string | null; next: Step; next_on: string | null; asked_at: string | null; times: number }
 
 const STATE: Record<State, [string, string]> = {
   missing: ["Not reported", "bad"], not_final: ["Reported, not final", "warn"], refresh: ["Get a newer statement", "warn"],
   unread: ["Lines cannot be read", "warn"], early: ["Not due yet", ""], no_statement: ["No statement read", ""], found: ["Found", "ok"],
+};
+const STEP: Record<Step, [string, string]> = {
+  remind: ["Send a reminder", "bad"], write: ["Write a letter", "warn"], check: ["Get a newer statement", "warn"], wait: ["Wait", ""], too_late: ["Too late to correct", ""],
 };
 const KIND: Record<Kind, string> = { statement: "Tax credit statement", books: "TDS in the books" };
 const money = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 0 });
@@ -64,12 +69,21 @@ function Company({ ws }: { ws: string }) {
   const [year, setYear] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [asking, setAsking] = useState<Party | null>(null);
-  const [upload, setUpload] = useState<{ kind: Kind; file: File; preview: Preview } | null>(null);
+  const [upload, setUpload] = useState<{ kind: Kind; file: File; preview: Preview; password: string } | null>(null);
+  const [locked, setLocked] = useState<{ kind: Kind; file: File; wrong: boolean } | null>(null);
   const { run, busy } = useAction();
 
-  const choose = (kind: Kind, file: File) =>
-    run(() => postFile<Preview>(`${base}/files/preview?kind=${kind}&filename=${encodeURIComponent(file.name)}`, file))
-      .then((preview) => preview && setUpload({ kind, file, preview }));
+  const choose = (kind: Kind, file: File, password = "") =>
+    run(async () => {
+      try {
+        const preview = await postFile<Preview>(`${base}/files/preview?kind=${kind}&filename=${encodeURIComponent(file.name)}`, file, secret(password));
+        setLocked(null);
+        setUpload({ kind, file, preview, password });
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 423)) throw e;
+        setLocked({ kind, file, wrong: !!password });
+      }
+    });
   const change = (fn: () => Promise<unknown>, said: string) => run(fn, said).then((r) => { if (r) report.reload(); });
 
   return (
@@ -105,12 +119,12 @@ function Company({ ws }: { ws: string }) {
                       <option value="">All tax years</option>
                       {years.map((y) => <option key={y}>{y}</option>)}
                     </select>
-                    <button className="btn" disabled={busy} onClick={() => run(() => get(`${base}/report.csv`)).then((t) => t !== undefined && saveCsv(t, "tds-recovery"))}><Download /> Working paper</button>
+                    <a className="btn" href={`${API}${base}/report.xlsx`} download="tds-recovery.xlsx"><Download /> Working paper</a>
                   </div>
                 </div>
                 {rows.length === 0 ? <Empty title="No TDS found yet">Add the TDS ledger of your books, or invoices and receipts on the <Link to={`/w/${ws}/cashflow`}>CashFlow page</Link>.</Empty> : (
                   <div className="table-wrap"><table className="data">
-                    <thead><tr><th>Customer</th><th>Tax year</th><th className="num">Ask for</th><th>Correct by</th><th className="num">Found</th><th className="num">Too early</th><th className="num">Not in books</th><th>Asked</th></tr></thead>
+                    <thead><tr><th>Customer</th><th>Tax year</th><th className="num">Ask for</th><th>Correct by</th><th className="num">Found</th><th className="num">Too early</th><th className="num">Not in books</th><th>Next</th></tr></thead>
                     <tbody>{rows.map((p) => {
                       const id = `${p.key}|${p.year}`;
                       return <PartyRows key={id} p={p} open={open === id} canEdit={canEdit} onOpen={() => setOpen(open === id ? null : id)} onAsk={() => setAsking(p)}
@@ -123,13 +137,34 @@ function Company({ ws }: { ws: string }) {
               <p className="xs muted">This is a comparison of files and not tax advice. The last day to correct follows the two-year rule of the Income-tax Act 2025. Check it with your accountant before you rely on it.</p>
             </>}
             {upload && <UploadModal {...upload} onClose={() => setUpload(null)} busy={busy} example={example} onSave={(madeOn) => run(
-              () => postFile(`${base}/files?${new URLSearchParams({ kind: upload.kind, filename: upload.file.name, skip_unread: String(upload.preview.unread_count > 0), over: upload.preview.replaces.map((r) => r.id).join(","), ...(madeOn && { made_on: madeOn }) })}`, upload.file), "File read")
+              () => postFile(`${base}/files?${new URLSearchParams({ kind: upload.kind, filename: upload.file.name, skip_unread: String(upload.preview.unread_count > 0), over: upload.preview.replaces.map((r) => r.id).join(","), ...(madeOn && { made_on: madeOn }) })}`, upload.file, secret(upload.password)), "File read")
               .then((r) => { if (r) { setUpload(null); report.reload(); } })} />}
+            {locked && <PasswordModal {...locked} busy={busy} onClose={() => setLocked(null)} onOpen={(password) => choose(locked.kind, locked.file, password)} />}
             {asking && <AskModal base={base} party={asking} onClose={() => setAsking(null)} onDone={() => { setAsking(null); report.reload(); }} />}
           </div>
         );
       }}
     </Async>
+  );
+}
+
+/** In a header, since an address is written to logs. */
+const secret = (password: string): Record<string, string> => (password ? { "X-File-Password": encodeURIComponent(password) } : {});
+
+function PasswordModal({ file, wrong, busy, onClose, onOpen }: { file: File; wrong: boolean; busy: boolean; onClose: () => void; onOpen: (password: string) => void }) {
+  const [password, setPassword] = useState("");
+  return (
+    <Modal title="Password of the zip file" onClose={onClose} footer={<>
+      <button className="btn" onClick={onClose}>Cancel</button>
+      <button className="btn primary" type="submit" form="tds-password" disabled={busy || !password}>Open</button>
+    </>}>
+      <form id="tds-password" className="stack" onSubmit={(e) => { e.preventDefault(); if (password) onOpen(password); }}>
+        <p><strong>{file.name}</strong></p>
+        {wrong && <div className="note-box">This password does not open the file.</div>}
+        <Field label="Password"><input className="input" autoFocus autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value.trim())} /></Field>
+        <p className="small muted">For a file from the tax site it is usually the date of birth, or for a company the date of incorporation, as eight digits: 1 April 2010 is 01042010. It opens the file once and is not kept.</p>
+      </form>
+    </Modal>
   );
 }
 
@@ -149,7 +184,7 @@ function FilesPanel({ files, invoices, example, ws, canEdit, busy, onChoose, onR
           <button className="btn primary" disabled={busy} onClick={() => pick("statement")}><FileUp /> Add tax credit statement</button>
         </div>}
       </div>
-      <input ref={input} type="file" accept=".txt,.csv,.tsv,.xlsx,.xlsm" style={{ display: "none" }} aria-label="Choose a file" data-testid="tds-file"
+      <input ref={input} type="file" accept=".zip,.txt,.csv,.tsv,.xlsx,.xlsm" style={{ display: "none" }} aria-label="Choose a file" data-testid="tds-file"
         onChange={(e) => { const f = e.target.files?.[0]; if (f) onChoose(kind, f); e.target.value = ""; }} />
       {files.length > 0 && <div className="table-wrap"><table className="data">
         <thead><tr><th>File</th><th>Kind</th><th>Tax year</th><th>As of</th><th className="num">Lines</th><th className="num">TDS</th><th /></tr></thead>
@@ -160,7 +195,7 @@ function FilesPanel({ files, invoices, example, ws, canEdit, busy, onChoose, onR
         </tr>)}</tbody>
       </table></div>}
       <div className="panel-body small muted">
-        <p><strong>Tax credit statement:</strong> Form 26AS, or Form 168 from tax year 2026-27. Download it as text from the tax site and open the zip file first.</p>
+        <p><strong>Tax credit statement:</strong> Form 26AS, or Form 168 from tax year 2026-27. Download it as text from the tax site. The zip file can be added as it is.</p>
         <p><strong>TDS from the books:</strong> your TDS receivable ledger, for example from Tally, as Excel or CSV with a date, a customer and an amount.</p>
         <p>{example ? `Short payments on the ${many(invoices, "invoice")} of the example are used as well. The example is kept apart from your CashFlow data, and goes when you add or remove a file.` : invoices ? `Short payments on the ${many(invoices, "invoice")} of the CashFlow page are used as well.` : <>Invoices and receipts on the <Link to={`/w/${ws}/cashflow`}>CashFlow page</Link> also show TDS that nobody booked.</>}</p>
       </div>
@@ -229,7 +264,7 @@ function PartyRows({ p, open, canEdit, onOpen, onAsk, onUnlink }: { p: Party; op
       <td className="num"><strong>{p.ask ? money(p.ask) : "–"}</strong></td>
       <td className="nowrap">{p.fix_by ? <Badge tone={soon(p.fix_by) ? "bad" : ""}>{day(p.fix_by)}</Badge> : ""}{p.too_late > 0 && <Badge tone="bad">{many(p.too_late, "sum")} too late</Badge>}</td>
       <td className="num">{p.found ? money(p.found) : "–"}</td><td className="num">{early ? money(early) : "–"}</td><td className="num">{p.extra_sum ? money(p.extra_sum) : "–"}</td>
-      <td className="nowrap">{p.asked[0] ? <span className="small">{stamp(p.asked[0].asked_at)}</span> : p.ask > 0 && canEdit ? <button className="btn sm" onClick={onAsk}><Mail /> Write letter</button> : ""}</td>
+      <td className="nowrap"><NextStep next={p.next} on={p.next_on} canEdit={canEdit} onAsk={onAsk} />{p.put_right > 0 && <Badge tone="ok">{money(p.put_right)} put right</Badge>}</td>
     </tr>
     {open && <tr><td colSpan={8}>
       <div className="stack">
@@ -260,7 +295,13 @@ function PartyRows({ p, open, canEdit, onOpen, onAsk, onUnlink }: { p: Party; op
   </>;
 }
 
-function AskModal({ base, party, onClose, onDone }: { base: string; party: Party; onClose: () => void; onDone: () => void }) {
+function NextStep({ next, on, canEdit, onAsk }: { next: Step | ""; on: string | null; canEdit: boolean; onAsk: () => void }) {
+  if (!next) return null;
+  if (canEdit && (next === "write" || next === "remind")) return <button className="btn sm" onClick={onAsk}><Mail /> {next === "write" ? "Write letter" : "Send a reminder"}</button>;
+  return <Badge tone={STEP[next][1]}>{next === "wait" ? `Wait until ${day(on)}` : STEP[next][0]}</Badge>;
+}
+
+function AskModal({ base, party, onClose, onDone }: { base: string; party: { customer: string; year: string }; onClose: () => void; onDone: () => void }) {
   const state = useApi<{ subject: string; message: string; amount: number; letter_id: string; maybe: { tan: string; name: string }[] }>(`${base}/letter?customer=${encodeURIComponent(party.customer)}&year=${party.year}`, []);
   const [edited, setEdited] = useState<{ subject: string; message: string } | null>(null);
   const { run, busy } = useAction();
@@ -283,27 +324,59 @@ function AskModal({ base, party, onClose, onDone }: { base: string; party: Party
 }
 
 function Clients({ onOpen }: { onOpen: () => void }) {
-  const state = useApi<{ items: Client[]; closed: number }>("/tds/clients", []);
+  const state = useApi<{ items: Client[]; closed: number; todo: Todo[]; todo_count: number }>("/tds/clients", []);
   return (
     <Async state={state}>{(d) => d.items.length === 0 && d.closed > 0 ? (
       <Empty title="You may not see these clients">{many(d.closed, "client")} with TDS files cannot be shown, because you may see only a part of the records there.</Empty>
     ) : d.items.length === 0 ? (
       <Empty title="No client has a TDS file yet">Make one workspace for each client, and add its tax credit statement there.</Empty>
     ) : (
+      <div className="stack loose">
+      {d.todo.length > 0 && <FollowUps rows={d.todo} count={d.todo_count} onOpen={onOpen} onSent={state.reload} />}
       <section className="panel" data-testid="tds-clients">
         <div className="panel-head"><div><h2>{money(d.items.reduce((s, c) => s + c.ask, 0))} to ask for</h2><span className="small muted">{many(d.items.length, "client")}, one workspace each</span></div></div>
         <div className="table-wrap"><table className="data">
-          <thead><tr><th>Client</th><th className="num">Ask for</th><th>Correct by</th><th className="num">Customers</th><th className="num">Not asked yet</th><th className="num">Unknown names</th><th className="num">Found</th><th>Statement of</th></tr></thead>
+          <thead><tr><th>Client</th><th className="num">Ask for</th><th>Correct by</th><th className="num">Customers</th><th className="num">Not asked yet</th><th className="num">Unknown names</th><th className="num">Found</th><th className="num">Put right</th><th>Statement of</th></tr></thead>
           <tbody>{d.items.map((c) => <tr key={c.id}>
             <td><Link to={`/w/${c.id}/tds`} onClick={onOpen}>{c.name}</Link> {c.example && <Badge tone="info">Example</Badge>}</td>
             <td className="num"><strong>{c.ask ? money(c.ask) : "–"}</strong></td>
             <td className="nowrap">{c.fix_by ? <Badge tone={soon(c.fix_by) ? "bad" : ""}>{day(c.fix_by)}</Badge> : ""}</td>
-            <td className="num">{c.customers}</td><td className="num">{c.not_asked}</td><td className="num">{c.unknown}</td><td className="num">{money(c.found)}</td>
+            <td className="num">{c.customers}</td><td className="num">{c.not_asked}</td><td className="num">{c.unknown}</td><td className="num">{money(c.found)}</td><td className="num">{c.put_right ? money(c.put_right) : "–"}</td>
             <td className="nowrap">{day(c.statement)}</td>
           </tr>)}</tbody>
         </table></div>
         {d.closed > 0 && <p className="panel-body small muted">{many(d.closed, "more client")} not shown, because you may see only a part of the records there.</p>}
       </section>
+      </div>
     )}</Async>
+  );
+}
+
+/** Every customer of every client that owes an answer, the most urgent first. */
+function FollowUps({ rows, count, onOpen, onSent }: { rows: Todo[]; count: number; onOpen: () => void; onSent: () => void }) {
+  const [step, setStep] = useState<Step | "">("");
+  const [asking, setAsking] = useState<Todo | null>(null);
+  const shown = rows.filter((r) => !step || r.next === step);
+  return (
+    <section className="panel" data-testid="tds-todo">
+      <div className="panel-head">
+        <div><h2>What to do next</h2><span className="small muted">A customer has three weeks to answer. A reminder is due when a statement made after that still does not show the tax.</span></div>
+        <select className="input" aria-label="Next step" value={step} onChange={(e) => setStep(e.target.value as Step | "")}>
+          <option value="">All ({rows.length})</option>
+          {(Object.keys(STEP) as Step[]).map((k) => [k, rows.filter((r) => r.next === k).length] as const).filter(([, n]) => n > 0).map(([k, n]) => <option key={k} value={k}>{STEP[k][0]} ({n})</option>)}
+        </select>
+      </div>
+      <div className="table-wrap"><table className="data">
+        <thead><tr><th>Client</th><th>Customer</th><th>Tax year</th><th className="num">Ask for</th><th>Correct by</th><th>Last asked</th><th>Next</th></tr></thead>
+        <tbody>{shown.map((r) => <tr key={`${r.ws}|${r.customer}|${r.year}`}>
+          <td><Link to={`/w/${r.ws}/tds`} onClick={onOpen}>{r.client}</Link></td><td>{r.customer}</td><td>{r.year}</td><td className="num"><strong>{money(r.ask)}</strong></td>
+          <td className="nowrap">{r.fix_by ? <Badge tone={soon(r.fix_by) ? "bad" : ""}>{day(r.fix_by)}</Badge> : "–"}</td>
+          <td className="nowrap small">{r.asked_at ? `${stamp(r.asked_at)}${r.times > 1 ? `, ${r.times} times` : ""}` : "–"}</td>
+          <td className="nowrap"><NextStep next={r.next} on={r.next_on} canEdit={r.can_edit} onAsk={() => setAsking(r)} /></td>
+        </tr>)}</tbody>
+      </table></div>
+      {count > rows.length && <p className="panel-body small muted">The first {rows.length} of {count.toLocaleString("en-IN")}.</p>}
+      {asking && <AskModal base={`/workspaces/${asking.ws}/cashflow/tds`} party={asking} onClose={() => setAsking(null)} onDone={() => { setAsking(null); onSent(); }} />}
+    </section>
   );
 }

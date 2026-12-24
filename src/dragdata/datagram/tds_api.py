@@ -1,12 +1,11 @@
 """The TDS recovery page: files in, what to ask of whom out. The rules are in ``tds.py``, the reading in ``tds_files.py``."""
 from __future__ import annotations
 
-import csv
-import io
 import re
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import PurePath
 from typing import Any, Literal
+from urllib.parse import unquote
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -21,14 +20,14 @@ from . import tds
 from .auth import require_csrf, require_role, user_from_request
 from .extract import ExtractionError
 from .runtime import Runtime
-from .tds_files import Read, read_books, read_statement
+from .tds_files import Read, read_books, read_statement, unzip
+from .tds_paper import workbook
 from .visibility import guard as visibility_guard
 from .visibility import sees_cashflow
 
 Kind = Literal["statement", "books"]
-STATE_WORDS = {"missing": "Not reported", "not_final": "Reported, not final", "refresh": "Download a newer statement",
-               "unread": "Not seen, but the file has lines that cannot be read",
-               "early": "Not due yet", "no_statement": "No statement read", "found": "Found"}
+INDIA = timezone(timedelta(hours=5, minutes=30))
+MAX_FOLLOW_UPS = 500
 
 
 _PAN = re.compile(r"[A-Z]{5}\d{4}[A-Z]", re.I)  # also inside a longer word: a name hidden too often does no harm
@@ -60,13 +59,26 @@ def _report(conn: Connection, ws: str, today: date) -> dict[str, Any]:
     for r in conn.execute(sa.select(a.customer, a.year, a.amount, a.note, a.asked_at, T.users.c.name.label("by")).outerjoin(
             T.users, T.users.c.id == a.asked_by).where(a.workspace_id == ws).order_by(a.asked_at.desc())).mappings():
         asked.setdefault((tds.key_of(r["customer"]), r["year"]), []).append(
-            {**{k: r[k] for k in ("amount", "note", "by")}, "asked_at": T.aware(r["asked_at"]).isoformat()})
+            {**{k: r[k] for k in ("amount", "note", "by")}, "asked_at": T.aware(r["asked_at"]).astimezone(INDIA).isoformat()})
+    made = {x["year"]: x["made_on"] for x in files if x["kind"] == "statement"}
     for p in out["parties"]:
         p["asked"] = asked.get((p["key"], p["year"]), [])
+        p["next"], on = tds.next_step(p, made.get(p["year"]), _last(p), today)
+        p["next_on"] = on.isoformat() if on else None
+        # Of what a letter asked for, that which the statement shows now.
+        p["put_right"] = round(max(0.0, min(max((x["amount"] for x in p["asked"]), default=0) - p["ask"], p["found"])), 2)
     out["files"] = [{**{k: x[k] for k in ("id", "kind", "year", "source_file", "origin", "made_on", "unread")}, "lines": len(x["lines"]),
                      "tds": round(sum(line["tds"] for line in x["lines"]), 2)} for x in files]
     out["invoices"] = sum(r["record_type"] == "invoice" for r in records)
     return out
+
+
+def _last(party: dict[str, Any]) -> tuple[date, float] | None:
+    """The day of the last letter to a customer, in India, and the sum it asked for."""
+    if not party["asked"]:
+        return None
+    last = party["asked"][0]
+    return datetime.fromisoformat(last["asked_at"]).date(), last["amount"]
 
 
 def _old(conn: Connection, ws: str, kind: str, years: list[str]) -> list[Any]:
@@ -115,10 +127,18 @@ def build_tds_router(rt: Runtime) -> APIRouter:
             raise HTTPException(422, "The file is empty")
         if len(content) > rt.settings.max_file_bytes:
             raise HTTPException(413, "The file is larger than this workspace allows")
+        password = unquote(request.headers.get("x-file-password", ""))[:200]  # not in the address, which is logged
+
+        def parse() -> tuple[str, Read]:
+            called, data = name, content
+            if called.lower().endswith(".zip"):
+                called, data = unzip(called, data, password)
+                called = _PAN.sub("PAN", called)[:300]
+            return called, (read_statement if kind == "statement" else read_books)(called, data)
         try:
-            got = await run_in_threadpool(read_statement if kind == "statement" else read_books, name, content)
+            name, got = await run_in_threadpool(parse)
         except ExtractionError as exc:
-            raise HTTPException(413 if exc.code == "RESOURCE_LIMIT" else 422, exc.message) from exc
+            raise HTTPException({"RESOURCE_LIMIT": 413, "PASSWORD": 423}.get(exc.code, 422), exc.message) from exc
         if not got.years and not got.unread:
             raise HTTPException(422, "The file has no line with TDS, and does not say which tax year it is for")
         return name, got
@@ -222,7 +242,7 @@ def build_tds_router(rt: Runtime) -> APIRouter:
         if not party["ask"]:
             raise HTTPException(409, "There is nothing to ask of this customer now")
         made_on = next((f["made_on"] for f in got["files"] if f["kind"] == "statement" and f["year"] == year), None)
-        return {**tds.letter(party, made_on), "amount": party["ask"], "maybe": party["maybe"], "letter_id": T.new_id("tda")}
+        return {**tds.letter(party, made_on, _last(party)), "amount": party["ask"], "maybe": party["maybe"], "letter_id": T.new_id("tda")}
 
     @router.post("/workspaces/{ws}/cashflow/tds/asked")
     def asked(ws: str, body: AskBody, user: dict = Depends(current_user)) -> dict:
@@ -240,38 +260,15 @@ def build_tds_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "tds.customer_asked", {"customer": body.customer.strip(), "year": body.year, "amount": body.amount})
         return {"ok": True}
 
-    @router.get("/workspaces/{ws}/cashflow/tds/report.csv")
+    @router.get("/workspaces/{ws}/cashflow/tds/report.xlsx")
     def working_paper(ws: str, user: dict = Depends(current_user)) -> Response:
-        """One row for each sum, and for each line of the statement that nothing in the books explains."""
+        today = date.today()
         with rt.engine.connect() as conn:
             require_role(conn, ws, user)
-            got = _report(conn, ws, date.today())
-        out = io.StringIO()
-        write = csv.writer(out)
-        write.writerow(["Customer", "Tax year", "Quarter", "Date", "Invoice", "TDS", "Result", "Why", "Known from", "Last day to correct",
-                        "TAN", "Statement status", "Source", "Last asked"])
-
-        def safe(v: Any) -> Any:
-            return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
-
-        def place(file: str, at: dict | None) -> str:
-            return file + "".join(f", {k} {v}" for k, v in (at or {}).items())
-        for p in got["parties"]:
-            last = p["asked"][0]["asked_at"][:10] if p["asked"] else ""
-            for i in p["items"]:
-                write.writerow([safe(v) for v in (
-                    p["customer"], p["year"], f"Q{i['quarter']}", i["date"], i["invoice"], i["tds"], STATE_WORDS[i["state"]], i["reason"],
-                    "Books" if i["from"] == "books" else f"Short payment: {i['why']}", i["fix_by"] if i["state"] in tds.ASK else "",
-                    " ".join(sorted({c["tan"] for c in i["credits"]})), " ".join(sorted({c["status"] for c in i["credits"]})),
-                    "; ".join(place(e["file"], e["at"]) for c in (i["evidence"], *([c, *c["less"]] for c in i["credits"])) for e in c), last)])
-            for c in p["extra"]:
-                write.writerow([safe(v) for v in (p["customer"], p["year"], "", c["date"], "", c["tds"], "Not in the books", f"{c['section_name']}. {c['problem']}".strip(". "),
-                                                  "Statement", "", c["tan"], c["status"], place(c["file"], c["at"]), last)])
-        for u in got["unknown"]:
-            write.writerow([safe(v) for v in (u["name"], " ".join(u["years"]), "", "", "", u["tds"], "Customer not known", "", "Statement", "",
-                                              u["tan"], "", "", "")])
-        return Response(out.getvalue(), media_type="text/csv; charset=utf-8",
-                        headers={"content-disposition": 'attachment; filename="tds-recovery.csv"'})
+            got = _report(conn, ws, today)
+            name = conn.execute(sa.select(T.workspaces.c.name).where(T.workspaces.c.id == ws)).scalar_one()
+        return Response(workbook(name, got, today), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"content-disposition": 'attachment; filename="tds-recovery.xlsx"'})
 
     @router.post("/workspaces/{ws}/cashflow/tds/demo")
     def demo(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -294,7 +291,7 @@ def build_tds_router(rt: Runtime) -> APIRouter:
     def clients(user: dict = Depends(current_user)) -> dict:
         """Every workspace of this person with TDS files, for a firm that keeps one workspace per client."""
         m, w, today = T.memberships.c, T.workspaces.c, date.today()
-        out, closed = [], 0
+        out, todo, closed = [], [], 0
         with rt.engine.connect() as conn:
             having = sa.select(T.tds_files.c.workspace_id)
             mine = conn.execute(sa.select(w.id, w.name, m.role).join(T.memberships, m.workspace_id == w.id).where(
@@ -305,11 +302,15 @@ def build_tds_router(rt: Runtime) -> APIRouter:
                     continue
                 got = _report(conn, ws.id, today)
                 ask = [p for p in got["parties"] if p["ask"]]
+                todo += [{"ws": ws.id, "client": ws.name, "can_edit": ws.role != "viewer", "times": len(p["asked"]),
+                          "asked_at": p["asked"][0]["asked_at"] if p["asked"] else None,
+                          **{k: p[k] for k in ("customer", "year", "ask", "fix_by", "next", "next_on")}} for p in ask]
                 out.append({"id": ws.id, "name": ws.name, **got["totals"], "customers": len(ask), "not_asked": sum(not p["asked"] for p in ask),
-                            "unknown": len(got["unknown"]), "fix_by": min((p["fix_by"] for p in ask if p["fix_by"]), default=None),
+                            "unknown": len(got["unknown"]), "put_right": round(sum(p["put_right"] for p in got["parties"]), 2), "fix_by": min((p["fix_by"] for p in ask if p["fix_by"]), default=None),
                             "statement": max((f["made_on"] for f in got["files"] if f["kind"] == "statement"), default=None),
                             "example": all(f["origin"] == "synthetic" for f in got["files"])})
         out.sort(key=lambda c: (-c["ask"], c["name"].casefold()))
-        return {"items": out, "closed": closed}
+        todo.sort(key=lambda p: (tds.STEPS.index(p["next"]), p["fix_by"] or "", -p["ask"], p["client"].casefold(), p["customer"].casefold()))
+        return {"items": out, "closed": closed, "todo": todo[:MAX_FOLLOW_UPS], "todo_count": len(todo)}
 
     return router

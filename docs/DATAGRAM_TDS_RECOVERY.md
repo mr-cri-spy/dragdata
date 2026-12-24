@@ -10,9 +10,12 @@ supplier's name. The supplier can claim it only when the customer has reported i
 
 | File | Where it is from | What is read |
 |---|---|---|
-| Tax credit statement | the tax site, as text (`.txt`), or the same table as Excel or CSV | the ordinary TDS part. Other parts are left out, and the page says so |
+| Tax credit statement | the tax site, as text: the zip file as it is, or the `.txt` in it. The same table as Excel or CSV works too | the ordinary TDS part. Other parts are left out, and the page says so |
 | TDS in the books | the TDS receivable ledger, for example from Tally, as Excel or CSV | the date, the customer, the amount and the invoice number |
 | Invoices and receipts | the [CashFlow](CASHFLOW_INTELLIGENCE.md) page | payments that are short by exactly one rate of TDS, which nobody booked |
+
+The page asks for the password of a zip file. For a file from the tax site it is usually the date of birth, or the date of
+incorporation, as eight digits. It opens the file once. It is sent in a header, so that it is in no log, and it is not kept.
 
 Before a file is used, a person sees whose statement it is, how much was read, what it replaces, and each line that could
 not be read. A new file takes the place of the old one for the same tax years, and is refused if someone else changed them in the meantime. If a statement does not say on which day it was
@@ -40,11 +43,24 @@ decides. A customer with such an equal sum has a warning before the letter is wr
 
 The letter is made from the figures: the invoices, the quarter, the total and the last day to correct. A person changes it
 and sends it. DataGram sends nothing itself. **I have sent it** keeps the date and the amount of
-that letter. **Working paper** is a CSV file
-with each sum, its result and its source.
+that letter. **Working paper** is an Excel file for the client's folder: a summary, whom to ask, each sum with its
+result and its source, and what the books do not show.
+
+What to do next follows from the letters and the day of the statement:
+
+| Next | When |
+|---|---|
+| Write a letter | nobody asked, or more is missing than the last letter asked for |
+| Wait | the last letter is less than three weeks old |
+| Get a newer statement | three weeks are over, and the statement is older than that. It cannot show whether the customer corrected it |
+| Send a reminder | a statement made after the three weeks still does not show the tax. The letter names the day of the last one |
+| Too late to correct | the last day to correct is over for all of it |
+
+The three weeks are our own choice (`REMIND_AFTER`), and no rule of law. **Put right** is what a letter asked for and the statement shows now.
 
 **All my clients** is for an accountant who keeps one workspace per client. It lists every workspace with a TDS file that the
-person may see, with the sum to ask for and the first last day.
+person may see, with the sum to ask for and the first last day. **What to do next** above it lists the
+customers of all clients in one table, the most urgent first, and the letters can be written from there.
 
 **Load an example** shows a made-up company. It is kept apart from the CashFlow data, and goes when a real file is added.
 
@@ -53,9 +69,11 @@ their rows are limited, the page is closed to them.
 
 ## What has not been checked
 
-- The layout of the text file comes from public descriptions. It was tried with a made-up file, not yet with one from a real taxpayer.
+- The columns, the dates, the status letters and the part titles follow the guide of the tax site (TRACES) and a public sample of the
+  PDF. The guide does not describe the text file itself, so its layout was tried with a made-up file only, not yet with one from a real taxpayer.
+- The password of a company's file, the date of incorporation, is what tax publishers say. The guide names only the date of birth.
 - The last day to correct is two years after the end of the tax year in which the customer's report was due (Income-tax Act 2025,
   section 397(3)(f)), as tax publishers explain it. An accountant should confirm it before anyone relies on it.
 - This is a comparison of files, and not tax advice.
 
-The rules are in `tds.py`, the reading of files in `tds_files.py`, and the API in `tds_api.py`.
+The rules are in `tds.py`, the reading of files in `tds_files.py`, the Excel file in `tds_paper.py`, and the API in `tds_api.py`.
