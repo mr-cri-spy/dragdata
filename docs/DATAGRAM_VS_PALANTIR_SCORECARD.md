@@ -38,7 +38,7 @@ with a review queue. Foundry is where a company then runs its operations.
 | 9 | Access control, governance | Three roles per workspace (viewer, editor, owner), separate read and propose scopes for agents, and an audit log. Owners can limit a property to editors or owners, and agents never see it ([details](DATAGRAM_PROPERTY_VISIBILITY.md)), and can show a member, or a group of members, only some objects, such as one region's customers ([details](DATAGRAM_ROW_LIMITS.md)). A limited member reads lists, object pages, and chosen metrics over their own objects only. No markings, and groups are not read from a company directory | Row, column and cell security, markings, roles, reviewed branches | **Partial** |
 | 10 | Pipelines, orchestration | Uploaded files, and scheduled pulls from PostgreSQL, a file on the web or a shared Google Sheet ([details](DATAGRAM_SOURCES.md)). A pull that looks wrong is held. A pull can also keep the CashFlow page up to date. An owner can add cleaning steps without code, and read only the rows that changed. No joins between sources, code transforms or streaming | Batch, incremental and streaming pipelines, with checks that can stop a build | **Partial**, and far narrower |
 | 11 | Agent interfaces | MCP server with fourteen tools, run locally or over HTTPS with a scoped token that expires or an OAuth sign-in (not yet tried with a real app). Agents can fill in an action or propose a change. A person must approve before it is applied. | Ontology MCP with OAuth that reads and executes actions, Agent SDK, Evals, AI FDE | **Partial** |
-| 12 | Scale | 10,000 rows take about 10 seconds and 50,000 about a minute. 50,000 rows and 25 MB per file | Tens of billions of objects per object type | **Partial**, by many orders of magnitude |
+| 12 | Scale | 20,000 rows take about half a minute and 100,000 about 2.5 minutes. A newer version of a file loads only its changed rows. 50,000 rows and 25 MB per file unless set higher | Tens of billions of objects per object type | **Partial**, by many orders of magnitude |
 
 Two areas outside the requested list also matter. Foundry has an application builder (Workshop,
 OSDK, Pilot). DataGram has [dashboards that a team builds itself](DATAGRAM_DASHBOARDS.md), with filters and
@@ -55,9 +55,10 @@ a JSON export and warns against depending on its shape.
   but only from files that date their rows. The two combine for one object's values, not yet for links.
 - **Agents (11).** Approving an agent's proposal used to change nothing. It now applies the change
   and records how to undo it.
-- **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV of orders that
-  link to customers: 10,000 rows in 10 seconds and 50,000 in 54 seconds, so about 1,000 rows a
-  second. The same 10,000 rows took 50 seconds before rows were saved in batches. Free hosting will be slower. Search ranks its
+- **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV of invoices
+  with nine columns that link to customers: 20,000 rows in 26 seconds and 100,000 in 138 seconds. A newer version
+  with 1% changed rows takes 17 and 87 seconds, where reading it all again took 36 and 206. Loading 100,000 rows
+  needs about 480 MB of memory, so the default limit fits a 512 MB host. Free hosting will be slower. Search ranks its
   results and takes under a second over 50,000 objects, but reads every row. Paths load up to 50,000 links into
   memory, and the graph page stops at 600 nodes.
 

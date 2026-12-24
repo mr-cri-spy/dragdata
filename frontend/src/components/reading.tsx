@@ -29,7 +29,7 @@ const toStep = (d: Draft): Step => {
   if (d.op === "calculate") return { op: d.op, column: d.column.trim(), formula: d.formula };
   if (d.op === "fill") return { op: d.op, column: d.column, value: d.value };
   if (d.op === "rename") return { op: d.op, column: d.column, to: d.value.trim() };
-  if (d.op === "replace") return { op: d.op, column: d.column, changes: Object.fromEntries(d.pairs.filter(([a]) => a.trim())) };
+  if (d.op === "replace") return { op: d.op, column: d.column, changes: Object.fromEntries(d.pairs.filter(([a, b]) => a.trim() || b)) };
   return { op: d.op, columns: d.columns };
 };
 const toDraft = (s: Step, id: number): Draft => ({
@@ -93,7 +93,7 @@ export function ReadingEditor({ ws, source, onClose, onSaved }: { ws: string; so
                 {d.op === "replace" && <>
                   {d.pairs.map((p, k) => { const put = (at: 0 | 1, v: string) => set(d.id, { pairs: d.pairs.map((x, j) => (j !== k ? x : at ? [x[0], v] : [v, x[1]])) }); return (
                     <div className="row" key={k}>
-                      <input className="input" aria-label={`Value ${k + 1}`} placeholder="Bombay" value={p[0]} onChange={(e) => put(0, e.target.value)} /><span className="small muted">becomes</span>
+                      <input className="input" aria-label={`Value ${k + 1}`} placeholder={p[1] ? "Empty cells" : "Bombay"} value={p[0]} onChange={(e) => put(0, e.target.value)} /><span className="small muted">becomes</span>
                       <input className="input" aria-label={`New value ${k + 1}`} placeholder="Mumbai" value={p[1]} onChange={(e) => put(1, e.target.value)} />
                       <button className="btn sm ghost icon" aria-label={`Remove value ${k + 1}`} disabled={d.pairs.length === 1} onClick={() => set(d.id, { pairs: d.pairs.filter((_, j) => j !== k) })}><Trash2 size={13} /></button>
                     </div>); })}
@@ -113,7 +113,7 @@ export function ReadingEditor({ ws, source, onClose, onSaved }: { ws: string; so
               <Field label="Column that is different for every row"><select className="input" value={by.key} onChange={(e) => choose({ key: e.target.value })}><option value="">Read everything</option>{first.keys.map((c) => <option key={c}>{c}</option>)}</select></Field>
             </div></>}
           {seen && <div data-testid="reading-result">
-            <p className="small"><strong>{seen.sample ? `Of the first ${rows(seen.before)}` : `Of ${rows(seen.before)}`}, {num(seen.after)} stay.</strong></p>
+            <p className="small"><strong>{seen.sample ? `Of the first ${rows(seen.before)}` : `Of ${rows(seen.before)}`}, {num(seen.after)} stay.</strong>{seen.sample && drafts.some((d) => d.op === "unique") && " A pull reads every row, so it can keep another one of the same rows than you see here."}</p>
             <div className="table-wrap"><table className="data"><thead><tr>{seen.result.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
               <tbody>{seen.result.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{v}</td>)}</tr>)}</tbody></table></div>
           </div>}

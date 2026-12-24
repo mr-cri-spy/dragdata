@@ -211,8 +211,11 @@ def test_long_formulas_that_use_each_other_and_very_large_results(w):
     _save(w, "a" + "+1" * 499, "b")
     _save(w, "b" + "+1" * 499, "c")
     _save(w, "1000000000000000000.12345678901", "large")
+    _save(w, "1" * 59 + ".12345678901", "larger")
+    _save(w, "1" * 900 + ".12345678901", "largest")
     got = {c["name"]: c["value"] for c in _object(w, "i1")["calculated"]}
     assert (got["a"], got["b"], got["c"]) == (500, 999, 1498) and float(got["large"]) == pytest.approx(1e18)
+    assert float(got["larger"]) == pytest.approx(float("1" * 59)) and "largest" in got
     assert {"a", "b", "c", "large", "paid"} <= set(w.get(f"ontology/types/{w.inv['id']}/usage")["properties"])
 
 

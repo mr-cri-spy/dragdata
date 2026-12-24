@@ -132,7 +132,8 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
 
 - One pull has the limits of one upload (50,000 rows and 25 MB by default) and must finish in three
   minutes.
-- The table must fit in those limits, also when only changes are read. The whole file is loaded again when a row changed.
+- The table must fit in those limits, also when only changes are read. The pull is one
+  whole file, but only its changed rows are loaded (see [below](#a-newer-version-of-a-file)).
 - A file on the web is always read whole.
 - An older version of DataGram ignores cleaning steps. After going back to one, a pull is held or loads the rows as they are.
 - Older versions stay in storage and count towards the workspace's quota.
@@ -143,3 +144,16 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
   open invoices only.
 - Reading a real Google Sheet has not been tested, because the test environment cannot reach Google.
   PostgreSQL was tested over verified TLS against a local server.
+
+## A newer version of a file
+
+This holds for a pull and for an upload that replaces a file. Rows that did not change are moved to the new version
+instead of read again. They keep the day they were first read, and nothing is stored twice. The result is the same as
+after reading everything, which the tests check.
+
+Everything is read again when a row could mean something else: other columns, a column that is now read as another kind,
+another mapping, rows with a first and last day, no column with a different value in every row, or more than half of the rows
+changed. A row is also read again when it takes part in a disagreement.
+
+Reading a file again by hand reads all of it, so its values then count as known from that day on. Deleting the newest
+version also removes the values its unchanged rows had from earlier versions.

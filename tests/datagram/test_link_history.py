@@ -179,8 +179,8 @@ def _forget_states(w):
 
 @pytest.mark.parametrize("how", ["corrected", "merged"])
 def test_a_change_that_was_not_kept_stays_unknown_after_later_changes(w, how):
-    if how == "corrected":
-        w.load("orders.csv", ORDERS.replace("O2,C1", "O2,C2"))
+    if how == "corrected":  # the row of O3 too, or its link would not be touched
+        w.load("orders.csv", ORDERS.replace("O2,C1", "O2,C2").replace("C2,30", "C2,31"))
     else:
         w.post(f"objects/{w.id('C2')}/merge", {"other_id": w.id("C1")})
     _forget_states(w)
