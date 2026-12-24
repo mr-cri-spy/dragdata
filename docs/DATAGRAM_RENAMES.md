@@ -7,6 +7,7 @@ A rename changes the label and no value. In one transaction it updates:
 
 - the property on the type, and on every object with its evidence and conflicts;
 - every interface, metric, rule, action, dashboard and saved exploration that names it, so their results stay the same;
+- each [saved query](DATAGRAM_SQL.md#inputs-and-saved-queries) in which it is certain what the name means, and it says how many need a person;
 - requests and questions that are waiting for a person, which can still be approved;
 - limits on who sees it, which cover the former names as well.
 

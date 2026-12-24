@@ -26,6 +26,7 @@ from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
 from . import measures as M
+from . import saved_sql as SQ
 from .combine import read_by
 from .extract import detect_format, extract
 from .pipeline import _profiles, earlier_file, plan_tables, remove_file, write_extraction
@@ -47,7 +48,7 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer", view: V
     """What feeds each property of one type, and what uses it. ``property`` is null where the whole type is used.
 
     Automatic requests and limited members are listed for an owner only, as everywhere else.
-    An editor or owner also gets the saved explorations that ``view`` lets them open."""
+    An editor or owner also gets the saved explorations and queries that ``view`` lets them open."""
     types = G._type_map(conn, ws)
     t = types.get(type_id)
     if t is None:
@@ -58,9 +59,9 @@ def usage(conn: Connection, ws: str, type_id: str, role: str = "viewer", view: V
         T.mappings.join(T.datasets, d.id == m.dataset_id).join(T.files, f.id == d.file_id)).where(
         m.workspace_id == ws, m.object_type_id == type_id, m.kind.in_(("key", "property", "link", "linked_property")), f.deleted_at.is_(None),
         f.status != "SUPERSEDED").order_by(f.filename, d.name, m.source_column)).mappings().all()
-    may = {x["id"] for x in X.listed(conn, ws, view)} if view is not None and role != "viewer" else set()
+    may = {x["id"] for x in [*X.listed(conn, ws, view), *SQ.listed(conn, ws, view)]} if view is not None and role != "viewer" else set()
     found = [{**u, "reads": _joined(u["reads"])} for u in _uses(conn, ws, type_id)
-             if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member")) and (u["kind"] != "exploration" or u["name"] in may)]
+             if u["reads"] and (role == "owner" or u["kind"] not in ("automation", "member")) and (u["kind"] not in ("exploration", "query") or u["name"] in may)]
     return {"type": {"id": t["id"], "name": t["name"]}, "properties": list(dict.fromkeys([p["name"] for p in t["properties"]] + [x["name"] for x in F.listed(conn, ws).get(type_id, [])])),
             "fed_by": [{k: r[k] for k in ("property", "column", "table", "file_id", "filename")} for r in fed], "used_by": found}
 
@@ -75,7 +76,7 @@ def _joined(reads: list[dict]) -> list[dict]:
 
 
 def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] | None = None) -> Iterator[dict]:
-    """``every`` is what ``formulas.listed`` gives, for a caller that asks about many types."""
+    """``every`` is what ``formulas.listed`` gives, for a caller that asks about many types. It does not get the saved queries."""
     names: dict[str, dict[str, str] | None] = {type_id: None}  # what a definition may be about -> its names for our properties
     shapes = I.list_interfaces(conn, ws)
     for i in shapes:
@@ -85,6 +86,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
                 yield {"kind": "interface", "name": i["name"], "title": i["name"],
                        "reads": [{"property": own, "how": f"as {shared}"} for shared, own in x["properties"].items()]}
 
+    queries = SQ.uses(conn, ws) if every is None else []
     every = F.listed(conn, ws) if every is None else every
     formulas = every.get(type_id, [])
     behind = {f["name"]: f["reads"] for f in formulas}
@@ -149,6 +151,11 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         if any(s.object_type_id not in names and _counts(shapes, s) & links.keys() for s in kept["steps"]):
             got.append({"property": None, "how": "a condition on links"})
         yield {"kind": "exploration", "name": kept["id"], "title": kept["name"], "reads": got}
+
+    for kept in queries:
+        got = [r for about, p in kept["reads"] if about not in links for r in reads(about, [(p, "reads it" if p else "reads these objects")])]
+        got += [{"property": None, "how": f"joins over {links[about]['name']}"} for about, _ in kept["reads"] if about in links]
+        yield {"kind": "query", "name": kept["id"], "title": kept["name"], "reads": got}
 
     a = T.action_types.c
     by_action: dict[str, list[dict]] = {}

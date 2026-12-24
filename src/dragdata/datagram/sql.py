@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
-from typing import Any
+from typing import Any, Self
 
 import sqlalchemy as sa
 from pydantic import Field
@@ -35,8 +35,8 @@ from . import graphops as G
 from . import interfaces as I
 from . import linked as L
 from . import measures as M
-from .actions import WIDE, ActionError, _number, _Strict
-from .visibility import View
+from .actions import WIDE, ActionError, Scalar, _number, _Strict
+from .visibility import EVERYTHING, View
 
 MAX_QUERY, MAX_READ, SECONDS = 10_000, 200_000, 5.0
 READ_SECONDS = 10.0  # to fill the tables, before the query itself runs
@@ -51,6 +51,7 @@ _QUOTED = re.compile(r"""'(?:[^']|'')*'|--[^\n]*|/\*.*?(?:\*/|\Z)|`(?:[^`]|``)*`
 _REWRITTEN = re.compile(_QUOTED.pattern + "|/", re.S)
 # What is put into a query has a comment in it, to be found again in the name of a column that is called like its text.
 _DIVIDE, _OPEN, _CLOSE = "* 1.0 /*~*//", "/*~*/_checked(", "/*~*/)"
+MAX_NAME = 40  # of an input
 _PLAIN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WORDS = frozenset("""ABORT ADD ALL ALTER ANALYZE AND AS ASC BETWEEN BY CASE CHECK COLLATE COLUMN COMMIT CONSTRAINT CREATE CROSS
     CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DEFAULT DELETE DESC DISTINCT DROP ELSE END ESCAPE EXCEPT EXISTS FILTER FOR FOREIGN
@@ -62,6 +63,7 @@ _KINDS = {F.NUMBER: "REAL", F.YESNO: "INTEGER"}
 
 class SqlBody(_Strict):
     query: str = Field(min_length=1, max_length=MAX_QUERY)
+    inputs: dict[str, Scalar] = Field(default_factory=dict, max_length=50)  # the values of :names in the query
 
 
 @dataclass
@@ -90,6 +92,10 @@ def _quote(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
 
+def _for_sqlite(query: str) -> str:
+    return _REWRITTEN.sub(lambda m: _DIVIDE if m[0] == "/" else m[0] if m[1] is None else _quote(m[1].replace('""', '"')), query)
+
+
 def written(name: str) -> str:
     """A name as a person writes it in a query."""
     return name if _PLAIN.fullmatch(name) and name.upper() not in _WORDS else '"' + name.replace('"', '""') + '"'
@@ -106,6 +112,13 @@ def _free(name: str, taken: set[str]) -> str:
 
 
 # --------------------------------------------------------------------------- what can be asked
+def columns(kind: str, props: list[tuple[str, str | None, bool]]) -> list[Column]:
+    """The columns of a type or an interface, for its properties: each a name, a type, and whether it is a formula."""
+    names = {"rowid", "oid", "_rowid_"}  # SQLite's own
+    out = [Column(_free(n, names), "text") for n in ("_id", "_title", *(["_type"] if kind == "interface" else []))]
+    return out + [Column(_free(name, names), type_, name, formula) for name, type_, formula in props]
+
+
 def tables(conn: Connection, ws: str, view: View) -> list[Table]:
     """Everything this reader can ask about. What is hidden from them is not on the list."""
     types = {i: t for i, t in sorted(G._type_map(conn, ws).items(), key=lambda t: t[1]["name"].casefold()) if t["status"] != "rejected"}
@@ -116,11 +129,11 @@ def tables(conn: Connection, ws: str, view: View) -> list[Table]:
             about = F.target(conn, ws, ident)
             if about is None:
                 continue
-            names = {"rowid", "oid", "_rowid_"}  # SQLite's own
-            columns = [Column(_free(n, names), "text") for n in ("_id", "_title", *(["_type"] if kind == "interface" else []))]
             ready = about.calculated.ready if about.calculated else {}
-            columns += [Column(_free(p["name"], names), p.get("type"), p["name"], p["name"] in ready) for p in E._seen(about, view)]
-            out.append(Table(_free(_safe(about.name), taken), kind, ident, columns, about))
+            # Named before the hidden ones are left out, so that a name never means one column to one reader and another to the next.
+            every = columns(kind, [(p["name"], p.get("type"), p["name"] in ready) for p in E._seen(about, EVERYTHING)])
+            seen = [c for c in every if c.prop is None or not about.hides(view, c.prop)]
+            out.append(Table(_free(_safe(about.name), taken), kind, ident, seen, about))
     named = {t.id: t.name for t in out}
     for lt in sorted(G._link_type_map(conn, ws).values(), key=lambda x: (x["name"].casefold(), x["id"])):
         a, b = lt["source_type_id"], lt["target_type_id"]
@@ -211,47 +224,51 @@ def _shown(v: Any) -> Any:
     return v.hex() if isinstance(v, bytes) else v
 
 
-# --------------------------------------------------------------------------- one question
-class Question:
-    """A query with everything it reads. Making it needs the workspace's database, ``answer`` does not."""
+class _Inputs(dict):
+    """The values of a query's inputs. SQLite asks for each one by its name, so the ones that are missing are found exactly."""
 
-    def __init__(self, conn: Connection, ws: str, query: str, view: View):
-        self.query = _REWRITTEN.sub(lambda m: _DIVIDE if m[0] == "/" else m[0] if m[1] is None else _quote(m[1].replace('""', '"')), query)
-        self.notes: list[str] = []
-        self.known = {t.name: t for t in tables(conn, ws, view)}
+    def __init__(self, given: dict[str, Scalar]):
+        if (long := next((k for k, v in given.items() if isinstance(v, int) and abs(v) >= 10 ** DIGITS), None)) is not None:
+            raise ActionError(f":{long} has more than {DIGITS} digits. Give it as text")
+        # A number is a number, with or without a fraction. LIMIT takes 10.0 for 10.
+        super().__init__({k: float(v) if isinstance(v, int) and not isinstance(v, bool) else v for k, v in given.items()})
+        self.missing: list[str] = []
+
+    def __missing__(self, name: str) -> None:
+        self.missing.append(name)
+
+
+# --------------------------------------------------------------------------- one question
+class Sandbox:
+    """An empty SQLite database with a reader's tables, in which a query can be prepared but finds nothing."""
+
+    seconds: float | None = None  # for reading and for running, instead of the usual limits: for a query that others wait for
+
+    def __init__(self, known: list[Table]):
+        self.known = {t.name: t for t in known}
         self._open()
+
+    def _open(self, windows: bool = False) -> None:
+        self.windows = windows
+        self.db = sqlite3.connect(":memory:", isolation_level=None)
         try:
-            try:
-                reads = self._reads()
-            except ActionError as exc:
-                if "as a window function" not in str(exc):
-                    raise
-                self.close()
-                self._open(windows=True)
-                reads = self._reads()
-            self.until = time.monotonic() + READ_SECONDS
-            with self._no_longer(conn):
-                self._small_enough(conn, ws, reads)
-            for name, columns in reads.items():
-                with self._no_longer(conn):
-                    self._fill(conn, ws, self.known[name], columns)
+            self.db.execute("PRAGMA temp_store = FILE")  # sorting much does not fill the memory
+            for t in self.known.values():
+                self._create(t, {c.name: _KINDS.get(c.kind, "TEXT") for c in t.columns})
+            if windows:
+                self.db.create_function("_checked", 1, _checked, deterministic=True)
+            else:
+                self.db.create_aggregate("sum", 1, _Sum)
+                self.db.create_aggregate("avg", 1, _Avg)
         except BaseException:
             self.close()
             raise
 
-    def _open(self, windows: bool = False) -> None:
-        self.db = sqlite3.connect(":memory:", isolation_level=None)
-        self.db.execute("PRAGMA temp_store = FILE")  # sorting much does not fill the memory
-        for t in self.known.values():
-            self._create(t, {c.name: _KINDS.get(c.kind, "TEXT") for c in t.columns})
-        if windows:
-            self.db.create_function("_checked", 1, _checked, deterministic=True)
-            self.query = _with_checks(self.query)
-        else:
-            self.db.create_aggregate("sum", 1, _Sum)
-            self.db.create_aggregate("avg", 1, _Avg)
+    def _ready(self, query: str) -> str:
+        query = _for_sqlite(query)
+        return _with_checks(query) if self.windows else query
 
-    def __enter__(self) -> Question:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -264,15 +281,30 @@ class Question:
         self.db.execute(f"CREATE TABLE {_quote(t.name)} ({', '.join(f'{_quote(c.name)} {kinds[c.name]}' for c in t.columns)})")
 
     # ------------------------------------------------------------------ what it reads
-    def _reads(self) -> dict[str, set[str]]:
+    def reads(self, query: str) -> tuple[dict[str, set[str]], list[str]]:
+        """The tables and columns that a query reads, and the names of its inputs. A column "" is only the rows of a table."""
+        try:
+            return self._read_by(query)
+        except ActionError as exc:
+            if self.windows or "as a window function" not in str(exc):
+                raise
+        self.close()
+        self._open(windows=True)
+        return self._read_by(query)
+
+    def _read_by(self, query: str) -> tuple[dict[str, set[str]], list[str]]:
         found: dict[str, set[str]] = {}
+        inputs = _Inputs({})
 
         def seen(table: str, column: str) -> None:
             found.setdefault(table, set()).add(column)
         self._guard(seen)
-        self._run("EXPLAIN " + self.query).close()  # prepares it, and lists the steps without taking them
+        self._run("EXPLAIN " + self._ready(query), inputs).close()  # prepares it, and lists the steps without taking them
         self.db.set_authorizer(None)
-        return found
+        names = list(dict.fromkeys(inputs.missing))  # SQLite asks again for ``@a`` after ``:a``
+        if odd := next((n for n in names if not _PLAIN.fullmatch(n) or len(n) > MAX_NAME), None):
+            raise ActionError(f"An input is a colon with a name of at most {MAX_NAME} letters, such as :since, and not {odd[:60]}")
+        return found, names
 
     def _guard(self, seen: Any = lambda table, column: None) -> None:
         """Only reading, and only the tables of the list."""
@@ -288,6 +320,63 @@ class Question:
                 return sqlite3.SQLITE_DENY if (b or "").casefold() == "load_extension" else sqlite3.SQLITE_OK
             return sqlite3.SQLITE_OK if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_RECURSIVE) else sqlite3.SQLITE_DENY
         self.db.set_authorizer(allowed)
+
+    # ------------------------------------------------------------------ running it
+    def _run(self, query: str, inputs: dict[str, Scalar]) -> sqlite3.Cursor:
+        until = time.monotonic() + (self.seconds or SECONDS)
+        self.db.set_progress_handler(lambda: time.monotonic() > until, 5_000)
+        try:
+            return self.db.execute(query, inputs)
+        except (sqlite3.Error, sqlite3.Warning, ValueError, OverflowError) as exc:
+            raise ActionError(self._why(exc)) from exc
+
+    def _why(self, exc: Exception) -> str:
+        text = str(exc)
+        if "interrupted" in text:
+            return f"This took longer than {self.seconds or SECONDS:.0f} seconds and was stopped. Check that every joined table has its ON"
+        if "user-defined aggregate" in text or "user-defined function" in text:
+            return "sum and avg need numbers, and this column has text"
+        if "too big" in text:
+            return f"The query makes a text of more than {LONGEST:,} characters"
+        if "has no name" in text:
+            return "Give each input a name, such as :since, instead of a question mark"
+        if "one statement" in text:
+            return "Write one query at a time"
+        if any(w in text for w in ("not authorized", "authorization denied", "prohibited")):
+            return "Only SELECT on the tables of the list is allowed. Nothing can be changed here"
+        if m := re.search(r'near "(\w+)": syntax error', text):
+            name = next((n for t in self.known.values() for n in (t.name, *(c.name for c in t.columns)) if n.casefold() == m[1].casefold()), None)
+            if name and written(name) != name:
+                return f"{m[1]} is also a word of SQL. Write the name in double quotes: {written(name)}"
+        if "no such table" in text:
+            return f"{text[:1].upper()}{text[1:]}. There are: {', '.join(written(t.name) for t in self.known.values()) or 'none yet'}"[:1_000]
+        if m := re.search(r"no such column: (.+)", text):
+            return f"There is no column {m[1]}. Text goes in single quotes, the names are on the list of tables, and two kinds of objects are joined over a link table"
+        return f"The query could not be read: {text}"
+
+
+class Question(Sandbox):
+    """A query with everything it reads. Making it needs the workspace's database, ``answer`` does not."""
+
+    def __init__(self, conn: Connection, ws: str, query: str, view: View, inputs: dict[str, Scalar] | None = None, seconds: float | None = None):
+        self.seconds = seconds
+        self.query, self.inputs = query, _Inputs(inputs or {})
+        self.name = ""  # of a saved one
+        super().__init__(tables(conn, ws, view))
+        self.notes: list[str] = []
+        try:
+            reads, asks = self.reads(query)
+            if left := [n for n in asks if n not in self.inputs]:
+                raise ActionError(f"Give a value for {', '.join(':' + n for n in left)}")
+            self.until = time.monotonic() + (seconds or READ_SECONDS)
+            with self._no_longer(conn):
+                self._small_enough(conn, ws, reads)
+            for name, columns in reads.items():
+                with self._no_longer(conn):
+                    self._fill(conn, ws, self.known[name], columns)
+        except BaseException:
+            self.close()
+            raise
 
     # ------------------------------------------------------------------ filling the tables
     def _small_enough(self, conn: Connection, ws: str, reads: dict[str, set[str]]) -> None:
@@ -355,12 +444,12 @@ class Question:
         except sa.exc.OperationalError as exc:
             if getattr(exc.orig, "sqlstate", None) != "57014":  # stopped
                 raise
-            raise ActionError(TOO_LONG.format(READ_SECONDS)) from exc
+            raise ActionError(TOO_LONG.format(self.seconds or READ_SECONDS)) from exc
 
     def _in_time(self, rows: Iterator[Any]) -> Iterator[Any]:
         for i, r in enumerate(rows):
             if i % 500 == 0 and time.monotonic() > self.until:
-                raise ActionError(TOO_LONG.format(READ_SECONDS))
+                raise ActionError(TOO_LONG.format(self.seconds or READ_SECONDS))
             yield r
 
     def _convert(self, t: Table, c: Column, rows: list[list], i: int) -> str:
@@ -386,7 +475,7 @@ class Question:
         found, more, size = [], False, 0
         self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, LONGEST)
         self._guard()
-        cur = self._run(self.query)
+        cur = self._run(self._ready(self.query), self.inputs)
         columns = [d[0].replace(_DIVIDE, "/").replace(_OPEN, "").replace(_CLOSE, "") for d in cur.description or []]
         for row in self._each(cur):
             size += sum(len(v) if isinstance(v, (str, bytes)) else 8 for v in row)
@@ -397,41 +486,11 @@ class Question:
         cur.close()
         return {"columns": columns, "rows": found, "more": more, "notes": self.notes}
 
-    def _run(self, query: str) -> sqlite3.Cursor:
-        until = time.monotonic() + SECONDS
-        self.db.set_progress_handler(lambda: time.monotonic() > until, 5_000)
-        try:
-            return self.db.execute(query)
-        except (sqlite3.Error, sqlite3.Warning, ValueError) as exc:
-            raise ActionError(self._why(exc)) from exc
-
     def _each(self, cur: sqlite3.Cursor) -> Iterator[tuple]:
         try:
             yield from cur
         except (sqlite3.Error, ValueError) as exc:
             raise ActionError(self._why(exc)) from exc
-
-    def _why(self, exc: Exception) -> str:
-        text = str(exc)
-        if "interrupted" in text:
-            return f"This took longer than {SECONDS:.0f} seconds and was stopped. Check that every joined table has its ON"
-        if "user-defined aggregate" in text or "user-defined function" in text:
-            return "sum and avg need numbers, and this column has text"
-        if "too big" in text:
-            return f"The query makes a text of more than {LONGEST:,} characters"
-        if "one statement" in text:
-            return "Write one query at a time"
-        if any(w in text for w in ("not authorized", "authorization denied", "prohibited")):
-            return "Only SELECT on the tables of the list is allowed. Nothing can be changed here"
-        if m := re.search(r'near "(\w+)": syntax error', text):
-            name = next((n for t in self.known.values() for n in (t.name, *(c.name for c in t.columns)) if n.casefold() == m[1].casefold()), None)
-            if name and written(name) != name:
-                return f"{m[1]} is also a word of SQL. Write the name in double quotes: {written(name)}"
-        if "no such table" in text:
-            return f"{text[:1].upper()}{text[1:]}. There are: {', '.join(written(t.name) for t in self.known.values()) or 'none yet'}"[:1_000]
-        if m := re.search(r"no such column: (.+)", text):
-            return f"There is no column {m[1]}. Text goes in single quotes, the names are on the list of tables, and two kinds of objects are joined over a link table"
-        return f"The query could not be read: {text}"
 
 
 def _pairs(conn: Connection, ws: str, link_type_id: str) -> Iterator[Any]:

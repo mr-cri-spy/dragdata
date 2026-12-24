@@ -7,7 +7,7 @@ import type { Interface } from "../components/interfaces";
 import { MAX_MANY, RunOnMany, runsOnMany } from "../components/many";
 import { PageHead } from "../components/Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi, useToast } from "../components/ui";
-import { num, saveCsv, show, stamp } from "../format";
+import { folded, num, saveCsv, show, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { OPS, leftOut, number, type Condition } from "./Measures";
 import type { ObjectType } from "./Ontology";
@@ -130,9 +130,6 @@ function SavedOnes({ ws, items, canEdit, nameOf, onOpen, onChange, onClose }: { 
     </Modal>
   );
 }
-
-/** Names that the server takes as the same, such as Straße and STRASSE. */
-const folded = (s: string) => [...s].map((c) => (c === "ı" ? c : c.toLowerCase().toUpperCase().toLowerCase())).join("");  // one by one: Σ at the end of a word is no other letter
 
 function SaveIt({ ws, step, explored, without, kept, onKept, onClose }: { ws: string; step: Step | null; explored: Exploration; without: boolean; kept: Kept[]; onKept: () => void; onClose: () => void }) {
   const [f, setF] = useState({ title: "", kind: "page" });
