@@ -88,7 +88,7 @@ def kept_back(records: list[dict[str, Any]], books: list[dict[str, Any]], today:
                 for r in records if r.get("record_type") == "invoice"}
     out = _settled([{"customer": line["customer"], "date": line["date"], "year": line["year"], "tds": line["tds"],
                      "invoice": line.get("invoice_ref", ""), "from": "books", "why": "",
-                     "evidence": [{"file": line["file"], "at": line["at"]}]} for line in books])
+                     "evidence": [{"file": line["file"], "at": line["at"]}]} for line in books], set(invoices))
     refs = {i["invoice"].casefold() for i in out if i["invoice"]}
     loose: dict[tuple[str, int], list[date]] = defaultdict(list)  # booked without an invoice that is known here
     for i in out:
@@ -121,23 +121,28 @@ def _whole(sum_: float) -> int:
     return math.floor(sum_ + 0.5)
 
 
-def _settled(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Entries of the books, less what others take back: from the same invoice, else an equal sum, else the newest of the customer."""
+def _settled(lines: list[dict[str, Any]], invoices: set[str]) -> list[dict[str, Any]]:
+    """Entries of the books, less what others take back: from the same invoice, else an equal sum, else the newest of the customer.
+
+    An entry that names an invoice known here takes back nothing of another one. Any other number may be that of a credit note."""
     left = [dict(line) for line in lines]
     newest_last = sorted((x for x in left if x["tds"] > 0), key=lambda x: (not x["invoice"], x["date"]))
     backs = [{**x, "tds": -x["tds"]} for x in left if x["tds"] < 0]
+    booked = {(key_of(x["customer"]), x["invoice"].casefold()) for x in newest_last}
 
-    def key(line: dict[str, Any], same_invoice: bool, equal: bool) -> tuple:
-        return (key_of(line["customer"]), line["year"], line["invoice"].casefold() if same_invoice else "", round(line["tds"], 2) if equal else 0)
-    for same_invoice, equal in ((True, True), (True, False), (False, True), (False, False)):
+    def key(line: dict[str, Any], same_invoice: bool, equal: bool, same_year: bool) -> tuple:
+        return (key_of(line["customer"]), line["year"] if same_year else "", line["invoice"].casefold() if same_invoice else "",
+                round(line["tds"], 2) if equal else 0)
+    for same_invoice, equal, same_year in ((True, True, True), (True, False, True), (True, False, False), (False, True, True), (False, False, True)):
         stacks: dict[tuple, list[dict]] = defaultdict(list)
         for line in newest_last:
             if line["tds"] >= 0.01:
-                stacks[key(line, same_invoice, equal)].append(line)
+                stacks[key(line, same_invoice, equal, same_year)].append(line)
         for back in backs:
-            if same_invoice and not back["invoice"]:
+            number = back["invoice"].casefold()
+            if not number if same_invoice else number in invoices or (key_of(back["customer"]), number) in booked:
                 continue
-            stack = stacks.get(key(back, same_invoice, equal), [])
+            stack = stacks.get(key(back, same_invoice, equal, same_year), [])
             while stack and back["tds"] >= 0.01:
                 part = min(back["tds"], stack[-1]["tds"])
                 stack[-1]["tds"], back["tds"] = round(stack[-1]["tds"] - part, 2), round(back["tds"] - part, 2)
@@ -370,7 +375,7 @@ def _sums(lines: list[dict[str, Any]]) -> set[tuple]:
         total: dict[tuple, list[float]] = defaultdict(list)
         for line in lines:
             total[_period(line, whole_year)].append(line["tds"])
-        out |= {(*p, _whole(sum(t))) for p, t in total.items()}
+        out |= {(*p, n) for p, t in total.items() for n in (math.floor(sum(t)), math.ceil(sum(t)))}  # less than a rupee apart share one
     return out
 
 

@@ -185,6 +185,14 @@ def test_entries_that_take_back_others():
                     "2025-06-11,Asha Ltd,-200,A3"), _statement("ZENITH,DEMZ10009Z,194C,02-May-2025,F,5000,7,7")]
     got, states = _states(files)
     assert states == {("Asha Ltd", "A1"): "missing", ("Asha Ltd", "A3"): "missing"} and got["totals"]["ask"] == 400
+    # An entry for an invoice that is known takes back nothing of another one, also when that one was booked a year before.
+    late = [_books("2025-03-02,Asha Ltd,100,A1", year="2024-25"), _books("2025-05-02,Asha Ltd,100,B1", "2025-05-09,Asha Ltd,-100,A1"), files[1]]
+    assert set(_states(late)[1]) == {("Asha Ltd", "B1")}
+    records = _paid_short("C1", "Asha Ltd", "2025-05-02", 1_000, 1_000)
+    files[0] = _books("2025-05-02,Asha Ltd,100,B1", "2025-05-09,Asha Ltd,-100,C1")
+    assert set(_states(files, records)[1]) == {("Asha Ltd", "B1")}
+    # A number that is not known here can be that of a credit note.
+    assert not _states(files)[1]
     # The statement shows 1,000 and then takes 400 back: it does not show 1,000.
     files = [_books("2025-05-02,Asha Ltd,1000,A1"), _statement("ASHA LTD,DEMA10001K,194C,02-May-2025,F,9000,1000,1000",
                                                                "ASHA LTD,DEMA10001K,194C,02-May-2025,F,-4000,-400,-400")]
@@ -219,6 +227,8 @@ def test_another_name_with_the_total_of_a_quarter():
     files = [_books("2025-05-02,Asha Ltd,100,A1", "2025-06-02,Asha Ltd,150,A2"), _statement("ZENITH,DEMZ10009Z,194C,30-Jun-2025,U,9000,250,250")]
     got = _states(files)[0]
     assert got["parties"][0]["maybe"] == [{"tan": "DEMZ10009Z", "name": "ZENITH"}] and got["unknown"][0]["problem"]
+    files[1] = _statement("ZENITH,DEMZ10009Z,194C,30-Jun-2025,F,9000,250.50,250.50")
+    assert _states(files)[0]["parties"][0]["maybe"]
 
 
 def test_a_line_that_is_not_in_the_books_says_when_it_cannot_be_claimed():
