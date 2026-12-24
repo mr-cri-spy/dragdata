@@ -13,7 +13,7 @@ from dragdata.datagram.visibility import EVERYTHING
 
 from .test_actions import Client, _mcp
 
-TODAY = T.now().date()
+TODAY = T.now().date()  # set again for every test, since a long run can pass midnight
 
 
 def _day(n):
@@ -55,6 +55,8 @@ class Book(Client):
 
 @pytest.fixture
 def w(dg):
+    global TODAY
+    TODAY = T.now().date()
     c = Book(dg)
     c.dg, c.since = dg, T.now() - timedelta(days=400)
     c.rows("invoices.csv", "invoice_id,customer_id,amount,status,due_date\n"
