@@ -139,3 +139,110 @@ def test_a_file_that_takes_the_name_of_a_formula_does_not_change_a_column(w, dg)
     assert d["tiles"][0]["columns"] == ["amount"] and d["tiles"][0]["columns_left_out"] == 1 and d["filters"][0]["values"] == []
     w.call("POST", f"ontology/types/{w.inv}/rename-property", {"property": "balance", "to": "ledgerBalance"})
     assert _show(w, did)["tiles"][0]["columns"] == ["amount", "balance"]
+
+
+# --------------------------------------------------------------------------- pages, and tiles that follow a chosen record
+def _app(w):
+    cust = w.types["Customer"]["id"]
+    return [{"kind": "list", "object_type_id": cust, "columns": ["city"], "opens": 1},
+            {"kind": "record", "object_type_id": cust, "columns": ["city"], "page": 1},
+            {**NUMBER, "page": 1, "follows": cust}, {**CHART, "page": 1, "follows": cust}, {**LIST, "page": 1, "follows": cust}]
+
+
+def _of(w, title):
+    rows = w.get(f"objects?type_id={w.types['Customer']['id']}")
+    return json.dumps({w.types["Customer"]["id"]: next(o["id"] for o in rows["items"] if o["title"] == title)})
+
+
+def test_a_page_about_one_chosen_record(w):
+    did = _make(w, *_app(w), pages=["Customers", "One customer"], filters=["city"])["id"]
+    first = _show(w, did)
+    assert first["pages"] == ["Customers", "One customer"] and first["to_choose"] == [w.types["Customer"]["id"]] and first["chosen"] == []
+    assert first["tiles"][0]["total"] == 2 and "result" not in first["tiles"][2], "only the open page is worked out"
+    waiting = _show(w, did, page=1)["tiles"]
+    assert [t.get("waits_for") for t in waiting] == [None, *["Customer"] * 4] and "result" not in waiting[2]
+    d = _show(w, did, page=1, of=_of(w, "Bose"))
+    _, one, due, split, listed = d["tiles"]
+    assert d["chosen"][0]["title"] == "Bose" and [o["values"] for o in one["objects"]] == [["Goa"]]
+    assert due["result"]["value"] == 75 and due["result"]["objects_used"] == 2
+    assert {g["group"]: g["value"] for g in split["result"]["groups"]} == {"open": 75}
+    assert [o["title"] for o in listed["objects"]] == ["I3", "I4"]
+    both = _show(w, did, [{"property": "city", "value": "Pune"}], page=1, of=_of(w, "Bose"))["tiles"]
+    assert both[1]["total"] == 1 and both[2]["result"]["value"] in (0, None), "a filter does not take away the chosen record itself"
+    gone = _show(w, did, page=1, of=json.dumps({w.types["Customer"]["id"]: "obj_x"}))
+    assert gone["chosen"] == [] and gone["tiles"][1]["waits_for"] == "Customer"
+    wrong = json.dumps({w.types["Customer"]["id"]: w.get(f"objects?type_id={w.inv}")["items"][0]["id"]})
+    assert _show(w, did, page=1, of=wrong)["chosen"] == [], "an object of another type is not a customer"
+    w.call("GET", f"dashboards/{did}?of=[1]", None, 422)
+    assert _show(w, did, page=5)["page"] == 0
+
+
+def test_a_chosen_record_on_a_past_day(w):
+    from datetime import timedelta
+
+    from dragdata.datagram import db as T
+    did = _make(w, *_app(w), pages=["Customers", "One customer"])["id"]
+    today = T.now().date()
+    d = _show(w, did, page=1, of=_of(w, "Asha"), on=today.isoformat())["tiles"]
+    assert d[2]["result"]["value"] == 60 and [o["title"] for o in d[4]["objects"]] == ["I1"]
+    before = _show(w, did, page=1, of=_of(w, "Asha"), on=(today - timedelta(days=3)).isoformat())["tiles"]
+    assert "Nothing is known before" in before[2]["problem"]
+
+
+def test_what_a_chosen_record_cannot_reach_is_refused(w):
+    cust = w.types["Customer"]["id"]
+    pick = {"kind": "list", "object_type_id": cust}
+    assert "Add a list of Customer" in _make(w, {**NUMBER, "follows": cust}, status=422)["detail"]
+    assert "has no link to Customer" in _make(w, pick, {"kind": "number", "measure": "net", "follows": cust}, status=422)["detail"], \
+        "credit notes are part of it, and belong to no customer"
+    _make(w, pick, {**NUMBER, "follows": "ot_nothing"}, status=404)
+    for tiles, over in (([{**NOTE, "page": 1}], {}), ([{**NOTE, "follows": cust}], {}), ([{**pick, "opens": 2}], {"pages": ["A", "B"]}),
+                        ([NOTE], {"pages": ["A", "a "]}), ([NOTE] * 17, {}), ([{**NUMBER, "link": "lt_x"}], {})):
+        _make(w, *tiles, status=422, **over)
+
+
+def test_a_hidden_property_stays_hidden_in_a_page_about_one_record(w):
+    did = _make(w, *_app(w), pages=["Customers", "One customer"])["id"]
+    w.call("PUT", f"ontology/types/{w.types['Customer']['id']}/visibility", {"property": "city", "visible_to": "owner"})
+    view = w.member("v@example.com", "viewer")
+    one = _show(w, did, client=view, page=1, of=_of(w, "Bose"))["tiles"][1]
+    assert one["columns"] == [] and one["columns_left_out"] == 1 and "Goa" not in json.dumps(one)
+
+
+def test_a_dashboard_without_pages_is_saved_as_before(w, dg):
+    did = _make(w, NUMBER, LIST)["id"]
+    from dragdata.datagram import db as T
+    import sqlalchemy as sa
+    with dg.rt.engine.connect() as conn:
+        d = conn.execute(sa.select(T.dashboards.c.definition).where(T.dashboards.c.id == did)).scalar()
+    assert "pages" not in d and not {"page", "follows", "link", "opens"} & {k for t in d["tiles"] for k in t}
+
+
+def test_two_links_to_the_same_type_need_a_choice(w, dg):
+    import sqlalchemy as sa
+
+    from dragdata.datagram import db as T
+    with dg.rt.engine.begin() as conn:
+        old = dict(conn.execute(sa.select(T.link_types).where(T.link_types.c.workspace_id == w.ws)).mappings().one())
+        conn.execute(T.link_types.insert().values({**old, "id": "lt_guarantor", "name": "guaranteed by"}))
+        of = json.loads(_of(w, "Bose"))[old["target_type_id"]]
+        link = dict(conn.execute(sa.select(T.links).where(T.links.c.link_type_id == old["id"], T.links.c.target_id != of).limit(1)).mappings().one())
+        conn.execute(T.links.insert().values({**link, "id": "gl_guarantor", "link_type_id": "lt_guarantor", "target_id": of}))
+    app = _app(w)
+    pages = ["Customers", "One customer"]
+    assert "several links" in _make(w, *app, pages=pages, status=422)["detail"]
+    did = _make(w, *app[:2], *({**t, "link": "lt_guarantor"} for t in app[2:]), pages=pages)["id"]
+    tiles = _show(w, did, page=1, of=_of(w, "Bose"))["tiles"]
+    assert tiles[2]["result"]["objects_used"] == 1, "only the invoice that Bose guarantees"
+
+
+def test_an_interface_follows_the_chosen_record_through_each_of_its_types(w):
+    w.call("PUT", "ontology/interfaces", {"name": "Bill", "properties": [{"name": "total", "type": "decimal"}], "implementations": [
+        {"object_type_id": w.inv, "properties": {"total": "amount"}},
+        {"object_type_id": w.types["CreditNote"]["id"], "properties": {"total": "credit"}}]})
+    bill = w.get("ontology")["interfaces"][0]["id"]
+    app = _app(w)
+    did = _make(w, *app[:2], {"kind": "list", "object_type_id": bill, "columns": ["total"], "page": 1, "follows": app[0]["object_type_id"]},
+                pages=["Customers", "One customer"])["id"]
+    listed = _show(w, did, page=1, of=_of(w, "Bose"))["tiles"][2]
+    assert sorted(o["title"] for o in listed["objects"]) == ["I3", "I4"], "credit notes have no link to a customer, so none is shown"

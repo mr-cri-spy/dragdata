@@ -210,15 +210,17 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     @router.get("/workspaces/{ws}/dashboards/{board}")
     def dashboard(ws: str, board: str, on: date | None = None, only: str = Query("[]", max_length=4000),
-                  user: dict = Depends(current_user)) -> dict:
-        """The dashboard worked out for this reader. ``only`` is a JSON list of ``{property, value}`` to filter by."""
+                  page: int = Query(0, ge=0), of: str = Query("{}", max_length=1000), user: dict = Depends(current_user)) -> dict:
+        """One page of the dashboard, worked out for this reader. ``only`` is a JSON list of ``{property, value}`` to filter by,
+        and ``of`` a JSON object with the chosen record of each type."""
         try:
             chosen = TypeAdapter(Annotated[list[DB.Chosen], Field(max_length=5)]).validate_json(only)
+            records = TypeAdapter(Annotated[dict[str, str], Field(max_length=10)]).validate_json(of)
         except ValidationError as exc:
             raise HTTPException(422, "The filters cannot be read") from exc
         with change() as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
-            return jsonable(DB.show(conn, ws, board, view, chosen, on))
+            return jsonable(DB.show(conn, ws, board, view, chosen, on, page, records))
 
     def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict) -> dict:
         with change() as conn:
