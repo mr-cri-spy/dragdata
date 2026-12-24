@@ -593,5 +593,7 @@ ol.path-steps > li::before { content: ""; position: absolute; left: -20px; top: 
 fieldset.choices { border: 0; padding: 0; margin: 0; min-width: 0; }
 fieldset.choices legend { padding: 0 0 6px; }
 .tiles table.data td { vertical-align: middle; }
-.reading-step { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin: 0 0 10px; display: grid; gap: 8px; }
+.reading-step { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin: 0 0 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.reading-step .field { min-width: 0; }
 .reading-step > .row > .input { flex: 1; min-width: 0; }
+@media (max-width: 600px) { .reading-step > .row.totals { flex-wrap: wrap; } .reading-step > .row.totals > .input { flex: 1 1 40%; } }

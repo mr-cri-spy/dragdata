@@ -761,6 +761,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     said = sa.select(*(c for c in T.assertions.c if c.name != "location"), sa.cast(T.assertions.c.location, sa.Text).label("location"))
     names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
     dated = V.in_use(conn, ws)
+    view = View.load(conn, ws)  # everyone sees a title, so nothing hidden becomes one
     updates: list[dict] = []
     versions: list[dict] = []
     for i in range(0, len(ids), 300):
@@ -819,9 +820,9 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                         for v, srcs in variants.items()]})
             title = obj.title
             tp = tprops[1]
-            if tp and props.get(tp) not in (None, ""):
+            if tp and props.get(tp) not in (None, "") and not view.hides(obj.object_type_id, tp):
                 title = str(props[tp])
-            elif not obj.is_stub and props.get("name"):
+            elif not obj.is_stub and props.get("name") and not view.hides(obj.object_type_id, "name"):
                 title = str(props["name"])
             changed = {k: {"from": obj.properties.get(k), "to": v} for k, v in props.items()
                        if obj.properties.get(k) != v}
@@ -980,12 +981,17 @@ def tell_again(conn: Connection, ws: str) -> None:
                 conn.execute(T.datasets.update().where(d.id == r.id).values(quality=now))
 
 
-def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: list[dict[str, dict]]) -> list[TablePlan]:
+def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: list[dict[str, dict]],
+                file_id: str | None = None) -> list[TablePlan]:
     """How each table maps to the ontology, knowing the types that exist and those of the tables before it."""
+    from .combine import not_for_keys, plan_made
     concepts = _existing_concepts(conn, ws)
+    plain = not_for_keys(conn, ws, file_id) if file_id else None  # None too if it was not made from other tables
     plans = []
     for t, prof in zip(extraction.tables, profiles):
-        plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=_repeats_before(conn, ws, t))
+        repeats = _repeats_before(conn, ws, t)
+        plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats) if plain is None \
+            else plan_made(t, prof, concepts, repeats, plain)
         concepts.add(plan.concept)
         concepts.update(plan.link_concepts())
         plans.append(plan)
@@ -995,6 +1001,7 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
 def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extraction: Extraction,
                      profiles: list[dict[str, dict]], plans: list[TablePlan]) -> GraphWriter:
     """Put what was read from a file into the graph. The load job keeps the result, and a preview takes it back."""
+    from .combine import settle
     fid = file_row.id
     # Reprocessing replaces this file's own evidence; identities are deterministic. An older version
     # of the same file steps back first, so that only what the new one still says stays in the graph.
@@ -1015,6 +1022,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
     conn.execute(T.records.delete().where(T.records.c.file_id == fid))
     old_ds = conn.execute(sa.select(T.datasets).where(T.datasets.c.file_id == fid)).mappings().all()
     old_by_part = {d["source_part"] or d["name"]: d for d in old_ds}
+    settle(conn, ws, fid, plans)
     w = GraphWriter(conn, ws, job_id, fid, file_row.filename)
     dataset_ids = []
     for t, prof, plan in zip(extraction.tables, profiles, plans):
@@ -1085,6 +1093,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
 
 
 def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes: int, max_rows: int) -> str:
+    from .combine import changed
     with engine.connect() as conn:
         job = conn.execute(sa.select(T.jobs).where(T.jobs.c.id == job_id)).first()
         file_row = conn.execute(sa.select(T.files).where(T.files.c.id == job.file_id)).first()
@@ -1111,7 +1120,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
 
         emit(engine, ws, job_id, fid, "SCHEMA_DISCOVERY", "Discovering keys, types and relationships")
         with engine.connect() as conn:
-            plans = plan_tables(conn, ws, extraction, profiles)
+            plans = plan_tables(conn, ws, extraction, profiles, fid)
         emit(engine, ws, job_id, fid, "SCHEMA_DISCOVERY", "Ontology proposal ready", {"proposals": [
             {"table": t.name, "object_type": p.type_name, "key": p.key_column, "title": p.title_column,
              "links": [pascal(c) for c in p.link_concepts()], "rationale": p.rationale}
@@ -1145,6 +1154,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
                 state=final, stats=jsonable(stats), finished_at=T.now(), lease_owner=None, lease_expires_at=None))
             conn.execute(T.files.update().where(T.files.c.id == fid).values(
                 extraction_version=EXTRACTION_VERSION, summary=jsonable(stats), error=extraction.needs_review))
+            changed(conn, ws, file_row.filename)  # with the job, so that a stop right after it loses no run
         emit(engine, ws, job_id, fid, final, _summary(file_row.filename, stats), stats)
         return final
     except Cancelled:

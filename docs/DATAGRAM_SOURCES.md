@@ -64,6 +64,8 @@ after a held pull is accepted, and once a week.
 
 A row that changes while its date does not is only found by that weekly reading, or by a pull with `"everything": true`.
 
+To join what a source brought in with other tables, or to work out totals, use a [combined table](DATAGRAM_COMBINED_TABLES.md).
+
 ## A bad pull does not replace good data
 
 A pull is **held**, and the earlier data stays in use, when:

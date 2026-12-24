@@ -27,8 +27,8 @@ import threading
 import urllib.parse
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import timedelta
-from typing import Annotated, Literal
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import certifi
 import psycopg
@@ -46,9 +46,13 @@ from .pipeline import ACTIVE_STATES, jsonable
 from .storage import ObjectStore
 from .webhooks import WebhookError, _PinnedConnection, check_url, resolve
 
+if TYPE_CHECKING:
+    from .combine import Made, Tables
+
 log = logging.getLogger("datagram.sources")
 EVERY = {"hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(days=7)}
 LEASE = timedelta(minutes=10)
+SOON = timedelta(seconds=10)
 MAX_SECONDS = 180  # for one pull, whatever the other side does
 MAX_CELL = 20_000
 MAX_PER_WORKSPACE = 20
@@ -323,7 +327,7 @@ def _load(row, settings: Settings) -> tuple[Postgres | WebFile, str]:
         raise SourceError("The saved password can no longer be read. Delete this source and add it again") from exc
 
 
-def create(conn: Connection, settings: Settings, ws: str, name: str, config: Postgres | WebFile, secret: str,
+def create(conn: Connection, settings: Settings, ws: str, name: str, config: Postgres | WebFile | Tables, secret: str,
            every: str | None, user: dict) -> str:
     from .assistant import _fernet
     s = T.data_sources
@@ -349,7 +353,12 @@ def pull_now(conn: Connection, ws: str, source_id: str, accept_changes: bool = F
 
 def schedule(conn: Connection, ws: str, source_id: str, every: str | None) -> None:
     conn.execute(T.data_sources.update().where(T.data_sources.c.workspace_id == ws, T.data_sources.c.id == source_id)
-                 .values(every=every, failures=0, next_run_at=T.now() + EVERY[every] if every else None))
+                 .values(every=every, failures=0, next_run_at=_next(every)))
+
+
+def _next(every: str | None, at: datetime | None = None) -> datetime | None:
+    """When to run again by itself. What follows a change is woken by the change."""
+    return (at or T.now()) + EVERY[every] if every in EVERY else None
 
 
 # --------------------------------------------------------------------------- pulling
@@ -369,6 +378,7 @@ def _suspicious(old: dict | None, columns: list[str], rows: int) -> str | None:
 def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
              reader: Callable[[Postgres | WebFile, str, Settings], tuple[bytes, str]] | None = None) -> str | None:
     """Run the next due pull. Returns the source id, or None when nothing is due."""
+    from . import combine as X
     from . import source_reading as R
     s, r = T.data_sources, T.source_runs
     now = T.now()
@@ -387,8 +397,13 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     feed: F.Feed | None = None
     records: list[dict] = []
     try:
-        config, secret = _load(row, settings)
-        got = R.obtain(engine, store, settings, row, config, secret, reader or read)
+        if row["config"]["kind"] == "tables":
+            with engine.connect() as conn:
+                in_use(conn, row, f"{row['name']}.csv", wait=True)
+            got = X.obtain(engine, settings, row, X.Tables.model_validate(row["config"]))
+        else:
+            config, secret = _load(row, settings)
+            got = R.obtain(engine, store, settings, row, config, secret, reader or read)
         body, fmt = got.body, got.fmt
         t = _table(body, fmt, settings)
         out |= {"rows": len(t.rows), "columns": t.columns}
@@ -398,6 +413,8 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
         why = None if row["accept_changes"] and t.rows else _suspicious(old, columns, count)
         with engine.begin() as conn:
             feed = F.of(conn, row["id"])
+            if feed and got.made and (closed := X.closed_to_cashflow(feed.mapping, got.made.hidden)):
+                why = closed
             if feed and not why:
                 records, skipped = F.read_rows(row["id"], f"{row['name']}.{fmt}", feed, t.columns, t.rows, t.locations)
                 why = None if row["accept_changes"] and records else F.suspicious(conn, row["workspace_id"], row["id"], records, skipped)
@@ -410,7 +427,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             store.write(key, body, "application/octet-stream")
             with engine.begin() as conn:
                 R.still(conn, row, got)
-                state, message = _register(conn, settings, row, fid, name, fmt, key, body)
+                state, message = _register(conn, settings, row, fid, name, fmt, key, body, got.made)
                 R.remember(conn, settings, row, got, fid if state == "loaded" else "")
             message = ". ".join(m for m in (message, got.message) if m)
             out |= {"status": state, "message": message, "file_id": fid if state == "loaded" else None}
@@ -418,11 +435,21 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                 key = None
             if feed:  # also when the file is the same: the last try may have stopped halfway
                 with engine.begin() as conn:
+                    F.C.lock(conn, row["workspace_id"])
                     same = F.of(conn, row["id"]) == feed  # unless an owner changed or stopped it meanwhile
-                    did = F.replace(conn, row["workspace_id"], row["id"], f"{row['name']}.{fmt}", records) if same else ""
-                if skipped and did:
+                    closed = X.closed_to_cashflow(feed.mapping, X.hidden_columns(
+                        got.made.columns, got.made.conditions, X.View.load(conn, row["workspace_id"]))) if got.made else None
+                    did = "" if not same else closed or F.replace(conn, row["workspace_id"], row["id"], f"{row['name']}.{fmt}", records)
+                if skipped and did and not closed:
                     did += f". Left out: {F.reasons(skipped)}"
                 out["message"] = f"{message}. {did}" if message else did
+    except X.NotYet:  # a table it reads, or its own last result, is still being loaded
+        with engine.begin() as conn:
+            conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(
+                next_run_at=T.now() + SOON))
+            if row["accept_changes"]:  # the owner's yes was not used, also if a change asked for another run meanwhile
+                conn.execute(s.update().where(s.c.id == row["id"]).values(accept_changes=True))
+        return None
     except R.ReadingChanged:
         out |= {"status": "unchanged", "message": "The steps were changed while this pull ran, so it was not loaded"}
     except (SourceError, WebhookError, F.FeedError, R.CleaningError) as exc:
@@ -442,7 +469,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     with engine.begin() as conn:
         # Unless someone asked for another pull or changed the schedule meanwhile.
         conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(
-            next_run_at=now + EVERY[every] if every else None))
+            next_run_at=_next(every, now)))
         if conn.execute(s.update().where(s.c.id == row["id"]).values(
                 failures=failures, every=every if failures else s.c.every)).rowcount:
             conn.execute(r.insert().values(id=T.new_id("run"), workspace_id=row["workspace_id"], source_id=row["id"],
@@ -456,7 +483,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     return row["id"]
 
 
-def in_use(conn: Connection, src, name: str):
+def in_use(conn: Connection, src, name: str, wait: bool = False):
     """The file that holds the last pull of this source: the next one replaces it, also if it was another kind of file.
 
     A file of the same name that someone uploaded counts only if nothing pulled is in use any more."""
@@ -466,19 +493,26 @@ def in_use(conn: Connection, src, name: str):
             f.c.deleted_at.is_(None), f.c.duplicate_of.is_(None)]
     if conn.execute(sa.select(T.jobs.c.id).join(f, f.c.id == T.jobs.c.file_id).where(
             *mine, T.jobs.c.state.in_(ACTIVE_STATES))).first():
+        if wait:
+            from .combine import NotYet
+            raise NotYet
         raise SourceError("The last pull is still being loaded")
     return conn.execute(sa.select(f.c.id, f.c.sha256, f.c.storage_key).where(
         *mine, f.c.status.in_(["COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW"]))
         .order_by(sa.case((f.c.id.in_(pulled), 0), else_=1), f.c.created_at.desc())).first()
 
 
-def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fmt: str, key: str, body: bytes) -> tuple[str, str]:
+def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fmt: str, key: str, body: bytes,
+              made: Made | None = None) -> tuple[str, str]:
     """Queue the pulled file as the next version of the one before it. ('unchanged', why) when there is nothing to do."""
+    from .combine import keep, same_as_before
     f, ws = T.files, src["workspace_id"]
     digest = hashlib.sha256(body).hexdigest()
     before = in_use(conn, src, name)
-    if before and before.sha256 == digest:
-        return "unchanged", "Nothing has changed since the last pull"
+    if before and before.sha256 == digest and (made is None or same_as_before(conn, before.id, made)):
+        if made:  # the same rows, perhaps made from newer records
+            keep(conn, ws, src["id"], before.id, made)
+        return "unchanged", "Nothing has changed since the last pull" if made is None else "The result is the same as last time"
     used = conn.execute(sa.select(sa.func.coalesce(sa.func.sum(f.c.size_bytes), 0)).where(
         f.c.workspace_id == ws, f.c.deleted_at.is_(None), f.c.duplicate_of.is_(None),
         f.c.status.notin_(["FAILED", "CANCELLED", "CREATED"]))).scalar()
@@ -489,23 +523,25 @@ def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fm
         id=fid, workspace_id=ws, filename=name, format=fmt, content_type="application/octet-stream",
         size_bytes=len(body), declared_sha256=digest, sha256=digest, storage_key=key, status="QUEUED",
         supersedes=before.id if before else None, uploaded_by=src["created_by"], summary={}, created_at=now, updated_at=now))
+    if made:
+        keep(conn, ws, src["id"], fid, made)
     conn.execute(T.jobs.insert().values(id=jid, workspace_id=ws, file_id=fid, kind="ingest", state="QUEUED", attempts=0,
                                         max_attempts=3, cancel_requested=False, stats={}, created_at=now))
     conn.execute(T.job_events.insert().values(
         workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED", created_at=now,
-        message=f"{name}: pulled from {src['name']}, queued for processing"[:500], detail={"source_id": src["id"], "sha256": digest}))
+        message=f"{name}: {'made from other tables' if made else 'pulled from ' + src['name']}, queued for processing"[:500], detail={"source_id": src["id"], "sha256": digest}))
     return "loaded", ""
 
 
 def last_pull(conn: Connection, store: ObjectStore, settings: Settings, ws: str, source_id: str):
-    """The table of the last good pull, and the file's name. Read from storage, not from the source."""
+    """The table of the last good pull, its file's name and its id. Read from storage, not from the source."""
     f, r = T.files, T.source_runs
-    row = conn.execute(sa.select(f.c.storage_key, f.c.format, f.c.filename).select_from(r.join(f, f.c.id == r.c.file_id)).where(
+    row = conn.execute(sa.select(f.c.id, f.c.storage_key, f.c.format, f.c.filename).select_from(r.join(f, f.c.id == r.c.file_id)).where(
         r.c.workspace_id == ws, r.c.source_id == source_id, r.c.status == "loaded", f.c.deleted_at.is_(None))
         .order_by(r.c.started_at.desc()).limit(1)).first()
     if row is None:
         raise SourceError("Pull this source once first")
-    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings)
+    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings), row.id
 
 
 def overview(conn: Connection, ws: str) -> list[dict]:

@@ -225,13 +225,14 @@ _MONTHS = {w for m in ("january", "february", "march", "april", "may", "june", "
                        "november", "december") for w in (m, m[:3])} | {"sept"}
 
 
-def table_concept(name: str) -> str:
+def table_concept(name: str, whole: bool = False) -> str:
+    """What the rows of a table are, by its name: customer for ``big customers``, or big customer if ``whole``."""
     toks = [t for t in tokens(name.replace("/", " ")) if not t.isdigit() and t not in NOISE
             and not re.fullmatch(r"(19|20)\d\d|\d+[a-z]?|[a-z]\d+", t)]
     if not toks:
         return "record"
     toks = [t for t in toks if t not in _MONTHS] or toks  # order_lines_feb holds lines, as order_lines_jan does
-    return singular(toks[-1])
+    return " ".join([*(toks[:-1] if whole else []), singular(toks[-1])])
 
 
 def pascal(concept: str) -> str:

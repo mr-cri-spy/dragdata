@@ -7,12 +7,12 @@ import { ReadingEditor, type Reading } from "./reading";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
 type Every = "hour" | "day" | "week" | null;
-interface Run { id: string; status: "loaded" | "unchanged" | "held" | "failed"; message: string; rows: number | null; started_at: string }
-interface Source { id: string; name: string; config: { kind: "postgres" | "web"; host?: string; schema?: string; table?: string; url?: string }; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; runs: Run[] }
-interface Feed { record_type: RecordType; mapping: Record<string, string> }
+export interface Run { id: string; status: "loaded" | "unchanged" | "held" | "failed"; message: string; rows: number | null; started_at: string }
+export interface Source { id: string; name: string; config: { kind: "postgres" | "web"; host?: string; schema?: string; table?: string; url?: string }; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; runs: Run[] }
+export interface Feed { record_type: RecordType; mapping: Record<string, string> }
 interface Seen { tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
 const EVERY: [string, string][] = [["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
-const TONE = { loaded: "ok", unchanged: "", held: "warn", failed: "bad" } as const;
+export const TONE = { loaded: "ok", unchanged: "", held: "warn", failed: "bad" } as const;
 
 /** Owners connect a database table or a file on the web. Rendered for owners only; the API enforces it too. */
 export function SourcesPanel({ ws }: { ws: string }) {
@@ -29,7 +29,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
         <span className="row"><button className="btn" onClick={state.reload}>Refresh</button><button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add source</button></span>
       </div>
       <Async state={state}>
-        {(d) => d.items.length === 0 ? <Empty title="No sources yet" /> : (
+        {(all) => { const d = { items: all.items.filter((s) => (s.config.kind as string) !== "tables") }; return d.items.length === 0 ? <Empty title="No sources yet" /> : (
           <div className="table-wrap"><table className="data">
             <thead><tr><th>Name</th><th>From</th><th>Schedule</th><th>Last pull</th><th /></tr></thead>
             <tbody>{d.items.map((s) => {
@@ -52,7 +52,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
               );
             })}</tbody>
           </table></div>
-        )}
+        ); }}
       </Async>
       {reading && <ReadingEditor ws={ws} source={reading} onClose={() => setReading(null)} onSaved={() => { setReading(null); state.reload(); }} />}
       {feeding && <CashFlowFeed ws={ws} source={feeding} onClose={() => setFeeding(null)} onSaved={() => { setFeeding(null); state.reload(); }} />}
@@ -116,7 +116,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
 interface Fit { total: number; ready: number; skipped: { reason: string; rows: number }[]; others: number }
 
 /** Say once what the rows are and which column is which. Every later pull then updates CashFlow by itself. */
-function CashFlowFeed({ ws, source, onClose, onSaved }: { ws: string; source: Source; onClose: () => void; onSaved: () => void }) {
+export function CashFlowFeed({ ws, source, onClose, onSaved }: { ws: string; source: Pick<Source, "id" | "name" | "cashflow">; onClose: () => void; onSaved: () => void }) {
   const base = `/workspaces/${ws}/sources/${source.id}/cashflow`;
   const state = useApi<{ columns: string[]; total: number }>(base, [ws, source.id]);
   const [chosen, setChosen] = useState<Feed | null>(source.cashflow);
