@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from dragdata.datagram import db as T
 from dragdata.datagram import flow as F
 
 from .test_combine import BY_REGION, INVOICES, WITH_CUSTOMER, Work, viewer
@@ -48,6 +49,12 @@ def test_the_map_runs_from_files_to_dashboards(w):
     assert len(ids) == len(set(ids)) and {x for e in d["edges"] for x in (e["from"], e["to"])} <= set(ids)
 
 
+def test_a_combined_table_that_never_ran_says_so(w):
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.source_runs.delete())
+    assert "Not worked out yet" in {n.get("problem") for n in _flow(w)[0]["nodes"]}
+
+
 def test_a_deleted_file_leaves_the_map_and_a_newer_version_takes_the_place_of_the_old(w):
     w.dg.upload(w.ws, [("invoices.csv", INVOICES + b"I5,C1,5,2026-04-01\n")])
     d, _ = _flow(w)
@@ -74,6 +81,7 @@ def test_a_viewer_sees_no_pulls_or_automations_and_a_limited_one_no_map(w):
     d, edges = _flow(w, c)
     assert "Bank feed" not in {n["title"] for n in d["nodes"]} and ("In the north", "Chase") not in edges
     assert ("invoices.csv", "Sales by region") in edges
+    assert ("invoices.csv", "Customer") in edges  # it names customers, and one that no other file knows comes from it
     w.call("PUT", f"ontology/types/{w.types['Customer']}/visibility", {"property": "region", "visible_to": "owner"})
     w.call("GET", "flow", client=c, expect=403)
 

@@ -207,7 +207,7 @@ def _work(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], 
     d, only, not_used = _narrowed(conn, ws, plain, view, chosen)
     past = None
     if day:
-        past = M._History(conn, ws, d, view, M._formula(conn, ws, d, view, only=only))
+        past = M._History(conn, ws, d, view, M._formula(conn, ws, d, view, only=only), also=[*t.columns, *([t.sort] if t.sort else [])])
     out: dict = {"not_filtered_by": not_used, "about": None if t.object_type_id else {
         "name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "group_by": d.group_by, "severity": d.severity}}
     if t.kind != "list":
@@ -223,12 +223,9 @@ def _list(conn: Connection, ws: str, t: Tile, d: M.MeasureDefinition, view: View
     # A column can be hidden from this reader, or be gone, since the dashboard was made. The rest is still useful.
     may = [p for p in t.columns if p in known and not about.hides(view, p)]
     sort = t.sort if t.sort in known and not about.hides(view, t.sort) else None
-    made, today = about.calculated, past[1] if past else T.now().date()
-    wanted = [p for p in {*may, *([sort] if sort else [])} if made and p in made.ready]
+    today = past[1] if past else T.now().date()
     found = []
-    for o, props in M._matching(conn, ws, d, about, Counter(), past=past):
-        if made and wanted:
-            props = {**props, **made.values(props, wanted, today)}
+    for o, props in M._matching(conn, ws, d, about, Counter(), past=past, also=[*may, *([sort] if sort else [])]):
         found.append((_order(props.get(sort)) if sort else (), o, props))
     if sort:
         full = sorted((x for x in found if x[0]), key=lambda x: x[0], reverse=t.descending)

@@ -7,7 +7,7 @@ import { Async, Badge, Empty, Field, Modal, SourceChip, Tabs, TypeChip, useActio
 import { PickObject, RunAction, RunHistory, type ActionType } from "../components/actions";
 import { OriginsModal } from "../components/combine";
 import { OverTime, type Timeline } from "../components/timeline";
-import { show, stamp, when } from "../format";
+import { num, show, stamp, when } from "../format";
 import { useSession } from "../state";
 
 interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; combined: boolean; active: boolean; asserted_at: string }
@@ -17,7 +17,7 @@ export interface ObjectDetail {
   type: { id: string; name: string; properties: { name: string; type: string }[] };
   links: { id: string; direction: "in" | "out"; link_type: string; via: string | null; other: NodeView; evidence: unknown[] }[];
   property_sources: Record<string, PropSource[]>;
-  calculated: { name: string; value: unknown; type: string; formula: string; reads: string[] }[];
+  calculated: { name: string; value: unknown; type: string; formula: string; reads: string[]; linked: { type: string; records: number }[] }[];
   source_files: { id: string; filename: string; format: string; created_at: string; status: string; assertions: number }[];
   versions: { version: number; properties: Record<string, unknown>; changed: string[] | Record<string, unknown> | null; reason: string | null; created_at: string; job_id: string | null }[];
   merged_from: { id: string; merged_id: string; actor: string | null; created_at: string; undone_at?: string | null }[];
@@ -177,7 +177,7 @@ export function EntityPage() {
                 {d.calculated.map((c) => (
                   <div key={c.name} className="prop-row" data-testid="calculated-row">
                     <div className="prop-name">{c.name} <Badge>formula</Badge></div>
-                    <div className="stack tight"><span className="prop-val">{show(c.value)}</span><span className="mono xs muted">{c.formula}</span></div>
+                    <div className="stack tight"><span className="prop-val">{show(c.value)}</span><span className="mono xs muted">{c.formula}</span>{c.linked.length > 0 && <span className="xs muted">Read {c.linked.map((l) => `${num(l.records)} linked ${l.type} ${l.records === 1 ? "record" : "records"}`).join(" and ")}</span>}</div>
                   </div>
                 ))}
               </div>

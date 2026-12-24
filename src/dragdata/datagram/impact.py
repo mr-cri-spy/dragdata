@@ -71,7 +71,8 @@ def _joined(reads: list[dict]) -> list[dict]:
     return [{"property": p, "how": ", ".join(h)} for p, h in out.items()]
 
 
-def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
+def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] | None = None) -> Iterator[dict]:
+    """``every`` is what ``formulas.listed`` gives, for a caller that asks about many types."""
     names: dict[str, dict[str, str] | None] = {type_id: None}  # what a definition may be about -> its names for our properties
     shapes = I.list_interfaces(conn, ws)
     for i in shapes:
@@ -81,14 +82,26 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
                 yield {"kind": "interface", "name": i["name"], "title": i["name"],
                        "reads": [{"property": own, "how": f"as {shared}"} for shared, own in x["properties"].items()]}
 
-    formulas = F.listed(conn, ws).get(type_id, [])
+    every = F.listed(conn, ws) if every is None else every
+    formulas = every.get(type_id, [])
     behind = {f["name"]: f["reads"] for f in formulas}
     for f in formulas:
         yield {"kind": "formula", "name": f["name"], "title": f["name"], "reads": [{"property": p, "how": "works with it"} for p in f["reads"]]}
 
+    far: dict[tuple[str, str], list[str | None]] = {}  # formulas of other types that read ours over a link -> our properties
+    types = G._type_map(conn, ws)
+    for tid, theirs in every.items():
+        for f in theirs:
+            for x in f["linked"]:
+                if x["type_id"] == type_id:
+                    title = f"{types[tid]['name']}.{f['name']}"
+                    far[tid, f["name"]] = x["properties"] or [None]
+                    yield {"kind": "formula", "name": title, "title": title,
+                           "reads": [{"property": p, "how": "reads it on linked records" if p else "counts linked records"} for p in far[tid, f["name"]]]}
+
     def reads(about: str, pairs: list[tuple[str | None, str]]) -> list[dict]:
         if about not in names:
-            return []
+            return [{"property": b, "how": f"over a link, by the formula {types[about]['name']}.{p}"} for p, _ in pairs for b in far.get((about, p or ""), ())]
         own = names[about]
         if own is None:
             pairs = [*pairs, *((b, f"through the formula {p}") for p, _ in pairs for b in behind.get(p or "", ()))]
@@ -113,7 +126,7 @@ def _uses(conn: Connection, ws: str, type_id: str) -> Iterator[dict]:
         pairs += [(c.property, "a condition") for c in d.conditions if c.property]
         got = reads(d.object_type_id, pairs or [(None, "counts these objects")])
         if d.object_type_id not in names and _counts(shapes, d) & links.keys():
-            got = [{"property": None, "how": "a condition on links"}]
+            got += [{"property": None, "how": "a condition on links"}]
         return got
 
     for r in rows:
@@ -352,6 +365,8 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
         m.workspace_id == ws).order_by(m.kind, m.title)).scalars()]
     direct = {d.name for d in rows if shapes.get(d.object_type_id, {d.object_type_id}) & type_ids
               or _counts(interfaces, d) & links}
+    reaching = F.reaching(conn, ws)
+    direct |= {d.name for d in rows if any(reaching.get((d.object_type_id, p), set()) & type_ids for p in d.properties())}
     saved = {d.name: d for d in rows}
     return [d.name for d in rows if d.name in direct or any(p.name in direct for p in M.parts_of(d, saved))]
 

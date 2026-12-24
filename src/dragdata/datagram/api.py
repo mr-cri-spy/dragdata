@@ -26,7 +26,7 @@ from . import graphops as G
 from . import groups as GP
 from . import measures as M
 from . import directory as DIR
-from . import formulas, impact, knowledge, labels, link_limits, row_limits
+from . import formulas, impact, knowledge, labels, link_limits, linked, row_limits
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -1201,15 +1201,17 @@ def build_router(rt: Runtime) -> APIRouter:
             interfaces = list_interfaces(conn, ws)
             calculated = formulas.listed(conn, ws)
             sizes = link_limits.summary(conn, ws)
+            by_id = {t["id"]: dict(t) for t in types}
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
         return {"object_types": [{**t, "object_count": counts.get(t["id"], 0), "properties": [
                     {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer"),
                      "labels": labelled.get((t["id"], p["name"]), [])} for p in t["properties"]],
-                                  "formulas": calculated.get(t["id"], [])}
+                                  "formulas": calculated.get(t["id"], []), "linked": linked.names(linked.ends(by_id, ltypes, t["id"]))}
                                  for t in types],
                 "interfaces": interfaces,
-                "formula_functions": [{"use": use, "what": what} for _, use, what in formulas.FUNCTIONS.values()],
+                "formula_functions": [{"use": use, "what": what} for _, use, what in formulas.FUNCTIONS.values()]
+                + [{"use": use, "what": what} for use, what in linked.FUNCTIONS.values()],
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
                 "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
@@ -1227,6 +1229,8 @@ def build_router(rt: Runtime) -> APIRouter:
             if "title_property" in values and View.load(conn, ws).hides(tid, values["title_property"]):
                 raise HTTPException(422, "Some people cannot see that property, so it cannot be the title")
             if values:
+                if values.get("name", t["name"]) != t["name"]:
+                    formulas.type_renamed(conn, ws, tid, values["name"])
                 values["version"] = t["version"] + 1
                 values["updated_at"] = T.now()
                 conn.execute(T.object_types.update().where(T.object_types.c.id == tid).values(**values))
@@ -1386,11 +1390,11 @@ def build_router(rt: Runtime) -> APIRouter:
     def get_object(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
             role = ws_guard(conn, ws, user)
-            view = View.load(conn, ws, role, user["id"])
-            d = G.object_detail(conn, ws, oid, view, Rows.load(conn, ws, user["id"], role))
+            view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
+            d = G.object_detail(conn, ws, oid, view, rows)
             if d is None:
                 raise HTTPException(404, "Object not found")
-            d["calculated"] = formulas.on_object(conn, ws, d, view)
+            d["calculated"] = formulas.on_object(conn, ws, d, view, rows)
         return d
 
     @router.get("/workspaces/{ws}/objects/{oid}/timeline")

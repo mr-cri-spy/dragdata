@@ -5,10 +5,12 @@ import { del, post, put } from "../api";
 import { num, show } from "../format";
 import { Badge, Field, Modal, useAction } from "./ui";
 
-export interface Formula { name: string; formula: string; description: string; type: string | null; reads: string[]; problem: string | null }
+export interface Formula { name: string; formula: string; description: string; type: string | null; reads: string[]; linked: LinkedReads[]; problem: string | null }
+export interface LinkedReads { type_id: string; type: string; properties: string[] }
+export interface LinkedName { use: string; type_id: string; type: string; link: string }
 export interface FormulaFunction { use: string; what: string }
 interface Preview { type: string; reads: string[]; looked_at: number; empty: number; objects: { id: string; title: string; value: unknown }[] }
-type About = { id: string; name: string; properties: { name: string; type: string }[]; formulas: Formula[] };
+type About = { id: string; name: string; properties: { name: string; type: string }[]; formulas: Formula[]; linked: LinkedName[] };
 
 const PLAIN = /^[A-Za-z_]\w*$/;
 const WORDS = ["and", "or", "not", "yes", "no", "true", "false", "empty"];
@@ -51,6 +53,10 @@ function EditFormula({ type, functions, old, onClose, onSaved }: { type: About; 
       <div className="row wrap" role="group" aria-label="Properties to use">
         {[...type.properties, ...others].map((p) => <button key={p.name} type="button" className="btn sm" title={p.type ?? undefined} onClick={() => insert(written(p.name))}>{p.name}</button>)}
       </div>
+      {type.linked.length > 0 && <div className="row wrap" role="group" aria-label="Linked records to use">
+        <span className="xs muted">Linked records:</span>
+        {type.linked.map((l) => <button key={l.use} type="button" className="btn sm" title={`${l.type}, by the link ${l.link}. Use it in count, total, average, smallest or largest`} onClick={() => insert(l.use)}>{l.use}</button>)}
+      </div>}
       <div className="small" role="status" data-testid="formula-result">
         {result?.error && <p style={{ color: "var(--bad)" }}>{result.error}.</p>}
         {d && (
@@ -62,7 +68,7 @@ function EditFormula({ type, functions, old, onClose, onSaved }: { type: About; 
       </div>
       <Field label="What it means (optional)"><input className="input" value={description} maxLength={300} onChange={(e) => setDescription(e.target.value)} /></Field>
       <details className="more"><summary>What a formula can do</summary>
-        <p className="small">Use + - * / and brackets, compare with = != &lt; &lt;= &gt; &gt;=, and join conditions with and, or, not. Put text in quotes. Taking one date from another gives days.</p>
+        <p className="small">Use + - * / and brackets, compare with = != &lt; &lt;= &gt; &gt;=, and join conditions with and, or, not. Put text in quotes. Taking one date from another gives days. To add up linked records, name them first, then the value of each one: <span className="mono">total(Invoice, amount - paid, due &lt; today())</span>.</p>
         <table className="data"><tbody>{functions.map((f) => <tr key={f.use}><td><button type="button" className="btn sm ghost mono xs" onClick={() => insert(f.use)}>{f.use}</button></td><td className="small">{f.what}</td></tr>)}</tbody></table>
       </details>
     </Modal>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
 import { num, stamp } from "../format";
@@ -60,7 +60,9 @@ function reach(d: Flow, id: string, way: "from" | "to") {
 export function FlowView({ ws }: { ws: string }) {
   const state = useApi<Flow>(`/workspaces/${ws}/flow`, [ws]);
   useOnEvents(state.reload, 2000);
-  return <div className="panel" data-testid="flow"><Async state={state}>{(d) => (d.edges.length === 0 ? <Empty title="Nothing flows here yet"><p>Upload a file, and this page shows what it feeds.</p></Empty> : <Drawing ws={ws} d={d} />)}</Async></div>;
+  const { reload } = state;
+  useEffect(() => { const t = setInterval(() => { if (!document.hidden) reload(); }, 60_000); return () => clearInterval(t); }, [reload]); // a pull that fails or changes nothing sends no event
+  return <div className="panel" data-testid="flow"><Async state={state}>{(d) => (d.edges.length === 0 && !d.nodes.some((n) => n.problem) ? <Empty title="Nothing flows here yet"><p>Upload a file, and this page shows what it feeds.</p></Empty> : <Drawing ws={ws} d={d} />)}</Async></div>;
 }
 
 function Drawing({ ws, d }: { ws: string; d: Flow }) {

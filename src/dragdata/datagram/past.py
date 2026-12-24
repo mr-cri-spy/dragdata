@@ -140,17 +140,31 @@ class Past:
     def degree(self, at: datetime) -> dict[tuple[str, str], Counter]:
         """How many links of each type left ("out") and reached ("in") every object, of those between objects that were there."""
         out: dict[tuple[str, str], Counter] = defaultdict(Counter)
+        for lt, s, t in self._linked(at):
+            out[lt, "out"][s] += 1
+            out[lt, "in"][t] += 1
+        return out
+
+    def pairs(self, at: datetime, link_type_id: str) -> set[tuple[str, str]]:
+        """The source and target of every link of one type that was there."""
+        return {(s, t) for lt, s, t in self._linked(at, link_type_id)}
+
+    def state(self, object_id: str, at: datetime) -> State | None:
+        return self._at(self.lives.get(object_id), at)
+
+    def _linked(self, at: datetime, only: str | None = None) -> Iterator[tuple[str, str, str]]:
+        """Type, source and target of each link between objects that were there."""
         if not self.links:
-            return out
+            return
         moved = G._links_as_of(self.conn, self.ws, at)
         for lk in self.links:
+            if only and lk.link_type_id != only:
+                continue
             if T.aware(lk.created_at) > at or (lk.status in ("removed", "dormant", "ended") and T.aware(lk.updated_at) <= at):
                 continue
             s, t, live = moved.get(lk.id, (lk.source_id, lk.target_id, lk.status != "merged"))
             if live and self._at(self.lives.get(s), at) and self._at(self.lives.get(t), at):
-                out[lk.link_type_id, "out"][s] += 1
-                out[lk.link_type_id, "in"][t] += 1
-        return out
+                yield lk.link_type_id, s, t
 
     def renamed_on(self, props: set[tuple[str, str]]) -> tuple[str, datetime] | None:
         """The latest moment one of these (type, property) pairs got its name. Earlier values have another name."""

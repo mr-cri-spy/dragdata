@@ -39,6 +39,7 @@ from . import graphops as G
 from . import impact as IM
 from . import interfaces as I
 from . import link_limits
+from . import linked as L
 from . import measures as M
 from . import semantic_export as SX
 from . import search as S
@@ -203,7 +204,8 @@ class DataGramMCP:
                                   "objects": counts.get(t["id"], 0),
                                   "properties": [{"name": p["name"], "type": p.get("type")} for p in t["properties"]],
                                   "calculated_properties": [{k: f[k] for k in ("name", "type", "formula", "description")}
-                                                            for f in made.get(t["id"], []) if not f["problem"]]}
+                                                            for f in made.get(t["id"], []) if not f["problem"]],
+                                  "linked_records": [{"name": x["use"], "type": x["type"], "link": x["link"]} for x in L.names(L.ends(types, ltypes.values(), t["id"]))]}
                                  for t in types.values() if t["status"] != "rejected"],
                 "interfaces": [{"name": i["name"], "description": i["description"], "properties": i["properties"],
                                 "extends": [x["name"] for x in shapes if x["id"] in i["extends"]],
