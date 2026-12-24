@@ -279,7 +279,8 @@ def _paper(t):
     return out
 
 
-# A made-up statement in a zip file with the password 01042010, as the tax site gives it. Python cannot make such a file.
+# A made-up statement in a zip file, as the tax site gives it. Python cannot make such a file.
+OPENS = "01042010"  # its password, a made-up day
 ZIP = base64.b64decode(
     "UEsDBBQACQAIALKwmF3tnkVQOwEAACECAAATAAAAQUJDREUxMjM0Ri0yMDI1LnR4dJlRVEec5U6Sd4O5i8HEywYdmOZw5Y84EDXuW7Cr0qaKz+sTY9EdUi"
     "UqBtAOADeRgg8AFEqhFAfjvvh7GniFtvdyeYQvFn9/jaHgkovH1gp8w5YJM/h5+KoJ+m6r3vgbtxRGWIVb0/EyrZdFTIFfKStBKWX6ydQVEZuRDt7FThNV"
@@ -292,14 +293,14 @@ ZIP = base64.b64decode(
 def test_the_zip_file_of_the_tax_site(t):
     url = "/files{}?kind=statement&filename=ABCDE1234F.zip"
     assert "has a password" in t.call("POST", url.format("/preview"), 423, content=ZIP)["detail"]
-    assert "does not open" in t.call("POST", url.format("/preview"), 423, content=ZIP, headers={"x-file-password": "01042011"})["detail"]
-    key = {"x-file-password": "01042010"}
+    assert "does not open" in t.call("POST", url.format("/preview"), 423, content=ZIP, headers={"x-file-password": OPENS[::-1]})["detail"]
+    key = {"x-file-password": OPENS}
     got = t.call("POST", url.format("/preview"), content=ZIP, headers=key)
     assert (got["filename"], got["lines"], got["tds"], got["made_on"], got["years"]) == ("PAN-2025.txt", 1, 100, "2026-07-10", ["2025-26"])
     t.call("POST", url.format(""), content=ZIP, headers=key)
     assert [f["source_file"] for f in t.call("GET", "")["files"]] == ["PAN-2025.txt"]
     with t.dg.rt.engine.connect() as conn:
-        assert "01042010" not in str(conn.execute(T.audit_events.select()).all())
+        assert OPENS not in str(conn.execute(T.audit_events.select()).all())
 
 
 def test_a_statement_finds_its_client(t):
@@ -307,7 +308,7 @@ def test_a_statement_finds_its_client(t):
         r = client.post("/api/dg/tds/files/preview?filename=ABCDE1234F.zip", content=data, headers={**H, **headers})
         assert r.status_code == status, r.text
         return r.json()
-    key = {"x-file-password": "01042010"}
+    key = {"x-file-password": OPENS}
     ask(t.c, status=423)
     got = ask(t.c, **key)
     assert (got["owner"], got["filename"], got["tds"], got["client"], got["replaces"]) == ("SAMPLE (MADE UP)", "PAN-2025.txt", 100, None, [])
