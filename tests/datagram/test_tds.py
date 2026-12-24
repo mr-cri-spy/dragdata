@@ -318,6 +318,13 @@ def test_the_example_never_reaches_cashflow(t):
     assert t.dg.count(T.tds_files) == 0
 
 
+@pytest.mark.parametrize("name,kept", [("ABCDE1234F2025.csv", "PAN2025.csv"), ("26ASabcde1234f.csv", "26ASPAN.csv"), ("x_ABCDE1234Fq1.csv", "x_PANq1.csv"), ("26as-2025.csv", "26as-2025.csv")])
+def test_a_pan_in_a_file_name_is_not_kept(t, name, kept):
+    row = "BOSE LTD,DEMB10002S,194C,02-May-2024,F,5000,100,100\n"
+    t.call("POST", f"/files?kind=statement&filename={name}&made_on=2026-07-01", content=HEAD + row)
+    assert t.call("GET", "")["files"][0]["source_file"] == kept
+
+
 def test_unread_lines_need_a_yes(t):
     data = HEAD + "ASHA LTD,DEMA10001K,194C,02-May-2025,F,5000,100,100\nASHA LTD,DEMA10001K,194C,02-May-2025,F,5000,?,100\n"
     assert "line 3" in t.put_file("statement", "a.csv", data, 422)["detail"]

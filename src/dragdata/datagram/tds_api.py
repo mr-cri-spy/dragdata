@@ -31,7 +31,7 @@ STATE_WORDS = {"missing": "Not reported", "not_final": "Reported, not final", "r
                "early": "Not due yet", "no_statement": "No statement read", "found": "Found"}
 
 
-_PAN = re.compile(r"(?<![A-Z0-9])[A-Z]{5}\d{4}[A-Z](?![A-Z0-9])", re.I)
+_PAN = re.compile(r"[A-Z]{5}\d{4}[A-Z]", re.I)  # also inside a longer word: a name hidden too often does no harm
 
 
 class LinkBody(BaseModel):
