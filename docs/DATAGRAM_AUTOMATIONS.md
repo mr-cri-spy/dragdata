@@ -55,7 +55,8 @@ Its requests carry `via: "rule"`. When one is approved, webhooks send `action.ap
 
 ## Limits today
 
-- The inputs are the same for every object. They cannot be calculated from the object's own values.
+- The inputs are the same for every object. They cannot be calculated from the object's own values,
+  and an action that uses a saved query cannot be asked for by a rule.
 - It cannot apply a change without a person, and it does not send email or chat messages.
 - One rule and action pair can be used once per workspace, and a workspace can have 50 of them.
 - Each check reads every object of the type, as rules do.

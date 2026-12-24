@@ -214,6 +214,8 @@ def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str, me
         own = d["object_type_id"] == type_id
         if own:
             d["checks"] = [fix(c, "property") for c in d["checks"]]
+            if "lookups" in d:
+                d["lookups"] = [{**k, "inputs": [fix(i, "property") for i in k["inputs"]]} for k in d["lookups"]]
         d["edits"] = [
             {**(fix(e, "property") or {}), "only_if": fix(e.get("only_if"), "property")}
             if e["op"] == "set_linked" and e["object_type_id"] == type_id else

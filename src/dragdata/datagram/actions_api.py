@@ -22,6 +22,7 @@ from . import explorations as KE
 from . import explore as E
 from . import formulas as FX
 from . import interfaces as I
+from . import lookups as LU
 from . import many as MA
 from . import measures as M
 from . import proposals as P
@@ -43,6 +44,12 @@ class RunBody(BaseModel):
     note: str = Field(default="", max_length=500)
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)
     linked: list[list[Annotated[str, Field(max_length=40)]]] | None = Field(default=None, max_length=20)  # as shown
+    worked_out: dict[str, Any] | None = Field(default=None, max_length=3)  # as shown
+
+
+class LookBeforeBody(BaseModel):
+    object_id: str = Field(max_length=40)
+    parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
 
 
 class WebhookBody(BaseModel):
@@ -150,7 +157,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             role = require_role(conn, ws, user, "editor")
             run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user,
                             role=role, view=View.load(conn, ws, role, user["id"]), note=body.note, idempotency_key=body.idempotency_key,
-                            expected=body.linked)
+                            expected=body.linked, worked_out=body.worked_out)
             if not run["repeated"]:
                 audit(conn, ws, user, f"action_run.{run['status']}", run["id"], {"action": name, "object_id": body.object_id})
         return jsonable(run)
@@ -162,6 +169,13 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return {"items": AX.linked_records(conn, ws, name, object_id, view, given)}
+
+    @router.post("/workspaces/{ws}/action-types/{name}/worked-out")
+    def worked_out(ws: str, name: str, body: LookBeforeBody, user: dict = Depends(current_user)) -> dict:
+        """What the saved queries of the action find for these inputs, and why it would be refused, if so. Changes nothing."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            return jsonable(LU.shown(conn, ws, name, body.object_id, body.parameters, view))
 
     @router.get("/workspaces/{ws}/action-runs")
     def runs(ws: str, object_id: str | None = Query(default=None, max_length=40),
@@ -339,16 +353,17 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.put("/workspaces/{ws}/sql/saved")
     def save_query(ws: str, body: SQ.Saved, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
-            qid = SQ.save(conn, ws, body, view, user)
+            role = require_role(conn, ws, user, "editor")
+            qid = SQ.save(conn, ws, body, View.load(conn, ws, role, user["id"]), user, owner=role == "owner")
             audit(conn, ws, user, "query.saved", qid, {"name": body.name})
         return {"id": qid}
 
     @router.delete("/workspaces/{ws}/sql/saved/{qid}")
     def delete_query(ws: str, qid: str, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
-            audit(conn, ws, user, "query.deleted", qid, {"name": SQ.delete(conn, ws, qid, view)})
+            role = require_role(conn, ws, user, "editor")
+            gone = SQ.delete(conn, ws, qid, View.load(conn, ws, role, user["id"]), owner=role == "owner")
+            audit(conn, ws, user, "query.deleted", qid, {"name": gone})
         return {"ok": True}
 
     @router.post("/workspaces/{ws}/sql/saved/{qid}/run")

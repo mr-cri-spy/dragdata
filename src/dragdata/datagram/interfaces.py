@@ -331,7 +331,7 @@ def _users(conn: Connection, ws: str, iid: str) -> list[tuple[str, set[str | Non
         d = r.definition
         if d["object_type_id"] == iid:
             found.append((r.title, {_link(x["link_type_id"]) if x.get("op") == "set_linked" else x.get("property")
-                                    for x in (*d["checks"], *d["edits"])}))
+                                    for x in (*d["checks"], *d["edits"], *(i for k in d.get("lookups", ()) for i in k["inputs"]))}))
         elif any(p.get("object_type_id") == iid for p in d["parameters"]):
             found.append((r.title, set()))
     return found

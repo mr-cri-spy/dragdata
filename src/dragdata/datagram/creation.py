@@ -56,7 +56,7 @@ def resolve(conn: Connection, ws: str, about: Target, d: ActionDefinition, e: Cr
         raise ActionError(f"Nothing identifies a {t['name']}, so an action cannot create one")
     if any(v.property == t["key_property"] for v in e.values):
         raise ActionError(f"{t['key_property']} identifies each {t['name']}. Say which input holds it as the key instead")
-    add_properties(conn, ws, t["id"], d.name, e.values, d.parameters, user)
+    add_properties(conn, ws, t["id"], d.name, e.values, [*d.parameters, *d.lookups], user)
     direction = e.direction or "in"
     if e.link_type_id:
         lt = G._link_type_map(conn, ws).get(e.link_type_id)

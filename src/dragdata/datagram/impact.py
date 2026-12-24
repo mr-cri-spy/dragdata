@@ -164,7 +164,11 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         ad = act.definition
         pairs = [(e["property"], "changes it") for e in ad["edits"] if e["op"] == "set_property"]
         pairs += [(c["property"], "a check") for c in ad["checks"] if c.get("property")]
+        pairs += [(i["property"], "looks something up with it") for k in ad.get("lookups", ()) for i in k["inputs"] if i.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
+        asked = {k["query"] for k in ad.get("lookups", ())}
+        got += [r for kept in queries if kept["id"] in asked for about, p in kept["reads"] if about not in links
+                for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])]
         if any(p.get("object_type_id") in names for p in ad["parameters"]):
             got.append({"property": None, "how": "asks for one as an input"})
         edits = ad["edits"]
