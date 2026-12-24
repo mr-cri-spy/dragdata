@@ -279,7 +279,7 @@ class DataGramMCP:
 
     def reviews(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == self.ws)
+            q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == self.ws, T.review_tasks.c.status.notin_(T.UNSUBMITTED))
             if (a.get("status") or "open") == "open":
                 q = q.where(T.review_tasks.c.status == "open")
             view = View.load(conn, self.ws)

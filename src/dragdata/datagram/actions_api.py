@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -16,6 +16,7 @@ from . import cashflow_feed as F
 from . import combine as X
 from . import dashboards as DB
 from . import db as T
+from . import drafts as DR
 from . import explorations as KE
 from . import explore as E
 from . import formulas as FX
@@ -86,7 +87,7 @@ class PullBody(BaseModel):
 
 
 def build_actions_router(rt: Runtime) -> APIRouter:
-    router = APIRouter(prefix="/api/dg", tags=["DataGram actions"], dependencies=[Depends(guard(rt.engine))])
+    router = APIRouter(prefix="/api/dg", tags=["DataGram actions"], dependencies=[Depends(guard(rt.engine)), Depends(P.only_drafted)])
 
     def current_user(request: Request) -> dict:
         require_csrf(request)
@@ -104,6 +105,10 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             raise HTTPException(422, str(exc)) from exc
         except sa.exc.IntegrityError as exc:
             raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
+
+    def reading(ws: str, user: dict, draft: str | None) -> AbstractContextManager[sa.Connection]:
+        """What is there now, or as the person's draft would have it."""
+        return DR.reading(rt.engine, ws, user, draft) if draft else change()
 
     def audit(conn, ws: str, user: dict, action: str, target: str, detail: dict) -> None:
         conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=user["id"], action=action, target=target,
@@ -175,27 +180,61 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     # ---------------------------------------------------------------- metrics and rules
     @router.get("/workspaces/{ws}/measures")
-    def measures(ws: str, user: dict = Depends(current_user)) -> dict:
-        with change() as conn:
+    def measures(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        with reading(ws, user, draft) as conn:
             role = require_role(conn, ws, user, "viewer")
             view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
             return {"items": jsonable(M.for_member(conn, ws, user["id"], view, rows) if rows.limited else M.list_measures(conn, ws, view))}
 
+    # ---------------------------------------------------------------- drafts of several changes
+    @router.get("/workspaces/{ws}/drafts")
+    def drafts(ws: str, user: dict = Depends(current_user)) -> dict:
+        """The unfinished drafts of this person."""
+        return {"items": DR.listed(rt.engine, ws, user)}
+
+    @router.post("/workspaces/{ws}/drafts")
+    def start_draft(ws: str, body: DR.Named, user: dict = Depends(current_user)) -> dict:
+        return DR.start(rt.engine, ws, user, body.name)
+
+    @router.get("/workspaces/{ws}/drafts/{rid}")
+    def draft_details(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+        return jsonable(DR.show(rt.engine, ws, user, rid))
+
+    @router.delete("/workspaces/{ws}/drafts/{rid}")
+    def discard_draft(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+        DR.discard(rt.engine, ws, user, rid)
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}/drafts/{rid}/changes/{sid}")
+    def remove_from_draft(ws: str, rid: str, sid: str, user: dict = Depends(current_user)) -> dict:
+        DR.remove(rt.engine, ws, user, rid, sid)
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/drafts/{rid}/finish")
+    def finish_draft(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+        """Make every change at once, or ask an owner to."""
+        return DR.finish(rt.engine, ws, user, rid)
+
+    @router.post("/workspaces/{ws}/drafts/{rid}/take-back")
+    def take_draft_back(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+        DR.take_back(rt.engine, ws, user, rid)
+        return {"ok": True}
+
     # ---------------------------------------------------------------- interfaces
     @router.get("/workspaces/{ws}/ontology/interfaces/suggestion")
-    def suggest_interface(ws: str, user: dict = Depends(current_user)) -> dict:
+    def suggest_interface(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """A starting point read off the property names, or null. It holds no values."""
-        with rt.engine.connect() as conn:
+        with reading(ws, user, draft) as conn:
             require_role(conn, ws, user, "viewer")
             return {"suggestion": I.suggest(conn, ws)}
 
     @router.put("/workspaces/{ws}/ontology/interfaces")
-    def save_interface(ws: str, body: I.InterfaceDefinition, user: dict = Depends(current_user)) -> dict:
-        return P.ask(rt.engine, ws, user, "save_interface", body)
+    def save_interface(ws: str, body: I.InterfaceDefinition, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(rt.engine, ws, user, "save_interface", body, draft=draft)
 
     @router.delete("/workspaces/{ws}/ontology/interfaces/{name}")
-    def delete_interface(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
-        return P.ask(rt.engine, ws, user, "delete_interface", P.Named(name=name))
+    def delete_interface(ws: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(rt.engine, ws, user, "delete_interface", P.Named(name=name), draft=draft)
 
     # ---------------------------------------------------------------- dashboards
     @router.get("/workspaces/{ws}/dashboards")
@@ -242,15 +281,15 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     # ---------------------------------------------------------------- explore
     @router.post("/workspaces/{ws}/explore")
-    def explore(ws: str, body: E.Exploration, user: dict = Depends(current_user)) -> dict:
+    def explore(ws: str, body: E.Exploration, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """The objects that the steps lead to, with charts of their values. It changes nothing."""
-        with change() as conn:
+        with reading(ws, user, draft) as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return jsonable(E.run(conn, ws, body, view))
 
     @router.post("/workspaces/{ws}/explore/export.csv")
-    def export_explored(ws: str, body: E.Exploration, user: dict = Depends(current_user)) -> Response:
-        with change() as conn:
+    def export_explored(ws: str, body: E.Exploration, user: dict = Depends(current_user), draft: P.Draft = None) -> Response:
+        with reading(ws, user, draft) as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             text, rows = E.export(conn, ws, body, view)
             audit(conn, ws, user, "objects.exported", body.steps[-1].object_type_id, {"rows": rows})
@@ -307,29 +346,29 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     # ---------------------------------------------------------------- calculated properties
     @router.post("/workspaces/{ws}/ontology/types/{tid}/formulas/preview")
-    def try_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user)) -> dict:
+    def try_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """What a formula gives on a few objects. Nothing is saved."""
-        with change() as conn:
+        with reading(ws, user, draft) as conn:
             return jsonable(FX.preview(conn, ws, tid, body, View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])))
 
     @router.put("/workspaces/{ws}/ontology/types/{tid}/formulas")
-    def save_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user)) -> dict:
-        return P.ask(rt.engine, ws, user, "save_formula", body, tid)
+    def save_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(rt.engine, ws, user, "save_formula", body, tid, draft=draft)
 
     @router.delete("/workspaces/{ws}/ontology/types/{tid}/formulas/{name}")
-    def delete_formula(ws: str, tid: str, name: str, user: dict = Depends(current_user)) -> dict:
-        return P.ask(rt.engine, ws, user, "delete_formula", P.Named(name=name), tid)
+    def delete_formula(ws: str, tid: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(rt.engine, ws, user, "delete_formula", P.Named(name=name), tid, draft=draft)
 
     @router.get("/workspaces/{ws}/measures/suggestions")
-    def suggestions(ws: str, user: dict = Depends(current_user)) -> dict:
-        with change() as conn:
+    def suggestions(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        with reading(ws, user, draft) as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return {"items": jsonable(M.suggest(conn, ws, view))}
 
     @router.get("/workspaces/{ws}/measures/{name}")
-    def measure(ws: str, name: str, on: date | None = None, user: dict = Depends(current_user)) -> dict:
+    def measure(ws: str, name: str, on: date | None = None, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """One measure with up to 200 of the objects behind its value, now or at the end of the day ``on``."""
-        with change() as conn:
+        with reading(ws, user, draft) as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             found = M.list_measures(conn, ws, view, name, sample=200, day=on)
             if not found:
@@ -337,9 +376,9 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             return jsonable(found[0])
 
     @router.get("/workspaces/{ws}/measures/{name}/history")
-    def measure_history(ws: str, name: str, days: int = Query(30, ge=2, le=730), user: dict = Depends(current_user)) -> dict:
+    def measure_history(ws: str, name: str, days: int = Query(30, ge=2, le=730), user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """How the value moved, worked out from what was known at the end of each day."""
-        with change() as conn:
+        with reading(ws, user, draft) as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             found = M.history(conn, ws, name, view, days)
             if found is None:
@@ -347,12 +386,12 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             return jsonable(found)
 
     @router.put("/workspaces/{ws}/measures")
-    def save_measure(ws: str, body: M.MeasureDefinition, user: dict = Depends(current_user)) -> dict:
-        return P.ask(rt.engine, ws, user, "save_measure", body)
+    def save_measure(ws: str, body: M.MeasureDefinition, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(rt.engine, ws, user, "save_measure", body, draft=draft)
 
     @router.delete("/workspaces/{ws}/measures/{name}")
-    def delete_measure(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
-        return P.ask(rt.engine, ws, user, "delete_measure", P.Named(name=name))
+    def delete_measure(ws: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(rt.engine, ws, user, "delete_measure", P.Named(name=name), draft=draft)
 
     # ---------------------------------------------------------------- automatic requests (owners only)
     @router.get("/workspaces/{ws}/automations")

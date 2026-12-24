@@ -7,6 +7,7 @@ import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "
 import { show } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { AutomationsPanel } from "../components/automations";
+import { DraftButton } from "../components/drafts";
 import { Trend, dayName } from "../components/trend";
 import type { Interface } from "../components/interfaces";
 import { exploreLink } from "./Explore";
@@ -176,7 +177,7 @@ export function Measures() {
   return (
     <>
       <PageHead title="Metrics and rules" sub="Numbers to watch and lists that need attention. Each one leads back to its objects, and from there to the source rows. People, the ask box and AI agents all get the same number."
-        actions={canEdit && types.length > 0 && <button className="btn primary" onClick={() => setDefining(true)}><Plus /> New metric or rule</button>} />
+        actions={canEdit && types.length > 0 && <><DraftButton ws={ws} /><button className="btn primary" onClick={() => setDefining(true)}><Plus /> New metric or rule</button></>} />
       <Async state={state}>{(d) => {
         const metrics = d.items.filter((m) => m.kind === "metric"), rules = d.items.filter((m) => m.kind === "rule");
         return (

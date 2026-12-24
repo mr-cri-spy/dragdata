@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Check, X } from "lucide-react";
-import { get, post, type NodeView } from "../api";
+import { get, post, setDraft, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, SourceChip, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { ApproveCard } from "../components/actions";
+import { EffectView, Parts, type Effect, type Part } from "../components/drafts";
 import { show, when } from "../format";
 import { useOnEvents, useSession } from "../state";
 
@@ -122,33 +123,23 @@ function Extraction({ r, ws, canEdit, onDone }: { r: Review; ws: string; canEdit
   );
 }
 
-interface Effect { problem: string | null; measures: { title: string; before: string | null; after: string | null; groups_differ: boolean }[]; examples: { title: string; before: unknown; after: unknown }[]; notes: string[] }
 
 /** A change to a definition that an editor asked for. An owner decides, and the person who asked can take it back. */
 function Definition({ r, ws, role, me, onDone }: { r: Review; ws: string; role: string; me: string; onDone: () => void }) {
-  const p = r.payload as { rows: [string, string, string][]; by: string; by_email: string };
+  const p = r.payload as { rows: Part[]; steps?: { id: string; title: string; rows: Part[] }[]; by: string; by_email: string };
   const [effect, setEffect] = useState<Effect | null>(null);
   const { run, busy } = useAction();
   const open = r.status === "open", owner = role === "owner";
   const decide = (decision: "approve" | "reject", ok: string) => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision }), ok).then((x) => { if (x) onDone(); });
   return (
     <div className="stack" data-testid="definition-card">
-      <p className="small">{p.by === me ? "You ask" : `${p.by_email} asks`} for this change to a definition.</p>
-      {p.rows.length > 0 && <div className="table-wrap"><table className="data"><thead><tr><th>Part</th><th>Now</th><th>After approval</th></tr></thead>
-        <tbody>{p.rows.map(([k, a, b]) => <tr key={k}><td>{k}</td><td className="muted">{a || "–"}</td><td style={{ fontWeight: 500 }}>{b || "–"}</td></tr>)}</tbody></table></div>}
-      {effect && <div className="stack tight" data-testid="effect" aria-live="polite">
-        {effect.problem ? <p className="small" style={{ color: "var(--warn)" }}>{effect.problem}</p> : <>
-          {effect.measures.length === 0 && <p className="small">No metric or rule that you can see gets another value.</p>}
-          {effect.measures.length > 0 && <div className="table-wrap"><table className="data"><thead><tr><th>Metric or rule</th><th>Value now</th><th>After approval</th></tr></thead>
-            <tbody>{effect.measures.map((m, i) => <tr key={i}><td>{m.title}</td><td className="muted">{m.before ?? "Does not exist yet"}</td><td style={{ fontWeight: 500 }}>{m.after ?? "Deleted"}{m.groups_differ && " (its groups change)"}</td></tr>)}</tbody></table></div>}
-          {effect.examples.length > 0 && <div className="table-wrap"><table className="data"><thead><tr><th>For example</th><th>Now</th><th>After approval</th></tr></thead>
-            <tbody>{effect.examples.map((e, i) => <tr key={i}><td>{e.title}</td><td className="muted">{show(e.before)}</td><td style={{ fontWeight: 500 }}>{show(e.after)}</td></tr>)}</tbody></table></div>}
-          {effect.notes.map((n) => <p key={n} className="small">{n}</p>)}
-        </>}
-      </div>}
+      <p className="small">{p.by === me ? "You ask" : `${p.by_email} asks`} for {p.steps ? "these changes to definitions, all at once" : "this change to a definition"}.</p>
+      {p.steps ? p.steps.map((x) => <section key={x.id} className="stack tight"><h4>{x.title}</h4><Parts rows={x.rows} after="After approval" /></section>) : <Parts rows={p.rows} after="After approval" />}
+      {effect && <EffectView effect={effect} after="After approval" />}
       {open && role !== "viewer" && (
         <div className="row wrap">
           <button className="btn" disabled={busy} onClick={() => void run(() => get<Effect>(`/workspaces/${ws}/reviews/${r.id}/effect`)).then((x) => { if (x) setEffect(x); })}>See what would change</button>
+          {p.steps && <button className="btn" onClick={() => { setDraft(ws, r.id); location.assign("ontology"); }}>Look around in it</button>}
           {owner && <button className="btn primary" disabled={busy} onClick={() => decide("approve", "Approved and changed")}><Check size={14} /> Approve and change</button>}
           {(owner || p.by === me) && <button className="btn" disabled={busy} onClick={() => decide("reject", owner ? "Rejected" : "Taken back")}><X size={14} /> {owner ? "Reject" : "Take back"}</button>}
           {!owner && <span className="small muted">An owner decides.</span>}

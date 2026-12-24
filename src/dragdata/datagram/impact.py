@@ -208,7 +208,7 @@ def _counts(shapes: list[dict], d: M.MeasureDefinition | X.E.Step) -> set[str]:
 
 # --------------------------------------------------------------------------- a file that is not there
 @contextmanager
-def _taken_back(engine: Engine) -> Iterator[Connection]:
+def taken_back(engine: Engine) -> Iterator[Connection]:
     """A transaction that is always rolled back, and that gives up rather than hold up a real change.
 
     It sees one state of the data from start to end, so what others change meanwhile is not taken for its own effect."""
@@ -228,7 +228,7 @@ def _taken_back(engine: Engine) -> Iterator[Connection]:
 
 def without_file(engine: Engine, ws: str, file_id: str) -> dict:
     """What deleting the file would change: objects, links, and the value of each metric and rule before and after."""
-    with _taken_back(engine) as conn:
+    with taken_back(engine) as conn:
         name = conn.execute(sa.select(T.files.c.filename).where(T.files.c.id == file_id)).scalar_one()
         return {"combined": read_by(conn, ws, name), **_without(conn, ws, file_id)}
 
@@ -324,7 +324,7 @@ def with_file(engine: Engine, ws: str, name: str, data: bytes, user_id: str, max
         both = f" and the version it replaces holds {taken:,}" if taken else ""
         return {**out, "note": f"This file holds {values:,} values{both}, too many to try out here"}
     fid = T.new_id("fil")
-    with _taken_back(engine) as conn:
+    with taken_back(engine) as conn:
         now, tried = T.now(), conn.begin_nested()
         conn.execute(T.files.insert().values(
             id=fid, workspace_id=ws, filename=name, format=fmt, content_type="", size_bytes=len(data), declared_sha256=digest,

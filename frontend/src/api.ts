@@ -34,6 +34,20 @@ function detailMessage(body: unknown, status: number): string {
   return `Request failed (${status})`;
 }
 
+// The draft that this person works in, per workspace. Pages about definitions then show, and change, the draft.
+const draftKey = (ws: string) => `datagram.draft.${ws}`;
+export const draftOf = (ws: string): string | null => localStorage.getItem(draftKey(ws));
+export function setDraft(ws: string, id: string | null) {
+  if (id) localStorage.setItem(draftKey(ws), id);
+  else localStorage.removeItem(draftKey(ws));
+}
+export const DRAFTED = "datagram:drafted";
+const DRAFTABLE = /^\/workspaces\/([^/]+)\/(ontology|measures|explore|explorations|action-types|automations)\b/;
+const draftFor = (path: string) => {
+  const m = DRAFTABLE.exec(path);
+  return m && draftOf(m[1]);
+};
+
 export async function request<T = unknown>(
   method: string,
   path: string,
@@ -43,6 +57,8 @@ export async function request<T = unknown>(
   const headers: Record<string, string> = { Accept: "application/json" };
   if (method !== "GET") headers["X-DataGram-Client"] = "web";
   if (body !== undefined) headers["Content-Type"] = "application/json";
+  const draft = draftFor(path);
+  if (draft) headers["X-DataGram-Draft"] = draft;
   let res: Response;
   try {
     res = await fetch(API + path, {
@@ -69,6 +85,7 @@ export async function request<T = unknown>(
     if (res.status === 401 && !opts.quiet401) unauthorizedListeners.forEach((fn) => fn());
     throw new ApiError(res.status, detailMessage(data, res.status));
   }
+  if ((data as { drafted?: boolean } | null)?.drafted) window.dispatchEvent(new Event(DRAFTED));
   return data as T;
 }
 

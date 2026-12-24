@@ -1,7 +1,7 @@
 import { Fragment, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Download, FolderOpen, Plus, Save, Trash2, X } from "lucide-react";
-import { del, post, put } from "../api";
+import { del, draftOf, post, put } from "../api";
 import type { ActionType } from "../components/actions";
 import type { Interface } from "../components/interfaces";
 import { MAX_MANY, RunOnMany, runsOnMany } from "../components/many";
@@ -190,7 +190,7 @@ export function Explore() {
     if (conditions.length > MAX_CONDITIONS) toast(`That would be more than ${MAX_CONDITIONS} filters. Remove one first.`, true);
     else move({ steps: [...x.steps.slice(0, -1), { ...last, conditions }] });
   };
-  const offered = useApi<{ items: ActionType[] }>(canEdit ? `/workspaces/${ws}/action-types` : null, [ws]);
+  const offered = useApi<{ items: ActionType[] }>(canEdit && !draftOf(ws) ? `/workspaces/${ws}/action-types` : null, [ws]);
   const actions = (offered.data?.items ?? []).filter((a) => runsOnMany(a, last?.object_type_id ?? "", role));
   const [acting, setActing] = useState<{ action: ActionType; explored: Exploration } | null>(null);
   const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? onto.data?.interfaces.find((i) => i.id === id)?.name ?? "Objects";

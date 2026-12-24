@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { get } from "../api";
 import { useEvents, useOnEvents, useSession, LAST_WS_KEY } from "../state";
+import { DraftBanner } from "./drafts";
 import { Pip } from "./Pip";
 
 export function Mark({ size = 26 }: { size?: number }) {
@@ -162,6 +163,7 @@ export function Shell({ children }: { children: ReactNode }) {
             {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
           </button>
         </header>
+        {ws && <DraftBanner key={ws} ws={ws} />}
         <main className="content" id="main">{children}</main>
       </div>
       <Pip ws={ws} refresh={pipTick} />
