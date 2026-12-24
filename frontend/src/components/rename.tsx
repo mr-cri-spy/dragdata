@@ -2,16 +2,17 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { post } from "../api";
 import type { Usage } from "./impact";
-import { Async, Modal, useAction, useApi } from "./ui";
+import { Async, Modal, useAction, useApi, useToast } from "./ui";
 
 /** Renames a property on the type and in everything that uses it, after listing what that is. */
 export function RenameProperty({ type, property, onClose, onRenamed }: { type: { id: string; name: string }; property: string; onClose: () => void; onRenamed: () => void }) {
   const { ws = "" } = useParams();
   const [to, setTo] = useState(property);
   const { run, busy } = useAction();
+  const toast = useToast();
   const usage = useApi<Usage>(`/workspaces/${ws}/ontology/types/${type.id}/usage`);
   const save = () => run(() => post<{ updated: string[] }>(`/workspaces/${ws}/ontology/types/${type.id}/rename-property`, { property, to: to.trim() }),
-    `${property} is now ${to.trim()}`).then((r) => { if (r) { onClose(); onRenamed(); } });
+    `${property} is now ${to.trim()}`).then((r) => { if (r) { onClose(); onRenamed(); const left = r.updated.find((u) => u.endsWith("by a person")); if (left) toast(left, true); } });
   return (
     <Modal title={`Rename ${property}`} onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
@@ -24,10 +25,11 @@ export function RenameProperty({ type, property, onClose, onRenamed }: { type: {
       </form>
       <Async state={usage} rows={2}>{(d) => {
         const by = d.used_by.filter((u) => u.reads.some((r) => r.property === property));
-        return by.length === 0 ? <p className="small">No formula, metric, rule, action or interface uses it.</p> : (
+        return by.length === 0 ? <p className="small">No formula, metric, rule, action, interface or saved query uses it.</p> : (
           <div className="small stack tight">
             <strong>These follow the new name and keep working</strong>
-            {by.map((u) => <div key={u.kind + u.name}>{u.title} <span className="xs muted">{u.kind === "automation" ? "automatic request" : u.kind}</span></div>)}
+            {by.map((u) => <div key={u.kind + u.name}>{u.title} <span className="xs muted">{u.kind === "automation" ? "automatic request" : u.kind === "query" ? "saved query" : u.kind}</span></div>)}
+            {by.some((u) => u.kind === "query") && <p className="xs muted">A saved query cannot always follow, for example when another table in it has a column with the same name. You are told when it could not.</p>}
           </div>
         );
       }}</Async>

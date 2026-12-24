@@ -1,21 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { Download, Play } from "lucide-react";
+import { Download, FolderOpen, Play, Save } from "lucide-react";
 import { post } from "../api";
+import { SaveQuery, SavedQueries, InputFields, fromHash, inputsOf, sent, startOf, toHash, type Inputs, type SavedQuery } from "../components/savedsql";
 import { PageHead } from "../components/Shell";
 import { Async, Empty, ErrorBox, useAction, useApi } from "../components/ui";
 import { num, saveCsv, show } from "../format";
+import { useSession } from "../state";
 
 interface Table { name: string; write: string; kind: "type" | "interface" | "link"; from?: string; to?: string; columns: { name: string; write: string; type: string | null; formula?: boolean }[] }
 interface Answer { columns: string[]; rows: unknown[][]; more: boolean; notes: string[] }
 
 const KINDS = [["type", "Objects"], ["interface", "Interfaces"], ["link", "Links"]] as const;
 const isObject = (v: unknown): v is string => typeof v === "string" && /^obj_[0-9a-f]+$/.test(v);
-
-/** The query stays after the # of the address, like an exploration: a link can be shared, and it never reaches a server log. */
-function fromHash(hash: string) {
-  try { return decodeURIComponent(hash.slice(1)); } catch { return ""; }
-}
 
 /** Every digit that came back. A very small number would be shown as 0 otherwise. */
 const exact = (v: number) => (v !== 0 && Math.abs(v) < 1e-5 ? String(v) : v.toLocaleString(undefined, { maximumFractionDigits: 20 }));
@@ -28,12 +25,18 @@ function example(tables: Table[]) {
   return tables[0] ? `SELECT *\nFROM ${tables[0].write}\nLIMIT 20` : "";
 }
 
+/** The query and its inputs stay after the # of the address, like an exploration: a link can be shared, and they never reach a server log. */
 export function Sql() {
   const { ws = "" } = useParams();
   const { hash } = useLocation();
   const nav = useNavigate();
-  const asked = fromHash(hash);
-  const [query, setQuery] = useState(asked);
+  const { workspaces } = useSession();
+  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const asked = useMemo(() => fromHash(hash), [hash]);
+  const [query, setQuery] = useState(asked.query);
+  const [inputs, setInputs] = useState<Inputs>(asked.inputs);
+  const [opened, setOpened] = useState<SavedQuery | null>(null);  // the saved one that this began with, to save it again
+  const [dialog, setDialog] = useState<"list" | "save" | null>(null);
   const [answer, setAnswer] = useState<(Answer & { to: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [going, setGoing] = useState(false);
@@ -42,13 +45,15 @@ export function Sql() {
   const { run, busy } = useAction();
   const tables = useApi<{ items: Table[] }>(`/workspaces/${ws}/sql/tables`, [ws]);
 
-  const ask = async (q: string) => {
+  const kept = useApi<{ items: SavedQuery[] }>(`/workspaces/${ws}/sql/saved`, [ws]);
+
+  const ask = async (q: string, values: Inputs) => {
     const mine = ++latest.current;
     setGoing(true);
     setError(null);
     try {
-      const a = await post<Answer>(`/workspaces/${ws}/sql`, { query: q });
-      if (mine === latest.current) setAnswer({ ...a, to: q });
+      const a = await post<Answer>(`/workspaces/${ws}/sql`, { query: q, inputs: sent(q, values) ?? {} });
+      if (mine === latest.current) setAnswer({ ...a, to: toHash(q, values) });
     } catch (e) {
       if (mine === latest.current) { setError((e as Error).message); setAnswer(null); }
     } finally {
@@ -56,15 +61,19 @@ export function Sql() {
     }
   };
   useEffect(() => {
-    setQuery(asked);
-    if (asked.trim()) void ask(asked);
+    setQuery(asked.query);
+    setInputs(asked.inputs);
+    if (asked.query.trim() && sent(asked.query, asked.inputs)) void ask(asked.query, asked.inputs);
     else { latest.current++; setAnswer(null); setError(null); setGoing(false); }
   }, [ws, asked]);  // the address decides, so Back and a shared link show their own answer
+  const names = inputsOf(query), ready = !!query.trim() && !!sent(query, inputs);
   const start = () => {
-    if (!query.trim()) return;
-    if (query === asked) void ask(query);
-    else nav(`/w/${ws}/sql#${encodeURIComponent(query)}`);
+    if (!ready) return;
+    const next = `#${toHash(query, inputs)}`;
+    if (next === `#${toHash(asked.query, asked.inputs)}`) void ask(query, inputs);
+    else nav(`/w/${ws}/sql${next}`);
   };
+  const open = (s: SavedQuery) => { setDialog(null); setOpened(s); nav(`/w/${ws}/sql#${toHash(s.query, startOf(s))}`); };
   const insert = (text: string) => {
     const el = box.current, a = el?.selectionStart ?? query.length, b = el?.selectionEnd ?? a;
     setQuery(query.slice(0, a) + text + query.slice(b));
@@ -75,17 +84,20 @@ export function Sql() {
     <>
       <PageHead title="SQL" sub="Ask with a query over the objects and their links. It only reads, and you see only what you may see."
         actions={<><Link className="btn" to={`/w/${ws}/explore`}>Explore</Link>
-          <button className="btn" disabled={busy || going || !answer?.rows.length || answer.to !== asked} onClick={() => run(async () => { saveCsv(await post<string>(`/workspaces/${ws}/sql/export.csv`, { query: asked }), "answer"); return true; })}><Download /> Export CSV</button></>} />
+          {(kept.data?.items.length ?? 0) > 0 && <button className="btn" onClick={() => setDialog("list")}><FolderOpen /> Saved ({kept.data!.items.length})</button>}
+          {canEdit && <button className="btn" disabled={!query.trim()} onClick={() => setDialog("save")}><Save /> Save</button>}
+          <button className="btn" disabled={busy || going || !answer?.rows.length || answer.to !== toHash(asked.query, asked.inputs)} onClick={() => run(async () => { saveCsv(await post<string>(`/workspaces/${ws}/sql/export.csv`, { query: asked.query, inputs: sent(asked.query, asked.inputs) ?? {} }), "answer"); return true; })}><Download /> Export CSV</button></>} />
       <Async state={tables}>{() => !items.length ? <div className="panel"><Empty title="Nothing to ask yet"><p>Upload files first.</p></Empty></div> : (
         <div className="sql-page">
           <div className="stack">
             <section className="panel" aria-label="Query"><div className="panel-body stack tight">
               <textarea ref={box} className="input mono" aria-label="SQL query" rows={9} maxLength={10_000} spellCheck={false} autoCapitalize="off" autoCorrect="off" placeholder={example(items)}
                 value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); start(); } }} />
+              {names.length > 0 && <InputFields names={names} inputs={inputs} onChange={setInputs} />}
               <div className="row wrap">
-                <button className="btn primary" disabled={going || !query.trim()} onClick={start}><Play /> {going ? "Running" : "Run"}</button>
+                <button className="btn primary" disabled={going || !ready} onClick={start}><Play /> {going ? "Running" : "Run"}</button>
                 {!query && <button className="btn" onClick={() => setQuery(example(items))}>Start with an example</button>}
-                <span className="xs muted">Ctrl or ⌘ and Enter runs it. Text goes in single quotes.</span>
+                <span className="xs muted">{query.trim() && !ready ? "Fill in each input to run it." : <>Ctrl or ⌘ and Enter runs it. Text goes in single quotes, and <code>:name</code> asks for a value.</>}</span>
               </div>
             </div></section>
             {error && <ErrorBox error={error} />}
@@ -112,6 +124,8 @@ export function Sql() {
             </div>; })}
           </div></aside>
         </div>)}</Async>
+      {dialog === "list" && kept.data && <SavedQueries ws={ws} items={kept.data.items} canEdit={canEdit} onOpen={open} onChange={kept.reload} onClose={() => setDialog(null)} />}
+      {dialog === "save" && <SaveQuery ws={ws} query={query} inputs={inputs} from={opened} items={kept.data?.items ?? []} onSaved={kept.reload} onClose={() => setDialog(null)} />}
     </>
   );
 }

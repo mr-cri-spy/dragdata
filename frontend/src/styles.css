@@ -612,6 +612,10 @@ fieldset.choices legend { padding: 0 0 6px; }
 .sql-page { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
 .sql-page .stack { min-width: 0; }
 .sql-page textarea { width: 100%; resize: vertical; line-height: 1.5; }
+.sql-inputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; }
+.sql-inputs > div { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 6px; }
+.sql-inputs label { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.sql-inputs .input { min-width: 0; }
 .sql-page summary { cursor: pointer; overflow-wrap: anywhere; }
 .sql-names { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 0 6px 12px; }
 .sql-names .btn { height: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; }

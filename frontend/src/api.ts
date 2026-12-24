@@ -42,7 +42,7 @@ export function setDraft(ws: string, id: string | null) {
   else localStorage.removeItem(draftKey(ws));
 }
 export const DRAFTED = "datagram:drafted";
-const DRAFTABLE = /^\/workspaces\/([^/]+)\/(ontology|measures|explore|explorations|action-types|automations)\b/;
+const DRAFTABLE = /^\/workspaces\/([^/]+)\/(ontology|measures|explore|explorations|sql|action-types|automations)\b/;
 const draftFor = (path: string) => {
   const m = DRAFTABLE.exec(path);
   return m && draftOf(m[1]);

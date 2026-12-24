@@ -50,7 +50,7 @@ It does not count possible duplicates, which are looked for after a load. The ca
 **Ontology, What uses this** lists for each property of an object type:
 
 - the files and columns it comes from, including a column in another table that links to the type, with a mark where a property that is in use has only one source;
-- each interface, metric, rule, dashboard, saved exploration, action and automatic request that reads or changes it, and how. Only
+- each interface, metric, rule, dashboard, saved exploration, saved query, action and automatic request that reads or changes it, and how. Only
   owners see the automatic requests, as on the page that lists them. A
   metric that is divided by another one also counts as a user of what the other one reads.
 

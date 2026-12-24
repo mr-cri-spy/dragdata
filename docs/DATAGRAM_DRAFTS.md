@@ -27,7 +27,7 @@ waits for an owner, or discard it.
 - If somebody else changes one of the same definitions meanwhile, the draft says which change can no longer be made.
   Remove it and make it again. Nothing of theirs is overwritten.
 - Changes are made with the rights of the person who made the draft, as they are on that day.
-- What cannot be part of a draft, such as an action, an automation, a saved exploration or who sees a property, is refused
+- What cannot be part of a draft, such as an action, an automation, a saved exploration or query, or who sees a property, is refused
   while you are in one. It is never made live by mistake.
 
 ## What can be in a draft
