@@ -19,6 +19,7 @@ import sqlite3
 import time
 from collections import Counter
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
 from typing import Any
@@ -40,6 +41,7 @@ from .visibility import View
 MAX_QUERY, MAX_READ, SECONDS = 10_000, 200_000, 5.0
 READ_SECONDS = 10.0  # to fill the tables, before the query itself runs
 MAX_ROWS, MAX_CHARS = 1_000, 2_000_000  # of a result that is shown
+TOO_LONG = "Reading the objects took longer than {:.0f} seconds and was stopped. Ask for fewer tables or formulas"
 LONGEST = 200_000  # characters in one value while the query runs, so that no single step takes long
 DIGITS = 15
 # Quoted text and comments are passed over. A name in "double quotes" becomes one in `backquotes`: for a name that does
@@ -227,10 +229,12 @@ class Question:
                 self.close()
                 self._open(windows=True)
                 reads = self._reads()
-            self._small_enough(conn, ws, reads)
             self.until = time.monotonic() + READ_SECONDS
+            with self._no_longer(conn):
+                self._small_enough(conn, ws, reads)
             for name, columns in reads.items():
-                self._fill(conn, ws, self.known[name], columns)
+                with self._no_longer(conn):
+                    self._fill(conn, ws, self.known[name], columns)
         except BaseException:
             self.close()
             raise
@@ -297,7 +301,7 @@ class Question:
                 continue
             types.update(t.about.type_ids)
             if t.about.calculated:
-                for way in L.read_for(t.about.calculated, M.worked_out(t.about.calculated, columns)):
+                for way in L.read_for(t.about.calculated, M.worked_out(t.about.calculated, {c.prop for c in t.columns if c.prop and c.name in columns})):
                     links[way.link_type_id] += 1
                     types[way.type_id] += 1
         n = sum(times[ident] * found for times, q in (
@@ -335,10 +339,28 @@ class Question:
                             rows if wanted else ([None] for _ in rows))
         self.db.execute("COMMIT")
 
+    @contextmanager
+    def _no_longer(self, conn: Connection) -> Iterator[None]:
+        """Let PostgreSQL stop a statement when the time is up. What else is asked over ``conn`` goes on as before."""
+        if conn.dialect.name != "postgresql":
+            yield
+            return
+        limit = sa.text("SELECT set_config('statement_timeout', :to, true)")
+        try:
+            with conn.begin_nested():
+                before = conn.execute(sa.text("SELECT current_setting('statement_timeout')")).scalar()
+                conn.execute(limit, {"to": str(max(1, int((self.until - time.monotonic()) * 1_000)))})
+                yield
+                conn.execute(limit, {"to": before})
+        except sa.exc.OperationalError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "57014":  # stopped
+                raise
+            raise ActionError(TOO_LONG.format(READ_SECONDS)) from exc
+
     def _in_time(self, rows: Iterator[Any]) -> Iterator[Any]:
         for i, r in enumerate(rows):
             if i % 500 == 0 and time.monotonic() > self.until:
-                raise ActionError(f"Reading the objects took longer than {READ_SECONDS:.0f} seconds and was stopped. Ask for fewer tables or formulas")
+                raise ActionError(TOO_LONG.format(READ_SECONDS))
             yield r
 
     def _convert(self, t: Table, c: Column, rows: list[list], i: int) -> str:

@@ -5,6 +5,7 @@ import json
 import time
 
 import pytest
+import sqlalchemy as sa
 
 from dragdata.datagram import sql as Q
 from dragdata.datagram.mcp_server import DataGramMCP
@@ -84,9 +85,28 @@ def test_what_a_formula_adds_up_is_counted(w, monkeypatch):
     monkeypatch.setattr(Q, "MAX_READ", 4)
     assert len(_rows(w, "SELECT name FROM Customer")) == 3
     assert "at most 4" in _no(w, "SELECT owed FROM Customer")
+    # SQL has a rowid of its own, so this formula gets another name there. It is counted all the same.
+    w.call("PUT", f"ontology/types/{w.cust}/formulas", {"name": "rowid", "formula": "total(Invoice, balance)"})
+    assert "at most 4" in _no(w, "SELECT rowid_2 FROM Customer")
     monkeypatch.setattr(Q, "MAX_READ", 200)
+    assert _rows(w, "SELECT rowid_2 FROM Customer ORDER BY name")[0] == [60.1]
     monkeypatch.setattr(Q, "READ_SECONDS", -1.0)
     assert "Reading the objects took longer" in _no(w, "SELECT name FROM Customer")
+
+
+def test_the_database_stops_too(w, monkeypatch):
+    engine = w.dg.rt.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has no such limit")
+    q = Q.Question.__new__(Q.Question)
+    with engine.connect() as conn:
+        q.until = time.monotonic() + 0.2
+        with pytest.raises(Q.ActionError, match="took longer"), q._no_longer(conn):
+            conn.execute(sa.text("SELECT pg_sleep(5)"))
+        q.until = time.monotonic() + 5
+        with q._no_longer(conn):
+            assert conn.execute(sa.text("SHOW statement_timeout")).scalar() != "0"
+        assert conn.execute(sa.text("SHOW statement_timeout")).scalar() == "0"
 
 
 def test_joins_over_links(w):

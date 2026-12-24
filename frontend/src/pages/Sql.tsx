@@ -17,6 +17,9 @@ function fromHash(hash: string) {
   try { return decodeURIComponent(hash.slice(1)); } catch { return ""; }
 }
 
+/** Every digit that came back. A very small number would be shown as 0 otherwise. */
+const exact = (v: number) => (v !== 0 && Math.abs(v) < 1e-5 ? String(v) : v.toLocaleString(undefined, { maximumFractionDigits: 20 }));
+
 /** A first query to change: over the links if there are any, since joining is what the other pages cannot do. */
 function example(tables: Table[]) {
   const link = tables.find((t) => t.kind === "link" && t.from !== t.to);
@@ -31,7 +34,7 @@ export function Sql() {
   const nav = useNavigate();
   const asked = fromHash(hash);
   const [query, setQuery] = useState(asked);
-  const [answer, setAnswer] = useState<Answer | null>(null);
+  const [answer, setAnswer] = useState<(Answer & { to: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [going, setGoing] = useState(false);
   const latest = useRef(0);
@@ -45,7 +48,7 @@ export function Sql() {
     setError(null);
     try {
       const a = await post<Answer>(`/workspaces/${ws}/sql`, { query: q });
-      if (mine === latest.current) setAnswer(a);
+      if (mine === latest.current) setAnswer({ ...a, to: q });
     } catch (e) {
       if (mine === latest.current) { setError((e as Error).message); setAnswer(null); }
     } finally {
@@ -72,7 +75,7 @@ export function Sql() {
     <>
       <PageHead title="SQL" sub="Ask with a query over the objects and their links. It only reads, and you see only what you may see."
         actions={<><Link className="btn" to={`/w/${ws}/explore`}>Explore</Link>
-          <button className="btn" disabled={busy || going || !answer?.rows.length} onClick={() => run(async () => { saveCsv(await post<string>(`/workspaces/${ws}/sql/export.csv`, { query: asked }), "answer"); return true; })}><Download /> Export CSV</button></>} />
+          <button className="btn" disabled={busy || going || !answer?.rows.length || answer.to !== asked} onClick={() => run(async () => { saveCsv(await post<string>(`/workspaces/${ws}/sql/export.csv`, { query: asked }), "answer"); return true; })}><Download /> Export CSV</button></>} />
       <Async state={tables}>{() => !items.length ? <div className="panel"><Empty title="Nothing to ask yet"><p>Upload files first.</p></Empty></div> : (
         <div className="sql-page">
           <div className="stack">
@@ -91,7 +94,7 @@ export function Sql() {
               {answer.notes.length > 0 && <div className="panel-body stack tight">{answer.notes.map((n) => <p key={n} className="small">{n}.</p>)}</div>}
               {answer.rows.length > 0 && <div className="table-wrap"><table className="data" data-testid="answer">
                 <thead><tr>{answer.columns.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
-                <tbody>{answer.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{isObject(v) ? <Link to={`/w/${ws}/objects/${v}`}>Open</Link> : typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 20 }) : show(v)}</td>)}</tr>)}</tbody>
+                <tbody>{answer.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{isObject(v) ? <Link to={`/w/${ws}/objects/${v}`}>Open</Link> : typeof v === "number" ? exact(v) : show(v)}</td>)}</tr>)}</tbody>
               </table></div>}
             </section>}
           </div>
