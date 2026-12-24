@@ -609,6 +609,13 @@ fieldset.choices legend { padding: 0 0 6px; }
 .flow-link { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
 .flow-link:hover { text-decoration: underline; }
 /* ------------------------------------------------------------------ explore */
+.sql-page { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
+.sql-page .stack { min-width: 0; }
+.sql-page textarea { width: 100%; resize: vertical; line-height: 1.5; }
+.sql-page summary { cursor: pointer; overflow-wrap: anywhere; }
+.sql-names { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 0 6px 12px; }
+.sql-names .btn { height: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+@media (max-width: 960px) { .sql-page { grid-template-columns: minmax(0, 1fr); } }
 .explore-bar { display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: var(--t-sm); text-align: left; cursor: pointer; }
 .explore-bar:hover:not(:disabled) { background: var(--surface-2); }
 .explore-bar:disabled { cursor: default; color: var(--text-2); }

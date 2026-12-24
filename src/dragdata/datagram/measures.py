@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Container, Iterable, Iterator
+from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -222,6 +222,11 @@ def parts_of(d: MeasureDefinition, saved: dict[str, MeasureDefinition], seen: fr
 
 
 # --------------------------------------------------------------------------- evaluation
+def worked_out(made: F.Calculated, wanted: Collection[str], currency: bool = True) -> list[str]:
+    """The formulas that ``_matching`` works out: those that are ``wanted``, and what says the currency."""
+    return [n for n in made.ready if n in wanted or currency and CURRENCY.fullmatch(n)]
+
+
 def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
               only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW, also: Iterable[str] = (),
               of: Of | None = None) -> Iterator[tuple[sa.Row | State, dict]]:
@@ -233,7 +238,7 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     made = t.calculated
     wanted = {*d.properties(), *also}
     # On a past day only what _History has read is there to work a currency out from.
-    formulas = [n for n in made.ready if n in wanted or CURRENCY.fullmatch(n) and (past is None or d.aggregate in OF_AMOUNTS)] if made else []
+    formulas = worked_out(made, wanted, past is None or d.aggregate in OF_AMOUNTS) if made else []
     if made and seen.limited and made.linked_of(formulas):  # they can lead to objects outside ``seen``
         raise ActionError("It reads linked records")
     among = of.ids(conn, ws, past) if of else None

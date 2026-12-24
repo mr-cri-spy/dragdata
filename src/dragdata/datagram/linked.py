@@ -169,6 +169,16 @@ def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], tod
     return out
 
 
+def read_for(made: Calculated, wanted: Iterable[str]) -> Iterator[Way]:
+    """The links that ``load`` follows for all objects. It reads each of these links, and the records they lead to."""
+    groups: dict[tuple[str, str], list[Linked]] = defaultdict(list)
+    for s in made.linked_of(wanted).values():
+        groups[s.way.link_type_id, s.way.own].append(s)
+    for specs in groups.values():
+        yield specs[0].way
+        yield from read_for(specs[0].way.calculated, {n for s in specs for n in s.names})
+
+
 def _run(e: Expr, get: Callable[[str], Any], today: date) -> Any:
     try:
         return e.run((get, today))
