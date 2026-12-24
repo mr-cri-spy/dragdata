@@ -7,13 +7,14 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import re
 from datetime import date, datetime
 from typing import Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -24,7 +25,8 @@ from . import actions as AX
 from . import graphops as G
 from . import groups as GP
 from . import measures as M
-from . import formulas, impact, knowledge, link_limits, row_limits
+from . import directory as DIR
+from . import formulas, impact, knowledge, labels, link_limits, row_limits
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -38,7 +40,7 @@ from .renames import RenameError, only_feeder, rename_property, why_not
 from .row_limits import Rows
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
-from .visibility import HIDDEN, View, guard
+from .visibility import HIDDEN, View, guard, no_title
 from .visibility import limit as limit_property
 from .visibility import renamed as rename_limit
 
@@ -89,6 +91,10 @@ class WorkspacePatch(BaseModel):
     settings: dict | None = None
 
 
+class SwitchBody(BaseModel):
+    is_active: bool
+
+
 class MemberBody(BaseModel):
     email: str = Field(max_length=320)
     role: Literal["viewer", "editor", "owner"]
@@ -105,6 +111,36 @@ class MemberLimitBody(BaseModel):
     """``sees`` null lifts the limit. ``measures`` names the metrics and rules they get over what they see."""
     sees: list[SeesType] | None = Field(max_length=100)
     measures: list[str] = Field(default=[], max_length=50)
+
+
+log = logging.getLogger("dragdata.datagram")
+
+
+class LabelledProperty(BaseModel):
+    object_type_id: str = Field(max_length=40)
+    property: str = Field(max_length=120)
+
+
+class LabelBody(BaseModel):
+    """``id`` null makes a new label. ``kinds`` are kinds of content that it covers by itself."""
+    id: str | None = Field(default=None, max_length=40)
+    name: str = Field(max_length=60)
+    kinds: list[str] = Field(default=[], max_length=20)
+    properties: list[LabelledProperty] = Field(default=[], max_length=500)
+    people: list[str] = Field(default=[], max_length=500)
+
+
+class DirectoryRule(BaseModel):
+    """``role`` is never owner. ``group_id`` is a group of limited members, ``labels`` are ids of security labels."""
+    directory_group: str = Field(max_length=200)
+    note: str = Field(default="", max_length=200)
+    role: Literal["viewer", "editor"]
+    group_id: str | None = Field(default=None, max_length=40)
+    labels: list[str] = Field(default=[], max_length=50)
+
+
+class DirectoryBody(BaseModel):
+    rules: list[DirectoryRule] = Field(max_length=200)
 
 
 class GroupBody(BaseModel):
@@ -223,12 +259,14 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(429, "Too many failed sign-in attempts; try again later")
         with engine.begin() as conn:
             u = conn.execute(sa.select(T.users).where(T.users.c.email == email)).mappings().first()
-            if u is None:
+            if u is None or not u["password_hash"]:  # the latter has only a company account
                 dummy_verify()
             if u is None or not u["is_active"] or not verify_password(body.password, u["password_hash"]):
                 throttle.fail(f"e:{email}", f"c:{client}")
                 audit(conn, None, None, "auth.login_failed", None, {"email_hash": hashlib.sha256(email.encode()).hexdigest()[:16]})
                 raise HTTPException(401, "Email or password is incorrect")
+            if settings.oidc_only and not u["is_admin"]:
+                raise HTTPException(403, f"Sign in with {settings.oidc_name}. Only administrators use a password")
             token = create_session(conn, u["id"], request.headers.get("user-agent", ""))
             audit(conn, None, dict(u), "auth.login")
         throttle.reset(f"e:{email}")
@@ -239,7 +277,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/auth/signup")
     def signup(body: SignupBody, request: Request, response: Response) -> dict:
         require_csrf(request)
-        if not settings.allow_signup:
+        if not settings.signup_open:
             raise HTTPException(403, "Self sign-up is disabled; ask an administrator for an account")
         email = body.email.strip().lower()
         if "@" not in email:
@@ -273,11 +311,51 @@ def build_router(rt: Runtime) -> APIRouter:
 
     @router.get("/auth/me")
     def me(user: dict = Depends(current_user)) -> dict:
-        return {"user": public_user(user), "signup_enabled": settings.allow_signup}
+        return {"user": public_user(user), "signup_enabled": settings.signup_open}
 
     @router.get("/auth/config")
     def auth_config() -> dict:
-        return {"signup_enabled": settings.allow_signup}
+        return {"signup_enabled": settings.signup_open, "directory": settings.oidc_name or None}
+
+    def directory_problem(code: str) -> RedirectResponse:
+        out = RedirectResponse(f"/app/login?problem={code}", 303)
+        out.delete_cookie(DIR.FLOW_COOKIE, path="/api/dg/auth/directory")
+        return out
+
+    @router.get("/auth/directory/start", include_in_schema=False)
+    def directory_start(to: str = Query(default="/app/", max_length=2000)) -> RedirectResponse:
+        if not settings.oidc_issuer:
+            raise HTTPException(404, "No company directory is connected")
+        try:
+            page, cookie = DIR.start(settings, to)
+        except DIR.DirectoryError as exc:
+            log.warning("company directory: %s", exc)
+            return directory_problem(exc.code)
+        out = RedirectResponse(page, 303)
+        out.set_cookie(DIR.FLOW_COOKIE, cookie, max_age=DIR.FLOW_SECONDS, httponly=True, secure=settings.cookie_secure,
+                       samesite="lax", path="/api/dg/auth/directory")
+        return out
+
+    @router.get("/auth/directory/callback", include_in_schema=False)
+    def directory_callback(request: Request, state: str = "", code: str = "", error: str = "") -> RedirectResponse:
+        if not settings.oidc_issuer:
+            raise HTTPException(404, "No company directory is connected")
+        try:
+            if error or not code:
+                raise DIR.DirectoryError("cancelled")
+            who, to = DIR.finish(settings, request.cookies.get(DIR.FLOW_COOKIE, ""), state, code)
+            with engine.begin() as conn:
+                u = DIR.account(conn, settings, who, lambda ws, action, detail: audit(conn, ws, None, action, detail["user"], detail))
+                token = create_session(conn, u["id"], request.headers.get("user-agent", ""))
+                audit(conn, None, u, "auth.directory_login")
+        except DIR.DirectoryError as exc:
+            log.warning("company directory: %s", exc)
+            return directory_problem(exc.code)
+        out = RedirectResponse(to, 303)
+        out.delete_cookie(DIR.FLOW_COOKIE, path="/api/dg/auth/directory")
+        out.set_cookie(COOKIE, token, max_age=SESSION_HOURS * 3600, httponly=True, secure=settings.cookie_secure,
+                       samesite="lax", path="/")
+        return out
 
     # ---------------------------------------------------------------- admin
     @router.get("/admin/users")
@@ -303,6 +381,19 @@ def build_router(rt: Runtime) -> APIRouter:
                                                  is_admin=body.is_admin, is_active=True, created_at=T.now()))
             audit(conn, None, user, "admin.user_created", uid, {"is_admin": body.is_admin})
         return {"id": uid, "email": email}
+
+    @router.patch("/admin/users/{uid}")
+    def switch_user(uid: str, body: SwitchBody, user: dict = Depends(admin_user)) -> dict:
+        """Switch an account off or on. Off, its open sessions and the agents it connected stop at once."""
+        if uid == user["id"]:
+            raise HTTPException(409, "You cannot switch off your own account")
+        with engine.begin() as conn:
+            if not conn.execute(T.users.update().where(T.users.c.id == uid).values(is_active=body.is_active)).rowcount:
+                raise HTTPException(404, "Account not found")
+            if not body.is_active:
+                conn.execute(T.sessions.delete().where(T.sessions.c.user_id == uid))
+            audit(conn, None, user, "admin.user_switched_on" if body.is_active else "admin.user_switched_off", uid)
+        return {"ok": True}
 
     @router.get("/system/health")
     def system_health(user: dict = Depends(current_user)) -> dict:
@@ -425,11 +516,33 @@ def build_router(rt: Runtime) -> APIRouter:
             limits = row_limits.of_members(conn, ws) if role == "owner" else {}
             given = M.granted(conn, ws) if limits else {}
             groups = GP.of_members(conn, ws) if limits else {}
+            ruled = DIR.members(conn, ws)
             rows = conn.execute(sa.select(T.users.c.id, T.users.c.email, T.users.c.name, T.memberships.c.role)
                                 .select_from(T.memberships.join(T.users, T.users.c.id == T.memberships.c.user_id))
                                 .where(T.memberships.c.workspace_id == ws)).mappings().all()
         return {"items": [{**r, "sees": None if r["role"] == "owner" else limits.get(r["id"]),
-                           "measures": given.get(r["id"], []), "group": groups.get(r["id"])} for r in rows]}
+                           "measures": given.get(r["id"], []), "group": groups.get(r["id"]),
+                           "from_directory": r["id"] in ruled} for r in rows]}
+
+    @router.get("/workspaces/{ws}/directory")
+    def directory_rules(ws: str, user: dict = Depends(current_user)) -> dict:
+        """What the groups of the company directory give here."""
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user, "owner")
+            return {"connected": settings.oidc_name or None, "rules": DIR.rules(conn, ws)}
+
+    @router.put("/workspaces/{ws}/directory")
+    def save_directory_rules(ws: str, body: DirectoryBody, user: dict = Depends(current_user)) -> dict:
+        """Replace the rules, and apply them at once to everyone who has signed in with a company account."""
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            wanted = [{**r.model_dump(), "directory_group": r.directory_group.strip(), "note": r.note.strip()} for r in body.rules]
+            audit(conn, ws, user, "workspace.directory_rules_saved", ws, {"rules": wanted})
+            try:
+                DIR.save_rules(conn, settings.oidc_issuer, ws, wanted, lambda w, action, detail: audit(conn, w, user, action, detail["user"], detail))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return {"ok": True, "people": len(DIR.members(conn, ws))}
 
     @router.put("/workspaces/{ws}/members/{uid}/limit")
     def limit_member(ws: str, uid: str, body: MemberLimitBody, user: dict = Depends(current_user)) -> dict:
@@ -479,10 +592,48 @@ def build_router(rt: Runtime) -> APIRouter:
         """Its members keep the limit they have."""
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
+            if used := DIR.used_by(conn, ws, gid):
+                raise HTTPException(409, f"The directory group {used} puts people in this group. Change that rule first")
             name = GP.delete(conn, ws, gid)
             if name is None:
                 raise HTTPException(404, "That group does not exist")
             audit(conn, ws, user, "workspace.group_deleted", gid, {"name": name})
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/labels")
+    def security_labels(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user, "owner")
+            return labels.listed(conn, ws)
+
+    @router.put("/workspaces/{ws}/labels")
+    def save_label(ws: str, body: LabelBody, user: dict = Depends(current_user)) -> dict:
+        """Say what a security label covers and who holds it. Everyone else below owner stops seeing those values."""
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            try:
+                lid = labels.save(conn, ws, body.id, body.name.strip(), body.kinds,
+                                  [(p.object_type_id, p.property) for p in body.properties], body.people)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            if body.kinds:
+                labels.look(conn, ws)
+            for tid, prop in sorted(labels.covered(conn, ws)[lid]):
+                no_title(conn, tid, prop)
+            audit(conn, ws, user, "workspace.label_saved", lid, body.model_dump(exclude={"id"}))
+        return {"id": lid}
+
+    @router.delete("/workspaces/{ws}/labels/{lid}")
+    def delete_label(ws: str, lid: str, user: dict = Depends(current_user)) -> dict:
+        """Everyone sees again what only this label covered."""
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "owner")
+            name = labels.delete(conn, ws, lid)
+            if name is None:
+                raise HTTPException(404, "That label does not exist")
+            audit(conn, ws, user, "workspace.label_deleted", lid, {"name": name})
         return {"ok": True}
 
     @router.get("/workspaces/{ws}/ontology/types/{tid}/values")
@@ -508,6 +659,7 @@ def build_router(rt: Runtime) -> APIRouter:
                     raise HTTPException(404, str(exc)) from exc
                 except ValueError as exc:
                     raise HTTPException(422, str(exc)) from exc
+            DIR.by_hand(conn, ws, uid)
             audit(conn, ws, user, "workspace.member_set", uid, {"role": body.role, "group": body.group_id})
         return {"ok": True}
 
@@ -517,7 +669,11 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             if uid == user["id"]:
                 raise HTTPException(422, "Owners cannot remove themselves")
+            if uid in DIR.members(conn, ws):
+                raise HTTPException(409, "A rule for a directory group lets them in, and would do so again. Change the rule, "
+                                         "or take them out of that group in the company directory")
             conn.execute(T.memberships.delete().where(T.memberships.c.workspace_id == ws, T.memberships.c.user_id == uid))
+            labels.leave(conn, ws, uid)
             audit(conn, ws, user, "workspace.member_removed", uid)
         return {"ok": True}
 
@@ -829,10 +985,14 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/files/{fid}/download")
     def download(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            role = ws_guard(conn, ws, user)
+            view = View.load(conn, ws, role, user["id"])
             f = _file(conn, ws, fid)
-            # Until a file is read, nobody knows whether it holds a hidden column.
-            if view and (f.status not in ("COMPLETED", "NEEDS_REVIEW") or view.columns.keys() & set(conn.execute(
+            # Until a file is read, nobody knows whether it holds a hidden column, or content that a label covers.
+            unread = f.status not in ("COMPLETED", "NEEDS_REVIEW")
+            if unread and role != "owner" and labels.finds_content(conn, ws):
+                raise HTTPException(403, HIDDEN)
+            if view and (unread or view.columns.keys() & set(conn.execute(
                     sa.select(T.datasets.c.id).where(T.datasets.c.file_id == fid)).scalars())):
                 raise HTTPException(403, HIDDEN)
             if not f.sha256 or f.duplicate_of:
@@ -931,7 +1091,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/datasets")
     def list_datasets(ws: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             rows = conn.execute(sa.select(T.datasets.c.id, T.datasets.c.name, T.datasets.c.kind, T.datasets.c.row_count,
                                           T.datasets.c.columns, T.datasets.c.quality, T.datasets.c.schema_version,
                                           T.datasets.c.updated_at, T.datasets.c.file_id, T.datasets.c.object_type_id,
@@ -952,7 +1112,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/datasets/{did}")
     def get_dataset(ws: str, did: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             d = _dataset(conn, ws, did)
             maps = conn.execute(sa.select(T.mappings, T.object_types.c.name.label("object_type")).select_from(
                 T.mappings.outerjoin(T.object_types, T.object_types.c.id == T.mappings.c.object_type_id))
@@ -972,7 +1132,7 @@ def build_router(rt: Runtime) -> APIRouter:
                      direction: Literal["asc", "desc"] = "asc", filter_column: str = Query("", max_length=200),
                      filter_value: str = Query("", max_length=200), user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             d = _dataset(conn, ws, did)
             rows = conn.execute(sa.select(T.records.c.id, T.records.c.row_number, T.records.c.location, T.records.c.data,
                                           T.records.c.normalized, T.records.c.object_id)
@@ -997,7 +1157,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/datasets/{did}/export.csv")
     def export_dataset(ws: str, did: str, user: dict = Depends(current_user)) -> Response:
         with engine.begin() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             d = _dataset(conn, ws, did)
             rows = conn.execute(sa.select(T.records.c.data).where(T.records.c.dataset_id == did)
                                 .order_by(T.records.c.row_number)).scalars().all()
@@ -1031,13 +1191,15 @@ def build_router(rt: Runtime) -> APIRouter:
             limits: dict[str, dict[str, str]] = {}
             for v in conn.execute(sa.select(T.property_visibility).where(T.property_visibility.c.workspace_id == ws)):
                 limits.setdefault(v.object_type_id, {})[v.property] = v.visible_to
+            labelled = labels.on_properties(conn, ws)
             interfaces = list_interfaces(conn, ws)
             calculated = formulas.listed(conn, ws)
             sizes = link_limits.summary(conn, ws)
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
         return {"object_types": [{**t, "object_count": counts.get(t["id"], 0), "properties": [
-                    {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer")} for p in t["properties"]],
+                    {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer"),
+                     "labels": labelled.get((t["id"], p["name"]), [])} for p in t["properties"]],
                                   "formulas": calculated.get(t["id"], [])}
                                  for t in types],
                 "interfaces": interfaces,
@@ -1184,7 +1346,7 @@ def build_router(rt: Runtime) -> APIRouter:
         """``type_id`` may also name an interface. Each object then carries ``shared``, its values under the interface's names."""
         with engine.connect() as conn:
             role = ws_guard(conn, ws, user)
-            view, seen_rows = View.load(conn, ws, role), Rows.load(conn, ws, user["id"], role)
+            view, seen_rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
             shape = interface_target(conn, ws, type_id) if type_id and type_id.startswith("if_") else None
             base, order = sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.status == "active"), []
             if type_id:
@@ -1211,7 +1373,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def get_object(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
             role = ws_guard(conn, ws, user)
-            view = View.load(conn, ws, role)
+            view = View.load(conn, ws, role, user["id"])
             d = G.object_detail(conn, ws, oid, view, Rows.load(conn, ws, user["id"], role))
             if d is None:
                 raise HTTPException(404, "Object not found")
@@ -1231,7 +1393,7 @@ def build_router(rt: Runtime) -> APIRouter:
             rows = Rows.load(conn, ws, user["id"], role)
             if rows.limited and known:  # it may have been merged with an object they cannot see
                 raise HTTPException(403, row_limits.CLOSED)
-            d = V.timeline(conn, ws, oid, on and on.isoformat(), View.load(conn, ws, role), known, rows)
+            d = V.timeline(conn, ws, oid, on and on.isoformat(), View.load(conn, ws, role, user["id"]), known, rows)
         if d is None:
             raise HTTPException(404, "Object not found")
         return d
@@ -1239,7 +1401,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/objects/{oid}/lineage")
     def object_lineage(ws: str, oid: str, property: str | None = None, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            d = G.lineage(conn, ws, oid, property, View.load(conn, ws, ws_guard(conn, ws, user)))
+            d = G.lineage(conn, ws, oid, property, View.load(conn, ws, ws_guard(conn, ws, user), user["id"]))
         if not d:
             raise HTTPException(404, "Object not found")
         return d
@@ -1247,7 +1409,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/objects/{oid}/properties")
     def edit_property(ws: str, oid: str, body: PropertyEdit, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user, "editor"))
+            view = View.load(conn, ws, ws_guard(conn, ws, user, "editor"), user["id"])
             if view and view.hides(conn.execute(sa.select(T.objects.c.object_type_id).where(
                     T.objects.c.id == oid, T.objects.c.workspace_id == ws)).scalar(), body.property):
                 raise HTTPException(403, HIDDEN)
@@ -1365,7 +1527,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/reviews")
     def reviews(ws: str, status: str = "open", user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == ws)
             if status != "all":
                 q = q.where(T.review_tasks.c.status == status)
@@ -1390,7 +1552,7 @@ def build_router(rt: Runtime) -> APIRouter:
             r = conn.execute(sa.select(T.review_tasks).where(T.review_tasks.c.id == rid, T.review_tasks.c.workspace_id == ws)).mappings().first()
             if r is None:
                 raise HTTPException(404, "Review task not found")
-            if not View.load(conn, ws, role).allows_task(conn, r):
+            if not View.load(conn, ws, role, user["id"]).allows_task(conn, r):
                 raise HTTPException(403, HIDDEN)
             if r["status"] != "open":
                 raise HTTPException(409, "This task is already resolved")
@@ -1444,7 +1606,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def search(ws: str, q: str = Query(min_length=1, max_length=200), user: dict = Depends(current_user)) -> dict:
         words = S.terms(q)
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             types = G._type_map(conn, ws)
             objs = S.find(conn, ws, q, view, 50)
             dss = S.named(conn, T.datasets, T.datasets.c.name, q, 20, T.datasets.c.workspace_id == ws)
@@ -1463,7 +1625,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/ask")
     def ask(ws: str, body: AskBody, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             wsrow = conn.execute(sa.select(T.workspaces.c.settings).where(T.workspaces.c.id == ws)).scalar() or {}
             return ask_question(conn, ws, body.question, settings, allow_external=bool(wsrow.get("external_ai")) and body.use_ai,
                                 view=view)
@@ -1497,7 +1659,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/audit")
     def audit_log(ws: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user))
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             rows = conn.execute(sa.select(T.audit_events, T.users.c.email).select_from(
                 T.audit_events.outerjoin(T.users, T.users.c.id == T.audit_events.c.actor_id))
                 .where(T.audit_events.c.workspace_id == ws).order_by(T.audit_events.c.id.desc()).limit(300)).mappings().all()

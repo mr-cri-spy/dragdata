@@ -100,7 +100,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                      user: dict = Depends(current_user)) -> dict:
         with rt.engine.connect() as conn:
             role = require_role(conn, ws, user, "viewer")
-            return {"role": role, "items": AX.list_action_types(conn, ws, View.load(conn, ws, role), object_type_id)}
+            return {"role": role, "items": AX.list_action_types(conn, ws, View.load(conn, ws, role, user["id"]), object_type_id)}
 
     @router.put("/workspaces/{ws}/action-types")
     def save(ws: str, body: AX.ActionDefinition, user: dict = Depends(current_user)) -> dict:
@@ -127,7 +127,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             role = require_role(conn, ws, user, "editor")
             run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user,
-                            role=role, view=View.load(conn, ws, role), note=body.note, idempotency_key=body.idempotency_key,
+                            role=role, view=View.load(conn, ws, role, user["id"]), note=body.note, idempotency_key=body.idempotency_key,
                             expected=body.linked)
             if not run["repeated"]:
                 audit(conn, ws, user, f"action_run.{run['status']}", run["id"], {"action": name, "object_id": body.object_id})
@@ -138,21 +138,21 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                given: list[str] = Query(default=[], max_length=20), user: dict = Depends(current_user)) -> dict:
         """The linked records that running the action on this object would change now. ``given`` names the optional inputs filled in."""
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return {"items": AX.linked_records(conn, ws, name, object_id, view, given)}
 
     @router.get("/workspaces/{ws}/action-runs")
     def runs(ws: str, object_id: str | None = Query(default=None, max_length=40),
              user: dict = Depends(current_user)) -> dict:
         with rt.engine.connect() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return {"items": jsonable(AX.list_runs(conn, ws, view, object_id))}
 
     @router.post("/workspaces/{ws}/action-runs/{rid}/undo")
     def undo(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
             role = require_role(conn, ws, user, "editor")
-            view = View.load(conn, ws, role)
+            view = View.load(conn, ws, role, user["id"])
             run = AX.undo_run(conn, ws, rid, user, role)
             if not view.allows_effects(conn, run):
                 raise HTTPException(403, HIDDEN)  # and the undo is rolled back
@@ -164,7 +164,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def measures(ws: str, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
             role = require_role(conn, ws, user, "viewer")
-            view, rows = View.load(conn, ws, role), Rows.load(conn, ws, user["id"], role)
+            view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
             return {"items": jsonable(M.for_member(conn, ws, user["id"], view, rows) if rows.limited else M.list_measures(conn, ws, view))}
 
     # ---------------------------------------------------------------- interfaces
@@ -207,12 +207,12 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         except ValidationError as exc:
             raise HTTPException(422, "The filters cannot be read") from exc
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return jsonable(DB.show(conn, ws, board, view, chosen, on))
 
     def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict) -> dict:
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "editor"))
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
             board = DB.save(conn, ws, board, body, view, user)
             audit(conn, ws, user, "dashboard.saved", board, {"name": body.name})
         return {"id": board}
@@ -237,12 +237,12 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def try_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user)) -> dict:
         """What a formula gives on a few objects. Nothing is saved."""
         with change() as conn:
-            return jsonable(FX.preview(conn, ws, tid, body, View.load(conn, ws, require_role(conn, ws, user, "editor"))))
+            return jsonable(FX.preview(conn, ws, tid, body, View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])))
 
     @router.put("/workspaces/{ws}/ontology/types/{tid}/formulas")
     def save_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "editor"))
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
             FX.save(conn, ws, tid, body, view, user)
             audit(conn, ws, user, "formula.saved", tid, {"name": body.name})
         return {"ok": True}
@@ -258,14 +258,14 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/measures/suggestions")
     def suggestions(ws: str, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return {"items": jsonable(M.suggest(conn, ws, view))}
 
     @router.get("/workspaces/{ws}/measures/{name}")
     def measure(ws: str, name: str, on: date | None = None, user: dict = Depends(current_user)) -> dict:
         """One measure with up to 200 of the objects behind its value, now or at the end of the day ``on``."""
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             found = M.list_measures(conn, ws, view, name, sample=200, day=on)
             if not found:
                 raise HTTPException(404, "Metric or rule not found")
@@ -275,7 +275,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def measure_history(ws: str, name: str, days: int = Query(30, ge=2, le=730), user: dict = Depends(current_user)) -> dict:
         """How the value moved, worked out from what was known at the end of each day."""
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"))
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             found = M.history(conn, ws, name, view, days)
             if found is None:
                 raise HTTPException(404, "Metric or rule not found")
@@ -284,7 +284,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.put("/workspaces/{ws}/measures")
     def save_measure(ws: str, body: M.MeasureDefinition, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "editor"))
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
             mid = M.save(conn, ws, body, user, view)
             audit(conn, ws, user, f"{body.kind}.saved", mid, {"name": body.name})
         return {"id": mid}

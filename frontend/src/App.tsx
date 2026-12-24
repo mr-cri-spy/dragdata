@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom";
-import { ApiError, get, onUnauthorized, request, type User } from "./api";
+import { get, onUnauthorized, request, type User } from "./api";
 import { LimitedArea } from "./components/limited";
 import { Shell } from "./components/Shell";
 import { Loading, ToastProvider } from "./components/ui";
@@ -56,6 +56,7 @@ const W = (el: ReactNode) => <WorkspaceArea>{el}</WorkspaceArea>;
 export function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [signupEnabled, setSignupEnabled] = useState(false);
+  const [directory, setDirectory] = useState<string | null>(null);
 
   const check = useCallback(() => {
     request<{ user: User; signup_enabled: boolean }>("GET", "/auth/me", undefined, { quiet401: true })
@@ -63,14 +64,13 @@ export function App() {
         setUser(r.user);
         setSignupEnabled(r.signup_enabled);
       })
-      .catch((e) => {
-        setUser(null);
-        if (!(e instanceof ApiError) || e.status === 401) {
-          get<{ signup_enabled: boolean }>("/auth/config").then((c) => setSignupEnabled(c.signup_enabled)).catch(() => {});
-        }
-      });
+      .catch(() => setUser(null));
   }, []);
   useEffect(check, [check]);
+  // Also for someone who is signed in, since signing out leads to the form without loading the page again.
+  useEffect(() => {
+    get<{ signup_enabled: boolean; directory: string | null }>("/auth/config").then((c) => { setSignupEnabled(c.signup_enabled); setDirectory(c.directory); }).catch(() => {});
+  }, []);
   useEffect(() => onUnauthorized(() => setUser(null)), []);
 
   if (user === undefined) return <Loading rows={3} label="Checking your session" />;
@@ -79,7 +79,7 @@ export function App() {
       <BrowserRouter basename="/app">
         {user === null ? (
           <Routes>
-            <Route path="*" element={<Login signupEnabled={signupEnabled} onAuthed={setUser} />} />
+            <Route path="*" element={<Login signupEnabled={signupEnabled} directory={directory} onAuthed={setUser} />} />
           </Routes>
         ) : (
           <SessionProvider user={user} onLogout={() => setUser(null)}>

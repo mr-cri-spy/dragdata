@@ -18,7 +18,7 @@ const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and ow
 
 export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
-  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role }[]; version: number; object_count: number; formulas: Formula[];
+  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[] }[]; version: number; object_count: number; formulas: Formula[];
 }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
 interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; formula_functions: FormulaFunction[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
@@ -73,7 +73,7 @@ function TypeCard({ t, functions, ws, canEdit, isOwner, onChanged }: { t: Object
                 <tr key={p.name}>
                   <td>
                     <span className="nowrap">{p.name}{canEdit && !["system", "domain_pack", "cashflow_domain_pack"].includes(t.origin) && <button className="btn sm ghost icon" aria-label={`Rename ${p.name}`} title="Rename" onClick={() => setProperty(p.name)}><Pencil size={12} /></button>}</span>
-                    {!!p.semantic?.length && <> <Badge tone="prov">{p.semantic}</Badge></>}
+                    {!!p.semantic?.length && <> <Badge tone="prov">{([] as string[]).concat(p.semantic).map((x) => x.replace("holds:", "")).join(", ")}</Badge></>}
                     {!!p.was?.length && <div className="xs muted">was {p.was[p.was.length - 1].name}</div>}
                   </td>
                   <td className="mono xs muted">{p.type}</td>
@@ -85,13 +85,14 @@ function TypeCard({ t, functions, ws, canEdit, isOwner, onChanged }: { t: Object
                         {(Object.keys(SEES) as Role[]).map((r) => <option key={r} value={r}>{SEES[r]}</option>)}
                       </select>
                     ) : <span className="xs muted">{SEES[p.visible_to]}</span>}
+                    {p.labels.map((l) => <span key={l} title="Only owners and people who hold this label see it"> <Badge tone="warn">{l}</Badge></span>)}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-        {t.properties.some((p) => p.visible_to !== "viewer") && (
+        {t.properties.some((p) => p.visible_to !== "viewer" || p.labels.length > 0) && (
           <p className="xs muted">Agents, AI services and webhooks never receive a limited property. Text inside uploaded documents is not covered.</p>
         )}
         <Formulas type={t} functions={functions} canEdit={canEdit && t.status !== "rejected"} onChanged={onChanged} />

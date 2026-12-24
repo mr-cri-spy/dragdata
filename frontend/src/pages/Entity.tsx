@@ -114,7 +114,7 @@ export function EntityPage() {
             {tab === "properties" && (
               <div className="panel">
                 {o.hidden_properties.length > 0 && (
-                  <p className="small muted" style={{ padding: "10px 14px 0" }}>Hidden from your role: {o.hidden_properties.join(", ")}. A workspace owner can change this.</p>
+                  <p className="small muted" style={{ padding: "10px 14px 0" }}>Hidden from you: {o.hidden_properties.join(", ")}. A workspace owner can change this.</p>
                 )}
                 {propNames.length === 0 ? <Empty title="No properties" /> : propNames.map((p) => {
                   const srcs = d.property_sources[p] ?? [];

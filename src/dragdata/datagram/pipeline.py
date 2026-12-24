@@ -31,6 +31,7 @@ from .duplicates import Matcher
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
 from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings, table_concept
 from .storage import ObjectStore
+from .visibility import View
 
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "NEEDS_REVIEW", "PARTIALLY_COMPLETED"}
 ACTIVE_STATES = ("QUEUED", "EXTRACTING", "PROFILING", "SCHEMA_DISCOVERY", "MAPPING",
@@ -146,7 +147,7 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
         _record_ontology_change(conn, ws, {"op": "rename_type", "type": row["name"], "to": type_name})
     if key_property and not row["key_property"]:
         values["key_property"] = key_property
-    if title_property and not row["title_property"]:
+    if title_property and not row["title_property"] and not View.load(conn, ws).hides(tid, title_property):
         values["title_property"] = title_property
     if added:
         values["version"] = row["version"] + 1
@@ -329,6 +330,22 @@ def _resolve_owner_object(conn: Connection, ws: str, owner_id: str) -> str:
     return current
 
 
+def _holds(had: dict, now: dict) -> list[str]:
+    """What a property was seen to hold before and the newest table does not show."""
+    return sorted(k for k in {*(had.get("semantic") or ())} - {*(now.get("semantic") or ())} if k.startswith("holds:"))
+
+
+def _note_content(conn: Connection, type_id: str, read: list[dict]) -> None:
+    """Keep on each property what any table showed that it holds, so a security label covers it from now on."""
+    t = T.object_types.c
+    held = conn.execute(sa.select(t.properties).where(t.id == type_id)).scalar_one()
+    names = current_names(held)
+    now = {names.get(p["name"], p["name"]): p for p in read}
+    after = [{**p, "semantic": [*(p.get("semantic") or ()), *more]} if (more := _holds(now.get(p["name"], {}), p)) else p for p in held]
+    if after != held:
+        conn.execute(T.object_types.update().where(t.id == type_id).values(updated_at=T.now(), properties=after))
+
+
 _WIDER = {("integer", "decimal"), ("date", "datetime")}
 _TYPED = {"integer", "decimal", "date", "datetime", "boolean"}
 
@@ -355,7 +372,7 @@ def _better_kinds(conn: Connection, ws: str, type_id: str, read: list[dict]) -> 
                 typed.discard(name)
     if wider | typed:
         conn.execute(T.object_types.update().where(ot.id == type_id).values(updated_at=T.now(), properties=jsonable([
-            {**p, "type": kinds[p["name"]], "semantic": now[p["name"]].get("semantic", [])}
+            {**p, "type": kinds[p["name"]], "semantic": [*now[p["name"]].get("semantic", []), *_holds(p, now[p["name"]])]}
             if p["name"] in wider | typed else p for p in held])))
         _record_ontology_change(conn, ws, {"op": "change_property_types", "type": type_name,
                                            "properties": sorted(wider | typed)})
@@ -376,22 +393,26 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
         title_property=property_name(plan.title_column) if plan.title_column else None, properties=props,
         origin="discovered", description=f"Discovered from {table.name}")
     _better_kinds(conn, ws, type_id, props)
+    _note_content(conn, type_id, props)
     conn.execute(T.datasets.update().where(T.datasets.c.id == dataset_id).values(object_type_id=type_id))
 
     link_targets: dict[str, tuple[str, str]] = {}
     for m in plan.mappings:
         if m.kind == "link":
-            tprops = [{"name": property_name(m.column), "type": "text", "sources": [m.column]}]
+            tprops = [{"name": property_name(m.column), "type": "text", "sources": [m.column],
+                       "semantic": [k for k in kind_profiles[m.column].get("semantic", []) if k.startswith("holds:")]}]
             tgt = ensure_object_type(conn, ws, m.concept, key_property=property_name(m.column), title_property=None,
                                      properties=tprops, origin="referenced",
                                      description=f"Referenced by {m.column} in {table.name}")
+            _note_content(conn, tgt, tprops)
             lt = ensure_link_type(conn, ws, type_id, tgt, m.column, f"{pascal(plan.concept)} → {pascal(m.concept)}",
                                   m.rationale)
             link_targets[m.concept] = (tgt, lt)
         elif m.kind == "linked_property":
-            ensure_object_type(conn, ws, m.concept, key_property=None, title_property=plan.linked_titles.get(m.concept),
-                               properties=[{"name": m.property_name, "type": kinds.get(m.column, "text"),
-                                            "sources": [m.column]}], origin="referenced")
+            told = [{"name": m.property_name, "type": kinds.get(m.column, "text"), "sources": [m.column],
+                     "semantic": kind_profiles[m.column].get("semantic", [])}]
+            _note_content(conn, ensure_object_type(conn, ws, m.concept, key_property=None, properties=told, origin="referenced",
+                                                   title_property=plan.linked_titles.get(m.concept)), told)
 
     # A column whose property was renamed feeds the property under its new name.
     named = {tid: current_names(props) for tid, props in conn.execute(sa.select(
@@ -451,6 +472,8 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
         w.preload(type_id_for(ws, concept), keys)
 
     title_col = plan.title_column
+    if title_col and View.load(conn, ws).hides(type_id, property_name(title_col)):
+        title_col = None  # everyone sees a title, so the key is the name
     missing_keys = 0
     for idx, (row, loc) in enumerate(zip(table.rows, table.locations), start=1):
         if idx - 1 in same:

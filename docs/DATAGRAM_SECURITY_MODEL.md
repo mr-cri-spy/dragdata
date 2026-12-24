@@ -9,6 +9,7 @@ certification. The gaps are listed in `DATAGRAM_PRODUCTION_GAPS.md`.
 - A login returns a random 256-bit token in the `dg_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on staging). The database stores only the token's **SHA-256 digest**, and sessions expire after 12 hours. Logging out deletes the session row (tested).
 - Failed logins are throttled per email and per client: 8 failures in 10 minutes gives HTTP 429 (tested).
 - Self sign-up is **off** by default (`DATAGRAM_ALLOW_SIGNUP=false`). Accounts come from the bootstrap administrator or `POST /api/dg/admin/users`.
+- People can sign in with a [company account](DATAGRAM_COMPANY_SIGN_IN.md) (OpenID Connect with PKCE). An account made that way has no password here and is known by the directory's id, never by its email. An account that already had a password and is then connected keeps it, unless `DATAGRAM_OIDC_ONLY=true` leaves passwords to administrators. That setting also closes self sign-up.
 
 ## Request integrity
 
