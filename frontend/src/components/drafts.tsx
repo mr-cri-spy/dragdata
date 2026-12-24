@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { GitBranch, Trash2 } from "lucide-react";
 import { ApiError, DRAFTED, del, draftOf, get, post, setDraft } from "../api";
 import { show } from "../format";
+import { QuestionsEffect, type Questions } from "./checked";
 import { Async, Field, Modal, useAction, useApi } from "./ui";
 
 export type Part = [string, string, string];
 interface Change { id: string; title: string; rows: Part[] }
 interface Draft { id: string; name: string; status: "draft" | "open"; mine: boolean; by_email: string; waits: boolean; changes: Change[]; problem: string | null; problem_at: string | null }
-export interface Effect { problem: string | null; measures: { title: string; before: string | null; after: string | null; groups_differ: boolean }[]; examples: { title: string; before: unknown; after: unknown }[]; notes: string[] }
+export interface Effect { problem: string | null; measures: { title: string; before: string | null; after: string | null; groups_differ: boolean }[]; examples: { title: string; before: unknown; after: unknown }[]; notes: string[]; questions: Questions | null }
 
 const count = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
 
@@ -32,6 +33,7 @@ export function EffectView({ effect, after }: { effect: Effect; after: string })
           <tbody>{effect.measures.map((m, i) => <tr key={i}><td>{m.title}</td><td className="muted">{m.before ?? "Does not exist yet"}</td><td style={{ fontWeight: 500 }}>{m.after ?? "Deleted"}{m.groups_differ && " (its groups change)"}</td></tr>)}</tbody></table></div>}
         {effect.examples.length > 0 && <div className="table-wrap"><table className="data"><thead><tr><th>For example</th><th>Now</th><th>{after}</th></tr></thead>
           <tbody>{effect.examples.map((e, i) => <tr key={i}><td>{e.title}</td><td className="muted">{show(e.before)}</td><td style={{ fontWeight: 500 }}>{show(e.after)}</td></tr>)}</tbody></table></div>}
+        {effect.questions && <QuestionsEffect found={effect.questions} after={after} />}
         {effect.notes.map((n, i) => <p key={i} className="small">{n}</p>)}
       </>}
     </div>

@@ -27,6 +27,8 @@ from . import link_limits
 from . import measures as M
 from .actions import ActionError
 from .auth import ROLES, membership, require_role
+from .checked import Around
+from .config import Settings
 from .impact import Busy, taken_back
 from .pipeline import _record_ontology_change, jsonable, recompute_objects
 from .renames import RenameError, only_feeder, rename_property, why_not
@@ -361,7 +363,7 @@ def decide(conn: Connection, ws: str, task: Any, approve: bool, user: dict, role
 
 
 # --------------------------------------------------------------------------- what it would change
-def effect(engine: Engine, ws: str, user: dict, rid: str) -> dict:
+def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) -> dict:
     """The change made and taken back, with every metric and rule that differs, as this reader may see them."""
     with answering(), taken_back(engine) as conn:
         role = require_role(conn, ws, user, "editor")
@@ -377,16 +379,18 @@ def effect(engine: Engine, ws: str, user: dict, rid: str) -> dict:
         def tried() -> dict:
             return {k: _examples(conn, ws, k[0], _formula_now(conn, ws, k[0], f), user, role) for k, f in formulas.items()}
         before, was = _values(conn, ws, user, role), tried()
+        around = Around(conn, ws, settings) if role == "owner" else None
         try:
             done = make_all(conn, ws, task)
         except (ActionError, RenameError, LookupError) as exc:
-            return {"problem": str(exc), "measures": [], "examples": [], "notes": []}
+            return {"problem": str(exc), "measures": [], "examples": [], "notes": [], "questions": None}
         after = _values(conn, ws, user, role)
         measures = [{"title": (after.get(k) or before[k])[0], "before": before[k][1] if k in before else None,
                      "after": after[k][1] if k in after else None, "groups_differ": k in before and k in after and before[k][1] == after[k][1]}
                     for k in {**before, **after} if (before.get(k) or (0, 0, 0))[1:] != (after.get(k) or (0, 0, 0))[1:]]
         examples = [{"title": f"{k[1]} of {title}" if len(formulas) > 1 else title, "before": was[k].get(oid, (None, None))[1], "after": v}
                     for k, now in tried().items() for oid, (title, v) in now.items()]
+        questions = around.result() if around else None
         notes = []
         for x, did in zip(steps(task), done, strict=True):
             if did.get("objects"):
@@ -395,7 +399,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str) -> dict:
                 notes.append(f"Also updated: {', '.join(did['updated'])}.")
             if x["op"] == "limit_link" and (n := link_limits.summary(conn, ws).get(x["at"], {}).get("over_limit")):
                 notes.append(f"{n:,} {'record already has' if n == 1 else 'records already have'} more links than that.")
-    return jsonable({"problem": None, "measures": measures, "examples": examples, "notes": notes})
+    return jsonable({"problem": None, "measures": measures, "examples": examples, "notes": notes, "questions": questions})
 
 
 def _values(conn: Connection, ws: str, user: dict, role: str) -> dict[str, tuple[str, str, Any]]:

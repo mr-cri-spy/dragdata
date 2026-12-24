@@ -450,7 +450,8 @@ class _History:
         formula = formula or _formula(conn, ws, d, view)
         self.of = formula.of
         try:
-            read = t.calculated.linked_of({*d.properties(), *also}) if t.calculated else {}
+            made = t.calculated
+            read = made.linked_of({*d.properties(), *also, *(n for n in made.ready if CURRENCY.fullmatch(n))}) if made else {}  # as _matching
             self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {x.way.link_type_id for s in read.values() for x in s.reach()}
                              | (self.of.link_type_ids if self.of else set()))
         except TooMuchHistory as exc:

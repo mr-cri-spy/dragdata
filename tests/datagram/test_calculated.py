@@ -556,3 +556,17 @@ def test_an_automatic_request_is_kept_from_those_who_cannot_see_a_linked_input(l
     assert task["id"] in [r["id"] for r in links.get("reviews", editor)["items"]]
     links.call("PUT", f"ontology/types/{links.inv['id']}/visibility", {"property": "paid", "visible_to": "owner"})
     assert task["id"] in [r["id"] for r in links.get("reviews")["items"]] and task["id"] not in [r["id"] for r in links.get("reviews", editor)["items"]]
+
+
+def test_a_currency_worked_out_from_linked_records_is_the_same_on_a_past_day(links):
+    _over(links, "year(today())")
+    _over(links, "count(Invoice)", "currency")  # any value will do: 2 for one customer and 1 for another
+    _cmetric(links)
+    ago = T.now() - timedelta(days=3)
+    with links.dg.rt.engine.begin() as conn:
+        for t in (T.objects, T.links):
+            conn.execute(t.update().values(created_at=ago, updated_at=ago))
+        conn.execute(T.object_versions.update().values(created_at=ago))
+        conn.execute(T.object_described.update().values(since=ago))
+    for day in ("", f"?on={(T.now() - timedelta(days=1)).date()}"):
+        assert "mixes amounts in 1, 2" in (links.get(f"measures/all_owed{day}")["result"]["warning"] or ""), day
