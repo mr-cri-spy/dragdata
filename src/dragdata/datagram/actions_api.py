@@ -19,6 +19,7 @@ from . import db as T
 from . import formulas as FX
 from . import interfaces as I
 from . import measures as M
+from . import proposals as P
 from . import source_reading as R
 from . import sources as S
 from . import webhooks as W
@@ -187,19 +188,11 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     @router.put("/workspaces/{ws}/ontology/interfaces")
     def save_interface(ws: str, body: I.InterfaceDefinition, user: dict = Depends(current_user)) -> dict:
-        with change() as conn:
-            require_role(conn, ws, user, "editor")
-            iid = I.save(conn, ws, body, user)
-            audit(conn, ws, user, "interface.saved", iid, {"name": body.name})
-        return {"id": iid}
+        return P.ask(rt.engine, ws, user, "save_interface", body)
 
     @router.delete("/workspaces/{ws}/ontology/interfaces/{name}")
     def delete_interface(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
-        with change() as conn:
-            require_role(conn, ws, user, "editor")
-            I.delete(conn, ws, name, user)
-            audit(conn, ws, user, "interface.deleted", name, {})
-        return {"ok": True}
+        return P.ask(rt.engine, ws, user, "delete_interface", P.Named(name=name))
 
     # ---------------------------------------------------------------- dashboards
     @router.get("/workspaces/{ws}/dashboards")
@@ -253,19 +246,11 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     @router.put("/workspaces/{ws}/ontology/types/{tid}/formulas")
     def save_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user)) -> dict:
-        with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
-            FX.save(conn, ws, tid, body, view, user)
-            audit(conn, ws, user, "formula.saved", tid, {"name": body.name})
-        return {"ok": True}
+        return P.ask(rt.engine, ws, user, "save_formula", body, tid)
 
     @router.delete("/workspaces/{ws}/ontology/types/{tid}/formulas/{name}")
     def delete_formula(ws: str, tid: str, name: str, user: dict = Depends(current_user)) -> dict:
-        with change() as conn:
-            require_role(conn, ws, user, "editor")
-            FX.delete(conn, ws, tid, name, user)
-            audit(conn, ws, user, "formula.deleted", tid, {"name": name})
-        return {"ok": True}
+        return P.ask(rt.engine, ws, user, "delete_formula", P.Named(name=name), tid)
 
     @router.get("/workspaces/{ws}/measures/suggestions")
     def suggestions(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -295,23 +280,11 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     @router.put("/workspaces/{ws}/measures")
     def save_measure(ws: str, body: M.MeasureDefinition, user: dict = Depends(current_user)) -> dict:
-        with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
-            mid = M.save(conn, ws, body, user, view)
-            audit(conn, ws, user, f"{body.kind}.saved", mid, {"name": body.name})
-        return {"id": mid}
+        return P.ask(rt.engine, ws, user, "save_measure", body)
 
     @router.delete("/workspaces/{ws}/measures/{name}")
     def delete_measure(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
-        with change() as conn:
-            require_role(conn, ws, user, "editor")
-            if users := M.used_by(conn, ws, name):
-                raise HTTPException(409, f"{users[0]} uses this metric. Change or delete that one first")
-            if not conn.execute(T.measures.delete().where(T.measures.c.workspace_id == ws,
-                                                          T.measures.c.name == name)).rowcount:
-                raise HTTPException(404, "Metric or rule not found")
-            audit(conn, ws, user, "measure.deleted", name, {})
-        return {"ok": True}
+        return P.ask(rt.engine, ws, user, "delete_measure", P.Named(name=name))
 
     # ---------------------------------------------------------------- automatic requests (owners only)
     @router.get("/workspaces/{ws}/automations")

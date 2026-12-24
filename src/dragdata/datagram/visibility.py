@@ -130,7 +130,7 @@ class View:
         return not touched & gone
 
     def allows_task(self, conn: Connection, task: Any) -> bool:
-        if not self:
+        if not self or task.get("kind") == "definition":  # definitions are open to every member, and hold no values of theirs
             return True
         p = task["payload"] or {}
         o = T.objects.c
@@ -288,7 +288,7 @@ CLEARED = {
     # These apply the View.
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
                                  "/datasets/{did}/export.csv", "/records/{rid}/origins",
-                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/reviews", "/search", "/audit",
+                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/reviews", "/reviews/{rid}/effect", "/search", "/audit",
                                  "/action-runs", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history", "/dashboards", "/dashboards/{board}")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",

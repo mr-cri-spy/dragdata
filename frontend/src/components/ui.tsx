@@ -226,7 +226,9 @@ export function useAction() {
       setBusy(true);
       try {
         const r = await fn();
-        if (ok) toast(ok);
+        // In some workspaces an editor's change to a definition waits for an owner.
+        if ((r as { proposed?: boolean } | undefined)?.proposed) toast("Sent to an owner to approve. You find it in the review queue.");
+        else if (ok) toast(ok);
         return r;
       } catch (e) {
         toast((e as Error).message || "Action failed", true);

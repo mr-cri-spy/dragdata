@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Check, X } from "lucide-react";
-import { post, type NodeView } from "../api";
+import { get, post, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, SourceChip, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { ApproveCard } from "../components/actions";
@@ -9,7 +9,7 @@ import { show, when } from "../format";
 import { useOnEvents, useSession } from "../state";
 
 interface Review {
-  id: string; kind: "duplicate" | "conflict" | "extraction" | "agent_proposal" | "action_run"; status: string; title: string; created_at: string;
+  id: string; kind: "duplicate" | "conflict" | "extraction" | "agent_proposal" | "action_run" | "definition"; status: string; title: string; created_at: string;
   payload: Record<string, unknown>; resolution?: Record<string, unknown> | null;
   objects?: (NodeView & { properties: Record<string, unknown> })[];
 }
@@ -122,12 +122,48 @@ function Extraction({ r, ws, canEdit, onDone }: { r: Review; ws: string; canEdit
   );
 }
 
+interface Effect { problem: string | null; measures: { title: string; before: string | null; after: string | null; groups_differ: boolean }[]; examples: { title: string; before: unknown; after: unknown }[]; notes: string[] }
+
+/** A change to a definition that an editor asked for. An owner decides, and the person who asked can take it back. */
+function Definition({ r, ws, role, me, onDone }: { r: Review; ws: string; role: string; me: string; onDone: () => void }) {
+  const p = r.payload as { rows: [string, string, string][]; by: string; by_email: string };
+  const [effect, setEffect] = useState<Effect | null>(null);
+  const { run, busy } = useAction();
+  const open = r.status === "open", owner = role === "owner";
+  const decide = (decision: "approve" | "reject", ok: string) => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision }), ok).then((x) => { if (x) onDone(); });
+  return (
+    <div className="stack" data-testid="definition-card">
+      <p className="small">{p.by === me ? "You ask" : `${p.by_email} asks`} for this change to a definition.</p>
+      {p.rows.length > 0 && <div className="table-wrap"><table className="data"><thead><tr><th>Part</th><th>Now</th><th>After approval</th></tr></thead>
+        <tbody>{p.rows.map(([k, a, b]) => <tr key={k}><td>{k}</td><td className="muted">{a || "–"}</td><td style={{ fontWeight: 500 }}>{b || "–"}</td></tr>)}</tbody></table></div>}
+      {effect && <div className="stack tight" data-testid="effect" aria-live="polite">
+        {effect.problem ? <p className="small" style={{ color: "var(--warn)" }}>{effect.problem}</p> : <>
+          {effect.measures.length === 0 && <p className="small">No metric or rule that you can see gets another value.</p>}
+          {effect.measures.length > 0 && <div className="table-wrap"><table className="data"><thead><tr><th>Metric or rule</th><th>Value now</th><th>After approval</th></tr></thead>
+            <tbody>{effect.measures.map((m, i) => <tr key={i}><td>{m.title}</td><td className="muted">{m.before ?? "Does not exist yet"}</td><td style={{ fontWeight: 500 }}>{m.after ?? "Deleted"}{m.groups_differ && " (its groups change)"}</td></tr>)}</tbody></table></div>}
+          {effect.examples.length > 0 && <div className="table-wrap"><table className="data"><thead><tr><th>For example</th><th>Now</th><th>After approval</th></tr></thead>
+            <tbody>{effect.examples.map((e, i) => <tr key={i}><td>{e.title}</td><td className="muted">{show(e.before)}</td><td style={{ fontWeight: 500 }}>{show(e.after)}</td></tr>)}</tbody></table></div>}
+          {effect.notes.map((n) => <p key={n} className="small">{n}</p>)}
+        </>}
+      </div>}
+      {open && role !== "viewer" && (
+        <div className="row wrap">
+          <button className="btn" disabled={busy} onClick={() => void run(() => get<Effect>(`/workspaces/${ws}/reviews/${r.id}/effect`)).then((x) => { if (x) setEffect(x); })}>See what would change</button>
+          {owner && <button className="btn primary" disabled={busy} onClick={() => decide("approve", "Approved and changed")}><Check size={14} /> Approve and change</button>}
+          {(owner || p.by === me) && <button className="btn" disabled={busy} onClick={() => decide("reject", owner ? "Rejected" : "Taken back")}><X size={14} /> {owner ? "Reject" : "Take back"}</button>}
+          {!owner && <span className="small muted">An owner decides.</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Reviews() {
   const { ws = "" } = useParams();
-  const { workspaces } = useSession();
-  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const { workspaces, user } = useSession();
+  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer", canEdit = role !== "viewer";
   const [status, setStatus] = useState<"open" | "all">("open");
-  const [kind, setKind] = useState<"all" | "duplicate" | "conflict" | "extraction" | "approval">("all");
+  const [kind, setKind] = useState<"all" | "duplicate" | "conflict" | "extraction" | "approval" | "definition">("all");
   const state = useApi<{ items: Review[] }>(`/workspaces/${ws}/reviews?status=${status}`, [ws, status]);
   useOnEvents(state.reload, 1500);
 
@@ -136,7 +172,7 @@ export function Reviews() {
       <PageHead title="Review queue" sub="Decisions DataGram will not make on its own: requested changes, possible duplicates, conflicting values and files that need a person to check." />
       <div className="row between wrap" style={{ marginBottom: 4 }}>
         <Tabs label="Review kind" value={kind} onChange={setKind} tabs={[
-          { id: "all", label: "All" }, { id: "approval", label: "Approvals" }, { id: "duplicate", label: "Duplicates" }, { id: "conflict", label: "Conflicts" }, { id: "extraction", label: "Extraction issues" },
+          { id: "all", label: "All" }, { id: "approval", label: "Approvals" }, { id: "definition", label: "Definitions" }, { id: "duplicate", label: "Duplicates" }, { id: "conflict", label: "Conflicts" }, { id: "extraction", label: "Extraction issues" },
         ]} />
         <div className="seg" role="group" aria-label="Status">
           <button aria-pressed={status === "open"} onClick={() => setStatus("open")}>Open</button>
@@ -163,6 +199,7 @@ export function Reviews() {
                     {r.kind === "conflict" && <Conflict r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
                     {r.kind === "extraction" && <Extraction r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
                     {(r.kind === "agent_proposal" || r.kind === "action_run") && <ApproveCard r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
+                    {r.kind === "definition" && <Definition r={r} ws={ws} role={role} me={user.id} onDone={state.reload} />}
                     {r.status !== "open" && r.resolution && <p className="xs faint" style={{ marginTop: 8 }}>Resolution: {JSON.stringify(r.resolution)}</p>}
                   </div>
                 </section>
