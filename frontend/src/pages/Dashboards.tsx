@@ -91,8 +91,10 @@ function leadsOf(types: ObjectType[], links: LinkType[], id: string): Lead[] {
 
 /** Up to `n` columns that say something: those most of these objects have a value in, and up to two formulas. */
 async function columnsOf(ws: string, t: Choices["types"][number], n: number): Promise<string[]> {
-  const { items } = await get<{ items: { title: string; properties: Record<string, unknown> }[] }>(`/workspaces/${ws}/objects?type_id=${t.id}&include_stubs=false&size=50`);
-  const formulas = t.formulas.slice(0, 2), has = (p: string) => items.filter((o) => o.properties[p] != null && o.properties[p] !== "").length;
+  const { items } = await get<{ items: { id: string; title: string; properties: Record<string, unknown> }[] }>(`/workspaces/${ws}/objects?type_id=${t.id}&include_stubs=false&size=50`);
+  // A formula is worked out on the object itself, where one that is hidden from this person is left out.
+  const some = t.formulas.length ? await Promise.all(items.slice(0, 3).map((o) => get<{ calculated: { name: string; value?: unknown }[] }>(`/workspaces/${ws}/objects/${o.id}`))) : [];
+  const formulas = t.formulas.filter((f) => some.some((o) => o.calculated.some((c) => c.name === f && c.value != null))).slice(0, 2), has = (p: string) => items.filter((o) => o.properties[p] != null && o.properties[p] !== "").length;
   const said = t.properties.map((p) => p.name).filter((p) => !t.formulas.includes(p) && has(p) > 0 && items.some((o) => String(o.properties[p] ?? "") !== o.title));
   const most = [...said].sort((a, b) => has(b) - has(a)).slice(0, n - formulas.length);
   return [...said.filter((p) => most.includes(p)), ...formulas];
@@ -185,7 +187,7 @@ function Editor({ ws, start, from, onSaved, onClose }: { ws: string; start: Draf
         <div className="panel"><div className="panel-body stack tight">
           <strong>Start with a small application</strong>
           <p className="small muted">Choose a type. You get a list to choose from, and a page about the chosen one with what is linked to it. You can change all of it before you save.</p>
-          <div className="row wrap">{from.types.filter((t) => t.count > 0 && t.leads.length > 0).slice(0, 12).map((t) => <button key={t.id} className="btn sm" disabled={busy} onClick={() => void run(async () => { const a = await application(ws, t, from); setD((now) => ({ ...now, ...a, name: now.name || a.name })); setPage(0); })}>{t.name}</button>)}</div>
+          <div className="row wrap">{from.types.filter((t) => t.count > 0 && t.leads.length > 0).slice(0, 12).map((t) => <button key={t.id} className="btn sm" disabled={busy} onClick={() => void run(async () => { const a = await application(ws, t, from); setD((now) => (now.tiles.length || now.pages.length ? now : { ...now, ...a, name: now.name || a.name })); setPage(0); })}>{t.name}</button>)}</div>
         </div></div>
       )}
       <div className="row wrap" role="group" aria-label="Pages">
