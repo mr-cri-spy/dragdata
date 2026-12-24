@@ -8,7 +8,7 @@ export type Kind = "text" | "number" | "date" | "yesno";
 /** An input as it is filled in on the page: always text, and empty when it is still open. */
 export interface Filled { type: Kind; value: string }
 export type Inputs = Record<string, Filled>;
-type Scalar = string | number | boolean;
+export type Scalar = string | number | boolean;
 export interface SavedQuery { id: string; name: string; description: string; query: string; inputs: { name: string; type: Kind; default: Scalar | null }[]; by: string | null; at: string; problem: string | null }
 
 const KINDS: [Kind, string][] = [["text", "Text"], ["number", "Number"], ["date", "Day"], ["yesno", "Yes or no"]];
@@ -19,8 +19,8 @@ export function inputsOf(query: string): string[] {
   return [...new Set(found)];
 }
 
-const typed = ({ type, value }: Filled): Scalar => type === "number" ? Number(value) : type === "yesno" ? value === "yes" : value;
-const isOpen = (f: Filled | undefined) => !f || f.value === "" || (f.type === "number" && !Number.isFinite(Number(f.value)));
+export const typed = ({ type, value }: Filled): Scalar => type === "number" ? Number(value) : type === "yesno" ? value === "yes" : value;
+export const isOpen = (f: Filled | undefined) => !f || f.value === "" || (f.type === "number" && !Number.isFinite(Number(f.value)));
 
 /** What is sent: a value for each input of the query, or null while one is still open. */
 export function sent(query: string, inputs: Inputs): Record<string, Scalar> | null {
@@ -40,19 +40,20 @@ export function fromHash(hash: string): { query: string; inputs: Inputs } {
   } catch { return { query: "", inputs: {} }; }
 }
 
-export function InputFields({ names, inputs, onChange }: { names: string[]; inputs: Inputs; onChange: (i: Inputs) => void }) {
+/** `saved`: the inputs of a saved query, whose kinds are known. One that is left empty keeps the value that the query starts with. */
+export function InputFields({ names, inputs, saved, onChange }: { names: string[]; inputs: Inputs; saved?: SavedQuery["inputs"]; onChange: (i: Inputs) => void }) {
   return (
     <div className="sql-inputs" role="group" aria-label="Inputs">{names.map((n) => {
       const f = inputs[n] ?? { type: "text", value: "" };
       const set = (part: Partial<Filled>) => onChange({ ...inputs, [n]: { ...f, ...part } });
-      const id = `sql-input-${n}`;
+      const id = `sql-input-${n}`, first = saved?.find((i) => i.name === n)?.default ?? null;
       return (
         <div key={n}>
-          <label className="small mono" htmlFor={id}>:{n}</label>
+          <label className="small mono" htmlFor={id}>:{n}{first !== null && <span className="muted"> (otherwise {first === true ? "yes" : first === false ? "no" : String(first)})</span>}</label>
           {f.type === "yesno"
             ? <select id={id} className="input" value={f.value} onChange={(e) => set({ value: e.target.value })}><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option></select>
             : <input id={id} className="input" type={f.type === "date" ? "date" : "text"} inputMode={f.type === "number" ? "decimal" : undefined} maxLength={1000} autoComplete="off" aria-invalid={f.value !== "" && isOpen(f)} value={f.value} onChange={(e) => set({ value: e.target.value })} />}
-          <select className="input" aria-label={`Kind of ${n}`} value={f.type} onChange={(e) => set({ type: e.target.value as Kind, value: "" })}>{KINDS.map(([k, title]) => <option key={k} value={k}>{title}</option>)}</select>
+          {!saved && <select className="input" aria-label={`Kind of ${n}`} value={f.type} onChange={(e) => set({ type: e.target.value as Kind, value: "" })}>{KINDS.map(([k, title]) => <option key={k} value={k}>{title}</option>)}</select>}
         </div>);
     })}</div>
   );

@@ -36,6 +36,7 @@ choose whether it is text, a number, a day, or yes or no. This is the idea of Fo
 
 An editor can save a query with a name, a sentence about what it answers, and values to start with. Then:
 
+- a [dashboard](DATAGRAM_DASHBOARDS.md) shows its answer in a tile, where one input can take the record that someone chose;
 - the team opens it under **Saved** on the SQL page, fills in the inputs and runs it;
 - an AI agent finds it in what `datagram_sql` returns without a query, and runs it with `saved` and `inputs`;
 - another program runs it with `POST /api/dg/workspaces/{ws}/sql/saved/{id}/run` and `{"inputs": {"city": "Pune"}}`.
@@ -73,7 +74,7 @@ how many queries need a person, and lists them as no longer working. The same ha
 
 ## What it does not do
 
-- A saved query cannot be used in an action, a rule or a dashboard yet. Foundry's Ontology SQL functions can.
+- A saved query cannot be used in an action or a rule yet. Foundry's Ontology SQL functions can.
 - Saving a query cannot be part of a [draft](DATAGRAM_DRAFTS.md), and earlier versions of it are not kept.
 - It reads the objects as they are now, not on a past day.
 - It loads what a query reads for each run, which suits thousands of objects and not millions.

@@ -169,3 +169,10 @@ def test_two_people_save_the_same_name(w):  # noqa: F811
     with ThreadPoolExecutor(4) as pool:
         assert sorted(pool.map(one, range(4))) == [200, 409, 409, 409]
     assert Q.MAX_ROWS and _rows(w, "SELECT 1") == [[1]] and _ask(w, "SELECT 2")["rows"] == [[2]]
+
+
+def test_a_running_total_can_be_saved(w):  # noqa: F811
+    made = w.call("PUT", "sql/saved", {"name": "Running", "query": "SELECT sum(amount) OVER (ORDER BY invoiceId) / :by FROM Invoice", "inputs": [{"name": "by", "type": "number", "default": 1}]})
+    first = w.call("POST", f"sql/saved/{made['id']}/run", {"inputs": {"by": 2}})
+    whole = w.call("POST", f"sql/saved/{made['id']}/run", {"inputs": {}})
+    assert first["columns"] == ["sum(amount) OVER (ORDER BY invoiceId) / :by"] and first["rows"][0][0] * 2 == whole["rows"][0][0]

@@ -234,6 +234,8 @@ class _Inputs(dict):
 class Sandbox:
     """An empty SQLite database with a reader's tables, in which a query can be prepared but finds nothing."""
 
+    seconds: float | None = None  # for reading and for running, instead of the usual limits: for a query that others wait for
+
     def __init__(self, known: list[Table]):
         self.known = {t.name: t for t in known}
         self._open()
@@ -312,7 +314,7 @@ class Sandbox:
 
     # ------------------------------------------------------------------ running it
     def _run(self, query: str, inputs: dict[str, Scalar]) -> sqlite3.Cursor:
-        until = time.monotonic() + SECONDS
+        until = time.monotonic() + (self.seconds or SECONDS)
         self.db.set_progress_handler(lambda: time.monotonic() > until, 5_000)
         try:
             return self.db.execute(query, inputs)
@@ -322,7 +324,7 @@ class Sandbox:
     def _why(self, exc: Exception) -> str:
         text = str(exc)
         if "interrupted" in text:
-            return f"This took longer than {SECONDS:.0f} seconds and was stopped. Check that every joined table has its ON"
+            return f"This took longer than {self.seconds or SECONDS:.0f} seconds and was stopped. Check that every joined table has its ON"
         if "user-defined aggregate" in text or "user-defined function" in text:
             return "sum and avg need numbers, and this column has text"
         if "too big" in text:
@@ -347,15 +349,17 @@ class Sandbox:
 class Question(Sandbox):
     """A query with everything it reads. Making it needs the workspace's database, ``answer`` does not."""
 
-    def __init__(self, conn: Connection, ws: str, query: str, view: View, inputs: dict[str, Scalar] | None = None):
+    def __init__(self, conn: Connection, ws: str, query: str, view: View, inputs: dict[str, Scalar] | None = None, seconds: float | None = None):
+        self.seconds = seconds
         self.query, self.inputs = query, _Inputs(inputs or {})
+        self.name = ""  # of a saved one
         super().__init__(tables(conn, ws, view))
         self.notes: list[str] = []
         try:
             reads, asks = self.reads(query)
             if left := [n for n in asks if n not in self.inputs]:
                 raise ActionError(f"Give a value for {', '.join(':' + n for n in left)}")
-            self.until = time.monotonic() + READ_SECONDS
+            self.until = time.monotonic() + (seconds or READ_SECONDS)
             with self._no_longer(conn):
                 self._small_enough(conn, ws, reads)
             for name, columns in reads.items():
@@ -431,12 +435,12 @@ class Question(Sandbox):
         except sa.exc.OperationalError as exc:
             if getattr(exc.orig, "sqlstate", None) != "57014":  # stopped
                 raise
-            raise ActionError(TOO_LONG.format(READ_SECONDS)) from exc
+            raise ActionError(TOO_LONG.format(self.seconds or READ_SECONDS)) from exc
 
     def _in_time(self, rows: Iterator[Any]) -> Iterator[Any]:
         for i, r in enumerate(rows):
             if i % 500 == 0 and time.monotonic() > self.until:
-                raise ActionError(TOO_LONG.format(READ_SECONDS))
+                raise ActionError(TOO_LONG.format(self.seconds or READ_SECONDS))
             yield r
 
     def _convert(self, t: Table, c: Column, rows: list[list], i: int) -> str:

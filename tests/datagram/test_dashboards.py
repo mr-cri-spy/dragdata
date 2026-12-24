@@ -269,3 +269,49 @@ def test_a_list_follows_a_record_two_links_away(w, dg):
     for wrong, why in (({**listed, "link": None}, "in between"), ({**listed, "then": link[pay, w.inv]}, "no links that lead"),
                        ({**listed, "link": link[w.inv, cust]}, "no links that lead")):
         assert why in json.dumps(_make(w, *_app(w)[:2], wrong, pages=pages, status=422, name="Other")["detail"])
+
+
+def _saved(w, name, query, **inputs):
+    return w.call("PUT", "sql/saved", {"name": name, "query": query, "inputs": [{"name": n, "type": k} for n, k in inputs.items()]})["id"]
+
+
+OF = ("SELECT i.invoiceId, i.balance FROM Invoice i JOIN Invoice_to_Customer l ON l.from_id = i._id "
+      "WHERE l.to_id = :customer AND i.amount >= :least ORDER BY 1")
+
+
+def test_a_saved_query_follows_the_chosen_record(w):
+    cust, q = w.types["Customer"]["id"], _saved(w, "Of one customer", OF, customer="text", least="number")
+    some = {"kind": "list", "object_type_id": cust}
+    tile = {"kind": "query", "query": q, "follows": cust, "takes": "customer", "inputs": {"least": 150}}
+    did = _make(w, some, tile, {"kind": "query", "query": _saved(w, "How many", "SELECT count(*) FROM Invoice")}, filters=["city"])["id"]
+    lst, waits, many = _show(w, did)["tiles"]
+    assert waits["waits_for"] == "Customer" and (many["asked"], many["answer"]["rows"]) == ("How many", [[4]])
+    asha = next(o["id"] for o in lst["objects"] if o["title"] == "Asha")
+    d = _show(w, did, [{"property": "city", "value": "Pune"}], of=json.dumps({cust: asha}))["tiles"]
+    assert d[1]["answer"]["rows"] == [["I2", 0]] and d[1]["not_filtered_by"] == ["city"]
+    assert "not on a past day" in _show(w, did, on="2020-01-01")["tiles"][2]["problem"]
+    w.call("DELETE", f"sql/saved/{q}")
+    d = _show(w, did, of=json.dumps({cust: asha}))["tiles"]
+    assert "not there any more" in d[1]["problem"] and d[2]["answer"]["rows"] == [[4]]
+
+
+def test_query_tiles_that_cannot_work_are_refused(w):
+    cust, q = w.types["Customer"]["id"], _saved(w, "Of one customer", OF, customer="text", least="number")
+    some, tile = {"kind": "list", "object_type_id": cust}, {"kind": "query", "query": q, "follows": cust, "takes": "customer", "inputs": {"least": 1}}
+    for bad in ({**tile, "query": "sq_no"}, {**tile, "inputs": {}}, {**tile, "inputs": {"least": "x"}}, {**tile, "inputs": {"least": 1, "other": 1}}, {**tile, "takes": "least"},
+                {**tile, "takes": None}, {**tile, "follows": None}, {**tile, "query": None}, {**tile, "measure": "due"}, {**NUMBER, "query": q}):
+        _make(w, some, bad, status=404 if bad["query"] == "sq_no" else 422)
+    _make(w, tile, status=422)  # nothing to choose from
+    one = {"kind": "query", "query": _saved(w, "One", "SELECT 1")}
+    _make(w, *[one] * 5, status=422)
+    _make(w, *[one] * 4)
+
+
+def test_a_query_tile_tells_nothing_hidden(w):
+    v = w.member("v@example.com", "viewer")
+    did = _make(w, {"kind": "query", "query": _saved(w, "Paid", "SELECT sum(paid) FROM Invoice")}, {"kind": "query", "query": _saved(w, "All", "SELECT * FROM Invoice")})["id"]
+    assert _show(w, did, client=v)["tiles"][0]["answer"]["rows"] == [[240]]
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "paid", "visible_to": "editor"})
+    a, b = _show(w, did, client=v)["tiles"]
+    assert "may not see" in a["problem"] and "answer" not in a and not {"paid", "balance"} & set(b["answer"]["columns"])
+    assert _show(w, did)["tiles"][0]["answer"]["rows"] == [[240]]

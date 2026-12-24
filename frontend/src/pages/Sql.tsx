@@ -9,13 +9,22 @@ import { num, saveCsv, show } from "../format";
 import { useSession } from "../state";
 
 interface Table { name: string; write: string; kind: "type" | "interface" | "link"; from?: string; to?: string; columns: { name: string; write: string; type: string | null; formula?: boolean }[] }
-interface Answer { columns: string[]; rows: unknown[][]; more: boolean; notes: string[] }
+export interface Answer { columns: string[]; rows: unknown[][]; more: boolean; notes: string[] }
 
 const KINDS = [["type", "Objects"], ["interface", "Interfaces"], ["link", "Links"]] as const;
 const isObject = (v: unknown): v is string => typeof v === "string" && /^obj_[0-9a-f]+$/.test(v);
 
 /** Every digit that came back. A very small number would be shown as 0 otherwise. */
 const exact = (v: number) => (v !== 0 && Math.abs(v) < 1e-5 ? String(v) : v.toLocaleString(undefined, { maximumFractionDigits: 20 }));
+
+export function AnswerTable({ ws, answer }: { ws: string; answer: Answer }) {
+  return (
+    <div className="table-wrap"><table className="data" data-testid="answer">
+      <thead><tr>{answer.columns.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
+      <tbody>{answer.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{isObject(v) ? <Link to={`/w/${ws}/objects/${v}`}>Open</Link> : typeof v === "number" ? exact(v) : show(v)}</td>)}</tr>)}</tbody>
+    </table></div>
+  );
+}
 
 /** A first query to change: over the links if there are any, since joining is what the other pages cannot do. */
 function example(tables: Table[]) {
@@ -104,10 +113,7 @@ export function Sql() {
             {answer && <section className="panel" aria-label="Answer">
               <div className="panel-head"><h2>{answer.more ? `The first ${num(answer.rows.length)} rows` : `${num(answer.rows.length)} ${answer.rows.length === 1 ? "row" : "rows"}`}</h2></div>
               {answer.notes.length > 0 && <div className="panel-body stack tight">{answer.notes.map((n) => <p key={n} className="small">{n}.</p>)}</div>}
-              {answer.rows.length > 0 && <div className="table-wrap"><table className="data" data-testid="answer">
-                <thead><tr>{answer.columns.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
-                <tbody>{answer.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{isObject(v) ? <Link to={`/w/${ws}/objects/${v}`}>Open</Link> : typeof v === "number" ? exact(v) : show(v)}</td>)}</tr>)}</tbody>
-              </table></div>}
+              {answer.rows.length > 0 && <AnswerTable ws={ws} answer={answer} />}
             </section>}
           </div>
           <aside className="panel" aria-label="Tables"><div className="panel-head"><h2>Tables</h2></div><div className="panel-body stack tight">

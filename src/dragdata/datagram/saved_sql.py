@@ -116,9 +116,12 @@ def found(conn: Connection, ws: str, view: View, qid: str, by: Literal["id", "na
     return have[0]
 
 
-def question(conn: Connection, ws: str, view: View, qid: str, given: dict[str, Scalar], by: Literal["id", "name"] = "id") -> Q.Question:
+def question(conn: Connection, ws: str, view: View, qid: str, given: dict[str, Scalar], by: Literal["id", "name"] = "id",
+             seconds: float | None = None) -> Q.Question:
     s = found(conn, ws, view, qid, by)
-    return Q.Question(conn, ws, s["query"], view, values([Input(**i) for i in s["inputs"]], given))
+    out = Q.Question(conn, ws, s["query"], view, values([Input(**i) for i in s["inputs"]], given), seconds)
+    out.name = s["name"]
+    return out
 
 
 # --------------------------------------------------------------------------- saving

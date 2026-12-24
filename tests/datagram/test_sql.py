@@ -99,6 +99,7 @@ def test_the_database_stops_too(w, monkeypatch):
     if engine.dialect.name != "postgresql":
         pytest.skip("SQLite has no such limit")
     q = Q.Question.__new__(Q.Question)
+    q.seconds = None
     with engine.connect() as conn:
         q.until = time.monotonic() + 0.2
         with pytest.raises(Q.ActionError, match="took longer"), q._no_longer(conn):

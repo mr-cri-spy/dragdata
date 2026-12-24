@@ -13,6 +13,7 @@ Everyone in the workspace can open it, except members who may see only some obje
 | Bars for each group | A metric that is split into groups. Choosing a bar's name filters the whole page by it |
 | A list of objects | What a rule found, what a metric used, or every object of a type or interface. Up to 8 columns and 50 rows, sorted by any property or formula, with an [action](DATAGRAM_ACTIONS.md) beside each row |
 | The record someone chose | Up to 8 properties of one object, with an action. It is empty until somebody chooses one |
+| The answer of a saved query | The rows of a [saved SQL query](DATAGRAM_SQL.md), or one large number when that is the whole answer. Its inputs can be filled in, and one of them can take the chosen record |
 | A note | Plain text |
 
 A dashboard holds up to 6 pages with 16 tiles each, and offers up to 5 filters. When a workspace has metrics and no
@@ -29,6 +30,7 @@ away: payments follow the chosen customer over their invoices.
 - Until something is chosen, the tiles say what to choose instead of showing a number for everybody.
 - The chosen record is in the address, so a link opens the same page about the same customer.
 - On a past day, the links and values are those that were known on that day.
+- A saved query follows it too: say which input gets the `_id` of the chosen record, as in `WHERE l.to_id = :customer`.
 - Only the open page is worked out, so many pages do not make one page slow.
 
 **Start with a small application** drafts this for a type: a list to choose from, and a page about the
@@ -51,11 +53,14 @@ cannot be filtered, none is, because a filtered sum less an unfiltered one is a 
 "As known at the end of" shows the page as it was on a past day. Filters and the day are in the
 address, so a link opens the same view, worked out for whoever opens it.
 
+A saved query is not narrowed by the filters, and says so. It has no answer for a past day. Each has 2 seconds to read the
+objects and 2 to run, and a page can have 4 of them.
+
 ## When something changes
 
 - Renaming a property updates the dashboards that use it.
 - The list of what uses a type or a property names dashboards too.
-- A deleted metric leaves a tile that says it is gone. The other tiles keep working.
+- A deleted metric or saved query leaves a tile that says it is gone. The other tiles keep working.
 - If two people edit at once, the second save is refused instead of undoing the first.
 
 ## API
