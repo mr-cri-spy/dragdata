@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, FileText, Inbox, X } from "lucide-react";
-import { ApiError, get } from "../api";
+import { ApiError, request } from "../api";
 import { typeColor } from "../format";
 
 // ------------------------------------------------------------------ data hook
@@ -12,7 +12,8 @@ export interface Loaded<T> {
   setData: (d: T) => void;
 }
 
-export function useApi<T>(path: string | null, deps: unknown[] = []): Loaded<T> {
+/** With `body`, a JSON text, the question is sent as a POST. */
+export function useApi<T>(path: string | null, deps: unknown[] = [], body?: string): Loaded<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(!!path);
@@ -25,7 +26,7 @@ export function useApi<T>(path: string | null, deps: unknown[] = []): Loaded<T> 
     const ctl = new AbortController();
     setLoading(true);
     setError(null);
-    get<T>(path, ctl.signal)
+    request<T>(body === undefined ? "GET" : "POST", path, body === undefined ? undefined : JSON.parse(body), { signal: ctl.signal })
       .then((d) => {
         setData(d);
         setLoading(false);
@@ -37,7 +38,7 @@ export function useApi<T>(path: string | null, deps: unknown[] = []): Loaded<T> 
       });
     return () => ctl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, tick, ...deps]);
+  }, [path, body, tick, ...deps]);
   const reload = useCallback(() => setTick((t) => t + 1), []);
   return { data, error, loading, reload, setData };
 }

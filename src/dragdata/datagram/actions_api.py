@@ -7,7 +7,7 @@ from datetime import date
 from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from . import actions as AX
@@ -16,6 +16,7 @@ from . import cashflow_feed as F
 from . import combine as X
 from . import dashboards as DB
 from . import db as T
+from . import explore as E
 from . import formulas as FX
 from . import interfaces as I
 from . import measures as M
@@ -236,6 +237,22 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "editor")
             audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board)})
         return {"ok": True}
+
+    # ---------------------------------------------------------------- explore
+    @router.post("/workspaces/{ws}/explore")
+    def explore(ws: str, body: E.Exploration, user: dict = Depends(current_user)) -> dict:
+        """The objects that the steps lead to, with charts of their values. It changes nothing."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            return jsonable(E.run(conn, ws, body, view))
+
+    @router.post("/workspaces/{ws}/explore/export.csv")
+    def export_explored(ws: str, body: E.Exploration, user: dict = Depends(current_user)) -> Response:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            text, rows = E.export(conn, ws, body, view)
+            audit(conn, ws, user, "objects.exported", body.steps[-1].object_type_id, {"rows": rows})
+        return Response(text, media_type="text/csv", headers={"content-disposition": 'attachment; filename="objects.csv"'})
 
     # ---------------------------------------------------------------- calculated properties
     @router.post("/workspaces/{ws}/ontology/types/{tid}/formulas/preview")

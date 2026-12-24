@@ -12,6 +12,7 @@ import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { num, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { MappingTable, type Mapping } from "./Datasets";
+import { exploreLink } from "./Explore";
 
 type Role = "viewer" | "editor" | "owner";
 const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and owners", owner: "Owners only" };
@@ -49,7 +50,7 @@ function TypeCard({ t, functions, ws, canEdit, isOwner, onChanged }: { t: Object
             </>
           )}
         </div>
-        <Link className="small nowrap" to={`/w/${ws}/graph?types=${t.id}`}>{num(t.object_count)} objects</Link>
+        <span className="row small nowrap"><Link to={exploreLink(ws, { steps: [{ object_type_id: t.id, conditions: [] }] })}>Explore</Link><Link to={`/w/${ws}/graph?types=${t.id}`}>{num(t.object_count)} objects</Link></span>
       </div>
       <div className="panel-body stack tight">
         {t.description && <p className="small muted">{t.description}</p>}
