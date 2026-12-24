@@ -1,22 +1,23 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { ListChecks, Pencil, Plus, Trash2 } from "lucide-react";
 import { del, post, put } from "../api";
 import { Async, Badge, Empty, Field, Modal, useAction, type Loaded } from "./ui";
 
 interface Check { question: string; says: string[]; finds: string[]; never: string[]; asked_as: "agent" | "owner" }
 export interface Kept extends Check { id: string; by: string; at: string }
-interface Tried { passed: boolean; answer: string; problems: string[] }
+interface Tried { of: string; passed: boolean; answer: string; problems: string[] }
 export interface Questions { of: number; tried: number; items: { question: string; asked_as: string; before: boolean; after: boolean; answer_before: string; answer: string; problems: string[] }[] }
 
 const lines = (t: string) => t.split("\n").map((x) => x.trim()).filter(Boolean);
 const asker = (who: string) => (who === "owner" ? "asked as an owner" : "asked as an agent");
+// An answer only counts for the question as it was when it was asked. Another owner may have changed it since.
+const content = (x: Check) => JSON.stringify([x.question, x.says, x.finds, x.never, x.asked_as]);
 const verdict = (ok: boolean) => <Badge tone={ok ? "ok" : "bad"}>{ok ? "Right" : "Wrong"}</Badge>;
 
 /** Questions with a known right answer, asked again whenever an owner wants to know. */
 export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Loaded<{ items: Kept[] }>; onNew: () => void }) {
   const at = `/workspaces/${ws}/checked-questions`;
   const [got, setGot] = useState<Record<string, Tried>>({});
-  const changed = useRef<Record<string, number>>({});  // how often each was changed, to drop an answer about the old one
   const [asking, setAsking] = useState<string | null>(null);
   const [edit, setEdit] = useState<Kept | null>(null);
   const [going, setGoing] = useState<string | null>(null);
@@ -26,10 +27,9 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
     setGot({});
     for (const x of items) {
       setAsking(x.id);
-      const before = changed.current[x.id];
       const r = await run(() => post<Tried>(`${at}/${x.id}/ask`));
       if (r === undefined) break;
-      if (changed.current[x.id] === before) setGot((g) => ({ ...g, [x.id]: r }));
+      setGot((g) => ({ ...g, [x.id]: { ...r, of: content(x) } }));
     }
     setAsking(null);
   };
@@ -43,11 +43,12 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
         </div>
       </div>
       <Async state={state}>{({ items }) => {
-        const done = items.filter((x) => got[x.id]), wrong = done.filter((x) => !got[x.id].passed);
+        const result = (x: Kept) => got[x.id]?.of === content(x) ? got[x.id] : undefined;
+        const done = items.filter(result), wrong = done.filter((x) => !result(x)!.passed);
         return !items.length ? <Empty title="No checked questions yet">Ask something above and keep it with its right answer. DataGram can then ask it again after a change, and tells you what a change to a definition would break before you approve it.</Empty> : <div className="panel-body stack">
           <p className="small" aria-live="polite">{done.length === items.length ? (wrong.length ? `${wrong.length} of ${items.length} are wrong.` : `All ${items.length} are right.`) : asking ? `${done.length} of ${items.length} asked.` : "Only owners see these. No AI model is called."}</p>
           <div className="table-wrap"><table className="data"><tbody>
-            {items.map((x) => { const r = got[x.id]; return (
+            {items.map((x) => { const r = result(x); return (
               <tr key={x.id}>
                 <td><div style={{ fontWeight: 500 }}>{x.question}</div><div className="xs faint">{asker(x.asked_as)}</div></td>
                 <td className="small">
@@ -63,7 +64,7 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
           </tbody></table></div>
         </div>;
       }}</Async>
-      {edit && <KeepQuestion ws={ws} start={edit} id={edit.id} onClose={() => setEdit(null)} onDone={() => { changed.current[edit.id] = (changed.current[edit.id] ?? 0) + 1; setGot((g) => { const { [edit.id]: _, ...rest } = g; return rest; }); setEdit(null); state.reload(); }} />}
+      {edit && <KeepQuestion ws={ws} start={edit} id={edit.id} onClose={() => setEdit(null)} onDone={() => { setEdit(null); state.reload(); }} />}
     </section>
   );
 }

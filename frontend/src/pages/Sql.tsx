@@ -5,7 +5,6 @@ import { post } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Empty, ErrorBox, useAction, useApi } from "../components/ui";
 import { num, saveCsv, show } from "../format";
-import { number } from "./Measures";
 
 interface Table { name: string; write: string; kind: "type" | "interface" | "link"; from?: string; to?: string; columns: { name: string; write: string; type: string | null; formula?: boolean }[] }
 interface Answer { columns: string[]; rows: unknown[][]; more: boolean; notes: string[] }
@@ -73,7 +72,7 @@ export function Sql() {
     <>
       <PageHead title="SQL" sub="Ask with a query over the objects and their links. It only reads, and you see only what you may see."
         actions={<><Link className="btn" to={`/w/${ws}/explore`}>Explore</Link>
-          <button className="btn" disabled={busy || !answer?.rows.length} onClick={() => run(async () => { saveCsv(await post<string>(`/workspaces/${ws}/sql/export.csv`, { query: asked }), "answer"); return true; })}><Download /> Export CSV</button></>} />
+          <button className="btn" disabled={busy || going || !answer?.rows.length} onClick={() => run(async () => { saveCsv(await post<string>(`/workspaces/${ws}/sql/export.csv`, { query: asked }), "answer"); return true; })}><Download /> Export CSV</button></>} />
       <Async state={tables}>{() => !items.length ? <div className="panel"><Empty title="Nothing to ask yet"><p>Upload files first.</p></Empty></div> : (
         <div className="sql-page">
           <div className="stack">
@@ -92,7 +91,7 @@ export function Sql() {
               {answer.notes.length > 0 && <div className="panel-body stack tight">{answer.notes.map((n) => <p key={n} className="small">{n}.</p>)}</div>}
               {answer.rows.length > 0 && <div className="table-wrap"><table className="data" data-testid="answer">
                 <thead><tr>{answer.columns.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
-                <tbody>{answer.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{isObject(v) ? <Link to={`/w/${ws}/objects/${v}`}>Open</Link> : typeof v === "number" ? number(v) : show(v)}</td>)}</tr>)}</tbody>
+                <tbody>{answer.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{isObject(v) ? <Link to={`/w/${ws}/objects/${v}`}>Open</Link> : typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 20 }) : show(v)}</td>)}</tr>)}</tbody>
               </table></div>}
             </section>}
           </div>

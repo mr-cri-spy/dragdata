@@ -7,7 +7,7 @@ property that is hidden from the reader is not there at all. Nothing but reading
 limited.
 
 SQLite does arithmetic on numbers with 15 digits, where 0.1 + 0.2 is not quite 0.3, and 1/2 is 0. Sums and averages are
-worked out exactly here, counts and numbers never divide as whole numbers, and results are rounded to those 15 digits.
+worked out exactly here (but not over a window), whole numbers divide like others, and results are rounded to those 15 digits.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Collection, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
 from typing import Any
@@ -32,17 +32,23 @@ from . import explore as E
 from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
+from . import linked as L
 from . import measures as M
 from .actions import WIDE, ActionError, _number, _Strict
 from .visibility import View
 
 MAX_QUERY, MAX_READ, SECONDS = 10_000, 200_000, 5.0
+READ_SECONDS = 10.0  # to fill the tables, before the query itself runs
 MAX_ROWS, MAX_CHARS = 1_000, 2_000_000  # of a result that is shown
 LONGEST = 200_000  # characters in one value while the query runs, so that no single step takes long
 DIGITS = 15
 # Quoted text and comments are passed over. A name in "double quotes" becomes one in `backquotes`: for a name that does
 # not exist SQLite would otherwise take "Phone" as the text Phone, and answer with that.
 _QUOTED = re.compile(r"""'(?:[^']|'')*'|--[^\n]*|/\*.*?(?:\*/|\Z)|`(?:[^`]|``)*`|\[[^\]]*\]|"((?:[^"]|"")*)\"""", re.S)
+# a / b becomes a * 1.0 / b, which means the same wherever it stands, as * and / are worked out from left to right.
+_REWRITTEN = re.compile(_QUOTED.pattern + "|/", re.S)
+# What is put into a query has a comment in it, to be found again in the name of a column that is called like its text.
+_DIVIDE, _OPEN, _CLOSE = "* 1.0 /*~*//", "/*~*/_checked(", "/*~*/)"
 _PLAIN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WORDS = frozenset("""ABORT ADD ALL ALTER ANALYZE AND AS ASC BETWEEN BY CASE CHECK COLLATE COLUMN COMMIT CONSTRAINT CREATE CROSS
     CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DEFAULT DELETE DESC DISTINCT DROP ELSE END ESCAPE EXCEPT EXISTS FILTER FOR FOREIGN
@@ -136,58 +142,60 @@ def listed(conn: Connection, ws: str, view: View) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- numbers
+# None of these is a window function in Python. SQLite asks for the value of a window that no row is in yet, and Python's sqlite3
+# then ends the whole process, which nothing here could catch.
 class _Sum:
-    """``sum`` and ``avg`` without the small errors of adding fractions, also over a window."""
+    """``sum`` and ``avg`` without the small errors of adding fractions."""
     mean = False
 
     def __init__(self) -> None:
         self.total, self.n = Decimal(0), 0
 
     def step(self, v: Any) -> None:
-        self._add(v, 1)
-
-    def inverse(self, v: Any) -> None:
-        self._add(v, -1)
-
-    def _add(self, v: Any, sign: int) -> None:
         if v is None:
             return
         n = _number(format(v, f".{DIGITS}g") if isinstance(v, float) else v)
         if n is None:
             raise ValueError
         with localcontext(WIDE):
-            self.total += sign * n
-        self.n += sign
+            self.total += n
+        self.n += 1
 
-    def value(self) -> float | None:
+    def finalize(self) -> float | None:
         if not self.n:
             return None
         with localcontext(WIDE):
             return float(self.total / self.n if self.mean else self.total)
-
-    finalize = value
 
 
 class _Avg(_Sum):
     mean = True
 
 
-class _Count:
-    """``count`` as a number that can be divided: 3 of 4 is 0.75 and not 0."""
+def _checked(v: Any) -> Any:
+    """A number for SQLite's own ``sum``, which would take a text as 0."""
+    if v is None or isinstance(v, (int, float)):
+        return v
+    n = _number(v)
+    if n is None:
+        raise ValueError
+    return float(n)
 
-    def __init__(self) -> None:
-        self.n = 0
 
-    def step(self, *v: Any) -> None:
-        self.n += not v or v[0] is not None
-
-    def inverse(self, *v: Any) -> None:
-        self.n -= not v or v[0] is not None
-
-    def value(self) -> float:
-        return float(self.n)
-
-    finalize = value
+def _with_checks(query: str) -> str:
+    """The query with ``_checked`` around what each ``sum`` and ``avg`` adds up."""
+    plain = _QUOTED.sub(lambda m: (" " if m[0][:2] in ("--", "/*") else "x") * len(m[0]), query)
+    put: list[tuple[int, str]] = []
+    for m in re.finditer(r"\b(?:sum|avg)\s*\(\s*(?:(?:distinct|all)\b)?", plain, re.I):
+        depth, end = 1, m.end()
+        while end < len(plain) and depth:
+            depth += {"(": 1, ")": -1}.get(plain[end], 0)
+            end += 1
+        if not depth:
+            put += [(m.end(), _OPEN), (end - 1, _CLOSE)]
+    for at, text in sorted(put, reverse=True):
+        query = query[:at] + text + query[at:]
+    return query
 
 
 def _shown(v: Any) -> Any:
@@ -206,23 +214,38 @@ class Question:
     """A query with everything it reads. Making it needs the workspace's database, ``answer`` does not."""
 
     def __init__(self, conn: Connection, ws: str, query: str, view: View):
-        self.query = _QUOTED.sub(lambda m: m[0] if m[1] is None else _quote(m[1].replace('""', '"')), query)
+        self.query = _REWRITTEN.sub(lambda m: _DIVIDE if m[0] == "/" else m[0] if m[1] is None else _quote(m[1].replace('""', '"')), query)
         self.notes: list[str] = []
         self.known = {t.name: t for t in tables(conn, ws, view)}
-        self.db = sqlite3.connect(":memory:", isolation_level=None)
+        self._open()
         try:
-            self.db.execute("PRAGMA temp_store = FILE")  # sorting much does not fill the memory
-            for t in self.known.values():
-                self._create(t, {c.name: _KINDS.get(c.kind, "TEXT") for c in t.columns})
-            for name, n, how in (("sum", 1, _Sum), ("avg", 1, _Avg), ("count", 0, _Count), ("count", 1, _Count)):
-                self.db.create_window_function(name, n, how)
-            reads = self._reads()
+            try:
+                reads = self._reads()
+            except ActionError as exc:
+                if "as a window function" not in str(exc):
+                    raise
+                self.close()
+                self._open(windows=True)
+                reads = self._reads()
             self._small_enough(conn, ws, reads)
+            self.until = time.monotonic() + READ_SECONDS
             for name, columns in reads.items():
                 self._fill(conn, ws, self.known[name], columns)
         except BaseException:
             self.close()
             raise
+
+    def _open(self, windows: bool = False) -> None:
+        self.db = sqlite3.connect(":memory:", isolation_level=None)
+        self.db.execute("PRAGMA temp_store = FILE")  # sorting much does not fill the memory
+        for t in self.known.values():
+            self._create(t, {c.name: _KINDS.get(c.kind, "TEXT") for c in t.columns})
+        if windows:
+            self.db.create_function("_checked", 1, _checked, deterministic=True)
+            self.query = _with_checks(self.query)
+        else:
+            self.db.create_aggregate("sum", 1, _Sum)
+            self.db.create_aggregate("avg", 1, _Avg)
 
     def __enter__(self) -> Question:
         return self
@@ -263,20 +286,31 @@ class Question:
         self.db.set_authorizer(allowed)
 
     # ------------------------------------------------------------------ filling the tables
-    def _small_enough(self, conn: Connection, ws: str, reads: Collection[str]) -> None:
-        o, k, n = T.objects.c, T.links.c, 0
-        for name in reads:
+    def _small_enough(self, conn: Connection, ws: str, reads: dict[str, set[str]]) -> None:
+        o, k = T.objects.c, T.links.c
+        links: Counter = Counter()
+        types: Counter = Counter()  # how often each is read
+        for name, columns in reads.items():
             t = self.known[name]
-            q = sa.select(sa.func.count()).where(k.workspace_id == ws, k.link_type_id == t.id, k.status == "active") if t.about is None else \
-                sa.select(sa.func.count()).where(o.workspace_id == ws, o.object_type_id.in_(t.about.type_ids), o.status == "active")
-            n += conn.execute(q).scalar() or 0
+            if t.about is None:
+                links[t.id] += 1
+                continue
+            types.update(t.about.type_ids)
+            if t.about.calculated:
+                for way in L.read_for(t.about.calculated, M.worked_out(t.about.calculated, columns)):
+                    links[way.link_type_id] += 1
+                    types[way.type_id] += 1
+        n = sum(times[ident] * found for times, q in (
+            (links, sa.select(k.link_type_id, sa.func.count()).where(k.workspace_id == ws, k.link_type_id.in_(links), k.status == "active").group_by(k.link_type_id)),
+            (types, sa.select(o.object_type_id, sa.func.count()).where(o.workspace_id == ws, o.object_type_id.in_(types), o.status == "active").group_by(o.object_type_id)))
+            for ident, found in conn.execute(q))
         if n > MAX_READ:
-            raise ActionError(f"This reads {n:,} objects and links, and at most {MAX_READ:,} can be read at once. Use a metric or the Explore page")
+            raise ActionError(f"This reads {n:,} objects and links, with those its formulas add up, and at most {MAX_READ:,} can be read at once. Use a metric or the Explore page")
 
     def _fill(self, conn: Connection, ws: str, t: Table, read: set[str]) -> None:
         wanted = [c for c in t.columns if c.name in read]
         if t.about is None:
-            rows = [list(r) for r in _pairs(conn, ws, t.id)]
+            rows = [list(r) for r in self._in_time(_pairs(conn, ws, t.id))]
             wanted = t.columns
         else:
             d = M.MeasureDefinition(kind="metric", name="asked", title="Asked", object_type_id=t.id)
@@ -284,7 +318,7 @@ class Question:
             left_out: Counter = Counter()
             rows = [[o.id if c.name == "_id" else o.title if c.name == "_title" else types[o.object_type_id]["name"] if c.prop is None
                      else props.get(c.prop) for c in wanted]
-                    for o, props in M._matching(conn, ws, d, t.about, left_out, also=[c.prop for c in wanted if c.formula and c.prop])]
+                    for o, props in self._in_time(M._matching(conn, ws, d, t.about, left_out, also=[c.prop for c in wanted if c.formula and c.prop]))]
             if n := left_out["referenced_only"]:
                 self.notes.append(f"{t.name} leaves out {n:,} that other records only refer to, so nothing is known about them")
         kinds = {c.name: _KINDS.get(c.kind, "TEXT") for c in t.columns}
@@ -300,6 +334,12 @@ class Question:
         self.db.executemany(f"INSERT INTO {_quote(t.name)} ({names}) VALUES ({', '.join('?' * len(wanted or t.columns[:1]))})",
                             rows if wanted else ([None] for _ in rows))
         self.db.execute("COMMIT")
+
+    def _in_time(self, rows: Iterator[Any]) -> Iterator[Any]:
+        for i, r in enumerate(rows):
+            if i % 500 == 0 and time.monotonic() > self.until:
+                raise ActionError(f"Reading the objects took longer than {READ_SECONDS:.0f} seconds and was stopped. Ask for fewer tables or formulas")
+            yield r
 
     def _convert(self, t: Table, c: Column, rows: list[list], i: int) -> str:
         """Make the values of one column ready, and say what kind of column it must be."""
@@ -325,7 +365,7 @@ class Question:
         self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, LONGEST)
         self._guard()
         cur = self._run(self.query)
-        columns = [d[0] for d in cur.description or []]
+        columns = [d[0].replace(_DIVIDE, "/").replace(_OPEN, "").replace(_CLOSE, "") for d in cur.description or []]
         for row in self._each(cur):
             size += sum(len(v) if isinstance(v, (str, bytes)) else 8 for v in row)
             if len(found) == rows or size > chars:

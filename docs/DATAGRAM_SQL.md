@@ -36,13 +36,13 @@ The query is kept in the address after the `#`, so a link can be shared. Whoever
   those. SQLite's own authorizer refuses everything but reading these tables.
 - **What is hidden is not there.** A property that a reader may not see is not a column for them, and neither is a formula
   that is worked out from it. An agent gets what everyone may see. A member who is limited to some objects has no SQL.
-- **It is limited**: 5 seconds, 200,000 objects and links read, 1,000 rows shown (100,000 in a CSV file), and 200,000
-  characters in one value.
+- **It is limited**: 200,000 objects and links read, with those that its formulas add up, 10 seconds to read them, 5 seconds
+  for the query itself, 1,000 rows shown (100,000 in a CSV file), and 200,000 characters in one value.
 
 ## What to know when writing one
 
 - The dialect is SQLite's. Text goes in `'single quotes'`, and a name that is also a word of SQL in double quotes: `"Order"`.
-- `sum` and `avg` are exact, and dividing counts gives a fraction. Other arithmetic keeps 15 digits. A column with longer
+- `sum` and `avg` are exact, and `1/2` is 0.5. Other arithmetic keeps 15 digits, also a running total (`sum(…) OVER (…)`). A column with longer
   numbers, such as account numbers, is kept as text so that no digit is lost, and the answer says so.
 - A number property with a value that is not a number is empty in that row, and the answer says how many there are.
 - Dates are text like `2026-12-24`, so they can be compared. `date('now')` is today in UTC.

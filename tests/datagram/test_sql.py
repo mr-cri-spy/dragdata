@@ -63,6 +63,32 @@ def test_a_share_is_not_cut_to_a_whole_number(w):
     assert _rows(w, "SELECT sum(x), avg(x) FROM (SELECT 0.1 AS x UNION ALL SELECT 0.2)") == [[0.3, 0.15]] and _rows(w, "SELECT 0.1 + 0.2") == [[0.3]]
 
 
+def test_a_window_that_no_row_is_in_yet(w):
+    # Python's sqlite3 ends the whole process here if sum, avg or count is a window function written in Python.
+    for f, empty in (("count(*)", 0), ("sum(amount)", None), ("avg(amount)", None), ("count(amount)", 0)):
+        assert _rows(w, f"SELECT {f} FILTER (WHERE amount > 150) OVER (ORDER BY invoiceId) FROM Invoice")[0] == [empty]
+        assert _rows(w, f"SELECT {f} OVER (ORDER BY invoiceId ROWS BETWEEN 3 PRECEDING AND 2 PRECEDING) FROM Invoice")[0] == [empty]
+        assert _rows(w, f"SELECT {f} OVER x FROM Invoice WINDOW x AS (ORDER BY invoiceId ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING)")[-1] == [empty]
+    d = _ask(w, "SELECT avg(sum(DISTINCT /* ) */ (amount))) OVER () / 2, ')' FROM Invoice")
+    assert d["columns"] == ["avg(sum(DISTINCT /* ) */ (amount))) OVER () / 2", "')'"] and d["rows"] == [[177.65, ")"]]
+    assert "sum and avg need numbers" in _no(w, "SELECT sum(status) OVER (ORDER BY invoiceId) FROM Invoice")
+
+
+def test_no_rows_and_division(w):
+    assert _rows(w, "SELECT count(*), count(amount), count(DISTINCT amount), sum(amount), avg(amount) FROM Invoice WHERE 0") == [[0, 0, 0, None, None]]
+    assert _rows(w, "SELECT 1/2, 12/3/2, 7%4/2, 2*3/4, 1/0, '1/2', 1 /* / */ /4 -- / 3") == [[0.5, 2, 1.5, 1.5, None, "1/2", 0.25]]
+
+
+def test_what_a_formula_adds_up_is_counted(w, monkeypatch):
+    # Three customers and the one that is only referred to. ``owed`` also reads the five invoices and their links.
+    monkeypatch.setattr(Q, "MAX_READ", 4)
+    assert len(_rows(w, "SELECT name FROM Customer")) == 3
+    assert "at most 4" in _no(w, "SELECT owed FROM Customer")
+    monkeypatch.setattr(Q, "MAX_READ", 200)
+    monkeypatch.setattr(Q, "READ_SECONDS", -1.0)
+    assert "Reading the objects took longer" in _no(w, "SELECT name FROM Customer")
+
+
 def test_joins_over_links(w):
     q = ("SELECT c.name, sum(i.amount) FROM Customer c JOIN Invoice_to_Customer l ON c._id = l.to_id "
          "JOIN Invoice i ON i._id = l.from_id GROUP BY c._id ORDER BY 1")
