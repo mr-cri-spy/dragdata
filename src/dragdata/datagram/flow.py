@@ -125,11 +125,12 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
             if part in saved:
                 g.edge(saved[part][0], mid, "is part of it")
     boards = conn.execute(sa.select(T.dashboards).where(T.dashboards.c.workspace_id == ws)).all()
+    link_types = G._link_type_map(conn, ws)
     direct: dict[str, set[str]] = {}  # dashboard -> the types it lists itself, not through a metric
     for b in boards:
         g.node(b.id, "dashboard", b.name, link=f"dashboard:{b.id}")
         body = DB.DashboardBody(name=b.name, **b.definition)
-        direct[b.id] = {x for tile in body.tiles for x in (tile.object_type_id, tile.follows) if x}
+        direct[b.id] = {x for tile in body.tiles for x in (tile.object_type_id, *DB.followed(tile, link_types)) if x}
         for tile in body.tiles:
             if tile.measure in saved:
                 g.edge(saved[tile.measure][0], b.id, "is shown on it")
