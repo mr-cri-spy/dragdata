@@ -25,6 +25,7 @@ from . import actions as AX
 from . import graphops as G
 from . import groups as GP
 from . import measures as M
+from . import proposals as P
 from . import directory as DIR
 from . import formulas, impact, knowledge, labels, link_limits, linked, row_limits
 from . import search as S
@@ -38,13 +39,11 @@ from .flow import flow
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
 from .pipeline import ACTIVE_STATES, TERMINAL, earlier_file, emit, jsonable, recompute_objects, remove_file
-from .renames import RenameError, only_feeder, rename_property, why_not
 from .row_limits import Rows
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
 from .visibility import HIDDEN, View, guard, no_title
 from .visibility import limit as limit_property
-from .visibility import renamed as rename_limit
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
 
@@ -171,37 +170,15 @@ class UploadInit(BaseModel):
     files: list[UploadFile] = Field(min_length=1, max_length=200)
 
 
-class TypePatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=120)
-    description: str | None = Field(default=None, max_length=2000)
-    status: Literal["approved", "rejected", "proposed", "auto_approved"] | None = None
-    title_property: str | None = Field(default=None, max_length=120)
-
-
-class MappingPatch(BaseModel):
-    property_name: str | None = Field(default=None, min_length=1, max_length=120)
-    status: Literal["approved", "rejected"] | None = None
-
-
 class PropertyEdit(BaseModel):
     property: str = Field(min_length=1, max_length=120)
     value: str | float | int | bool | None
     note: str = Field(default="", max_length=500)
 
 
-class RenameBody(BaseModel):
-    property: str = Field(min_length=1, max_length=120)
-    to: str = Field(min_length=1, max_length=120)
-
-
 class VisibilityBody(BaseModel):
     property: str = Field(min_length=1, max_length=120)
     visible_to: Literal["viewer", "editor", "owner"]
-
-
-class LinkLimitBody(BaseModel):
-    one_target: bool = False
-    one_source: bool = False
 
 
 class LinkBody(BaseModel):
@@ -483,7 +460,7 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             values = {k: v for k, v in body.model_dump().items() if v is not None}
             if "settings" in values:
-                allowed = {"auto_apply_deterministic", "external_ai"}
+                allowed = {"auto_apply_deterministic", "external_ai", P.SETTING}
                 cur = conn.execute(sa.select(T.workspaces.c.settings).where(T.workspaces.c.id == ws)).scalar() or {}
                 values["settings"] = {**cur, **{k: bool(v) for k, v in values["settings"].items() if k in allowed}}
             if values:
@@ -1217,32 +1194,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
 
     @router.patch("/workspaces/{ws}/ontology/types/{tid}")
-    def patch_type(ws: str, tid: str, body: TypePatch, user: dict = Depends(current_user)) -> dict:
-        with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
-            t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == tid, T.object_types.c.workspace_id == ws)).mappings().first()
-            if t is None:
-                raise HTTPException(404, "Object type not found")
-            values = {k: v for k, v in body.model_dump().items() if v is not None}
-            if "title_property" in values and values["title_property"] not in {p["name"] for p in t["properties"]}:
-                raise HTTPException(422, "Unknown property")
-            if "title_property" in values and View.load(conn, ws).hides(tid, values["title_property"]):
-                raise HTTPException(422, "Some people cannot see that property, so it cannot be the title")
-            if values:
-                if values.get("name", t["name"]) != t["name"]:
-                    formulas.type_renamed(conn, ws, tid, values["name"])
-                values["version"] = t["version"] + 1
-                values["updated_at"] = T.now()
-                conn.execute(T.object_types.update().where(T.object_types.c.id == tid).values(**values))
-                from .pipeline import _record_ontology_change
-                _record_ontology_change(conn, ws, {"op": "update_object_type", "type": t["name"],
-                                                   "changes": {k: v for k, v in values.items() if k not in ("updated_at",)}},
-                                        actor=user["email"])
-                if "title_property" in values:
-                    ids = set(conn.execute(sa.select(T.objects.c.id).where(T.objects.c.object_type_id == tid)).scalars())
-                    recompute_objects(conn, ws, ids, None, "title property changed")
-            audit(conn, ws, user, "ontology.type_updated", tid, values)
-        return {"ok": True}
+    def patch_type(ws: str, tid: str, body: P.TypePatch, user: dict = Depends(current_user)) -> dict:
+        return P.ask(engine, ws, user, "update_type", body, tid)
 
     @router.get("/workspaces/{ws}/flow")
     def data_flow(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -1259,20 +1212,10 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(404, "Object type not found")
         return found
 
-    def _rename(conn: sa.Connection, ws: str, tid: str, old: str, new: str, user: dict) -> dict:
-        try:
-            done = rename_property(conn, ws, tid, old, new, user["email"])
-        except RenameError as exc:
-            raise HTTPException(exc.status, str(exc)) from exc
-        audit(conn, ws, user, "ontology.property_renamed", tid, {"property": old, "to": new})
-        return done
-
     @router.post("/workspaces/{ws}/ontology/types/{tid}/rename-property")
-    def rename(ws: str, tid: str, body: RenameBody, user: dict = Depends(current_user)) -> dict:
+    def rename(ws: str, tid: str, body: P.RenameBody, user: dict = Depends(current_user)) -> dict:
         """Rename a property on the type and in everything that uses it."""
-        with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
-            return _rename(conn, ws, tid, body.property, body.to.strip(), user)
+        return P.ask(engine, ws, user, "rename_property", body, tid)
 
     @router.put("/workspaces/{ws}/ontology/types/{tid}/visibility")
     def set_visibility(ws: str, tid: str, body: VisibilityBody, user: dict = Depends(current_user)) -> dict:
@@ -1290,16 +1233,9 @@ def build_router(rt: Runtime) -> APIRouter:
         return {"ok": True}
 
     @router.put("/workspaces/{ws}/ontology/links/{lid}/limit")
-    def limit_link(ws: str, lid: str, body: LinkLimitBody, user: dict = Depends(current_user)) -> dict:
+    def limit_link(ws: str, lid: str, body: P.LinkLimitBody, user: dict = Depends(current_user)) -> dict:
         """Say that a record may have only one link of this type, at either end or both."""
-        with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
-            try:
-                link_limits.set_limit(conn, ws, lid, body.one_target, body.one_source, user)
-            except LookupError as exc:
-                raise HTTPException(404, str(exc)) from exc
-            audit(conn, ws, user, "ontology.link_limited", lid, body.model_dump())
-        return {"ok": True}
+        return P.ask(engine, ws, user, "limit_link", body, lid)
 
     @router.get("/workspaces/{ws}/ontology/links/{lid}/over")
     def over_limit(ws: str, lid: str, user: dict = Depends(current_user)) -> dict:
@@ -1312,48 +1248,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(404, str(exc)) from exc
 
     @router.patch("/workspaces/{ws}/ontology/mappings/{mid}")
-    def patch_mapping(ws: str, mid: str, body: MappingPatch, user: dict = Depends(current_user)) -> dict:
-        with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
-            m = conn.execute(sa.select(T.mappings).where(T.mappings.c.id == mid, T.mappings.c.workspace_id == ws)).mappings().first()
-            if m is None:
-                raise HTTPException(404, "Mapping not found")
-            values = {k: v for k, v in body.model_dump().items() if v is not None}
-            t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == m["object_type_id"])).mappings().first()
-            new = body.property_name if m["kind"] in ("property", "key") and body.property_name != m["property_name"] else None
-            alone = only_feeder(conn, m)
-            if new and t and alone and why_not(conn, t, m["property_name"], new) is None:
-                # Nothing else feeds it, so this is a rename, and what uses the property follows.
-                _rename(conn, ws, t["id"], m["property_name"], new, user)
-                new = None
-            conn.execute(T.mappings.update().where(T.mappings.c.id == mid).values(**values))
-            if new:
-                # Another file feeds it too: only the evidence from this dataset moves to the other name.
-                rec_ids = sa.select(T.records.c.id).where(T.records.c.dataset_id == m["dataset_id"])
-                conn.execute(T.assertions.update().where(T.assertions.c.record_id.in_(rec_ids),
-                                                         T.assertions.c.source_column == m["source_column"])
-                             .values(property=body.property_name))
-                rename_limit(conn, m["object_type_id"], m["property_name"], body.property_name)
-                ids = set(conn.execute(sa.select(T.assertions.c.object_id).where(
-                    T.assertions.c.record_id.in_(rec_ids))).scalars())
-                t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == m["object_type_id"])).mappings().first()
-                if t:
-                    old = m["property_name"]
-                    kept = not alone or conn.execute(sa.select(T.assertions.c.id).join(
-                        T.objects, T.objects.c.id == T.assertions.c.object_id).where(
-                        T.objects.c.object_type_id == t["id"], T.assertions.c.property == old).limit(1)).first()
-                    props = [p for p in t["properties"] if p["name"] != old or kept]
-                    if not any(p["name"] == body.property_name for p in props):
-                        kind = next((p["type"] for p in t["properties"] if p["name"] == old), "text")
-                        props.append({"name": body.property_name, "type": kind, "sources": [m["source_column"]]})
-                    conn.execute(T.object_types.update().where(T.object_types.c.id == t["id"]).values(
-                        properties=jsonable(props), version=t["version"] + 1))
-                recompute_objects(conn, ws, ids, None, f"mapping corrected: {m['source_column']} -> {body.property_name}"[:200])
-            from .pipeline import _record_ontology_change
-            _record_ontology_change(conn, ws, {"op": "update_mapping", "column": m["source_column"], "changes": values},
-                                    actor=user["email"])
-            audit(conn, ws, user, "ontology.mapping_updated", mid, values)
-        return {"ok": True}
+    def patch_mapping(ws: str, mid: str, body: P.MappingPatch, user: dict = Depends(current_user)) -> dict:
+        return P.ask(engine, ws, user, "update_mapping", body, mid)
 
     # ---------------------------------------------------------------- objects & graph
     @router.get("/workspaces/{ws}/objects")
@@ -1562,6 +1458,11 @@ def build_router(rt: Runtime) -> APIRouter:
                 items.append(item)
         return {"items": items}
 
+    @router.get("/workspaces/{ws}/reviews/{rid}/effect")
+    def review_effect(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+        """What approving a change to a definition would change. Nothing is kept."""
+        return P.effect(engine, ws, user, rid)
+
     @router.post("/workspaces/{ws}/reviews/{rid}/resolve")
     def resolve(ws: str, rid: str, body: ResolveBody, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
@@ -1600,13 +1501,16 @@ def build_router(rt: Runtime) -> APIRouter:
                     created_at=T.now()))
                 recompute_objects(conn, ws, {oid}, None, f"conflict resolved by {user['email']}")
                 result["chosen"] = chosen["value"]
-            elif r["kind"] in ("agent_proposal", "action_run"):
+            elif r["kind"] in ("agent_proposal", "action_run", P.KIND):
                 # Claim the task first, so two people approving at once cannot apply it twice.
                 if not conn.execute(T.review_tasks.update().where(
                         T.review_tasks.c.id == rid, T.review_tasks.c.status == "open").values(status="deciding")).rowcount:
                     raise HTTPException(409, "This task is already resolved")
                 try:
-                    if r["kind"] == "action_run":
+                    if r["kind"] == P.KIND:
+                        with P.answering():
+                            result.update(P.decide(conn, ws, dict(r), body.decision == "approve", user, role))
+                    elif r["kind"] == "action_run":
                         result.update(AX.decide(conn, ws, dict(r), body.decision == "approve", user, role))
                     elif body.decision == "approve":
                         result.update(AX.apply_proposal(conn, ws, dict(r), user))
@@ -1691,7 +1595,8 @@ def build_router(rt: Runtime) -> APIRouter:
     def import_pack(ws: str, pack: str, user: dict = Depends(current_user)) -> dict:
         from .domain_packs import import_pack as do_import
         with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
+            if ws_guard(conn, ws, user, "editor") != "owner" and P.reviewed(conn, ws):
+                raise HTTPException(403, "In this workspace an owner decides about new types, so an owner must import the pack")
             try:
                 res = do_import(conn, ws, pack)
             except KeyError as exc:

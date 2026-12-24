@@ -1,0 +1,434 @@
+"""Changes to definitions: made at once, or first shown to an owner when the workspace asks for that.
+
+Metrics, formulas, interfaces, types, names, link limits and mappings are changed through ``ask``. An owner's change is
+made at once. With ``review_definitions`` on, an editor's change is tried, taken back, and kept as a review task. The
+owner can see what it would change (``effect``) and decides. It is then made as the editor asked for it (``approve``),
+unless the definition has changed since.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any, Literal, NamedTuple
+
+import sqlalchemy as sa
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.engine import Connection, Engine
+
+from . import db as T
+from . import formulas as FX
+from . import graphops as G
+from . import interfaces as I
+from . import link_limits
+from . import measures as M
+from .actions import ActionError
+from .auth import ROLES, membership, require_role
+from .pipeline import _record_ontology_change, jsonable, recompute_objects
+from .renames import RenameError, only_feeder, rename_property, why_not
+from .visibility import View
+from .visibility import renamed as rename_limit
+
+KIND, SETTING = "definition", "review_definitions"
+
+
+class TypePatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+    status: Literal["approved", "rejected", "proposed", "auto_approved"] | None = None
+    title_property: str | None = Field(default=None, max_length=120)
+
+
+class MappingPatch(BaseModel):
+    property_name: str | None = Field(default=None, min_length=1, max_length=120)
+    status: Literal["approved", "rejected"] | None = None
+
+
+class RenameBody(BaseModel):
+    property: str = Field(min_length=1, max_length=120)
+    to: str = Field(min_length=1, max_length=120)
+
+
+class LinkLimitBody(BaseModel):
+    one_target: bool = False
+    one_source: bool = False
+
+
+class Named(BaseModel):
+    """For what is deleted by its name."""
+    name: str
+
+
+class By(NamedTuple):
+    """Who a change is made as, and what they may see."""
+    user: dict
+    view: View
+
+
+# --------------------------------------------------------------------------- the changes
+def _said(body: BaseModel) -> dict:
+    return {k: v for k, v in body.model_dump().items() if v is not None}
+
+
+def _save_measure(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    return {"id": M.save(conn, ws, body, by.user, by.view)}
+
+
+def _delete_measure(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    if users := M.used_by(conn, ws, body.name):
+        raise ActionError(f"{users[0]} uses this metric. Change or delete that one first", 409)
+    m = T.measures
+    if not conn.execute(m.delete().where(m.c.workspace_id == ws, m.c.name == body.name)).rowcount:
+        raise ActionError("Metric or rule not found", 404)
+    return {}
+
+
+def _save_formula(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    FX.save(conn, ws, at, body, by.view, by.user)
+    return {}
+
+
+def _delete_formula(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    FX.delete(conn, ws, at, body.name, by.user)
+    return {}
+
+
+def _save_interface(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    return {"id": I.save(conn, ws, body, by.user)}
+
+
+def _delete_interface(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    I.delete(conn, ws, body.name, by.user)
+    return {}
+
+
+def _rename(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    return rename_property(conn, ws, at, body.property, body.to.strip(), by.user["email"])
+
+
+def _limit(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    link_limits.set_limit(conn, ws, at, body.one_target, body.one_source, by.user)
+    return {}
+
+
+def _update_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    t = _row(conn, ws, T.object_types, at)
+    if t is None:
+        raise ActionError("Object type not found", 404)
+    values = _said(body)
+    if "title_property" in values and values["title_property"] not in {p["name"] for p in t["properties"]}:
+        raise ActionError("Unknown property")
+    if "title_property" in values and View.load(conn, ws).hides(at, values["title_property"]):
+        raise ActionError("Some people cannot see that property, so it cannot be the title")
+    if values:
+        if values.get("name", t["name"]) != t["name"]:
+            FX.type_renamed(conn, ws, at, values["name"])
+        conn.execute(T.object_types.update().where(T.object_types.c.id == at).values(
+            **values, version=t["version"] + 1, updated_at=T.now()))
+        _record_ontology_change(conn, ws, {"op": "update_object_type", "type": t["name"],
+                                           "changes": {**values, "version": t["version"] + 1}}, actor=by.user["email"])
+        if "title_property" in values:
+            ids = set(conn.execute(sa.select(T.objects.c.id).where(T.objects.c.object_type_id == at)).scalars())
+            recompute_objects(conn, ws, ids, None, "title property changed")
+    return {}
+
+
+def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    m = _row(conn, ws, T.mappings, at)
+    if m is None:
+        raise ActionError("Mapping not found", 404)
+    values, done = _said(body), {}
+    t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == m["object_type_id"])).mappings().first()
+    new = body.property_name if m["kind"] in ("property", "key") and body.property_name != m["property_name"] else None
+    alone = only_feeder(conn, m)
+    if new and t and alone and why_not(conn, t, m["property_name"], new) is None:
+        # Nothing else feeds it, so this is a rename, and what uses the property follows.
+        done = {**rename_property(conn, ws, t["id"], m["property_name"], new, by.user["email"]), "renamed": True}
+        new = None
+    conn.execute(T.mappings.update().where(T.mappings.c.id == at).values(**values))
+    if new:
+        # Another file feeds it too: only the evidence from this dataset moves to the other name.
+        rec_ids = sa.select(T.records.c.id).where(T.records.c.dataset_id == m["dataset_id"])
+        conn.execute(T.assertions.update().where(T.assertions.c.record_id.in_(rec_ids),
+                                                 T.assertions.c.source_column == m["source_column"]).values(property=new))
+        rename_limit(conn, m["object_type_id"], m["property_name"], new)
+        ids = set(conn.execute(sa.select(T.assertions.c.object_id).where(T.assertions.c.record_id.in_(rec_ids))).scalars())
+        if t := conn.execute(sa.select(T.object_types).where(T.object_types.c.id == m["object_type_id"])).mappings().first():
+            old = m["property_name"]
+            kept = not alone or conn.execute(sa.select(T.assertions.c.id).join(
+                T.objects, T.objects.c.id == T.assertions.c.object_id).where(
+                T.objects.c.object_type_id == t["id"], T.assertions.c.property == old).limit(1)).first()
+            props = [p for p in t["properties"] if p["name"] != old or kept]
+            if not any(p["name"] == new for p in props):
+                kind = next((p["type"] for p in t["properties"] if p["name"] == old), "text")
+                props.append({"name": new, "type": kind, "sources": [m["source_column"]]})
+            conn.execute(T.object_types.update().where(T.object_types.c.id == t["id"]).values(
+                properties=jsonable(props), version=t["version"] + 1))
+        recompute_objects(conn, ws, ids, None, f"mapping corrected: {m['source_column']} -> {new}"[:200])
+    _record_ontology_change(conn, ws, {"op": "update_mapping", "column": m["source_column"], "changes": values},
+                            actor=by.user["email"])
+    return done
+
+
+# --------------------------------------------------------------------------- how a definition is now
+def _row(conn: Connection, ws: str, table: sa.Table, rid: str) -> Any:
+    return conn.execute(sa.select(table).where(table.c.id == rid, table.c.workspace_id == ws)).mappings().first()
+
+
+def _measure_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    m = T.measures.c
+    return conn.execute(sa.select(m.definition).where(m.workspace_id == ws, m.name == body.name)).scalar()
+
+
+def _formula_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    f = T.calculated_properties.c
+    r = conn.execute(sa.select(f.name, f.formula, f.description).where(
+        f.workspace_id == ws, f.object_type_id == at, f.name == body.name)).mappings().first()
+    return dict(r) if r else None
+
+
+def _interface_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    i = T.interfaces.c
+    return next((r.definition for r in conn.execute(sa.select(i.name, i.definition).where(i.workspace_id == ws))
+                 if r.name.casefold() == body.name.casefold()), None)
+
+
+def _type_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    t = _row(conn, ws, T.object_types, at)
+    return {k: t[k] for k in _said(body)} if t else None
+
+
+def _property_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    t = _row(conn, ws, T.object_types, at)
+    return {"name": body.property} if t and any(p["name"] == body.property for p in t["properties"]) else None
+
+
+def _limit_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    return link_limits.limits(conn, ws).get(at, dict.fromkeys(link_limits.SIDES, False))
+
+
+def _mapping_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    m = _row(conn, ws, T.mappings, at)
+    return {k: m[k] for k in _said(body)} if m else None
+
+
+class Op(NamedTuple):
+    body: type[BaseModel]
+    make: Callable[[Connection, str, str, Any, By], dict]
+    now: Callable[[Connection, str, str, Any], dict | None]
+    audit: str  # as the action is called in the audit log
+    what: str
+
+
+OPS = {
+    "save_measure": Op(M.MeasureDefinition, _save_measure, _measure_now, "{kind}.saved", "{kind}"),
+    "delete_measure": Op(Named, _delete_measure, _measure_now, "measure.deleted", "{kind}"),
+    "save_formula": Op(FX.FormulaBody, _save_formula, _formula_now, "formula.saved", "formula"),
+    "delete_formula": Op(Named, _delete_formula, _formula_now, "formula.deleted", "formula"),
+    "save_interface": Op(I.InterfaceDefinition, _save_interface, _interface_now, "interface.saved", "interface"),
+    "delete_interface": Op(Named, _delete_interface, _interface_now, "interface.deleted", "interface"),
+    "update_type": Op(TypePatch, _update_type, _type_now, "ontology.type_updated", "object type"),
+    "rename_property": Op(RenameBody, _rename, _property_now, "ontology.property_renamed", "property"),
+    "limit_link": Op(LinkLimitBody, _limit, _limit_now, "ontology.link_limited", "link"),
+    "update_mapping": Op(MappingPatch, _update_mapping, _mapping_now, "ontology.mapping_updated", "column"),
+}
+
+
+# --------------------------------------------------------------------------- made at once, or asked for
+def reviewed(conn: Connection, ws: str) -> bool:
+    return bool((conn.execute(sa.select(T.workspaces.c.settings).where(T.workspaces.c.id == ws)).scalar() or {}).get(SETTING))
+
+
+@contextmanager
+def answering() -> Iterator[None]:
+    """What went wrong, as the API says it."""
+    try:
+        yield
+    except (ActionError, RenameError) as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except sa.exc.IntegrityError as exc:
+        raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
+
+
+def _make(conn: Connection, ws: str, op: str, at: str, body: Any, by: By, approver: dict | None = None) -> dict:
+    done = OPS[op].make(conn, ws, at, body, by)
+    detail = {"name": body.name} if hasattr(body, "name") and op != "update_type" else _said(body)
+    conn.execute(T.audit_events.insert().values(
+        workspace_id=ws, actor_id=(approver or by.user)["id"], created_at=T.now(),
+        action=OPS[op].audit.format(kind=getattr(body, "kind", "")), target=done.get("id") or at or body.name,
+        detail=jsonable({**detail, **({"asked_by": by.user["email"]} if approver else {})})))
+    if done.pop("renamed", False):
+        done = {}
+    return done
+
+
+def _by(conn: Connection, ws: str, user: dict, role: str) -> By:
+    return By(user, View.load(conn, ws, role, user["id"]))
+
+
+def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str = "") -> dict:
+    """Make the change, or keep it for an owner to decide."""
+    with answering():
+        with engine.begin() as conn:
+            role = require_role(conn, ws, user, "editor")
+            if role == "owner" or not reviewed(conn, ws):
+                return {"ok": True, **_make(conn, ws, op, at, body, _by(conn, ws, user, role))}
+        with _undone(engine) as conn:  # so that what can never be made is refused while the editor can still correct it
+            was = OPS[op].now(conn, ws, at, body)
+            title, rows = _words(conn, ws, op, at, body, was)
+            _make(conn, ws, op, at, body, _by(conn, ws, user, role))
+        with engine.begin() as conn:
+            r, sent = T.review_tasks, body.model_dump(mode="json", exclude_unset=True)
+            mark = hashlib.sha256(json.dumps([op, at, sent], sort_keys=True).encode()).hexdigest()[:32]
+            for x in conn.execute(sa.select(r.c.id, r.c.payload).where(
+                    r.c.workspace_id == ws, r.c.kind == KIND, r.c.status == "open")):
+                if (x.payload["mark"], x.payload["by"]) == (mark, user["id"]):
+                    return {"ok": True, "proposed": True, "review_id": x.id}
+            rid = T.new_id("rv")
+            conn.execute(r.insert().values(
+                id=rid, workspace_id=ws, kind=KIND, status="open", title=title[:400], fingerprint=f"{KIND}:{rid}", created_at=T.now(),
+                payload=jsonable({"op": op, "at": at, "body": sent, "was": was, "rows": rows, "mark": mark,
+                                  "by": user["id"], "by_email": user["email"]})))
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=user["id"], action="definition.proposed", target=rid, detail={"title": title}, created_at=T.now()))
+    return {"ok": True, "proposed": True, "review_id": rid}
+
+
+@contextmanager
+def _undone(engine: Engine) -> Iterator[Connection]:
+    """A transaction of which nothing is kept."""
+    with engine.connect() as conn:
+        tx = conn.begin()
+        try:
+            yield conn
+        finally:
+            tx.rollback()
+
+
+def _asked(conn: Connection, ws: str, task: Any) -> tuple[str, str, Any, By]:
+    """What was asked for, as the person who asked may still make it."""
+    p = task["payload"]
+    user = conn.execute(sa.select(T.users).where(T.users.c.id == p["by"], T.users.c.is_active.is_(True))).mappings().first()
+    role = membership(conn, ws, dict(user)) if user else None
+    if user is None or role is None or ROLES[role] < ROLES["editor"]:
+        raise ActionError(f"{p['by_email']} is no longer an editor here. Reject this, or make the change yourself", 409)
+    op, at = p["op"], p["at"]
+    body = OPS[op].body.model_validate(p["body"])
+    if jsonable(OPS[op].now(conn, ws, at, body)) != p["was"]:
+        raise ActionError("This definition has changed since. Reject this and ask for the change again", 409)
+    return op, at, body, _by(conn, ws, dict(user), role)
+
+
+def decide(conn: Connection, ws: str, task: Any, approve: bool, user: dict, role: str) -> dict:
+    """An owner approves or rejects. The person who asked can take it back."""
+    if role != "owner" and (approve or task["payload"]["by"] != user["id"]):
+        raise ActionError("An owner decides about this change", 403)
+    if approve:
+        op, at, body, by = _asked(conn, ws, task)
+        _make(conn, ws, op, at, body, by, approver=user)
+    return {"applied": approve}
+
+
+# --------------------------------------------------------------------------- what it would change
+def effect(engine: Engine, ws: str, user: dict, rid: str) -> dict:
+    """The change made and taken back, with every metric and rule that differs, as this reader may see them."""
+    with answering(), _undone(engine) as conn:
+        role = require_role(conn, ws, user, "editor")
+        task = _row(conn, ws, T.review_tasks, rid)
+        if task is None or task["kind"] != KIND:
+            raise HTTPException(404, "Review task not found")
+        if task["status"] != "open":
+            raise HTTPException(409, "This task is already resolved")
+        try:
+            op, at, body, by = _asked(conn, ws, task)
+            before, tried = _values(conn, ws, user, role), _examples(conn, ws, op, at, task["payload"]["was"], user, role)
+            done = OPS[op].make(conn, ws, at, body, by)
+        except (ActionError, RenameError, LookupError) as exc:
+            return {"problem": str(exc), "measures": [], "examples": [], "notes": []}
+        after = _values(conn, ws, user, role)
+        measures = [{"title": (after.get(k) or before[k])[0], "before": before[k][1] if k in before else None,
+                     "after": after[k][1] if k in after else None, "groups_differ": k in before and k in after and before[k][1] == after[k][1]}
+                    for k in {**before, **after} if (before.get(k) or (0, 0, 0))[1:] != (after.get(k) or (0, 0, 0))[1:]]
+        now = _examples(conn, ws, op, at, body.model_dump(), user, role)
+        examples = [{"title": title, "before": tried.get(oid, (None, None))[1], "after": v} for oid, (title, v) in now.items()]
+        notes = []
+        if done.get("objects"):
+            notes.append(f"{done['objects']:,} {'object has' if done['objects'] == 1 else 'objects have'} this property.")
+        if done.get("updated"):
+            notes.append(f"Also updated: {', '.join(done['updated'])}.")
+        if op == "limit_link" and (n := link_limits.summary(conn, ws).get(at, {}).get("over_limit")):
+            notes.append(f"{n:,} {'record already has' if n == 1 else 'records already have'} more links than that.")
+    return jsonable({"problem": None, "measures": measures, "examples": examples, "notes": notes})
+
+
+def _values(conn: Connection, ws: str, user: dict, role: str) -> dict[str, tuple[str, str, Any]]:
+    """Each metric and rule: its title, its value in words, and its groups. Who may see what is read afresh, as a change can move it."""
+    out = {}
+    for m in M.list_measures(conn, ws, View.load(conn, ws, role, user["id"]), every_group=True):
+        r = m["result"]
+        out[m["id"]] = (m["title"], M._shown(r["value"], m["percent"]) if r else f"cannot be calculated: {m['problem']}",
+                        [(g["group"], g["value"]) for g in r.get("groups") or []] if r else None)
+    return out
+
+
+def _examples(conn: Connection, ws: str, op: str, at: str, formula: dict | None, user: dict, role: str) -> dict[str, tuple[str, Any]]:
+    """What a formula gives on the first few objects."""
+    if op != "save_formula" or not formula:
+        return {}
+    try:
+        found = FX.preview(conn, ws, at, FX.FormulaBody(**{k: formula[k] for k in ("name", "formula")}), View.load(conn, ws, role, user["id"]))
+    except ActionError:
+        return {}
+    return {o["id"]: (o["title"], o["value"]) for o in found["objects"]}
+
+
+# --------------------------------------------------------------------------- in words
+_OP = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "lt": "is less than", "lte": "is at most",
+       "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty"}
+_LABEL = {"object_type_id": "Counts", "aggregate": "Calculation", "group_by": "Split by", "over": "Divided by", "plus": "Plus", "minus": "Minus",
+          "times": "Multiplied by",
+          "implementations": "Covers", "property_name": "Property"}
+
+
+def _say(v: Any, names: dict[str, str]) -> str:
+    if v is None or v == "" or v == [] or v == {}:
+        return ""
+    if isinstance(v, bool):
+        return "Yes" if v else "No"
+    if isinstance(v, list):
+        return ("; " if any(isinstance(x, dict) for x in v) else ", ").join(_say(x, names) for x in v)
+    if isinstance(v, dict):
+        if "op" in v:
+            about = v.get("property") or f"links by {names.get(v.get('link_type_id') or '', 'a link')}"
+            days = v.get("days_from_today")
+            value = f"{abs(days)} days {'ago' if days < 0 else 'from today'}" if days is not None else _say(v.get("value"), names)
+            return f"{about} {_OP.get(v['op'], v['op'])} {value}".strip()
+        first = names.get(v.get("object_type_id") or "") or v.get("name")
+        rest = [f"{k}: {x}" for k, y in v.items() if k not in ("object_type_id", "name") and (x := _say(y, names))]
+        return f"{first} ({', '.join(rest)})" if first and rest else first or ", ".join(rest)
+    return names.get(v, v) if isinstance(v, str) else f"{v:,}" if isinstance(v, (int, float)) else str(v)
+
+
+def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | None) -> tuple[str, list[list[str]]]:
+    """A title for the task, and each part that differs: what it is called, how it is and how it would be."""
+    types, links = G._type_map(conn, ws), G._link_type_map(conn, ws)
+    names = {k: x["name"] for k, x in (types | links).items()} | {i["id"]: i["name"] for i in I.list_interfaces(conn, ws)}
+    of = f" of {names[at]}" if at in types and op != "update_type" else ""
+    what = OPS[op].what.format(kind=getattr(body, "kind", None) or (was or {}).get("kind", "metric"))
+    if op == "rename_property":
+        return f"Rename {body.property} to {body.to.strip()}{of}", [["Property", body.property, body.to.strip()]]
+    then: dict = {} if op.startswith("delete_") else (
+        M.stored(body) if op == "save_measure" else I._stored(body) if op == "save_interface" else _said(body))
+    called = names.get(at, "") if op in ("update_type", "limit_link") else (
+        (_row(conn, ws, T.mappings, at) or {}).get("source_column", "") if op == "update_mapping" else then.get("title") or (was or {}).get("title") or body.name)
+    verb = "Delete" if op.startswith("delete_") else "Add" if was is None and op.startswith("save_") else "Change"
+    ends = [types[links[at][k]]["name"] for k in ("source_type_id", "target_type_id")] if op == "limit_link" and at in links else ["", ""]
+    label = {**_LABEL, "one_target": f"At most one {ends[1]} for each {ends[0]}", "one_source": f"At most one {ends[0]} for each {ends[1]}"}
+    rows = [[label.get(k, k.replace("_", " ").capitalize()), a, b] for k in {**(was or {}), **then}
+            if k != "kind" and (k != "severity" or what == "rule")
+            and (a := _say((was or {}).get(k), names)) != (b := _say(then.get(k), names)) and {a, b} != {"", "No"}]
+    return f"{verb} {what} {called}{of}", rows
