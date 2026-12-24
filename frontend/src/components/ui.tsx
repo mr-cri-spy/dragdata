@@ -10,6 +10,8 @@ export interface Loaded<T> {
   loading: boolean;
   reload: () => void;
   setData: (d: T) => void;
+  /** The `body` that `data` answers. While a new question loads it is still the one before. */
+  answers?: string;
 }
 
 /** With `body`, a JSON text, the question is sent as a POST. */
@@ -18,6 +20,7 @@ export function useApi<T>(path: string | null, deps: unknown[] = [], body?: stri
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(!!path);
   const [tick, setTick] = useState(0);
+  const [answers, setAnswers] = useState<string>();
   useEffect(() => {
     if (!path) {
       setLoading(false);
@@ -28,11 +31,13 @@ export function useApi<T>(path: string | null, deps: unknown[] = [], body?: stri
     setError(null);
     request<T>(body === undefined ? "GET" : "POST", path, body === undefined ? undefined : JSON.parse(body), { signal: ctl.signal })
       .then((d) => {
+        if (ctl.signal.aborted) return;  // it arrived just before the next question was asked
         setData(d);
+        setAnswers(body);
         setLoading(false);
       })
       .catch((e: Error) => {
-        if (e.name === "AbortError") return;
+        if (e.name === "AbortError" || ctl.signal.aborted) return;
         setError(e instanceof ApiError ? e.message : String(e.message || e));
         setLoading(false);
       });
@@ -40,7 +45,7 @@ export function useApi<T>(path: string | null, deps: unknown[] = [], body?: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, body, tick, ...deps]);
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  return { data, error, loading, reload, setData };
+  return { data, error, loading, reload, setData, answers };
 }
 
 // ------------------------------------------------------------------ states

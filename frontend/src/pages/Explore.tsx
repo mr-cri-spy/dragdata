@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, ArrowRight, ArrowUp, Download, Plus, Save, X } from "lucide-react";
 import { post, put } from "../api";
@@ -119,10 +119,7 @@ export function Explore() {
   const state = useApi<Found>(body ? `/workspaces/${ws}/explore` : null, [ws], body ?? undefined);
   useOnEvents(state.reload, 5000);
   // While the answer to a new question loads, the old one stays on the page. Its charts, links and columns must not be put into the new question.
-  const [answered, setAnswered] = useState<string | null>(null);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { if (state.data) setAnswered(body); }, [state.data]);
-  const old = answered !== body;
+  const old = state.answers !== (body ?? undefined);
   const move = (c: Partial<Exploration>) => x && nav(exploreLink(ws, { ...x, page: 0, ...c }));
   const go = (c: Partial<Exploration>) => !old && move(c);
   // Columns, charts and the order belong to one type.
