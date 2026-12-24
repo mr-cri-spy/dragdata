@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
-  Activity, Boxes, ChartColumn, CircleCheckBig, Database, GitBranch, Inbox, LayoutDashboard, LayoutGrid, Menu, Moon, Network,
+  Activity, Boxes, ChartColumn, CircleCheckBig, Database, GitBranch, Inbox, IndianRupee, LayoutDashboard, LayoutGrid, Menu, Moon, Network,
   PlugZap, Search, Settings2, ShieldCheck, Telescope, Sun, UploadCloud, Wallet,
 } from "lucide-react";
 import { get } from "../api";
@@ -112,6 +112,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="nav-group">
           <div className="nav-heading">Solutions</div>
           {link("cashflow", <Wallet />, "CashFlow Intelligence")}
+          {link("tds", <IndianRupee />, "TDS Recovery")}
         </div>
         <div className="nav-group">
           <div className="nav-heading">Knowledge</div>

@@ -25,6 +25,7 @@ import { Integrations } from "./pages/Integrations";
 import { Admin } from "./pages/Admin";
 import { Activity } from "./pages/Activity";
 import { CashFlow } from "./pages/CashFlow";
+import { Tds } from "./pages/Tds";
 import { Connect } from "./pages/Connect";
 
 function WorkspaceArea({ children }: { children: ReactNode }) {
@@ -96,6 +97,7 @@ export function App() {
                 <Route path="/w/:ws/dashboards" element={W(<Dashboards />)} />
                 <Route path="/w/:ws/dashboards/:did" element={W(<Dashboards />)} />
                 <Route path="/w/:ws/cashflow" element={W(<CashFlow />)} />
+                <Route path="/w/:ws/tds" element={W(<Tds />)} />
                 <Route path="/w/:ws/uploads" element={W(<Uploads />)} />
                 <Route path="/w/:ws/datasets" element={W(<Datasets />)} />
                 <Route path="/w/:ws/datasets/:did" element={W(<DatasetDetail />)} />

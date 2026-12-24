@@ -24,6 +24,7 @@ from .auth import hash_password
 from .config import Settings, load_settings
 from .oauth import build_oauth_router
 from .runtime import Runtime, build_runtime
+from .tds_api import build_tds_router
 
 log = logging.getLogger("datagram")
 APP_DIR = Path(__file__).resolve().parent.parent / "static" / "app"
@@ -61,6 +62,7 @@ def install_datagram(app: FastAPI, settings: Settings | None = None, start_worke
     bootstrap_admin(rt)
     app.include_router(build_router(rt))
     app.include_router(build_cashflow_router(rt))
+    app.include_router(build_tds_router(rt))
     app.include_router(build_actions_router(rt))
     app.include_router(build_agent_router(rt))
     app.include_router(build_oauth_router(rt))

@@ -1,0 +1,61 @@
+# TDS Recovery
+
+In India a business customer often keeps back a part of an invoice as tax (TDS) and pays it to the tax office in the
+supplier's name. The supplier can claim it only when the customer has reported it, and the tax credit statement shows it
+(Form 26AS, or Form 168 from tax year 2026-27). When a customer forgets, or reports it wrongly, the supplier has to notice and ask.
+
+**Solutions, TDS Recovery** answers three questions: what is missing, whom to ask now, and until when it can be put right.
+
+## The files
+
+| File | Where it is from | What is read |
+|---|---|---|
+| Tax credit statement | the tax site, as text (`.txt`), or the same table as Excel or CSV | the ordinary TDS part. Other parts are left out, and the page says so |
+| TDS in the books | the TDS receivable ledger, for example from Tally, as Excel or CSV | the date, the customer, the amount and the invoice number |
+| Invoices and receipts | the [CashFlow](CASHFLOW_INTELLIGENCE.md) page | payments that are short by exactly one rate of TDS, which nobody booked |
+
+Before a file is used, a person sees whose statement it is, how much was read, what it replaces, and each line that could
+not be read. A new file takes the place of the old one for the same tax years, and is refused if someone else changed them in the meantime. If a statement does not say on which day it was
+made, the person says it. The PAN and the address are not kept, also not in the name of the file. A PDF is
+refused, because an amount in the wrong column would go unnoticed.
+
+## The results
+
+| Result | Meaning | What to do |
+|---|---|---|
+| Not reported | The customer should have reported it, and the statement does not show it | Ask |
+| Reported, not final | The deposit was not found, is provisional, or is too small | Ask |
+| Get a newer statement | The statement is older than the customer's last day to report | Download it again first |
+| Lines cannot be read | It is not there, but lines of the statement were left out when the file was read | Repair the file first |
+| Not due yet | The customer still has time to report this quarter | Wait |
+| Found | It is there | Claim it |
+
+Entries that take back an earlier one are subtracted first. Sums are matched one to one when they are equal to the rupee, or as the whole of what is left in a quarter or a year. No AI takes part, and each
+result names the file and the line it comes from.
+
+A customer may report under another name. The page then asks who that is, and shows whose missing sums are equal. A person
+decides. A customer with such an equal sum has a warning before the letter is written.
+
+## Asking
+
+The letter is made from the figures: the invoices, the quarter, the total and the last day to correct. A person changes it
+and sends it. DataGram sends nothing itself. **I have sent it** keeps the date and the amount of
+that letter. **Working paper** is a CSV file
+with each sum, its result and its source.
+
+**All my clients** is for an accountant who keeps one workspace per client. It lists every workspace with a TDS file that the
+person may see, with the sum to ask for and the first last day.
+
+**Load an example** shows a made-up company. It is kept apart from the CashFlow data, and goes when a real file is added.
+
+Viewers can read the page. Editors add files, link names and write letters. If a field of CashFlow is hidden from someone, or
+their rows are limited, the page is closed to them.
+
+## What has not been checked
+
+- The layout of the text file comes from public descriptions. It was tried with a made-up file, not yet with one from a real taxpayer.
+- The last day to correct is two years after the end of the tax year in which the customer's report was due (Income-tax Act 2025,
+  section 397(3)(f)), as tax publishers explain it. An accountant should confirm it before anyone relies on it.
+- This is a comparison of files, and not tax advice.
+
+The rules are in `tds.py`, the reading of files in `tds_files.py`, and the API in `tds_api.py`.
