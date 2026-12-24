@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
-import { del, post, put } from "../api";
+import { del, get, post, put } from "../api";
 import { RunAction, type ActionType } from "../components/actions";
 import type { Interface } from "../components/interfaces";
 import { PageHead } from "../components/Shell";
@@ -13,7 +13,7 @@ import { Bars, amount, leftOut, type Measure, type Result } from "./Measures";
 import type { LinkType, ObjectType } from "./Ontology";
 
 type Kind = "number" | "chart" | "list" | "note" | "record";
-interface Tile { kind: Kind; title: string; width: 1 | 2 | 3; measure: string | null; trend: boolean; object_type_id: string | null; columns: string[]; sort: string | null; descending: boolean; rows: number; action: string | null; text: string; page?: number; follows?: string | null; link?: string | null; opens?: number | null }
+interface Tile { kind: Kind; title: string; width: 1 | 2 | 3; measure: string | null; trend: boolean; object_type_id: string | null; columns: string[]; sort: string | null; descending: boolean; rows: number; action: string | null; text: string; page?: number; follows?: string | null; link?: string | null; then?: string | null; opens?: number | null }
 interface About { name: string; title: string; kind: "metric" | "rule"; percent: boolean; group_by: string | null; severity: "low" | "medium" | "high" }
 interface Shown extends Omit<Tile, "columns"> {
   columns: string[]; problem: string | null; about?: About | null; result?: Result; not_filtered_by?: string[];
@@ -25,7 +25,7 @@ type Scalar = string | number | boolean | null;
 interface Only { property: string; value: Scalar }
 
 const BLANK: Tile = { kind: "number", title: "", width: 1, measure: null, trend: false, object_type_id: null, columns: [], sort: null, descending: false, rows: 10, action: null, text: "" };
-const stored = (t: Tile | Shown): Tile => ({ kind: t.kind, title: t.title, width: t.width, measure: t.measure, trend: t.trend, object_type_id: t.object_type_id, columns: t.columns, sort: t.sort, descending: t.descending, rows: t.rows, action: t.action, text: t.text, page: t.page ?? 0, follows: t.follows ?? null, link: t.link ?? null, opens: t.opens ?? null });
+const stored = (t: Tile | Shown): Tile => ({ kind: t.kind, title: t.title, width: t.width, measure: t.measure, trend: t.trend, object_type_id: t.object_type_id, columns: t.columns, sort: t.sort, descending: t.descending, rows: t.rows, action: t.action, text: t.text, page: t.page ?? 0, follows: t.follows ?? null, link: t.link ?? null, then: t.then ?? null, opens: t.opens ?? null });
 const said = (v: Scalar) => (v === null ? "no value" : show(v));
 
 function TileView({ ws, t, d, only, day, actions, onPick, onChoose, onAct }: { ws: string; t: Shown; d: Dashboard; only: Only[]; day: string; actions: ActionType[]; onPick: (o: Only) => void; onChoose: (type: string, id: string, opens: number | null) => void; onAct: (a: ActionType, oid: string) => void }) {
@@ -74,29 +74,43 @@ function TileView({ ws, t, d, only, day, actions, onPick, onChoose, onAct }: { w
   );
 }
 
-interface Lead { type_id: string; type: string; link: string; link_id: string; only: boolean } // a type that this one links to; only: by no other link
-interface Choices { measures: Measure[]; types: { id: string; name: string; count: number; shared: boolean; properties: { name: string }[]; leads: Lead[] }[]; actions: ActionType[] }
+/** A type that this one is linked to. `only`: by no other link. `then` and `over`: two links away. `down`: it refers to this one, not the other way round. */
+interface Lead { type_id: string; type: string; link: string; link_id: string; only: boolean; then: string | null; over: string; down: boolean }
+interface Choices { measures: Measure[]; types: { id: string; name: string; count: number; shared: boolean; properties: { name: string }[]; formulas: string[]; leads: Lead[] }[]; actions: ActionType[] }
 
-/** What the objects of one type are linked to, except their own type. */
+/** What the objects of one type are linked to, except their own type, directly and then over one other type. */
 function leadsOf(types: ObjectType[], links: LinkType[], id: string): Lead[] {
-  const found = links.filter((l) => l.status !== "rejected" && l.source_type_id !== l.target_type_id && [l.source_type_id, l.target_type_id].includes(id)).flatMap((l) => {
-    const other = types.find((t) => t.status !== "rejected" && t.id === (l.source_type_id === id ? l.target_type_id : l.source_type_id));
-    return other ? [{ type_id: other.id, type: other.name, link: l.name, link_id: l.id }] : [];
+  const next = (from: string) => links.filter((l) => l.status !== "rejected" && l.source_type_id !== l.target_type_id && [l.source_type_id, l.target_type_id].includes(from)).flatMap((l) => {
+    const down = l.target_type_id === from, other = types.find((t) => t.status !== "rejected" && t.id === (down ? l.source_type_id : l.target_type_id));
+    return other ? [{ type_id: other.id, type: other.name, link: l.name, link_id: l.id, down }] : [];
   });
-  return found.map((f) => ({ ...f, only: found.filter((x) => x.type_id === f.type_id).length === 1 }));
+  const near = next(id);
+  return [...near.map((f) => ({ ...f, only: near.filter((x) => x.type_id === f.type_id).length === 1, then: null, over: "" })),
+    ...near.flatMap((a) => next(a.type_id).filter((b) => b.type_id !== id).map((b, _, all) => ({ ...b, type: all.filter((x) => x.type_id === b.type_id).length > 1 ? `${b.type} (${b.link})` : b.type, link: a.link, link_id: a.link_id, then: b.link_id, only: false, over: near.filter((x) => x.type_id === a.type_id).length > 1 ? `${a.type} (${a.link})` : a.type, down: a.down && b.down })))];
 }
 
-/** A small application about one type: a list to choose from, and a page about the chosen one with all that is linked to it. */
-function application(type: Choices["types"][number], from: Choices): Pick<Draft, "name" | "tiles" | "pages"> {
-  const some = (t: Choices["types"][number]) => t.properties.map((p) => p.name).slice(0, 4);
-  const near = type.leads.map((l) => ({ l, t: from.types.find((t) => t.id === l.type_id) })).filter((x) => (x.t?.count ?? 0) > 0).slice(0, 5);
-  const way = (l: Lead) => ({ page: 1, follows: type.id, link: l.only ? null : l.link_id });
+/** Up to `n` columns that say something: those most of these objects have a value in, and up to two formulas. */
+async function columnsOf(ws: string, t: Choices["types"][number], n: number): Promise<string[]> {
+  const { items } = await get<{ items: { title: string; properties: Record<string, unknown> }[] }>(`/workspaces/${ws}/objects?type_id=${t.id}&include_stubs=false&size=50`);
+  const formulas = t.formulas.slice(0, 2), has = (p: string) => items.filter((o) => o.properties[p] != null && o.properties[p] !== "").length;
+  const said = t.properties.map((p) => p.name).filter((p) => !t.formulas.includes(p) && has(p) > 0 && items.some((o) => String(o.properties[p] ?? "") !== o.title));
+  const most = [...said].sort((a, b) => has(b) - has(a)).slice(0, n - formulas.length);
+  return [...said.filter((p) => most.includes(p)), ...formulas];
+}
+
+/** A small application about one type: a list to choose from, and a page about the chosen one with what is linked to it. */
+async function application(ws: string, type: Choices["types"][number], from: Choices): Promise<Pick<Draft, "name" | "tiles" | "pages">> {
+  const near = type.leads.filter((l) => !l.then || (l.down && !type.leads.some((x) => !x.then && x.type_id === l.type_id)))
+    .flatMap((l) => { const t = from.types.find((x) => x.id === l.type_id); return t && t.count > 0 ? [{ l, t }] : []; }).slice(0, 5);
+  // Seen from the linked objects the way is the other way round.
+  const way = (l: Lead) => ({ page: 1, follows: type.id, link: l.then ?? (l.only ? null : l.link_id), then: l.then ? l.link_id : null });
   const numbers = near.flatMap(({ l }) => from.measures.filter((m) => m.kind === "metric" && !m.group_by && !m.problem && m.object_type_id === l.type_id && !m.over && !m.plus?.length && !m.minus?.length).slice(0, 2).map((m): Tile => ({ ...BLANK, measure: m.name, ...way(l) })));
+  const [mine, all, ...theirs] = await Promise.all([columnsOf(ws, type, 4), columnsOf(ws, type, 8), ...near.map((x) => columnsOf(ws, x.t, 4))]);
   return { name: `${type.name} desk`, pages: [`All of ${type.name}`.slice(0, 40), `One ${type.name}`.slice(0, 40)], tiles: [
-    { ...BLANK, kind: "list", object_type_id: type.id, title: type.name, columns: some(type), rows: 25, width: 3, opens: 1 },
-    { ...BLANK, kind: "record", object_type_id: type.id, columns: type.properties.map((p) => p.name).slice(0, 8), width: 3, page: 1 },
+    { ...BLANK, kind: "list", object_type_id: type.id, title: type.name, columns: mine, rows: 25, width: 3, opens: 1 },
+    { ...BLANK, kind: "record", object_type_id: type.id, columns: all, width: 3, page: 1 },
     ...numbers.slice(0, 6),
-    ...near.map(({ l, t }): Tile => ({ ...BLANK, kind: "list", object_type_id: l.type_id, title: l.only ? l.type : `${l.type}, ${l.link}`.slice(0, 120), columns: t ? some(t) : [], width: 3, ...way(l) })),
+    ...near.map(({ l }, i): Tile => ({ ...BLANK, kind: "list", object_type_id: l.type_id, title: (l.then ? `${l.type}, over ${l.over}` : l.only ? l.type : `${l.type}, ${l.link}`).slice(0, 120), columns: theirs[i], width: 3, ...way(l) })),
   ] };
 }
 
@@ -116,7 +130,7 @@ function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: s
       <Field label="What to show"><select className="input" value={t.kind} onChange={(e) => setT({ ...BLANK, kind: e.target.value as Kind, title: t.title, page: t.page, width: e.target.value === "list" ? 3 : t.width })}>
         <option value="number">One number</option><option value="chart">Bars for each group</option><option value="list">A list of objects</option><option value="record">The record someone chose</option><option value="note">A note</option></select></Field>
       {t.kind === "note" ? <Field label="Text"><textarea className="input" rows={4} style={{ height: "auto", padding: 8 }} maxLength={2000} value={t.text} onChange={(e) => set({ text: e.target.value })} /></Field> : (
-        <Field label={t.kind === "list" ? "Which objects" : t.kind === "record" ? "Of which type" : "Metric or rule"}><select className="input" value={about} onChange={(e) => { const v = e.target.value; set({ measure: v.startsWith("m:") ? v.slice(2) : null, object_type_id: v.startsWith("t:") ? v.slice(2) : null, columns: [], sort: null, action: null, follows: null, link: null }); }}>
+        <Field label={t.kind === "list" ? "Which objects" : t.kind === "record" ? "Of which type" : "Metric or rule"}><select className="input" value={about} onChange={(e) => { const v = e.target.value; set({ measure: v.startsWith("m:") ? v.slice(2) : null, object_type_id: v.startsWith("t:") ? v.slice(2) : null, columns: [], sort: null, action: null, follows: null, link: null, then: null }); }}>
           <option value="">Choose…</option>
           {t.kind !== "record" && <optgroup label="Metrics and rules">{usable.map((m) => <option key={m.name} value={`m:${m.name}`}>{m.title}</option>)}</optgroup>}
           {(t.kind === "list" || t.kind === "record") && <optgroup label={t.kind === "list" ? "All objects of a type" : "Types"}>{from.types.filter((x) => t.kind === "list" || !x.shared).map((x) => <option key={x.id} value={`t:${x.id}`}>{x.name}</option>)}</optgroup>}
@@ -124,7 +138,7 @@ function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: s
       )}
       {t.kind === "chart" && usable.length === 0 && <p className="small muted">No metric is split into groups yet. Make one on the Metrics and rules page with “Split by”.</p>}
       {t.kind === "number" && <label className="check small"><input type="checkbox" checked={t.trend} onChange={(e) => set({ trend: e.target.checked })} /> Show how it moved</label>}
-      {t.kind !== "note" && t.kind !== "record" && leads.length > 0 && <Field label="Only those linked to a chosen record (optional)"><select className="input" value={t.follows ? leads.findIndex((l) => l.type_id === t.follows && (l.only || l.link_id === t.link)) : ""} onChange={(e) => { const l = leads[Number(e.target.value)]; set(e.target.value === "" ? { follows: null, link: null } : { follows: l.type_id, link: l.only ? null : l.link_id }); }}><option value="">No, all of them</option>{leads.map((l, i) => <option key={l.link_id} value={i}>The chosen {l.type}{l.only ? "" : `, by ${l.link}`}</option>)}</select></Field>}
+      {t.kind !== "note" && t.kind !== "record" && leads.length > 0 && <Field label="Only those linked to a chosen record (optional)"><select className="input" value={t.follows ? leads.findIndex((l) => l.type_id === t.follows && l.then === (t.then ?? null) && (l.only || l.link_id === t.link)) : ""} onChange={(e) => { const l = leads[Number(e.target.value)]; set(e.target.value === "" ? { follows: null, link: null, then: null } : { follows: l.type_id, link: l.only ? null : l.link_id, then: l.then }); }}><option value="">No, all of them</option>{leads.map((l, i) => <option key={i} value={i}>The chosen {l.type}{l.then ? `, over ${l.over}` : l.only ? "" : `, by ${l.link}`}</option>)}</select></Field>}
       {t.kind === "list" && pages.length > 1 && <Field label="Choosing one goes to"><select className="input" value={t.opens ?? ""} onChange={(e) => set({ opens: e.target.value === "" ? null : Number(e.target.value) })}><option value="">The same page</option>{pages.map((p, i) => <option key={p} value={i}>{p}</option>)}</select></Field>}
       {(t.kind === "list" || t.kind === "record") && props.length > 0 && <>
         <fieldset className="field choices"><legend className="small">Columns (up to 8)</legend><div className="row wrap">{props.map((p) => <label key={p} className="check small"><input type="checkbox" checked={t.columns.includes(p)} disabled={!t.columns.includes(p) && t.columns.length >= 8} onChange={(e) => set({ columns: e.target.checked ? [...t.columns, p] : t.columns.filter((x) => x !== p) })} /> {p}</label>)}</div></fieldset>
@@ -171,7 +185,7 @@ function Editor({ ws, start, from, onSaved, onClose }: { ws: string; start: Draf
         <div className="panel"><div className="panel-body stack tight">
           <strong>Start with a small application</strong>
           <p className="small muted">Choose a type. You get a list to choose from, and a page about the chosen one with what is linked to it. You can change all of it before you save.</p>
-          <div className="row wrap">{from.types.filter((t) => t.count > 0 && t.leads.length > 0).slice(0, 12).map((t) => <button key={t.id} className="btn sm" onClick={() => { const a = application(t, from); setD({ ...d, ...a, name: d.name || a.name }); setPage(0); }}>{t.name}</button>)}</div>
+          <div className="row wrap">{from.types.filter((t) => t.count > 0 && t.leads.length > 0).slice(0, 12).map((t) => <button key={t.id} className="btn sm" disabled={busy} onClick={() => void run(async () => { const a = await application(ws, t, from); setD((now) => ({ ...now, ...a, name: now.name || a.name })); setPage(0); })}>{t.name}</button>)}</div>
         </div></div>
       )}
       <div className="row wrap" role="group" aria-label="Pages">
@@ -237,7 +251,7 @@ export function Dashboards() {
   useOnEvents(state.reload, 3000);
   const from: Choices = {
     measures: measures.data?.items ?? [],
-    types: [...(onto.data?.object_types ?? []).filter((t) => t.status !== "rejected").map((t) => ({ id: t.id, name: t.name, count: t.object_count, shared: false, properties: [...t.properties, ...t.formulas.filter((f) => !f.problem)], leads: leadsOf(onto.data?.object_types ?? [], onto.data?.link_types ?? [], t.id) })), ...(onto.data?.interfaces ?? []).filter((i) => !i.problem).map((i) => ({ id: i.id, name: i.name, count: 0, shared: true, properties: i.properties, leads: [] }))],
+    types: [...(onto.data?.object_types ?? []).filter((t) => t.status !== "rejected").map((t) => ({ id: t.id, name: t.name, count: t.object_count, shared: false, properties: [...t.properties, ...t.formulas.filter((f) => !f.problem)], formulas: t.formulas.filter((f) => !f.problem).map((f) => f.name), leads: leadsOf(onto.data?.object_types ?? [], onto.data?.link_types ?? [], t.id) })), ...(onto.data?.interfaces ?? []).filter((i) => !i.problem).map((i) => ({ id: i.id, name: i.name, count: 0, shared: true, properties: i.properties, formulas: [], leads: [] }))],
     actions: (actions.data?.items ?? []).filter((a) => !a.problem && (a.required_role === "editor" || actions.data?.role === "owner")),
   };
   const go = (o: Only[], on = day, to = page, who = of) => setQ({ ...(o.length ? { only: JSON.stringify(o) } : {}), ...(on ? { on } : {}), ...(to ? { page: String(to) } : {}), ...(Object.keys(who).length ? { of: JSON.stringify(who) } : {}) });
