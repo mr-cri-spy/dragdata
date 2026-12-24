@@ -89,12 +89,12 @@ export async function request<T = unknown>(
   return data as T;
 }
 
-export async function postFile<T>(path: string, file: File): Promise<T> {
+export async function postFile<T>(path: string, file: File, headers: Record<string, string> = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(API + path, {
       method: "POST",
-      headers: { Accept: "application/json", "X-DataGram-Client": "web" },
+      headers: { Accept: "application/json", "X-DataGram-Client": "web", ...headers },
       credentials: "same-origin",
       body: file,
     });

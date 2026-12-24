@@ -30,7 +30,7 @@ from .datagram.config import load_settings as _dg_settings  # noqa: E402
 
 _DG = _dg_settings()
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes_from_env(),
-                   path_limits={"/api/dg/local-store/": _DG.max_file_bytes, **{
+                   path_limits={"/api/dg/local-store/": _DG.max_file_bytes, "/api/dg/tds/files/preview": _DG.max_file_bytes, **{
                        f"/api/dg/workspaces/*/{route}": _DG.max_file_bytes for route in (
                            "uploads/preview", "cashflow/files/preview", "cashflow/tally/preview", "cashflow/tds/files")}}
                    if _DG.enabled else None)

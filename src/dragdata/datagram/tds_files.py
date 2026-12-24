@@ -11,6 +11,8 @@ import csv
 import io
 import re
 import warnings
+import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -24,6 +26,7 @@ from .extract.tabular import decode_text
 
 MAX_LINES = 20_000
 MAX_ROWS = 100_000
+MAX_ZIPPED = 25 * 1024 * 1024  # what the file inside a zip may be, unpacked
 TAN = re.compile(r"[A-Z]{4}\d{5}[A-Z]")
 _PART = re.compile(r"part[\s-]*([a-h]\d?|[ivx]+)\b", re.I)
 _OTHER_PARTS = re.compile(r"15\s*g|15\s*h|immovable|proviso|194\s*-?\s*(?:ia|ib|m|b|r|s)\b|collected|lower", re.I)
@@ -49,6 +52,7 @@ _BOOKS = {
 }
 _ABOUT = {"year": {"financialyear", "taxyear"}, "made_on": {"filecreationdate", "dateoffilecreation", "dataupdatedtill"},
           "owner": {"nameofassessee", "assesseename", "nameoftaxpayer"}}
+_UPDATED = re.compile(r"data\s+updated\s+till\W*(\d\S*)", re.I)  # above the table in some copies
 _NOT_A_PARTY = re.compile(r"(?:(?:opening|closing)\s*balance|(?:grand\s*)?totals?|carried\s*over|brought\s*forward)\s*:?", re.I)
 
 
@@ -80,6 +84,36 @@ def _said(cell: Any) -> str:
     return "" if cell is None else str(cell).strip()
 
 
+def unzip(name: str, data: bytes, password: str) -> tuple[str, bytes]:
+    """The one table in a zip file, as the tax site gives it, with its own name. The password is used here and nowhere kept."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as box:
+            inside = [i for i in box.infolist() if i.filename.lower().endswith((".txt", ".csv", ".tsv", ".xlsx", ".xlsm"))
+                      and not i.filename.startswith("__MACOSX/")]
+            if len(inside) != 1:
+                raise ExtractionError("UNSUPPORTED", "The zip file holds " + (
+                    "more than one table. Open it and choose one file" if inside else "no text, Excel or CSV file"))
+            it, locked = inside[0], bool(inside[0].flag_bits & 1)
+            if it.file_size > MAX_ZIPPED:
+                raise ExtractionError("RESOURCE_LIMIT", "The file inside the zip file is too large")
+            if it.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or it.flag_bits & 0x40:  # also AES, which Python cannot open
+                raise ExtractionError("UNSUPPORTED", "This kind of zip file cannot be opened here. Open it yourself and choose the file inside it")
+            if locked and not password:
+                raise ExtractionError("PASSWORD", "The zip file has a password")
+            try:
+                with box.open(it, pwd=password.encode() if locked else None) as f:
+                    out = f.read(MAX_ZIPPED + 1)
+            except (RuntimeError, zipfile.BadZipFile, zlib.error, EOFError) as exc:
+                if locked:  # a wrong password may also show only as damaged content
+                    raise ExtractionError("PASSWORD", "The password does not open the zip file") from exc
+                raise
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError, ValueError) as exc:
+        raise ExtractionError("CORRUPT_FILE", "The zip file is damaged") from exc
+    if len(out) > MAX_ZIPPED:
+        raise ExtractionError("RESOURCE_LIMIT", "The file inside the zip file is too large")
+    return it.filename.replace("\\", "/").rsplit("/", 1)[-1], out
+
+
 def _rows(name: str, data: bytes) -> Iterator[tuple[dict[str, Any], list[Any]]]:
     """Every row of a file with its place."""
     low = name.lower()
@@ -103,8 +137,6 @@ def _rows(name: str, data: bytes) -> Iterator[tuple[dict[str, Any], list[Any]]]:
             finally:
                 book.close()
         return
-    if low.endswith(".zip"):
-        raise ExtractionError("UNSUPPORTED", "Open the zip file first, with its password, and choose the text file inside it")
     if not low.endswith((".txt", ".csv", ".tsv")):
         raise ExtractionError("UNSUPPORTED", "Choose the statement as text (.txt), Excel (.xlsx) or CSV. A PDF is not read here, "
                               "because an amount in the wrong column would not be noticed")
@@ -192,6 +224,9 @@ def read_statement(name: str, data: bytes) -> Read:
         if not any(said):
             continue
         filled = [c for c in said if c]
+        if not out.made_on and (told := next((m[1] for c in filled[:3] if (m := _UPDATED.match(c))), None)):
+            out.made_on = next(iter(_dates([told]).values()), None)
+            continue
         if len(filled) <= 2 and (m := _PART.match(filled[0].lstrip("^ "))):
             text = " ".join(filled)
             use = bool(re.search(r"deducted\s+at\s+source", text, re.I)) and not _OTHER_PARTS.search(text)
