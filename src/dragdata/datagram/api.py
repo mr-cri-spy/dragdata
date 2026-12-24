@@ -1207,7 +1207,8 @@ def build_router(rt: Runtime) -> APIRouter:
     def type_usage(ws: str, tid: str, user: dict = Depends(current_user)) -> dict:
         """What feeds each property of a type, and what would notice if it changed."""
         with engine.connect() as conn:
-            found = impact.usage(conn, ws, tid, ws_guard(conn, ws, user))
+            role = ws_guard(conn, ws, user)
+            found = impact.usage(conn, ws, tid, role, View.load(conn, ws, role, user["id"]))
         if found is None:
             raise HTTPException(404, "Object type not found")
         return found

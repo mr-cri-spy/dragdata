@@ -8,7 +8,8 @@ down, and go on to what is linked.
 2. Click a bar to keep only those objects, or add a filter by hand. Every chart and the list follow.
 3. Go to what is linked. From "open invoices above 20,000" one click leads to the customers who have them. Up to four
    kinds of object can follow each other, and each can have its own filters.
-4. Keep the result. **Save** makes it a metric or a rule, which dashboards, the ask box and agents can then use.
+4. Keep the result. **Save** keeps [the page for your team](#saving-a-page), or makes a metric or a rule, which dashboards,
+   the ask box and agents can then use.
    **Run an action** [changes all of them](DATAGRAM_ACTIONS.md#one-action-on-many-objects), after showing what would change.
    **Export CSV** gives all the objects, not only the page shown. The address keeps your place, so it can be shared.
 
@@ -24,6 +25,19 @@ both sets are shown side by side: large invoices with open ones, or the customer
 - Clicks and filters change the first set. **Swap** exchanges the two.
 - The other set stays while you walk to another kind of object, and is compared again once both are of the same kind.
 
+## Saving a page
+
+**Save** with "This page" keeps the filters, steps, comparison, charts and columns under a name. Your team opens it with
+**Saved** at the top of the page. It never holds a result, so everyone gets today's objects, and only what they may see.
+
+- Editors save, replace and delete. Everyone can open.
+- One that filters by a property hidden from a reader is not listed for that reader, since a filter tells what values
+  there are. If only a chart or a column is hidden from them, they get the page without it.
+- It follows when a property gets a new name, and it is listed under
+  [what uses a type](DATAGRAM_IMPACT.md). One that uses something that is gone says so to an
+  editor from whom nothing is hidden, who can delete it.
+- A workspace keeps up to 200.
+
 ## What the charts show
 
 | Values | Bars | Also shown |
@@ -35,6 +49,7 @@ both sets are shown side by side: large invoices with open ones, or the customer
 A bar always filters to exactly the objects it counts: two spellings that a filter takes as equal are one bar. Keys and
 names get no chart by themselves, since each object has its own, and neither does text that a program wrote for another
 one, such as JSON. Totals over amounts in several currencies carry a warning.
+Amounts that CashFlow keeps as text, so that no digit is lost, are charted as the numbers they are.
 Numbers of 30 digits or more, and ones that small, are charted as text, because a filter compares them as text too.
 
 ## Who sees what
@@ -62,4 +77,4 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
 
 API: `POST /api/dg/workspaces/{ws}/explore` and `.../explore/export.csv` with `steps`, `columns`, `charts`, `sort`,
 `descending`, `page` and `size`. To compare, add `against`, the steps of the other set, and `keep`: `both`, `here`, `there` or
-`either`.
+`either`. Saved pages: `GET` and `PUT .../explorations` with `name`, `explored` and `replace`, and `DELETE .../explorations/{id}`.

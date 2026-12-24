@@ -16,6 +16,7 @@ from . import cashflow_feed as F
 from . import combine as X
 from . import dashboards as DB
 from . import db as T
+from . import explorations as KE
 from . import explore as E
 from . import formulas as FX
 from . import interfaces as I
@@ -254,6 +255,28 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             text, rows = E.export(conn, ws, body, view)
             audit(conn, ws, user, "objects.exported", body.steps[-1].object_type_id, {"rows": rows})
         return Response(text, media_type="text/csv", headers={"content-disposition": 'attachment; filename="objects.csv"'})
+
+    @router.get("/workspaces/{ws}/explorations")
+    def explorations(ws: str, user: dict = Depends(current_user)) -> dict:
+        """The saved ones that this reader may open."""
+        with rt.engine.connect() as conn:
+            role = require_role(conn, ws, user, "viewer")
+            return {"items": jsonable(KE.listed(conn, ws, View.load(conn, ws, role, user["id"]), editor=role != "viewer"))}
+
+    @router.put("/workspaces/{ws}/explorations")
+    def save_exploration(ws: str, body: KE.Saved, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
+            xid = KE.save(conn, ws, body, view, user)
+            audit(conn, ws, user, "exploration.saved", xid, {"name": body.name})
+        return {"id": xid}
+
+    @router.delete("/workspaces/{ws}/explorations/{xid}")
+    def delete_exploration(ws: str, xid: str, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
+            audit(conn, ws, user, "exploration.deleted", xid, {"name": KE.delete(conn, ws, xid, view)})
+        return {"ok": True}
 
     @router.post("/workspaces/{ws}/explore/actions/{name}/plan")
     def plan_many(ws: str, name: str, body: MA.Many, user: dict = Depends(current_user)) -> dict:
