@@ -19,6 +19,7 @@
   --accent: #2456d3;
   --accent-ink: #ffffff;
   --accent-soft: #e3ebfc;
+  --other: #c2600a;
   --prov: #0b7f75;
   --prov-soft: #dcf1ee;
   --ok: #1f8a5b;
@@ -69,6 +70,7 @@
   --accent: #6b98f2;
   --accent-ink: #0b1220;
   --accent-soft: #1b2a45;
+  --other: #d9803a;
   --prov: #3fc1b4;
   --prov-soft: #123331;
   --ok: #46b884;
@@ -609,6 +611,11 @@ fieldset.choices legend { padding: 0 0 6px; }
 .explore-bar:hover:not(:disabled) { background: var(--surface-2); }
 .explore-bar:disabled { cursor: default; color: var(--text-2); }
 .explore-bar .track i { display: block; height: 8px; border-radius: 0 4px 4px 0; background: var(--accent); }
+.explore-bar .track.other i { background: var(--other); }
+.explore-two { display: grid; gap: 2px; }
+.explore-bar .n .explore-two { font-size: var(--t-xs); line-height: 1.15; gap: 0; }
+.explore-swatch { width: 10px; height: 10px; border-radius: 2px; background: var(--accent); flex: none; }
+.explore-swatch.other { background: var(--other); }
 .explore-bar .n { font-variant-numeric: tabular-nums; }
 .explore-sums { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; }
 .explore-sums dt { font-size: var(--t-xs); color: var(--text-2); }

@@ -1,6 +1,6 @@
 import { Fragment, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { ArrowDown, ArrowRight, ArrowUp, Download, Plus, Save, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Download, Plus, Save, X } from "lucide-react";
 import { post, put } from "../api";
 import type { ActionType } from "../components/actions";
 import type { Interface } from "../components/interfaces";
@@ -13,15 +13,19 @@ import { OPS, leftOut, number, type Condition } from "./Measures";
 import type { ObjectType } from "./Ontology";
 
 export interface Step { object_type_id: string; link?: string | null; conditions: Condition[] }
-export interface Exploration { steps: Step[]; columns?: string[] | null; charts?: string[] | null; sort?: string | null; descending?: boolean; page?: number }
-interface Bar { label: unknown; to?: unknown; count: number; only: { op: string; value: unknown }[] }
-interface Chart { property: string; kind: "text" | "number" | "date"; bars: Bar[]; more: number; without: number; sum?: unknown; avg?: unknown; min?: unknown; max?: unknown; warning?: string }
+type Keep = "both" | "here" | "there" | "either";
+export interface Exploration { steps: Step[]; against?: Step[] | null; keep?: Keep | null; columns?: string[] | null; charts?: string[] | null; sort?: string | null; descending?: boolean; page?: number }
+interface Bar { label: unknown; to?: unknown; count: number; other?: number; only: { op: string; value: unknown }[] }
+interface Sums { sum?: unknown; avg?: unknown; min?: unknown; max?: unknown }
+interface Chart extends Sums { property: string; kind: "text" | "number" | "date"; bars: Bar[]; more: number; without: number; warning?: string; other?: Sums & { without: number } }
 interface Found {
-  type: { id: string; name: string }; total: number; left_out: Record<string, number>; steps: { type: string; total: number }[];
+  type: { id: string; name: string }; total: number; left_out: Record<string, number>; steps: { type: string; total: number }[]; against: { total: number; both: number; here: number; there: number; left_out: Record<string, number> } | null;
   properties: { name: string; type: string | null; formula: boolean }[]; columns: string[]; columns_left_out: number; charts: Chart[];
   links: { link: string; name: string; type_id: string; type: string; count: number | null }[]; objects: { id: string; title: string; type_id: string; values: unknown[] }[];
 }
 
+/** The records that CashFlow keeps as evidence are the most numerous, and the least worth starting with. */
+const EVIDENCE = "SourceRecord";
 const SIZE = 25, MAX_STEPS = 4, MAX_CONDITIONS = 20, MAX_COLUMNS = 20, MAX_CHARTS = 8;
 /** What is explored stays after the # of the address, so a link can be shared and the values never reach a server log. */
 export const exploreLink = (ws: string, x: Exploration) => `/w/${ws}/explore#${encodeURIComponent(JSON.stringify(x))}`;
@@ -29,7 +33,7 @@ export const exploreLink = (ws: string, x: Exploration) => `/w/${ws}/explore#${e
 function fromHash(hash: string): Exploration | null {
   try {
     const x = JSON.parse(decodeURIComponent(hash.slice(1))) as Exploration;
-    return Array.isArray(x.steps) && x.steps.length > 0 && x.steps.every((s) => typeof s.object_type_id === "string" && Array.isArray(s.conditions)) ? x : null;
+    return Array.isArray(x.steps) && x.steps.length > 0 && [...x.steps, ...(x.against ?? [])].every((s) => typeof s.object_type_id === "string" && Array.isArray(s.conditions)) ? x : null;
   } catch { return null; }
 }
 
@@ -39,25 +43,33 @@ const said = (c: Condition) => {
   return `${c.property ?? "links"} ${op} ${value}`.trim();
 };
 
-function ChartCard({ c, total, onPick, onDrop }: { c: Chart; total: number; onPick: (only: Condition[]) => void; onDrop: () => void }) {
-  const top = Math.max(...c.bars.map((b) => b.count), 1);
+const Swatch = ({ other }: { other?: boolean }) => <i aria-hidden className={`explore-swatch${other ? " other" : ""}`} />;
+const SumLine = ({ s }: { s: Sums }) => <dl className="explore-sums">{([["Total", s.sum], ["Average", s.avg], ["Smallest", s.min], ["Largest", s.max]] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v == null ? "none" : number(v)}</dd></div>)}</dl>;
+
+/** With `others`, the size of the set compared with, each bar shows the share of its own set, so a small set can be compared with a large one. */
+function ChartCard({ c, total, others, onPick, onDrop }: { c: Chart; total: number; others?: number; onPick: (only: Condition[]) => void; onDrop: () => void }) {
+  const two = c.other !== undefined && others !== undefined;
+  const share = (n: number, of: number) => (two ? n / Math.max(of, 1) : n);
+  const top = Math.max(...c.bars.flatMap((b) => [share(b.count, total), two ? share(b.other ?? 0, others) : 0])) || 1;
+  const track = (n: number, of: number, other?: boolean) => <span aria-hidden className={`track${other ? " other" : ""}`}><i style={{ width: `${(share(n, of) / top) * 100}%`, minWidth: n ? 2 : 0 }} /></span>;
   const label = (b: Bar) => (b.to !== undefined ? `${number(b.label)} to ${number(b.to)}` : c.kind === "number" ? number(b.label) : show(b.label));
   return (
     <section className="panel" aria-label={c.property} data-testid="chart">
       <div className="panel-head"><h3>{c.property}</h3><button className="btn sm ghost icon" aria-label={`Remove the chart of ${c.property}`} onClick={onDrop}><X size={13} /></button></div>
       <div className="panel-body stack tight">
-        {c.kind === "number" && <dl className="explore-sums">{([["Total", c.sum], ["Average", c.avg], ["Smallest", c.min], ["Largest", c.max]] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{number(v)}</dd></div>)}</dl>}
+        {c.kind === "number" && (two ? <><div className="row"><Swatch /><SumLine s={c} /></div><div className="row"><Swatch other /><SumLine s={c.other!} /></div></> : <SumLine s={c} />)}
         {c.warning && <p className="xs" style={{ color: "var(--warn)" }}>{c.warning}.</p>}
         <div>{c.bars.map((b) => (
-          <button key={String(b.label)} type="button" className="explore-bar" disabled={b.count === 0} title={`Show only these ${b.count}`} aria-label={`${label(b)}: ${b.count}. Show only these`} onClick={() => onPick(b.only.map((o) => ({ property: c.property, ...o })))}>
+          <button key={String(b.label)} type="button" className="explore-bar" disabled={b.count === 0} title={`Show only these ${b.count}`} aria-label={`${label(b)}: ${b.count}${two ? `, and ${b.other} of the others` : ""}. Show only these`} onClick={() => onPick(b.only.map((o) => ({ property: c.property, ...o })))}>
             <span className="truncate">{label(b)}</span>
-            <span aria-hidden className="track"><i style={{ width: `${(b.count / top) * 100}%`, minWidth: b.count ? 2 : 0 }} /></span>
-            <span className="n">{num(b.count)}</span>
+            {two ? <span className="explore-two">{track(b.count, total)}{track(b.other ?? 0, others, true)}</span> : track(b.count, total)}
+            <span className="n">{two ? <span className="explore-two"><span>{num(b.count)}</span><span>{num(b.other ?? 0)}</span></span> : num(b.count)}</span>
           </button>
         ))}</div>
-        {(c.more > 0 || c.without > 0) && <p className="xs muted row wrap">
+        {(c.more > 0 || c.without > 0 || (two && c.other!.without > 0)) && <p className="xs muted row wrap">
           {c.more > 0 && <span>{num(c.more)} more {c.kind === "date" ? "years" : "values"}</span>}
           {c.without > 0 && <button type="button" className="btn sm ghost" onClick={() => onPick([{ property: c.property, op: "is_empty" }])}>{c.without === total ? "All" : num(c.without)} without a value</button>}
+          {two && c.other!.without > 0 && <span>{num(c.other!.without)} of the others without a value</span>}
         </p>}
       </div>
     </section>
@@ -113,9 +125,13 @@ export function Explore() {
   const [saving, setSaving] = useState<Step | null>(null);
   const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[] }>(`/workspaces/${ws}/ontology`, [ws]);
   const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
-  const biggest = [...types].sort((a, b) => b.object_count - a.object_count)[0];
+  const biggest = [...types].sort((a, b) => Number(a.name === EVIDENCE) - Number(b.name === EVIDENCE) || b.object_count - a.object_count)[0];
   const x: Exploration | null = fromHash(hash) ?? (biggest ? { steps: [{ object_type_id: biggest.id, conditions: [] }] } : null);
-  const body = x && JSON.stringify({ ...x, size: SIZE });
+  const last = x?.steps[x.steps.length - 1];
+  // The set to compare with stays while you walk to another type. It counts only where both are of the same type.
+  const comparing = !!x?.against && x.against[x.against.length - 1]?.object_type_id === last?.object_type_id;
+  const asked = x && (comparing ? x : { ...x, against: null, keep: null });
+  const body = asked && JSON.stringify({ ...asked, size: SIZE });
   const state = useApi<Found>(body ? `/workspaces/${ws}/explore` : null, [ws], body ?? undefined);
   useOnEvents(state.reload, 5000);
   // While the answer to a new question loads, the old one stays on the page. Its charts, links and columns must not be put into the new question.
@@ -123,8 +139,7 @@ export function Explore() {
   const move = (c: Partial<Exploration>) => x && nav(exploreLink(ws, { ...x, page: 0, ...c }));
   const go = (c: Partial<Exploration>) => !old && move(c);
   // Columns, charts and the order belong to one type.
-  const start = (steps: Step[]) => ({ steps, columns: null, charts: null, sort: null, descending: false });
-  const last = x?.steps[x.steps.length - 1];
+  const start = (steps: Step[]) => ({ steps, columns: null, charts: null, sort: null, descending: false, keep: null });
   const add = (cs: Condition[]) => {
     if (!x || !last) return;
     const conditions = [...last.conditions, ...cs.filter((c) => !last.conditions.some((o) => JSON.stringify(o) === JSON.stringify(c)))];
@@ -136,7 +151,7 @@ export function Explore() {
   const [acting, setActing] = useState<{ action: ActionType; explored: Exploration } | null>(null);
   const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? onto.data?.interfaces.find((i) => i.id === id)?.name ?? "Objects";
   const download = () => run(async () => {
-    const text = await post<string>(`/workspaces/${ws}/explore/export.csv`, { ...x, size: SIZE });
+    const text = await post<string>(`/workspaces/${ws}/explore/export.csv`, { ...asked, size: SIZE });
     const url = URL.createObjectURL(new Blob(["\ufeff", String(text)], { type: "text/csv" }));  // the mark tells Excel that it is UTF-8
     const a = Object.assign(document.createElement("a"), { href: url, download: `${nameOf(last?.object_type_id ?? "")}.csv` });
     a.click();
@@ -148,9 +163,10 @@ export function Explore() {
       <PageHead title="Explore" sub="Choose a kind of object, click a bar to narrow it down, and go on to what is linked. The address keeps your place, so you can share it. Everyone sees only what they may see."
         actions={state.data && x && last && <>
           {actions.length > 0 && state.data.total > 0 && <select className="input" style={{ width: 190 }} aria-label="Run an action on all of them" value="" disabled={old || state.data.total > MAX_MANY} title={state.data.total > MAX_MANY ? `One action can change ${MAX_MANY} objects at a time. Add a filter first.` : undefined}
-            onChange={(e) => { const action = actions.find((a) => a.id === e.target.value); if (action) setActing({ action, explored: { steps: x.steps } }); }}><option value="">Run an action…</option>{actions.map((a) => <option key={a.id} value={a.id}>{a.title}</option>)}</select>}
+            onChange={(e) => { const action = actions.find((a) => a.id === e.target.value); if (action) setActing({ action, explored: { steps: x.steps, against: asked?.against, keep: asked?.keep } }); }}><option value="">Run an action…</option>{actions.map((a) => <option key={a.id} value={a.id}>{a.title}</option>)}</select>}
+          {!x.against && <button className="btn" disabled={old} title="Keep these to compare with, then change the filters" onClick={() => go({ against: x.steps })}><Columns2 /> Compare</button>}
           <button className="btn" disabled={busy || !state.data.total} onClick={download}><Download /> Export CSV</button>
-          {canEdit && x.steps.length === 1 && <button className="btn primary" disabled={old} onClick={() => setSaving(last)}><Save /> Save</button>}
+          {canEdit && x.steps.length === 1 && !asked?.keep && <button className="btn primary" disabled={old} onClick={() => setSaving(last)}><Save /> Save</button>}
         </>} />
       {!onto.data && !x && <Async state={onto}>{() => null}</Async>}
       {onto.data && !x && <div className="panel"><Empty title="Nothing to explore yet"><p>Upload files first.</p></Empty></div>}
@@ -168,13 +184,24 @@ export function Explore() {
             </div>
           ))}
           {state.data?.type.id === last.object_type_id && last.conditions.length < MAX_CONDITIONS && <AddFilter key={last.object_type_id} properties={state.data.properties} onAdd={(c) => add([c])} />}
+          {x.against && <div className="row wrap small" data-testid="against">
+            <Swatch other /><span>{comparing ? "Compared with" : `Go to ${nameOf(x.against[x.against.length - 1].object_type_id)} to compare with`} {x.against.map((s) => nameOf(s.object_type_id) + (s.conditions.length ? ` where ${s.conditions.map(said).join(" and ")}` : "")).join(", then linked ")}</span>
+            <button type="button" className="btn sm" onClick={() => move({ ...start(x.against!), against: x.steps })}><ArrowLeftRight size={12} /> Swap</button>
+            <button type="button" className="btn sm ghost" onClick={() => move({ against: null, keep: null })}>Stop comparing</button>
+          </div>}
         </div></section>
         <Async state={state}>{(d) => (
           <div className="stack loose" aria-busy={state.loading} style={old ? { opacity: 0.6 } : undefined}>
             {d.links.length > 0 && x.steps.length < MAX_STEPS && <div className="row wrap"><span className="small muted">Go to what is linked</span>
               {d.links.map((l) => <button key={l.link} type="button" className="btn sm" disabled={l.count === 0} onClick={() => go(start([...x.steps, { object_type_id: l.type_id, link: l.link, conditions: [] }]))}>{l.type}{d.links.filter((o) => o.type_id === l.type_id).length > 1 && ` (${l.name})`}{l.count !== null && ` ${num(l.count)}`} <ArrowRight size={12} /></button>)}</div>}
-            {d.total === 0 ? <div className="panel"><Empty title="Nothing fits"><p>Remove a filter to see more.{leftOut(d) && ` Left out: ${leftOut(d)}.`}</p></Empty></div> : <>
-              <div className="tiles">{d.charts.map((c) => <ChartCard key={c.property} c={c} total={d.total} onPick={(cs) => !old && add(cs)} onDrop={() => go({ charts: d.charts.map((o) => o.property).filter((p) => p !== c.property), page: x.page })} />)}</div>
+            {d.against && <div className="stack tight">
+              <div className="row wrap" role="group" aria-label="Which objects to list">{([[null, "These", d.against.both + d.against.here], ["both", "In both", d.against.both], ["here", "Only in these", d.against.here], ["there", "Only in the others", d.against.there], ["either", "In either", d.against.both + d.against.here + d.against.there]] as const).map(([k, l, n]) =>
+                <button key={l} type="button" className={`btn sm${(x.keep ?? null) === k ? " primary" : ""}`} aria-pressed={(x.keep ?? null) === k} onClick={() => go({ keep: k })}>{l} {num(n)}</button>)}</div>
+              <p className="small muted row wrap"><span className="row"><Swatch /> These, {num(d.against.both + d.against.here)}</span><span className="row"><Swatch other /> The others, {num(d.against.total)}</span>
+                <span>{d.against.here + d.against.there === 0 ? "Both are the same now. Change the filters above to see a difference." : "Each bar is a share of its own set."}{leftOut(d.against) && ` Left out of the others: ${leftOut(d.against)}.`}</span></p>
+            </div>}
+            {d.total === 0 && !d.against ? <div className="panel"><Empty title="Nothing fits"><p>Remove a filter to see more.{leftOut(d) && ` Left out: ${leftOut(d)}.`}</p></Empty></div> : <>
+              <div className="tiles">{d.charts.map((c) => <ChartCard key={c.property} c={c} total={d.against ? d.against.both + d.against.here : d.total} others={d.against?.total} onPick={(cs) => !old && add(cs)} onDrop={() => go({ charts: d.charts.map((o) => o.property).filter((p) => p !== c.property), page: x.page })} />)}</div>
               {d.charts.length < MAX_CHARTS && <select className="input" style={{ width: 200 }} aria-label="Add a chart" value="" onChange={(e) => go({ charts: [...d.charts.map((c) => c.property), e.target.value], page: x.page })}><option value="">Add a chart of…</option>{d.properties.filter((p) => !d.charts.some((c) => c.property === p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}
               <section className="panel" aria-label="Objects">
                 <div className="panel-head"><h2>{num(d.total)} {d.total === 1 ? "object" : "objects"}</h2>

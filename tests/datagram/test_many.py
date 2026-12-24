@@ -66,6 +66,17 @@ def test_plan_run_and_undo_all(w):
     assert "any more" in w.call("POST", "action-runs/undo", {"together": "group-0001"}, 409)["detail"]
 
 
+def test_only_the_part_that_is_listed_is_changed(w):
+    large = {"object_type_id": w.inv, "conditions": [{"property": "amount", "op": "gte", "value": 150}]}
+    body = _body(w, OPEN)
+    body["explored"] |= {"against": [large], "keep": "here"}  # open, and not among the large ones
+    assert [x["title"] for x in _plan(w, body)["will"]] == ["I1"]
+    whole = _plan(w, _body(w, OPEN))["shown"]
+    _run(w, body, 409, shown=whole)
+    _run(w, body)
+    assert _status(w) == ["held", "open", "paid", "open"]
+
+
 def test_what_was_not_shown_is_not_changed(w):
     body = _body(w, OPEN)
     shown = _plan(w, body)["shown"]
