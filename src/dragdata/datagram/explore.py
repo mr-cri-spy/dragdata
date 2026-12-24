@@ -198,10 +198,18 @@ def _has(v: Any) -> bool:
 
 def _kind(values: list[Any], typed: str | None = None) -> str:
     """``typed`` is the type of the property. An amount can be stored as text, "81066.00", so that no digit is lost."""
+    if any(isinstance(v, str) and not _exact(v) for v in values):
+        typed = None
     plain = (int, float, Decimal, str) if typed in NUMERIC else (int, float, Decimal)
     if values and all(isinstance(v, plain) and _number(v) is not None for v in values):  # else a filter takes them as text
         return "number"
     return "date" if values and all(isinstance(v, str) and _is_day(v) for v in values) else "text"
+
+
+def _exact(v: str) -> bool:
+    """Whether a browser can take the number and send it back unchanged, as a filter does. A float keeps 15 digits."""
+    n = _number(v)
+    return n is not None and abs(n.adjusted()) <= 15 and len("".join(map(str, n.as_tuple().digits)).strip("0")) <= 15
 
 
 def _is_day(v: str) -> bool:

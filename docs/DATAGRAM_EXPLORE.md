@@ -34,7 +34,8 @@ both sets are shown side by side: large invoices with open ones, or the customer
 - One that filters by a property hidden from a reader is not listed for that reader, since a filter tells what values
   there are. If only a chart or a column is hidden from them, they get the page without it.
 - It follows when a property gets a new name, and it is listed under
-  [what uses a type](DATAGRAM_IMPACT.md). One that uses something that is gone says so to editors, who can delete it.
+  [what uses a type](DATAGRAM_IMPACT.md). One that uses something that is gone says so to an
+  editor from whom nothing is hidden, who can delete it.
 - A workspace keeps up to 200.
 
 ## What the charts show

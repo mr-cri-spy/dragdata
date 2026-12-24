@@ -247,3 +247,7 @@ def test_amounts_that_cashflow_keeps_as_text_are_charted_as_numbers(w):
     # Digits in a text property stay text: a code is not an amount.
     assert E._chart("n", [(None, {"n": "7"}), (None, {"n": "8"})], typed="text")["kind"] == "text"
     assert E._chart("n", [(None, {"n": "7"}), (None, {"n": "x"})], typed="decimal")["kind"] == "text"
+    # So do numbers that a browser would round when a bar is clicked.
+    for long in ("9007199254740993", "1." + "0" * 98 + "1"):
+        assert E._chart("n", [(None, {"n": long}), (None, {"n": "8"})], typed="decimal")["kind"] == "text"
+    assert E._chart("n", [(None, {"n": "0.10"}), (None, {"n": "12500000000.00"})], typed="decimal")["kind"] == "number"

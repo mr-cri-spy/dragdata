@@ -131,19 +131,23 @@ function SavedOnes({ ws, items, canEdit, nameOf, onOpen, onChange, onClose }: { 
   );
 }
 
-function SaveIt({ ws, step, explored, kept, onKept, onClose }: { ws: string; step: Step | null; explored: Exploration; kept: Kept[]; onKept: () => void; onClose: () => void }) {
+/** Names that the server takes as the same, such as Straße and STRASSE. */
+const folded = (s: string) => s.toUpperCase().toLowerCase();
+
+function SaveIt({ ws, step, explored, without, kept, onKept, onClose }: { ws: string; step: Step | null; explored: Exploration; without: boolean; kept: Kept[]; onKept: () => void; onClose: () => void }) {
   const [f, setF] = useState({ title: "", kind: "page" });
   const { run, busy } = useAction();
   const nav = useNavigate();
   const name = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 60);
   const page = f.kind === "page" || !step, title = f.title.trim().replace(/\s+/g, " ");
-  const same = page && kept.some((k) => k.name.toLowerCase() === title.toLowerCase());
+  const same = page && kept.some((k) => folded(k.name) === folded(title));
   const save = () => page ? run(() => put(`/workspaces/${ws}/explorations`, { name: title, explored: { ...explored, page: 0 }, replace: same }), "Saved").then((r) => { if (r) { onKept(); onClose(); } }) : run(() => put<{ proposed?: boolean }>(`/workspaces/${ws}/measures`, { kind: f.kind, name, title: f.title.trim(), object_type_id: step.object_type_id, conditions: step.conditions }), "Saved")
     .then((r) => { if (r) { onClose(); if (!r.proposed) nav(`/w/${ws}/measures`); } });
   return (
     <Modal title="Save these" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || (page ? !title : name.length < 2 || title.length < 3)} onClick={save}>{same ? "Replace" : "Save"}</button></>}>
       <Field label="Title"><input className="input" autoFocus maxLength={80} placeholder="Large open invoices" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
       <Field label="As"><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="page">This page: filters, steps, charts and columns</option>{step && <option value="metric">A number to watch: how many there are</option>}{step && step.conditions.length > 0 && <option value="rule">A list of things that need attention</option>}</select></Field>
+      {page && without && <p className="small">The comparison is not saved, because it is about another kind of object.</p>}
       {same && <p className="small">The one with this name is replaced for everyone.</p>}
       {step && !page && step.conditions.length > 0 && <p className="small">With these filters: {step.conditions.map(said).join(", ")}.</p>}
       <p className="small muted">The filters are saved, not today's objects. New objects that fit are added by themselves. {page ? "Your team finds it under Saved on this page. Someone who may not see a property it filters by does not get it." : "A dashboard can show it as a number or a list. A saved one with the same title is replaced."}</p>
@@ -264,7 +268,7 @@ export function Explore() {
       </div>}
       {acting && <RunOnMany ws={ws} action={acting.action} explored={acting.explored} onDone={state.reload} onClose={() => setActing(null)} />}
       {listing && <SavedOnes ws={ws} items={items} canEdit={canEdit} nameOf={nameOf} onOpen={(e) => { setListing(false); nav(exploreLink(ws, e)); }} onChange={kept.reload} onClose={() => setListing(false)} />}
-      {saving && <SaveIt ws={ws} {...saving} kept={items} onKept={kept.reload} onClose={() => setSaving(null)} />}
+      {saving && <SaveIt ws={ws} {...saving} without={!!x?.against && !comparing} kept={items} onKept={kept.reload} onClose={() => setSaving(null)} />}
     </>
   );
 }

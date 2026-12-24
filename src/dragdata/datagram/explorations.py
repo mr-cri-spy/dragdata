@@ -15,6 +15,7 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import explore as E
 from .actions import ActionError, _Strict
+from .formulas import _lock as lock_types
 from .visibility import View
 
 X = T.explorations
@@ -43,22 +44,23 @@ def _shown_names(x: E.Exploration) -> set[str]:
 
 
 def listed(conn: Connection, ws: str, view: View, editor: bool = True) -> list[dict]:
-    """The ones this reader may open. One that no longer works is listed for editors, who can delete it."""
+    """The ones this reader may open. One that no longer works is listed for an editor from whom nothing is hidden, who can
+    delete it. Whether it filtered by something hidden from the reader cannot always be told any more."""
     out = []
     for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(sa.func.lower(X.c.name), X.c.id)):
         x = E.Exploration.model_validate(r.definition)
         problem = False
-        hidden = False
         for s in _steps(x):
             try:
                 about = E._about(conn, ws, s, view)[1]
-            except ActionError as exc:
-                hidden, problem = hidden or exc.status == 403, True
+            except ActionError:
+                problem = True
+                break
             else:
                 last = about if s is x.steps[-1] else None
                 if last:  # the columns and charts are about this type; those hidden from this reader are not even named
                     x = _without(x, {p for p in _shown_names(x) if last.hides(view, p)})
-        if hidden or problem and not editor:
+        if problem and (view or not editor):
             continue
         out.append({"id": r.id, "name": r.name, "by": r.updated_by, "at": r.updated_at,
                     "problem": "It uses something that is no longer there" if problem else None,
@@ -72,8 +74,15 @@ def _without(x: E.Exploration, names: set[str]) -> E.Exploration:
         "sort": None if x.sort in names else x.sort}) if names else x
 
 
+def _lock(conn: Connection, ws: str) -> None:
+    """Saving, deleting and renaming wait for each other. What was there before must be read again after this."""
+    conn.execute(sa.select(X.c.id).where(X.c.workspace_id == ws).order_by(X.c.id).with_for_update()).all()
+
+
 def save(conn: Connection, ws: str, body: Saved, view: View, user: dict) -> str:
     x = body.explored
+    lock_types(conn, ws, {s.object_type_id for s in _steps(x)})  # first, as a rename does
+    _lock(conn, ws)
     E.run(conn, ws, x.model_copy(update={"page": 0, "size": 1}), view)  # refuses one that cannot be opened
     have = conn.execute(sa.select(X.c.id, X.c.name).where(X.c.workspace_id == ws)).all()
     same = next((r.id for r in have if r.name.casefold() == body.name.casefold()), None)
@@ -92,6 +101,7 @@ def save(conn: Connection, ws: str, body: Saved, view: View, user: dict) -> str:
 
 
 def delete(conn: Connection, ws: str, xid: str, view: View) -> str:
+    _lock(conn, ws)
     found = next((s for s in listed(conn, ws, view) if s["id"] == xid), None)
     if found is None:
         raise ActionError("It is not there any more", 404)
@@ -101,8 +111,9 @@ def delete(conn: Connection, ws: str, xid: str, view: View) -> str:
 
 # --------------------------------------------------------------------------- when something it uses changes
 def renamed(conn: Connection, ws: str, type_id: str, old: str, new: str) -> list[str]:
-    """Follow a property that got a new name. Returns the names of the explorations that changed."""
-    changed = []
+    """Follow a property that got a new name. Says how many changed, and not which, since the history is open to every member."""
+    changed = 0
+    _lock(conn, ws)
     for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(X.c.name)).all():
         x = E.Exploration.model_validate(r.definition)
         before = x.model_dump(mode="json")
@@ -115,17 +126,17 @@ def renamed(conn: Connection, ws: str, type_id: str, old: str, new: str) -> list
             x.sort = new if x.sort == old else x.sort
         if x.model_dump(mode="json") != before:
             conn.execute(X.update().where(X.c.id == r.id).values(definition=x.model_dump(mode="json", exclude={"page", "size"})))
-            changed.append(r.name)
-    return changed
+            changed += 1
+    return [f"{changed} saved exploration{'' if changed == 1 else 's'}"] if changed else []
 
 
 def uses(conn: Connection, ws: str) -> list[dict]:
-    """Which types each one goes through, with the properties it filters by or shows."""
+    """Which types each one goes through, with the properties it filters by or shows. ``steps`` can count links."""
     out = []
     for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(sa.func.lower(X.c.name), X.c.id)):
         x = E.Exploration.model_validate(r.definition)
         reads: list[tuple[str, str | None, str]] = [(s.object_type_id, None, "goes through these objects") for s in _steps(x)]
         reads += [(s.object_type_id, c.property, "filters by it") for s in _steps(x) for c in s.conditions if c.property]
         reads += [(x.steps[-1].object_type_id, p, "shows it") for p in sorted(_shown_names(x))]
-        out.append({"id": r.id, "name": r.name, "reads": reads})
+        out.append({"id": r.id, "name": r.name, "reads": reads, "steps": _steps(x)})
     return out

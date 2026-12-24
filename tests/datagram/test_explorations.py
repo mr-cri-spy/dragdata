@@ -60,6 +60,15 @@ def test_nothing_hidden_is_told(w):  # noqa: F811
     assert "Filter" not in str(w.call("GET", f"ontology/types/{w.inv}/usage", None, 200, v))
     x = seen["Shown"]["explored"]
     assert (x["columns"], x["charts"], x["sort"]) == (["amount"], ["status"], None)
+    # Neither is an editor told, also once the filter before the hidden one is gone.
+    e = w.member("e@example.com", "editor")
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "paid", "visible_to": "owner"})
+    _save(w, "Two filters", {**one, "conditions": [_where("balance"), _where("paid")]})
+    w.call("DELETE", f"ontology/types/{w.inv}/formulas/balance")
+    assert [*_list(w, e)] == ["Shown"] and "Two filters" in _list(w)
+    used = [u["title"] for u in w.call("GET", f"ontology/types/{w.inv}/usage", None, 200, e)["used_by"] if u["kind"] == "exploration"]
+    assert used == ["Shown"]
+    _save(w, "Two filters", one, status=409, client=e, replace=True)
     # A member who is limited to some objects has no Explore at all.
     uid = next(m["id"] for m in w.get("members")["items"] if m["email"] == "v@example.com")
     w.call("PUT", f"members/{uid}/limit", {"sees": [{"object_type_id": w.cust, "property": "city", "values": ["Goa"]}]})
@@ -75,10 +84,16 @@ def test_a_renamed_property_and_what_uses_a_type(w):  # noqa: F811
     used = {u["title"]: {r["property"] for r in u["reads"]} for u in w.get(f"ontology/types/{w.inv}/usage")["used_by"] if u["kind"] == "exploration"}
     assert used == {"Money": {None, "amount", "status"}, "Their customers": {None, "amount"}}
     done = w.call("POST", f"ontology/types/{w.inv}/rename-property", {"property": "amount", "to": "invoiced"})
-    assert {"Money", "Their customers"} <= {*done["updated"]} and "Customers" not in done["updated"]
+    assert "2 saved explorations" in done["updated"] and "Money" not in str(w.get("ontology")["versions"])
     x = _list(w)["Money"]["explored"]
     assert (x["columns"], x["charts"], x["sort"], x["against"][0]["conditions"][0]["property"]) == (["invoiced"], ["invoiced", "status"], "invoiced", "invoiced")
     assert {n: w.call("POST", "explore", x["explored"])["total"] for n, x in _list(w).items()} == before
+
+
+def test_a_count_of_links_is_a_use_of_the_type_at_the_other_end(w):  # noqa: F811
+    _save(w, "Busy", {"object_type_id": w.cust, "conditions": [{"link_type_id": w.link, "op": "gte", "value": 2}]})
+    used = [u for u in w.get(f"ontology/types/{w.inv}/usage")["used_by"] if u["kind"] == "exploration"]
+    assert [(u["title"], [r["how"] for r in u["reads"]]) for u in used] == [("Busy", ["a condition on links"])]
 
 
 def test_one_that_uses_something_gone(w):  # noqa: F811
