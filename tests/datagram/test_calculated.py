@@ -348,9 +348,102 @@ def test_it_uses_formulas_of_the_linked_type_and_keeps_them_working(links):
     assert "Customer.owed uses it" in _save(links, "currency", status=409)["detail"]
     _save(links, "amount")
     assert _seen(links)["c1"]["owed"] == 300.5
-    # One step only: a formula that reads linked records itself cannot be read over another link.
-    _save(links, "count(Customer)", "customers")
-    assert "reads linked records itself" in _over(links, "total(Invoice, customers)", "x", 422)["detail"]
+
+
+# --------------------------------------------------------------------------- two links away
+@pytest.fixture
+def far(links):
+    """Receipts of the invoices, and the visits of the bank that brought them: two and three links from a customer."""
+    links.dg.upload(links.ws, [("receipts.csv", b"receipt_id,invoice_id,visit_id,value\nR1,I1,V1,10\nR2,I1,V1,5\nR3,I2,V2,8\nR4,I3,V2,7\n"),
+                               ("visits.csv", b"visit_id,cost\nV1,2\nV2,3\n")])
+    links.at_of = {t["name"]: f"ontology/types/{t['id']}/formulas" for t in links.get("ontology")["object_types"]}
+    links.type = {t["name"]: t["id"] for t in links.get("ontology")["object_types"]}
+    _put(links, "Invoice", "received", "total(Receipt, value)")
+    return links
+
+
+def _put(w, kind, name, formula, status=200):
+    return w.call("PUT", w.at_of[kind], {"name": name, "formula": formula}, status)
+
+
+@pytest.mark.parametrize("formula, want", [
+    ("total(Invoice, received)", (23, 7, 0)), ("total(Invoice, amount - received)", (277.5, 63, 0)),
+    ("count(Invoice, received > 10)", (1, 0, 0)), ("largest(Invoice, received)", (15, 7, None)),
+    ("total(Invoice, received) / count(Invoice)", (11.5, 7, None))])
+def test_a_formula_reaches_two_links_away(far, formula, want):
+    _over(far, formula)
+    got = _seen(far)
+    assert tuple(got[k]["owed"] for k in ("c1", "c2", "c3")) == want
+    _cmetric(far)
+    for on in ("", f"?on={T.now().date()}"):
+        assert far.get(f"measures/all_owed{on}")["result"]["value"] == sum(v for v in want if v is not None)
+
+
+def test_what_is_not_known_two_links_away_stays_empty(far):
+    _put(far, "Invoice", "receipts", "count(Receipt)")
+    _over(far, "total(Invoice, received)")
+    _over(far, "total(Invoice, receipts)", "receipts")
+    far.dg.upload(far.ws, [("more.csv", b"receipt_id,invoice_id,visit_id,value\nR5,I3,V1,\n"),
+                           ("orders.csv", b"invoice_id,customer_id,note\nI1,C1,seen\n")])
+    got = _seen(far)
+    assert (got["c1"]["owed"], got["c2"]["owed"], got["c2"]["receipts"]) == (23, None, 2)
+    # I77 is only mentioned by a receipt. Its receipts are known, and it still has no values.
+    far.dg.upload(far.ws, [("odd.csv", b"receipt_id,invoice_id,visit_id,value\nR6,I77,V1,4\n")])
+    _put(far, "Receipt", "of_invoice", "total(Invoice, received)")
+    at = {o["key"]: o["id"] for o in far.get(f"objects?type_id={far.type['Receipt']}")["items"]}
+    value = {k: {c["name"]: c["value"] for c in far.get(f"objects/{at[k]}")["calculated"]}["of_invoice"] for k in ("r1", "r6")}
+    assert value == {"r1": 15, "r6": None}
+
+
+def test_no_further_than_two_links_and_never_round_in_a_circle(far):
+    _put(far, "Receipt", "net", "value - total(Visit, cost)")
+    _put(far, "Invoice", "earned", "total(Receipt, net)")  # Receipt to Visit is the second link
+    assert "more than 2 links away" in _over(far, "total(Invoice, earned)", status=422)["detail"]
+    _over(far, "total(Invoice, received)")
+    # Making the end of it reach further would stop the formula that is two links away.
+    assert "Customer.owed uses it" in _put(far, "Invoice", "received", "total(Receipt, net)", 409)["detail"]
+    _put(far, "Receipt", "worth", "value")
+    _put(far, "Invoice", "received", "total(Receipt, worth)")
+    assert _seen(far)["c1"]["owed"] == 23
+    assert "Customer.owed uses it" in _put(far, "Receipt", "worth", "value - total(Visit, cost)", 409)["detail"]
+    assert "uses worth" in far.call("DELETE", far.at_of["Receipt"] + "/worth", None, 409)["detail"]
+    # Two types that read each other end somewhere, or are refused.
+    _put(far, "Invoice", "of_all", "total(Customer, owed)", 422)
+    _put(far, "Invoice", "beside", "total(Customer, invoices)", 422)
+    _over(far, "count(Invoice)", "invoices")
+    _put(far, "Invoice", "beside", "total(Customer, invoices)")
+    assert "links away" in _over(far, "total(Invoice, beside)", "invoices", 422)["detail"]
+
+
+def test_hidden_two_links_away_hides_it_and_a_rename_is_followed(far):
+    _over(far, "total(Invoice, received)")
+    _cmetric(far)
+    [f] = _custom(far)["formulas"]
+    assert {(x["type"], *x["properties"]) for x in f["linked"]} == {("Invoice",), ("Receipt", "value")}
+    used = far.get(f"ontology/types/{far.type['Receipt']}/usage")["used_by"]
+    assert {u["title"] for u in used if any(r["property"] == "value" for r in u["reads"])} >= {"Invoice.received", "Customer.owed", "All owed"}
+    far.call("POST", f"ontology/types/{far.type['Receipt']}/rename-property", {"property": "value", "to": "sum"})
+    assert _seen(far)["c1"]["owed"] == 23
+    viewer = far.member("v@example.com", "viewer")
+    assert _seen(far, viewer)["c1"] == {"owed": 23}
+    far.call("PUT", f"ontology/types/{far.type['Receipt']}/visibility", {"property": "sum", "visible_to": "owner"})
+    assert _seen(far, viewer)["c1"] == {} and _seen(far)["c1"]["owed"] == 23
+    m = far.get("measures/all_owed", viewer)
+    assert m["result"] is None and "hidden" in m["problem"]
+
+
+def test_a_past_day_two_links_away(far):
+    _over(far, "total(Invoice, received)")
+    _cmetric(far)
+    ago = T.now() - timedelta(days=3)
+    with far.dg.rt.engine.begin() as conn:
+        for t in (T.objects, T.links):
+            conn.execute(t.update().values(created_at=ago, updated_at=ago))
+        conn.execute(T.object_versions.update().values(created_at=ago))
+        conn.execute(T.object_described.update().values(since=ago))
+    far.dg.upload(far.ws, [("late.csv", b"receipt_id,invoice_id,visit_id,value\nR9,I3,V2,100\n")])
+    assert far.get("measures/all_owed")["result"]["value"] == 130
+    assert far.get(f"measures/all_owed?on={T.now().date() - timedelta(days=1)}")["result"]["value"] == 30
 
 
 def test_what_uses_it_and_renames(links):

@@ -54,8 +54,15 @@ type. The form has a button for each. What follows is about each linked record, 
 - Renaming the linked type or its properties changes the formula too. A formula that others add up cannot be deleted
   or changed so that they would stop.
 
-It goes one link far: a formula that reads linked records cannot itself be added up over another link, and links from a
-type to itself cannot be used. [Combined tables](DATAGRAM_COMBINED_TABLES.md) do both.
+### Two links away
+
+Give the type in between a formula, and add that up. With `received` as `total(Receipt, value)` on an invoice, a customer
+can have `total(Invoice, amount - received)`: what they still owe, from receipts two links away. Everything above also
+holds over the second link. A receipt that is linked to two invoices counts in each of them, and so twice for the
+customer.
+
+Two links are the limit, and a change that would make an existing formula reach further is refused. Links from a type to
+itself cannot be used. [Combined tables](DATAGRAM_COMBINED_TABLES.md) do both.
 
 ## Where it works
 
