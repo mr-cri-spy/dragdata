@@ -129,7 +129,7 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
     for b in boards:
         g.node(b.id, "dashboard", b.name, link=f"dashboard:{b.id}")
         body = DB.DashboardBody(name=b.name, **b.definition)
-        direct[b.id] = {tile.object_type_id for tile in body.tiles if tile.object_type_id}
+        direct[b.id] = {x for tile in body.tiles for x in (tile.object_type_id, tile.follows) if x}
         for tile in body.tiles:
             if tile.measure in saved:
                 g.edge(saved[tile.measure][0], b.id, "is shown on it")

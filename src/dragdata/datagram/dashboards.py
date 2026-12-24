@@ -3,6 +3,9 @@
 A dashboard stores what to show and never a number. Each reader gets their own numbers, worked out when they open it,
 so a property hidden from them stays hidden here too. A filter, such as one city, narrows every tile whose objects have
 that property. A tile that it cannot narrow says so, instead of showing a total that looks filtered.
+
+With several pages, and tiles that follow a record someone chose in a list, a dashboard becomes a small application:
+choose a customer, see that customer's invoices and totals, and act on them.
 """
 from __future__ import annotations
 
@@ -17,7 +20,9 @@ from sqlalchemy.engine import Connection
 from . import actions as AX
 from . import db as T
 from . import formulas as F
+from . import graphops as G
 from . import interfaces as I
+from . import linked as L
 from . import measures as M
 from .actions import ActionError, Name, PropName, Scalar, _number, _Strict
 from .past import end_of
@@ -25,39 +30,58 @@ from .row_limits import values_of
 from .visibility import View
 
 D = T.dashboards
-MAX_TILES, MAX_PER_WORKSPACE, MAX_ROWS = 16, 50, 50
+MAX_TILES, MAX_PAGES, MAX_PER_WORKSPACE, MAX_ROWS = 16, 6, 50, 50  # tiles are counted on each page
 
 
 class Tile(_Strict):
-    kind: Literal["number", "chart", "list", "note"]
+    kind: Literal["number", "chart", "list", "note", "record"]
     title: str = Field(default="", max_length=120)
     width: Literal[1, 2, 3] = 1  # of the three columns of the page
     measure: Name | None = None  # of a number, a chart, or a list of the objects behind it
     trend: bool = False
-    object_type_id: str | None = Field(default=None, max_length=40)  # a list of every object of one type
+    object_type_id: str | None = Field(default=None, max_length=40)  # a list of every object of one type, or the chosen one
     columns: list[PropName] = Field(default_factory=list, max_length=8)
     sort: PropName | None = None
     descending: bool = False
     rows: int = Field(default=10, ge=1, le=MAX_ROWS)
     action: Name | None = None  # offered next to each object of a list
     text: str = Field(default="", max_length=2000)
+    page: int = Field(default=0, ge=0, lt=MAX_PAGES)
+    follows: str | None = Field(default=None, max_length=40)  # only objects linked to the chosen one of this type
+    link: str | None = Field(default=None, max_length=40)  # by this link type, when several lead there
+    opens: int | None = Field(default=None, ge=0, lt=MAX_PAGES)  # the page to go to when one of a list is chosen
 
     @model_validator(mode="after")
     def _shape(self) -> Tile:
         if self.kind == "note":
             if not self.text.strip():
                 raise ValueError("write something in the note")
+        elif self.kind == "record":
+            if self.object_type_id is None or self.measure is not None:
+                raise ValueError("choose the type of the record to show")
         elif self.kind == "list":
             if (self.measure is None) == (self.object_type_id is None):
                 raise ValueError("a list shows the objects of one type, or of one metric or rule")
         elif self.measure is None:
             raise ValueError("choose a metric or rule")
+        if self.follows and self.kind in ("note", "record"):
+            raise ValueError("only numbers, bars and lists can follow a chosen record")
+        if self.link and not self.follows:
+            raise ValueError("a link needs a record to follow")
+        if self.opens is not None and self.kind != "list":
+            raise ValueError("only a list can open a page")
         return self
+
+    @property
+    def needs(self) -> str | None:
+        """The type of the record that has to be chosen first."""
+        return self.object_type_id if self.kind == "record" else self.follows
 
 
 class DashboardBody(_Strict):
     name: str = Field(min_length=1, max_length=80)
-    tiles: list[Tile] = Field(max_length=MAX_TILES)
+    tiles: list[Tile] = Field(max_length=MAX_TILES * MAX_PAGES)
+    pages: list[str] = Field(default_factory=list, max_length=MAX_PAGES)  # their names; none for a single page
     filters: list[PropName] = Field(default_factory=list, max_length=5)  # properties to choose a value of
     version: int | None = None  # the one this edit started from
 
@@ -68,7 +92,27 @@ class DashboardBody(_Strict):
             raise ValueError("give the dashboard a name")
         if len(set(self.filters)) < len(self.filters):
             raise ValueError("a filter is listed twice")
+        self.pages = [p.strip() for p in self.pages]
+        if any(not 1 <= len(p) <= 40 for p in self.pages):
+            raise ValueError("give each page a name of up to 40 letters")
+        if len({p.casefold() for p in self.pages}) < len(self.pages):
+            raise ValueError("two pages have the same name")
+        if any(max(t.page, t.opens or 0) >= max(1, len(self.pages)) for t in self.tiles):
+            raise ValueError("a tile is on, or opens, a page that is not there")
+        if max(Counter(t.page for t in self.tiles).values(), default=0) > MAX_TILES:
+            raise ValueError(f"a page can have {MAX_TILES} tiles")
         return self
+
+    def stored(self) -> dict:
+        """As saved. Without the newer parts it stays readable for a DataGram from before they existed."""
+        out = self.model_dump(mode="json", include={"tiles", "filters", "pages"})
+        if not self.pages:
+            del out["pages"]
+        for t in out["tiles"]:
+            for k in ("page", "follows", "link", "opens"):
+                if t[k] is None or (k == "page" and not t[k]):
+                    del t[k]
+        return out
 
 
 class Chosen(_Strict):
@@ -102,9 +146,10 @@ def save(conn: Connection, ws: str, did: str | None, body: DashboardBody, view: 
     for t in body.tiles:
         if t.kind != "note":
             known |= _check(conn, ws, t, view)
+    _can_choose(conn, ws, body)
     if lost := [p for p in body.filters if p not in known]:
         raise ActionError(f"No tile is about objects with a property {lost[0]!r}")
-    values = {"name": body.name, "definition": body.model_dump(mode="json", include={"tiles", "filters"}),
+    values = {"name": body.name, "definition": body.stored(),
               "updated_by": user["id"], "updated_at": T.now()}
     if did:
         old = _row(conn, ws, did, change=True)
@@ -140,11 +185,53 @@ def _known(about: I.Target) -> set[str]:
     return {p["name"] for p in about.properties} - (about.calculated.problems.keys() if about.calculated else set())
 
 
+def _can_choose(conn: Connection, ws: str, body: DashboardBody) -> None:
+    """Refuse a tile that waits for a record nobody can choose."""
+    offered: set[str] = set()
+    for t in body.tiles:
+        if t.kind == "list" and (about := F.target(conn, ws, _definition(conn, ws, t).object_type_id)):
+            offered |= {i for i in about.type_ids if i != t.follows}
+    for t in body.tiles:
+        if t.needs and t.needs not in offered:
+            about = F.target(conn, ws, t.needs)
+            raise ActionError(f"Add a list of {about.name if about else 'those records'} to choose one from")
+
+
+def _followed(conn: Connection, ws: str, tid: str) -> I.Target:
+    about = F.target(conn, ws, tid)
+    if about is None or about.is_interface:
+        raise ActionError("A chosen record has to be of one object type", 404 if about is None else 422)
+    return about
+
+
+def _ways(conn: Connection, ws: str, t: Tile, d: M.MeasureDefinition) -> tuple[tuple[str, str], ...]:
+    """The links that lead from the objects ``d`` is about to the record that ``t`` follows."""
+    chosen, about = _followed(conn, ws, t.follows or ""), F.target(conn, ws, d.object_type_id)
+    if about is None:
+        raise ActionError("Object type not found", 404)
+    types, links = G._type_map(conn, ws), list(G._link_type_map(conn, ws).values())
+    out: list[tuple[str, str]] = []
+    for tid in about.type_ids:
+        every = [e for e in L.ends(types, links, tid) if e.type_id == chosen.id]
+        named = [e for e in every if e.link_type_id == t.link]
+        if len(every) > 1 and not named:
+            raise ActionError(f"There are several links from {about.name} to {chosen.name}. Choose one: {', '.join(e.link for e in every)}")
+        out += [(e.link_type_id, e.own) for e in named or every]
+    if not out:
+        raise ActionError(f"{d.title}: {about.name} has no link to {chosen.name}")
+    return tuple(out)
+
+
 def _check(conn: Connection, ws: str, t: Tile, view: View) -> set[str]:
     """Refuse a tile that cannot work. Returns the properties its objects have."""
     d = _definition(conn, ws, t)
     about = M._check_references(conn, ws, d, view)
     known = _known(about)
+    if t.needs:
+        _followed(conn, ws, t.needs)
+    if t.follows:
+        for x in [d, *(p.d for _, p in _flat(M._formula(conn, ws, d, view)))]:
+            _ways(conn, ws, t, x)
     if t.kind == "chart" and not d.group_by:
         raise ActionError(f"{d.title} is one number. A chart needs a metric that is split into groups")
     if t.trend and t.kind != "number":
@@ -165,21 +252,38 @@ def _check(conn: Connection, ws: str, t: Tile, view: View) -> set[str]:
 
 
 # --------------------------------------------------------------------------- what a reader sees
-def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], day: date | None) -> dict:
-    """The dashboard with every tile worked out for one reader. A tile that fails says why and the others still show."""
+def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], day: date | None,
+         page: int = 0, of: dict[str, str] | None = None) -> dict:
+    """One page of the dashboard, worked out for one reader. A tile that fails says why and the others still show.
+
+    ``of`` holds the records that were chosen, by type."""
     row = _row(conn, ws, did)
     body = DashboardBody(name=row.name, **row.definition)
+    page = page if page < len(body.pages) else 0
+    records = {tid: _chosen(conn, ws, tid, oid) for tid, oid in (of or {}).items() if tid in {t.needs for t in body.tiles}}
     tiles = []
     for t in body.tiles:
         out = {**t.model_dump(mode="json"), "problem": None}
-        if t.kind != "note":
+        if t.kind != "note" and t.page == page:
             try:
-                out |= _work(conn, ws, t, view, chosen, day)
+                record = records.get(t.needs or "")
+                if t.needs and record is None:
+                    out["waits_for"] = _followed(conn, ws, t.needs).name
+                else:
+                    out |= _work(conn, ws, t, view, chosen, day, record["id"] if record else None)
             except ActionError as exc:
                 out["problem"] = str(exc)
         tiles.append(out)
-    return {"id": row.id, "name": row.name, "version": row.version, "tiles": tiles,
+    return {"id": row.id, "name": row.name, "version": row.version, "tiles": tiles, "pages": body.pages, "page": page,
+            "to_choose": sorted({t.needs for t in body.tiles if t.needs}), "chosen": [r for r in records.values() if r],
             "filters": [{"property": p, "values": _choices(conn, ws, body, p, view)} for p in body.filters]}
+
+
+def _chosen(conn: Connection, ws: str, tid: str, oid: str) -> dict | None:
+    """The record, unless it is gone or of another type: then the page asks for one again."""
+    o = T.objects.c
+    r = conn.execute(sa.select(o.id, o.title).where(o.workspace_id == ws, o.id == oid, o.object_type_id == tid, o.status == "active")).first()
+    return {"id": r.id, "title": r.title, "type_id": tid, "type": _followed(conn, ws, tid).name} if r else None
 
 
 def _narrowed(conn: Connection, ws: str, d: M.MeasureDefinition, view: View, chosen: list[Chosen]
@@ -201,23 +305,26 @@ def _flat(f: M._Formula) -> list[tuple[str, M._Formula]]:
     return [x for role, p in f.parts for x in ((role, p), *_flat(p))]
 
 
-def _work(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], day: date | None) -> dict:
+def _work(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], day: date | None,
+          record: str | None) -> dict:
     plain = _definition(conn, ws, t)
     M._check_references(conn, ws, plain, view)
-    d, only, not_used = _narrowed(conn, ws, plain, view, chosen)
+    d, only, not_used = _narrowed(conn, ws, plain, view, [] if t.kind == "record" else chosen)
+    def of(x: M.MeasureDefinition) -> M.Of:
+        return M.Of(record or "", _ways(conn, ws, t, x) if t.follows else ())
     past = None
     if day:
-        past = M._History(conn, ws, d, view, M._formula(conn, ws, d, view, only=only), also=[*t.columns, *([t.sort] if t.sort else [])])
+        past = M._History(conn, ws, d, view, M._formula(conn, ws, d, view, only=only, of=of if record else None), also=[*t.columns, *([t.sort] if t.sort else [])])
     out: dict = {"not_filtered_by": not_used, "about": None if t.object_type_id else {
         "name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "group_by": d.group_by, "severity": d.severity}}
-    if t.kind != "list":
-        return {**out, "result": past.on(day) if past and day else M.current(conn, ws, d, view, only=only)}
+    if t.kind not in ("list", "record"):
+        return {**out, "result": past.on(day) if past and day else M.current(conn, ws, d, view, only=only, of=of if record else None)}
     if past and day:
         past.on(day)  # says so when nothing is known of that day
-    return out | _list(conn, ws, t, d, view, (past.past, day) if past and day and day < T.now().date() else None)
+    return out | _list(conn, ws, t, d, view, (past.past, day) if past and day and day < T.now().date() else None, of(d) if record else None)
 
 
-def _list(conn: Connection, ws: str, t: Tile, d: M.MeasureDefinition, view: View, past: tuple | None) -> dict:
+def _list(conn: Connection, ws: str, t: Tile, d: M.MeasureDefinition, view: View, past: tuple | None, of: M.Of | None) -> dict:
     about = M._check_references(conn, ws, d, view)  # again, as a formula may have been edited since
     known = _known(about)
     # A column can be hidden from this reader, or be gone, since the dashboard was made. The rest is still useful.
@@ -225,7 +332,7 @@ def _list(conn: Connection, ws: str, t: Tile, d: M.MeasureDefinition, view: View
     sort = t.sort if t.sort in known and not about.hides(view, t.sort) else None
     today = past[1] if past else T.now().date()
     found = []
-    for o, props in M._matching(conn, ws, d, about, Counter(), past=past, also=[*may, *([sort] if sort else [])]):
+    for o, props in M._matching(conn, ws, d, about, Counter(), past=past, also=[*may, *([sort] if sort else [])], of=of):
         found.append((_order(props.get(sort)) if sort else (), o, props))
     if sort:
         full = sorted((x for x in found if x[0]), key=lambda x: x[0], reverse=t.descending)
@@ -296,7 +403,7 @@ def renamed(conn: Connection, ws: str, type_id: str, old: str, new: str) -> list
             body.filters = list(dict.fromkeys(after))[:5]
         if body.model_dump() != before:
             conn.execute(D.update().where(D.c.id == r.id).values(
-                definition=body.model_dump(mode="json", include={"tiles", "filters"}), version=r.version + 1))
+                definition=body.stored(), version=r.version + 1))
             changed.append(r.name)
     return changed
 
@@ -309,6 +416,7 @@ def uses(conn: Connection, ws: str) -> list[dict]:
         reads: list[tuple[str, str | None]] = []
         for t in body.tiles:
             if t.kind != "note" and (about := _about(conn, ws, t)):
+                reads += [(t.follows, None)] if t.follows else []
                 reads += [(about, None), *((about, p) for p in (*t.columns, *([t.sort] if t.sort else [])))]
         out.append({"id": r.id, "name": r.name, "reads": reads})
     return out
