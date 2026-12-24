@@ -56,7 +56,7 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
                 <td className="small">{r ? <div className="stack tight"><div>{verdict(r.passed)}</div>{!r.passed && <>{r.problems.map((p, i) => <div key={i} style={{ color: "var(--warn)" }}>{p}</div>)}{r.answer && <div className="muted">It answers: {r.answer}</div>}</>}</div> : asking === x.id ? <span className="faint">Asking</span> : null}</td>
                 <td className="nowrap">{going === x.id
                   ? <span className="row"><button className="btn sm" onClick={() => setGoing(null)}>Keep it</button><button className="btn sm danger" disabled={busy} onClick={() => void run(() => del(`${at}/${x.id}`), "Deleted").then((ok) => { if (ok) { setGoing(null); state.reload(); } })}>Delete</button></span>
-                  : <span className="row"><button className="btn sm ghost" aria-label={`Change ${x.question}`} onClick={() => setEdit(x)}><Pencil size={13} /></button><button className="btn sm ghost" aria-label={`Delete ${x.question}`} onClick={() => setGoing(x.id)}><Trash2 size={13} /></button></span>}</td>
+                  : <span className="row"><button className="btn sm ghost" aria-label={`Change ${x.question}`} disabled={!!asking} onClick={() => setEdit(x)}><Pencil size={13} /></button><button className="btn sm ghost" aria-label={`Delete ${x.question}`} onClick={() => setGoing(x.id)}><Trash2 size={13} /></button></span>}</td>
               </tr>); })}
           </tbody></table></div>
         </div>;
@@ -94,8 +94,8 @@ export function KeepQuestion({ ws, start, id, onClose, onDone }: { ws: string; s
 export function QuestionsEffect({ found, after }: { found: Questions; after: string }) {
   const broken = found.items.filter((x) => x.before && !x.after).length;
   return <>
-    <p className="small" style={broken ? { color: "var(--warn)" } : undefined}>{broken ? `${broken} checked ${broken === 1 ? "question" : "questions"} would get a wrong answer.` : "No checked question that is right now would get a wrong answer."}
-      {found.tried < found.of && ` Only ${found.tried} of ${found.of} were tried, since they take long here.`}</p>
+    <p className="small" style={broken ? { color: "var(--warn)" } : undefined}>{!found.tried ? "The checked questions take too long to ask here. Ask them again after the change." : broken ? `${broken} checked ${broken === 1 ? "question" : "questions"} would get a wrong answer.` : "No checked question that is right now would get a wrong answer."}
+      {found.tried > 0 && found.tried < found.of && ` Only ${found.tried} of ${found.of} were tried, since they take long here.`}</p>
     {found.items.length > 0 && <div className="table-wrap"><table className="data"><thead><tr><th>Checked question</th><th>Now</th><th>{after}</th></tr></thead>
       <tbody>{found.items.map((x, i) => <tr key={i}><td>{x.question}<div className="xs faint">{asker(x.asked_as)}</div></td><td className="small">{verdict(x.before)} <span className="muted">{x.answer_before}</span></td>
         <td className="small">{verdict(x.after)} {x.answer}{x.problems.map((p, j) => <div key={j} style={{ color: "var(--warn)" }}>{p}</div>)}</td></tr>)}</tbody></table></div>}

@@ -38,5 +38,5 @@ deleted, and by whom, but not what it says.
 - An answer that changes when data arrives, such as a running total, is wrong again after the next file. Keep questions
   whose answer should stay the same, or check a part of the answer that does.
 - Nothing asks them on a schedule or sends a message when one breaks.
-- A workspace can keep 100. Before a change they get about eight seconds. If that is not enough, the page says how many were
+- A workspace can keep 100. Before a change they get about eight seconds, and a question that takes longer is given up. The page says how many were
   tried.

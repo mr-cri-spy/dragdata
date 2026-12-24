@@ -570,3 +570,20 @@ def test_a_currency_worked_out_from_linked_records_is_the_same_on_a_past_day(lin
         conn.execute(T.object_described.update().values(since=ago))
     for day in ("", f"?on={(T.now() - timedelta(days=1)).date()}"):
         assert "mixes amounts in 1, 2" in (links.get(f"measures/all_owed{day}")["result"]["warning"] or ""), day
+
+
+def test_a_currency_from_linked_records_is_read_for_the_past_only_where_it_matters(links, monkeypatch):
+    from dragdata.datagram import past
+
+    _over(links, "year(today())")
+    _over(links, "count(Invoice, amount > 0)", "currency")
+    _cmetric(links)
+    _cmetric(links, name="how_many", title="How many", aggregate="count", property=None)
+    read, guarded = [], []
+    start, renamed = past.Past.__init__, past.Past.renamed_on
+    monkeypatch.setattr(past.Past, "__init__", lambda self, conn, ws, tids, ways=None: read.append(ways) or start(self, conn, ws, tids, ways))
+    monkeypatch.setattr(past.Past, "renamed_on", lambda self, pairs: guarded.append((links.inv["id"], "amount") in pairs) or renamed(self, pairs))
+    assert links.get("measures/how_many/history")["points"][-1]["value"] == 3
+    links.get("measures/all_owed/history")
+    assert read[0] == set() and len(read[1]) == 1, "a count does not read the invoices"
+    assert guarded == [False, True], "values under an older name of what the currency uses are not trusted"

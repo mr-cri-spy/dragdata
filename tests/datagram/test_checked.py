@@ -81,4 +81,8 @@ def test_an_owner_sees_which_answers_a_change_would_break(w, monkeypatch):  # no
     assert w.get(f"reviews/{rid}/effect")["questions"]["tried"] == 1
     with w.dg.rt.engine.begin() as conn:
         conn.execute(T.checked_questions.delete())
+    _new(w, question="zzzz " * 90, says=["x"])
+    assert w.get(f"reviews/{rid}/effect")["questions"] == {"of": 1, "tried": 0, "items": []}, "one long question is given up too"
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.checked_questions.delete())
     assert w.get(f"reviews/{rid}/effect")["questions"] is None

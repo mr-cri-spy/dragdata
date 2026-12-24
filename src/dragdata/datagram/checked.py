@@ -18,7 +18,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from .actions import ActionError, _Strict
-from .ai import ask_question
+from .ai import OutOfTime, ask_question
 from .config import Settings
 from .visibility import View
 
@@ -81,11 +81,11 @@ def _texts(x: Any) -> Iterator[str]:
         yield _plain(x)
 
 
-def tried(conn: Connection, ws: str, settings: Settings, check: Check) -> dict:
+def tried(conn: Connection, ws: str, settings: Settings, check: Check, until: float | None = None) -> dict:
     """Ask it now. ``problems`` is empty when the answer is as it should be."""
     view = View.load(conn, ws, "owner" if check.asked_as == "owner" else "viewer")
     try:
-        got = ask_question(conn, ws, check.question, settings, False, view)
+        got = ask_question(conn, ws, check.question, settings, False, view, until)
     except ActionError as exc:
         return {"passed": False, "answer": "", "problems": [f"It could not be answered: {exc}"]}
     answer = got.pop("answer")
@@ -147,11 +147,15 @@ class Around:
         self.before = self._try(self.checks)
 
     def _try(self, checks: list[Check]) -> list[dict]:
-        out, start = [], monotonic()
+        out: list[dict] = []
+        until = monotonic() + SECONDS / 2
         for c in checks:
-            if out and monotonic() - start > SECONDS / 2:
+            if out and monotonic() > until:
                 break
-            out.append(tried(self.conn, self.ws, self.settings, c))
+            try:
+                out.append(tried(self.conn, self.ws, self.settings, c, until))
+            except OutOfTime:  # neither right nor wrong
+                break
         return out
 
     def result(self) -> dict | None:
