@@ -1,6 +1,6 @@
 # DataGram vs Palantir Foundry: scorecard
 
-As of 24 December 2026, against `main` with pull requests #126 to #174. DataGram's column comes from
+As of 24 December 2026, against `main` with pull requests #126 to #175. DataGram's column comes from
 reading and running the code, not from the roadmap. Foundry's column comes from Palantir's public
 pages: nobody on this project has used a Foundry tenant, so nothing here is a hands-on comparison.
 "Not documented" means the pages listed at the end do not mention it. It does not prove that Foundry
@@ -62,7 +62,8 @@ app signing in through OAuth. Each is tested only against files or servers made 
 Two areas outside the requested list also matter. Foundry has an application builder (Workshop,
 OSDK, Pilot). DataGram has [dashboards that a team builds itself](DATAGRAM_DASHBOARDS.md), with filters and
 actions. With several pages one becomes a small application: a list, the chosen record, what is linked to it,
-and an action. It has no free layout, variables or scripts. DataGram exports OWL, SHACL and OKF, while Foundry documents only
+and an action. It has no free layout, variables or scripts. An [Explore page](DATAGRAM_EXPLORE.md) filters objects
+by clicking on charts of their values and steps to linked objects, like the core of Foundry's Object Explorer. DataGram exports OWL, SHACL and OKF, while Foundry documents only
 a JSON export and warns against depending on its shape.
 
 ### Notes on the closer calls

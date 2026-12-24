@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Activity, Boxes, ChartColumn, CircleCheckBig, Database, GitBranch, Inbox, LayoutDashboard, LayoutGrid, Menu, Moon, Network,
-  PlugZap, Search, Settings2, ShieldCheck, Sun, UploadCloud, Wallet,
+  PlugZap, Search, Settings2, ShieldCheck, Telescope, Sun, UploadCloud, Wallet,
 } from "lucide-react";
 import { get } from "../api";
 import { useEvents, useOnEvents, useSession, LAST_WS_KEY } from "../state";
@@ -115,6 +115,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="nav-group">
           <div className="nav-heading">Knowledge</div>
           {link("ontology", <Boxes />, "Ontology")}
+          {link("explore", <Telescope />, "Explore")}
           {link("graph", <Network />, "Graph")}
           {link("measures", <ChartColumn />, "Metrics and rules")}
           {link("search", <Search />, "Search and ask")}

@@ -18,7 +18,7 @@ import re
 from contextlib import nullcontext
 from collections.abc import Collection, Sequence
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import sqlalchemy as sa
@@ -710,6 +710,13 @@ def _plain(n: Decimal) -> int | float | str:
     if n == n.to_integral_value():
         return int(n)
     return float(n) if Decimal(repr(float(n))) == n else format(n, "f")
+
+
+WIDE = Context(prec=100)  # digits enough for every number that ``_number`` takes; the usual 28 are not
+
+
+def _rounded(n: Decimal, to: str) -> Decimal:
+    return n.quantize(Decimal(to), context=WIDE)
 
 
 _ISO = re.compile(r"\d{4}-\d{2}-\d{2}")
