@@ -313,5 +313,6 @@ def test_a_query_tile_tells_nothing_hidden(w):
     assert _show(w, did, client=v)["tiles"][0]["answer"]["rows"] == [[240]]
     w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "paid", "visible_to": "editor"})
     a, b = _show(w, did, client=v)["tiles"]
+    assert (a["query"], a["inputs"], a["takes"]) == (None, {}, None) and b["query"]
     assert "may not see" in a["problem"] and "answer" not in a and not {"paid", "balance"} & set(b["answer"]["columns"])
     assert _show(w, did)["tiles"][0]["answer"]["rows"] == [[240]]

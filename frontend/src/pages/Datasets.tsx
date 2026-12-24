@@ -4,7 +4,8 @@ import { ArrowDown, ArrowUp, Columns3, Combine, Download, ExternalLink, Network 
 import { API, patch, qs } from "../api";
 import { CombinedPanel, OriginsModal } from "../components/combine";
 import { PageHead } from "../components/Shell";
-import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi, useToast } from "../components/ui";
+import { leftOver } from "../components/rename";
 import { num, pct, show, stamp, when } from "../format";
 import { useOnEvents, useSession } from "../state";
 
@@ -267,6 +268,7 @@ export function MappingTable({ mappings, ws, onChanged, showDataset }: { mapping
   const { workspaces } = useSession();
   const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
   const { run, busy } = useAction();
+  const toast = useToast();
   const [editing, setEditing] = useState<string | null>(null);
   const [val, setVal] = useState("");
   if (!mappings.length) return <Empty title="No mappings" />;
@@ -283,7 +285,7 @@ export function MappingTable({ mappings, ws, onChanged, showDataset }: { mapping
                 {editing === m.id ? (
                   <form className="row" onSubmit={(e) => {
                     e.preventDefault();
-                    run(() => patch(`/workspaces/${ws}/ontology/mappings/${m.id}`, { property_name: val }), "Mapping corrected").then(() => { setEditing(null); onChanged(); });
+                    run(() => patch<{ updated?: string[] }>(`/workspaces/${ws}/ontology/mappings/${m.id}`, { property_name: val }), "Mapping corrected").then((r) => { setEditing(null); onChanged(); const left = r && leftOver(r); if (left) toast(left, true); });
                   }}>
                     <input className="input" value={val} onChange={(e) => setVal(e.target.value)} aria-label="Property name" style={{ width: 150 }} />
                     <button className="btn sm primary" disabled={busy || !val.trim()}>Save</button>

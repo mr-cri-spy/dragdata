@@ -9,13 +9,13 @@ export type Kind = "text" | "number" | "date" | "yesno";
 export interface Filled { type: Kind; value: string }
 export type Inputs = Record<string, Filled>;
 export type Scalar = string | number | boolean;
-export interface SavedQuery { id: string; name: string; description: string; query: string; inputs: { name: string; type: Kind; default: Scalar | null }[]; by: string | null; at: string; problem: string | null }
+export interface SavedQuery { id: string; name: string; description: string; query: string; inputs: { name: string; type: Kind; default: Scalar | null }[]; by: string | null; at: string; version: string; problem: string | null }
 
 const KINDS: [Kind, string][] = [["text", "Text"], ["number", "Number"], ["date", "Day"], ["yesno", "Yes or no"]];
 
-/** The names after a colon that are not in quotes or a comment. The server finds them for itself; this is only to show a field for each. */
+/** The names after a colon that are not in quotes, a comment or another name. The server finds them for itself; this is only to show a field for each. */
 export function inputsOf(query: string): string[] {
-  const found = [...query.matchAll(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|[:@$]([A-Za-z_]\w*)/g)].flatMap((m) => m[1] ?? []);
+  const found = [...query.matchAll(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|[\p{L}_][\p{L}\p{N}_$]*|[:@$]([A-Za-z_]\w*)/gu)].flatMap((m) => m[1] ?? []);
   return [...new Set(found)];
 }
 
@@ -30,12 +30,13 @@ export function sent(query: string, inputs: Inputs): Record<string, Scalar> | nu
 
 export const startOf = (s: SavedQuery): Inputs => Object.fromEntries(s.inputs.map((i) => [i.name, { type: i.type, value: i.default === null ? "" : i.type === "yesno" ? (i.default ? "yes" : "no") : String(i.default) }]));
 
-/** The query and its inputs after the # of an address. A query of its own is written as it always was. */
-export const toHash = (query: string, inputs: Inputs) => [encodeURIComponent(query), ...inputsOf(query).filter((n) => inputs[n]).map((n) => `${n}=${inputs[n].type}:${encodeURIComponent(inputs[n].value)}`)].join("&");
-export function fromHash(hash: string): { query: string; inputs: Inputs } {
+/** The query after the # of an address, with the kind of each input. What was filled in stays out of it: a link is passed on, and an input can be private. */
+export const toHash = (query: string, inputs: Inputs) => [encodeURIComponent(query), ...inputsOf(query).filter((n) => inputs[n]).map((n) => `${n}=${inputs[n].type}`)].join("&");
+/** `filled`: what this browser remembers for the page, so that Back and a reload keep it. */
+export function fromHash(hash: string, filled: Record<string, string> = {}): { query: string; inputs: Inputs } {
   try {
     const [query, ...rest] = hash.replace(/^#/, "").split("&");
-    const inputs = rest.flatMap((r) => { const m = /^([A-Za-z_]\w*)=(text|number|date|yesno):(.*)$/.exec(r); return m ? [[m[1], { type: m[2] as Kind, value: decodeURIComponent(m[3]) }] as const] : []; });
+    const inputs = rest.flatMap((r) => { const m = /^([A-Za-z_]\w*)=(text|number|date|yesno)$/.exec(r); return m ? [[m[1], { type: m[2] as Kind, value: String(filled[m[1]] ?? "") }] as const] : []; });
     return { query: decodeURIComponent(query), inputs: Object.fromEntries(inputs) };
   } catch { return { query: "", inputs: {} }; }
 }
@@ -90,11 +91,11 @@ export function SaveQuery({ ws, query, inputs, from, items, onSaved, onClose }: 
   const names = inputsOf(query);
   const [f, setF] = useState({ name: from?.name ?? "", description: from?.description ?? "", keep: names.some((n) => !isOpen(inputs[n])) });
   const { run, busy } = useAction();
-  const name = f.name.trim().replace(/\s+/g, " "), same = items.some((s) => folded(s.name) === folded(name));
+  const name = f.name.trim().replace(/\s+/g, " "), same = items.find((s) => folded(s.name) === folded(name));
   const save = () => run(() => put(`/workspaces/${ws}/sql/saved`, {
-    name, description: f.description, query, replace: same,
+    name, description: f.description, query, replaces: same?.version ?? null,
     inputs: names.map((n) => { const i = inputs[n] ?? { type: "text", value: "" }; return { name: n, type: i.type, default: f.keep && !isOpen(i) ? typed(i) : null }; }),
-  }), "Saved").then((r) => { if (r) { onSaved(); onClose(); } });
+  }), "Saved").then((r) => { onSaved(); if (r) onClose(); });  // also when it is refused: the list is not the same any more
   return (
     <Modal title="Save this query" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !name} onClick={save}>{same ? "Replace" : "Save"}</button></>}>
       <Field label="Name"><input className="input" autoFocus maxLength={80} placeholder="Open invoices of a city" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>

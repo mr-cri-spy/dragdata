@@ -4,6 +4,9 @@ import { post } from "../api";
 import type { Usage } from "./impact";
 import { Async, Modal, useAction, useApi, useToast } from "./ui";
 
+/** What a person has to put right after a rename. There is nothing to say yet when the rename is only asked for, or in a draft. */
+export const leftOver = (r: { updated?: string[] }) => r.updated?.find((u) => u.endsWith("by a person"));
+
 /** Renames a property on the type and in everything that uses it, after listing what that is. */
 export function RenameProperty({ type, property, onClose, onRenamed }: { type: { id: string; name: string }; property: string; onClose: () => void; onRenamed: () => void }) {
   const { ws = "" } = useParams();
@@ -11,8 +14,8 @@ export function RenameProperty({ type, property, onClose, onRenamed }: { type: {
   const { run, busy } = useAction();
   const toast = useToast();
   const usage = useApi<Usage>(`/workspaces/${ws}/ontology/types/${type.id}/usage`);
-  const save = () => run(() => post<{ updated: string[] }>(`/workspaces/${ws}/ontology/types/${type.id}/rename-property`, { property, to: to.trim() }),
-    `${property} is now ${to.trim()}`).then((r) => { if (r) { onClose(); onRenamed(); const left = r.updated.find((u) => u.endsWith("by a person")); if (left) toast(left, true); } });
+  const save = () => run(() => post<{ updated?: string[] }>(`/workspaces/${ws}/ontology/types/${type.id}/rename-property`, { property, to: to.trim() }),
+    `${property} is now ${to.trim()}`).then((r) => { if (r) { onClose(); onRenamed(); const left = leftOver(r); if (left) toast(left, true); } });
   return (
     <Modal title={`Rename ${property}`} onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>

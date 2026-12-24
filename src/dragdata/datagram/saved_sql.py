@@ -7,6 +7,8 @@ something that is hidden.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import date
 from typing import Any, Literal
@@ -36,7 +38,7 @@ class Saved(_Strict):
     description: str = Field(default="", max_length=300)
     query: str = Field(min_length=1, max_length=Q.MAX_QUERY)
     inputs: list[Input] = Field(default_factory=list, max_length=50)
-    replace: bool = False  # the one that has this name
+    replaces: str | None = Field(default=None, max_length=40)  # the ``version`` of the one with this name, as it was listed
 
     @model_validator(mode="after")
     def _shape(self) -> Saved:
@@ -77,7 +79,8 @@ def _value(i: Input, v: Scalar) -> Scalar:
 def values(inputs: list[Input], given: dict[str, Scalar]) -> dict[str, Scalar]:
     if unknown := given.keys() - {i.name for i in inputs}:
         raise ActionError(f"This query has no input {min(unknown)}. It has: {', '.join(i.name for i in inputs) or 'none'}")
-    filled = {i.name: given.get(i.name, i.default) for i in inputs}
+    # An empty text is the same as not filled in, as it is on the page.
+    filled = {i.name: next((v for v in (given.get(i.name), i.default) if v not in (None, "")), None) for i in inputs}
     if left := [n for n, v in filled.items() if v is None]:
         raise ActionError(f"Give a value for {', '.join(':' + n for n in left)}")
     return {i.name: _value(i, v) for i in inputs if (v := filled[i.name]) is not None}
@@ -86,6 +89,11 @@ def values(inputs: list[Input], given: dict[str, Scalar]) -> dict[str, Scalar]:
 # --------------------------------------------------------------------------- the list
 def _rows(conn: Connection, ws: str) -> list[Any]:
     return list(conn.execute(sa.select(S).where(S.c.workspace_id == ws).order_by(sa.func.lower(S.c.name), S.c.id)))
+
+
+def _version(r: Any) -> str:
+    """Tells this one, as it is now, from any other: also from a later one that was given the same name."""
+    return hashlib.sha256(json.dumps([r.id, r.name, r.definition], sort_keys=True).encode()).hexdigest()[:32]
 
 
 def listed(conn: Connection, ws: str, view: View, editor: bool = True, only: tuple[Literal["id", "name"], str] | None = None) -> list[dict]:
@@ -104,7 +112,7 @@ def listed(conn: Connection, ws: str, view: View, editor: bool = True, only: tup
                 if view or not editor:
                     continue
                 problem = str(exc)
-            out.append({"id": r.id, "name": r.name, "by": r.updated_by, "at": r.updated_at, "problem": problem, **r.definition})
+            out.append({"id": r.id, "name": r.name, "by": r.updated_by, "at": r.updated_at, "problem": problem, "version": _version(r), **r.definition})
     return out
 
 
@@ -143,14 +151,17 @@ def save(conn: Connection, ws: str, body: Saved, view: View, user: dict) -> str:
     told = {i.name: i for i in body.inputs}
     inputs = [told.get(n) or Input(name=n) for n in asks]
     for i in inputs:
-        i.default = None if i.default is None else _value(i, i.default)
+        i.default = None if i.default in (None, "") else _value(i, i.default)
     have = conn.execute(sa.select(S.c.id, S.c.name).where(S.c.workspace_id == ws)).all()
     same = next((r.id for r in have if r.name.casefold() == body.name.casefold()), None)
     row = {"name": body.name, "updated_by": user["email"], "updated_at": T.now(),
            "definition": {"description": body.description, "query": body.query, "inputs": [i.model_dump(mode="json") for i in inputs]}}
     if same:
-        if not body.replace or not any(s["id"] == same for s in listed(conn, ws, view)):  # nobody replaces what they may not see
+        now = next((s for s in listed(conn, ws, view) if s["id"] == same), None)
+        if not body.replaces or now is None:  # nobody replaces what they may not see
             raise ActionError(f"There is already one called {body.name}", 409)
+        if now["version"] != body.replaces:
+            raise ActionError(f"Someone changed {now['name']} since you opened this page. Look at it under Saved first", 409)
         conn.execute(S.update().where(S.c.id == same).values(**row))
         return same
     if len(have) >= MAX_PER_WORKSPACE:
@@ -171,7 +182,7 @@ def delete(conn: Connection, ws: str, qid: str, view: View) -> str:
 
 # --------------------------------------------------------------------------- when something it uses changes
 # What the pattern of sql.py passes over, or a name. Groups: a name in double quotes, backquotes or brackets, or a plain one.
-_NAME = re.compile(r"""'(?:[^']|'')*'|--[^\n]*|/\*.*?(?:\*/|\Z)|[:@$][A-Za-z0-9_]+|\d[A-Za-z0-9_.]*|"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\]|([^\W\d]\w*)""", re.S)
+_NAME = re.compile(r"""'(?:[^']|'')*'|--[^\n]*|/\*.*?(?:\*/|\Z)|[:@$][A-Za-z0-9_]+|\d[A-Za-z0-9_.]*|"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\]|([^\W\d][\w$]*)""", re.S)
 
 
 def _names(query: str) -> list[tuple[re.Match, str]]:
@@ -184,8 +195,14 @@ def _with(query: str, at: list[re.Match], new: str) -> str:
     return query
 
 
-def _follow(before: Q.Sandbox, after: Q.Sandbox, probe: Q.Sandbox, query: str, table: str, old: str, new: str) -> str | None:
-    """``query`` with the new name, or None when it is not certain which names in it are meant."""
+def _props(box: Q.Sandbox, reads: dict[str, set[str]] | None) -> dict[str, set[str]]:
+    """What a query reads, by property: the name of a column can move when another property gets a new name."""
+    return {n: {next((c.prop or c.name for c in box.known[n].columns if c.name == name), "") for name in names}
+            for n, names in (reads or {}).items()}
+
+
+def _follow(before: Q.Sandbox, after: Q.Sandbox, probe: Q.Sandbox, query: str, table: str, old: str, new: str, want: dict[str, set[str]]) -> str | None:
+    """``query`` with the new name of the column, or None when it is not certain which names in it are meant."""
     named = _names(query)
     here = [m for m, n in named if n.casefold() == old.casefold()]
     if any(n.casefold() == new.casefold() for m, n in named if m[0].upper() not in Q._WORDS):
@@ -197,8 +214,7 @@ def _follow(before: Q.Sandbox, after: Q.Sandbox, probe: Q.Sandbox, query: str, t
             return None
         here = [m for m in here if _reads(probe, _with(query, [m], PROBE)) is not None]
     out = _with(query, here, new)
-    want = {n: {new if (n, c) == (table, old) else c for c in columns} for n, columns in reads.items()}
-    return out if _reads(after, out) == want else None
+    return out if _props(after, _reads(after, out)) == want else None
 
 
 PROBE = "a_name_that_only_one_table_has"
@@ -222,17 +238,21 @@ def renamed(conn: Connection, ws: str, type_id: str, old: str, new: str) -> list
         return []
 
     def having(*names: str) -> Q.Sandbox:
-        return Q.Sandbox([t if t is not mine else Q.Table(t.name, t.kind, t.id, [
-            x for c in t.columns for x in ([Q.Column(n, c.type, c.prop) for n in names] if c.prop == new else [c])]) for t in now])
+        return Q.Sandbox([t if t is not mine else Q.Table(t.name, t.kind, t.id, Q.columns(t.kind, [
+            (n, c.type, c.formula) for c in t.columns if c.prop for n in (names if c.prop == new else [c.prop])])) for t in now])
     changed = left = 0
     with having(old) as before, having(new) as after, having(old, PROBE) as probe:
+        # The columns are not always called like the property: ``rowid`` is SQLite's own, so there it is ``rowid_2``.
+        was, is_ = (next(c.name for c in box.known[mine.name].columns if c.prop == p) for box, p in ((before, old), (after, new)))
         for r in rows:
             query = r.definition["query"]
-            reads = _reads(before, query)
-            if reads is None or old not in reads.get(mine.name, ()) or (_reads(after, query) or {}).get(mine.name) == {
-                    new if c == old else c for c in reads[mine.name]}:  # broken already, about something else, or SELECT *
+            reads = _props(before, _reads(before, query))
+            if old not in reads.get(mine.name, ()):  # broken already, or about something else
                 continue
-            if (text := _follow(before, after, probe, query, mine.name, old, new)) is None or len(text) > Q.MAX_QUERY:
+            want = {n: {new if (n, p) == (mine.name, old) else p for p in props} for n, props in reads.items()}
+            if _props(after, _reads(after, query)) == want:  # SELECT *
+                continue
+            if (text := _follow(before, after, probe, query, mine.name, was, is_, want)) is None or len(text) > Q.MAX_QUERY:
                 left += 1
                 continue
             conn.execute(S.update().where(S.c.id == r.id).values(definition={**r.definition, "query": text}))

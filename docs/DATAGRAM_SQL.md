@@ -34,18 +34,20 @@ The query is kept in the address after the `#`, so a link can be shared. Whoever
 A colon and a name ask for a value: `WHERE c.city = :city AND i.amount >= :least`. The page shows a field for each, where you
 choose whether it is text, a number, a day, or yes or no. This is the idea of Foundry's Ontology SQL functions.
 
-An editor can save a query with a name, a sentence about what it answers, and values to start with. Then:
+An editor can save a query with a name, a sentence about what it answers, and values to start with. Someone who replaces one
+is told if it was changed since they opened the page. Then:
 
 - a [dashboard](DATAGRAM_DASHBOARDS.md) shows its answer in a tile, where one input can take the record that someone chose;
 - the team opens it under **Saved** on the SQL page, fills in the inputs and runs it;
-- an AI agent finds it in what `datagram_sql` returns without a query, and runs it with `saved` and `inputs`;
+- an AI agent finds it in what `datagram_sql` returns without a query, and runs it with `saved` and `inputs`. The text of the query comes with the answer;
 - another program runs it with `POST /api/dg/workspaces/{ws}/sql/saved/{id}/run` and `{"inputs": {"city": "Pune"}}`.
 
 What is filled in is handed to SQLite as a value and never put into the text, so it cannot change what the query does. An
-input of a saved query is checked: a number has to be a number, and a day a real day.
+input of a saved query is checked: a number has to be a number, and a day a real day. An empty text counts as not filled in.
+It is not in the address of the page either, so a link that you pass on has the query and not what you filled in.
 
 Only the query is saved, not its answer. Someone who may not see a property that it uses does not find it in the list,
-does not see it under **Used by** on a property, and cannot run it. A value that is written in the text of a query can be
+does not see it under **Used by** on a property, and cannot run it. In a dashboard they do not get what fills in its inputs. A value that is written in the text of a query can be
 read by everyone who may run it, so use an input for anything private.
 
 When a property is renamed, saved queries follow. A new name is only written in where it is certain what is meant. If two

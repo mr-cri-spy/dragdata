@@ -36,7 +36,7 @@ from . import interfaces as I
 from . import linked as L
 from . import measures as M
 from .actions import WIDE, ActionError, Scalar, _number, _Strict
-from .visibility import View
+from .visibility import EVERYTHING, View
 
 MAX_QUERY, MAX_READ, SECONDS = 10_000, 200_000, 5.0
 READ_SECONDS = 10.0  # to fill the tables, before the query itself runs
@@ -51,6 +51,7 @@ _QUOTED = re.compile(r"""'(?:[^']|'')*'|--[^\n]*|/\*.*?(?:\*/|\Z)|`(?:[^`]|``)*`
 _REWRITTEN = re.compile(_QUOTED.pattern + "|/", re.S)
 # What is put into a query has a comment in it, to be found again in the name of a column that is called like its text.
 _DIVIDE, _OPEN, _CLOSE = "* 1.0 /*~*//", "/*~*/_checked(", "/*~*/)"
+MAX_NAME = 40  # of an input
 _PLAIN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WORDS = frozenset("""ABORT ADD ALL ALTER ANALYZE AND AS ASC BETWEEN BY CASE CHECK COLLATE COLUMN COMMIT CONSTRAINT CREATE CROSS
     CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DEFAULT DELETE DESC DISTINCT DROP ELSE END ESCAPE EXCEPT EXISTS FILTER FOR FOREIGN
@@ -111,6 +112,13 @@ def _free(name: str, taken: set[str]) -> str:
 
 
 # --------------------------------------------------------------------------- what can be asked
+def columns(kind: str, props: list[tuple[str, str | None, bool]]) -> list[Column]:
+    """The columns of a type or an interface, for its properties: each a name, a type, and whether it is a formula."""
+    names = {"rowid", "oid", "_rowid_"}  # SQLite's own
+    out = [Column(_free(n, names), "text") for n in ("_id", "_title", *(["_type"] if kind == "interface" else []))]
+    return out + [Column(_free(name, names), type_, name, formula) for name, type_, formula in props]
+
+
 def tables(conn: Connection, ws: str, view: View) -> list[Table]:
     """Everything this reader can ask about. What is hidden from them is not on the list."""
     types = {i: t for i, t in sorted(G._type_map(conn, ws).items(), key=lambda t: t[1]["name"].casefold()) if t["status"] != "rejected"}
@@ -121,11 +129,11 @@ def tables(conn: Connection, ws: str, view: View) -> list[Table]:
             about = F.target(conn, ws, ident)
             if about is None:
                 continue
-            names = {"rowid", "oid", "_rowid_"}  # SQLite's own
-            columns = [Column(_free(n, names), "text") for n in ("_id", "_title", *(["_type"] if kind == "interface" else []))]
             ready = about.calculated.ready if about.calculated else {}
-            columns += [Column(_free(p["name"], names), p.get("type"), p["name"], p["name"] in ready) for p in E._seen(about, view)]
-            out.append(Table(_free(_safe(about.name), taken), kind, ident, columns, about))
+            # Named before the hidden ones are left out, so that a name never means one column to one reader and another to the next.
+            every = columns(kind, [(p["name"], p.get("type"), p["name"] in ready) for p in E._seen(about, EVERYTHING)])
+            seen = [c for c in every if c.prop is None or not about.hides(view, c.prop)]
+            out.append(Table(_free(_safe(about.name), taken), kind, ident, seen, about))
     named = {t.id: t.name for t in out}
     for lt in sorted(G._link_type_map(conn, ws).values(), key=lambda x: (x["name"].casefold(), x["id"])):
         a, b = lt["source_type_id"], lt["target_type_id"]
@@ -220,7 +228,7 @@ class _Inputs(dict):
     """The values of a query's inputs. SQLite asks for each one by its name, so the ones that are missing are found exactly."""
 
     def __init__(self, given: dict[str, Scalar]):
-        if long := next((k for k, v in given.items() if isinstance(v, int) and abs(v) >= 10 ** DIGITS), None):
+        if (long := next((k for k, v in given.items() if isinstance(v, int) and abs(v) >= 10 ** DIGITS), None)) is not None:
             raise ActionError(f":{long} has more than {DIGITS} digits. Give it as text")
         # A number is a number, with or without a fraction. LIMIT takes 10.0 for 10.
         super().__init__({k: float(v) if isinstance(v, int) and not isinstance(v, bool) else v for k, v in given.items()})
@@ -293,9 +301,10 @@ class Sandbox:
         self._guard(seen)
         self._run("EXPLAIN " + self._ready(query), inputs).close()  # prepares it, and lists the steps without taking them
         self.db.set_authorizer(None)
-        if odd := next((n for n in inputs.missing if not _PLAIN.fullmatch(n)), None):
-            raise ActionError(f"An input is a colon with a name, such as :since, and not {odd}")
-        return found, inputs.missing
+        names = list(dict.fromkeys(inputs.missing))  # SQLite asks again for ``@a`` after ``:a``
+        if odd := next((n for n in names if not _PLAIN.fullmatch(n) or len(n) > MAX_NAME), None):
+            raise ActionError(f"An input is a colon with a name of at most {MAX_NAME} letters, such as :since, and not {odd[:60]}")
+        return found, names
 
     def _guard(self, seen: Any = lambda table, column: None) -> None:
         """Only reading, and only the tables of the list."""

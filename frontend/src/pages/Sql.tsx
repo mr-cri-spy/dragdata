@@ -26,6 +26,9 @@ export function AnswerTable({ ws, answer }: { ws: string; answer: Answer }) {
   );
 }
 
+/** One question, to know which one an answer belongs to. */
+const said = (query: string, inputs: Inputs) => JSON.stringify([query, sent(query, inputs)]);
+
 /** A first query to change: over the links if there are any, since joining is what the other pages cannot do. */
 function example(tables: Table[]) {
   const link = tables.find((t) => t.kind === "link" && t.from !== t.to);
@@ -34,14 +37,15 @@ function example(tables: Table[]) {
   return tables[0] ? `SELECT *\nFROM ${tables[0].write}\nLIMIT 20` : "";
 }
 
-/** The query and its inputs stay after the # of the address, like an exploration: a link can be shared, and they never reach a server log. */
+/** The query stays after the # of the address, like an exploration: a link can be shared, and it never reaches a server log. What was
+    filled in is not in the address. This browser keeps it with the page, for Back and a reload. */
 export function Sql() {
   const { ws = "" } = useParams();
-  const { hash } = useLocation();
+  const { hash, state } = useLocation();
   const nav = useNavigate();
   const { workspaces } = useSession();
   const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
-  const asked = useMemo(() => fromHash(hash), [hash]);
+  const asked = useMemo(() => fromHash(hash, (state as { filled?: Record<string, string> } | null)?.filled), [hash, state]);
   const [query, setQuery] = useState(asked.query);
   const [inputs, setInputs] = useState<Inputs>(asked.inputs);
   const [opened, setOpened] = useState<SavedQuery | null>(null);  // the saved one that this began with, to save it again
@@ -62,7 +66,7 @@ export function Sql() {
     setError(null);
     try {
       const a = await post<Answer>(`/workspaces/${ws}/sql`, { query: q, inputs: sent(q, values) ?? {} });
-      if (mine === latest.current) setAnswer({ ...a, to: toHash(q, values) });
+      if (mine === latest.current) setAnswer({ ...a, to: said(q, values) });
     } catch (e) {
       if (mine === latest.current) { setError((e as Error).message); setAnswer(null); }
     } finally {
@@ -78,11 +82,11 @@ export function Sql() {
   const names = inputsOf(query), ready = !!query.trim() && !!sent(query, inputs);
   const start = () => {
     if (!ready) return;
-    const next = `#${toHash(query, inputs)}`;
-    if (next === `#${toHash(asked.query, asked.inputs)}`) void ask(query, inputs);
-    else nav(`/w/${ws}/sql${next}`);
+    if (said(query, inputs) === said(asked.query, asked.inputs)) void ask(query, inputs);
+    else go(query, inputs);
   };
-  const open = (s: SavedQuery) => { setDialog(null); setOpened(s); nav(`/w/${ws}/sql#${toHash(s.query, startOf(s))}`); };
+  const go = (q: string, values: Inputs) => nav(`/w/${ws}/sql#${toHash(q, values)}`, { state: { filled: Object.fromEntries(Object.entries(values).map(([n, f]) => [n, f.value])) } });
+  const open = (s: SavedQuery) => { setDialog(null); setOpened(s); go(s.query, startOf(s)); };
   const insert = (text: string) => {
     const el = box.current, a = el?.selectionStart ?? query.length, b = el?.selectionEnd ?? a;
     setQuery(query.slice(0, a) + text + query.slice(b));
@@ -95,7 +99,7 @@ export function Sql() {
         actions={<><Link className="btn" to={`/w/${ws}/explore`}>Explore</Link>
           {(kept.data?.items.length ?? 0) > 0 && <button className="btn" onClick={() => setDialog("list")}><FolderOpen /> Saved ({kept.data!.items.length})</button>}
           {canEdit && <button className="btn" disabled={!query.trim()} onClick={() => setDialog("save")}><Save /> Save</button>}
-          <button className="btn" disabled={busy || going || !answer?.rows.length || answer.to !== toHash(asked.query, asked.inputs)} onClick={() => run(async () => { saveCsv(await post<string>(`/workspaces/${ws}/sql/export.csv`, { query: asked.query, inputs: sent(asked.query, asked.inputs) ?? {} }), "answer"); return true; })}><Download /> Export CSV</button></>} />
+          <button className="btn" disabled={busy || going || !answer?.rows.length || answer.to !== said(asked.query, asked.inputs)} onClick={() => run(async () => { saveCsv(await post<string>(`/workspaces/${ws}/sql/export.csv`, { query: asked.query, inputs: sent(asked.query, asked.inputs) ?? {} }), "answer"); return true; })}><Download /> Export CSV</button></>} />
       <Async state={tables}>{() => !items.length ? <div className="panel"><Empty title="Nothing to ask yet"><p>Upload files first.</p></Empty></div> : (
         <div className="sql-page">
           <div className="stack">

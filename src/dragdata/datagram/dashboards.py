@@ -286,9 +286,13 @@ def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], 
     body = DashboardBody(name=row.name, **row.definition)
     page = page if page < len(body.pages) else 0
     records = {tid: _chosen(conn, ws, tid, oid) for tid, oid in (of or {}).items() if tid in {t.needs for t in body.tiles}}
+    # The query of a tile and what fills it in are told only to who may run it. Gone and hidden look the same.
+    told = {s["id"] for s in SQ.listed(conn, ws, view, editor=False)} if view and any(t.query for t in body.tiles) else None
     tiles = []
     for t in body.tiles:
         out = {**t.model_dump(mode="json"), "problem": None}
+        if t.query and told is not None and t.query not in told:
+            out |= {"query": None, "inputs": {}, "takes": None}
         if t.kind != "note" and t.page == page:
             try:
                 record = records.get(t.needs or "")
