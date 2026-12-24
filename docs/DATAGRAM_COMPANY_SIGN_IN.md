@@ -18,7 +18,7 @@ Register DataGram in the directory as a web application with this redirect addre
 | `DATAGRAM_OIDC_SCOPES` | default `openid email profile` |
 | `DATAGRAM_OIDC_GROUPS_CLAIM` | the claim that lists the groups. Default `groups` |
 | `DATAGRAM_OIDC_TRUST_EMAIL` | `true` if only your company can give an account its email address, see "Accounts" |
-| `DATAGRAM_OIDC_ONLY` | `true` to let only administrators of the server use a password |
+| `DATAGRAM_OIDC_ONLY` | `true` to let only administrators of the server use a password. Self sign-up is closed too |
 
 The directory has to send the groups. By product:
 
@@ -47,6 +47,8 @@ everything or [what a group of limited members sees](DATAGRAM_ROW_LIMITS.md), an
 - A rule never makes an owner. People an owner added by hand are left alone, also when they are in no group.
 - Someone let in by a rule cannot be removed here, because the rule would let them in again. Change the rule or the directory.
 - A limit that someone already has stays when a rule says "Everything", so nobody sees more by accident.
+- A rule takes back the labels that a rule gave, and never one that an owner gave by hand.
+- If the server is disconnected from the directory, the rules give nobody anything new. Deleting one still takes away what it gave.
 - Every change made by a rule is in the audit log, "by company directory".
 
 `GET` and `PUT /api/dg/workspaces/{ws}/directory`, for owners.

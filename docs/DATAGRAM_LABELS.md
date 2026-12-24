@@ -4,7 +4,7 @@ A security label, such as "Payroll" or "Personal data", decides who sees a value
 reader's role. Only the people who hold the label, and the workspace owners, see what it covers. The setting is on the
 Administration page, under "Security labels".
 
-`GET`, `PUT` and `DELETE /api/dg/workspaces/{ws}/labels`, for owners. To save one, send
+`GET` and `PUT /api/dg/workspaces/{ws}/labels`, and `DELETE /api/dg/workspaces/{ws}/labels/{id}`, for owners. To save one, send
 `{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"]}`.
 
 ## What a label covers
@@ -24,8 +24,11 @@ hold bank codes stays covered, also when the next file has other text there.
 - What is worked out from a labelled property is covered too: [calculated properties](DATAGRAM_FORMULAS.md),
   metrics, rules, dashboards, actions and the reasons for a duplicate.
 - Agents, webhooks and AI services never hold a label.
-- A renamed property keeps its labels. Someone who is removed from the workspace gives theirs back.
+- When Ask uses an external AI service, what is sent is worked out again without any label, also for an owner.
+- A renamed property keeps its labels, also those found by its old name. Someone who is removed from the workspace gives theirs back.
 - A label can also come with a group of the [company directory](DATAGRAM_COMPANY_SIGN_IN.md).
+- If a file would name its records by a labelled property, they get their key as the name.
+- With a label on a kind of content, only owners can download a file that was not read yet.
 - Every change to a label is in the audit log.
 
 Everything in the table of [who can see a property](DATAGRAM_PROPERTY_VISIBILITY.md#what-a-limit-covers) holds for a

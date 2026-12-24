@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from dragdata.datagram import content
+from dragdata.datagram import ai, content
 from dragdata.datagram import db as T
 from dragdata.datagram.mcp_server import DataGramMCP
 
@@ -107,6 +107,55 @@ def test_a_calculated_property_and_a_new_name_stay_covered(s):
     assert "ceiling" in d["object"]["hidden_properties"]
     props = next(t for t in s.get("ontology")["object_types"] if t["id"] == s.type_id)["properties"]
     assert next(p for p in props if p["name"] == "ceiling")["labels"] == ["Private"]
+
+
+def test_a_new_name_does_not_uncover_what_the_old_one_told(s):
+    s.label("Payroll", kinds=["pay"], props=())
+    s.dg.upload(s.ws, [("employees.csv", PEOPLE)])
+    viewer = s.member("viewer@example.com", "viewer")
+    o = next(o for o in s.get("objects?size=200")["items"] if o["title"] == "Asha Rao")
+    s.call("POST", f"ontology/types/{o['type_id']}/rename-property", {"property": "monthlySalary", "to": "compensation"})
+    assert s.get(f"objects/{o['id']}", viewer)["object"]["hidden_properties"] == ["compensation", "monthlySalary"]
+    assert "90210" not in "".join(t for _, t in s.everything(viewer).values())
+
+
+def test_a_labelled_value_never_becomes_a_title(s):
+    s.dg.upload(s.ws, [("staff.csv", b"staff_id,staff_name,city\nS1,Asha Rao,Pune\nS2,Ravi Shah,Goa\n")])
+    t = next(t for t in s.get("ontology")["object_types"] if t["key_property"] == "staffId")
+    with s.dg.rt.engine.begin() as conn:  # the type is named by another property than the one the next file is named by
+        conn.execute(T.object_types.update().where(T.object_types.c.id == t["id"]).values(title_property="city"))
+    s.call("PUT", "labels", {"id": None, "name": "Names", "kinds": [], "people": [], "properties": [
+        {"object_type_id": t["id"], "property": "staffName"}]})
+    s.dg.upload(s.ws, [("staff.csv", b"staff_id,staff_name\nS3,Secret Name\nS4,Other Name\n")])
+    titles = {n["title"] for n in s.get("graph")["nodes"]}
+    assert not {"Secret Name", "Other Name"} & titles
+
+
+def test_a_file_that_was_not_read_is_only_for_owners(s):
+    viewer = s.member("viewer@example.com", "viewer")
+    fid = s.get("files")["items"][0]["id"]
+    f = T.files
+    for status, kinds, code in (("QUEUED", ["pay"], 403), ("COMPLETED", ["pay"], 200), ("QUEUED", [], 200)):
+        for item in s.get("labels")["items"]:
+            s.call("DELETE", f"labels/{item['id']}")
+        if kinds:
+            s.label("Payroll", kinds=kinds, props=())
+        with s.dg.rt.engine.begin() as conn:
+            conn.execute(f.update().where(f.c.id == fid).values(status=status))
+        s.call("GET", f"files/{fid}/download", status=code, client=viewer)
+        s.call("GET", f"files/{fid}/download")
+
+
+def test_external_ai_gets_the_answer_without_labels(s, monkeypatch):
+    s.dg.upload(s.ws, [("prices.csv", b"contract_id,contract_name,monthly_salary,valid_from,valid_to\nK1,Harbour,90210,2026-01-01,2026-12-31\n")])
+    s.label("Payroll", kinds=["pay"], props=())
+    sent = []
+    monkeypatch.setattr(ai, "provider_status", lambda settings: {"configured": True})
+    monkeypatch.setattr(ai, "_external_summary", lambda settings, q, result: sent.append(str(result)) or "ok")
+    s.call("PATCH", "", {"settings": {"external_ai": True}})
+    r = s.call("POST", "ask", {"question": "salary of Harbour on 2026-03-01", "use_ai": True})
+    assert "90210" in r["answer"] and r["ai_summary"] == "ok"
+    assert sent and "90210" not in sent[0]
 
 
 def test_only_an_owner_sets_labels_and_mistakes_are_refused(s):

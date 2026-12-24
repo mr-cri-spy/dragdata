@@ -6,6 +6,8 @@ members sees, and hold these labels. The rules are applied each time someone sig
 
 - The first rule that fits decides the role and the limit. Labels add up over every rule that fits.
 - Someone whom no rule fits any more loses the workspace. People an owner added by hand are left alone.
+- A rule takes back only the labels a rule gave. One that an owner gave by hand stays.
+- Without a connected directory the rules give nobody anything, but deleting one still takes away what it gave.
 - A rule never makes an owner, so nobody can give away a workspace from outside.
 
 An account is known by the directory's own id for it (``sub``), never by its email, because an email can change hands.
@@ -177,11 +179,19 @@ def finish(settings: Settings, cookie: str, state: str, code: str) -> tuple[dict
     listed = [found] if isinstance(found, str) else found if isinstance(found, list) else []
     return {"subject": str(who["sub"]), "email": email, "name": str(who.get("name") or email.split("@")[0])[:200],
             "trusted": settings.oidc_trust_email or (bool(who.get("email")) and who.get("email_verified") in (True, "true")),
-            "groups": sorted({str(g).strip()[:200] for g in listed if str(g).strip()})[:MAX_GROUPS]}, flow["to"]
+            # A longer name fits no rule. Cut short, it could become the name of another group.
+            "groups": sorted(g for g in {str(g).strip() for g in listed} if 0 < len(g) <= 200)[:MAX_GROUPS]}, flow["to"]
+
+
+def _one_at_a_time(conn: Connection) -> None:
+    """A first sign-in and a change of the rules do not see each other's unfinished work, so one waits for the other."""
+    if conn.dialect.name == "postgresql":
+        conn.execute(sa.text("SELECT pg_advisory_xact_lock(7265199)"))
 
 
 def account(conn: Connection, settings: Settings, who: dict, changed: Callable[[str, str, dict], None]) -> dict:
     """The user behind a company account, made on their first visit if a rule gives them a workspace."""
+    _one_at_a_time(conn)
     issuer, u = settings.oidc_issuer, T.users.c
     known = conn.execute(sa.select(ACC.user_id).where(ACC.issuer == issuer, ACC.subject == who["subject"])).scalar()
     if known is None:
@@ -219,7 +229,9 @@ def rules(conn: Connection, ws: str) -> list[dict]:
             for r in conn.execute(sa.select(T.directory_rules).where(RULE.workspace_id == ws).order_by(RULE.position))]
 
 
-def save_rules(conn: Connection, ws: str, wanted: list[dict], changed: Callable[[str, str, dict], None]) -> None:
+def save_rules(conn: Connection, issuer: str, ws: str, wanted: list[dict], changed: Callable[[str, str, dict], None]) -> None:
+    """``issuer`` is the directory connected now, or empty. What another one said about someone lets them have nothing new."""
+    _one_at_a_time(conn)
     g, lb = T.member_groups.c, T.labels.c
     groups = set(conn.execute(sa.select(g.id).where(g.workspace_id == ws)).scalars())
     known = set(conn.execute(sa.select(lb.id).where(lb.workspace_id == ws)).scalars())
@@ -233,26 +245,32 @@ def save_rules(conn: Connection, ws: str, wanted: list[dict], changed: Callable[
             raise ValueError("That group does not exist")
         if set(r["labels"]) - known:
             raise ValueError("That label does not exist")
-    # A label that no rule names any more is no longer the directory's to give or take.
     conn.execute(T.directory_rules.delete().where(RULE.workspace_id == ws))
     if wanted:
         conn.execute(T.directory_rules.insert(), [{"id": T.new_id("dr"), "workspace_id": ws, "position": i, "created_at": T.now(), **r}
                                                   for i, r in enumerate(wanted)])
-    for uid, listed in conn.execute(sa.select(ACC.user_id, ACC.groups)).all():
-        apply(conn, ws, uid, listed, changed)
+    people: dict[str, tuple[bool, list[str]]] = {}
+    for a in conn.execute(sa.select(ACC.user_id, ACC.groups, ACC.issuer).order_by(ACC.last_at)):
+        current = bool(issuer) and a.issuer == issuer
+        if current or not people.get(a.user_id, (False,))[0]:
+            people[a.user_id] = (current, a.groups)
+    for uid, (current, listed) in people.items():
+        apply(conn, ws, uid, listed, changed, may_give=current)
 
 
-def apply(conn: Connection, ws: str, user_id: str, listed: list[str], changed: Callable[[str, str, dict], None]) -> None:
+def apply(conn: Connection, ws: str, user_id: str, listed: list[str], changed: Callable[[str, str, dict], None],
+          may_give: bool = True) -> None:
     """Give one person what the rules of a workspace say, and take away what they no longer say."""
-    m, who = T.memberships.c, T.label_people.c
+    m, who, ruled = T.memberships.c, T.label_people.c, T.directory_labels.c
     mine = sa.and_(m.workspace_id == ws, m.user_id == user_id)
     role = conn.execute(sa.select(m.role).where(mine)).scalar()
     ours = conn.execute(sa.select(IN.user_id).where(IN.workspace_id == ws, IN.user_id == user_id)).scalar() is not None
     if role is not None and not ours:
         return  # an owner added them
+    if not ours and not may_give:
+        return
     has = {g.casefold() for g in listed}
-    every = rules(conn, ws)
-    fits = [r for r in every if r["directory_group"].casefold() in has]
+    fits = [r for r in rules(conn, ws) if r["directory_group"].casefold() in has]
     if not fits:
         if ours:
             conn.execute(T.memberships.delete().where(mine))
@@ -262,22 +280,27 @@ def apply(conn: Connection, ws: str, user_id: str, listed: list[str], changed: C
                 changed(ws, "workspace.member_removed", {"user": user_id, "by": "company directory"})
         return
     first = fits[0]
-    if role != first["role"]:
+    if role != first["role"] and (may_give or role == "editor"):
         conn.execute(T.memberships.delete().where(mine))
         conn.execute(T.memberships.insert().values(workspace_id=ws, user_id=user_id, role=first["role"], created_at=T.now()))
         changed(ws, "workspace.member_set", {"user": user_id, "role": first["role"], "by": "company directory"})
     if not ours:
         conn.execute(T.directory_members.insert().values(workspace_id=ws, user_id=user_id))
-    if first["group_id"]:  # without one, a limit they have stays: nobody sees more because a group went away
+    if first["group_id"] and may_give:  # without one, a limit they have stays: nobody sees more because a group went away
         GP.join(conn, ws, first["group_id"], user_id)
-    named = {x for r in every for x in r["labels"]}
     give = {x for r in fits for x in r["labels"]}
-    held = set(conn.execute(sa.select(who.label_id).where(who.user_id == user_id, who.label_id.in_(named))).scalars())
-    if held - give:
-        conn.execute(T.label_people.delete().where(who.user_id == user_id, who.label_id.in_(held - give)))
-    if give - held:
-        conn.execute(T.label_people.insert(), [{"label_id": x, "user_id": user_id} for x in sorted(give - held)])
-    if give != held:
+    given = set(conn.execute(sa.select(ruled.label_id).where(ruled.user_id == user_id, ruled.label_id.in_(
+        sa.select(T.labels.c.id).where(T.labels.c.workspace_id == ws)))).scalars())
+    held = set(conn.execute(sa.select(who.label_id).where(who.user_id == user_id)).scalars())
+    take, new = given - give, give - held if may_give else set()
+    if take:
+        conn.execute(T.label_people.delete().where(who.user_id == user_id, who.label_id.in_(take)))
+        conn.execute(T.directory_labels.delete().where(ruled.user_id == user_id, ruled.label_id.in_(take)))
+    if new:
+        rows = [{"label_id": x, "user_id": user_id} for x in sorted(new)]
+        conn.execute(T.label_people.insert(), rows)
+        conn.execute(T.directory_labels.insert(), rows)
+    if take or new:
         changed(ws, "workspace.labels_given", {"user": user_id, "labels": sorted(give), "by": "company directory"})
 
 
@@ -289,6 +312,8 @@ def members(conn: Connection, ws: str) -> set[str]:
 def by_hand(conn: Connection, ws: str, user_id: str) -> None:
     """An owner decided about this person, so the rules leave them alone from now on."""
     conn.execute(T.directory_members.delete().where(IN.workspace_id == ws, IN.user_id == user_id))
+    conn.execute(T.directory_labels.delete().where(T.directory_labels.c.user_id == user_id, T.directory_labels.c.label_id.in_(
+        sa.select(T.labels.c.id).where(T.labels.c.workspace_id == ws))))
 
 
 def used_by(conn: Connection, ws: str, group_id: str) -> str | None:

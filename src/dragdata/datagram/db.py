@@ -469,6 +469,12 @@ label_people = sa.Table(
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
 
+# Labels that a rule of the company directory gave, so that it takes back those and not what an owner gave by hand.
+directory_labels = sa.Table(
+    "directory_labels", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
+
 # Someone who signs in with a company account. See directory.py.
 directory_accounts = sa.Table(
     "directory_accounts", metadata, _id(),

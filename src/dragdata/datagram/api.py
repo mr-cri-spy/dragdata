@@ -277,7 +277,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/auth/signup")
     def signup(body: SignupBody, request: Request, response: Response) -> dict:
         require_csrf(request)
-        if not settings.allow_signup:
+        if not settings.signup_open:
             raise HTTPException(403, "Self sign-up is disabled; ask an administrator for an account")
         email = body.email.strip().lower()
         if "@" not in email:
@@ -311,11 +311,11 @@ def build_router(rt: Runtime) -> APIRouter:
 
     @router.get("/auth/me")
     def me(user: dict = Depends(current_user)) -> dict:
-        return {"user": public_user(user), "signup_enabled": settings.allow_signup}
+        return {"user": public_user(user), "signup_enabled": settings.signup_open}
 
     @router.get("/auth/config")
     def auth_config() -> dict:
-        return {"signup_enabled": settings.allow_signup, "directory": settings.oidc_name or None}
+        return {"signup_enabled": settings.signup_open, "directory": settings.oidc_name or None}
 
     def directory_problem(code: str) -> RedirectResponse:
         out = RedirectResponse(f"/app/login?problem={code}", 303)
@@ -539,7 +539,7 @@ def build_router(rt: Runtime) -> APIRouter:
             wanted = [{**r.model_dump(), "directory_group": r.directory_group.strip(), "note": r.note.strip()} for r in body.rules]
             audit(conn, ws, user, "workspace.directory_rules_saved", ws, {"rules": wanted})
             try:
-                DIR.save_rules(conn, ws, wanted, lambda w, action, detail: audit(conn, w, user, action, detail["user"], detail))
+                DIR.save_rules(conn, settings.oidc_issuer, ws, wanted, lambda w, action, detail: audit(conn, w, user, action, detail["user"], detail))
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             return {"ok": True, "people": len(DIR.members(conn, ws))}
@@ -985,10 +985,14 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/files/{fid}/download")
     def download(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
+            role = ws_guard(conn, ws, user)
+            view = View.load(conn, ws, role, user["id"])
             f = _file(conn, ws, fid)
-            # Until a file is read, nobody knows whether it holds a hidden column.
-            if view and (f.status not in ("COMPLETED", "NEEDS_REVIEW") or view.columns.keys() & set(conn.execute(
+            # Until a file is read, nobody knows whether it holds a hidden column, or content that a label covers.
+            unread = f.status not in ("COMPLETED", "NEEDS_REVIEW")
+            if unread and role != "owner" and labels.finds_content(conn, ws):
+                raise HTTPException(403, HIDDEN)
+            if view and (unread or view.columns.keys() & set(conn.execute(
                     sa.select(T.datasets.c.id).where(T.datasets.c.file_id == fid)).scalars())):
                 raise HTTPException(403, HIDDEN)
             if not f.sha256 or f.duplicate_of:

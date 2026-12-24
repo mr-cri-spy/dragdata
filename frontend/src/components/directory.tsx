@@ -23,7 +23,7 @@ export function DirectoryPanel({ ws, onSaved }: { ws: string; onSaved: () => voi
         <section className="panel" aria-label="Company directory">
           <div className="panel-head"><h2 className="row"><Building2 size={15} /> Company directory</h2>
             <button className="btn sm" onClick={() => change({ directory_group: "", note: "", role: "viewer", group_id: null, labels: [] }, d.rules.length)}>New rule</button></div>
-          {!d.connected && <div className="note-box">No directory is connected to this server any more, so these rules do nothing.</div>}
+          {!d.connected && <div className="note-box">No directory is connected to this server any more, so these rules let nobody in. Deleting one still takes away what it gave.</div>}
           {d.rules.length === 0 ? (
             <p className="panel-body small muted">Let people in by the group they are in at your company. They sign in with {d.connected}, and lose this workspace when they leave the group.</p>
           ) : <>

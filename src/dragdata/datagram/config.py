@@ -67,6 +67,11 @@ class Settings:
     oidc_trust_email: bool = False
     oidc_only: bool = False
 
+    @property
+    def signup_open(self) -> bool:
+        """Signing up makes an account with a password, which only administrators use when ``oidc_only`` is set."""
+        return self.allow_signup and not self.oidc_only
+
 
 def public_url(raw: str) -> str:
     """The address people use to open DataGram, such as https://datagram.example.com. Empty when unknown."""

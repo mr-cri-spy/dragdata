@@ -472,6 +472,8 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
         w.preload(type_id_for(ws, concept), keys)
 
     title_col = plan.title_column
+    if title_col and View.load(conn, ws).hides(type_id, property_name(title_col)):
+        title_col = None  # everyone sees a title, so the key is the name
     missing_keys = 0
     for idx, (row, loc) in enumerate(zip(table.rows, table.locations), start=1):
         if idx - 1 in same:

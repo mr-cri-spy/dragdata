@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -136,6 +137,69 @@ def test_a_label_no_rule_names_stays_with_the_owner(co):
     assert co.call("GET", "labels")["items"][0]["people"] == [uid]
 
 
+def test_a_rule_takes_back_the_label_it_gave_and_no_other(co):
+    phones, regions = (co.call("PUT", "labels", {"id": None, "name": n, "kinds": [], "people": [], "properties": [
+        {"object_type_id": co.type_id, "property": p}]})["id"] for n, p in (("Phones", "phone"), ("Regions", "region")))
+    holds = lambda: {i["name"] for i in co.call("GET", "labels")["items"] if i["people"]}  # noqa: E731
+    co.rules(("Sales", "viewer", {}), ("Callers", "viewer", {"labels": [phones]}))
+    co.visit("meera", ["Sales", "Callers"])
+    uid = next(m["id"] for m in co.call("GET", "members")["items"] if m["email"] == "meera@example.com")
+    save = lambda lid, name, prop, people: co.call("PUT", "labels", {"id": lid, "name": name, "kinds": [], "people": people,  # noqa: E731
+                                                                     "properties": [{"object_type_id": co.type_id, "property": prop}]})
+    save(regions, "Regions", "region", [uid])
+    assert holds() == {"Phones", "Regions"}
+    save(phones, "Phones", "phone", [uid])  # saved again with the same people, it is still the rule's
+    co.rules(("Sales", "viewer", {}))  # the last rule that names the label is gone
+    assert holds() == {"Regions"}
+    co.rules(("Sales", "viewer", {"labels": [regions]}))
+    co.rules(("Sales", "viewer", {}))
+    assert holds() == {"Regions"}  # an owner gave it
+
+
+def test_without_the_directory_rules_only_take_away(co):
+    phones = co.call("PUT", "labels", {"id": None, "name": "Phones", "kinds": ["phone"], "properties": [], "people": []})["id"]
+    co.rules(("Sales", "viewer", {}))
+    co.visit("meera", ["Sales", "Managers"])
+    save = lambda issuer, *rules: _save(co, issuer, rules)  # noqa: E731
+    for issuer in ("", "https://another.example.com"):
+        save(issuer, ("Managers", "editor", [phones]), ("Sales", "viewer", []))
+        assert co.role("meera") == "viewer" and co.call("GET", "labels")["items"][0]["people"] == []
+    save(ISSUER, ("Managers", "editor", [phones]), ("Sales", "viewer", []))
+    assert co.role("meera") == "editor" and co.call("GET", "labels")["items"][0]["people"]
+    save("", ("Sales", "viewer", []))
+    assert co.role("meera") == "viewer" and co.call("GET", "labels")["items"][0]["people"] == []
+    save("")
+    assert co.role("meera") is None
+
+
+def _save(co, issuer, rules):
+    with co.dg.rt.engine.begin() as conn:
+        D.save_rules(conn, issuer, co.ws, [{"directory_group": g, "note": "", "role": role, "group_id": None, "labels": labels}
+                                           for g, role, labels in rules], lambda *a: None)
+
+
+def test_a_long_group_name_is_not_cut_into_another(co):
+    co.rules(("G" * 200, "viewer", {}))
+    assert co.visit("meera", ["G" * 200 + "X"])[0].endswith("no_access")
+    assert co.visit("meera", ["G" * 200])[0] == "/app/"
+
+
+def test_a_change_of_the_rules_waits_for_a_first_sign_in(co):
+    if co.dg.rt.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has one writer at a time")
+    co.rules(("Sales", "viewer", {}))
+    who = {"subject": "id-x", "email": "x@example.com", "name": "X", "trusted": False, "groups": ["Sales"]}
+    done = []
+    with co.dg.rt.engine.begin() as conn:
+        D.account(conn, co.dg.settings, who, lambda *a: None)
+        t = threading.Thread(target=lambda: (_save(co, ISSUER, ()), done.append(1)))
+        t.start()
+        t.join(1)
+        assert not done
+    t.join(20)
+    assert done and co.role("x") is None
+
+
 def test_people_added_by_hand_are_left_alone(co):
     co.rules(("Sales", "viewer", {}))
     co.visit("meera", ["Sales"])
@@ -222,6 +286,15 @@ def test_passwords_can_be_left_to_administrators(dg_with):
     assert r.status_code == 200
     r = TestClient(dg.app).post("/api/dg/auth/login", json={"email": "ravi@example.com", "password": PASSWORD}, headers=H)
     assert r.status_code == 403 and "Example account" in r.json()["detail"]
+
+
+def test_nobody_signs_up_with_a_password_either(dg_with):
+    for only, status in ((True, 403), (False, 200)):
+        dg = dg_with(oidc_only=only, allow_signup=True)
+        c = TestClient(dg.app)
+        assert c.get("/api/dg/auth/config").json()["signup_enabled"] is not only
+        r = c.post("/api/dg/auth/signup", json={"email": f"new{status}@example.com", "password": PASSWORD, "name": "New"}, headers=H)
+        assert r.status_code == status, r.text
 
 
 def test_an_account_that_is_switched_off_is_out_at_once(co):

@@ -195,9 +195,12 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
 
     if allow_external and provider_status(settings)["configured"] and result["nodes"]:
         try:
-            result["ai_summary"] = _external_summary(settings, q, result)
-            result["engine"] = f"deterministic + {settings.ai_provider}"
-            result["transmitted_to"] = settings.ai_provider
+            # What leaves is worked out again without any label or role, whoever asks.
+            sent = ask_question(conn, ws, question, settings, False, View.load(conn, ws))
+            if sent["nodes"]:
+                result["ai_summary"] = _external_summary(settings, q, sent)
+                result["engine"] = f"deterministic + {settings.ai_provider}"
+                result["transmitted_to"] = settings.ai_provider
         except Exception as exc:  # the deterministic answer stands on its own
             result["ai_error"] = f"{type(exc).__name__}"
     return result

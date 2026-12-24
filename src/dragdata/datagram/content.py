@@ -79,6 +79,8 @@ def by_values(values: list[Any]) -> set[str]:
 
 
 def of(prop: dict) -> set[str]:
-    """What a property of the ontology holds. Its values were looked at when each file was read."""
-    return by_name(prop["name"]) | {k[6:] for k in prop.get("semantic") or [] if k.startswith("holds:")} | (
+    """What a property of the ontology holds. Its values were looked at when each file was read.
+
+    A former name counts too, so that a new name uncovers nothing."""
+    return set().union(*(by_name(n) for n in (prop["name"], *(w["name"] for w in prop.get("was") or ())))) | {k[6:] for k in prop.get("semantic") or [] if k.startswith("holds:")} | (
         {"email"} if prop.get("type") == "email" else set())

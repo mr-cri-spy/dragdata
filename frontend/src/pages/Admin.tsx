@@ -69,6 +69,9 @@ function WorkspaceSettings({ ws }: { ws: string }) {
   const [grouping, setGrouping] = useState<Group | null>(null);
   const [memGroup, setMemGroup] = useState("");
   const again = () => { members.reload(); groups.reload(); };
+  // A rule of the directory gives labels, and a deleted label leaves the rules, so each panel loads again after the other.
+  const [rulesSaved, setRulesSaved] = useState(0);
+  const [labelsSaved, setLabelsSaved] = useState(0);
   const [memEmail, setMemEmail] = useState("");
   const [memRole, setMemRole] = useState("editor");
   const [deleting, setDeleting] = useState(false);
@@ -142,9 +145,9 @@ function WorkspaceSettings({ ws }: { ws: string }) {
         {limiting && <MemberSees ws={ws} member={limiting} onDone={again} onClose={() => setLimiting(null)} />}
       </section>
 
-      {isOwner && <LabelsPanel key={members.data?.items.length} ws={ws} people={members.data?.items ?? []} />}
+      {isOwner && <LabelsPanel key={`${members.data?.items.length} ${rulesSaved}`} ws={ws} people={members.data?.items ?? []} onSaved={() => setLabelsSaved((n) => n + 1)} />}
 
-      {isOwner && <DirectoryPanel ws={ws} onSaved={again} />}
+      {isOwner && <DirectoryPanel key={`rules ${labelsSaved}`} ws={ws} onSaved={() => { again(); setRulesSaved((n) => n + 1); }} />}
 
       {isOwner && (
         <section className="panel" style={{ borderColor: "color-mix(in srgb, var(--bad) 40%, var(--line))" }}>

@@ -17,7 +17,7 @@ from sqlalchemy.engine import Connection
 from . import content
 from . import db as T
 
-L, ON, WHO = T.labels.c, T.label_properties.c, T.label_people.c
+L, ON, WHO, RULED = T.labels.c, T.label_properties.c, T.label_people.c, T.directory_labels.c
 OT = T.object_types.c
 
 
@@ -85,6 +85,7 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
         conn.execute(T.labels.update().where(L.id == lid).values(name=name, kinds=sorted(set(kinds))))
         conn.execute(T.label_properties.delete().where(ON.label_id == lid))
         conn.execute(T.label_people.delete().where(WHO.label_id == lid))
+        conn.execute(T.directory_labels.delete().where(RULED.label_id == lid, RULED.user_id.not_in(people)))
     else:
         lid = T.new_id("lab")
         conn.execute(T.labels.insert().values(id=lid, workspace_id=ws, name=name, kinds=sorted(set(kinds)), created_at=T.now()))
@@ -114,13 +115,21 @@ def delete(conn: Connection, ws: str, lid: str) -> str | None:
     if name is not None:
         conn.execute(T.label_properties.delete().where(ON.label_id == lid))
         conn.execute(T.label_people.delete().where(WHO.label_id == lid))
+        conn.execute(T.directory_labels.delete().where(RULED.label_id == lid))
         conn.execute(T.labels.delete().where(L.id == lid))
     return name
 
 
 def leave(conn: Connection, ws: str, user_id: str) -> None:
     """Someone who is taken out of the workspace gives their labels back."""
-    conn.execute(T.label_people.delete().where(WHO.user_id == user_id, WHO.label_id.in_(sa.select(L.id).where(L.workspace_id == ws))))
+    here = sa.select(L.id).where(L.workspace_id == ws)
+    conn.execute(T.label_people.delete().where(WHO.user_id == user_id, WHO.label_id.in_(here)))
+    conn.execute(T.directory_labels.delete().where(RULED.user_id == user_id, RULED.label_id.in_(here)))
+
+
+def finds_content(conn: Connection, ws: str) -> bool:
+    """Whether a label covers a kind of content, which nobody can tell of a file that was not read yet."""
+    return any(conn.execute(sa.select(L.kinds).where(L.workspace_id == ws)).scalars())
 
 
 def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:

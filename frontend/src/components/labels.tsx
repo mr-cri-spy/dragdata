@@ -10,7 +10,7 @@ interface Person { id: string; email: string; role: string }
 interface TypeRow { id: string; name: string; key_property: string | null; title_property: string | null; properties: { name: string }[] }
 
 /** Security labels: who may see salaries, bank accounts and the like, whatever their role. */
-export function LabelsPanel({ ws, people }: { ws: string; people: Person[] }) {
+export function LabelsPanel({ ws, people, onSaved }: { ws: string; people: Person[]; onSaved: () => void }) {
   const state = useApi<Labels>(`/workspaces/${ws}/labels`, [ws]);
   const [editing, setEditing] = useState<Label | null>(null);
   const others = people.filter((p) => p.role !== "owner");
@@ -37,7 +37,7 @@ export function LabelsPanel({ ws, people }: { ws: string; people: Person[] }) {
                 ))}</tbody>
               </table></div>
             )}
-            {editing && <Editor ws={ws} label={editing} kinds={d.kinds} people={others} onDone={state.reload} onClose={() => setEditing(null)} />}
+            {editing && <Editor ws={ws} label={editing} kinds={d.kinds} people={others} onDone={() => { state.reload(); onSaved(); }} onClose={() => setEditing(null)} />}
           </>
         )}
       </Async>
@@ -79,11 +79,11 @@ function Editor({ ws, label, kinds: known, people, onDone, onClose }: { ws: stri
           <div className="row wrap">{props.map((p) => (
             <Badge key={p.object_type_id + p.property}>{typeName(p.object_type_id)} {p.property} <button className="btn sm ghost icon" aria-label={`Remove ${p.property}`} onClick={() => setProps(props.filter((x) => x !== p))}><X size={11} /></button></Badge>
           ))}</div>
-          <select className="input" style={{ maxWidth: 340 }} value="" aria-label="Add a property" onChange={(e) => { const [object_type_id, property] = e.target.value.split("|"); setProps([...props, { object_type_id, property }]); }}>
+          <select className="input" style={{ maxWidth: 340 }} value="" aria-label="Add a property" onChange={(e) => { setProps([...props, JSON.parse(e.target.value)]); }}>
             <option value="">Add a property</option>
             {types.data?.object_types.map((t) => (
               <optgroup key={t.id} label={t.name}>
-                {t.properties.filter((p) => ![t.key_property, t.title_property, "name"].includes(p.name) && !props.some((x) => x.object_type_id === t.id && x.property === p.name)).map((p) => <option key={p.name} value={`${t.id}|${p.name}`}>{p.name}</option>)}
+                {t.properties.filter((p) => ![t.key_property, t.title_property, "name"].includes(p.name) && !props.some((x) => x.object_type_id === t.id && x.property === p.name)).map((p) => <option key={p.name} value={JSON.stringify({ object_type_id: t.id, property: p.name })}>{p.name}</option>)}
               </optgroup>
             ))}
           </select>
