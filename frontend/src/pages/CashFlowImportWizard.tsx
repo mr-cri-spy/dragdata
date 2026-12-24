@@ -79,13 +79,13 @@ export const FIELDS: Record<RecordType, FieldSpec[]> = {
     { key: "due_date", label: "Due date", aliases: ["due date", "payment due date", "pay by", "credit due date"] },
   ],
   payment: [
-    { key: "external_id", label: "Payment record ID", required: true, aliases: ["payment id", "transaction id", "receipt id", "bank row id", "utr", "reference id", "tally voucher id"] },
+    { key: "external_id", label: "Payment record ID", required: true, aliases: ["payment id", "transaction id", "receipt id", "bank row id", "utr", "reference id", "tally voucher id", "receipt no", "receipt number", "voucher no", "voucher number"] },
     { key: "payment_ref", label: "Payment reference", aliases: ["payment ref", "receipt number", "receipt no", "utr", "bank reference", "transaction reference"] },
     { key: "invoice_ref", label: "Invoice reference", aliases: ["invoice ref", "invoice number", "invoice no", "bill reference", "against invoice"] },
     { key: "order_ref", label: "Sales order reference", aliases: ["order ref", "order reference", "sales order", "so number", "order number"] },
     { key: "customer", label: "Customer / remitter", aliases: ["customer name", "remitter", "payer", "account name", "client"] },
     { key: "payment_amount", label: "Payment amount (₹)", required: true, aliases: ["payment amount", "amount received", "credit amount", "deposit", "amount", "credit"] },
-    { key: "payment_date", label: "Payment date", aliases: ["payment date", "value date", "transaction date", "credit date"] },
+    { key: "payment_date", label: "Payment date", aliases: ["payment date", "receipt date", "voucher date", "value date", "transaction date", "credit date", "date"] },
     { key: "bank_ref", label: "Bank reference / UTR", aliases: ["bank ref", "bank reference", "utr number", "utr", "bank narration", "transaction reference"] },
   ],
   bank: [
@@ -100,21 +100,26 @@ export const FIELDS: Record<RecordType, FieldSpec[]> = {
 function normaliseHeader(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
+/** The column for each field. Of several that fit, the name that stands first in the list of the field wins. */
 export function suggestMappings(columns: string[], fields: FieldSpec[]): Record<string, string> {
   const result: Record<string, string> = {};
   for (const field of fields) {
     const accepted = [field.key, field.label, ...field.aliases].map(normaliseHeader);
-    result[field.key] = columns.find((column) => accepted.includes(normaliseHeader(column))) ?? "";
+    const names = columns.map(normaliseHeader);
+    const best = accepted.find((name) => names.includes(name));
+    result[field.key] = best === undefined ? "" : columns[names.indexOf(best)];
   }
   return result;
 }
-/** The kind chosen last, unless the columns only fit a bank statement. */
+/** The kind chosen last, unless the columns only fit a bank statement, or fit receipts and speak of a receipt. */
 function likelyType(columns: string[], chosen: RecordType): RecordType {
   const fits = (type: RecordType) => {
     const found = suggestMappings(columns, FIELDS[type]);
     return FIELDS[type].every((field) => !field.required || found[field.key]);
   };
-  return !fits(chosen) && fits("bank") ? "bank" : chosen;
+  if (fits(chosen)) return chosen;
+  if (fits("bank")) return "bank";
+  return fits("payment") && columns.some((column) => normaliseHeader(column).startsWith("receipt")) ? "payment" : chosen;
 }
 function present(value: unknown): boolean {
   return value !== null && value !== undefined && String(value).trim() !== "";

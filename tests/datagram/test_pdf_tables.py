@@ -171,3 +171,14 @@ def test_a_row_without_lines_cut_in_two_by_the_end_of_a_page():
     t, = tables(head, PAGE, [["", "number 7 in Pune", ""], ["05/04/2026", "Cash", "70.00"]], ruled=False)
     assert [list(r.values()) for r in t.rows] == [["03/04/2026", "Paid to shop", "500.00"],
                                                   ["04/04/2026", "Paid to shop number 7 in Pune", "600.00"], ["05/04/2026", "Cash", "70.00"]]
+
+
+def test_a_narration_that_goes_on_with_only_a_number_or_a_date_is_one_row():
+    table, = tables([["Date", "Narration", "Ref No", "Credit", "Balance"],
+                     ["01/11/2026", "UPI BILL 26-27\n1044", "AX1", "400.00", "900.00"], ["02/11/2026", "INT TO\n31-10-2026", "", "10.00", "910.00"],
+                     ["03/11/2026", "CASH", "", "5.00", "915.00"]], ruled=False)
+    assert [r["Narration"] for r in table.rows] == ["UPI BILL 26-27 1044", "INT TO 31-10-2026", "CASH"]
+    assert [r["Balance"] for r in table.rows] == ["900.00", "910.00", "915.00"]
+    table, = tables([["Date", "Narration", "Debit", "Credit"], ["01/11/2026", "UPI", "-", "400"], ["", "FEE", "10", ""],
+                     ["02/11/2026", "CASH", "-", "5"]], ruled=False)
+    assert [r["Narration"] for r in table.rows] == ["UPI", "FEE", "CASH"], "a line with an amount of its own is a row"

@@ -60,13 +60,19 @@ def line_ids(lines: list[dict[str, Any]]) -> list[str]:
 
 
 class _Names:
-    """Finds known names in a text by whole pieces, so INV-22 is not found in INV-220."""
+    """Finds known names in a text by whole pieces, so INV-22 is not found in INV-220.
+
+    Statements cut a narration after so many letters, also inside a number, so a name may have one piece more than it
+    should. Such a name does not win over a shorter one inside it: "INV-2201 5" may be either.
+    """
 
     def __init__(self, names: dict[str, set[str]]):
         self.names = names
-        self.longest = max((len(_pieces(n)) for group in names.values() for n in group), default=0)
+        self.size = {key: max(len(_pieces(n)) for n in group) for key, group in names.items()}
+        self.longest = max(self.size.values(), default=0) + 1
 
-    def find(self, text: Any) -> set[str]:
+    def find(self, text: Any) -> tuple[set[str], set[str]]:
+        """The names in a text, and those of them that are only one of several ways to read the same words."""
         pieces = _pieces(text)
         hits = []
         for i in range(len(pieces)):
@@ -76,8 +82,12 @@ class _Names:
                 if key not in self.names or (key.isdigit() and not _after_invoice(pieces, i)):
                     continue
                 hits.append((i, j, key))
-        inner = {h for h in hits for o in hits if o != h and o[0] <= h[0] and h[1] <= o[1]}
-        return {n for h in hits if h not in inner for n in self.names[h[2]]}
+        inner = {h for h in hits for o in hits if o != h and o[0] <= h[0] and h[1] <= o[1]
+                 and o[1] - o[0] < self.size[o[2]]}
+        hits = [h for h in hits if h not in inner]
+        unsure = {h for h in hits if len(self.names[h[2]]) > 1 or any(
+            o != h and o[0] <= h[1] and h[0] <= o[1] for o in hits)}
+        return {n for h in hits for n in self.names[h[2]]}, {n for h in unsure for n in self.names[h[2]]}
 
 
 def _after_invoice(pieces: list[str], i: int) -> bool:
@@ -120,10 +130,13 @@ def as_receipts(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], se
         if any(abs(booked[key] - money) < 1 for key in _joined(said, booked)):
             covered.add(str(line.get("id") or ""))
             continue
-        named = find.find(attrs.get("narration")) | find.find(attrs.get("bank_ref"))
+        (named, unsure), (more, doubt) = find.find(attrs.get("narration")), find.find(attrs.get("bank_ref"))
+        named, unsure = named | more, unsure | doubt
         attrs["_bank_line"] = True
         attrs["_names_invoices"] = len(named)
-        if len(named) == 1:
+        if unsure:
+            attrs["_unsure_invoice"] = True  # a person decides which invoice is meant
+        elif len(named) == 1:
             attrs["invoice_ref"] = written[next(iter(named))]
         elif shares := _shares(money, {n: owed[n] for n in sorted(named)}):
             attrs["_shares"] = shares
@@ -226,6 +239,11 @@ def not_in_bank(records: list[dict[str, Any]], wait_days: int) -> list[list[dict
             number = str(attrs.get("invoice_ref") or "").strip().casefold()
             if len(key := "".join(_pieces(number))) >= 4:
                 by_invoice[key].add(number)
+    for r in records:  # so that a line is not taken for this receipt if it may name another invoice
+        if r.get("record_type") == "invoice":
+            number = str((r.get("attributes") or {}).get("invoice_number") or r.get("external_id") or "").strip().casefold()
+            if len(key := "".join(_pieces(number))) >= 4:
+                by_invoice[key].add(number)
     find = _Names(by_invoice)
     known = {k: 0.0 for k in by_reference}
     days = [day(g) for g in waiting]
@@ -242,7 +260,8 @@ def not_in_bank(records: list[dict[str, Any]], wait_days: int) -> list[list[dict
         hits = {i for key in _joined([_pieces(a.get("bank_ref")), _pieces(a.get("narration"))], known) for i in by_reference[key]}
         shown |= hits
         if not hits:
-            left.append((a, find.find(a.get("narration"))))
+            named, unsure = find.find(a.get("narration"))
+            left.append((a, named - unsure))
     for with_invoice in (True, False):
         rest = []
         for a, named in left:
