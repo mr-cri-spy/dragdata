@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 metadata = sa.MetaData()
 
 
@@ -550,6 +550,13 @@ explorations = sa.Table(
     sa.Column("updated_by", sa.String(320)),
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "name", name="uq_exploration_name"))
+
+checked_questions = sa.Table(
+    "checked_questions", metadata, _id(), _ws(),
+    sa.Column("question", sa.String(500), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),  # what the answer must say, find and never have, and as whom it is asked
+    sa.Column("updated_by", sa.String(320)),
+    _ts("created_at"), _ts("updated_at"))
 
 member_limits = sa.Table(
     "member_limits", metadata,

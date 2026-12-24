@@ -12,6 +12,7 @@ Until then nobody else sees any difference. It is the same idea as a branch in F
 3. A bar above every page says that you are in a draft. Ontology, Metrics and Explore show the workspace as the draft
    would have it, with real numbers. Every other page shows what is live.
 4. **See changes** lists them, and **See what would change** gives every metric and rule whose value or groups differ.
+   An owner also sees which [checked questions](DATAGRAM_CHECKED_QUESTIONS.md) would get a wrong answer.
 5. **Make all changes** makes all of them, or none. Where [an owner approves changes](DATAGRAM_REVIEWED_CHANGES.md), it
    says **Ask an owner to approve** instead. The owner finds the draft in the review queue, can look around in it, and
    decides about all of it at once.

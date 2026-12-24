@@ -27,6 +27,7 @@ An owner's own changes are made at once.
 - **See what would change** makes the change, reads every metric and rule again, and takes the change back. It lists
   the ones whose value or groups differ. For a formula it also shows a few objects, and for a new name what else is updated.
   A reader sees only numbers they may see anyway.
+  An owner also sees which [checked questions](DATAGRAM_CHECKED_QUESTIONS.md) would get a wrong answer.
 
 The owner approves or rejects. The editor who asked can take it back. After approval the history of the ontology names the
 editor, and the audit log names both people.

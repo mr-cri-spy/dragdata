@@ -1463,7 +1463,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/reviews/{rid}/effect")
     def review_effect(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
         """What approving a change to a definition would change. Nothing is kept."""
-        return P.effect(engine, ws, user, rid)
+        return P.effect(engine, ws, user, rid, settings)
 
     @router.post("/workspaces/{ws}/reviews/{rid}/resolve")
     def resolve(ws: str, rid: str, body: ResolveBody, user: dict = Depends(current_user)) -> dict:

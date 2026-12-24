@@ -9,8 +9,6 @@ interface Status { mode: "guide" | "claude"; source: string; model: string | nul
 interface Msg { role: "user" | "assistant"; content: string }
 
 // Route segment -> Pip's page id, and Pip's action ids -> routes.
-const PAGE: Record<string, string> = { uploads: "upload", graph: "graph", search: "ask", reviews: "review", ontology: "ontology", datasets: "datasets", overview: "overview", admin: "settings", objects: "graph", lineage: "graph", quality: "datasets", activity: "files" };
-const ROUTE: Record<string, string> = { upload: "uploads", files: "uploads", review: "reviews", graph: "graph", ask: "search", ontology: "ontology" };
 const GREETED = "datagram.pip.greeted";
 const SEEN = "datagram.pip.seen";
 
@@ -39,8 +37,7 @@ export function PipBird({ size = 52, hop = false }: { size?: number; hop?: boole
 export function Pip({ ws, refresh = 0 }: { ws?: string; refresh?: number }) {
   const loc = useLocation();
   const nav = useNavigate();
-  const seg = loc.pathname.split("/")[3] ?? (loc.pathname.includes("workspaces") ? "workspaces" : "");
-  const page = PAGE[seg] ?? seg;
+  const page = loc.pathname.split("/")[3] ?? (loc.pathname.includes("workspaces") ? "workspaces" : "");
   const [status, setStatus] = useState<Status | null>(null);
   const [open, setOpen] = useState(false);
   const [bubble, setBubble] = useState(true);
@@ -89,8 +86,7 @@ export function Pip({ ws, refresh = 0 }: { ws?: string; refresh?: number }) {
   }, [msgs, open]);
 
   const go = (to: string) => {
-    if (ws && ROUTE[to]) nav(`/w/${ws}/${ROUTE[to]}`);
-    else if (!ws) nav("/workspaces");
+    nav(ws ? `/w/${ws}/${to}` : "/workspaces");
   };
 
   const send = async (e: React.FormEvent) => {

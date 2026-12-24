@@ -16,6 +16,7 @@ import json
 import re
 import urllib.request
 from datetime import date
+from time import monotonic
 
 import sqlalchemy as sa
 
@@ -33,6 +34,10 @@ from .visibility import View
 STOP = {"the", "a", "an", "of", "for", "to", "in", "on", "with", "and", "or", "is", "are", "was", "which", "what",
         "who", "show", "me", "find", "list", "all", "any", "does", "do", "have", "has", "by", "from", "about",
         "that", "this", "there", "linked", "connected", "related", "please", "get", "give", "how", "many"}
+
+
+class OutOfTime(Exception):
+    """The caller gave a question only so long."""
 
 
 def provider_status(settings: Settings) -> dict:
@@ -63,7 +68,9 @@ def _date_in(q: str) -> tuple[str | None, str]:
     return (day[:10], q[:m.start()] + q[m.end():]) if m and day else (None, q)
 
 
-def ask_question(conn, ws: str, question: str, settings: Settings, allow_external: bool, view: View) -> dict:
+def ask_question(conn, ws: str, question: str, settings: Settings, allow_external: bool, view: View,
+                 until: float | None = None) -> dict:
+    """``until`` is a reading of ``monotonic``: past it the search for a name, which can take hundreds of tries, is given up."""
     types = _types(conn, ws)
     # What a question can name: every type, and every interface as the types behind it.
     askable = {k: {**t, "ids": [k], "of": []} for k, t in types.items()}
@@ -140,6 +147,8 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
     anchor = None
     for size in (3, 2, 1):
         for start in range(len(terms) - size + 1):
+            if until is not None and monotonic() > until:
+                raise OutOfTime
             phrase = " ".join(terms[start:start + size])
             found = S.find(conn, ws, phrase, view, 1, values=False)
             if found:
