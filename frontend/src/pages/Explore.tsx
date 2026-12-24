@@ -132,7 +132,7 @@ function SavedOnes({ ws, items, canEdit, nameOf, onOpen, onChange, onClose }: { 
 }
 
 /** Names that the server takes as the same, such as Straße and STRASSE. */
-const folded = (s: string) => s.toUpperCase().toLowerCase();
+const folded = (s: string) => [...s].map((c) => (c === "ı" ? c : c.toLowerCase().toUpperCase().toLowerCase())).join("");  // one by one: Σ at the end of a word is no other letter
 
 function SaveIt({ ws, step, explored, without, kept, onKept, onClose }: { ws: string; step: Step | null; explored: Exploration; without: boolean; kept: Kept[]; onKept: () => void; onClose: () => void }) {
   const [f, setF] = useState({ title: "", kind: "page" });

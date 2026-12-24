@@ -1,7 +1,13 @@
 """Saved explorations: shared with the team, never with a hidden property, and kept working when a property is renamed."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
 from dragdata.datagram import explorations as X
+from dragdata.datagram.actions import ActionError
+from dragdata.datagram.visibility import View
 
 from .test_explore import _ask, w  # noqa: F401
 
@@ -103,3 +109,26 @@ def test_one_that_uses_something_gone(w):  # noqa: F811
     got = _list(w)["Balance"]
     assert got["explored"] is None and "no longer" in got["problem"] and _list(w, v) == {}
     w.call("DELETE", f"explorations/{done['id']}")
+
+
+def test_two_people_cannot_both_save_the_last_one(w, monkeypatch):  # noqa: F811
+    engine = w.dg.rt.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has one writer at a time")
+    monkeypatch.setattr(X, "MAX_PER_WORKSPACE", 1)
+
+    def keep(conn, name, type_id):
+        X.save(conn, w.ws, X.Saved(name=name, explored={"steps": [{"object_type_id": type_id}]}), View.load(conn, w.ws, "owner"), {"email": "a@example.com"})
+
+    def the_other():
+        with engine.begin() as conn:
+            keep(conn, "Customers", w.cust)
+
+    with ThreadPoolExecutor(1) as pool:
+        with engine.begin() as conn:
+            keep(conn, "Invoices", w.inv)  # another type, and none was saved before
+            waiting = pool.submit(the_other)
+            with pytest.raises(TimeoutError):
+                waiting.result(1)
+        with pytest.raises(ActionError, match="Delete one first"):
+            waiting.result(20)

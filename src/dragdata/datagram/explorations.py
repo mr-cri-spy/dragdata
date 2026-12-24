@@ -75,8 +75,10 @@ def _without(x: E.Exploration, names: set[str]) -> E.Exploration:
 
 
 def _lock(conn: Connection, ws: str) -> None:
-    """Saving, deleting and renaming wait for each other. What was there before must be read again after this."""
-    conn.execute(sa.select(X.c.id).where(X.c.workspace_id == ws).order_by(X.c.id).with_for_update()).all()
+    """Saving, deleting and renaming wait for each other, also before the first one is saved. What was there before must be
+    read again after this. Not a lock on the workspace, which others take before the object types and these take after them."""
+    if conn.dialect.name == "postgresql":  # SQLite has one writer at a time
+        conn.execute(sa.text("SELECT pg_advisory_xact_lock(7265200, hashtext(:ws))"), {"ws": ws})
 
 
 def save(conn: Connection, ws: str, body: Saved, view: View, user: dict) -> str:
