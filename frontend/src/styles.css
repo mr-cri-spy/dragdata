@@ -597,3 +597,10 @@ fieldset.choices legend { padding: 0 0 6px; }
 .reading-step .field { min-width: 0; }
 .reading-step > .row > .input { flex: 1; min-width: 0; }
 @media (max-width: 600px) { .reading-step > .row.totals { flex-wrap: wrap; } .reading-step > .row.totals > .input { flex: 1 1 40%; } }
+.flow-node { position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 4px 10px; text-align: left; font: inherit; font-size: var(--t-sm); color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px; cursor: pointer; }
+.flow-node .xs { font-size: var(--t-xs); }
+.flow-node:hover, .flow-node[aria-pressed="true"] { border-color: var(--accent); }
+.flow-node[aria-pressed="true"] { background: var(--accent-soft); }
+.flow-node.k-type { border-color: var(--prov); }
+.flow-link { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
+.flow-link:hover { text-decoration: underline; }
