@@ -1,11 +1,12 @@
 """Explore: filters, charts whose bars add up and filter to what they count, steps over links, and nothing hidden shown."""
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 
 from dragdata.datagram import explore as E
+from dragdata.datagram.actions import compare
 
 from .conftest import H
 from .test_actions import Client
@@ -124,6 +125,34 @@ def test_mixed_currencies_are_said(w, dg):
     bill = next(t["id"] for t in w.get("ontology")["object_types"] if t["name"] == "Bill")
     assert "INR, USD" in _charts(_ask(w, {"object_type_id": bill}))["total"]["warning"]
     assert "warning" not in _charts(_ask(w, {"object_type_id": bill, "conditions": [{"property": "currency", "op": "eq", "value": "inr"}]}))["total"]
+    # The currency of a bill without a total is not in the total. A reader who may not see currencies is not told that they differ.
+    dg.upload(w.ws, [("fees.csv", b"fee_id,cost,points,currency\nF1,10,1,INR\nF2,,2,USD\nF3,30,3,INR\n")])
+    fee = next(t["id"] for t in w.get("ontology")["object_types"] if t["name"] == "Fee")
+    charts = _charts(_ask(w, {"object_type_id": fee}, charts=["cost", "points"]))
+    assert "warning" not in charts["cost"] and "INR, USD" in charts["points"]["warning"]
+    w.call("PUT", f"ontology/types/{fee}/visibility", {"property": "currency", "visible_to": "editor"})
+    charts = _charts(_ask(w, {"object_type_id": fee}, charts=["cost", "points"], client=w.member("v@example.com", "viewer")))
+    assert not any("warning" in c for c in charts.values()) and charts["points"]["sum"] == 6
+
+
+def test_a_link_counts_only_objects_that_it_leads_to(w, dg):
+    dg.upload(w.ws, [("more_invoices.csv", b"invoice_id,customer_id,amount,paid,status,due_date\nI9,C77,1,1,Open,2026-01-05\n")])
+    one = {"object_type_id": w.inv, "conditions": [{"property": "amount", "op": "eq", "value": 1}]}
+    d = _ask(w, one)
+    assert d["total"] == 1 and [x["count"] for x in d["links"]] == [0]
+    after = _ask(w, one, {"object_type_id": w.cust, "link": w.link})
+    assert (after["total"], after["left_out"]) == (0, {"referenced_only": 1})
+
+
+@pytest.mark.parametrize("values, kind", [([10**24, 2 * 10**24], "number"), ([10**29, 1e-29], "number"), ([0, 1e-30], "text"), ([1, 10**30], "text")])
+def test_very_large_and_very_small_numbers(values, kind):
+    c = E._chart("n", [(None, {"n": v}) for v in values])
+    assert c and c["kind"] == kind and sum(b["count"] for b in c["bars"]) == len(values)
+    for b in c["bars"]:
+        assert sum(all(compare(v, o["op"], o["value"]) for o in b["only"]) for v in values) == b["count"], b
+    if kind == "number":
+        with localcontext(prec=100):
+            assert Decimal(str(c["sum"])) == sum(Decimal(str(v)) for v in values)
 
 
 @pytest.mark.parametrize("values", [[1, 2], [0, 100], [-5, 5], [0.1, 0.35, 0.9], [1, 1_000_000_000], [99, 101], [-0.003, 12.5, 7], [3, 3], [0, 9], [10, 80]])

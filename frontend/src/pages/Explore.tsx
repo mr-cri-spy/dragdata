@@ -1,10 +1,10 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, ArrowRight, ArrowUp, Download, Plus, Save, X } from "lucide-react";
 import { post, put } from "../api";
 import type { Interface } from "../components/interfaces";
 import { PageHead } from "../components/Shell";
-import { Async, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
+import { Async, Empty, Field, Modal, TypeChip, useAction, useApi, useToast } from "../components/ui";
 import { num, show } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { OPS, leftOut, number, type Condition } from "./Measures";
@@ -20,7 +20,7 @@ interface Found {
   links: { link: string; name: string; type_id: string; type: string; count: number | null }[]; objects: { id: string; title: string; type_id: string; values: unknown[] }[];
 }
 
-const SIZE = 25, MAX_STEPS = 4, MAX_CONDITIONS = 20, MAX_CHARTS = 8;
+const SIZE = 25, MAX_STEPS = 4, MAX_CONDITIONS = 20, MAX_COLUMNS = 20, MAX_CHARTS = 8;
 /** What is explored stays after the # of the address, so a link can be shared and the values never reach a server log. */
 export const exploreLink = (ws: string, x: Exploration) => `/w/${ws}/explore#${encodeURIComponent(JSON.stringify(x))}`;
 
@@ -94,6 +94,7 @@ function SaveIt({ ws, step, onClose }: { ws: string; step: Step; onClose: () => 
     <Modal title="Save these" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || name.length < 2 || f.title.trim().length < 3} onClick={save}>Save</button></>}>
       <Field label="Title"><input className="input" autoFocus placeholder="Large open invoices" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
       <Field label="As"><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="metric">A number to watch: how many there are</option>{step.conditions.length > 0 && <option value="rule">A list of things that need attention</option>}</select></Field>
+      {step.conditions.length > 0 && <p className="small">With these filters: {step.conditions.map(said).join(", ")}.</p>}
       <p className="small muted">The filters are saved, not today's objects. New objects that fit are added by themselves. A dashboard can show it as a number or a list. A saved one with the same title is replaced.</p>
     </Modal>
   );
@@ -106,7 +107,8 @@ export function Explore() {
   const { hash } = useLocation();
   const nav = useNavigate();
   const { run, busy } = useAction();
-  const [saving, setSaving] = useState(false);
+  const toast = useToast();
+  const [saving, setSaving] = useState<Step | null>(null);
   const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[] }>(`/workspaces/${ws}/ontology`, [ws]);
   const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
   const biggest = [...types].sort((a, b) => b.object_count - a.object_count)[0];
@@ -114,12 +116,22 @@ export function Explore() {
   const body = x && JSON.stringify({ ...x, size: SIZE });
   const state = useApi<Found>(body ? `/workspaces/${ws}/explore` : null, [ws], body ?? undefined);
   useOnEvents(state.reload, 5000);
-  const go = (c: Partial<Exploration>) => x && nav(exploreLink(ws, { ...x, page: 0, ...c }));
+  // While the answer to a new question loads, the old one stays on the page. Its charts, links and columns must not be put into the new question.
+  const [answered, setAnswered] = useState<string | null>(null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (state.data) setAnswered(body); }, [state.data]);
+  const old = answered !== body;
+  const move = (c: Partial<Exploration>) => x && nav(exploreLink(ws, { ...x, page: 0, ...c }));
+  const go = (c: Partial<Exploration>) => !old && move(c);
   // Columns, charts and the order belong to one type.
-  const other = (steps: Step[]) => go({ steps, columns: null, charts: null, sort: null, descending: false });
+  const start = (steps: Step[]) => ({ steps, columns: null, charts: null, sort: null, descending: false });
   const last = x?.steps[x.steps.length - 1];
-  const conditions = (cs: Condition[]) => x && last && go({ steps: [...x.steps.slice(0, -1), { ...last, conditions: cs }] });
-  const add = (cs: Condition[]) => last && conditions([...last.conditions, ...cs.filter((c) => !last.conditions.some((o) => JSON.stringify(o) === JSON.stringify(c)))]);
+  const add = (cs: Condition[]) => {
+    if (!x || !last) return;
+    const conditions = [...last.conditions, ...cs.filter((c) => !last.conditions.some((o) => JSON.stringify(o) === JSON.stringify(c)))];
+    if (conditions.length > MAX_CONDITIONS) toast(`That would be more than ${MAX_CONDITIONS} filters. Remove one first.`, true);
+    else move({ steps: [...x.steps.slice(0, -1), { ...last, conditions }] });
+  };
   const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? onto.data?.interfaces.find((i) => i.id === id)?.name ?? "Objects";
   const download = () => run(async () => {
     const text = await post<string>(`/workspaces/${ws}/explore/export.csv`, { ...x, size: SIZE });
@@ -134,34 +146,35 @@ export function Explore() {
       <PageHead title="Explore" sub="Choose a kind of object, click a bar to narrow it down, and go on to what is linked. The address keeps your place, so you can share it. Everyone sees only what they may see."
         actions={state.data && x && last && <>
           <button className="btn" disabled={busy || !state.data.total} onClick={download}><Download /> Export CSV</button>
-          {canEdit && x.steps.length === 1 && <button className="btn primary" onClick={() => setSaving(true)}><Save /> Save</button>}
+          {canEdit && x.steps.length === 1 && <button className="btn primary" disabled={old} onClick={() => setSaving(last)}><Save /> Save</button>}
         </>} />
+      {!onto.data && !x && <Async state={onto}>{() => null}</Async>}
       {onto.data && !x && <div className="panel"><Empty title="Nothing to explore yet"><p>Upload files first.</p></Empty></div>}
       {x && last && <div className="stack loose">
         <section className="panel" aria-label="What is shown"><div className="panel-body stack tight">
           {x.steps.map((s, i) => (
             <div key={i} className="row wrap" data-testid="step">
-              {i === 0 ? <select className="input" style={{ width: 200 }} aria-label="Kind of object" value={s.object_type_id} onChange={(e) => other([{ object_type_id: e.target.value, conditions: [] }])}>
+              {i === 0 ? <select className="input" style={{ width: 200 }} aria-label="Kind of object" value={s.object_type_id} onChange={(e) => move(start([{ object_type_id: e.target.value, conditions: [] }]))}>
                 {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 {!!onto.data?.interfaces.filter((f) => !f.problem).length && <optgroup label="Interfaces">{onto.data.interfaces.filter((f) => !f.problem).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</optgroup>}
               </select> : <span className="row"><ArrowRight size={14} aria-hidden /> linked <TypeChip name={nameOf(s.object_type_id)} /></span>}
-              {s.conditions.map((c, j) => <button key={j} type="button" className="btn sm" title="Remove this filter" aria-label={`Remove the filter ${said(c)}`} onClick={() => go({ steps: x.steps.map((o, k) => (k === i ? { ...o, conditions: o.conditions.filter((_, n) => n !== j) } : o)) })}>{said(c)} <X size={12} /></button>)}
+              {s.conditions.map((c, j) => <button key={j} type="button" className="btn sm" title="Remove this filter" aria-label={`Remove the filter ${said(c)}`} onClick={() => move({ steps: x.steps.map((o, k) => (k === i ? { ...o, conditions: o.conditions.filter((_, n) => n !== j) } : o)) })}>{said(c)} <X size={12} /></button>)}
               {state.data?.steps[i] && !state.loading && <span className="small muted">{num(state.data.steps[i].total)} {state.data.steps[i].total === 1 ? "object" : "objects"}</span>}
-              {i < x.steps.length - 1 && <button type="button" className="btn sm ghost" onClick={() => other(x.steps.slice(0, i + 1))}>Back to here</button>}
+              {i < x.steps.length - 1 && <button type="button" className="btn sm ghost" onClick={() => move(start(x.steps.slice(0, i + 1)))}>Back to here</button>}
             </div>
           ))}
-          {state.data && last.conditions.length < MAX_CONDITIONS && <AddFilter key={last.object_type_id} properties={state.data.properties} onAdd={(c) => add([c])} />}
+          {state.data?.type.id === last.object_type_id && last.conditions.length < MAX_CONDITIONS && <AddFilter key={last.object_type_id} properties={state.data.properties} onAdd={(c) => add([c])} />}
         </div></section>
         <Async state={state}>{(d) => (
-          <div className="stack loose" aria-busy={state.loading}>
+          <div className="stack loose" aria-busy={state.loading} style={old ? { opacity: 0.6 } : undefined}>
             {d.links.length > 0 && x.steps.length < MAX_STEPS && <div className="row wrap"><span className="small muted">Go to what is linked</span>
-              {d.links.map((l) => <button key={l.link} type="button" className="btn sm" disabled={l.count === 0} onClick={() => other([...x.steps, { object_type_id: l.type_id, link: l.link, conditions: [] }])}>{l.type}{d.links.filter((o) => o.type_id === l.type_id).length > 1 && ` (${l.name})`}{l.count !== null && ` ${num(l.count)}`} <ArrowRight size={12} /></button>)}</div>}
+              {d.links.map((l) => <button key={l.link} type="button" className="btn sm" disabled={l.count === 0} onClick={() => go(start([...x.steps, { object_type_id: l.type_id, link: l.link, conditions: [] }]))}>{l.type}{d.links.filter((o) => o.type_id === l.type_id).length > 1 && ` (${l.name})`}{l.count !== null && ` ${num(l.count)}`} <ArrowRight size={12} /></button>)}</div>}
             {d.total === 0 ? <div className="panel"><Empty title="Nothing fits"><p>Remove a filter to see more.{leftOut(d) && ` Left out: ${leftOut(d)}.`}</p></Empty></div> : <>
-              <div className="tiles">{d.charts.map((c) => <ChartCard key={c.property} c={c} total={d.total} onPick={add} onDrop={() => go({ charts: d.charts.map((o) => o.property).filter((p) => p !== c.property), page: x.page })} />)}</div>
+              <div className="tiles">{d.charts.map((c) => <ChartCard key={c.property} c={c} total={d.total} onPick={(cs) => !old && add(cs)} onDrop={() => go({ charts: d.charts.map((o) => o.property).filter((p) => p !== c.property), page: x.page })} />)}</div>
               {d.charts.length < MAX_CHARTS && <select className="input" style={{ width: 200 }} aria-label="Add a chart" value="" onChange={(e) => go({ charts: [...d.charts.map((c) => c.property), e.target.value], page: x.page })}><option value="">Add a chart of…</option>{d.properties.filter((p) => !d.charts.some((c) => c.property === p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}
               <section className="panel" aria-label="Objects">
                 <div className="panel-head"><h2>{num(d.total)} {d.total === 1 ? "object" : "objects"}</h2>
-                  <select className="input" style={{ width: 170 }} aria-label="Add a column" value="" onChange={(e) => go({ columns: [...d.columns, e.target.value], page: x.page })}><option value="">Add a column…</option>{d.properties.filter((p) => !d.columns.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select></div>
+                  {d.columns.length < MAX_COLUMNS && <select className="input" style={{ width: 170 }} aria-label="Add a column" value="" onChange={(e) => go({ columns: [...d.columns, e.target.value], page: x.page })}><option value="">Add a column…</option>{d.properties.filter((p) => !d.columns.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}</div>
                 <div className="table-wrap"><table className="data" data-testid="objects">
                   <thead><tr><th>Name</th>{d.columns.map((c, i) => <th key={c} className={d.objects.some((o) => typeof o.values[i] === "number") ? "num" : ""} aria-sort={x.sort === c ? (x.descending ? "descending" : "ascending") : undefined}><span className="explore-head">
                     <button type="button" className="btn sm ghost" title={`Order by ${c}`} onClick={() => go({ sort: c, descending: x.sort === c && !x.descending })}>{c}{x.sort === c && (x.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}</button>
@@ -178,7 +191,7 @@ export function Explore() {
           </div>
         )}</Async>
       </div>}
-      {saving && last && <SaveIt ws={ws} step={last} onClose={() => setSaving(false)} />}
+      {saving && <SaveIt ws={ws} step={saving} onClose={() => setSaving(null)} />}
     </>
   );
 }

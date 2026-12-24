@@ -21,11 +21,14 @@ down, and go on to what is linked.
 
 A bar always filters to exactly the objects it counts: two spellings that a filter takes as equal are one bar. Keys and
 names get no chart by themselves, since each object has its own. Totals over amounts in several currencies carry a warning.
+Numbers of 30 digits or more, and ones that small, are charted as text, because a filter compares them as text too.
 
 ## Who sees what
 
 - A property hidden from a reader is not offered, not charted and not exported, and neither is a formula that uses it.
   An address that filters by one is refused. So is an earlier step that does.
+- The warning about several currencies is not shown to a reader from whom the currency is hidden, since with filters of
+  their own it would tell them which objects differ. Their totals may then mix currencies without saying so.
 - What is explored stays after the `#` of the address, which browsers do not send to a server. It does stay in the
   browser's history.
 - An export is written to the audit log with the number of rows.

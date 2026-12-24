@@ -10,7 +10,7 @@ import io
 import re
 from collections import Counter
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 from pydantic import Field, model_validator
@@ -20,7 +20,7 @@ from . import graphops as G
 from . import interfaces as I
 from . import linked as L
 from . import measures as M
-from .actions import ActionError, PropName, _number, _plain, _Strict
+from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _Strict
 from .dashboards import _known, _order
 from .visibility import View
 
@@ -107,8 +107,7 @@ def run(conn: Connection, ws: str, x: Exploration, view: View) -> dict:
     kind = G._type_map(conn, ws).get(about.id) or {}
     own: set[str | None] = {kind.get("key_property"), kind.get("title_property")}
     charts = [c for n in x.charts if n in names and (c := _chart(n, found))] if x.charts is not None else _pick(seen, own, found)
-    if any(c["kind"] == "number" for c in charts) and (warning := _mixed(about, found, view)):
-        charts = [{**c, "warning": warning} if c["kind"] == "number" else c for c in charts]
+    charts = [{**c, "warning": w} if c["kind"] == "number" and (w := _mixed(about, c["property"], found, view)) else c for c in charts]
     columns = [n for n in x.columns if n in names] if x.columns is not None else _columns(seen, own, found)
     page = _sorted(found, x, names)[x.page * x.size:(x.page + 1) * x.size]
     return {"type": {"id": about.id, "name": about.name}, "total": len(found), "left_out": dict(left_out), "steps": trail,
@@ -151,7 +150,7 @@ def _links(conn: Connection, ws: str, type_id: str, found: list[tuple[Any, dict]
     """Where the links of these objects lead, with how many objects are there."""
     ids = {o.id for o, _ in found} if len(found) <= COUNT_LINKS_UP_TO else None
     return [{"link": e.link_type_id, "name": e.link, "type_id": e.type_id, "type": e.type_name,
-             "count": None if ids is None else len(M.Of._before(conn, ws, e.link_type_id, "target" if e.own == "source" else "source", ids, None))}
+             "count": None if ids is None else len(M.Of._before(conn, ws, e.link_type_id, "target" if e.own == "source" else "source", ids, None, known=True))}
             for e in L.ends(G._type_map(conn, ws), list(G._link_type_map(conn, ws).values()), type_id)]
 
 
@@ -161,7 +160,7 @@ def _has(v: Any) -> bool:
 
 
 def _kind(values: list[Any]) -> str:
-    if values and all(isinstance(v, (int, float, Decimal)) and not isinstance(v, bool) for v in values):
+    if values and all(isinstance(v, (int, float, Decimal)) and _number(v) is not None for v in values):  # else a filter takes them as text
         return "number"
     return "date" if values and all(isinstance(v, str) and _is_day(v) for v in values) else "text"
 
@@ -201,12 +200,13 @@ def _chart(name: str, found: list[tuple[Any, dict]]) -> dict | None:
     if not values:
         return None
     kind = _kind(values)
-    bars, more = {"number": _numbers, "date": _dates, "text": _texts}[kind](values)
-    out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": len(found) - len(values)}
-    if kind == "number":
-        ns = [_number(v) or Decimal(0) for v in values]
-        out |= {"sum": _plain(sum(ns, Decimal(0))), "avg": _plain((sum(ns, Decimal(0)) / len(ns)).quantize(Decimal("0.0001"))),
-                "min": _plain(min(ns)), "max": _plain(max(ns))}
+    with localcontext(WIDE):
+        bars, more = {"number": _numbers, "date": _dates, "text": _texts}[kind](values)
+        out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": len(found) - len(values)}
+        if kind == "number":
+            ns = [_number(v) or Decimal(0) for v in values]
+            total = sum(ns, Decimal(0))
+            out |= {"sum": _plain(total), "avg": _plain(_rounded(total / len(ns), "0.0001")), "min": _plain(min(ns)), "max": _plain(max(ns))}
     return out
 
 
@@ -271,10 +271,11 @@ def _dates(values: list[str]) -> tuple[list[dict], int]:
         for d in shown], len(counts.keys() - set(shown))
 
 
-def _mixed(about: I.Target, found: list[tuple[Any, dict]], view: View) -> str | None:
-    """Why the totals may not mean anything, said as for a metric."""
+def _mixed(about: I.Target, charted: str, found: list[tuple[Any, dict]], view: View) -> str | None:
+    """Why the total of a chart may not mean anything. Nothing is said to a reader from whom the currency is hidden:
+    with filters of their own, even "more than one" would tell them which objects differ."""
     name = next((p["name"] for p in about.properties if M.CURRENCY.fullmatch(p["name"])), None)
-    used = {str(v[name]).strip().upper() for _, v in found if _has(v.get(name))} if name else set()
-    if len(used) < 2:
+    if name is None or about.hides(view, name):
         return None
-    return "This mixes amounts in " + ("more than one currency" if about.hides(view, name or "") else ", ".join(sorted(used)))
+    used = {str(v[name]).strip().upper() for _, v in found if _has(v.get(name)) and _has(v.get(charted))}
+    return "This mixes amounts in " + ", ".join(sorted(used)) if len(used) > 1 else None

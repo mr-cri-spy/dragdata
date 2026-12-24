@@ -25,7 +25,7 @@ from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
-from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _Strict, compare
+from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _rounded, _Strict, compare
 from .past import Past, State, TooMuchHistory, end_of
 from .pipeline import _record_ontology_change
 from .row_limits import Rows
@@ -160,14 +160,15 @@ class Of:
         return out
 
     @staticmethod
-    def _before(conn: Connection, ws: str, lt: str, own: str, to: set[str], past: tuple[Past, date] | None) -> set[str]:
-        """The objects at the end ``own`` of links that lead to one of ``to``."""
+    def _before(conn: Connection, ws: str, lt: str, own: str, to: set[str], past: tuple[Past, date] | None, known: bool = False) -> set[str]:
+        """The objects at the end ``own`` of links that lead to one of ``to``. With ``known``, not those that are only referred to, now."""
         if past:
             return {(s, t)[own == "target"] for s, t in past[0].pairs(end_of(past[1]), lt) if (s, t)[own == "source"] in to}
         k, every = T.links.c, sorted(to)
         a, b = (k.source_id, k.target_id) if own == "source" else (k.target_id, k.source_id)
         there = sa.select(a, b).join(T.objects, T.objects.c.id == a).where(
-            k.workspace_id == ws, k.link_type_id == lt, k.status == "active", T.objects.c.status == "active")
+            k.workspace_id == ws, k.link_type_id == lt, k.status == "active", T.objects.c.status == "active",
+            *([T.objects.c.is_stub.is_(False)] if known else []))
         if len(every) > MANY:  # reading every link once is then much faster than asking for them in parts
             return {i for i, end in conn.execute(there) if end in to}
         return {i for n in range(0, len(every), 500) for i, _ in conn.execute(there.where(b.in_(every[n:n + 500])))}
@@ -283,7 +284,7 @@ def _aggregate(kind: str, values: list) -> int | float | str | None:
     if kind == "sum":
         return _plain(sum(values, Decimal(0)))
     if kind == "avg":
-        return _plain((sum(values, Decimal(0)) / len(values)).quantize(Decimal("0.0001")))
+        return _plain(_rounded(sum(values, Decimal(0)) / len(values), "0.0001"))
     return _plain(min(values) if kind == "min" else max(values))
 
 
@@ -306,7 +307,7 @@ def _divide(top: dict, base: MeasureDefinition, bottom: dict) -> dict:
     """One result over another. The parts stay visible, and nothing is ever divided by zero."""
     def ratio(a, b) -> int | float | str | None:
         x, y = _number(a), _number(b)
-        return None if x is None or not y else _plain((x / y).quantize(Decimal("0.000001")))
+        return None if x is None or not y else _plain(_rounded(x / y, "0.000001"))
     out = {**top, "value": ratio(top["value"], bottom["value"]), "divided": top["value"],
            "over": {"name": base.name, "title": base.title,
                     **{k: bottom[k] for k in PART}}, "_named": top["_named"] and bottom["_named"]}
@@ -545,7 +546,7 @@ def _shown(v: int | float | str | None, percent: bool = False, unit: str = "%") 
     if v is None:
         return "nothing"
     if percent and (n := _number(v)) is not None:
-        return f"{_plain((n * 100).quantize(Decimal('0.01'))):,}{unit}"
+        return f"{_plain(_rounded(n * 100, '0.01')):,}{unit}"
     return f"{v:,}" if isinstance(v, (int, float)) else str(v)
 
 
