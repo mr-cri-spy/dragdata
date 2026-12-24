@@ -1,13 +1,13 @@
 import { Fragment, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Download, FolderOpen, Plus, Save, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Database, Download, FolderOpen, Plus, Save, Trash2, X } from "lucide-react";
 import { del, draftOf, post, put } from "../api";
 import type { ActionType } from "../components/actions";
 import type { Interface } from "../components/interfaces";
 import { MAX_MANY, RunOnMany, runsOnMany } from "../components/many";
 import { PageHead } from "../components/Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi, useToast } from "../components/ui";
-import { num, show, stamp } from "../format";
+import { num, saveCsv, show, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { OPS, leftOut, number, type Condition } from "./Measures";
 import type { ObjectType } from "./Ontology";
@@ -195,17 +195,13 @@ export function Explore() {
   const [acting, setActing] = useState<{ action: ActionType; explored: Exploration } | null>(null);
   const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? onto.data?.interfaces.find((i) => i.id === id)?.name ?? "Objects";
   const download = () => run(async () => {
-    const text = await post<string>(`/workspaces/${ws}/explore/export.csv`, { ...asked, size: SIZE });
-    const url = URL.createObjectURL(new Blob(["\ufeff", String(text)], { type: "text/csv" }));  // the mark tells Excel that it is UTF-8
-    const a = Object.assign(document.createElement("a"), { href: url, download: `${nameOf(last?.object_type_id ?? "")}.csv` });
-    a.click();
-    URL.revokeObjectURL(url);
+    saveCsv(await post<string>(`/workspaces/${ws}/explore/export.csv`, { ...asked, size: SIZE }), nameOf(last?.object_type_id ?? ""));
     return true;
   });
   return (
     <>
       <PageHead title="Explore" sub="Choose a kind of object, click a bar to narrow it down, and go on to what is linked. The address keeps your place, so you can share it. Everyone sees only what they may see."
-        actions={<>{items.length > 0 && <button className="btn" onClick={() => setListing(true)}><FolderOpen /> Saved ({items.length})</button>}{state.data && x && last && <>
+        actions={<><Link className="btn" to={`/w/${ws}/sql`}><Database /> SQL</Link>{items.length > 0 && <button className="btn" onClick={() => setListing(true)}><FolderOpen /> Saved ({items.length})</button>}{state.data && x && last && <>
           {actions.length > 0 && state.data.total > 0 && <select className="input" style={{ width: 190 }} aria-label="Run an action on all of them" value="" disabled={old || state.data.total > MAX_MANY} title={state.data.total > MAX_MANY ? `One action can change ${MAX_MANY} objects at a time. Add a filter first.` : undefined}
             onChange={(e) => { const action = actions.find((a) => a.id === e.target.value); if (action) setActing({ action, explored: { steps: x.steps, against: asked?.against, keep: asked?.keep } }); }}><option value="">Run an action…</option>{actions.map((a) => <option key={a.id} value={a.id}>{a.title}</option>)}</select>}
           {!x.against && <button className="btn" disabled={old} title="Keep these to compare with, then change the filters" onClick={() => go({ against: x.steps })}><Columns2 /> Compare</button>}

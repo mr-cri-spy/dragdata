@@ -43,6 +43,7 @@ from . import linked as L
 from . import measures as M
 from . import semantic_export as SX
 from . import search as S
+from . import sql as Q
 from . import valid_time as V
 from .ai import ask_question
 from .config import Settings, load_settings
@@ -136,6 +137,14 @@ TOOLS: list[dict] = [
                              "days": {"type": "integer", "minimum": 2, "maximum": 730,
                                       "description": "Also return the history over this many days"}}),
      "annotations": _RO},
+    {"name": "datagram_sql", "title": "Query with SQL",
+     "description": "Answer a question that needs joining, grouping or adding up objects with one read-only SQL query (SQLite "
+                    "dialect). Call it without a query first to get the tables: one for each object type, interface and link type, "
+                    "with their columns. Every object has _id and _title, and a link table has from_id and to_id. "
+                    "Read the notes that come with the rows. If a metric in datagram_measures already answers the question, use that.",
+     "inputSchema": _schema({"query": {**_STR, "minLength": 1, "maxLength": Q.MAX_QUERY, "description": "One SELECT. Leave it out to get the tables"},
+                             "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}}),
+     "annotations": _RO},
     {"name": "datagram_actions", "title": "List actions",
      "description": "List the business actions this workspace has defined, with the object types each applies to, "
                     "its input schema and the checks that must pass. Prefer these over datagram_propose_change.",
@@ -185,7 +194,7 @@ class DataGramMCP:
             "datagram_path": self.path, "datagram_lineage": self.lineage, "datagram_ask": self.ask,
             "datagram_reviews": self.reviews, "datagram_export_ontology": self.export,
             "datagram_propose_change": self.propose, "datagram_measures": self.measures,
-            "datagram_actions": self.actions, "datagram_usage": self.usage,
+            "datagram_sql": self.sql, "datagram_actions": self.actions, "datagram_usage": self.usage,
             "datagram_submit_action": self.submit_action}
 
     # ------------------------------------------------------------------ tools
@@ -318,6 +327,22 @@ class DataGramMCP:
                     detail=jsonable({"actor": self.actor, "change": a["change"]}), created_at=T.now()))
         return {"review_task_id": task, "created": created, "status": "open",
                 "note": "Proposed only. A workspace editor decides in the review queue; the graph is unchanged."}
+
+    def sql(self, a: dict) -> dict:
+        with self.engine.connect() as conn:
+            view = View.load(conn, self.ws)
+            if not a.get("query"):
+                return {"tables": [{"write": t["write"], "kind": t["kind"], **{k: t[k] for k in ("from", "to") if k in t},
+                                    "columns": {c["write"]: c["type"] or "text" for c in t["columns"]}} for t in Q.listed(conn, self.ws, view)]}
+            try:
+                question = Q.Question(conn, self.ws, str(a["query"]), view)
+            except AX.ActionError as exc:
+                raise ToolError(str(exc)) from exc
+        with question:
+            try:
+                return question.answer(int(a.get("limit") or 100), MAX_RESULT_CHARS // 2)
+            except AX.ActionError as exc:
+                raise ToolError(str(exc)) from exc
 
     def measures(self, a: dict) -> dict:
         name, past = a.get("name"), None

@@ -46,7 +46,7 @@ and lets people search, explore neighbours and paths, ask questions, and export.
 
 Pages: Overview, Dashboards, Uploads (live per-file status), Datasets (rows, schema), Data quality,
 CashFlow Intelligence, Ontology (discovered types, links and the reason for each mapping, editable),
-Explore (charts that filter objects), Graph (neighbours, shortest path, time slider), Metrics and rules,
+Explore (charts that filter objects), SQL (read-only queries over the objects, a button on Explore), Graph (neighbours, shortest path, time slider), Metrics and rules,
 Search and ask, Review queue (duplicates, conflicts, changes that wait), Lineage (where data comes from),
 Integrations, Jobs and activity, Administration.
 
