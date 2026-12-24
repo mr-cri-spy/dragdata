@@ -1,4 +1,4 @@
-"""The six CashFlow checks as saved, versioned settings, and what happens when they run.
+"""The CashFlow checks as saved, versioned settings, and what happens when they run.
 
 How each check reads the records is fixed code in ``cashflow.py``. When it fires, and how a case is
 ranked, is stored per workspace and edited by its owners. With nothing saved, the defaults apply.

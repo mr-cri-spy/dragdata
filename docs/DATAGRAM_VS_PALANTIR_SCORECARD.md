@@ -1,27 +1,43 @@
 # DataGram vs Palantir Foundry: scorecard
 
-As of 22 December 2026, against `main` at `e5ad4e9` plus the fixes in this pull request. DataGram's
-column comes from reading and running the code, not from the roadmap. Foundry's column comes from
-Palantir's public documentation: nobody on this project has used a Foundry tenant, so nothing here
-is a hands-on comparison. "Not documented" means the pages listed at the end do not mention it. It
-does not prove that Foundry lacks it.
+As of 24 December 2026, against `main` with pull requests #126 to #165. DataGram's column comes from
+reading and running the code, not from the roadmap. Foundry's column comes from Palantir's public
+pages: nobody on this project has used a Foundry tenant, so nothing here is a hands-on comparison.
+"Not documented" means the pages listed at the end do not mention it. It does not prove that Foundry
+lacks it.
 
-**Update, later on 22 December.** Actions, signed webhooks, and rules and metrics (items 1, 2 and 4 below) are now built in
-the same pull request. Areas 3, 4 and 5 move from Absent to Partial, and area 11 improves. The "As of" view is also
-corrected. The table shows the new state; see `DATAGRAM_ACTIONS.md` and
-`DATAGRAM_METRICS_AND_RULES.md`.
-
-This narrows and partly corrects `DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md` (18 December).
+This replaces the score of 22 December and narrows and partly corrects
+`DATAGRAM_VS_FABRIC_IQ_FOUNDRY.md` (18 December). It also corrects two things the earlier score said
+about Foundry: Palantir does sell entity resolution, and it now has a beta that shows a dataset as it
+was at an earlier version.
 
 ## Verdict
 
-**DataGram does not match Palantir Foundry.** Of twelve capability areas, it matches one, partly
-covers the other eleven. The one it matches, provenance of individual values, is a real strength.
-"Partly" matters: Foundry is far deeper in most of the eleven, and most of all in pipelines and
-scale.
+**DataGram is not more powerful than Palantir Foundry overall.** Of twelve areas, it matches two, each
+in a different way from Foundry, and partly covers the other ten. No area is absent any more. On 22
+December it matched one, and actions, rules and metrics were missing.
 
-The plain description of DataGram today: a good tool for turning files into an explained graph,
-with a review queue. Foundry is where a company then runs its operations.
+**Where DataGram does something the Foundry pages read do not show:**
+
+- Every value leads back to its file, row, column and transform, and shows which sources disagree.
+- One object's values can be read on two clocks: what was true on a day, and what was known on a day.
+- Files become a typed graph with no prompt and no model call. The same file gives the same result,
+  and each mapping has a written reason.
+- Named metrics list the objects they used and what they left out.
+- Indian receivables work out of the box: TDS, bank statements, and checks on Tally exports.
+- It is free to run on one small server.
+
+**Where Foundry is clearly ahead, and more work on free hosting will not change it soon:**
+
+- Scale: billions of objects, against files of about 100,000 rows here.
+- Pipelines: joins, code transforms and streaming.
+- Building whole applications, and functions written in code.
+- Security: stronger markings, and reviewed branches.
+- Agents: building, testing and running them inside the platform.
+- Years of use by large customers. DataGram has not yet been run on a customer's data.
+
+**Not tried yet:** a real company directory, a real Google Sheet, a real bank statement, and a real
+app signing in through OAuth. Each is tested only against files or servers made for the tests.
 
 ## Scorecard
 
@@ -30,11 +46,11 @@ with a review queue. Foundry is where a company then runs its operations.
 | 1 | Object and link types | Types, properties, keys and links are discovered from files. A link can be limited to one record at either end, and the records that break it are listed ([details](DATAGRAM_LINK_LIMITS.md)). Links have no properties of their own. A property can be renamed, and everything that uses it follows ([details](DATAGRAM_RENAMES.md)). A property can be [calculated from others](DATAGRAM_FORMULAS.md) with a formula | One-to-one to many-to-many links, object-backed links, up to 2,000 properties per type | **Partial** |
 | 2 | Interfaces, shared properties | Editors map several types onto one interface, such as `Party` over customers and suppliers. Search, questions, metrics, MCP and the OWL export read it, and an action can change every type it covers ([details](DATAGRAM_INTERFACES.md)). An interface can extend others, and name a link that its types share, so one metric or action follows it on all of them. It cannot limit how many records a shared link leads to | Both, and actions can target interfaces | **Partial** |
 | 3 | Action types, write-back | Owners define actions with typed inputs, checks, a role and optional approval. Every run is recorded and can be undone. Signed webhooks tell other systems. A rule can ask for an action by itself, and a person approves it ([details](DATAGRAM_AUTOMATIONS.md)). An action changes one object, its links and the [records one or two links away](DATAGRAM_ACTIONS.md#changing-linked-records), and can [create a linked record](DATAGRAM_ACTIONS.md#creating-a-record). It follows at most two links | Typed parameters, rules, submission criteria, notifications, webhooks | **Partial** |
-| 4 | Functions and rules | People define rules as conditions on properties, dates and link counts, and write [formulas](DATAGRAM_FORMULAS.md) over the values of one object. No functions in code. Owners switch the six CashFlow checks on or off and set their limits and ranking, with saved versions and a preview. How each check reads the records, and the tax calculations, are still Python in the repository | TypeScript and Python functions, Ontology SQL functions, no-code AIP Logic | **Partial** |
+| 4 | Functions and rules | People define rules as conditions on properties, dates and link counts, and write [formulas](DATAGRAM_FORMULAS.md) over the values of one object. No functions in code. Owners switch the seven CashFlow checks on or off and set their limits and ranking, with saved versions and a preview. How each check reads the records, and the tax calculations, are still Python in the repository | TypeScript and Python functions, Ontology SQL functions, no-code AIP Logic | **Partial** |
 | 5 | Metrics | Named counts, sums, averages and splits over one object type or interface. Each lists the objects it used and what it left out. Each also has a value for any past day, with a chart. The app, `ask` and MCP share them. A metric can add, take away and be divided by others, with every part shown. It can multiply two properties on each object, such as quantity times price. A metric over one object type can also use a formula | Computed through functions and Workshop. A separate governed metric layer is not documented in the pages read | **Partial** |
-| 6 | Time | Core keeps past versions of each object by the time DataGram learned them, and metrics can be read at any past day. Files that date their rows also give what was true on any day, for values and links ([details](DATAGRAM_VALID_TIME.md)). Both can be combined for the values of one object, as in "what did we believe in May about March?", and in the tax pack | Edit history covers user edits only. As-of queries and valid time are not documented in the pages read | **Partial** |
+| 6 | Time | Core keeps past versions of each object by the time DataGram learned them, and metrics can be read at any past day. Files that date their rows also give what was true on any day, for values and links ([details](DATAGRAM_VALID_TIME.md)). Both can be combined for the values of one object, as in "what did we believe in May about March?", and in the tax pack | Edit history covers user edits only. [Time Travel](https://www.palantir.com/docs/foundry/dataset-preview/time-travel/), a beta, shows a dataset at an earlier version, compares versions and finds when a value changed. Valid time, and the past state of an object, are not documented in the pages read | **Matching**, on a different axis |
 | 7 | Lineage and provenance | Every value leads to a file, a row or page, a source column and a transform. The other way round, DataGram shows what a file, type or property feeds, and what deleting a file, or uploading a new one, would change ([details](DATAGRAM_IMPACT.md)) | Dataset, code and workflow lineage across the platform. Value-to-source-row tracing is not documented | **Matching**, on a different axis |
-| 8 | Entity resolution | Exact keys, plus suggestions from names and shared values, with reasons, that a person approves. Merges can be undone. Measured on labelled pairs: 0.93 to 1.00 precision and 0.87 to 1.00 recall ([details](DATAGRAM_DUPLICATES.md)). Not yet measured on customer data | No packaged tool found. A forum answer suggests a Levenshtein join or an LLM step | **Partial** |
+| 8 | Entity resolution | Exact keys, plus suggestions from names and shared values, with reasons, that a person approves. Merges can be undone. Measured on labelled pairs: 0.93 to 1.00 precision and 0.87 to 1.00 recall ([details](DATAGRAM_DUPLICATES.md)). Not yet measured on customer data | Palantir sells [entity resolution](https://www.palantir.com/foundry-entity-resolution/): continuous matching of millions of records with hashing, trained models, fuzzy matching and review by people. No accuracy figures on that page | **Partial** |
 | 9 | Access control, governance | Three roles per workspace (viewer, editor, owner), separate read and propose scopes for agents, and an audit log. Owners can limit a property to editors or owners, and agents never see it ([details](DATAGRAM_PROPERTY_VISIBILITY.md)), and can show a member, or a group of members, only some objects, such as one region's customers ([details](DATAGRAM_ROW_LIMITS.md)). A limited member reads lists, object pages, and chosen metrics over their own objects only. [Security labels](DATAGRAM_LABELS.md) such as "Payroll" show a value only to the people who hold them, and cover salaries, bank accounts or Aadhaar numbers in new files by themselves where the column's name or values tell, which owners should check. People can [sign in with a company account](DATAGRAM_COMPANY_SIGN_IN.md), whose groups give the role, the limit and the labels (not yet tried with a real directory). An owner cannot be kept out by a label | Row, column and cell security, markings, roles, reviewed branches | **Partial** |
 | 10 | Pipelines, orchestration | Uploaded files, and scheduled pulls from PostgreSQL, a file on the web or a shared Google Sheet ([details](DATAGRAM_SOURCES.md)). A pull that looks wrong is held. A pull can also keep the CashFlow page up to date. An owner can add cleaning steps without code, and read only the rows that changed. No joins between sources, code transforms or streaming | Batch, incremental and streaming pipelines, with checks that can stop a build | **Partial**, and far narrower |
 | 11 | Agent interfaces | MCP server with fourteen tools, run locally or over HTTPS with a scoped token that expires or an OAuth sign-in (not yet tried with a real app). Agents can fill in an action or propose a change. A person must approve before it is applied. | Ontology MCP with OAuth that reads and executes actions, Agent SDK, Evals, AI FDE | **Partial** |
@@ -52,7 +68,7 @@ a JSON export and warns against depending on its shape.
   code. DataGram now answers it for its own files, types and definitions, with the numbers before and after.
 - **Time (6).** The graph's "Known at" control rolls back titles, links, merges and their undos.
   Objects from a file deleted since cannot be brought back. "True on" answers what was true on a day,
-  but only from files that date their rows. The two combine for one object's values, not yet for links.
+  but only from files that date their rows. The two combine for an object's values and links.
 - **Agents (11).** Approving an agent's proposal used to change nothing. It now applies the change
   and records how to undo it.
 - **Scale (12).** Measured on one 4-core container with local PostgreSQL 16, one CSV of invoices
@@ -109,7 +125,7 @@ estimates for one developer.
 | 1 | **Action types, starting with applying approved proposals** (built) | 3, 11 | A table of declared actions with typed parameters (JSON Schema), required role, checks and an undo. Move the fixed edits onto it, so the web app, API and MCP share one path. An approved proposal then runs its action | 1–2 weeks |
 | 2 | **Outbound write-back** (built) | 3 | Signed webhooks with an outbox table, retries and idempotency keys, always after human approval. The first use is a CashFlow follow-up that a person edits and sends | 1 week |
 | 3 | **Honest "as of", then valid time** (built) | 6 | Rebuild the as-of view from `graph_object_versions`. Then add `valid_from` and `valid_to` to assertions, reusing the tax pack's model | 1–2 weeks |
-| 4 | **Rules and metrics as data** (built, except that CashFlow's matching logic stays in code) | 4, 5 | Move the six CashFlow checks from Python into stored definitions, evaluated in SQL with SHACL for constraints. Named metrics use the same definitions, and `ask` and MCP read them | 2 weeks |
+| 4 | **Rules and metrics as data** (built, except that CashFlow's matching logic stays in code) | 4, 5 | Move the CashFlow checks from Python into stored definitions, evaluated in SQL with SHACL for constraints. Named metrics use the same definitions, and `ask` and MCP read them | 2 weeks |
 | 5 | **Hosted MCP with scoped tokens** (built) | 9, 11 | HTTP transport and per-workspace tokens with a role and an expiry. Do this after item 1, so agents have something governed to call | 1 week |
 | 6 | **Measured entity resolution** (built, Splink tried and not adopted) | 8 | Label a few hundred pairs and publish precision and recall. Then try Splink (MIT licence) as an extra source of suggestions, and keep it only if it wins | 1 week |
 | 7 | **Property-level visibility** (built) | 9 | Mark properties as restricted and enforce it in one read layer used by the API, search, exports and MCP | 1–2 weeks |
@@ -157,7 +173,8 @@ protection that requires the `test` job would have stopped the last one.
 
 ## Sources
 
-Read on 22 December 2026, except where a cached copy was a few days older.
+Read on 22 December 2026, and Time Travel and entity resolution on 24 December, except where a cached
+copy was a few days older.
 
 - Palantir docs: [core concepts](https://www.palantir.com/docs/foundry/ontology/core-concepts),
   [platform summary](https://www.palantir.com/docs/foundry/getting-started/foundry-platform-summary-llm),
@@ -176,6 +193,8 @@ Read on 22 December 2026, except where a cached copy was a few days older.
   [AIP features](https://www.palantir.com/docs/foundry/aip/aip-features),
   announcements for [November](https://www.palantir.com/docs/foundry/announcements/2026-11) and
   [December 2026](https://www.palantir.com/docs/foundry/announcements/2026-12)
+- Added on 24 December: [Time Travel](https://www.palantir.com/docs/foundry/dataset-preview/time-travel/),
+  [entity resolution](https://www.palantir.com/foundry-entity-resolution/) (a product page, not documentation)
 - Community forum, not official: [entity resolution](https://community.palantir.com/t/entity-resolution-fuzzy-matching/2160),
   [RDF and OWL export](https://community.palantir.com/t/is-there-a-native-rdf-or-owl-export-for-the-ontology/7187)
 

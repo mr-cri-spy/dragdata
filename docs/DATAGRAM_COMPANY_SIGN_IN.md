@@ -48,6 +48,8 @@ everything or [what a group of limited members sees](DATAGRAM_ROW_LIMITS.md), an
 - Someone let in by a rule cannot be removed here, because the rule would let them in again. Change the rule or the directory.
 - A limit that someone already has stays when a rule says "Everything", so nobody sees more by accident.
 - A rule takes back the labels that a rule gave, and never one that an owner gave by hand.
+  Someone who already holds a label through a rule cannot also be given it by hand. When that rule goes, the label goes,
+  and an owner can then give it by hand.
 - If the server is disconnected from the directory, the rules give nobody anything new. Deleting one still takes away what it gave.
 - Every change made by a rule is in the audit log, "by company directory".
 
