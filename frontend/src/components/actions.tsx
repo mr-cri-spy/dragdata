@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Plus, Trash2, Undo2, X } from "lucide-react";
 import { del, get, post, put, qs, type NodeView } from "../api";
-import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi, type Loaded } from "./ui";
+import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi, useToast, type Loaded } from "./ui";
 import { show, stamp } from "../format";
 import { waysFrom } from "../ways";
 import type { Interface } from "./interfaces";
@@ -20,7 +20,7 @@ export interface ActionType {
 export interface ActionRun {
   id: string; action_name: string; object_id: string; object_title: string | null; parameters: Record<string, unknown>; status: "waiting" | "applied" | "rejected" | "undone" | "withdrawn";
   submitted_by: string; via: "app" | "agent" | "rule"; note: string; created_at: string; decided_at: string | null;
-  effects: { op: string; object_id?: string; title?: string; type?: string }[];
+  effects: { op: string; object_id?: string; title?: string; type?: string }[]; together: string | null;
 }
 interface LinkInfo { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
 interface TypeInfo { id: string; name: string; status: string; key_property: string | null; properties: { name: string }[] }
@@ -127,6 +127,8 @@ const RUN_NAME: Record<string, string> = { set_property: "Edited a property", ad
 export function RunHistory({ ws, oid, canEdit, onChanged, tick }: { ws: string; oid?: string; canEdit: boolean; onChanged?: () => void; tick?: unknown }) {
   const state = useApi<{ items: ActionRun[] }>(`/workspaces/${ws}/action-runs${qs({ object_id: oid })}`, [ws, oid, tick]);
   const { run, busy } = useAction();
+  const toast = useToast();
+  const undoAll = (together: string) => run(() => post<{ objects: number }>(`/workspaces/${ws}/action-runs/undo`, { together })).then((r) => { if (r) { toast(`Undone on ${r.objects} ${r.objects === 1 ? "object" : "objects"}`); state.reload(); onChanged?.(); } });
   return (
     <Async state={state}>
       {(d) => d.items.length === 0 ? <Empty title="No actions yet"><p>Every edit, approval and action shows up here, and most can be undone.</p></Empty> : (
@@ -142,7 +144,8 @@ export function RunHistory({ ws, oid, canEdit, onChanged, tick }: { ws: string; 
                 <td className="small">{r.submitted_by}{r.via === "agent" && <> <Badge tone="info">AI agent</Badge></>}{r.via === "rule" && <> <Badge>automatic</Badge></>}</td>
                 <td><Badge tone={RUN_TONE[r.status]}>{r.status}</Badge></td>
                 <td className="nowrap xs muted">{stamp(r.created_at)}</td>
-                <td>{canEdit && r.status === "applied" && <button className="btn sm" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/action-runs/${r.id}/undo`), "Undone").then((ok) => { if (ok) { state.reload(); onChanged?.(); } })}><Undo2 size={13} /> Undo</button>}</td>
+                <td>{canEdit && r.status === "applied" && <button className="btn sm" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/action-runs/${r.id}/undo`), "Undone").then((ok) => { if (ok) { state.reload(); onChanged?.(); } })}><Undo2 size={13} /> Undo</button>}
+                  {canEdit && r.status === "applied" && r.together && (oid || d.items.find((o) => o.together === r.together && o.status === "applied") === r) && <button className="btn sm" style={{ marginLeft: 6 }} disabled={busy} title="Undo this action on every object it was run on together" onClick={() => undoAll(r.together!)}>Undo all of them</button>}</td>
               </tr>
             ))}
           </tbody>
@@ -158,17 +161,19 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
   ws: string; canEdit: boolean; onDone: () => void;
 }) {
   const { run, busy } = useAction();
-  const p = r.payload as { change?: string; property?: string; value?: unknown; link_name?: string; object_id?: string; related_object_id?: string; rationale?: string; proposed_by?: string; parameters?: Record<string, unknown>; edits?: Edit[]; linked?: string[][]; creates?: string[]; submitted_by?: string; via?: string; note?: string };
-  const obj = r.objects?.find((o) => o.id === p.object_id);
+  const p = r.payload as { change?: string; property?: string; value?: unknown; link_name?: string; object_id?: string; related_object_id?: string; rationale?: string; proposed_by?: string; parameters?: Record<string, unknown>; edits?: Edit[]; linked?: string[][]; creates?: string[]; submitted_by?: string; via?: string; note?: string; runs?: string[] };
+  const all = p.runs ? [...(r.objects ?? [])].sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true })) : null;  // one action on several objects
+  const obj = all ? undefined : r.objects?.find((o) => o.id === p.object_id);
   const advice = p.change === "ontology" || p.change === "other";
   const now = (name?: string) => show(name ? obj?.properties?.[name] : undefined);
   const row = (k: string, prop: string, next: string) => <tr key={k}><td>{human(prop)}</td><td className="muted">{now(prop)}</td><td style={{ fontWeight: 500 }}>{next}</td></tr>;
   const link = (id: string | undefined, text: string) => id ? <Link to={`/w/${ws}/objects/${id}`}>{text}</Link> : text;
   const after = (e: Pick<Edit, "parameter" | "special" | "value">) => e.parameter ? show(p.parameters?.[e.parameter]) : e.special === "today" ? "Date of approval" : e.special === "submitted_by" ? String(p.submitted_by) : show(e.value);
   const given = (e: Pick<Edit, "parameter">) => !e.parameter || p.parameters?.[e.parameter] !== undefined;
+  const sets = (p.edits ?? []).filter((e) => e.op === "set_property" && given(e));
   const others = (p.edits ?? []).filter((e) => e.op === "set_linked").flatMap((e, i) => given(e) ? (p.linked?.[i] ?? []).map((id) => ({ e, o: r.objects?.find((x) => x.id === id), key: `${i}-${id}` })) : []);
   const rows = p.change === "set_property" ? [row("p", p.property ?? "", show(p.value))]
-    : (p.edits ?? []).filter((e) => e.op === "set_property" && given(e)).map((e, i) => row(String(i), e.property ?? "", after(e)));
+    : sets.map((e, i) => row(String(i), e.property ?? "", after(e)));
   const links = (p.edits ?? []).filter((e) => e.op === "add_link" && e.parameter && p.parameters?.[e.parameter]);
   const made = (p.edits ?? []).filter((e) => e.op === "create_object");
   const decide = (decision: "approve" | "reject", ok: string) => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision }), ok).then((x) => { if (x) onDone(); });
@@ -176,10 +181,12 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
     <div className="stack" data-testid="approve-card">
       <p className="small">
         <Badge tone={r.kind === "agent_proposal" || p.via === "agent" ? "info" : ""}>{r.kind === "agent_proposal" || p.via === "agent" ? "AI agent" : p.via === "rule" ? "Automatic" : "Person"}</Badge>{" "}
-        {p.proposed_by ?? p.submitted_by} {advice ? "suggests a change you would make yourself" : "asks to change"}{obj && <> {link(obj.id, obj.title)}</>}.
+        {p.proposed_by ?? p.submitted_by} {advice ? "suggests a change you would make yourself" : "asks to change"}{obj && <> {link(obj.id, obj.title)}</>}{p.runs && ` ${p.runs.length} objects. All of them are changed or none is`}.
       </p>
       {(p.rationale || p.note) && <p className="small muted">Reason: {p.rationale || p.note}</p>}
-      {rows.length > 0 && <table className="data"><thead><tr><th>Property</th><th>Now</th><th>After approval</th></tr></thead><tbody>{rows}</tbody></table>}
+      {all && <div className="table-wrap" style={{ maxHeight: 300, overflow: "auto" }} data-testid="many-changes"><table className="data"><thead><tr><th>Name</th>{sets.map((e) => <th key={e.property}>{human(e.property ?? "")}</th>)}</tr></thead>
+        <tbody>{all.map((o) => <tr key={o.id}><td>{link(o.id, o.title)}</td>{sets.map((e) => <td key={e.property}><span className="muted">{show(o.properties?.[e.property ?? ""])}</span> → <b>{after(e)}</b></td>)}</tr>)}</tbody></table></div>}
+      {!all && rows.length > 0 && <table className="data"><thead><tr><th>Property</th><th>Now</th><th>After approval</th></tr></thead><tbody>{rows}</tbody></table>}
       {others.length > 0 && <div className="stack tight" data-testid="linked-changes">
         <p className="small"><b>Also changes {others.length} linked {others.length === 1 ? "record" : "records"}</b></p>
         <div className="table-wrap" style={{ maxHeight: 300, overflow: "auto" }}><table className="data"><thead><tr><th>Record</th><th>Property</th><th>Now</th><th>After approval</th></tr></thead>

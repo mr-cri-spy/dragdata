@@ -1,8 +1,10 @@
-import { Fragment, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, ArrowRight, ArrowUp, Download, Plus, Save, X } from "lucide-react";
 import { post, put } from "../api";
+import type { ActionType } from "../components/actions";
 import type { Interface } from "../components/interfaces";
+import { MAX_MANY, RunOnMany, runsOnMany } from "../components/many";
 import { PageHead } from "../components/Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi, useToast } from "../components/ui";
 import { num, show } from "../format";
@@ -103,7 +105,7 @@ function SaveIt({ ws, step, onClose }: { ws: string; step: Step; onClose: () => 
 export function Explore() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
-  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer", canEdit = role !== "viewer";
   const { hash } = useLocation();
   const nav = useNavigate();
   const { run, busy } = useAction();
@@ -117,10 +119,7 @@ export function Explore() {
   const state = useApi<Found>(body ? `/workspaces/${ws}/explore` : null, [ws], body ?? undefined);
   useOnEvents(state.reload, 5000);
   // While the answer to a new question loads, the old one stays on the page. Its charts, links and columns must not be put into the new question.
-  const [answered, setAnswered] = useState<string | null>(null);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { if (state.data) setAnswered(body); }, [state.data]);
-  const old = answered !== body;
+  const old = state.answers !== (body ?? undefined);
   const move = (c: Partial<Exploration>) => x && nav(exploreLink(ws, { ...x, page: 0, ...c }));
   const go = (c: Partial<Exploration>) => !old && move(c);
   // Columns, charts and the order belong to one type.
@@ -132,6 +131,9 @@ export function Explore() {
     if (conditions.length > MAX_CONDITIONS) toast(`That would be more than ${MAX_CONDITIONS} filters. Remove one first.`, true);
     else move({ steps: [...x.steps.slice(0, -1), { ...last, conditions }] });
   };
+  const offered = useApi<{ items: ActionType[] }>(canEdit ? `/workspaces/${ws}/action-types` : null, [ws]);
+  const actions = (offered.data?.items ?? []).filter((a) => runsOnMany(a, last?.object_type_id ?? "", role));
+  const [acting, setActing] = useState<{ action: ActionType; explored: Exploration } | null>(null);
   const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? onto.data?.interfaces.find((i) => i.id === id)?.name ?? "Objects";
   const download = () => run(async () => {
     const text = await post<string>(`/workspaces/${ws}/explore/export.csv`, { ...x, size: SIZE });
@@ -145,6 +147,8 @@ export function Explore() {
     <>
       <PageHead title="Explore" sub="Choose a kind of object, click a bar to narrow it down, and go on to what is linked. The address keeps your place, so you can share it. Everyone sees only what they may see."
         actions={state.data && x && last && <>
+          {actions.length > 0 && state.data.total > 0 && <select className="input" style={{ width: 190 }} aria-label="Run an action on all of them" value="" disabled={old || state.data.total > MAX_MANY} title={state.data.total > MAX_MANY ? `One action can change ${MAX_MANY} objects at a time. Add a filter first.` : undefined}
+            onChange={(e) => { const action = actions.find((a) => a.id === e.target.value); if (action) setActing({ action, explored: { steps: x.steps } }); }}><option value="">Run an action…</option>{actions.map((a) => <option key={a.id} value={a.id}>{a.title}</option>)}</select>}
           <button className="btn" disabled={busy || !state.data.total} onClick={download}><Download /> Export CSV</button>
           {canEdit && x.steps.length === 1 && <button className="btn primary" disabled={old} onClick={() => setSaving(last)}><Save /> Save</button>}
         </>} />
@@ -191,6 +195,7 @@ export function Explore() {
           </div>
         )}</Async>
       </div>}
+      {acting && <RunOnMany ws={ws} action={acting.action} explored={acting.explored} onDone={state.reload} onClose={() => setActing(null)} />}
       {saving && <SaveIt ws={ws} step={saving} onClose={() => setSaving(null)} />}
     </>
   );

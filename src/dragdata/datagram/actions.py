@@ -209,6 +209,7 @@ def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: d
 
 
 # --------------------------------------------------------------------------- action types
+MANY_KEY = "many:"  # how the idempotency key of a run starts that is one of several, see ``many``
 MAX_LINKED = 200  # linked records one edit may change, so a person can still review the list
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,59}$")]
 PropName = Annotated[str, Field(min_length=1, max_length=120)]
@@ -869,11 +870,12 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict, su
 def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dict, *, submitted_by: str,
            user: dict | None, role: str | None, view: View, note: str = "",
            idempotency_key: str | None = None, via: str = "agent", rule: dict | None = None,
-           expected: list[list[str]] | None = None) -> dict:
+           expected: list[list[str]] | None = None, task: str | None = None) -> dict:
     """Submit an action. ``user`` is None for an agent or a rule (``via``), whose run always waits for approval.
 
     ``rule`` is the ``rule_id`` that asks and the properties it ``reads``; two rules never share a request.
-    ``expected`` is the linked records the person was shown; if they are not the same any more, nothing is done."""
+    ``expected`` is the linked records the person was shown; if they are not the same any more, nothing is done.
+    ``task`` is the request for approval that this run is one part of. The caller writes it."""
     via = "app" if user else via
     row = conn.execute(sa.select(T.action_types).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name,
@@ -919,8 +921,8 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
     waits = user is None or d.requires_approval
     rid = T.new_id("run")
     effects = [] if waits else _apply(conn, ws, d, obj, params, submitted_by, submitted_by, note, linked)
-    task_id = None
-    if waits:
+    task_id = task if waits else None
+    if waits and not task:
         task_id = T.new_id("rv")
         conn.execute(T.review_tasks.insert().values(
             id=task_id, workspace_id=ws, kind="action_run", status="open", title=f"{d.title}: {obj.title}"[:400],
@@ -942,6 +944,9 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
 
 def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, role: str) -> dict:
     """Approve or reject a waiting run. Checks run again, because the graph may have moved on."""
+    if "runs" in task["payload"]:
+        from . import many  # it builds on this module
+        return many.decide(conn, ws, task, approve, user, role)
     run = conn.execute(sa.select(T.action_runs).where(
         T.action_runs.c.workspace_id == ws, T.action_runs.c.id == task["payload"]["run_id"])).mappings().one()
     if not approve:
@@ -1006,7 +1011,8 @@ def undo_run(conn: Connection, ws: str, run_id: str, user: dict, role: str) -> d
 def run_view(r: Any, repeated: bool = False) -> dict:
     keep = ("id", "action_name", "action_version", "object_id", "parameters", "status", "submitted_by", "via",
             "review_task_id", "effects", "note", "created_at", "decided_at")
-    return {**{k: r[k] for k in keep}, "repeated": repeated}
+    key = r["idempotency_key"] or ""
+    return {**{k: r[k] for k in keep}, "repeated": repeated, "together": key.split(":")[1] if key.startswith(MANY_KEY) else None}
 
 
 def list_runs(conn: Connection, ws: str, view: View, object_id: str | None = None, limit: int = 100) -> list[dict]:

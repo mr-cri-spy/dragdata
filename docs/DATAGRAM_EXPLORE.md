@@ -9,6 +9,7 @@ down, and go on to what is linked.
 3. Go to what is linked. From "open invoices above 20,000" one click leads to the customers who have them. Up to four
    kinds of object can follow each other, and each can have its own filters.
 4. Keep the result. **Save** makes it a metric or a rule, which dashboards, the ask box and agents can then use.
+   **Run an action** [changes all of them](DATAGRAM_ACTIONS.md#one-action-on-many-objects), after showing what would change.
    **Export CSV** gives all the objects, not only the page shown. The address keeps your place, so it can be shared.
 
 ## What the charts show
@@ -36,7 +37,7 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
 
 ## Limits
 
-- Foundry's page can also compare two sets, show them on a map and run an action on all of them at once. This one cannot.
+- Foundry's page can also compare two sets and show them on a map. This one cannot.
 - Everything is as it is today. Metrics, once saved, also show past days.
 - Only the last kind of object is saved or exported, and only a search of one kind can be saved as a metric.
 - Links between two objects of the same type are not followed, as their two ends mean different things.
