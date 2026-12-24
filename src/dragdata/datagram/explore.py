@@ -2,16 +2,18 @@
 
 Nothing is stored. The objects are found by the same code as those of a metric, so an exploration that is saved as a
 metric has the same objects. A reader gets no chart, column or condition on a property that is hidden from them.
+Two sets of one type can be compared: how many are in both, how their values differ, and which are in only one of them.
 """
 from __future__ import annotations
 
 import csv
 import io
 import re
+from bisect import bisect_right
 from collections import Counter
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, model_validator
 from sqlalchemy.engine import Connection
@@ -37,6 +39,8 @@ class Step(_Strict):
 
 class Exploration(_Strict):
     steps: list[Step] = Field(min_length=1, max_length=MAX_STEPS)
+    against: list[Step] | None = Field(default=None, min_length=1, max_length=MAX_STEPS)  # the set to compare with
+    keep: Literal["both", "here", "there", "either"] | None = None  # which objects to list; "here" and "there" are those in only one set
     columns: list[PropName] | None = Field(default=None, max_length=20)  # None: chosen here
     charts: list[PropName] | None = Field(default=None, max_length=MAX_CHARTS)  # None: chosen here
     sort: PropName | None = None
@@ -46,8 +50,13 @@ class Exploration(_Strict):
 
     @model_validator(mode="after")
     def _shape(self) -> Exploration:
-        if self.steps[0].link or any(s.link is None for s in self.steps[1:]):
-            raise ValueError("every step after the first one needs the link that leads to it")
+        for steps in (self.steps, self.against or []):
+            if steps and (steps[0].link or any(s.link is None for s in steps[1:])):
+                raise ValueError("every step after the first one needs the link that leads to it")
+        if self.against and self.against[-1].object_type_id != self.steps[-1].object_type_id:
+            raise ValueError("two sets can only be compared if they are of the same type")
+        if self.keep and not self.against:
+            raise ValueError("there is no set to compare with")
         return self
 
 
@@ -66,29 +75,47 @@ def _about(conn: Connection, ws: str, s: Step, view: View) -> tuple[M.MeasureDef
     return d, M._check_references(conn, ws, d, view)
 
 
-def _find(conn: Connection, ws: str, x: Exploration, view: View, also: list[str] | None = None
+def _walk(conn: Connection, ws: str, steps: list[Step], view: View, also: list[str] | None = None
           ) -> tuple[I.Target, list[tuple[Any, dict]], Counter, list[dict]]:
     """The objects of the last step with their values, those left out, and how many each step found."""
     types, links = G._type_map(conn, ws), list(G._link_type_map(conn, ws).values())
     given: _Given | None = None
     found: list[tuple[Any, dict]] = []
     trail: list[dict] = []
-    for i, s in enumerate(x.steps):
+    for i, s in enumerate(steps):
         d, about = _about(conn, ws, s, view)
-        if about.is_interface and len(x.steps) > 1:
+        if about.is_interface and len(steps) > 1:
             raise ActionError(f"{about.name} is an interface. Choose one object type to follow its links")
         if s.link:
-            before = x.steps[i - 1].object_type_id
+            before = steps[i - 1].object_type_id
             end = next((e for e in L.ends(types, links, before) if e.link_type_id == s.link and e.type_id == about.id), None)
             if end is None:
                 raise ActionError(f"There is no such link to {about.name}")
             given = _Given(M.Of._before(conn, ws, s.link, "target" if end.own == "source" else "source", {o.id for o, _ in found}, None))
-        last = i == len(x.steps) - 1
+        last = i == len(steps) - 1
         left_out: Counter = Counter()
         want = [p for p in also or [] if p in _known(about)] if last else []
         found = [*M._matching(conn, ws, d, about, left_out, also=want, of=given)]
         trail.append({"type": about.name, "total": len(found)})
     return about, found, left_out, trail
+
+
+def _kept(x: Exploration, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]]) -> list[tuple[Any, dict]]:
+    ours, theirs = {o.id for o, _ in here}, {o.id for o, _ in there}
+    if x.keep == "both":
+        return [r for r in here if r[0].id in theirs]
+    if x.keep == "here":
+        return [r for r in here if r[0].id not in theirs]
+    rest = [r for r in there if r[0].id not in ours]
+    if x.keep == "there":
+        return rest
+    return sorted([*here, *rest], key=lambda r: ((r[0].title or "").casefold(), r[0].id)) if x.keep == "either" else here
+
+
+def _find(conn: Connection, ws: str, x: Exploration, view: View, also: list[str] | None = None) -> tuple[I.Target, list[tuple[Any, dict]]]:
+    """The objects that are listed, which is what an export and an action take."""
+    about, here, _, _ = _walk(conn, ws, x.steps, view, also)
+    return about, _kept(x, here, _walk(conn, ws, x.against, view, also)[1]) if x.against and x.keep else here
 
 
 def _seen(about: I.Target, view: View) -> list[dict]:
@@ -103,17 +130,25 @@ def run(conn: Connection, ws: str, x: Exploration, view: View) -> dict:
     formulas = [n for n in (last.calculated.ready if last.calculated else {}) if n in names]
     asked = {*(x.columns or []), *(x.charts or []), *([x.sort] if x.sort else [])}
     also = [n for n in formulas if n in asked or None in (x.columns, x.charts)]
-    about, found, left_out, trail = _find(conn, ws, x, view, also)
+    about, here, left_out, trail = _walk(conn, ws, x.steps, view, also)
+    there, compared = None, None
+    if x.against:
+        _, there, there_left_out, there_trail = _walk(conn, ws, x.against, view, also)
+        both = len({o.id for o, _ in here} & {o.id for o, _ in there})
+        compared = {"total": len(there), "both": both, "here": len(here) - both, "there": len(there) - both,
+                    "left_out": dict(there_left_out), "steps": there_trail}
+    found = _kept(x, here, there or [])
+    either = [*{o.id: (o, v) for o, v in [*here, *(there or [])]}.values()]
     kind = G._type_map(conn, ws).get(about.id) or {}
     own: set[str | None] = {kind.get("key_property"), kind.get("title_property")}
-    charts = [c for n in x.charts if n in names and (c := _chart(n, found))] if x.charts is not None else _pick(seen, own, found)
-    charts = [{**c, "warning": w} if c["kind"] == "number" and (w := _mixed(about, c["property"], found, view)) else c for c in charts]
+    charts = [c for n in x.charts if n in names and (c := _chart(n, here, there))] if x.charts is not None else _pick(seen, own, here, there)
+    charts = [{**c, "warning": w} if c["kind"] == "number" and (w := _mixed(about, c["property"], either, view)) else c for c in charts]
     columns = [n for n in x.columns if n in names] if x.columns is not None else _columns(seen, own, found)
     page = _sorted(found, x, names)[x.page * x.size:(x.page + 1) * x.size]
-    return {"type": {"id": about.id, "name": about.name}, "total": len(found), "left_out": dict(left_out), "steps": trail,
+    return {"type": {"id": about.id, "name": about.name}, "total": len(found), "left_out": dict(left_out), "steps": trail, "against": compared,
             "properties": [{"name": p["name"], "type": p.get("type"), "formula": p["name"] in formulas} for p in seen],
             "columns": columns, "columns_left_out": len(x.columns or []) - len([n for n in x.columns or [] if n in names]),
-            "charts": charts, "links": [] if about.is_interface else _links(conn, ws, about.id, found),
+            "charts": charts, "links": [] if about.is_interface or x.keep else _links(conn, ws, about.id, found),
             "objects": [{"id": o.id, "title": o.title, "type_id": o.object_type_id, "values": [v.get(c) for c in columns]} for o, v in page]}
 
 
@@ -130,7 +165,7 @@ def export(conn: Connection, ws: str, x: Exploration, view: View) -> tuple[str, 
     _, last = _about(conn, ws, x.steps[-1], view)
     names = [p["name"] for p in _seen(last, view)]
     columns = [c for c in (x.columns if x.columns is not None else names) if c in names]
-    about, found, _, _ = _find(conn, ws, x, view, [*columns, *([x.sort] if x.sort and x.sort in names else [])])
+    about, found = _find(conn, ws, x, view, [*columns, *([x.sort] if x.sort and x.sort in names else [])])
     if len(found) > MAX_EXPORT:
         raise ActionError(f"These are more than {MAX_EXPORT:,} objects. Add a filter first")
     out = io.StringIO()
@@ -174,17 +209,19 @@ def _is_day(v: str) -> bool:
         return False
 
 
-def _pick(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict]]) -> list[dict]:
-    """Charts of the properties that say something about the whole: not names or keys, where every object has its own."""
+def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None) -> list[dict]:
+    """Charts of the properties that say something about the whole: not names or keys, where every object has its own,
+    and not text that a program wrote for another one."""
     out = []
+    found = [*{o.id: (o, v) for o, v in [*here, *(there or [])]}.values()]
     for p in seen:
         values = [v[p["name"]] for _, v in found if _has(v.get(p["name"]))]
         different = len({str(v).casefold() for v in values})
         if p["name"] in own or different < 2 or (_kind(values) == "text" and different > max(MAX_BARS, len(values) // 2)):
             continue
-        if _kind(values) == "text" and different == len(values):
+        if _kind(values) == "text" and (different == len(values) or any(str(v).startswith(("{", "[")) for v in values)):
             continue
-        out.append(_chart(p["name"], found))
+        out.append(_chart(p["name"], here, there))
     return [c for c in out if c][:6]
 
 
@@ -195,19 +232,51 @@ def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict
     return [n for n in full if n in best]
 
 
-def _chart(name: str, found: list[tuple[Any, dict]]) -> dict | None:
-    values = [v[name] for _, v in found if _has(v.get(name))]
+def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None) -> dict | None:
+    """With ``there``, the same bars are counted for both sets."""
+    ours, theirs = ([v[name] for _, v in found if _has(v.get(name))] for found in (here, there or []))
+    values = [*ours, *theirs]
     if not values:
         return None
     kind = _kind(values)
     with localcontext(WIDE):
         bars, more = {"number": _numbers, "date": _dates, "text": _texts}[kind](values)
-        out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": len(found) - len(values)}
+        if there is not None:
+            bars = [{**b, "count": n, "other": m} for b, n, m in zip(bars, _count(kind, bars, ours), _count(kind, bars, theirs), strict=True)]
+        out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": len(here) - len(ours)}
         if kind == "number":
-            ns = [_number(v) or Decimal(0) for v in values]
-            total = sum(ns, Decimal(0))
-            out |= {"sum": _plain(total), "avg": _plain(_rounded(total / len(ns), "0.0001")), "min": _plain(min(ns)), "max": _plain(max(ns))}
+            out |= _sums(ours)
+        if there is not None:
+            out["other"] = {"without": len(there) - len(theirs), **(_sums(theirs) if kind == "number" else {})}
     return out
+
+
+def _sums(values: list[Any]) -> dict:
+    if not values:
+        return {"sum": None, "avg": None, "min": None, "max": None}
+    ns = [_number(v) or Decimal(0) for v in values]
+    total = sum(ns, Decimal(0))
+    return {"sum": _plain(total), "avg": _plain(_rounded(total / len(ns), "0.0001")), "min": _plain(min(ns)), "max": _plain(max(ns))}
+
+
+def _count(kind: str, bars: list[dict], values: list[Any]) -> list[int]:
+    """How many of the values are in each bar. The bars were made from these values and those of the other set."""
+    if kind == "number" and "to" in bars[0]:
+        starts = [_number(b["label"]) or Decimal(0) for b in bars]
+        at = Counter(bisect_right(starts, _number(v) or Decimal(0)) - 1 for v in values)
+        return [at[i] for i in range(len(bars))]
+    if kind == "date":
+        size = len(bars[0]["label"])
+        of = Counter(v[:size] for v in values)
+        return [of[b["label"]] for b in bars]
+    same = Counter(_key(v) for v in values)
+    return [same[_key(b["label"])] for b in bars]
+
+
+def _key(v: Any) -> Any:
+    """Two values that a filter takes as equal have the same key."""
+    n = _number(v)
+    return str(v).casefold() if n is None else n
 
 
 def _texts(values: list[Any]) -> tuple[list[dict], int]:
@@ -215,8 +284,7 @@ def _texts(values: list[Any]) -> tuple[list[dict], int]:
     first: dict[Any, Any] = {}
     counts: Counter = Counter()
     for v in values:
-        n = _number(v)
-        k = str(v).casefold() if n is None else n
+        k = _key(v)
         first.setdefault(k, v)
         counts[k] += 1
     return [{"label": first[k], "count": c, "only": [{"op": "eq", "value": first[k]}]} for k, c in counts.most_common(MAX_BARS)], max(0, len(counts) - MAX_BARS)

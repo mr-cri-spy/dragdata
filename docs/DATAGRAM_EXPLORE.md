@@ -12,6 +12,18 @@ down, and go on to what is linked.
    **Run an action** [changes all of them](DATAGRAM_ACTIONS.md#one-action-on-many-objects), after showing what would change.
    **Export CSV** gives all the objects, not only the page shown. The address keeps your place, so it can be shared.
 
+## Comparing two sets
+
+**Compare** keeps the objects you have now. Then change the filters, or walk to the same kind of object another way, and
+both sets are shown side by side: large invoices with open ones, or the customers of September with those of October.
+
+- Every chart counts both sets in the same bars. Each bar is a share of its own set, so a small set can be compared with a
+  large one. The numbers beside the bars are counts. Totals and averages are shown for both.
+- Choose what the list shows: these, those in both, only in these, only in the others, or in either. **Export CSV** and
+  **Run an action** take exactly that list. "Customers who ordered in September and not in October" is one click.
+- Clicks and filters change the first set. **Swap** exchanges the two.
+- The other set stays while you walk to another kind of object, and is compared again once both are of the same kind.
+
 ## What the charts show
 
 | Values | Bars | Also shown |
@@ -21,7 +33,8 @@ down, and go on to what is linked.
 | Dates | Days, months or years, with the empty ones in between. Over 40 years or more, the twelve years with the most dates | |
 
 A bar always filters to exactly the objects it counts: two spellings that a filter takes as equal are one bar. Keys and
-names get no chart by themselves, since each object has its own. Totals over amounts in several currencies carry a warning.
+names get no chart by themselves, since each object has its own, and neither does text that a program wrote for another
+one, such as JSON. Totals over amounts in several currencies carry a warning.
 Numbers of 30 digits or more, and ones that small, are charted as text, because a filter compares them as text too.
 
 ## Who sees what
@@ -37,7 +50,9 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
 
 ## Limits
 
-- Foundry's page can also compare two sets and show them on a map. This one cannot.
+- Foundry's page can also show objects on a map. This one cannot.
+- Two sets are compared, not more. A list of what is in both or in only one cannot be saved as a metric, and its links
+  cannot be followed.
 - Everything is as it is today. Metrics, once saved, also show past days.
 - Only the last kind of object is saved or exported, and only a search of one kind can be saved as a metric.
 - Links between two objects of the same type are not followed, as their two ends mean different things.
@@ -46,4 +61,5 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
 - Objects that other records only mention are left out and counted.
 
 API: `POST /api/dg/workspaces/{ws}/explore` and `.../explore/export.csv` with `steps`, `columns`, `charts`, `sort`,
-`descending`, `page` and `size`.
+`descending`, `page` and `size`. To compare, add `against`, the steps of the other set, and `keep`: `both`, `here`, `there` or
+`either`.
