@@ -302,6 +302,29 @@ def test_the_zip_file_of_the_tax_site(t):
         assert "01042010" not in str(conn.execute(T.audit_events.select()).all())
 
 
+def test_a_statement_finds_its_client(t):
+    def ask(client, data=ZIP, status=200, **headers):
+        r = client.post("/api/dg/tds/files/preview?filename=ABCDE1234F.zip", content=data, headers={**H, **headers})
+        assert r.status_code == status, r.text
+        return r.json()
+    key = {"x-file-password": "01042010"}
+    ask(t.c, status=423)
+    got = ask(t.c, **key)
+    assert (got["owner"], got["filename"], got["tds"], got["client"], got["replaces"]) == ("SAMPLE (MADE UP)", "PAN-2025.txt", 100, None, [])
+    t.ws = t.dg.workspace("Sample (made up) Pvt. Ltd.")
+    t.call("POST", "/files?kind=statement&filename=a.zip", content=ZIP, headers=key)
+    got = ask(t.c, **key)
+    assert got["client"] == {"id": t.ws, "name": "Sample (made up) Pvt. Ltd."} and [x["year"] for x in got["replaces"]] == ["2025-26"]
+    # Nobody learns of a client that they may not change.
+    viewer = t.dg.new_user("v@example.com")
+    assert t.c.post(f"/api/dg/workspaces/{t.ws}/members", json={"email": "v@example.com", "role": "viewer"}, headers=H).status_code == 200
+    assert (ask(viewer, **key)["client"], ask(viewer, **key)["same_name"]) == (None, 0)
+    t.dg.workspace("SAMPLE (MADE UP)")
+    assert (ask(t.c, **key)["client"], ask(t.c, **key)["same_name"]) == (None, 2)
+    t.c.cookies.clear()
+    ask(t.c, status=401, **key)
+
+
 def _zip(**files):
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as box:

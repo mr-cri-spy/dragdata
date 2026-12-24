@@ -62,6 +62,10 @@ The three weeks are our own choice (`REMIND_AFTER`), and no rule of law. **Put r
 person may see, with the sum to ask for and the first last day. **What to do next** above it lists the
 customers of all clients in one table, the most urgent first, and the letters can be written from there.
 
+**Add many clients** takes the statements of any number of clients at once. Each file is shown with the name it is made out to
+and the client of that name, if there is exactly one. Otherwise it becomes a new client, whose name can be changed. Nothing is
+kept before a person agrees, and what would be replaced is shown for each file. The ledger of each client is added on its own page.
+
 **Load an example** shows a made-up company. It is kept apart from the CashFlow data, and goes when a real file is added.
 
 Viewers can read the page. Editors add files, link names and write letters. If a field of CashFlow is hidden from someone, or

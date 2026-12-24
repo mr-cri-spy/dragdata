@@ -6,9 +6,10 @@ import { PageHead } from "../components/Shell";
 import { Async, Badge, describeLocation, Empty, Field, Modal, Tabs, useAction, useApi } from "../components/ui";
 import { stamp } from "../format";
 import { useSession } from "../state";
+import { day, many, money, secret, type Kind, type Preview } from "../tds";
+import { ManyClients } from "./TdsMany";
 
 type State = "missing" | "not_final" | "refresh" | "unread" | "early" | "no_statement" | "found";
-type Kind = "statement" | "books";
 type Step = "remind" | "write" | "check" | "wait" | "too_late";
 interface Credit { tan: string; name: string; section: string; section_name: string; date: string; status: string; tds: number; deposited: number; problem: string; file: string; at: Record<string, unknown>; less: { file: string; at: Record<string, unknown> }[] }
 interface Item {
@@ -25,10 +26,6 @@ interface Report {
   parties: Party[]; unknown: Unknown[]; ignored: { tan: string; name: string }[]; customers: string[]; files: ReadFile[]; invoices: number;
   totals: Record<State | "ask" | "extra_sum", number>;
 }
-interface Preview {
-  filename: string; owner: string; years: string[]; made_on: string | null; lines: number; customers: number; tds: number; unread: string[]; unread_count: number;
-  notes: string[]; replaces: { id: string; year: string; source_file: string; lines: number }[];
-}
 interface Client extends Record<State | "ask" | "extra_sum", number> {
   id: string; name: string; customers: number; not_asked: number; unknown: number; fix_by: string | null; statement: string | null; example: boolean; put_right: number;
 }
@@ -42,9 +39,6 @@ const STEP: Record<Step, [string, string]> = {
   remind: ["Send a reminder", "bad"], write: ["Write a letter", "warn"], check: ["Get a newer statement", "warn"], wait: ["Wait", ""], too_late: ["Too late to correct", ""],
 };
 const KIND: Record<Kind, string> = { statement: "Tax credit statement", books: "TDS in the books" };
-const money = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 0 });
-const day = (d: string | null) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "–");
-const many = (n: number, one: string, more = one + "s") => `${n.toLocaleString("en-IN")} ${n === 1 ? one : more}`;
 /** The quarter's window closes within about four months. */
 const soon = (d: string | null) => !!d && new Date(d).getTime() - Date.now() < 120 * 86_400_000;
 
@@ -147,9 +141,6 @@ function Company({ ws }: { ws: string }) {
     </Async>
   );
 }
-
-/** In a header, since an address is written to logs. */
-const secret = (password: string): Record<string, string> => (password ? { "X-File-Password": encodeURIComponent(password) } : {});
 
 function PasswordModal({ file, wrong, busy, onClose, onOpen }: { file: File; wrong: boolean; busy: boolean; onClose: () => void; onOpen: (password: string) => void }) {
   const [password, setPassword] = useState("");
@@ -325,11 +316,15 @@ function AskModal({ base, party, onClose, onDone }: { base: string; party: { cus
 
 function Clients({ onOpen }: { onOpen: () => void }) {
   const state = useApi<{ items: Client[]; closed: number; todo: Todo[]; todo_count: number }>("/tds/clients", []);
-  return (
+  const [adding, setAdding] = useState(false);
+  return <div className="stack loose">
+    <div className="row wrap"><button className="btn primary" onClick={() => setAdding(true)}><FileUp /> Add many clients</button>
+      <span className="small muted">Choose the tax credit statements of all of them at once. Each becomes a client of its own.</span></div>
+    {adding && <ManyClients onClose={() => { setAdding(false); state.reload(); }} />}
     <Async state={state}>{(d) => d.items.length === 0 && d.closed > 0 ? (
       <Empty title="You may not see these clients">{many(d.closed, "client")} with TDS files cannot be shown, because you may see only a part of the records there.</Empty>
     ) : d.items.length === 0 ? (
-      <Empty title="No client has a TDS file yet">Make one workspace for each client, and add its tax credit statement there.</Empty>
+      <Empty title="No client has a TDS file yet">Add their tax credit statements here, or one by one in a workspace of each client.</Empty>
     ) : (
       <div className="stack loose">
       {d.todo.length > 0 && <FollowUps rows={d.todo} count={d.todo_count} onOpen={onOpen} onSent={state.reload} />}
@@ -349,7 +344,7 @@ function Clients({ onOpen }: { onOpen: () => void }) {
       </section>
       </div>
     )}</Async>
-  );
+  </div>;
 }
 
 /** Every customer of every client that owes an answer, the most urgent first. */

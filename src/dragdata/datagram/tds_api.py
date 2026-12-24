@@ -157,11 +157,27 @@ def build_tds_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "editor")
         name, got = await read(request, kind, filename)
         with rt.engine.connect() as conn:
-            old = _old(conn, ws, kind, got.years)
+            return said(name, got, _old(conn, ws, kind, got.years))
+
+    def said(name: str, got: Read, old: list[Any]) -> dict[str, Any]:
         return {"filename": name, "owner": got.owner, "years": got.years, "made_on": got.made_on, "lines": len(got.lines),
                 "customers": len({line.get("tan") or tds.key_of(line["customer"]) for line in got.lines}),
                 "tds": round(sum(line["tds"] for line in got.lines), 2), "unread": got.unread[:5], "unread_count": len(got.unread),
                 "notes": got.notes, "replaces": [{"id": o.id, "year": o.year, "source_file": o.source_file, "lines": len(o.lines)} for o in old]}
+
+    @router.post("/tds/files/preview")
+    async def preview_of_any(request: Request, filename: str = Query(min_length=1, max_length=300), user: dict = Depends(current_user)) -> dict:
+        """What a statement says, and which client of this person has the name in it. For adding many clients at once."""
+        name, got = await read(request, "statement", filename)
+        m, w, old = T.memberships.c, T.workspaces.c, []
+        with rt.engine.connect() as conn:
+            same = [r for r in conn.execute(sa.select(w.id, w.name, m.role).join(T.memberships, m.workspace_id == w.id).where(
+                m.user_id == user["id"], m.role != "viewer", w.deleted_at.is_(None)).order_by(w.name, w.id))
+                    if got.owner and tds.key_of(r.name) == tds.key_of(got.owner) and sees_cashflow(conn, r.id, user["id"], r.role)]
+            client = {"id": same[0].id, "name": same[0].name} if len(same) == 1 else None  # two of one name: a person chooses
+            if client:
+                old = _old(conn, client["id"], "statement", got.years)
+        return {**said(name, got, old), "client": client, "same_name": len(same)}
 
     @router.post("/workspaces/{ws}/cashflow/tds/files")
     async def save_file(ws: str, request: Request, kind: Kind, filename: str = Query(min_length=1, max_length=300),
