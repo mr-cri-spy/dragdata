@@ -235,7 +235,17 @@ def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -
 
 
 def no_title(conn: Connection, type_id: str, prop: str) -> None:
-    """An object without a name of its own may still carry this value as its title."""
+    """An object without a name of its own may still carry this value as its title, and so may one that a combined table
+    worked out from it. Building the title again skips what is hidden, so it does not come back."""
+    ws = conn.execute(sa.select(T.object_types.c.workspace_id).where(T.object_types.c.id == type_id)).scalar()
+    hidden: dict[str, set[str]] = defaultdict(set, {type_id: {prop}})
+    _follow(conn, ws or "", hidden)
+    for tid, props in hidden.items():
+        for name in props:
+            _untitle(conn, tid, name)
+
+
+def _untitle(conn: Connection, type_id: str, prop: str) -> None:
     o = T.objects
     for r in conn.execute(sa.select(o.c.id, o.c.title, o.c.key_value, o.c.properties).where(
             o.c.object_type_id == type_id)).all():

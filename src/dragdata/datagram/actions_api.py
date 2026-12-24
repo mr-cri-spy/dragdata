@@ -550,8 +550,9 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return jsonable(found)
 
     def feed_rows(conn, ws: str, sid: str, feed: F.Feed):
-        name, t = S.last_pull(conn, rt.store, rt.settings, ws, sid)
-        if closed := X.closed_to_cashflow(feed.mapping, X.hidden_now(conn, ws, sid)):
+        F.C.lock(conn, ws)
+        name, t, fid = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+        if closed := X.closed_to_cashflow(feed.mapping, X.not_for_keys(conn, ws, fid) or ()):
             raise F.FeedError(closed)
         return name, t, *F.read_rows(sid, name, feed, t.columns, t.rows, t.locations)
 
@@ -561,7 +562,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             require_role(conn, ws, user, "owner")
             own_source(conn, ws, sid)
-            _, t = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+            _, t, _ = S.last_pull(conn, rt.store, rt.settings, ws, sid)
             return {"columns": t.columns, "total": len(t.rows), "rows": jsonable(t.rows[:5])}
 
     @router.post("/workspaces/{ws}/sources/{sid}/cashflow/preview")

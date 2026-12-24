@@ -44,6 +44,7 @@ from .visibility import View, current_names, hidden_columns
 
 MAX_STEPS = 30
 MAX_ROWS_READ = 150_000  # of all tables together, so that the server's memory is enough
+MAX_SPREAD = 2_000_000  # source rows that the rows of one join may carry together
 FROM = "\x00from"  # where a row carries its origins. No column can have this name
 _KINDS = {"integer": NUMBER, "decimal": NUMBER, "date": DATE, "datetime": DATE, "boolean": YESNO}
 _READ = ("COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW")
@@ -146,6 +147,7 @@ class Loaded:
     rows: list[dict[str, Any]]
     kinds: dict[str, C.Kind]
     origins: dict[str, Origin]
+    conditions: frozenset[Pair] = frozenset()  # of a table that was made from others: what decided which rows it has
 
 
 def find(conn: Connection, ws: str, ref: Ref) -> Any:
@@ -203,9 +205,13 @@ class _Reader:
             rows.append(row)
         self.file_ids.add(t.file_id)
         props = _properties(self.conn, t)
-        origins = {c: Origin(frozenset([props[c]]), props[c]) if c in props else Origin() for c in columns}
+        m = T.made_files.c
+        made = self.conn.execute(sa.select(m.columns, m.conditions).where(m.file_id == t.file_id)).first()
+        # What was behind a column of a combined table counts as well: not every column of it is a property.
+        behind = {c: frozenset((a, b) for a, b in x["reads"]) for c, x in made.columns.items()} if made else {}
+        origins = {c: Origin(behind.get(c, frozenset()) | ({props[c]} if c in props else frozenset()), props.get(c)) for c in columns}
         return Loaded(columns, rows, {c: C.Kind.model_validate({"kind": _KINDS.get((t.profile.get(c) or {}).get("type"), TEXT)})
-                                      for c in columns}, origins)
+                                      for c in columns}, origins, frozenset((a, b) for a, b in made.conditions) if made else frozenset())
 
 
 # --------------------------------------------------------------------------- the steps
@@ -259,7 +265,7 @@ def _join(c: Combined, s: Join, other: Loaded, most: int) -> None:
         if (k := _key([r[p.right] for p in s.on], numbers)) is not None:
             at[k].append(r)
     rows: list[dict] = []
-    matched = several = 0
+    matched = several = spread = 0
     for r in c.out.rows:
         k = _key([r[p.left] for p in s.on], numbers)
         found = at.get(k, []) if k is not None else []
@@ -273,6 +279,10 @@ def _join(c: Combined, s: Join, other: Loaded, most: int) -> None:
             if s.keep == "all":
                 rows.append(r | dict.fromkeys(names.values(), ""))
             continue
+        # Counted before it is written down: many rows that each meet many rows would fill the memory.
+        spread += sum(len(f[FROM]) for f in found) + len(r[FROM]) * (len(found) if s.take else 1)
+        if spread > MAX_SPREAD:
+            raise C.CleaningError("Too many rows meet too many others. Join on more columns, or total one of the tables first")
         if not s.take:  # only asks whether there is a match, so it cannot repeat a row
             rows.append(r | {FROM: (*r[FROM], *(o for f in found for o in f[FROM]))})
             continue
@@ -283,7 +293,7 @@ def _join(c: Combined, s: Join, other: Loaded, most: int) -> None:
     if several and s.take and not s.several:
         raise C.CleaningError(f"{several:,} {'row meets' if several == 1 else 'rows meet'} several rows of {s.table.file}, so amounts "
                               "would be counted more than once. Join on more columns, or allow several matches")
-    by = _reads(c, *(p.left for p in s.on)) | frozenset().union(*(other.origins[p.right].reads for p in s.on))
+    by = _reads(c, *(p.left for p in s.on)) | other.conditions | frozenset().union(*(other.origins[p.right].reads for p in s.on))
     c.used |= by
     if s.keep != "all" or s.several:
         _condition(c, by)
@@ -312,6 +322,7 @@ def _append(c: Combined, other: Loaded, most: int) -> None:
     if len(c.out.rows) + len(other.rows) > most:
         raise C.CleaningError(f"There are more than {most:,} rows")
     blank = dict.fromkeys(c.out.columns, "")
+    _condition(c, other.conditions)
     c.out.rows = [blank | r for r in c.out.rows] + [blank | {names.get(x, x): v for x, v in r.items()} for r in other.rows]
     c.out.notes.append({"changed": 0, "left_out": 0, "unread": 0, "added": len(other.rows)})
 
@@ -384,6 +395,7 @@ def _clean(c: Combined, s: Any) -> None:
 def combine(read: _Reader, t: Tables, most: int) -> Combined:
     first = read.read(t.table)
     c = Combined(C.Cleaned(first.columns, first.rows), first.kinds, first.origins, before=len(first.rows))
+    _condition(c, first.conditions)
     for i, s in enumerate(t.steps, start=1):
         try:
             if isinstance(s, Join):
@@ -490,26 +502,23 @@ def try_out(engine: Engine, settings: Settings, ws: str, t: Tables) -> dict:
 
 # --------------------------------------------------------------------------- keeping it
 def keep(conn: Connection, ws: str, source_id: str, file_id: str, made: Made) -> None:
-    """Note where the rows and columns of this file come from. Only for the version in use are the rows kept."""
+    """Note where the rows and columns of this file come from."""
     m = T.made_files
     conn.execute(m.delete().where(m.c.file_id == file_id))
-    conn.execute(m.update().where(m.c.source_id == source_id).values(origins=None))
     conn.execute(m.insert().values(file_id=file_id, workspace_id=ws, source_id=source_id, origins=made.packed(), columns=made.columns,
                                    conditions=made.conditions, used=made.used, hidden=made.hidden, made_at=T.now()))
 
 
-def hidden_before(conn: Connection, file_id: str) -> list[str] | None:
-    return conn.execute(sa.select(T.made_files.c.hidden).where(T.made_files.c.file_id == file_id)).scalar()
-
-
-def hidden_now(conn: Connection, ws: str, source_id: str) -> list[str]:
-    """The columns of the last result that not everyone may see. Empty for a source that is not a combined table."""
+def same_as_before(conn: Connection, file_id: str, made: Made) -> bool:
+    """Whether the file in use was worked out from the same properties and hides the same columns. If not, equal rows are
+    loaded again too, because the graph keeps its own note of both."""
     m = T.made_files.c
-    row = conn.execute(sa.select(m.columns, m.conditions).where(m.source_id == source_id).order_by(m.made_at.desc())).first()
-    return hidden_columns(row.columns, row.conditions, View.load(conn, ws)) if row else []
+    row = conn.execute(sa.select(m.columns, m.conditions, m.hidden).where(m.file_id == file_id)).first()
+    return row is not None and json.dumps([row.columns, row.conditions, row.hidden], sort_keys=True) == json.dumps(
+        [made.columns, made.conditions, made.hidden], sort_keys=True)
 
 
-def closed_to_cashflow(mapping: dict[str, str], hidden: list[str]) -> str | None:
+def closed_to_cashflow(mapping: dict[str, str], hidden: Iterable[str]) -> str | None:
     """CashFlow shows its records to everyone in the workspace, so it gets no column that is hidden from some."""
     if used := sorted(set(mapping.values()) & set(hidden)):
         return f"{used[0]} is hidden from some people, and CashFlow shows it to everyone"
@@ -541,8 +550,12 @@ def settle(conn: Connection, ws: str, file_id: str, plans: list[TablePlan]) -> N
     """Before a combined table goes into the graph: a value that is only passed on is no second source for itself, and a
     property worked out from others is hidden wherever one of those is."""
     m, o = T.made_files.c, T.object_types.c
-    row = conn.execute(sa.select(m.columns, m.conditions).where(m.file_id == file_id)).first()
-    if row is None or len(plans) != 1:
+    row = conn.execute(sa.select(m.columns, m.conditions, m.source_id).where(m.file_id == file_id)).first()
+    if row is None:
+        return
+    # Only for the version in use is it kept which rows each row was made from.
+    conn.execute(T.made_files.update().where(m.source_id == row.source_id, m.file_id != file_id).values(origins=None))
+    if len(plans) != 1:
         return
     plan = plans[0]
     own = type_id_for(ws, plan.concept)
@@ -561,7 +574,7 @@ def settle(conn: Connection, ws: str, file_id: str, plans: list[TablePlan]) -> N
             x.kind, x.transform = "ignored", "none"
             x.rationale = f"'{x.column}' is passed on from the table it comes from, so it is not a second source for it"
             continue
-        if x.kind in ("key", "link") or (x.column not in hidden and t and prop in (t.key_property, t.title_property)):
+        if x.kind in ("key", "link") or (x.column not in hidden and t and prop == t.key_property):
             continue
         reads = [*origin["reads"], *(row.conditions if tid == own else [])]
         pairs |= {(tid, name, rt, rp) for rt, rp in reads for name in {prop, x.property_name} if (rt, rp) != (tid, name)}
@@ -657,6 +670,24 @@ def read_by(conn: Connection, ws: str, filename: str) -> list[str]:
     return sorted(out)
 
 
+def _withdraw(conn: Connection, ws: str) -> None:
+    """CashFlow shows its records to everyone, so those it took from a column that is hidden now are taken out at once.
+    They come back with the next run once everyone may see the column again."""
+    from . import cashflow_feed as F
+    f, m, fl = T.cashflow_feeds.c, T.made_files.c, T.files.c
+    feeds = conn.execute(sa.select(f.source_id, f.mapping, T.data_sources.c.name).join(
+        T.data_sources, T.data_sources.c.id == f.source_id).where(f.workspace_id == ws, f.source_id.in_(sa.select(m.source_id)))).all()
+    if not feeds:
+        return
+    F.C.lock(conn, ws)  # a run that is writing its records finishes first, and one that starts sees what is hidden
+    view = View.load(conn, ws)
+    for feed in feeds:
+        made = conn.execute(sa.select(m.columns, m.conditions).join(T.files, fl.id == m.file_id).where(
+            m.source_id == feed.source_id, fl.deleted_at.is_(None), fl.status.notin_(["SUPERSEDED", "FAILED", "CANCELLED"]))).all()
+        if any(closed_to_cashflow(feed.mapping, hidden_columns(x.columns, x.conditions, view)) for x in made):
+            F.replace(conn, ws, feed.source_id, f"{feed.name}.csv", [])
+
+
 def changed(conn: Connection, ws: str, filename: str | None = None) -> int:
     """A file was loaded or deleted: make again what follows it. With no name, who sees what changed, and that concerns all,
     because a hidden value may be the key of a row."""
@@ -664,6 +695,8 @@ def changed(conn: Connection, ws: str, filename: str | None = None) -> int:
     due = [r.id for r in conn.execute(sa.select(s.c.id, s.c.config, s.c.every).where(s.c.workspace_id == ws))
            if r.config["kind"] == "tables" and (filename is None or (
                r.every == "change" and filename in {x["file"] for x in _refs(r.config)}))]
+    if filename is None:
+        _withdraw(conn, ws)
     if due:
         conn.execute(s.update().where(s.c.id.in_(due)).values(next_run_at=T.now()))
     return len(due)

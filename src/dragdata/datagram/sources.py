@@ -435,15 +435,20 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                 key = None
             if feed:  # also when the file is the same: the last try may have stopped halfway
                 with engine.begin() as conn:
+                    F.C.lock(conn, row["workspace_id"])
                     same = F.of(conn, row["id"]) == feed  # unless an owner changed or stopped it meanwhile
-                    did = F.replace(conn, row["workspace_id"], row["id"], f"{row['name']}.{fmt}", records) if same else ""
-                if skipped and did:
+                    closed = X.closed_to_cashflow(feed.mapping, X.hidden_columns(
+                        got.made.columns, got.made.conditions, X.View.load(conn, row["workspace_id"]))) if got.made else None
+                    did = "" if not same else closed or F.replace(conn, row["workspace_id"], row["id"], f"{row['name']}.{fmt}", records)
+                if skipped and did and not closed:
                     did += f". Left out: {F.reasons(skipped)}"
                 out["message"] = f"{message}. {did}" if message else did
     except X.NotYet:  # a table it reads, or its own last result, is still being loaded
         with engine.begin() as conn:
             conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(
-                next_run_at=T.now() + SOON, accept_changes=row["accept_changes"]))
+                next_run_at=T.now() + SOON))
+            if row["accept_changes"]:  # the owner's yes was not used, also if a change asked for another run meanwhile
+                conn.execute(s.update().where(s.c.id == row["id"]).values(accept_changes=True))
         return None
     except R.ReadingChanged:
         out |= {"status": "unchanged", "message": "The steps were changed while this pull ran, so it was not loaded"}
@@ -500,11 +505,11 @@ def in_use(conn: Connection, src, name: str, wait: bool = False):
 def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fmt: str, key: str, body: bytes,
               made: Made | None = None) -> tuple[str, str]:
     """Queue the pulled file as the next version of the one before it. ('unchanged', why) when there is nothing to do."""
-    from .combine import hidden_before, keep
+    from .combine import keep, same_as_before
     f, ws = T.files, src["workspace_id"]
     digest = hashlib.sha256(body).hexdigest()
     before = in_use(conn, src, name)
-    if before and before.sha256 == digest and (made is None or hidden_before(conn, before.id) == made.hidden):
+    if before and before.sha256 == digest and (made is None or same_as_before(conn, before.id, made)):
         if made:  # the same rows, perhaps made from newer records
             keep(conn, ws, src["id"], before.id, made)
         return "unchanged", "Nothing has changed since the last pull" if made is None else "The result is the same as last time"
@@ -529,14 +534,14 @@ def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fm
 
 
 def last_pull(conn: Connection, store: ObjectStore, settings: Settings, ws: str, source_id: str):
-    """The table of the last good pull, and the file's name. Read from storage, not from the source."""
+    """The table of the last good pull, its file's name and its id. Read from storage, not from the source."""
     f, r = T.files, T.source_runs
-    row = conn.execute(sa.select(f.c.storage_key, f.c.format, f.c.filename).select_from(r.join(f, f.c.id == r.c.file_id)).where(
+    row = conn.execute(sa.select(f.c.id, f.c.storage_key, f.c.format, f.c.filename).select_from(r.join(f, f.c.id == r.c.file_id)).where(
         r.c.workspace_id == ws, r.c.source_id == source_id, r.c.status == "loaded", f.c.deleted_at.is_(None))
         .order_by(r.c.started_at.desc()).limit(1)).first()
     if row is None:
         raise SourceError("Pull this source once first")
-    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings)
+    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings), row.id
 
 
 def overview(conn: Connection, ws: str) -> list[dict]:

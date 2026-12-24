@@ -761,6 +761,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     said = sa.select(*(c for c in T.assertions.c if c.name != "location"), sa.cast(T.assertions.c.location, sa.Text).label("location"))
     names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
     dated = V.in_use(conn, ws)
+    view = View.load(conn, ws)  # everyone sees a title, so nothing hidden becomes one
     updates: list[dict] = []
     versions: list[dict] = []
     for i in range(0, len(ids), 300):
@@ -819,9 +820,9 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                         for v, srcs in variants.items()]})
             title = obj.title
             tp = tprops[1]
-            if tp and props.get(tp) not in (None, ""):
+            if tp and props.get(tp) not in (None, "") and not view.hides(obj.object_type_id, tp):
                 title = str(props[tp])
-            elif not obj.is_stub and props.get("name"):
+            elif not obj.is_stub and props.get("name") and not view.hides(obj.object_type_id, "name"):
                 title = str(props["name"])
             changed = {k: {"from": obj.properties.get(k), "to": v} for k, v in props.items()
                        if obj.properties.get(k) != v}
@@ -1092,6 +1093,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
 
 
 def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes: int, max_rows: int) -> str:
+    from .combine import changed
     with engine.connect() as conn:
         job = conn.execute(sa.select(T.jobs).where(T.jobs.c.id == job_id)).first()
         file_row = conn.execute(sa.select(T.files).where(T.files.c.id == job.file_id)).first()
@@ -1152,6 +1154,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
                 state=final, stats=jsonable(stats), finished_at=T.now(), lease_owner=None, lease_expires_at=None))
             conn.execute(T.files.update().where(T.files.c.id == fid).values(
                 extraction_version=EXTRACTION_VERSION, summary=jsonable(stats), error=extraction.needs_review))
+            changed(conn, ws, file_row.filename)  # with the job, so that a stop right after it loses no run
         emit(engine, ws, job_id, fid, final, _summary(file_row.filename, stats), stats)
         return final
     except Cancelled:

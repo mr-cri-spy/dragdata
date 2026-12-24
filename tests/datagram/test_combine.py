@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+import sqlalchemy as sa
 from pydantic import ValidationError
 
 from dragdata.datagram import combine as X
@@ -284,6 +285,117 @@ def test_cashflow_gets_no_hidden_column(w):
     fields = {"record_type": "invoice", "mapping": {"invoice_number": "invoice_id", "customer": "customer_id", "invoice_amount": "amount", "due_date": "due"}}
     assert "hidden from some people" in w.call("PUT", f"sources/{sid}/cashflow", feed, expect=422)["detail"]
     w.call("PUT", f"sources/{sid}/cashflow", fields)
+
+
+FEED = {"record_type": "invoice", "mapping": {"invoice_number": "invoice_id", "customer": "phone", "invoice_amount": "amount", "due_date": "due"}}
+
+
+def _cashflow(w, needle):
+    with w.dg.rt.engine.connect() as conn:
+        return needle in str(conn.execute(sa.select(T.cashflow_records.c.attributes)).all())
+
+
+def test_hiding_a_property_later_takes_its_copies_out_of_cashflow(w):
+    sid = w.make({**WITH_CUSTOMER, "take": ["phone"]}, name="For CashFlow")
+    w.call("PUT", f"sources/{sid}/cashflow", FEED)
+    assert _cashflow(w, "98765")
+    hide(w, "Customer", "phone")
+    assert not _cashflow(w, "98765")  # at once, before anything runs
+    w.run()
+    assert w.last(sid)["status"] == "held" and not _cashflow(w, "98765")
+    hide(w, "Customer", "phone", to="viewer")
+    w.run()
+    assert _cashflow(w, "98765")
+
+
+def test_a_property_hidden_while_a_run_is_under_way_does_not_reach_cashflow(w, monkeypatch):
+    sid = w.make({**WITH_CUSTOMER, "take": ["phone"]}, name="For CashFlow")
+    w.call("PUT", f"sources/{sid}/cashflow", FEED)
+    register = S._register
+
+    def late(conn, settings, src, *args):
+        out = register(conn, settings, src, *args)
+        customer = conn.execute(sa.select(T.object_types.c.id).where(T.object_types.c.name == "Customer")).scalar()
+        conn.execute(T.property_visibility.insert().values(id="vis_late", workspace_id=w.ws, object_type_id=customer, property="phone",
+                                                           visible_to="owner", created_at=T.now()))
+        return out
+    monkeypatch.setattr(S, "_register", late)
+    w.dg.upload(w.ws, [("customers.csv", CUSTOMERS.replace(b"98765", b"55555"))])
+    w.run()
+    assert "hidden from some people" in w.last(sid)["message"] and not _cashflow(w, "55555")
+
+
+def test_a_count_of_rows_chosen_by_something_hidden_is_hidden_too(w):
+    """Also when the count is made by a second table, which reads no hidden column itself."""
+    hide(w, "Customer", "phone")
+    w.make({**WITH_CUSTOMER, "take": ["phone"]}, {"op": "keep", "formula": 'phone = "+91 98765 43211"'}, {"op": "drop", "columns": ["phone"]}, name="Chosen people")
+    chosen = {"file": "Chosen people.csv"}
+    count = {"op": "group", "by": [], "totals": [{"column": "people", "how": "count"}]}
+    assert w.look(count, table=chosen)["hidden"] == ["people"]
+    assert w.look({"op": "append", "table": chosen}, count)["hidden"] == ["people"]
+    joined = {"op": "join", "table": chosen, "on": [{"left": "invoice_id", "right": "invoice_id"}], "take": ["amount"], "prefix": "chosen "}
+    assert w.look(joined)["hidden"] == ["chosen amount"]  # every invoice is still there, so nothing else tells
+    assert set(w.look({**joined, "keep": "matched"})["hidden"]) >= {"invoice_id", "chosen amount"}
+
+
+def test_equal_rows_from_another_property_follow_that_property(w):
+    w.dg.upload(w.ws, [("bills.csv", b"bill_id,amount,paid\nB1,10,10\nB2,20,20\n")])
+    def steps(of):
+        return [{"op": "calculate", "column": "billed", "formula": of}, {"op": "drop", "columns": ["amount", "paid"]}]
+    sid = w.make(*steps("amount"), name="Billed", table={"file": "bills.csv"})
+    w.call("PUT", f"combined/{sid}", {"name": "Billed", "config": {"table": {"file": "bills.csv"}, "steps": steps("paid")}})
+    w.run()
+    w.call("DELETE", f"sources/{sid}")
+    c = viewer(w)
+    assert any(o["properties"].get("billed") for o in w.objects("Bill", client=c))
+    hide(w, "Bill", "paid")
+    assert not any(o["properties"].get("billed") for o in w.objects("Bill", client=c))
+
+
+def test_a_title_worked_out_from_something_hidden_goes_at_once(w):
+    w.make({**WITH_CUSTOMER, "take": ["phone"]}, {"op": "calculate", "column": "call", "formula": 'concat(phone, "!")'}, {"op": "drop", "columns": ["phone"]}, name="Calls")
+    tid = next(t["id"] for t in w.call("GET", "ontology")["object_types"] if t["name"] == "Invoice")
+    w.call("PATCH", f"ontology/types/{tid}", {"title_property": "call"})
+    c = viewer(w)
+    assert "98765" in str([o["title"] for o in w.objects("Invoice", client=c)])
+    hide(w, "Customer", "phone")
+    assert "98765" not in str(w.objects("Invoice", client=c))
+    w.run()
+    w.dg.upload(w.ws, [("invoices.csv", INVOICES.replace(b"300", b"301"))])
+    w.run()
+    assert "98765" not in str(w.objects("Invoice", client=c))
+
+
+def test_a_join_whose_rows_lead_back_to_too_many_is_refused(w, monkeypatch):
+    monkeypatch.setattr(X, "MAX_SPREAD", 6)
+    ask = {"op": "join", "table": CUS, "on": [{"left": "customer_id", "right": "customer_id"}], "take": [], "keep": "matched"}
+    w.look(ask)
+    assert "Too many rows meet too many others" in w.look({"op": "join", "table": INV, "on": [{"left": "customer_id", "right": "customer_id"}], "take": [], "keep": "matched"}, expect=422)["detail"]
+
+
+def test_a_new_result_that_never_loads_leaves_the_old_one_its_source_rows(w):
+    w.make(WITH_CUSTOMER, name="Wide")
+    _, rows = w.table("Wide")
+    w.dg.upload(w.ws, [("invoices.csv", INVOICES + b"I5,C1,5,2026-04-01\n")])
+    assert S.pull_one(w.dg.rt.engine, w.dg.rt.store, w.dg.settings)
+    queued = next(f["id"] for f in w.call("GET", "files")["items"] if f["filename"] == "Wide.csv" and f["status"] == "QUEUED")
+    w.call("POST", f"files/{queued}/cancel")
+    assert w.call("GET", f"records/{rows[0]['id']}/origins")["total"] == 2
+
+
+def test_an_owners_yes_survives_a_run_that_had_to_wait(w, monkeypatch):
+    sid = w.make(WITH_CUSTOMER, name="Wide")
+    with w.dg.rt.engine.begin() as conn:
+        S.pull_now(conn, w.ws, sid, accept_changes=True)
+
+    def wait(engine, *args):
+        with engine.begin() as conn:
+            X.changed(conn, w.ws, "invoices.csv")
+        raise X.NotYet
+    monkeypatch.setattr(X, "obtain", wait)
+    assert S.pull_one(w.dg.rt.engine, w.dg.rt.store, w.dg.settings) is None
+    with w.dg.rt.engine.connect() as conn:
+        assert conn.execute(sa.select(T.data_sources.c.accept_changes).where(T.data_sources.c.id == sid)).scalar()
 
 
 def test_rows_chosen_by_something_hidden_are_not_mixed_with_others(w):

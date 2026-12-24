@@ -47,6 +47,9 @@ also keep CashFlow up to date.
   about it. This holds for a condition, a join that drops or repeats rows, and the columns that totals are made for.
 - A hidden column is never the key or title of an object, or a link, and CashFlow does not accept it, because those are shown
   to everyone.
+- If a property that feeds CashFlow through a combined table is hidden later, the records that table gave CashFlow are taken out
+  at once. They come back with the next run after everyone may see it again. Records that were kept on purpose when their
+  source was disconnected or deleted stay.
 - "Made from" is closed to a reader who may not see a property that decided which rows belong together. Hidden cells in the
   rows it shows stay hidden.
 - Hiding a property later covers what was made from it before, and the table is made again. A property that was once worked
@@ -56,6 +59,8 @@ also keep CashFlow up to date.
 
 - All tables of one combined table may have 150,000 rows together. The result has the limits of one upload: 50,000 rows and
   25 MB by default.
+- "Made from" lists the first 100 source rows of a row, and says how many there are.
+- The rows of one join may lead back to 2,000,000 source rows together. More is refused.
 - One is made at a time. Joining 50,000 invoices with their customers and loading nothing yet takes about 2 seconds.
 - No code, no matching on nearly the same values, and no streaming.
 - A table loaded from Word, PDF or a sheet can be used as well. Text of a document cannot.

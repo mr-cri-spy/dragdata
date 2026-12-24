@@ -26,7 +26,6 @@ from sqlalchemy.engine import Engine
 from . import automations as AU
 from . import db as T
 from .cashflow_feed import check_day
-from .combine import changed
 from .config import Settings
 from .pipeline import ACTIVE_STATES, emit, process_job
 from .sources import pull_one
@@ -156,13 +155,11 @@ class Worker:
         """New data may match a rule. A failure here must not touch the finished job."""
         try:
             with self.engine.begin() as conn:
-                done = conn.execute(sa.select(T.jobs.c.workspace_id, T.files.c.filename).join(
-                    T.files, T.files.c.id == T.jobs.c.file_id).where(T.jobs.c.id == job_id)).first()
-                if done:
-                    AU.wake(conn, done.workspace_id)
-                    changed(conn, done.workspace_id, done.filename)
+                ws = conn.execute(sa.select(T.jobs.c.workspace_id).where(T.jobs.c.id == job_id)).scalar()
+                if ws:
+                    AU.wake(conn, ws)
         except Exception:
-            log.error("could not wake the rules and combined tables: %s", traceback.format_exc(limit=5))
+            log.error("could not wake the rules: %s", traceback.format_exc(limit=5))
 
     def _dates(self) -> None:
         """Rows with a start or end date change what is true without a new file, so look now and then."""

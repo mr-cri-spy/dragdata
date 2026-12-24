@@ -231,11 +231,18 @@ interface Origins { by: string | null; total: number; gone: number | null; items
 export function OriginsModal({ ws, record, onClose }: { ws: string; record: { id: string; title: string }; onClose: () => void }) {
   const [path, setPath] = useState([record]);
   const at = path[path.length - 1];
-  const state = useApi<Origins>(`/workspaces/${ws}/records/${at.id}/origins`);
   return (
     <Modal title={`Where ${at.title} comes from`} wide onClose={onClose} footer={<>
       {path.length > 1 && <button className="btn" onClick={() => setPath(path.slice(0, -1))}>Back to {path[path.length - 2].title}</button>}
       <button className="btn" onClick={onClose}>Close</button></>}>
+      <OriginRows key={`${path.length} ${at.id}`} ws={ws} id={at.id} onOpen={(next) => setPath([...path, next])} />
+    </Modal>
+  );
+}
+
+function OriginRows({ ws, id, onOpen }: { ws: string; id: string; onOpen: (next: { id: string; title: string }) => void }) {
+  const state = useApi<Origins>(`/workspaces/${ws}/records/${id}/origins`);
+  return (
       <Async state={state}>{(d) => {
         const files = [...new Set(d.items.map((x) => x.dataset_id))].map((id) => d.items.filter((x) => x.dataset_id === id));
         return (
@@ -248,11 +255,10 @@ export function OriginsModal({ ws, record, onClose }: { ws: string; record: { id
                 <div className="table-wrap"><table className="data">
                   <thead><tr><th className="num">Row</th>{columns.map((c) => <th key={c}>{c}</th>)}<th /></tr></thead>
                   <tbody>{list.map((x) => <tr key={x.record_id}><td className="num faint">{x.row_number}</td>{columns.map((c) => <td key={c}>{show(x.data[c])}</td>)}
-                    <td className="nowrap"><span className="row">{x.object_id && <Link to={`/w/${ws}/objects/${x.object_id}`}>Open</Link>}{x.combined && <button className="btn sm" onClick={() => setPath([...path, { id: x.record_id, title: `row ${x.row_number} of ${x.file}` }])}>Made from</button>}</span></td></tr>)}</tbody>
+                    <td className="nowrap"><span className="row">{x.object_id && <Link to={`/w/${ws}/objects/${x.object_id}`}>Open</Link>}{x.combined && <button className="btn sm" onClick={() => onOpen({ id: x.record_id, title: `row ${x.row_number} of ${x.file}` })}>Made from</button>}</span></td></tr>)}</tbody>
                 </table></div>
               </div>); })}
           </div>);
       }}</Async>
-    </Modal>
   );
 }
