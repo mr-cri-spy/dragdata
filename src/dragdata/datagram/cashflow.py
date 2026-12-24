@@ -6,6 +6,7 @@ records, carries source-document evidence, and exposes the scoring factors used 
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -14,6 +15,14 @@ from typing import Any
 from .cashflow_bank import as_receipts, looks_like_tds, not_in_bank
 from .cashflow_settings import Checks
 from .profiling import parse_date, parse_number
+
+
+def rupees(n: float, places: int = 0) -> str:
+    """₹12,34,567: a comma after the thousands and then after every two digits, as the pages show it."""
+    whole, _, part = f"{abs(n):.{places}f}".partition(".")
+    head, tail = whole[:-3], whole[-3:]
+    grouped = re.sub(r"(?<=\d)(?=(\d\d)+$)", ",", head) + "," + tail if head else tail
+    return ("-" if n < 0 and whole.strip("0") + part.strip("0") else "") + "₹" + grouped + ("." + part if part else "")
 
 
 def _day(value: Any) -> date | None:
@@ -245,7 +254,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
                     "po_mismatch",
                     f"Purchase-order mismatch · {number}",
                     customer, number, order_ref, difference, _age(invoice_date, as_of), evidence,
-                    f"Invoice amount ₹{amount:,.0f} differs from the linked PO amount ₹{po_amount:,.0f} by ₹{difference:,.0f}.",
+                    f"Invoice amount {rupees(amount)} differs from the linked PO amount {rupees(po_amount)} by {rupees(difference)}.",
                     "Check approved PO changes, tax/freight treatment and invoice lines before requesting payment.",
                     [str(invoice.get("external_id")), str(order.get("external_id"))],
                 )
@@ -262,7 +271,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
                 "short_payment",
                 f"Short payment · {number}",
                 customer, number, order_ref, balance, _age(due, as_of), evidence,
-                f"₹{paid:,.0f} is recorded against ₹{amount:,.0f} using {payment_basis}; ₹{balance:,.0f} remains open."
+                f"{rupees(paid)} is recorded against {rupees(amount)} using {payment_basis}; {rupees(balance)} remains open."
                 + (f" The open amount equals {tds}." if tds else ""),
                 "Ask for the TDS certificate or find the deduction in your tax credit statement. Once it is there, book it as tax paid and do not chase the customer for it."
                 if tds else
@@ -278,7 +287,7 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
                 "overdue_invoice",
                 f"Overdue invoice · {number}",
                 customer, number, order_ref, balance, _age(due, as_of), evidence,
-                f"Invoice ₹{amount:,.0f} has no allocated payment and passed its due date.",
+                f"Invoice {rupees(amount)} has no allocated payment and passed its due date.",
                 "Verify delivery acceptance and open disputes, then prepare an evidence-backed collection follow-up.",
                 [str(invoice.get("external_id"))],
             )

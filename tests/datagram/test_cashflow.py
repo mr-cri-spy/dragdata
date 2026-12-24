@@ -220,3 +220,11 @@ def test_cashflow_tabular_preview_rejects_unsupported_files_and_non_members(dg):
         headers=H,
     )
     assert denied.status_code == 404
+
+
+def test_amounts_in_an_explanation_are_grouped_as_on_the_page():
+    from dragdata.datagram.cashflow import rupees
+
+    assert [rupees(n) for n in (0, 999, 1000, 100000, 1234567, 123456789, -250000, -0.2)] == [
+        "₹0", "₹999", "₹1,000", "₹1,00,000", "₹12,34,567", "₹12,34,56,789", "-₹2,50,000", "₹0"]
+    assert rupees(1234567.5, 2) == "₹12,34,567.50"

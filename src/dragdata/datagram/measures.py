@@ -694,7 +694,7 @@ def suggest(conn: Connection, ws: str, view: View, limit: int = 12) -> list[dict
             if p["name"] == t["key_property"] or view.hides(t["id"], p["name"]):
                 continue
             if p.get("type") in ("integer", "decimal") and words & {"amount", "total", "balance", "value", "outstanding"}:
-                ranked.append((0, {"kind": "metric", "title": f"Total {_words(p['name'])} of {label}s", "aggregate": "sum",
+                ranked.append((0, {"kind": "metric", "title": f"{'' if 'total' in words else 'total '}{_words(p['name'])} of {label}s".capitalize(), "aggregate": "sum",
                                    "property": p["name"]}, t, "It adds up a money or amount column"))
             elif "due" in words and p.get("type") in ("date", "datetime"):
                 ranked.append((1, {"kind": "rule", "title": f"{label.capitalize()}s past their {_words(p['name'])}",

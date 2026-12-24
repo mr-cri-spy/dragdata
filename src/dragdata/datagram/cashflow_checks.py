@@ -12,7 +12,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import webhooks as W
-from .cashflow import amount, analyse_records
+from .cashflow import amount, analyse_records, rupees
 from .cashflow_bank import looks_like_tds
 from .cashflow_ontology import TYPE_DEFS
 from .cashflow_settings import Checks
@@ -157,7 +157,7 @@ def draft(case: dict) -> dict:
     lines = [f"Customer: {case['customer']}", f"Reference: {case['reference'] or 'not recorded'}"]
     if case["order_ref"]:
         lines.append(f"Order: {case['order_ref']}")
-    lines.append(f"Amount: ₹{case['exposure']:,.2f}")
+    lines.append(f"Amount: {rupees(case['exposure'], 2)}")
     return {"subject": subject.format(order=case["order_ref"] or "not recorded", ref=case["reference"] or "not recorded"),
             "message": "Hello,\n\n" + ask + "\n\n" + "\n".join(lines) + "\n\nThank you."}
 

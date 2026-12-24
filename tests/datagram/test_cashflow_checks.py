@@ -152,7 +152,7 @@ def test_follow_up_is_sent_only_after_a_person_sends_it(flow, monkeypatch):
     case = flow.cases()["overdue_invoice"]
     path = f"/cashflow/exceptions/{case['id']}/follow-up"
     draft = flow.call("GET", path)
-    assert "INV-2201" in draft["subject"] and "485,000" in draft["message"] and draft["receivers"] == 0
+    assert "INV-2201" in draft["subject"] and "₹4,85,000.00" in draft["message"] and draft["receivers"] == 0
     text = {"subject": draft["subject"], "message": draft["message"] + "\nKiran"}
     assert flow.raw("POST", path, text).status_code == 409  # nobody is listening
 

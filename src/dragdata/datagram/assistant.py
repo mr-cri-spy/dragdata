@@ -44,10 +44,11 @@ flags near-duplicates and conflicting values for human review (never auto-mergin
 matches), keeps lineage from every property back to the file, sheet, row or page it came from,
 and lets people search, explore neighbours and paths, ask questions, and export.
 
-Pages: Overview, Upload, Files (live per-file status), Datasets (rows, schema, quality),
-Ontology (discovered types, links and the reason for each mapping, editable), Graph
-(explorer with neighbours, shortest path, time slider), Objects (detail with lineage and
-evidence), Review (duplicates and conflicts), Ask, Search, Audit, Settings.
+Pages: Overview, Dashboards, Uploads (live per-file status), Datasets (rows, schema), Data quality,
+CashFlow Intelligence, Ontology (discovered types, links and the reason for each mapping, editable),
+Explore (charts that filter objects), Graph (neighbours, shortest path, time slider), Metrics and rules,
+Search and ask, Review queue (duplicates, conflicts, changes that wait), Lineage (where data comes from),
+Integrations, Jobs and activity, Administration.
 
 How to talk: like a friendly colleague sitting next to the user. Short paragraphs, plain words,
 at most about 120 words unless asked for more. Suggest one concrete next step in the app.
@@ -160,35 +161,35 @@ def guide_tips(summary: dict | None, page: str = "") -> list[dict]:
                  "action": None}]
     tips: list[dict] = []
     if summary["files"] == 0:
-        tips.append({"text": "This workspace is empty. Drop a few related files on Upload together, for example a "
+        tips.append({"text": "This workspace is empty. Drop a few related files on Uploads together, for example a "
                              "customer list, an order export and a contract PDF. I'll connect them through shared IDs.",
-                     "action": {"label": "Upload files", "to": "upload"}})
-        tips.append({"text": "No files handy? Download a synthetic sample pack from Upload and use that.",
-                     "action": {"label": "Get sample files", "to": "upload"}})
+                     "action": {"label": "Upload files", "to": "uploads"}})
+        tips.append({"text": "No files handy? Download a synthetic sample pack from Uploads and use that.",
+                     "action": {"label": "Get sample files", "to": "uploads"}})
         return tips
     if summary["processing"]:
-        tips.append({"text": f"{summary['processing']} file(s) are still being processed. Watch each step live on Files.",
-                     "action": {"label": "Open Files", "to": "files"}})
+        tips.append({"text": f"{summary['processing']} file(s) are still being processed. Watch each step live on Uploads.",
+                     "action": {"label": "Open Uploads", "to": "uploads"}})
     if summary["failed_files"]:
         tips.append({"text": f"{summary['failed_files']} file(s) failed. Each one shows the stage and the reason; "
-                             "most can be fixed and retried.", "action": {"label": "See failures", "to": "files"}})
+                             "most can be fixed and retried.", "action": {"label": "See failures", "to": "uploads"}})
     if summary["files_needing_review"]:
         tips.append({"text": f"{summary['files_needing_review']} file(s) need a look, for example a scanned PDF "
-                             "without a text layer or a few malformed lines.", "action": {"label": "Open Files", "to": "files"}})
+                             "without a text layer or a few malformed lines.", "action": {"label": "Open Uploads", "to": "uploads"}})
     if summary["open_duplicate_reviews"]:
         tips.append({"text": f"I found {summary['open_duplicate_reviews']} possible duplicate(s). I never merge "
                              "these on my own: approve or reject them, and every merge can be undone.",
-                     "action": {"label": "Review matches", "to": "review"}})
+                     "action": {"label": "Review matches", "to": "reviews"}})
     if summary["open_conflict_reviews"]:
         tips.append({"text": f"{summary['open_conflict_reviews']} value conflict(s): two files disagree. Pick the "
-                             "value you trust; the other stays as history.", "action": {"label": "Resolve conflicts", "to": "review"}})
+                             "value you trust; the other stays as history.", "action": {"label": "Resolve conflicts", "to": "reviews"}})
     types = sorted(summary["object_types"], key=lambda t: -t["objects"])
     if types:
         names = ", ".join(f"{t['objects']} {t['name']}" for t in types[:4])
         tips.append({"text": f"So far the graph holds {names}. Open the graph and click any node to see its "
                              "neighbours and where every value came from.", "action": {"label": "Explore graph", "to": "graph"}})
         tips.append({"text": f"Try asking: \"how many {types[0]['name']}\" or \"show path between\" two IDs.",
-                     "action": {"label": "Ask a question", "to": "ask"}})
+                     "action": {"label": "Ask a question", "to": "search"}})
     if page == "ontology":
         tips.insert(0, {"text": "Each mapping here says why it was chosen. Rename a type or move a column if I guessed wrong; "
                                 "it applies to the evidence already loaded.", "action": None})
