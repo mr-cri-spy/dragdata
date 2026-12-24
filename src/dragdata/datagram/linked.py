@@ -1,0 +1,217 @@
+"""Values added up over linked records, such as ``total(Invoice, amount - paid, due < today())`` on a customer.
+
+``formulas`` reads the text. This module says which records a name stands for, and works the values out for many
+objects at once, now or as they were known on a past day. Nothing is stored. A linked record counts once, however many
+files link it. If a record that counts has no usable value, the result is empty: a total that silently leaves something
+out would look complete.
+"""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Callable, Collection, Iterable, Iterator
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal, DecimalException
+from typing import TYPE_CHECKING, Any
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+from . import db as T
+
+if TYPE_CHECKING:
+    from .formulas import Calculated, Expr
+    from .past import Past
+
+FUNCTIONS = {
+    "count": ("count(Linked, condition)", "How many linked records there are. The condition can be left out"),
+    "total": ("total(Linked, value, condition)", "A value of each linked record, added up. The condition can be left out"),
+    "average": ("average(Linked, value, condition)", "The average over linked records"),
+    "smallest": ("smallest(Linked, value, condition)", "The smallest number or earliest date among linked records"),
+    "largest": ("largest(Linked, value, condition)", "The biggest number or latest date among linked records"),
+}
+PLAIN = re.compile(r"[A-Za-z_]\w*")
+
+
+@dataclass(frozen=True)
+class End:
+    """The records at the other end of one link type."""
+    link_type_id: str
+    link: str      # its name
+    own: str       # the end this type is at: "source" or "target"
+    type_id: str   # what is at the other end
+    type_name: str
+
+
+@dataclass(frozen=True)
+class Way(End):
+    calculated: Calculated = field(repr=False)  # the properties and formulas of the linked type
+
+
+@dataclass(frozen=True)
+class Linked:
+    """One value to work out over linked records."""
+    key: str  # what it is called among an object's values; no property can have this name
+    how: str
+    way: Way
+    value: Expr | None
+    only: Expr | None
+    names: frozenset[str]  # the properties and formulas of the linked type that it reads
+
+    @property
+    def none(self) -> Decimal | None:
+        """The result where nothing is linked."""
+        return Decimal(0) if self.how in ("count", "total") else None
+
+    @property
+    def pairs(self) -> set[tuple[str, str]]:
+        return {(self.way.type_id, p) for n in self.names for p in self.way.calculated.behind(n)}
+
+
+def ends(types: dict[str, dict], links: Iterable[dict], type_id: str) -> list[End]:
+    """What a type is linked to. Links between records of the same type are left out: their two ends mean different things."""
+    out = []
+    for lt in links:
+        a, b = lt["source_type_id"], lt["target_type_id"]
+        if lt["status"] == "rejected" or a == b or type_id not in (a, b):
+            continue
+        other = types.get(b if a == type_id else a)
+        if other and other["status"] != "rejected":
+            out.append(End(lt["id"], lt["name"], "source" if a == type_id else "target", other["id"], other["name"]))
+    return sorted(out, key=lambda e: (e.type_name.casefold(), e.link))
+
+
+def find(all_ends: list[End], word: str) -> End | str:
+    """The end that ``word`` stands for, a type or a link type, or why there is none."""
+    w = word.casefold()
+    for hits in ([e for e in all_ends if e.type_name.casefold() == w], [e for e in all_ends if e.link.casefold() == w]):
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return f"There are several links to {hits[0].type_name}. Name the link instead: {', '.join(e.link for e in hits)}" \
+                if len({e.type_id for e in hits}) == 1 else f"Several links are called {word}. Name the linked type instead"
+    return f"There are no linked records called {word!r}" + (
+        f". You can use {', '.join(u['use'] for u in names(all_ends))}" if all_ends else ", as this type has no links")
+
+
+def written(name: str) -> str:
+    """A name as it is put in a formula."""
+    return name if PLAIN.fullmatch(name) else f"[{name}]" if "]" not in name else f'"{name}"'
+
+
+def names(all_ends: list[End]) -> list[dict]:
+    """How a formula names each kind of linked record."""
+    out = []
+    for e in all_ends:
+        use = next((n for n in (e.type_name, e.link) if find(all_ends, n) == e), None)
+        if use:
+            out.append({"use": written(use), "type_id": e.type_id, "type": e.type_name, "link": e.link})
+    return out
+
+
+class Values:
+    """What was worked out, by object."""
+
+    def __init__(self, specs: dict[str, Linked]):
+        self.specs = specs
+        self.found: dict[str, dict[str, tuple[int, Any]]] = {k: {} for k in specs}
+
+    def of(self, object_id: str) -> dict[str, Any]:
+        return {k: self.found[k][object_id][1] if object_id in self.found[k] else s.none for k, s in self.specs.items()}
+
+    def records(self, object_id: str, key: str) -> int:
+        """How many linked records met the condition."""
+        return self.found[key].get(object_id, (0, None))[0]
+
+
+def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], today: date,
+         ids: Collection[str] | None = None, past: tuple[Past, date] | None = None) -> Values:
+    """Everything the formulas ``wanted`` need from linked records, for the objects ``ids`` or for all of them.
+
+    With ``past``, the records and links are those known at the end of that day."""
+    out = Values(made.linked_of(wanted))
+    groups: dict[tuple[str, str], list[Linked]] = defaultdict(list)
+    for s in out.specs.values():
+        groups[s.way.link_type_id, s.way.own].append(s)
+    for specs in groups.values():
+        way = specs[0].way
+        owners: dict[str, set[str]] = defaultdict(set)
+        for a, b in _pairs(conn, ws, way, ids, past):
+            owners[b].add(a)
+        tallies: list[dict[str, list]] = [defaultdict(list) for _ in specs]
+        reads = {n for s in specs for n in s.names}
+        for oid, props in _records(conn, ws, way, owners, ids, past):
+            get = way.calculated.reader(props, reads, today)
+            for s, tally in zip(specs, tallies):
+                counts = True if s.only is None else _run(s.only, get, today)
+                if counts is False:
+                    continue
+                value = None if counts is None else Decimal(1) if s.value is None else _run(s.value, get, today)
+                for owner in owners[oid]:
+                    tally[owner].append(value)
+        for s, tally in zip(specs, tallies):
+            out.found[s.key] = {owner: (len(v), _together(s.how, v)) for owner, v in tally.items()}
+    return out
+
+
+def _run(e: Expr, get: Callable[[str], Any], today: date) -> Any:
+    try:
+        return e.run((get, today))
+    except (DecimalException, OverflowError):
+        return None
+
+
+def _together(how: str, values: list) -> Any:
+    from .formulas import sized  # it builds on this module
+    if any(v is None for v in values):
+        return None
+    if how in ("smallest", "largest"):
+        return min(values) if how == "smallest" else max(values)
+    total = sized(sum(values, Decimal(0)))
+    return total / len(values) if how == "average" and total is not None else total
+
+
+def _parts(ids: Iterable[str]) -> Iterator[list[str]]:
+    listed = sorted(ids)
+    for i in range(0, len(listed), 500):
+        yield listed[i:i + 500]
+
+
+def _pairs(conn: Connection, ws: str, way: Way, ids: Collection[str] | None, past: tuple[Past, date] | None
+           ) -> Iterator[tuple[str, str]]:
+    """Each object with a record it is linked to."""
+    if past:
+        from .past import end_of
+        for a, b in past[0].pairs(end_of(past[1]), way.link_type_id):
+            own, other = (a, b) if way.own == "source" else (b, a)
+            if ids is None or own in ids:
+                yield own, other
+        return
+    k = T.links.c
+    own_end, other_end = (k.source_id, k.target_id) if way.own == "source" else (k.target_id, k.source_id)
+    q = sa.select(own_end, other_end).where(k.workspace_id == ws, k.link_type_id == way.link_type_id, k.status == "active")
+    for some in [None] if ids is None else _parts(ids):
+        for a, b in conn.execute(q if some is None else q.where(own_end.in_(some))):
+            yield a, b
+
+
+def _records(conn: Connection, ws: str, way: Way, wanted: Collection[str], ids: Collection[str] | None,
+             past: tuple[Past, date] | None) -> Iterator[tuple[str, dict]]:
+    """The linked records with their values. One that was only referred to has none."""
+    if past:
+        from .past import end_of
+        for oid in wanted:
+            if state := past[0].state(oid, end_of(past[1])):
+                yield oid, {} if state.is_stub else state.properties
+        return
+    o = T.objects.c
+    q = sa.select(o.id, o.properties, o.is_stub).where(o.workspace_id == ws, o.status == "active")
+    if ids is None and len(wanted) > 500:
+        for r in conn.execute(q.where(o.object_type_id == way.type_id)):
+            if r.id in wanted:
+                yield r.id, {} if r.is_stub else r.properties or {}
+        return
+    for some in _parts(wanted):
+        for r in conn.execute(q.where(o.id.in_(some))):
+            yield r.id, {} if r.is_stub else r.properties or {}

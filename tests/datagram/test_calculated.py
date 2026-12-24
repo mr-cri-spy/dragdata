@@ -8,6 +8,7 @@ import pytest
 from dragdata.datagram import automations as AU
 from dragdata.datagram import db as T
 from dragdata.datagram import formulas as F
+from dragdata.datagram import linked as L
 
 from .test_actions import Client, _mcp
 
@@ -268,3 +269,197 @@ def test_a_request_records_what_its_match_really_read(w, monkeypatch, edited_aft
     # Both formulas match I2. Only the edited one matches I1, whose amount is 100.50.
     edited = _object(w, "i1")["object"]["id"] in asked
     assert asked and all(read == ({"paid"} if edited else {"amount"}) for read in asked.values())
+
+
+# --------------------------------------------------------------------------- over linked records
+@pytest.fixture
+def links(w):
+    w.dg.upload(w.ws, [("customers.csv", b"customer_id,customer_name\nC1,Asha\nC2,Ravi\nC3,Meera\n")])
+    w.cust = next(t for t in w.get("ontology")["object_types"] if t["name"] == "Customer")
+    w.cat = f"ontology/types/{w.cust['id']}/formulas"
+    return w
+
+
+def _over(w, formula, name="owed", status=200):
+    return w.call("PUT", w.cat, {"name": name, "formula": formula}, status)
+
+
+def _seen(w, as_user=None):
+    """Each customer's calculated values by key."""
+    out = {}
+    for o in w.get(f"objects?type_id={w.cust['id']}")["items"]:
+        out[o["key"]] = {c["name"]: c["value"] for c in w.get(f"objects/{o['id']}", *([as_user] if as_user else []))["calculated"]}
+    return out
+
+
+def _custom(w):
+    return next(t for t in w.get("ontology")["object_types"] if t["id"] == w.cust["id"])
+
+
+def _cmetric(w, status=200, **over):
+    return w.call("PUT", "measures", {"kind": "metric", "name": "all_owed", "title": "All owed", "object_type_id": w.cust["id"],
+                                      "aggregate": "sum", "property": "owed", **over}, status)
+
+
+@pytest.mark.parametrize("formula, want", [
+    ("count(Invoice)", (2, 1, 0)), ("count(invoice, amount > 150)", (1, 0, 0)), ("total(Invoice, amount)", (300.5, 70, 0)),
+    ("total(Invoice, amount - first(paid, 0), dueDate < today())", (60.5, 0, 0)), ("total(Invoice, paid)", (240, None, 0)),
+    ("total(Invoice, amount, paid > 100)", (200, None, 0)), ("average(Invoice, amount)", (150.25, 70, None)),
+    ("smallest(Invoice, amount)", (100.5, 70, None)), ("year(largest(Invoice, dueDate)) > 2000", (True, True, None)),
+    ("round(total(Invoice, amount) / count(Invoice))", (150, 70, None)), ("first(average(Invoice, amount), 0) + 1", (151.25, 71, 1)),
+    ("if(count(Invoice) = 0, 'new', customerName)", ("Asha", "Ravi", "new"))])
+def test_values_over_linked_records(links, formula, want):
+    _over(links, formula)
+    got = _seen(links)
+    assert tuple(got[k]["owed"] for k in ("c1", "c2", "c3")) == want
+    if not isinstance(want[0], (str, bool)):  # a metric over every customer reads the same values
+        _cmetric(links)
+        assert links.get("measures/all_owed")["result"]["value"] == pytest.approx(sum(v for v in want if v is not None))
+        assert links.get(f"measures/all_owed?on={T.now().date()}")["result"]["value"] == pytest.approx(sum(v for v in want if v is not None))
+
+
+@pytest.mark.parametrize("formula, why", [
+    ("total(Invoice)", "Write it as total"), ("total(Invoice, amount, paid > 1, 2)", "Write it as total"), ("count(Invoice, amount)", "yes or no"),
+    ("total(Invoice, currency)", "number"), ("smallest(Invoice, currency)", "number or a date"), ("count(Order)", "no linked records called 'Order'"),
+    ("total(Invoice, nothing)", "Invoice has no property 'nothing'"), ("total(Invoice, Amount)", "Did you mean amount"),
+    ("total(Invoice, count(Invoice))", "inside another"), ("total(Invoice, customerName)", "Invoice has no property"), ("count()", "which linked records"),
+    ("count(Invoice", "closing bracket"), ("count", "no property 'count'")])
+def test_wrong_formulas_over_linked_records_say_why(links, formula, why):
+    assert why in _over(links, formula, status=422)["detail"]
+
+
+def test_a_linked_record_counts_once_and_one_that_is_only_mentioned_has_no_values(links):
+    links.dg.upload(links.ws, [("again.csv", b"invoice_id,customer_id,note\nI1,C1,seen\nI2,C1,seen\n"),
+                               ("receipts.csv", b"receipt_id,invoice_id,value\nR1,I1,10\nR2,I1,5\nR3,I77,8\n")])
+    _over(links, "total(Invoice, amount)")
+    assert _seen(links)["c1"]["owed"] == 300.5
+    receipt = next(t for t in links.get("ontology")["object_types"] if t["name"] == "Receipt")
+    links.call("PUT", f"ontology/types/{receipt['id']}/formulas", {"name": "of", "formula": "total(Invoice, amount)"})
+    items = links.get(f"objects?type_id={receipt['id']}")["items"]
+    got = {o["key"]: links.get(f"objects/{o['id']}")["calculated"][0]["value"] for o in items}
+    assert got == {"r1": 100.5, "r2": 100.5, "r3": None}
+
+
+def test_it_uses_formulas_of_the_linked_type_and_keeps_them_working(links):
+    _save(links)
+    _over(links, "total(Invoice, balance)")
+    assert _seen(links)["c1"]["owed"] == 60.5
+    assert "Customer.owed uses balance" in links.call("DELETE", links.at + "/balance", None, 409)["detail"]
+    assert "Customer.owed uses it" in _save(links, "currency", status=409)["detail"]
+    _save(links, "amount")
+    assert _seen(links)["c1"]["owed"] == 300.5
+    # One step only: a formula that reads linked records itself cannot be read over another link.
+    _save(links, "count(Customer)", "customers")
+    assert "reads linked records itself" in _over(links, "total(Invoice, customers)", "x", 422)["detail"]
+
+
+def test_what_uses_it_and_renames(links):
+    _over(links, "total(Invoice, amount - first(paid, 0), paid > 0 or is_empty(paid))")
+    _cmetric(links)
+    used = links.get(f"ontology/types/{links.inv['id']}/usage")["used_by"]
+    assert {u["title"] for u in used if any(r["property"] == "paid" for r in u["reads"])} == {"Customer.owed", "All owed"}
+    flow = links.get("flow")
+    metric = next(n["id"] for n in flow["nodes"] if n["title"] == "All owed")
+    invoice = next(n["id"] for n in flow["nodes"] if n["kind"] == "type" and n["title"] == "Invoice")
+    assert any({e["from"], e["to"]} == {invoice, metric} for e in flow["edges"])
+    done = links.call("POST", f"ontology/types/{links.inv['id']}/rename-property", {"property": "paid", "to": "received"})
+    assert "Customer.owed" in done["updated"]
+    links.call("PATCH", f"ontology/types/{links.inv['id']}", {"name": "Sales Bill"})
+    [f] = _custom(links)["formulas"]
+    assert f["formula"] == "total([Sales Bill], amount - first(received, 0), received > 0 or is_empty(received))" and f["problem"] is None
+    assert links.get("measures/all_owed")["result"]["value"] == 130.5
+
+
+def test_a_property_with_the_same_name_on_both_types_is_renamed_on_one(links):
+    links.dg.upload(links.ws, [("limits.csv", b"customer_id,customer_name,amount\nC1,Asha,1000\nC2,Ravi,50\n")])
+    _over(links, "amount - total(Invoice, amount) + amount * 0")
+    links.call("POST", f"ontology/types/{links.cust['id']}/rename-property", {"property": "amount", "to": "ceiling"})
+    assert _custom(links)["formulas"][0]["formula"] == "ceiling - total(Invoice, amount) + ceiling * 0"
+    links.call("POST", f"ontology/types/{links.inv['id']}/rename-property", {"property": "amount", "to": "gross"})
+    assert _custom(links)["formulas"][0]["formula"] == "ceiling - total(Invoice, gross) + ceiling * 0"
+    assert _seen(links)["c1"]["owed"] == 699.5
+
+
+def test_what_is_hidden_on_the_linked_type_hides_the_total(links):
+    _over(links, "total(Invoice, amount, paid > 0)")
+    _over(links, "count(Invoice)", "invoices")
+    _cmetric(links)
+    viewer = links.member("v@example.com", "viewer")
+    assert _seen(links, viewer)["c1"] == {"owed": 300.5, "invoices": 2}
+    links.call("PUT", f"ontology/types/{links.inv['id']}/visibility", {"property": "paid", "visible_to": "owner"})
+    assert _seen(links, viewer)["c1"] == {"invoices": 2} and _seen(links)["c1"]["owed"] == 300.5
+    m = links.get("measures/all_owed", viewer)
+    assert m["result"] is None and "hidden" in m["problem"]
+
+
+def test_a_member_who_sees_some_objects_gets_no_total_over_others(links):
+    _over(links, "total(Invoice, amount)")
+    _over(links, "concat(customerName, '!')", "loud")
+    _cmetric(links)
+    viewer = links.member("v@example.com", "viewer")
+    uid = next(m["id"] for m in links.get("members")["items"] if m["email"] == "v@example.com")
+    sees = [{"object_type_id": links.cust["id"], "property": "customerName", "values": ["Asha"]}]
+    assert "All owed" in str(links.call("PUT", f"members/{uid}/limit", {"sees": sees, "measures": ["all_owed"]}, 422)["detail"])
+    links.call("PUT", f"members/{uid}/limit", {"sees": sees, "measures": []})
+    mine = links.get(f"objects?type_id={links.cust['id']}", viewer)["items"]
+    assert [o["key"] for o in mine] == ["c1"]
+    assert {c["name"] for c in links.get(f"objects/{mine[0]['id']}", viewer)["calculated"]} == {"loud"}
+
+
+def test_a_past_day_uses_the_links_and_values_of_that_day(links):
+    _over(links, "total(Invoice, amount)")
+    _cmetric(links)
+    with links.dg.rt.engine.begin() as conn:  # everything was loaded three days ago
+        for t in (T.objects, T.links):
+            conn.execute(t.update().values(created_at=T.now() - timedelta(days=3), updated_at=T.now() - timedelta(days=3)))
+        conn.execute(T.object_versions.update().values(created_at=T.now() - timedelta(days=3)))
+        conn.execute(T.object_described.update().values(since=T.now() - timedelta(days=3)))
+    links.dg.upload(links.ws, [("later.csv", f"invoice_id,customer_id,amount,paid,currency,due_date\nI5,C3,1000,0,INR,{links.old}\n".encode())])
+    assert links.get("measures/all_owed")["result"]["value"] == 1370.5
+    assert links.get(f"measures/all_owed?on={T.now().date() - timedelta(days=1)}")["result"]["value"] == 370.5
+
+
+def test_a_dashboard_list_shows_it_and_a_deleted_file_names_the_metric(links):
+    _over(links, "total(Invoice, amount)")
+    _cmetric(links)
+    board = links.call("POST", "dashboards", {"name": "Money", "tiles": [{"kind": "list", "object_type_id": links.cust["id"], "columns": ["owed"], "sort": "owed", "descending": True}]})
+    assert [o["values"] for o in links.get(f"dashboards/{board['id']}")["tiles"][0]["objects"]] == [[300.5], [70], [0]]
+    p = links.call("POST", links.cat + "/preview", {"name": "n", "formula": "total(Invoice, amount)"})
+    assert p["linked"][0]["type"] == "Invoice" and p["linked"][0]["properties"] == ["amount"] and p["empty"] == 0
+    assert next(t["linked"] for t in links.get("ontology")["object_types"] if t["id"] == links.cust["id"])[0]["use"] == "Invoice"
+    from dragdata.datagram import impact
+    fid = next(f["id"] for f in links.get("files")["items"] if f["filename"] == "invoices.csv")
+    [m] = [m for m in impact.without_file(links.dg.rt.engine, links.ws, fid)["measures"] if m["title"] == "All owed"]
+    assert m["before"] == 370.5 and m["after"] in (0, None)
+    tool = _mcp(links)
+    got = next(t for t in tool("datagram_ontology")[0]["object_types"] if t["name"] == "Customer")
+    assert got["linked_records"][0]["name"] == "Invoice"
+
+
+def test_which_records_a_name_stands_for():
+    types = {i: {"id": i, "name": n, "status": "active"} for i, n in (("a", "Order"), ("b", "Sales Rep"), ("c", "City"))}
+
+    def link(i, name, s, t, status="active"):
+        return {"id": i, "name": name, "source_type_id": s, "target_type_id": t, "status": status}
+    ends = L.ends(types, [link("1", "sold by", "a", "b"), link("2", "checked_by", "a", "b"), link("3", "in", "c", "a"),
+                          link("4", "follows", "a", "a"), link("5", "old", "a", "c", "rejected")], "a")
+    assert {e.link: e.own for e in ends} == {"sold by": "source", "checked_by": "source", "in": "target"}
+    assert "several links to Sales Rep" in L.find(ends, "Sales Rep") and "sold by" in L.find(ends, "Sales Rep")
+    assert L.find(ends, "SOLD BY").type_id == "b" and L.find(ends, "city").link == "in" and "no linked records" in L.find(ends, "follows")
+    assert [n["use"] for n in L.names(ends)] == ["City", "checked_by", "[sold by]"]
+
+
+def test_an_automatic_request_is_kept_from_those_who_cannot_see_a_linked_input(links):
+    _over(links, "total(Invoice, amount, paid > 0)")
+    links.call("PUT", "measures", {"kind": "rule", "name": "owing", "title": "Owing", "object_type_id": links.cust["id"],
+                                   "conditions": [{"property": "owed", "op": "gt", "value": 100}]})
+    links.call("PUT", "action-types", {"name": "chase", "title": "Chase", "object_type_id": links.cust["id"], "parameters": [{"name": "how", "type": "text"}],
+                                       "edits": [{"op": "set_property", "property": "chased", "parameter": "how"}]})
+    links.call("POST", "automations", {"rule": "owing", "action": "chase", "parameters": {"how": "call"}})
+    assert AU.check_one(links.dg.rt.engine)
+    [task] = [r for r in links.get("reviews")["items"] if r["kind"] == "action_run"]
+    assert {(links.inv["id"], "amount"), (links.inv["id"], "paid")} <= {tuple(x) for x in task["payload"]["reads"]}
+    editor = links.member("e@example.com", "editor")
+    assert task["id"] in [r["id"] for r in links.get("reviews", editor)["items"]]
+    links.call("PUT", f"ontology/types/{links.inv['id']}/visibility", {"property": "paid", "visible_to": "owner"})
+    assert task["id"] in [r["id"] for r in links.get("reviews")["items"]] and task["id"] not in [r["id"] for r in links.get("reviews", editor)["items"]]

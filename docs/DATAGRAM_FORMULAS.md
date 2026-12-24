@@ -1,7 +1,7 @@
 # Calculated properties
 
 An editor can give an object type a property that is worked out from its others, such as
-`amount - first(paid, 0)` as `balance`. Go to Ontology, find the type and choose **Add a formula**. The result on real
+`amount - first(paid, 0)` as `balance`, or from the records linked to it, such as `total(Invoice, balance)` on a customer. Go to Ontology, find the type and choose **Add a formula**. The result on real
 objects shows while you type, with how many of them have no value.
 
 ## Why the numbers can be trusted
@@ -31,6 +31,32 @@ Functions: `if`, `first`, `is_empty`, `round`, `abs`, `min`, `max`, `today`, `da
 
 A formula can use other formulas of the same type, but not in a circle.
 
+## Adding up linked records
+
+| Write | It gives |
+|---|---|
+| `count(Invoice)` | how many invoices are linked |
+| `total(Invoice, amount)` | their amounts, added up |
+| `total(Invoice, amount - first(paid, 0), due < today())` | the same for a value worked out on each, and only where the last part is yes |
+| `average`, `smallest`, `largest` | written the same way. The last two also take dates |
+
+The first word says which records: the name of the linked type, or the name of the link when several links lead to that
+type. The form has a button for each. What follows is about each linked record, and can use the formulas of its type.
+
+- **A linked record counts once**, however many files mention the link.
+- **Unknown is not zero here either.** If one record that counts has no usable value, or it cannot be known whether it
+  counts, the result is empty. Write `first(paid, 0)`, or leave such records out with a condition. A record that is
+  only mentioned by another file counts in `count(Invoice)`, and has no values.
+- With nothing linked, `count` and `total` give 0 and the others are empty.
+- **Hidden stays hidden.** Someone who may not see a property that is added up does not see the total. A member who
+  sees [only some objects](DATAGRAM_ROW_LIMITS.md) never sees a value from linked records, as others may be in it.
+- For a past day, the links and the values are those of that day.
+- Renaming the linked type or its properties changes the formula too. A formula that others add up cannot be deleted
+  or changed so that they would stop.
+
+It goes one link far: a formula that reads linked records cannot itself be added up over another link, and links from a
+type to itself cannot be used. [Combined tables](DATAGRAM_COMBINED_TABLES.md) do both.
+
 ## Where it works
 
 - [Metrics and rules](DATAGRAM_METRICS_AND_RULES.md), as the value, a condition or the way to split, and so also in
@@ -39,8 +65,7 @@ A formula can use other formulas of the same type, but not in a circle.
 - The page of an object, and MCP (`datagram_get_object`, `datagram_ontology`).
 - "What uses this" lists it, and [renaming a property](DATAGRAM_RENAMES.md) changes the formula too.
 
-Not in: interfaces, search, exports, the checks of an action, and limits on what a member sees. It reads one
-object, so it cannot add up linked records.
+Not in: interfaces, search, exports, the checks of an action, and limits on what a member sees.
 
 If a later file brings a column with the same name, the formula stops and says so. The formulas and metrics that use
 it stop too, instead of quietly using the column. Rename the new property to start them again. An object type can have 30 formulas.
