@@ -382,7 +382,7 @@ class _Parser:
 
     def not_linked(self, name: str, way: L.Way) -> str:
         if name in way.calculated.problems:
-            return f"{name} of {way.type_name} cannot be used here: it reads linked records itself, or needs attention"
+            return f"{name} of {way.type_name} cannot be used here: {way.calculated.problems[name]}"
         near = next((k for k in self.kinds if k.casefold() == name.casefold()), None)
         return f"{way.type_name} has no property {name!r}" + (f". Did you mean {near}?" if near else "")
 
@@ -618,14 +618,17 @@ def _texts(conn: Connection, ws: str, type_id: str) -> dict[str, str]:
         F.c.workspace_id == ws, F.c.object_type_id == type_id).order_by(F.c.created_at, F.c.name))}
 
 
-def _ways(conn: Connection, ws: str, type_id: str, instead: dict[str, dict[str, str]] | None = None) -> Callable[[str], L.Way]:
-    """Finds linked records by name. ``instead`` holds formulas to use in place of the saved ones, by type."""
+def _ways(conn: Connection, ws: str, type_id: str, instead: dict[str, dict[str, str]] | None = None, far: int = L.FAR) -> Callable[[str], L.Way]:
+    """Finds linked records by name. ``instead`` holds formulas to use in place of the saved ones, by type. ``far`` is how many
+    links can follow each other, which also ends formulas of two types that read each other."""
     ends: list[L.End] | None = None
     types: dict[str, dict] = {}
     read: dict[str, Calculated] = {}
 
     def way(word: str) -> L.Way:
         nonlocal ends, types
+        if not far:
+            raise FormulaError(f"it is more than {L.FAR} links away, or leads back to itself")
         if ends is None:
             types, links = _maps(conn, ws)
             ends = L.ends(types, links, type_id)
@@ -633,7 +636,8 @@ def _ways(conn: Connection, ws: str, type_id: str, instead: dict[str, dict[str, 
             raise FormulaError(e)
         if e.type_id not in read:
             texts = (instead or {}).get(e.type_id)
-            read[e.type_id] = build(types[e.type_id]["properties"], _texts(conn, ws, e.type_id) if texts is None else texts)
+            read[e.type_id] = build(types[e.type_id]["properties"], _texts(conn, ws, e.type_id) if texts is None else texts,
+                                    _ways(conn, ws, e.type_id, instead, far - 1))
         return L.Way(e.link_type_id, e.link, e.own, e.type_id, e.type_name, read[e.type_id])
     return way
 
@@ -661,10 +665,10 @@ def listed(conn: Connection, ws: str) -> dict[str, list[dict]]:
 
 
 def _linked_reads(made: Calculated, name: str) -> list[dict]:
-    """The linked types a formula reads, with the properties. A plain count reads none."""
+    """The types a formula reads over one link or more, with the properties. A plain count reads none."""
     out: dict[str, dict] = {}
-    for x in made.linked_of([name]).values():
-        out.setdefault(x.way.type_id, {"type_id": x.way.type_id, "type": x.way.type_name, "properties": set()})["properties"] |= {p for _, p in x.pairs}
+    for x in (y for s in made.linked_of([name]).values() for y in s.reach()):
+        out.setdefault(x.way.type_id, {"type_id": x.way.type_id, "type": x.way.type_name, "properties": set()})["properties"] |= {p for _, p in x.near}
     return [{**x, "properties": sorted(x["properties"])} for x in out.values()]
 
 
@@ -699,11 +703,11 @@ def _checked(conn: Connection, ws: str, t: dict, texts: dict[str, str], body: Fo
         raise FormulaError("Another formula has this name in other capitals", 409)
     if body.name in _names(body.formula):
         raise FormulaError("A formula cannot use itself")
-    after, ways = {**texts, body.name: body.formula}, _ways(conn, ws, t["id"])
-    made = build(t["properties"], after, ways)
+    after = {**texts, body.name: body.formula}
+    made = build(t["properties"], after, _ways(conn, ws, t["id"], {t["id"]: after}))
     if why := made.problems.get(body.name):
         raise FormulaError(why)
-    before = build(t["properties"], texts, ways)
+    before = build(t["properties"], texts, _ways(conn, ws, t["id"]))
     for n, why in made.problems.items():
         if n not in before.problems:
             raise FormulaError(f"{n} uses it and would stop working: {why}", 409)
