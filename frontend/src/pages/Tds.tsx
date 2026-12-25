@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Copy, Download, FileUp, Mail, Trash2 } from "lucide-react";
 import { API, ApiError, del, post, postFile, put } from "../api";
@@ -6,7 +6,7 @@ import { PageHead } from "../components/Shell";
 import { Async, Badge, describeLocation, Empty, Field, Modal, Tabs, useAction, useApi } from "../components/ui";
 import { stamp } from "../format";
 import { useSession } from "../state";
-import { day, many, money, secret, type Kind, type Preview } from "../tds";
+import { day, KIND, many, money, secret, type Kind, type Preview } from "../tds";
 import { ManyClients } from "./TdsMany";
 
 type State = "missing" | "not_final" | "refresh" | "unread" | "early" | "no_statement" | "found";
@@ -38,7 +38,6 @@ const STATE: Record<State, [string, string]> = {
 const STEP: Record<Step, [string, string]> = {
   remind: ["Send a reminder", "bad"], write: ["Write a letter", "warn"], check: ["Get a newer statement", "warn"], wait: ["Wait", ""], too_late: ["Too late to correct", ""],
 };
-const KIND: Record<Kind, string> = { statement: "Tax credit statement", books: "TDS in the books" };
 /** The quarter's window closes within about four months. */
 const soon = (d: string | null) => !!d && new Date(d).getTime() - Date.now() < 120 * 86_400_000;
 
@@ -293,40 +292,49 @@ function NextStep({ next, on, canEdit, onAsk }: { next: Step | ""; on: string | 
 }
 
 function AskModal({ base, party, onClose, onDone }: { base: string; party: { customer: string; year: string }; onClose: () => void; onDone: () => void }) {
-  const state = useApi<{ subject: string; message: string; amount: number; letter_id: string; maybe: { tan: string; name: string }[] }>(`${base}/letter?customer=${encodeURIComponent(party.customer)}&year=${party.year}`, []);
-  const [edited, setEdited] = useState<{ subject: string; message: string } | null>(null);
+  const state = useApi<{ subject: string; message: string; email: string; signature: string; amount: number; letter_id: string; maybe: { tan: string; name: string }[] }>(`${base}/letter?customer=${encodeURIComponent(party.customer)}&year=${party.year}`, []);
+  const [edited, setEdited] = useState<{ subject: string; message: string; email: string; signature: string } | null>(null);
   const { run, busy } = useAction();
   const now = edited ?? state.data;
-  const mail = useMemo(() => now && `mailto:?subject=${encodeURIComponent(now.subject)}&body=${encodeURIComponent(now.message)}`, [now]);
+  const text = now && now.message + (now.signature.trim() ? `\n${now.signature.trim()}` : "");
+  const mail = useMemo(() => now && `mailto:${now.email.split(",").map((a) => encodeURIComponent(a.trim())).filter(Boolean).join(",")}?subject=${encodeURIComponent(now.subject)}&body=${encodeURIComponent(text!.replace(/\n/g, "\r\n"))}`, [now, text]);
   return (
     <Modal title={`Letter to ${party.customer}`} wide onClose={onClose} footer={<>
-      <button className="btn" disabled={busy || !now} onClick={() => run(async () => { await navigator.clipboard.writeText(`${now!.subject}\n\n${now!.message}`); return true; }, "Copied")}><Copy /> Copy</button>
+      <button className="btn" disabled={busy || !now} onClick={() => run(async () => { await navigator.clipboard.writeText(`${now!.subject}\n\n${text}`); return true; }, "Copied")}><Copy /> Copy</button>
       {mail && <a className="btn" href={mail}><Mail /> Open in email</a>}
-      <button className="btn primary" disabled={busy || !now} onClick={() => run(() => post(`${base}/asked`, { customer: party.customer, year: party.year, note: now!.subject, amount: state.data!.amount, letter_id: state.data!.letter_id }), "Kept that you asked").then((r) => r && onDone())}>I have sent it</button>
+      <button className="btn primary" disabled={busy || !now} onClick={() => run(() => post(`${base}/asked`, { customer: party.customer, year: party.year, note: now!.subject, amount: state.data!.amount, letter_id: state.data!.letter_id, 
+        ...(now!.email !== state.data!.email && { email: now!.email }), ...(now!.signature !== state.data!.signature && { signature: now!.signature }) }), "Kept that you asked").then((r) => r && onDone())}>I have sent it</button>
     </>}>
       <Async state={state}>{(d) => now && <>
         {d.maybe.length > 0 && <div className="note-box">The statement shows an equal sum from {d.maybe.map((m) => m.name).join(" and ")}. Check whether this is the same customer before you write.</div>}
+        <Field label="Email of the customer"><input className="input" type="email" multiple maxLength={500} placeholder="accounts@customer.example" value={now.email} onChange={(e) => setEdited({ ...now, email: e.target.value })} /></Field>
         <Field label="Subject"><input className="input" value={now.subject} onChange={(e) => setEdited({ ...now, subject: e.target.value })} /></Field>
         <Field label="Message"><textarea className="input" rows={16} value={now.message} onChange={(e) => setEdited({ ...now, message: e.target.value })} /></Field>
-        <p className="small muted">DataGram sends nothing itself. Press “I have sent it” to keep the date.</p>
+        <Field label="Your name and firm"><textarea className="input" rows={2} maxLength={500} value={now.signature} onChange={(e) => setEdited({ ...now, signature: e.target.value })} /></Field>
+        {mail && mail.length > 1900 && <p className="small">This letter is long, and some mail programs cut long ones off. If yours does, use Copy.</p>}
+        <p className="small muted">The PAN is not kept here. Add it if the customer needs it. DataGram sends nothing itself. “I have sent it” keeps the date, the email address for this customer, and your name for all your letters.</p>
       </>}</Async>
     </Modal>
   );
 }
 
 function Clients({ onOpen }: { onOpen: () => void }) {
-  const state = useApi<{ items: Client[]; closed: number; todo: Todo[]; todo_count: number }>("/tds/clients", []);
+  const state = useApi<{ items: Client[]; closed: number; waiting: number; todo: Todo[]; todo_count: number }>("/tds/clients", []);
+  const { data: list, reload } = state;
+  useEffect(() => { if (list?.waiting) reload(); }, [list, reload]);  // each answer works out some more of them
   const [adding, setAdding] = useState(false);
   return <div className="stack loose">
     <div className="row wrap"><button className="btn primary" onClick={() => setAdding(true)}><FileUp /> Add many clients</button>
-      <span className="small muted">Choose the tax credit statements of all of them at once. Each becomes a client of its own.</span></div>
+      <span className="small muted">Choose the tax credit statements and TDS ledgers of all of them at once.</span></div>
     {adding && <ManyClients onClose={() => { setAdding(false); state.reload(); }} />}
-    <Async state={state}>{(d) => d.items.length === 0 && d.closed > 0 ? (
+    {state.data && state.error && <div className="note-box" role="alert">The list could not be brought up to date. {state.error} <button className="btn sm" onClick={reload}>Try again</button></div>}
+    <Async state={{ ...state, error: state.data ? null : state.error }}>{(d) => d.items.length === 0 && d.closed > 0 ? (
       <Empty title="You may not see these clients">{many(d.closed, "client")} with TDS files cannot be shown, because you may see only a part of the records there.</Empty>
     ) : d.items.length === 0 ? (
       <Empty title="No client has a TDS file yet">Add their tax credit statements here, or one by one in a workspace of each client.</Empty>
     ) : (
       <div className="stack loose">
+      {d.waiting > 0 && <div className="note-box" role="status">Working out {many(d.waiting, "more client")}. The sums below are not complete yet.</div>}
       {d.todo.length > 0 && <FollowUps rows={d.todo} count={d.todo_count} onOpen={onOpen} onSent={state.reload} />}
       <section className="panel" data-testid="tds-clients">
         <div className="panel-head"><div><h2>{money(d.items.reduce((s, c) => s + c.ask, 0))} to ask for</h2><span className="small muted">{many(d.items.length, "client")}, one workspace each</span></div></div>

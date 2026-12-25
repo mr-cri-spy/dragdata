@@ -40,6 +40,13 @@ def lock(conn: Connection, ws: str) -> None:
     conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == ws).with_for_update())
 
 
+def forget_tds(conn: Connection, ws: str) -> None:
+    """Drop the kept TDS row of this client (``tds_summary``). Every change to a file, record, letter or name that the
+    TDS report reads calls it in its own transaction. The lock keeps a row that is being worked out from coming back late."""
+    lock(conn, ws)
+    conn.execute(T.tds_summaries.delete().where(T.tds_summaries.c.workspace_id == ws))
+
+
 def save(conn: Connection, ws: str, checks: Checks, based_on: int, user: dict) -> int:
     """Store ``checks`` as the next version. Earlier versions are kept."""
     lock(conn, ws)

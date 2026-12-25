@@ -269,6 +269,7 @@ def build_cashflow_router(rt: Runtime) -> APIRouter:
         added = 0
         with rt.engine.begin() as conn:
             guard(conn, ws, user, "editor")
+            C.forget_tds(conn, ws)
             for item in sample_records():
                 exists = conn.execute(sa.select(T.cashflow_records.c.id).where(
                     T.cashflow_records.c.workspace_id == ws,

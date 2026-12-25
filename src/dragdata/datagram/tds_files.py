@@ -65,6 +65,7 @@ class Read:
     owner: str = ""
     unread: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    titles: list[str] = field(default_factory=list)  # what stands above the table of a ledger, such as the company
 
 
 def year_of(day: date) -> str:
@@ -314,6 +315,7 @@ def read_books(name: str, data: bytes) -> Read:
             heads = columns
             continue
         if not heads:
+            out.titles += [c[:200] for c in said if c][:10 - len(out.titles)]
             continue
         who = _said(_at(row, heads, "customer"))
         if who.casefold() in ("to", "by"):  # Tally writes "To" in a cell of its own

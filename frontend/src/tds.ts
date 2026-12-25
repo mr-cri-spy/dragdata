@@ -5,6 +5,7 @@ export interface Preview {
   notes: string[]; replaces: { id: string; year: string; source_file: string; lines: number }[];
 }
 
+export const KIND: Record<Kind, string> = { statement: "Tax credit statement", books: "TDS in the books" };
 export const money = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 0 });
 export const day = (d: string | null) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "–");
 export const many = (n: number, one: string, more = one + "s") => `${n.toLocaleString("en-IN")} ${n === 1 ? one : more}`;
