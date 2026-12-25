@@ -20,6 +20,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from datetime import date, timedelta
+from functools import lru_cache
 from typing import Any
 
 from .cashflow import amount, analyse_records, rupees
@@ -49,6 +50,7 @@ def section_name(code: str) -> str:
     return f"{name} ({code}" + (f", before {old})" if old != plain else ")") if name else code
 
 
+@lru_cache(maxsize=20_000)  # each line asks for it several times
 def key_of(name: str) -> str:
     """The same for 'M/s Asha Traders Pvt. Ltd.' and 'ASHA TRADERS PRIVATE LIMITED'."""
     text = re.sub(r"\bm\s*/\s*s\b", " ", name.casefold()).replace("&", " and ")
@@ -71,7 +73,7 @@ def report_due(day: date) -> date:
 def fix_by(day: date) -> date:
     """The last day to correct that report: two years after the end of the tax year in which it was due.
 
-    The rule of the Income-tax Act 2025, section 397(3)(f), as tax publishers explain it.
+    The rule of the Income-tax Act 2025, section 397(3)(f). It counts from when the report was due, not from when it was filed.
     """
     return date(int(year_of(report_due(day))[:4]) + 3, 3, 31)
 
@@ -402,8 +404,16 @@ def next_step(party: dict[str, Any], made_on: str | None, asked: tuple[date, flo
     return ("remind" if (_day(made_on) or date.min) >= again else "check"), None
 
 
+def same_until(party: dict[str, Any], today: date) -> date:
+    """The last day on which this customer's figures and next step stay as they are, if no file and no letter is added."""
+    changes = [date.fromisoformat(party["next_on"])] if party["next_on"] else []
+    for i in party["items"]:
+        changes += [date.fromisoformat(i["report_due"]) + timedelta(days=DAYS_TO_SHOW + 1), date.fromisoformat(i["fix_by"]) + timedelta(days=1)]
+    return min((d for d in changes if d > today), default=date.max) - timedelta(days=1)
+
+
 # --------------------------------------------------------------------------- the letter
-def letter(party: dict[str, Any], made_on: str | None, asked: tuple[date, float] | None = None) -> dict[str, str]:
+def letter(party: dict[str, Any], made_on: str | None, asked: tuple[date, float] | None = None, company: str = "") -> dict[str, str]:
     """What to write to a customer, from the figures alone. A person reads it, changes it and sends it."""
     new = party["year"] >= "2026-27"
     form, paper = ("Form 168", "Form 131") if new else ("Form 26AS", "Form 16A")
@@ -435,7 +445,7 @@ def letter(party: dict[str, Any], made_on: str | None, asked: tuple[date, float]
     text.append(ask + f"Please also send us the TDS certificate ({paper}).")
     if any(i["from"] == "short_payment" and i["state"] in ASK for i in party["items"]):
         text.append("If a difference was not TDS, please tell us what it was for.")
-    text.append("Thank you.")
+    text.append("Thank you." + (f"\n\nFor {company}" if company else ""))
     return {"subject": f"{'Reminder: ' if again else ''}TDS missing in our {form} for {party['year']}: {rupees(party['ask'])}", "message": "\n\n".join(text)}
 
 

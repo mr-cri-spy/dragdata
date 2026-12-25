@@ -43,7 +43,8 @@ decides. A customer with such an equal sum has a warning before the letter is wr
 
 The letter is made from the figures: the invoices, the quarter, the total and the last day to correct. A person changes it
 and sends it. DataGram sends nothing itself. **I have sent it** keeps the date and the amount of
-that letter. **Working paper** is an Excel file for the client's folder: a summary, whom to ask, each sum with its
+that letter, the email address for this customer, and the name and firm that the person signs with, so that the next letter
+has them. Only a person who may write letters sees the address, and the log does not have it. **Working paper** is an Excel file for the client's folder: a summary, whom to ask, each sum with its
 result and its source, and what the books do not show.
 
 What to do next follows from the letters and the day of the statement:
@@ -62,9 +63,14 @@ The three weeks are our own choice (`REMIND_AFTER`), and no rule of law. **Put r
 person may see, with the sum to ask for and the first last day. **What to do next** above it lists the
 customers of all clients in one table, the most urgent first, and the letters can be written from there.
 
-**Add many clients** takes the statements of any number of clients at once. Each file is shown with the name it is made out to
-and the client of that name, if there is exactly one. Otherwise it becomes a new client, whose name can be changed. Nothing is
-kept before a person agrees, and what would be replaced is shown for each file. The ledger of each client is added on its own page.
+**Add many clients** takes the statements and the TDS ledgers of any number of clients at once. A statement goes to the client
+with the name it is made out to. A ledger goes to the client whose name stands above its table or in the name of the file. If
+that is not exactly one, the person chooses, or it becomes a new client. Nothing is
+kept before a person agrees, and what would be replaced is shown for each file.
+
+The list keeps the row of each client (`tds_summary.py`) until a file, a record, a letter or a name changes, or until a day comes
+that changes the result. With 100 clients of 2,000 lines each it opened in 0.02 seconds on a developer machine, and in 6 to 7
+before. The first look works the rows out, and shows them in parts if that takes longer than five seconds.
 
 **Load an example** shows a made-up company. It is kept apart from the CashFlow data, and goes when a real file is added.
 
@@ -77,7 +83,8 @@ their rows are limited, the page is closed to them.
   PDF. The guide does not describe the text file itself, so its layout was tried with a made-up file only, not yet with one from a real taxpayer.
 - The password of a company's file, the date of incorporation, is what tax publishers say. The guide names only the date of birth.
 - The last day to correct is two years after the end of the tax year in which the customer's report was due (Income-tax Act 2025,
-  section 397(3)(f)), as tax publishers explain it. An accountant should confirm it before anyone relies on it.
+  section 397(3)(f)). This follows the wording of the section on a site that reprints the Act. The PDF of the tax department
+  could not be opened from here, so an accountant should confirm it before anyone relies on it.
 - This is a comparison of files, and not tax advice.
 
 The rules are in `tds.py`, the reading of files in `tds_files.py`, the Excel file in `tds_paper.py`, and the API in `tds_api.py`.

@@ -11,7 +11,8 @@ import openpyxl
 import pytest
 
 from dragdata.datagram import db as T
-from dragdata.datagram import tds
+from dragdata.datagram import tds, tds_api, tds_summary
+from dragdata.datagram.cashflow_checks import forget_tds
 from dragdata.datagram.extract import ExtractionError
 from dragdata.datagram.pipeline import type_id_for
 from dragdata.datagram.tds_files import read_books, read_statement, unzip
@@ -374,6 +375,7 @@ def test_a_reminder_when_a_newer_statement_still_does_not_show_it(t):
     assert todo() == [("Client one", "Asha Ltd", 170, "wait", 1)]
     with t.dg.rt.engine.begin() as conn:
         conn.execute(T.tds_asks.update().values(asked_at=T.now() - timedelta(days=30)))
+        forget_tds(conn, t.ws)
     assert todo()[0][3] == "check"
     old = t.call("GET", "")["files"]
     over = next(f["id"] for f in old if f["kind"] == "statement")
@@ -488,7 +490,7 @@ def test_who_may_see_and_change_it(t):
     t.put_file("statement", "a.csv", HEAD, 403, step="/preview", client=viewer)
     assert t.c.get(f"/api/dg/workspaces/{t.ws}/cashflow/tds").status_code == 200
     assert stranger.get(f"/api/dg/workspaces/{t.ws}/cashflow/tds").status_code in (403, 404)
-    assert stranger.get("/api/dg/tds/clients").json() == {"items": [], "closed": 0, "todo": [], "todo_count": 0}
+    assert stranger.get("/api/dg/tds/clients").json() == {"items": [], "closed": 0, "waiting": 0, "todo": [], "todo_count": 0}
     assert len(viewer.get("/api/dg/tds/clients").json()["items"]) == 1
     # A field of CashFlow that is hidden from viewers closes the page, and the workspace drops out of the client list.
     assert t.c.post(f"/api/dg/workspaces/{t.ws}/cashflow/demo/load", headers=H).status_code == 200
@@ -496,4 +498,127 @@ def test_who_may_see_and_change_it(t):
                 json={"property": "amount", "visible_to": "owner"}, headers=H)
     assert r.status_code == 200, r.text
     t.call("GET", "", 403, viewer)
-    assert viewer.get("/api/dg/tds/clients").json() == {"items": [], "closed": 1, "todo": [], "todo_count": 0}
+    assert viewer.get("/api/dg/tds/clients").json() == {"items": [], "closed": 1, "waiting": 0, "todo": [], "todo_count": 0}
+
+
+# ------------------------------------------------------------------ the list of all clients is kept, and never out of date
+def _list(t, client=None):
+    return (client or t.c).get("/api/dg/tds/clients").json()
+
+
+def test_every_change_reaches_the_list_of_clients(t):
+    t.call("POST", "/demo")
+
+    def agrees(ask):
+        fresh = t.call("GET", "")
+        assert _list(t)["items"][0]["ask"] == fresh["totals"]["ask"] == ask
+        with t.dg.rt.engine.connect() as conn:  # it is kept, so the next change has something to spoil
+            assert tds_summary.kept(conn, [t.ws], date.today())[t.ws]["client"]["ask"] == ask
+        return fresh
+    got = agrees(195_000)
+    t.call("PUT", "/deductors/DEMD10004D", json={"customer": "Deccan Buildtech"})
+    agrees(125_000)
+    t.call("DELETE", "/deductors/DEMD10004D")
+    agrees(195_000)
+    kaveri = next(p for p in got["parties"] if p["customer"].startswith("Kaveri"))
+    who = {"customer": kaveri["customer"], "year": kaveri["year"]}
+    letter = t.call("GET", "/letter", params=who)
+    t.call("POST", "/asked", json={**who, "amount": letter["amount"], "letter_id": letter["letter_id"]})
+    assert _list(t)["items"][0]["not_asked"] == 3
+    day = date.today() - timedelta(days=500)
+    old = {f["kind"]: f["id"] for f in got["files"] if f["year"] == tds.year_of(day)}
+    t.call("POST", f"/files?kind=books&filename=b.csv&over={old.get('books', '')}", content=f"Date,Party Name,TDS Amount,Invoice No\n{day},Asha Ltd,900,A1\n")
+    t.call("POST", f"/files?kind=statement&filename=s.csv&made_on={date.today()}", content=HEAD + f"BOSE,DEMB10002S,194C,{day},F,5000,7,7\n")
+    agrees(900)
+    # An invoice that was paid short by 10% of the amount before GST, imported on the CashFlow page.
+    records = [{"record_type": "invoice", "external_id": "i1", "source_file": "i.csv", "attributes": {
+                    "invoice_number": "S1", "customer": "Bose", "invoice_amount": 118_000, "invoice_date": day.isoformat(), "due_date": day.isoformat()}},
+               {"record_type": "payment", "external_id": "p1", "source_file": "p.csv", "attributes": {
+                    "payment_ref": "P1", "invoice_ref": "S1", "customer": "Bose", "payment_amount": 108_000, "payment_date": day.isoformat()}}]
+
+    def imported():
+        r = t.c.post(f"/api/dg/workspaces/{t.ws}/cashflow/records/import", json={"records": records}, headers=H)
+        assert r.status_code == 200, r.text
+    imported()
+    agrees(10_900)
+    records[1]["attributes"]["payment_amount"] = 118_000  # the same record, changed in place
+    imported()
+    agrees(900)
+    books = next(f for f in t.call("GET", "")["files"] if f["kind"] == "books")
+    t.call("DELETE", f"/files/{books['id']}")
+    agrees(0)
+
+
+def test_a_client_is_worked_out_again_when_a_day_changes_it():
+    files = [_books("2025-05-02,Asha,100,A1", "2025-08-02,Bose,50,B1"), _statement("SOMEONE,DEMC10003N,194C,02-May-2025,F,10,1,1")]
+
+    def look(today):
+        got = tds.compare([], files, {}, today)
+        for p in got["parties"]:
+            p["next"], on = tds.next_step(p, "2026-07-10", (date(2026, 7, 11), p["ask"]) if p["ask"] else None, today)
+            p["next_on"] = on.isoformat() if on else None
+        return [(p["customer"], p["next"], p["fix_by"], p["ask"], p["early"]) for p in got["parties"]], min(tds.same_until(p, today) for p in got["parties"])
+    today, turns = date(2025, 7, 1), []
+    while today < date(2028, 6, 1):
+        now, until = look(today)
+        assert until >= today
+        if until.year == 9999:
+            break
+        assert look(until)[0] == now, today
+        today = until + timedelta(days=1)
+        turns.append(today.isoformat())
+    assert turns == ["2025-08-11", "2025-11-11", "2026-08-01", "2028-04-01"]
+
+
+def test_a_long_list_comes_in_parts(t, monkeypatch):
+    for name in ("Client two", "Client three"):
+        t.call("POST", "/demo")
+        t.ws = t.dg.workspace(name)
+    t.call("POST", "/demo")
+    monkeypatch.setattr(tds_api, "PATIENCE", 0)
+    seen = [(len(got["items"]), got["waiting"]) for got in (_list(t) for _ in range(4))]
+    assert seen == [(1, 2), (2, 1), (3, 0), (3, 0)]
+
+
+# ------------------------------------------------------------------ ledgers of many clients, and the letter
+def test_a_ledger_finds_its_client(t):
+    asha, foods = t.dg.workspace("Asha Pvt Ltd"), t.dg.workspace("Asha Foods LLP")
+    table = "Date,Party Name,TDS Amount\n2025-05-02,Bose,100\n"
+
+    def client(name, text=table, who=None):
+        r = (who or t.c).post(f"/api/dg/tds/files/preview?kind=books&filename={name}", content=text, headers=H)
+        assert r.status_code == 200, r.text
+        return (r.json()["client"] or {}).get("id"), r.json()
+    assert client("ledger.csv")[0] is None
+    assert client("asha_tds.csv")[0] == asha
+    assert client("TDS-ASHA-FOODS-2025.csv")[0] == foods
+    assert client("Ashabai.csv")[0] is None
+    got = client("asha_tds.csv", "ASHA FOODS LLP\nTDS Receivable\n" + table)
+    assert got[0] == foods and got[1]["titles"] == ["ASHA FOODS LLP", "TDS Receivable"] and got[1]["lines"] == 1
+    assert client("asha_tds.csv", who=t.dg.new_user("s@example.com"))[0] is None
+    t.dg.workspace("Asha Limited")
+    assert (client("asha_tds.csv")[0], client("asha_tds.csv")[1]["same_name"]) == (None, 2)
+
+
+def test_the_next_letter_knows_the_address_and_the_name(t):
+    t.call("POST", "/demo")
+    party = t.call("GET", "")["parties"][0]
+    who = {"customer": party["customer"], "year": party["year"]}
+
+    def letter():
+        return t.call("GET", "/letter", params=who)
+
+    def send(status=200, **more):
+        got = letter()
+        return t.call("POST", "/asked", status, json={**who, "amount": got["amount"], "letter_id": got["letter_id"], **more})
+    assert (letter()["email"], letter()["signature"]) == ("", "") and letter()["message"].endswith("Thank you.\n\nFor Client one")
+    for wrong in ("asha", "a@b", "a@example.com\nbcc:b@example.com", "a@example.com b@example.com", "a@example.com?bcc=b"):
+        send(422, email=wrong)
+    send(email="a@example.com , b@example.com", signature=" Asha Rao\nRao and Co ")
+    assert (letter()["email"], letter()["signature"]) == ("a@example.com, b@example.com", "Asha Rao\nRao and Co")
+    send()  # says nothing about them, so they stay
+    assert letter()["email"] and letter()["signature"]
+    with t.dg.rt.engine.connect() as conn:
+        assert "a@example.com" not in str(conn.execute(T.audit_events.select()).all())
+    send(email="", signature="")
+    assert (letter()["email"], letter()["signature"]) == ("", "")

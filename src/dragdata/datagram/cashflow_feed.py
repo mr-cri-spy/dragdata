@@ -265,6 +265,8 @@ def save_records(conn: Connection, ws: str, records: list[dict]) -> tuple[int, i
     changed = [{"b_id": known[k].id, "b_file": x["source_file"], "b_origin": x["origin"], "b_attributes": x["attributes"]}
                for k, x in wanted.items() if k in known and (
                    known[k].source_file, known[k].origin, known[k].attributes) != (x["source_file"], x["origin"], x["attributes"])]
+    if new or changed:
+        C.forget_tds(conn, ws)
     for i in range(0, len(new), 500):
         conn.execute(r.insert(), new[i:i + 500])
     if changed:
@@ -294,6 +296,8 @@ def replace(conn: Connection, ws: str, source_id: str, name: str, records: list[
     keep = {(x["record_type"], x["external_id"]) for x in records}
     gone = {rid for key, rid in _owned(conn, ws, source_id).items() if key not in keep}
     listed = sorted(gone)
+    if gone:
+        C.forget_tds(conn, ws)
     for i in range(0, len(listed), 500):
         conn.execute(T.cashflow_records.delete().where(T.cashflow_records.c.id.in_(listed[i:i + 500])))
     if not (new or changed or moved or gone):
