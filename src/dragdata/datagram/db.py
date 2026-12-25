@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 metadata = sa.MetaData()
 
 
@@ -804,6 +804,27 @@ tds_asks = sa.Table(
     sa.Column("note", sa.Text, nullable=False, default=""),
     sa.Column("asked_by", sa.String(40), sa.ForeignKey("users.id")),
     _ts("asked_at"))
+
+# Where to write to a customer about TDS, as a person said when a letter was sent.
+tds_contacts = sa.Table(
+    "tds_contacts", metadata, _id(), _ws(),
+    sa.Column("customer_key", sa.String(200), nullable=False),
+    sa.Column("email", sa.String(500), nullable=False),
+    sa.UniqueConstraint("workspace_id", "customer_key", name="uq_tds_contact"))
+
+# What a person puts under the letters.
+tds_signatures = sa.Table(
+    "tds_signatures", metadata,
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("text", sa.String(500), nullable=False))
+
+# One client's row in the list of all clients, worked out once (tds_summary.py). It can be deleted at any time.
+tds_summaries = sa.Table(
+    "tds_summaries", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("rules", sa.String(64), nullable=False),  # the code that worked it out
+    sa.Column("until", sa.String(10), nullable=False),  # the last day on which it is right
+    sa.Column("content", sa.JSON, nullable=False))
 
 sa.Index("ix_cashflow_priority", cashflow_exceptions.c.workspace_id, cashflow_exceptions.c.status,
          cashflow_exceptions.c.priority_score)
