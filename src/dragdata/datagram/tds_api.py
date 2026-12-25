@@ -102,12 +102,15 @@ def _keep(conn: Connection, ws: str, user: dict, body: AskBody) -> None:
 
 
 def _named(texts: list[str], clients: list[Any]) -> list[Any]:
-    """The clients whose name stands in one of these texts. The longest name counts: 'Asha Foods' is not 'Asha'."""
+    """The clients that these texts name. Of two names in one text the longest counts: 'Asha Foods' is not 'Asha'.
+
+    Texts that name different clients give all of them, so that a person chooses."""
     said = [f" {tds.key_of(t.replace('_', ' '))} " for t in texts]
     keys = {c.id: tds.key_of(c.name.replace("_", " ")) for c in clients}
-    found = [c for c in clients if len(keys[c.id]) > 2 and any(f" {keys[c.id]} " in t for t in said)]
-    longest = max((len(keys[c.id]) for c in found), default=0)
-    return [c for c in found if len(keys[c.id]) == longest]
+    named: set[str] = set()
+    for text in said:
+        named.add(max((k for k in keys.values() if len(k) > 2 and f" {k} " in text), key=len, default=""))
+    return [c for c in clients if keys[c.id] in named - {""}]
 
 
 def build_tds_router(rt: Runtime) -> APIRouter:
@@ -256,9 +259,9 @@ def build_tds_router(rt: Runtime) -> APIRouter:
         table, tan = T.tds_links, tan.strip().upper()
         with rt.engine.begin() as conn:
             require_role(conn, ws, user, "editor")
+            C.forget_tds(conn, ws)
             if not conn.execute(table.delete().where(table.c.workspace_id == ws, table.c.tan == tan)).rowcount:
                 raise HTTPException(404, "Nobody said which customer this TAN is")
-            C.forget_tds(conn, ws)
             audit(conn, ws, user, "tds.deductor_unlinked", {"tan": tan})
         return {"ok": True}
 

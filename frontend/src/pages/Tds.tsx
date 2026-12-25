@@ -302,7 +302,8 @@ function AskModal({ base, party, onClose, onDone }: { base: string; party: { cus
     <Modal title={`Letter to ${party.customer}`} wide onClose={onClose} footer={<>
       <button className="btn" disabled={busy || !now} onClick={() => run(async () => { await navigator.clipboard.writeText(`${now!.subject}\n\n${text}`); return true; }, "Copied")}><Copy /> Copy</button>
       {mail && <a className="btn" href={mail}><Mail /> Open in email</a>}
-      <button className="btn primary" disabled={busy || !now} onClick={() => run(() => post(`${base}/asked`, { customer: party.customer, year: party.year, note: now!.subject, amount: state.data!.amount, letter_id: state.data!.letter_id, email: now!.email, signature: now!.signature }), "Kept that you asked").then((r) => r && onDone())}>I have sent it</button>
+      <button className="btn primary" disabled={busy || !now} onClick={() => run(() => post(`${base}/asked`, { customer: party.customer, year: party.year, note: now!.subject, amount: state.data!.amount, letter_id: state.data!.letter_id, 
+        ...(now!.email !== state.data!.email && { email: now!.email }), ...(now!.signature !== state.data!.signature && { signature: now!.signature }) }), "Kept that you asked").then((r) => r && onDone())}>I have sent it</button>
     </>}>
       <Async state={state}>{(d) => now && <>
         {d.maybe.length > 0 && <div className="note-box">The statement shows an equal sum from {d.maybe.map((m) => m.name).join(" and ")}. Check whether this is the same customer before you write.</div>}
@@ -326,7 +327,8 @@ function Clients({ onOpen }: { onOpen: () => void }) {
     <div className="row wrap"><button className="btn primary" onClick={() => setAdding(true)}><FileUp /> Add many clients</button>
       <span className="small muted">Choose the tax credit statements and TDS ledgers of all of them at once.</span></div>
     {adding && <ManyClients onClose={() => { setAdding(false); state.reload(); }} />}
-    <Async state={state}>{(d) => d.items.length === 0 && d.closed > 0 ? (
+    {state.data && state.error && <div className="note-box" role="alert">The list could not be brought up to date. {state.error} <button className="btn sm" onClick={reload}>Try again</button></div>}
+    <Async state={{ ...state, error: state.data ? null : state.error }}>{(d) => d.items.length === 0 && d.closed > 0 ? (
       <Empty title="You may not see these clients">{many(d.closed, "client")} with TDS files cannot be shown, because you may see only a part of the records there.</Empty>
     ) : d.items.length === 0 ? (
       <Empty title="No client has a TDS file yet">Add their tax credit statements here, or one by one in a workspace of each client.</Empty>

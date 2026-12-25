@@ -74,6 +74,8 @@ def summary(engine: Engine, ws: str, today: date) -> dict[str, Any]:
         C.lock(conn, ws)
         if had := kept(conn, [ws], today).get(ws):
             return had
+        # Before anything is read: on SQLite, where C.lock does nothing, this first write keeps other writers out.
+        conn.execute(T.tds_summaries.delete().where(T.tds_summaries.c.workspace_id == ws))
         got = report(conn, ws, today)
         ask = [p for p in got["parties"] if p["ask"]]
         content = {
@@ -85,6 +87,5 @@ def summary(engine: Engine, ws: str, today: date) -> dict[str, Any]:
             "todo": [{"times": len(p["asked"]), "asked_at": p["asked"][0]["asked_at"] if p["asked"] else None,
                       **{k: p[k] for k in ("customer", "year", "ask", "fix_by", "next", "next_on")}} for p in ask]}
         until = min((tds.same_until(p, today) for p in got["parties"]), default=date.max)
-        conn.execute(T.tds_summaries.delete().where(T.tds_summaries.c.workspace_id == ws))
         conn.execute(T.tds_summaries.insert().values(workspace_id=ws, rules=RULES, until=until.isoformat(), content=content))
         return content

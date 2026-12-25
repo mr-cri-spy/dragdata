@@ -71,6 +71,7 @@ kept before a person agrees, and what would be replaced is shown for each file.
 The list keeps the row of each client (`tds_summary.py`) until a file, a record, a letter or a name changes, or until a day comes
 that changes the result. With 100 clients of 2,000 lines each it opened in 0.02 seconds on a developer machine, and in 6 to 7
 before. The first look works the rows out, and shows them in parts if that takes longer than five seconds.
+The table `tds_summaries` can be emptied at any time. Do so after running an older version on the same database, since that does not keep the rows up to date.
 
 **Load an example** shows a made-up company. It is kept apart from the CashFlow data, and goes when a real file is added.
 

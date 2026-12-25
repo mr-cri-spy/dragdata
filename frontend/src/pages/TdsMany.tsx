@@ -8,7 +8,7 @@ import { day, KIND, many, money, secret, type Kind, type Preview } from "../tds"
 type Found = Preview & { client: { id: string; name: string } | null; same_name: number; titles: string[] };
 interface Row {
   id: number; kind: Kind; file: File; state: "reading" | "locked" | "ready" | "failed" | "saving" | "done"; password: string; said: string; preview: Preview | null;
-  target: string; name: string | null; titles: string[]; madeOn: string; skip: boolean;
+  target: string; name: string | null; titles: string[]; fits: number; madeOn: string; skip: boolean;
 }
 const plain = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\b(private|pvt|limited|ltd|llp)\b/g, " ").replace(/\s+/g, " ").trim()} `;
 const words = (e: unknown) => (e instanceof Error ? e.message : "This file could not be read");
@@ -30,14 +30,14 @@ export function ManyClients({ onClose }: { onClose: () => void }) {
     change(row.id, { state: "reading", said: "" });
     try {
       const p = await postFile<Found>(`/tds/files/preview?kind=${row.kind}&filename=${encodeURIComponent(row.file.name)}`, row.file, secret(password));
-      change(row.id, { state: "ready", password, preview: p, target: p.client?.id ?? "", name: p.owner || null, titles: p.titles, said: p.same_name > 1 ? "You have more than one client of this name. Choose one." : "" });
+      change(row.id, { state: "ready", password, preview: p, target: p.client?.id ?? "", name: p.owner || null, titles: p.titles, fits: p.same_name, said: p.same_name > 1 ? "More than one of your clients fits. Choose one." : "" });
     } catch (e) {
       const locked = e instanceof ApiError && e.status === 423;
       change(row.id, { state: locked ? "locked" : "failed", said: locked ? (password ? "This password does not open it" : "") : words(e) });
     }
   };
   const add = async (kind: Kind, files: File[]) => {
-    const fresh = files.map((file): Row => ({ id: next.current++, kind, file, state: "reading", password: "", said: "", preview: null, target: "", name: null, titles: [], madeOn: "", skip: false }));
+    const fresh = files.map((file): Row => ({ id: next.current++, kind, file, state: "reading", password: "", said: "", preview: null, target: "", name: null, titles: [], fits: 0, madeOn: "", skip: false }));
     setRows((all) => [...all, ...fresh]);
     for (const row of fresh) await read(row, "");  // one by one, which a small server can bear
   };
@@ -55,6 +55,7 @@ export function ManyClients({ onClose }: { onClose: () => void }) {
   /** The name of a new client. A ledger may be of one whose statement is in this list. */
   const nameOf = (r: Row) => r.name ?? (() => {
     const said = [...r.titles, r.file.name.replace(/\.\w+$/, "")].map(plain);
+    if (r.kind !== "books" || r.fits > 1) return "";
     const hits = [...new Set(rows.filter((x) => x.kind === "statement" && (!x.target || made.current.has((x.name ?? "").trim().toLowerCase()))).map((x) => x.name ?? ""))].filter((n) => plain(n).length > 4 && said.some((s) => s.includes(plain(n))));
     return hits.length === 1 ? hits[0] : "";
   })();

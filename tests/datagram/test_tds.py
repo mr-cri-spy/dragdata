@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import threading
 import time
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -570,6 +571,28 @@ def test_a_client_is_worked_out_again_when_a_day_changes_it():
     assert turns == ["2025-08-11", "2025-11-11", "2026-08-01", "2028-04-01"]
 
 
+def test_a_change_while_a_client_is_worked_out(t, monkeypatch):
+    t.call("POST", "/demo")
+    real, threads = tds_summary.report, []
+
+    def change():
+        with t.dg.rt.engine.begin() as conn:
+            forget_tds(conn, t.ws)
+            conn.execute(T.tds_files.delete().where(T.tds_files.c.kind == "statement"))
+
+    def slow(*args):
+        got = real(*args)
+        threads.append(threading.Thread(target=change))
+        threads[0].start()
+        threads[0].join(0.5)  # it has to wait until the older row is kept, and then drops it
+        return got
+    monkeypatch.setattr(tds_summary, "report", slow)
+    assert tds_summary.summary(t.dg.rt.engine, t.ws, date.today())["client"]["ask"] == 195_000
+    threads[0].join(10)
+    monkeypatch.undo()
+    assert _list(t)["items"][0]["ask"] == t.call("GET", "")["totals"]["ask"] == 0
+
+
 def test_a_long_list_comes_in_parts(t, monkeypatch):
     for name in ("Client two", "Client three"):
         t.call("POST", "/demo")
@@ -595,6 +618,8 @@ def test_a_ledger_finds_its_client(t):
     assert client("Ashabai.csv")[0] is None
     got = client("asha_tds.csv", "ASHA FOODS LLP\nTDS Receivable\n" + table)
     assert got[0] == foods and got[1]["titles"] == ["ASHA FOODS LLP", "TDS Receivable"] and got[1]["lines"] == 1
+    both = client("x.csv", "Asha Foods LLP\nAsha Pvt Ltd\n" + table)
+    assert (both[0], both[1]["same_name"]) == (None, 2)
     assert client("asha_tds.csv", who=t.dg.new_user("s@example.com"))[0] is None
     t.dg.workspace("Asha Limited")
     assert (client("asha_tds.csv")[0], client("asha_tds.csv")[1]["same_name"]) == (None, 2)
