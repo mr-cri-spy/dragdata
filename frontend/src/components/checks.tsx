@@ -1,4 +1,4 @@
-/** What must be true of the rows of a source, or of a combined table, before they replace the earlier ones. */
+/** What must be true of the rows of a source, a combined table or an uploaded file before they replace the earlier ones. */
 import { useState } from "react";
 import { CircleCheck, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { post, put } from "../api";
@@ -11,7 +11,9 @@ type Check = { then?: Then; allow?: number } & (
   | { kind: "rule"; formula: string } | { kind: "recent"; column: string; days: number } | { kind: "count"; least: number | null; most: number | null });
 export interface ChecksOf { count: number; broken: number; checked_at: string | null }
 interface Result { ok: boolean; then: Then; message: string; broken: number; rows: number[] }
-interface Known { columns: { name: string; kind: string }[]; rows: number; checks: Check[]; suggested: Check[] }
+interface Known { columns: { name: string; kind: string }[]; rows: number; checks: Check[]; suggested: Check[]; files?: string; filename?: string; astray?: Astray[] }
+/** Checks for a sheet that the file does not have any more, or that do not say which of its sheets they are for. */
+interface Astray { id: string; files: string; part: string; checks: Check[] }
 /** As it is typed. Numbers and lists stay text until they are sent. */
 interface Draft { id: number; kind: Check["kind"]; column: string; columns: string[]; text: string; most: string; allow: string; then: Then }
 
@@ -47,9 +49,10 @@ export function ChecksBadge({ of }: { of: ChecksOf | null }) {
   return <div>{of.broken > 0 ? <Badge tone="warn">{of.broken} of {of.count} {of.count === 1 ? "check" : "checks"} broken</Badge> : <span className="xs muted">{of.count} {of.count === 1 ? "check" : "checks"}{of.checked_at && ", all fine"}</span>}</div>;
 }
 
-export function ChecksEditor({ ws, source, onClose, onSaved }: { ws: string; source: { id: string; name: string }; onClose: () => void; onSaved: () => void }) {
-  const base = `/workspaces/${ws}/sources/${source.id}/checks`;
-  const state = useApi<Known>(base, [ws, source.id]);
+/** ``of`` says what has the checks: a source or combined table, or the table of an uploaded file. */
+export function ChecksEditor({ ws, source, of = "sources", onClose, onSaved }: { ws: string; source: { id: string; name: string }; of?: "sources" | "datasets"; onClose: () => void; onSaved: () => void }) {
+  const base = `/workspaces/${ws}/${of}/${source.id}/checks`;
+  const state = useApi<Known>(base, [ws, of, source.id]);
   return (
     <Async state={state}>{(d) => <Editor base={base} name={source.name} known={d} onClose={onClose} onSaved={onSaved} />}</Async>
   );
@@ -59,12 +62,18 @@ function Editor({ base, name, known, onClose, onSaved }: { base: string; name: s
   const [drafts, setDrafts] = useState<Draft[]>(known.checks.map(draft));
   const [next, setNext] = useState(known.checks.length);
   const [results, setResults] = useState<Result[] | null>(null);
+  const [files, setFiles] = useState(known.files ?? "");
+  const [drop, setDrop] = useState<string[]>([]);
   const { run, busy } = useAction();
   const change = (list: Draft[]) => { setDrafts(list); setResults(null); };
   const set = (id: number, c: Partial<Draft>) => change(drafts.map((d) => (d.id === id ? { ...d, ...c } : d)));
   const add = (d: Omit<Draft, "id">) => { change([...drafts, { ...d, id: next }]); setNext(next + 1); };
-  const body = () => ({ checks: drafts.map(check) });
-  const fits = drafts.every(ready);
+  const body = () => ({ checks: drafts.map(check), ...(known.files !== undefined && { files: files.trim(), drop }) });
+  const move = (a: Astray) => {
+    change([...drafts, ...a.checks.map((c, i) => draft(c, next + i))].slice(0, 20));
+    setNext(next + a.checks.length); setFiles(a.files); setDrop([...drop, a.id]);
+  };
+  const fits = drafts.every(ready) && (known.files === undefined || !!files.trim());
   const offered = known.suggested.filter((s) => !drafts.some((d) => same(check(d), s)));
   return (
     <Modal title={`Checks on ${name}`} wide onClose={onClose} footer={<>
@@ -74,6 +83,14 @@ function Editor({ base, name, known, onClose, onSaved }: { base: string; name: s
     </>}>
       <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0, display: "contents" }}>
         <p className="small muted">New rows are checked before they replace the {num(known.rows)} there are now. If a check that stops is broken, the earlier rows stay in use and the owners get a note.</p>
+        {known.files !== undefined && <><Field label="For files named"><input className="input mono" value={files} onChange={(e) => setFiles(e.target.value)} /></Field>
+          <p className="xs muted">The next version of a file has the same name. If the name changes each month, write * for the part that does, as in invoices*.csv.</p></>}
+        {(known.astray ?? []).filter((a) => !drop.includes(a.id)).map((a) => (
+          <div className="reading-step" key={a.id} data-testid="astray">
+            <p className="small"><TriangleAlert size={13} /> There are checks for the table <strong>{a.part}</strong>, which is not in this file any more. They can hold new versions until you move or remove them: {a.checks.map((c) => c.kind === "recent" || c.kind === "count" ? KINDS.find(([k]) => k === c.kind)![1].toLowerCase() : words(c)).join(", ")}.</p>
+            <div className="row wrap"><button className="btn sm" disabled={drafts.length + a.checks.length > 20} onClick={() => move(a)}>Use them for this table</button><button className="btn sm" onClick={() => setDrop([...drop, a.id])}>Remove them</button></div>
+          </div>
+        ))}
         {drafts.map((d, i) => {
           const got = results?.[i];
           const names = known.columns.filter((c) => d.kind !== "recent" || c.kind === "date").map((c) => c.name);

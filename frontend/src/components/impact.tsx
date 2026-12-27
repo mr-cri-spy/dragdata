@@ -62,7 +62,7 @@ function Changes({ d }: { d: FileImpact }) {
 
 // ------------------------------------------------------------------ before a file is uploaded
 interface UploadImpact {
-  measured: boolean; note: string | null; filename: string; warnings: string[]; combined: string[];
+  held?: string; measured: boolean; note: string | null; filename: string; warnings: string[]; combined: string[];
   replaces: { filename: string; created_at: string } | null;
   tables: { name: string; type: string | null; rows: number; columns_added: string[]; columns_missing: string[] }[];
   objects?: { type: string; new: number; changed: number; removed: number; unchanged: number }[];
@@ -88,6 +88,7 @@ export function PreviewUpload({ file, onClose, onUpload }: { file: File; onClose
       {error && <p className="small" role="alert" style={{ color: "var(--bad)" }}>{error}</p>}
       {!d && !error && <p className="small muted" role="status">Trying the file out. Nothing is stored.</p>}
       {d && <div className="stack" data-testid="preview">
+        {d.held && <p className="note-box small" role="alert"><strong>A check would hold this file:</strong> {d.held}. What follows happens only if an owner loads it anyway.</p>}
         {d.replaces ? <p className="small">It replaces the version from {stamp(d.replaces.created_at)}. What only that version says goes away.</p>
           : d.tables.length > 0 && <p className="small">No file here has this name, so it adds to what is there.</p>}
         {d.tables.map((t) => (t.columns_missing.length > 0 || t.columns_added.length > 0) && (

@@ -145,6 +145,9 @@ def _only_an_owner(conn: Connection, ws: str, qid: str, owner: bool) -> None:
     if not owner and any(qid == k.get("query") for d in conn.execute(sa.select(a.definition).where(
             a.workspace_id == ws, a.status == "active")).scalars() for k in d.get("lookups", ())):
         raise ActionError("An action uses this query, so only an owner can change or delete it", 403)
+    from .proposals import reviewed  # it builds on this module
+    if not owner and reviewed(conn, ws) and Q.M.asking(conn, ws, qid):
+        raise ActionError("A metric or rule uses this query, and an owner approves changes to those here, so only an owner can change it", 403)
 
 
 def save(conn: Connection, ws: str, body: Saved, view: View, user: dict, owner: bool = False) -> str:
@@ -186,6 +189,8 @@ def delete(conn: Connection, ws: str, qid: str, view: View, owner: bool = False)
     if gone is None:
         raise ActionError("It is not there any more", 404)
     _only_an_owner(conn, ws, qid, owner)
+    if users := Q.M.asking(conn, ws, qid):
+        raise ActionError(f"{users[0]} uses this query. Change or delete that one first", 409)
     conn.execute(S.delete().where(S.c.workspace_id == ws, S.c.id == qid))
     return gone["name"]
 

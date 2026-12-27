@@ -456,6 +456,9 @@ def _say(v: Any, names: dict[str, str]) -> str:
         return ("; " if any(isinstance(x, dict) for x in v) else ", ").join(_say(x, names) for x in v)
     if isinstance(v, dict):
         if "op" in v:
+            if v.get("query"):
+                given = ", ".join(f"{k}: {_say(x, names)}" for k, x in (v.get("inputs") or {}).items())
+                return f"{'is' if v['op'] == 'in' else 'is not'} listed by the saved query {names.get(v['query'], 'that is gone')}" + (f" with {given}" if given else "")
             about = v.get("property") or f"links by {names.get(v.get('link_type_id') or '', 'a link')}"
             days = v.get("days_from_today")
             value = f"{abs(days)} days {'ago' if days < 0 else 'from today'}" if days is not None else _say(v.get("value"), names)
@@ -470,6 +473,7 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
     """A title for the task, and each part that differs: what it is called, how it is and how it would be."""
     types, links = G._type_map(conn, ws), G._link_type_map(conn, ws)
     names = {k: x["name"] for k, x in (types | links).items()} | {i["id"]: i["name"] for i in I.list_interfaces(conn, ws)}
+    names |= {r.id: r.name for r in conn.execute(sa.select(T.saved_queries.c.id, T.saved_queries.c.name).where(T.saved_queries.c.workspace_id == ws))}
     of = f" of {names[at]}" if at in types and op != "update_type" else ""
     what = OPS[op].what.format(kind=getattr(body, "kind", None) or (was or {}).get("kind", "metric"))
     if op == "rename_property":

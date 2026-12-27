@@ -97,7 +97,7 @@ export function Async<T>({ state, children, rows }: { state: Loaded<T>; children
 const STATE_TONE: Record<string, string> = {
   COMPLETED: "ok", approved: "ok", auto_approved: "ok", active: "ok", supported: "ok",
   FAILED: "bad", REJECTED: "bad", rejected: "bad", CANCELLED: "", DELETED: "",
-  NEEDS_REVIEW: "warn", PARTIALLY_COMPLETED: "warn", proposed: "warn", open: "warn", optional: "",
+  NEEDS_REVIEW: "warn", PARTIALLY_COMPLETED: "warn", HELD: "warn", proposed: "warn", open: "warn", optional: "",
   DUPLICATE: "", SUPERSEDED: "",
 };
 const ACTIVE = new Set(["CREATED", "UPLOADING", "UPLOADED", "STORED", "QUEUED", "EXTRACTING", "PROFILING", "SCHEMA_DISCOVERY", "MAPPING", "ENTITY_RESOLUTION", "GRAPH_UPDATING", "VALIDATING"]);
@@ -264,7 +264,7 @@ const SHORT: Record<string, string> = {
 
 /** `reached` is the furthest pipeline stage seen for the file, `state` its current state. */
 export function PipelineRail({ state, reached, labels = true }: { state: string; reached: string | null; labels?: boolean }) {
-  const terminalBad = state === "FAILED" || state === "CANCELLED";
+  const terminalBad = state === "FAILED" || state === "CANCELLED" || state === "HELD";
   const review = state === "NEEDS_REVIEW" || state === "PARTIALLY_COMPLETED";
   const doneAll = state === "COMPLETED" || review;
   let idx = reached ? STAGES.indexOf(reached) : -1;

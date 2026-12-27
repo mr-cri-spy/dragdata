@@ -22,6 +22,7 @@ from . import actions as AX
 from . import dashboards as DB
 from . import db as T
 from . import explorations as X
+from . import file_checks as FC
 from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
@@ -75,8 +76,9 @@ def _joined(reads: list[dict]) -> list[dict]:
     return [{"property": p, "how": ", ".join(h)} for p, h in out.items()]
 
 
-def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] | None = None) -> Iterator[dict]:
-    """``every`` is what ``formulas.listed`` gives, for a caller that asks about many types. It does not get the saved queries."""
+def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] | None = None,
+          queries: list[dict] | None = None) -> Iterator[dict]:
+    """``every`` is what ``formulas.listed`` gives and ``queries`` what ``saved_sql.uses`` gives, for a caller that asks about many types."""
     names: dict[str, dict[str, str] | None] = {type_id: None}  # what a definition may be about -> its names for our properties
     shapes = I.list_interfaces(conn, ws)
     for i in shapes:
@@ -86,7 +88,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
                 yield {"kind": "interface", "name": i["name"], "title": i["name"],
                        "reads": [{"property": own, "how": f"as {shared}"} for shared, own in x["properties"].items()]}
 
-    queries = SQ.uses(conn, ws) if every is None else []
+    queries = SQ.uses(conn, ws) if queries is None else queries
     every = F.listed(conn, ws) if every is None else every
     formulas = every.get(type_id, [])
     behind = {f["name"]: f["reads"] for f in formulas}
@@ -119,6 +121,13 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
     titles: dict[str, str] = {}
     saved = {r.name: M.MeasureDefinition.model_validate(r.definition) for r in rows}
 
+    def _asked(ids: set[str | None]) -> list[dict]:
+        """What the saved queries with these ids read of this type."""
+        asked = [x for kept in queries if kept["id"] in ids for x in kept["reads"]]
+        return [r for about, p in asked if about not in links
+                for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])] + [
+            {"property": None, "how": f"joins over {links[about]['name']} with a saved query"} for about, _ in asked if about in links]
+
     def of(d: M.MeasureDefinition) -> list[dict]:
         pairs: list[tuple[str | None, str]] = []
         if d.property:
@@ -130,6 +139,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
             pairs.append((d.group_by, "groups by it"))
         pairs += [(c.property, "a condition") for c in d.conditions if c.property]
         got = reads(d.object_type_id, pairs or [(None, "counts these objects")])
+        got += _asked({c.query for c in d.conditions if c.query})
         if d.object_type_id not in names and _counts(shapes, d) & links.keys():
             got += [{"property": None, "how": "a condition on links"}]
         return got
@@ -167,9 +177,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs += [(c["property"], "a check") for c in ad["checks"] if c.get("property")]
         pairs += [(i["property"], "looks something up with it") for k in ad.get("lookups", ()) for i in k["inputs"] if i.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
-        asked = {k.get("query") for k in ad.get("lookups", ())}
-        got += [r for kept in queries if kept["id"] in asked for about, p in kept["reads"] if about not in links
-                for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])]
+        got += _asked({k.get("query") for k in ad.get("lookups", ())})
         inputs = {p["name"]: p.get("object_type_id") for p in ad["parameters"]}
         got += [r for k in ad.get("lookups", ()) if k.get("chosen") for r in reads(inputs[k["chosen"]], [(k["property"], "reads it from a chosen record")])]
         if any(p.get("object_type_id") in names for p in ad["parameters"]):
@@ -315,6 +323,12 @@ def with_file(engine: Engine, ws: str, name: str, data: bytes, user_id: str, max
     extraction = extract(fmt, data, name, max_rows)
     out |= {"replaces": {"filename": replaced.filename, "created_at": replaced.created_at} if replaced else None,
             "warnings": [*extraction.warnings, *([extraction.needs_review] if extraction.needs_review else [])]}
+    with engine.connect() as conn:
+        judged = FC.judge(conn, ws, name, extraction)
+    if stops := FC.told(judged, "stop"):
+        out["held"] = stops
+    if warns := FC.told(judged, "warn"):
+        out["warnings"].append(f"A check found something: {warns}")
     columns = sum(len(t.columns) for t in extraction.tables)
     if columns > MAX_COLUMNS:  # each one is profiled, even in a file with no rows
         return {**out, "note": f"This file has {columns:,} columns, too many to try out here"}
@@ -381,7 +395,7 @@ def _links(conn: Connection, ws: str) -> set[str]:
 
 
 def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str]:
-    """Metrics and rules that read one of these types, directly, through an interface, a link or another metric."""
+    """Metrics and rules that read one of these types, directly, through an interface, a link, a saved query or another metric."""
     interfaces = I.list_interfaces(conn, ws)
     shapes = {i["id"]: {x["object_type_id"] for x in i["implementations"]} for i in interfaces}
     links = {k for k, lt in G._link_type_map(conn, ws).items() if type_ids & {lt["source_type_id"], lt["target_type_id"]}}
@@ -392,6 +406,10 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
               or _counts(interfaces, d) & links}
     reaching = F.reaching(conn, ws)
     direct |= {d.name for d in rows if any(reaching.get((d.object_type_id, p), set()) & type_ids for p in d.properties())}
+    if any(c.query for d in rows for c in d.conditions):
+        asked = {q["id"] for q in SQ.uses(conn, ws) if any(
+            about in links or shapes.get(about, {about}) & type_ids or reaching.get((about, p), set()) & type_ids for about, p in q["reads"])}
+        direct |= {d.name for d in rows if any(c.query in asked for c in d.conditions)}
     saved = {d.name: d for d in rows}
     return [d.name for d in rows if d.name in direct or any(p.name in direct for p in M.parts_of(d, saved))]
 

@@ -16,6 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
+from . import by_query
 from . import db as T
 from . import measures as M
 from .interfaces import Target
@@ -84,16 +85,17 @@ def still_matches(conn: Connection, ws: str, payload: dict, object_id: str) -> b
     except AX.ActionError:
         return True
     known, view = payload.get("reads") or [], View.load(conn, ws)
-    if any([tid, p] not in known and view.hides(tid, p) for tid, p in _reads(d, about)):  # a formula was edited since
+    if any([tid, p] not in known and view.hides(tid, p) for tid, p in _reads(conn, ws, d, about)):  # a formula was edited since
         raise AX.ActionError(f"The rule was changed since it asked for this. {UNSEEN}", 409)
     return any(True for _ in M._matching(conn, ws, d, about, Counter(), object_id))
 
 
-def _reads(d: M.MeasureDefinition, about: Target) -> list[list[str]]:
+def _reads(conn: Connection, ws: str, d: M.MeasureDefinition, about: Target) -> list[list[str]]:
     """The properties a match gives something away about, under each type's own names."""
     names = {b for c in d.conditions if c.property for b in about.behind(c.property)}
     pairs = {(tid, p if m is None else m.get(p)) for tid, m in about.maps.items() for p in names}
     pairs |= {x for c in d.conditions if c.property for x in about.linked_behind(c.property)}
+    pairs |= {x for c in d.conditions if c.query for x in by_query.behind(conn, ws, c)}
     return sorted([tid, p] for tid, p in pairs if p)
 
 
@@ -221,7 +223,7 @@ def _check(engine: Engine, a, lease: _Lease) -> dict:
             H.join(T.action_runs, T.action_runs.c.id == H.c.run_id)).where(
             H.c.automation_id == a["id"], T.action_runs.c.status == "waiting")).scalar_one()
         view = View.load(conn, ws)
-        origin = {"rule_id": a["measure_id"], "reads": _reads(d, about)}
+        origin = {"rule_id": a["measure_id"], "reads": _reads(conn, ws, d, about)}
 
     def tried(oid: str) -> str:  # a refused object is worth another try only once it or the action has changed
         return f"{found[oid]}:{action.version}"

@@ -31,7 +31,7 @@ export function Bell({ ws }: { ws: string }) {
       {open && (
         <div className="panel bell-list" role="region" aria-label="Notifications">
           <div className="panel-head"><h2>Notifications</h2>{data.unread > 0 && <button className="btn sm" onClick={() => read(null)}>Mark all as read</button>}</div>
-          {data.items.length === 0 ? <p className="small muted panel-body">Nothing yet. Requests to approve, decisions on yours, notes from actions and pulls that need a look show up here.</p> : data.items.map((n) => (
+          {data.items.length === 0 ? <p className="small muted panel-body">Nothing yet. Requests to approve, decisions on yours, notes from actions and files or pulls that need a look show up here.</p> : data.items.map((n) => (
             <Link key={n.id} className={`bell-item ${n.read ? "" : "unread"}`} to={n.place ? `/w/${ws}/${n.place}` : n.waits || !n.object_id ? `/w/${ws}/reviews` : `/w/${ws}/objects/${n.object_id}`} onClick={() => { if (!n.read) read([n.id]); setOpen(false); }}>
               <span style={{ fontWeight: n.read ? 400 : 600 }}>{n.title}{n.waits ? n.count > 1 && ` (${n.count} wait)` : n.count > 1 && ` (${n.count} times)`}</span>
               <span className="small">{n.text}</span>

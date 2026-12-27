@@ -30,11 +30,32 @@ a [formula](DATAGRAM_FORMULAS.md), which is read by a small parser and never run
 | `percent` | show a divided metric as a percentage | not allowed |
 | `severity` | not used | `low`, `medium` or `high` |
 
-A condition compares a property, or the number of active links of one type. On an interface,
+A condition compares a property, or the number of active links of one type, or asks whether
+[a saved query lists the object](#objects-that-a-saved-query-lists). On an interface,
 `link_type_id` holds the name of a [shared link](DATAGRAM_INTERFACES.md#links-that-the-types-share). Its `value` can be
 replaced by `days_from_today`, so `{"property": "dueDate", "op": "lt", "days_from_today": 0}` means
 "due before today". Dates use the UTC day. The operators are the same as for
 [actions](DATAGRAM_ACTIONS.md).
+
+## Objects that a saved query lists
+
+Some lists cannot be said with conditions on one object, such as "customers whose largest open invoice is most of what they
+were billed". Save a [query](DATAGRAM_SQL.md#inputs-and-saved-queries) that lists those objects by their `_id`, and choose it
+as a condition: `{"query": "sq_…", "op": "in", "inputs": {"share": 0.5}}`. `not_in` takes the objects that it does not list.
+It goes together with other conditions, and the rule can ask for an [action](DATAGRAM_AUTOMATIONS.md) like any other. This is
+close to an object set function in Foundry, with SQL for the function.
+
+- The query has to give one column with the `_id` of objects. One that gives anything else is refused, since "not on the
+  list" would then be true for everything.
+- It is always read as a viewer who holds no security label. So everyone gets the same result, and a query that uses
+  something hidden from some members makes the rule say so instead of showing a number.
+- It answers only for today. The metric or rule, and every metric that uses it, has no past to show.
+- A query cannot be deleted while a metric or rule uses it. Where an owner approves
+  [changes to definitions](DATAGRAM_REVIEWED_CHANGES.md), only an owner can change such a query.
+- It has 5 seconds to read the objects and 5 to run, each time the number is shown.
+- A limited member cannot be given it, and an Explore page cannot filter by it.
+
+**Before going back to an older DataGram,** delete metrics and rules that use a saved query. It cannot read them.
 
 ## Multiplying on each object
 

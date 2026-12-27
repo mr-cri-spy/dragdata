@@ -8,12 +8,13 @@ import { show } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { AutomationsPanel } from "../components/automations";
 import { DraftButton } from "../components/drafts";
+import { InputFields, isOpen, typed, type Inputs, type SavedQuery, type Scalar } from "../components/savedsql";
 import { Trend, dayName } from "../components/trend";
 import type { Interface } from "../components/interfaces";
 import { exploreLink } from "./Explore";
 import type { ObjectType } from "./Ontology";
 
-export interface Condition { property?: string | null; link_type_id?: string | null; op: string; value?: unknown; days_from_today?: number | null }
+export interface Condition { property?: string | null; link_type_id?: string | null; query?: string; inputs?: Record<string, Scalar>; op: string; value?: unknown; days_from_today?: number | null }
 interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; times?: string | null; group_by?: string | null; plus?: string[]; minus?: string[]; over?: string | null; percent?: boolean; severity: "low" | "medium" | "high" }
 interface Part { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }
 export interface Result { divided?: number | string | null; over?: Part; own?: number | string | null; parts?: (Part & { role: "plus" | "minus" })[]; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
@@ -67,7 +68,7 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
             <div className="row wrap"><h3>{day ? `As known at the end of ${dayName(day)}` : "Now"}: {amount(m.result.value, m.percent)}</h3>{day && <button className="btn sm" onClick={() => setDay(null)}>Back to now</button>}</div>
             <Parts r={m.result} />
             {m.times && <p className="small muted">Each value is {m.property} × {m.times} of one object.</p>}
-            <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}{!day && (about.kind === "rule" || about.aggregate === "count") && <> <Link to={exploreLink(ws, { steps: [{ object_type_id: about.object_type_id, conditions: about.conditions }] })}>Explore them</Link></>}</p>
+            <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}{!day && (about.kind === "rule" || about.aggregate === "count") && !about.conditions.some((c) => c.query) && <> <Link to={exploreLink(ws, { steps: [{ object_type_id: about.object_type_id, conditions: about.conditions }] })}>Explore them</Link></>}</p>
             <div style={{ maxHeight: 320, overflow: "auto" }}><table className="data"><tbody>
               {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num">{number(o.value)}</td>}</tr>)}
             </tbody></table></div>
@@ -80,7 +81,9 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
 
 export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"]];
 const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["count_distinct", "Different values of"]];
-interface Row { subject: string; op: string; value: string; today: boolean }
+/** `inputs`: what is filled in for a saved query. One that is left empty keeps the value that the query starts with. */
+interface Row { subject: string; op: string; value: string; today: boolean; inputs?: Inputs }
+const QUERY = "query:";
 
 type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[]; links?: { name: string }[] };
 
@@ -88,6 +91,9 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
   const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", property: "", times: "", groupBy: "", over: "", percent: true, severity: "medium" });
   const [rows, setRows] = useState<Row[]>([]);
   const [terms, setTerms] = useState<{ role: "plus" | "minus"; name: string }[]>([]);
+  const saved = useApi<{ items: SavedQuery[] }>(`/workspaces/${ws}/sql/saved`, [ws]);
+  const queries = (saved.data?.items ?? []).filter((q) => !q.problem);
+  const queryOf = (r: Row) => queries.find((q) => QUERY + q.id === r.subject);
   const { run, busy } = useAction();
   const type = types.find((t) => t.id === f.typeId);
   const props = type?.properties ?? [];
@@ -100,11 +106,15 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
   const multiplies = ["sum", "avg", "min", "max"].includes(f.aggregate);
   const bases = metrics.filter((m) => !m.over && !m.problem && (!f.groupBy || m.object_type_id === f.typeId));
   const name = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 60);
-  const ready = name.length >= 2 && f.title.length >= 3 && f.typeId && (isRule ? filled.length > 0 : f.aggregate === "count" || f.property);
+  const open = filled.some((r) => queryOf(r)?.inputs.some((i) => (r.inputs?.[i.name]?.value ? isOpen(r.inputs[i.name]) : i.default === null)));
+  const ready = !open && name.length >= 2 && f.title.length >= 3 && f.typeId && (isRule ? filled.length > 0 : f.aggregate === "count" || f.property);
   const save = () => run(() => put(`/workspaces/${ws}/measures`, {
     kind: f.kind, name, title: f.title, object_type_id: f.typeId, severity: f.severity,
     ...(isRule ? {} : { aggregate: f.aggregate, property: f.aggregate === "count" ? null : f.property, times: multiplies ? f.times || null : null, group_by: f.groupBy || null, plus: terms.filter((t) => t.name && t.role === "plus").map((t) => t.name), minus: terms.filter((t) => t.name && t.role === "minus").map((t) => t.name), over: f.over || null, percent: !!f.over && f.percent }),
-    conditions: filled.map((r) => ({
+    conditions: filled.map((r) => r.subject.startsWith(QUERY) ? {
+      query: r.subject.slice(QUERY.length), op: r.op,
+      inputs: Object.fromEntries(Object.entries(r.inputs ?? {}).filter(([, v]) => !isOpen(v)).map(([n, v]) => [n, typed(v)])),
+    } : ({
       ...(r.subject.startsWith("link:") ? { link_type_id: r.subject.slice(5) } : { property: r.subject }), op: r.op,
       ...(r.op.startsWith("is_") ? {} : r.today ? { days_from_today: Number(r.value) || 0 } : { value: r.value }),
     })),
@@ -138,19 +148,25 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
       <div className="field stack tight"><span>{isRule ? "When all of these are true" : "Only include objects where (optional)"}</span>
         {rows.map((r, i) => (
           <div key={i} className="row wrap">
-            <select className="input" style={{ width: 170 }} aria-label="Condition on" value={r.subject} onChange={(e) => change(i, { subject: e.target.value, ...(e.target.value.startsWith("link:") ? { op: "is_empty", today: false } : {}) })}>
+            <select className="input" style={{ width: 170 }} aria-label="Condition on" value={r.subject} onChange={(e) => {
+              const to = e.target.value, asks = queries.find((q) => QUERY + q.id === to)?.inputs ?? [];
+              change(i, { subject: to, inputs: Object.fromEntries(asks.map((x) => [x.name, { type: x.type, value: "" }])), ...(to.startsWith(QUERY) ? { op: "in", today: false } : to.startsWith("link:") ? { op: "is_empty", today: false } : r.subject.startsWith(QUERY) ? { op: "eq" } : {}) });
+            }}>
               <option value="">Choose…</option>
               <optgroup label="Property">{props.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</optgroup>
               {touching.length > 0 && <optgroup label="Number of links">{touching.map((l) => <option key={l.id} value={`link:${l.id}`}>{l.label}</option>)}</optgroup>}
+              {queries.length > 0 && <optgroup label="Listed by a saved query">{queries.map((q) => <option key={q.id} value={QUERY + q.id}>{q.name}</option>)}</optgroup>}
             </select>
-            <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => change(i, { op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{r.subject.startsWith("link:") && v === "is_empty" ? "is none" : r.subject.startsWith("link:") && v === "is_set" ? "is one or more" : l}</option>)}</select>
-            {!r.op.startsWith("is_") && <>
+            <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => change(i, { op: e.target.value })}>{r.subject.startsWith(QUERY) ? <><option value="in">lists it</option><option value="not_in">does not list it</option></> : OPS.map(([v, l]) => <option key={v} value={v}>{r.subject.startsWith("link:") && v === "is_empty" ? "is none" : r.subject.startsWith("link:") && v === "is_set" ? "is one or more" : l}</option>)}</select>
+            {!r.op.startsWith("is_") && !r.subject.startsWith(QUERY) && <>
               <input className="input" style={{ width: 90 }} aria-label={r.today ? "Days from today" : "Value"} inputMode={r.today ? "numeric" : undefined} value={r.value} onChange={(e) => change(i, { value: e.target.value })} />
               {!r.subject.startsWith("link:") && <label className="check xs"><input type="checkbox" checked={r.today} onChange={(e) => change(i, { today: e.target.checked, value: e.target.checked ? "0" : "" })} /> days from today</label>}
             </>}
             <button type="button" className="btn sm ghost icon" aria-label="Remove this condition" onClick={() => setRows(rows.filter((_, j) => j !== i))}><Trash2 size={13} /></button>
+            {!!queryOf(r)?.inputs.length && <InputFields names={queryOf(r)!.inputs.map((x) => x.name)} inputs={r.inputs ?? {}} saved={queryOf(r)!.inputs} onChange={(inputs) => change(i, { inputs })} />}
           </div>
         ))}
+        {rows.some((r) => r.subject.startsWith(QUERY)) && <span className="small muted">The query has to list objects by their _id. It answers only for today, so there is no past to show.</span>}
         <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setRows([...rows, { subject: "", op: "eq", value: "", today: false }])}><Plus size={13} /> Add a condition</button>
       </div>
     </Modal>

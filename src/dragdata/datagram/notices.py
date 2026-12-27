@@ -7,6 +7,7 @@ Nothing is sent by email. That needs a mail service, and a webhook can already t
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 LISTED = 50
 LONGEST = 1_000
 WAITS = "waiting:"  # how the subject of a note about requests to approve starts
+FILES = "file:"  # and of one about an uploaded file
 SLOT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 ALWAYS = {"record", "by"}  # what a message can name besides the inputs and lookups of its action
 N = T.notices
@@ -111,6 +113,19 @@ def pulled(conn: Connection, ws: str, source_id: str, name: str, status: str, me
          message + (". The earlier data is still in use." if status == "held" else ""), None, None, source_id)
 
 
+def _file_key(filename: str) -> str:
+    """One subject for each name. A long one is told from others like it by its hash."""
+    key = FILES + filename
+    return key if len(key) <= 200 else FILES + hashlib.sha256(filename.encode()).hexdigest()
+
+
+def file_checked(conn: Connection, ws: str, file: Any, message: str, held: bool) -> None:
+    """Tell the owners, and the person who uploaded it, what the checks say of a file."""
+    to = {uid for uid, (_, role) in _members(conn, ws).items() if role == "owner" or uid == file.uploaded_by and role == "editor"}
+    _add(conn, ws, to, _file_key(file.filename), f"{file.filename} was held" if held else f"{file.filename}: a check found something",
+         f"{message}.", None, None)
+
+
 def listed(conn: Connection, ws: str, view: View, user_id: str) -> dict:
     """The latest notes of one member that they may see, and how many of those are unread.
 
@@ -125,14 +140,16 @@ def listed(conn: Connection, ws: str, view: View, user_id: str) -> dict:
         r.workspace_id == ws, r.status == "waiting").group_by(r.action_name))}
     # Only owners see sources, so a note about one is gone for a person who is no longer an owner.
     s = T.data_sources.c
-    owner = _members(conn, ws).get(user_id, ("", ""))[1] == "owner"
+    role = _members(conn, ws).get(user_id, ("", ""))[1]
+    owner = role == "owner"
     places = {x.id: "datasets" if x.config["kind"] == "tables" else "integrations" for x in conn.execute(
         sa.select(s.id, s.config).where(s.workspace_id == ws))} if owner and any(n["source_id"] for n in rows) else {}
     items = []
     for n in rows:
-        if n["source_id"] in places:
+        about_file = n["about"].startswith(FILES) and role in ("owner", "editor")
+        if about_file or n["source_id"] in places:
             items.append({**{k: n[k] for k in ("id", "title", "text", "object_id", "created_at", "count")}, "read": n["read_at"] is not None,
-                          "waits": False, "status": "", "place": places[n["source_id"]]})
+                          "waits": False, "status": "", "place": "uploads" if about_file else places[n["source_id"]]})
             continue
         waits = n["about"].startswith(WAITS)
         if n["run_id"] in runs and (not waits or n["about"] in left):

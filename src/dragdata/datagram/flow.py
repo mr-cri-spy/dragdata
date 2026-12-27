@@ -79,7 +79,7 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
         x = members[-1]
         title = x.filename if len(members) == 1 else f"{len(members)} files such as {x.filename}"
         g.node(x.id, "file", title, at=x.created_at, rows=sum(rows.get(y.id) or 0 for y in members),
-               problem="Needs a look" if any(y.status in ("NEEDS_REVIEW", "FAILED") for y in members) else None, link=f"file:{x.id}")
+               problem="Needs a look" if any(y.status in ("NEEDS_REVIEW", "FAILED", "HELD") for y in members) else None, link=f"file:{x.id}")
         for y in members:
             at[y.filename].append(x.id)
         for tid in {t for y in members for t in fills[y.id]}:
@@ -135,9 +135,9 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
             if tile.measure in saved:
                 g.edge(saved[tile.measure][0], b.id, "is shown on it")
     shapes = {i["id"]: {x["object_type_id"] for x in i["implementations"]} for i in impact.I.list_interfaces(conn, ws)}
-    formulas = impact.F.listed(conn, ws)
+    formulas, queries = impact.F.listed(conn, ws), impact.SQ.uses(conn, ws)
     for tid in types:
-        for u in impact._uses(conn, ws, tid, formulas):
+        for u in impact._uses(conn, ws, tid, formulas, queries):
             if not u["reads"]:
                 continue
             how = ", ".join(dict.fromkeys(x["how"] for x in u["reads"]))[:200]

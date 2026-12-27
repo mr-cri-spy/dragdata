@@ -4,7 +4,7 @@ import { useApi } from "./ui";
 
 interface Point { on: string; value: number | string | null; objects_used: number; warning: string | null }
 const NOTE_DAY = /\d{4}-\d\d-\d\d/;
-interface History { points: Point[]; note: string | null; first_day: string | null }
+interface History { points: Point[]; note: string | null; today_only?: boolean; first_day: string | null }
 
 const plain = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : show(v));
 export const dayName = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
@@ -21,7 +21,7 @@ export function Trend({ ws, name, title, days, fresh, percent, onPick }: { ws: s
   const nums = pts.map((p) => (p.value === null || p.value === "" || !Number.isFinite(Number(p.value)) ? null : Number(p.value)));
   const known = nums.filter((n): n is number => n !== null);
   if (known.length === 0) return null;
-  if (pts.length < 2) return <p className="xs muted">The trend starts tomorrow. {note}.</p>;
+  if (pts.length < 2) return <p className="xs muted">{!data.today_only && "The trend starts tomorrow. "}{note}.</p>;
   const low = Math.min(...known), high = Math.max(...known), last = pts.length - 1;
   const t0 = Date.parse(pts[0].on), span = Date.parse(pts[last].on) - t0;
   const x = (i: number) => ((Date.parse(pts[i].on) - t0) / span) * 100;
