@@ -23,7 +23,7 @@ function Define({ ws, rules, actions, interfaces, onDone, onClose }: { ws: strin
   const members = interfaces.find((i) => i.id === about)?.implementations.map((t) => t.object_type_id);
   const fits = actions.filter((a) => !a.lookups?.length && !varies(a) && a.applies_to.some((t) => t === about || members?.includes(t)));
   const action = fits.find((a) => a.name === actionName);
-  const form = useForm(ws, action, undefined, values);
+  const form = useForm(ws, action, undefined, values, true);
   const body = { rule: ruleName, action: actionName, parameters: form.sent };
   const ready = action && form.ready && form.missing.length === 0;
   const reset = () => { setValues({}); setSeen(null); };

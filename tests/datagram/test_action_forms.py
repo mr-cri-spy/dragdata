@@ -290,3 +290,82 @@ def test_an_action_that_starts_from_nothing_has_a_form(w):
     assert _form(w, None, paid=True)["asked"] == ["number", "paid", "paid_on"]
     body["parameters"][0] = {"name": "number", "start": {"property": "status"}}
     assert "nothing" in str(_save(w, 422, **body)["detail"])
+
+
+def _bill(w):
+    """The interface Bill over invoices, with ``state`` for their status. Customers are not covered."""
+    return w.call("PUT", "ontology/interfaces", {"name": "Bill", "properties": [{"name": "state"}, {"name": "size", "type": "decimal"}],
+                                                 "implementations": [{"object_type_id": w.inv, "properties": {"state": "status", "size": "amount"}}]})["id"]
+
+
+OPEN_BILL = {**OPEN, "property": "state"}
+
+
+def _asks_bill(w, bill, **over):
+    a = _asks_invoice(w, OPEN_BILL, **over)
+    a["parameters"][1]["object_type_id"] = bill
+    return a
+
+
+def test_what_is_hidden_on_an_interface_closes_only_what_uses_it(w):
+    editor = w.member("ed@example.com", "editor")
+    _save(w, **_asks_bill(w, _bill(w)))
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "amount", "visible_to": "owner"})  # not what decides
+    assert [x["key"].upper() for x in _choices(w, client=editor)["items"]] == ["I1", "I3"]
+    assert w.get("action-types", editor)["items"]
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "status", "visible_to": "owner"})
+    _choices(w, 403, editor)
+    assert w.get("action-types", editor)["items"] == []
+
+
+@pytest.mark.parametrize("approval", [False, True])
+def test_a_run_that_chose_by_a_property_hidden_later_is_hidden_too(w, approval):
+    """That the record could be chosen says what the property held then."""
+    editor = w.member("ed@example.com", "editor")
+    _save(w, **_asks_bill(w, _bill(w), requires_approval=approval))
+    _run(w, invoice=w.ids["I1"])
+    seen = lambda: [r for r in w.get("action-runs", editor)["items"] if r["action_name"] == "move"]  # noqa: E731
+    asked = lambda: [r for r in w.get("reviews", editor)["items"] if r["kind"] == "action_run"]  # noqa: E731
+    assert len(seen()) == 1 and len(asked()) == approval
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "status", "visible_to": "owner"})
+    assert seen() == [] and asked() == []
+
+
+def test_an_interface_keeps_what_a_choice_on_itself_uses(w):
+    bill = _bill(w)
+    _save(w, **{**_asks_bill(w, bill), "object_type_id": bill, "edits": [{"op": "set_property", "property": "size", "parameter": "least"}],
+                "lookups": [{"name": "its_size", "chosen": "invoice", "property": "size"}],
+                "checks": [{"lookup": "its_size", "op": "gt", "value": 0, "message": "Empty"}]})
+    r = w.call("PUT", "ontology/interfaces", {"name": "Bill", "properties": [{"name": "size", "type": "decimal"}],
+                                              "implementations": [{"object_type_id": w.inv, "properties": {"size": "amount"}}]}, 409)
+    assert "uses state" in r["detail"]
+
+
+def test_an_empty_list_to_compare_with_can_be_read_again(w):
+    none = {"op": "in", "value": []}
+    _save(w, **{**_asks_invoice(w, {"property": "status", **none}), "checks": [
+        {"parameter": "least", "op": "is_empty", "message": "Not now", "either": [{"property": "city", **none}]}]})
+    assert _choices(w)["items"] == []
+    _save(w, parameters=[{"name": "city"}, {"name": "reason", "asked_if": [{"parameter": "city", **none}]}])
+    assert _form(w, city="Goa")["asked"] == ["city"]
+
+
+def test_a_date_written_another_way_asks_the_same(w):
+    _save(w, parameters=[{"name": "on", "type": "date"}, {"name": "note", "asked_if": [{"parameter": "on", "op": "eq", "value": "2026-12-31"}]}],
+          edits=[{"op": "set_property", "property": "movedOn", "parameter": "on"}, {"op": "set_property", "property": "moveNote", "parameter": "note"}])
+    assert _form(w, on="20261231")["asked"] == _form(w, on="2026-12-31")["asked"] == ["on", "note"]
+    assert _form(w, on="2026")["asked"] == ["on"]
+
+
+def test_a_long_number_to_start_with_keeps_its_digits(w):
+    _save(w, parameters=[{"name": "amount", "type": "number", "start": {"value": "9007199254740993"}}],
+          edits=[{"op": "set_property", "property": "amount", "parameter": "amount"}])
+    assert int(_form(w)["start"]["amount"]) == 9007199254740993
+
+
+def test_the_form_for_a_rule_leaves_out_what_depends_on_who_asks(w):
+    _save(w, parameters=[{"name": "city"}, {"name": "note", "asked_if": [{"person": "role", "op": "eq", "value": "owner"}]}],
+          edits=[{"op": "set_property", "property": "city", "parameter": "city"}, {"op": "set_property", "property": "moveNote", "parameter": "note"}])
+    assert _form(w, None)["asked"] == ["city", "note"]
+    r = w.call("POST", "action-types/move/form", {"parameters": {}, "for_rule": True})
+    assert r["asked"] == ["city"]

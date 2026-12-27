@@ -93,8 +93,19 @@ def _asked(d: ActionDefinition, props: dict, parameters: dict, who: dict) -> dic
     out: dict[str, Any] = {}
     for p in d.parameters:
         if all(c.holds(props, out, who) for c in p.asked_if):
-            out[p.name] = parameters.get(p.name)
+            out[p.name] = _held(p, parameters.get(p.name))
     return out
+
+
+def _held(p: Parameter, v: Any) -> Any:
+    """What was filled in, as the action itself would read it: a date can be written in more than one way. What the input
+    cannot hold stays as it is, and is refused when the action runs."""
+    if v is None or p.type == "object":
+        return v
+    try:
+        return AX.clean(p, v)
+    except ActionError:
+        return v
 
 
 def _start(p: Parameter, props: dict, who: dict) -> Any:

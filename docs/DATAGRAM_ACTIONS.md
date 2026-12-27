@@ -269,8 +269,8 @@ them part of an action:
 - The CashFlow, tax and document records, and the links CashFlow works out, cannot be deleted or removed this way.
 - An agent can only ask. A person approves.
 
-Before going back to a version of DataGram without linked edits, created records, records that are created or changed, removed links, deleted records, notes or
-values from a chosen record, undo or
+Before going back to a version of DataGram without linked edits, created records, records that are created or changed, removed links, deleted records, notes,
+values from a chosen record, a form that adapts or a check with an alternative, undo or
 keep a copy of the runs that used them and retire those actions. An older version can neither run them nor check who may
 see their linked values, and may show a deleted record or a removed link again when a file states it.
 

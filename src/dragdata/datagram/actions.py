@@ -601,10 +601,10 @@ def _stored(d: ActionDefinition) -> dict:
 
 
 def _bare(part: Any, keep: tuple[str, ...] = ()) -> Any:
-    """Without what is blank, but for the names in ``keep``, which a check has always held."""
+    """Without what is blank, but for the names in ``keep``, which a check has always held, and an empty list to compare with."""
     if isinstance(part, list):
         return [_bare(x) for x in part]
-    return {k: _bare(v) if k == "either" else v for k, v in part.items() if k in keep or v not in (None, [])}
+    return {k: _bare(v) if k == "either" else v for k, v in part.items() if k in keep or v is not None and (v != [] or k == "value")}
 
 
 _KINDS = {"number": "decimal", "date": "date", "boolean": "boolean"}
@@ -860,13 +860,20 @@ def _shown_edits(d: ActionDefinition) -> list[dict]:
     return [e.model_dump(mode="json", exclude_none=True) for e in d.edits]
 
 
-def _reads(d: ActionDefinition) -> list[list[str]]:
-    """Every [type, property] that ``d``, written for one type, reads or sets. A run keeps this list, so later
+def _reads(conn: Connection, ws: str, d: ActionDefinition) -> list[list[str]]:
+    """Every [type, property] that ``d``, written for one type, reads or sets. What it asks of a record to choose on an
+    interface counts for every type of that interface, by the type's own name. A run keeps this list, so later
     versions of the action cannot change who may see the run."""
+    from . import interfaces as I  # it builds on this module
     pairs = {(d.object_type_id, x.property) for x in (*d.edits, *(i for k in d.lookups for i in k.inputs))
              if isinstance(x, SetEdit | LookupInput) and x.property}
     said = d.model_dump(exclude_none=True)
-    pairs |= {(d.object_type_id, p) for p, _ in C.reads(said)} | {(t, p) for t, p in C.reads_chosen(said) if not t.startswith("if_")}
+    pairs |= {(d.object_type_id, p) for p, _ in C.reads(said)}
+    for ident, p in C.reads_chosen(said):
+        if not ident.startswith("if_"):
+            pairs.add((ident, p))
+        elif shared := I.target(conn, ws, ident):
+            pairs |= {(tid, own) for tid, names in shared.maps.items() if (own := (names or {}).get(p))}
     pairs |= {(d.object_type_id, n.property) for n in d.notify if n.property}
     for e in d.edits:
         if isinstance(e, LinkedEdit):
@@ -1244,7 +1251,7 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, sub
         raise ActionError("Nothing to change: the record is there already, with these values", 409)
     if not effects:
         raise ActionError("Nothing to change: the inputs are blank, or no linked record needs it", 409 if linked else 422)
-    effects[0]["reads"] = [*_reads(d), *reads]
+    effects[0]["reads"] = [*_reads(conn, ws, d), *reads]
     return effects
 
 
@@ -1332,7 +1339,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
                 "edits": _shown_edits(d), "submitted_by": submitted_by, "linked": _ids(linked), "creates": creation.names(conn, ws, d),
                 **({"fits": there} if creation.may_change(d) else {}),
                 "via": via, "note": note, **({"worked_out": written, "labels": {k.name: k.label or k.name for k in d.lookups}} if written else {}),
-                **(rule or {}), "reads": [*(rule or {}).get("reads", []), *_reads(d), *reads]})))
+                **(rule or {}), "reads": [*(rule or {}).get("reads", []), *_reads(conn, ws, d), *reads]})))
     values = {"id": rid, "workspace_id": ws, "action_type_id": row.id, "action_name": d.name, "action_version": row.version,
               "object_id": obj.id or _about(effects), "parameters": asked, "status": "waiting" if waits else "applied",
               "submitted_by": submitted_by[:320], "submitted_by_id": user["id"] if user else None,

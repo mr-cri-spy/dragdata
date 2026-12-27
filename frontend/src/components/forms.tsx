@@ -21,8 +21,9 @@ function useSettled(value: string, ms: number) {
 /**
  * Which inputs to show and send, by the server's own rules. `values` holds what the person touched. What an input starts
  * with is used until then, and one that is not asked for is left out of `sent`. Not `ready` while that is being worked out.
+ * `forRule`: a rule will ask, so what depends on who asks does not hold.
  */
-export function useForm(ws: string, action: ActionType | undefined, oid: string | undefined, values: Values) {
+export function useForm(ws: string, action: ActionType | undefined, oid: string | undefined, values: Values, forRule = false) {
   const adapts = !!action?.parameters.some((p) => p.asked_if?.length || p.start);
   const [form, setForm] = useState<{ of: string; is: Form }>();
   const known = form && form.of === action?.name ? form.is : undefined;
@@ -30,7 +31,7 @@ export function useForm(ws: string, action: ActionType | undefined, oid: string 
   // Only what an input can depend on is asked about, so typing in the others asks nothing.
   const names = new Set((action ? parts(action) : []).flatMap((c) => [c.parameter, c.with_parameter]));
   const deciding = Object.fromEntries((action?.parameters ?? []).filter((p) => names.has(p.name) && filled[p.name] !== undefined).map((p) => [p.name, filled[p.name]]));
-  const wanted = JSON.stringify({ object_id: oid ?? null, parameters: deciding });
+  const wanted = JSON.stringify({ object_id: oid ?? null, parameters: deciding, ...(forRule ? { for_rule: true } : {}) });
   const body = useSettled(wanted, 250);
   const state = useApi<Form>(adapts ? `/workspaces/${ws}/action-types/${action!.name}/form` : null, [], body);
   useEffect(() => { if (state.data && action) setForm({ of: action.name, is: state.data }); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [state.data]);

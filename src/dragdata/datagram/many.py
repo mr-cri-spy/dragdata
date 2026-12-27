@@ -131,7 +131,7 @@ def run(conn: Connection, ws: str, name: str, m: RunMany, view: View, user: dict
             id=task, workspace_id=ws, kind="action_run", status="open", title=f"{d.title}: {len(ids)} objects"[:400],
             fingerprint=f"action:{task}", created_at=T.now(), payload=jsonable({
                 "runs": runs, "action": d.name, "title": d.title, "object_id": ids[0], "object_ids": ids, "parameters": params,
-                "edits": AX._shown_edits(d), "submitted_by": user["email"], "via": "app", "note": m.note, "reads": AX._reads(d)})))
+                "edits": AX._shown_edits(d), "submitted_by": user["email"], "via": "app", "note": m.note, "reads": AX._reads(conn, ws, d)})))
         NT.waiting(conn, ws, d, f"{d.title}: {len(ids)} objects", runs[0], ids[0], user["email"], user["id"])
     return {"objects": len(ids), "waiting": bool(task), "repeated": False}
 

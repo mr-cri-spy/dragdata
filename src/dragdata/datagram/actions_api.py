@@ -61,6 +61,10 @@ class LookBeforeBody(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
 
 
+class FormBody(LookBeforeBody):
+    for_rule: bool = False  # a rule will ask for the action, so what depends on who asks does not hold
+
+
 class ChoicesBody(LookBeforeBody):
     parameter: str = Field(max_length=60)
     q: str = Field(default="", max_length=200)
@@ -210,11 +214,11 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             return jsonable(CR.shown(conn, ws, name, body.object_id, body.parameters, view, asks(conn, ws, user)))
 
     @router.post("/workspaces/{ws}/action-types/{name}/form")
-    def form(ws: str, name: str, body: LookBeforeBody, user: dict = Depends(current_user)) -> dict:
+    def form(ws: str, name: str, body: FormBody, user: dict = Depends(current_user)) -> dict:
         """Which inputs to ask this person for, with these filled in so far, and what each starts with. Changes nothing."""
         with change() as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
-            return jsonable(FO.shown(conn, ws, name, body.object_id, body.parameters, view, asks(conn, ws, user)))
+            return jsonable(FO.shown(conn, ws, name, body.object_id, body.parameters, view, {} if body.for_rule else asks(conn, ws, user)))
 
     @router.post("/workspaces/{ws}/action-types/{name}/choices")
     def choices(ws: str, name: str, body: ChoicesBody, user: dict = Depends(current_user)) -> dict:

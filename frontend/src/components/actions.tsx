@@ -362,7 +362,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const extras = (r: InputRow) => {
     const s = r.start ?? "", v = r.starts ?? "";
     return {
-      ...(s === "value" && v !== "" ? { start: { value: r.type === "number" ? Number(v) : r.type === "boolean" ? v === "true" : v } } : s.startsWith("prop:") ? { start: { property: s.slice(5) } } : s === "today" || s === "submitted_by" ? { start: { special: s } } : {}),
+      ...(s === "value" && v !== "" ? { start: { value: r.type === "boolean" ? v === "true" : v } } : s.startsWith("prop:") ? { start: { property: s.slice(5) } } : s === "today" || s === "submitted_by" ? { start: { special: s } } : {}),
       ...(r.when && condReady(r.when) ? { asked_if: [condBody(r.when, lookName)] } : {}),
       ...(r.fit && ofType(r) && condReady(r.fit) ? { only: [{ property: r.fit.subject.slice(5), op: r.fit.op, ...right(r.fit) }] } : {}),
     };
