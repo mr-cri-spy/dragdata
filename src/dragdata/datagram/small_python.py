@@ -74,6 +74,7 @@ class Function:
     gives: str
     body: Callable[[_Run], Any]
     gaps: frozenset[str] = frozenset()  # the inputs that are lists in which a value can be blank
+    gives_gaps: bool = False  # it gives a list in which a value can be blank
     calls: tuple[tuple[str, int, int], ...] = ()  # the other functions in code that it calls, with how many values and on which line
 
     @property
@@ -113,6 +114,13 @@ class Function:
             out = self.body(mine)
         finally:
             run.left = mine.left
+        if isinstance(out, list | tuple) and self.gives.startswith(list_of("")):
+            run.spend(len(out))
+            if wrong := next((x for x in out if x is not None and list_of(_kind(x)) != self.gives), None):
+                raise CodeError(f"It gave a list with {_a(wrong)} in it, and it is said to give a {self.gives}")
+            if None in out and not self.gives_gaps:
+                raise CodeError("It gave a list with a blank in it. Say so with | None, as in -> list[number | None]")
+            return list(out)
         if out is not None and _kind(out) != self.gives:
             raise CodeError(f"It gave {_a(out)}, and it is said to give a {self.gives}")
         return out
@@ -935,9 +943,9 @@ def parsed(text: str) -> Function:
         inputs.append((reader.new_name(a, a.arg), list_of(kind[0]) if many else kind[0], not many and kind[1]))
         if many and kind[1]:
             gaps.add(a.arg)
-    gives = _said_kind(f.returns)
-    if gives is None:
-        raise CodeError("Say what it gives: -> number, -> text, -> date or -> yesno", f.lineno)
+    gives_many = _said_list(f.returns)
+    if (gives := gives_many or _said_kind(f.returns)) is None:
+        raise CodeError("Say what it gives: -> number, -> text, -> date, -> yesno, or a list such as -> list[number]", f.lineno)
     if not any(isinstance(n, ast.Return) and n.value for n in ast.walk(f)):
         raise CodeError("It never gives a value. Use return", f.lineno)
     try:
@@ -948,4 +956,5 @@ def parsed(text: str) -> Function:
     def work(r: _Run) -> Any:
         out = body(r)
         return out[0] if out is not None else None
-    return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), gives[0], work, frozenset(gaps), tuple(reader.calls))
+    return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), list_of(gives[0]) if gives_many else gives[0], work, frozenset(gaps),
+                    bool(gives_many and gives[1]), tuple(reader.calls))

@@ -215,6 +215,8 @@ class _Parser:
             raise FormulaError(f"Something is missing before {self.tokens[self.at][1]!r}")
         if out.kind == EMPTY:
             raise FormulaError("The formula never gives a value")
+        if out.kind.startswith(CF.P.list_of("")):
+            raise FormulaError(f"This gives a {out.kind}, and a formula gives one value. Hand the list to another function in code, or let an action write it on linked records")
         return out
 
     def either(self) -> Expr:

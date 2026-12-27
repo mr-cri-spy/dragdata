@@ -58,6 +58,14 @@ still_open(list(Invoice, due), list(Invoice, amount), received)
 
 In an example, the values of a list have a `;` between them.
 
+## A list as the answer
+
+A function can give a list: `-> list[number]`, or `-> list[number | None]` if some values can be blank. A formula has one
+value, so it can only hand such a list on to another function. An action can write it: one value on
+[each linked record](DATAGRAM_ACTIONS.md#a-value-of-its-own-for-each-linked-record), such as a payment spread over the
+oldest invoices. That is how a function decides on changes. It still changes nothing itself: the action does, after a
+person has seen every value, and one undo takes all of it back.
+
 ## A function that calls another
 
 A function can call the other ones of the workspace by their name, as in `amount * rate(days)`, so that a table of rates
@@ -80,7 +88,7 @@ out different, the change is not saved, and the message says which. While anothe
 
 ## What it can do
 
-An input, and the answer, is a `number`, `text`, `date` or `yesno`, and an input can be a list of one of these. If a value is blank, the function is not run and
+An input, and the answer, is a `number`, `text`, `date` or `yesno`, and both can be a list of one of these. If a value is blank, the function is not run and
 the answer is blank. Write `days: number | None` to handle the blank in the code.
 
 | | |
@@ -112,7 +120,8 @@ that the formula hands it and nothing else, so what is hidden from someone stays
 
 ## What it cannot do
 
-Read or search objects by itself, get more of a linked record than the lists it is handed, change anything, call a web service, or use a library.
+Read or search objects by itself, get more of a linked record than the lists it is handed, create, link or delete records, change
+anything other than through an action as above, call a web service, or use a library.
 Foundry's functions can do these. Cleaning steps and combined tables cannot call a function yet. Changes to a function
 do not go through a [draft](DATAGRAM_DRAFTS.md).
 

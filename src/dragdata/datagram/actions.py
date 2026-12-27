@@ -300,6 +300,7 @@ def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: d
 # --------------------------------------------------------------------------- action types
 MANY_KEY = "many:"  # how the idempotency key of a run starts that is one of several, see ``many``
 MAX_LOOKUPS = 5
+SHARE = "linked:"  # before the place of a linked edit, among the values that were worked out
 MAX_LINKED = 200  # linked records one edit may change, so a person can still review the list
 _NEW_PROPERTY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")
 
@@ -401,16 +402,48 @@ class Step(_Strict):
     from_type_id: str | None = Field(default=None, max_length=40)  # of the records in between, filled in on saving
 
 
+class EachInput(LookupInput):
+    """What one input of the function is filled with. ``linked`` is a property of the records: all their values, as a list."""
+    linked: PropName | None = None
+
+    @model_validator(mode="after")
+    def _one_source(self) -> EachInput:
+        if sum(x is not None for x in (self.parameter, self.property, self.value, self.special, self.lookup, self.linked)) != 1:
+            raise ValueError("an input takes exactly one of parameter, property, value, special, lookup or linked")
+        return self
+
+
+class Each(_Strict):
+    """A function in code that gives a list: one value for each of the records, in the order they have. See ``shares``."""
+    function: Name
+    inputs: list[EachInput] = Field(min_length=1, max_length=10)
+    sort_by: PropName | None = None  # of the records. Those without a value come last
+
+    @model_validator(mode="after")
+    def _once(self) -> Each:
+        if len({i.name for i in self.inputs}) != len(self.inputs):
+            raise ValueError("an input can be filled in once")
+        return self
+
+
 class LinkedEdit(_Sets):
     """Set ``property`` on every record linked to the object, or only on those where ``only_if`` holds.
 
-    With ``then``, the records changed are the ones linked to those, one link further away."""
+    With ``then``, the records changed are the ones linked to those, one link further away. With ``each``, every record
+    gets a value of its own, which a function works out over all of them together."""
     op: Literal["set_linked"]
     link_type_id: str = Field(max_length=40)
     direction: Literal["out", "in"] | None = None  # "out" when the action's object is the link's source
     object_type_id: str | None = Field(default=None, max_length=40)  # of the records it changes, filled in on saving
     then: Step | None = None
     only_if: Only | None = None
+    each: Each | None = None
+
+    @model_validator(mode="after")
+    def _one_source(self) -> LinkedEdit:
+        if sum(x is not None for x in (self.parameter, self.lookup, self.value, self.special, self.each)) != 1:
+            raise ValueError("an edit of linked records takes exactly one of parameter, lookup, value, special or each")
+        return self
 
 
 class LinkEdit(_Strict):
@@ -505,6 +538,8 @@ class ActionDefinition(_Strict):
         if len(found) != len(self.lookups) or found & params.keys():
             raise ValueError("each lookup needs a name of its own")
         wanted = {x.lookup for c in self.checks for x in (c, *c.either)} | self.set_from_lookups()
+        handed = [i for e in self.edits if isinstance(e, LinkedEdit) and e.each for i in e.each.inputs]
+        wanted |= {i.lookup for i in handed}
         wanted |= {s for n in self.notify for s in NT.SLOT.findall(n.message)} & found
         if slots := NT.unknown_slots(self):
             raise ValueError(f"a message names {{{min(slots)}}}, which is not an input of this action")
@@ -512,9 +547,9 @@ class ActionDefinition(_Strict):
             raise ValueError(f"unknown lookup {min(filter(None, unknown))!r}")
         if unused := found - wanted - {i.lookup for k in self.lookups for i in k.inputs}:
             raise ValueError(f"nothing uses the lookup {min(unused)!r}")
-        for i in (i for k in self.lookups for i in k.inputs if i.parameter):
+        for i in (i for part in (*(k.inputs for k in self.lookups), handed) for i in part if i.parameter):
             if i.parameter not in params:
-                raise ValueError(f"a lookup reads unknown parameter {i.parameter!r}")
+                raise ValueError(f"a lookup or function reads unknown parameter {i.parameter!r}")
         above: set[str] = set()
         for k in self.lookups:
             if late := {i.lookup for i in k.inputs if i.lookup} - above:
@@ -606,9 +641,11 @@ def _stored(d: ActionDefinition) -> dict:
                 p[name] = _bare(p[name])
     out["checks"] = [_bare(c, ("property", "parameter", "value")) for c in out["checks"]]
     for e in (*out["edits"], *(v for e in out["edits"] for v in e.get("values", ()))):
-        for name in ("then", "lookup", "if_exists"):
+        for name in ("then", "lookup", "if_exists", "each"):
             if e.get(name, 0) is None:
                 del e[name]
+        if e.get("each"):
+            e["each"] = {**_bare(e["each"]), "inputs": _bare(e["each"]["inputs"])}
     return out
 
 
@@ -651,6 +688,10 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     if d.lookups:
         from . import lookups  # it builds on this module
         lookups.check(conn, ws, d, about)
+    if any(isinstance(e, LinkedEdit) and e.each for e in d.edits):
+        from . import shares  # it builds on this module
+        for one in own.values() if about.is_interface else [d]:
+            shares.check(conn, ws, one)
     if strangers := NT.not_members(conn, ws, {m for n in d.notify for m in n.members}):
         raise ActionError(f"{min(strangers)} is not a member of this workspace, so an action cannot tell them")
     if about.is_interface:
@@ -701,7 +742,10 @@ def _resolve(conn: Connection, ws: str, type_id: str, name: str, e: LinkedEdit) 
         way, other = _follow(conn, ws, between, G._type_map(conn, ws)[between]["name"], then)
         then = then.model_copy(update={"direction": way, "from_type_id": between})
     _check_property(conn, other, e.property)
-    if e.only_if and e.only_if.property not in {p["name"] for p in G._type_map(conn, ws)[other]["properties"]}:
+    known = {p["name"] for p in G._type_map(conn, ws)[other]["properties"]}
+    if e.each and (gone := ({i.linked for i in e.each.inputs} | {e.each.sort_by}) - known - {None}):
+        raise ActionError(f"{min(filter(None, gone))!r} is not a property of {G._type_map(conn, ws)[other]['name']}")
+    if e.only_if and e.only_if.property not in known:
         raise ActionError(f"{e.only_if.property!r} is not a property of {G._type_map(conn, ws)[other]['name']}")
     return e.model_copy(update={"direction": direction, "object_type_id": other, "then": then})
 
@@ -758,6 +802,7 @@ def _own(conn: Connection, ws: str, d: ActionDefinition, about: Target, t: dict)
     wanted = [p for p, _ in C.reads(d.model_dump(exclude_none=True))]
     wanted += [x.property for x in (*d.edits, *inputs) if isinstance(x, SetEdit | LookupInput) and x.property]
     wanted += [n.property for n in d.notify if n.property]
+    wanted += [i.property for e in d.edits if isinstance(e, LinkedEdit) and e.each for i in e.each.inputs if i.property]
     if missing := next((p for p in wanted if p not in names), None):
         return f"{t['name']} does not say which property is its {missing}"
     sets = [names[e.property] for e in d.edits if isinstance(e, SetEdit) and e.property in names]
@@ -794,6 +839,9 @@ def _own(conn: Connection, ws: str, d: ActionDefinition, about: Target, t: dict)
         elif isinstance(e, LinkedEdit):
             if e.link_type_id not in about.link_names:
                 return f"{about.name} no longer has a link {e.link_type_id}"
+            if e.each:
+                e = e.model_copy(update={"each": e.each.model_copy(update={"inputs": [
+                    i.model_copy(update={"property": names[i.property]}) if i.property else i for i in e.each.inputs]})})
             try:
                 e = _on_type(conn, ws, about, t, e)
             except ActionError as exc:
@@ -825,8 +873,11 @@ def _on_type(conn: Connection, ws: str, about: Target, t: dict, e: LinkedEdit) -
         _, other = _follow(conn, ws, other, types[other]["name"], e.then)
     now = current_names(types[other]["properties"])
     only = e.only_if and e.only_if.model_copy(update={"property": now.get(e.only_if.property, e.only_if.property)})
+    each = e.each and e.each.model_copy(update={
+        "sort_by": e.each.sort_by and now.get(e.each.sort_by, e.each.sort_by),
+        "inputs": [i.model_copy(update={"linked": now.get(i.linked, i.linked)}) if i.linked else i for i in e.each.inputs]})
     return _resolve(conn, ws, t["id"], t["name"], e.model_copy(update={
-        "property": now.get(e.property, e.property), "only_if": only}))
+        "property": now.get(e.property, e.property), "only_if": only, "each": each}))
 
 
 def per_type(conn: Connection, ws: str, d: ActionDefinition) -> tuple[Target, dict[str, ActionDefinition], dict[str, str]]:
@@ -890,6 +941,9 @@ def _reads(conn: Connection, ws: str, d: ActionDefinition) -> list[list[str]]:
     for e in d.edits:
         if isinstance(e, LinkedEdit):
             pairs |= {(e.object_type_id or "", p) for p in (e.property, e.only_if and e.only_if.property) if p}
+            if e.each:
+                pairs |= {(e.object_type_id or "", p) for p in (e.each.sort_by, *(i.linked for i in e.each.inputs)) if p}
+                pairs |= {(d.object_type_id, i.property) for i in e.each.inputs if i.property}
         if isinstance(e, CreateEdit):
             pairs |= {(e.object_type_id or "", v.property) for v in e.values}
     return [list(p) for p in sorted(pairs)]
@@ -1195,6 +1249,7 @@ def _lookups(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict,
     """The inputs with what the lookups found, the found values that are written, and the properties behind them.
 
     With ``seen``, the values that a person was shown, anything else is refused: nobody agrees to a value they did not see."""
+    seen = seen and {k: v for k, v in seen.items() if not k.startswith(SHARE)}
     if not d.lookups:
         return params, {}, []
     from . import lookups  # it builds on this module
@@ -1203,6 +1258,21 @@ def _lookups(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict,
     if seen is not None and {k: exact(v) for k, v in jsonable(written).items()} != {k: exact(v) for k, v in seen.items()}:
         raise ActionError("What was worked out for this action is not the same any more. Look at the new value and send it again", 409)
     return {**params, **found}, written, reads
+
+
+def _shares(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, linked: list[list], seen: dict | None = None) -> dict[str, dict]:
+    """For each linked edit with a function, by ``SHARE`` and its place, the value that each record gets. A record that keeps
+    what it has is not in it. ``seen`` is as for ``_lookups``."""
+    if not any(isinstance(e, LinkedEdit) and e.each for e in d.edits):
+        return {}
+    from . import shares  # it builds on this module
+    out = shares.work_out(conn, ws, d, obj, given, linked)
+
+    def said(all_of_them: dict) -> dict:
+        return {k: {i: exact(v) for i, v in jsonable(part).items()} for k, part in all_of_them.items() if k.startswith(SHARE) and part}
+    if seen is not None and said(out) != said(seen):
+        raise ActionError("What was worked out for the linked records is not the same any more. Look at the new values and send it again", 409)
+    return out
 
 
 def _one_at_a_time(conn: Connection, action_type_id: str, d: ActionDefinition) -> None:
@@ -1214,9 +1284,9 @@ def _one_at_a_time(conn: Connection, action_type_id: str, d: ActionDefinition) -
 
 
 def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, submitted_by: str, actor: str,
-           note: str, linked: list[list], reads: list[list[str]]) -> list[dict]:
+           note: str, linked: list[list], reads: list[list[str]], shares: dict[str, dict]) -> list[dict]:
     effects = []
-    left = iter(linked)
+    left = iter(enumerate(linked))
 
     def value_of(e: _Sets) -> Any:
         if e.source:
@@ -1235,7 +1305,7 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, sub
             if e.parameter in given:
                 effects.append(remove_link(conn, ws, _to_remove(conn, ws, e, about, given[e.parameter])))
             continue
-        rows = next(left) if isinstance(e, LinkedEdit) else []
+        place, rows = next(left) if isinstance(e, LinkedEdit) else (0, [])
         if isinstance(e, LinkEdit):
             if e.parameter in given:
                 try:
@@ -1261,6 +1331,9 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, sub
             effects.append(set_property(conn, ws, obj.id, e.property, value, actor, note))
             continue
         for r in rows:
+            if isinstance(e, LinkedEdit) and e.each:
+                if (value := shares[f"{SHARE}{place}"].get(r.id)) is None:
+                    continue
             if now.get((r.id, e.property), (r.properties or {}).get(e.property)) != jsonable(value):
                 effects.append({**set_property(conn, ws, r.id, e.property, value, actor, why), "object_type_id": r.object_type_id})
                 now[r.id, e.property] = jsonable(value)
@@ -1339,13 +1412,15 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
     linked = _linked(conn, ws, d, obj.id, params)
     if expected is not None and _ids(linked) != expected:
         raise ActionError("The linked records are not the ones you were shown. Check the new list and send it again", 409)
+    shares = _shares(conn, ws, d, obj, given, linked, worked_out)
+    written = {**written, **shares}
     there = [r and r.id for r in creation.check(conn, ws, d, params, obj.id)]
     if fits is not None and fits != there:
         raise ActionError(creation.MOVED + " Look again and send it again", 409)
     _check_removals(conn, ws, d, obj.id, params)
     waits = user is None or d.requires_approval
     rid = T.new_id("run")
-    effects = [] if waits else _apply(conn, ws, d, obj, given, submitted_by, submitted_by, note, linked, reads)
+    effects = [] if waits else _apply(conn, ws, d, obj, given, submitted_by, submitted_by, note, linked, reads, shares)
     task_id = task if waits else None
     if waits and not task:
         task_id = T.new_id("rv")
@@ -1424,6 +1499,7 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
     if _ids(linked) != task["payload"].get("linked", []):
         raise ActionError("The linked records are not the same ones as when this was submitted. "
                           "Reject it and submit it again", 409)
+    shares = _shares(conn, ws, d, obj, given, linked, task["payload"].get("worked_out", {}))
     if creation.may_change(d) and [r and r.id for r in creation.check(conn, ws, d, params, obj.id)] != task["payload"].get("fits"):
         raise ActionError(creation.MOVED + " Reject it and submit it again", 409)
     note = run["note"]
@@ -1432,7 +1508,7 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
         if not still_matches(conn, ws, task["payload"], obj.id):
             raise ActionError("It no longer matches the rule that asked for it, so it cannot be approved", 409)
         note = ""  # an object's history has no record of what the rule read, so the reason stays on the request
-    effects = _apply(conn, ws, d, obj, given, run["submitted_by"], user["email"], note, linked, reads)
+    effects = _apply(conn, ws, d, obj, given, run["submitted_by"], user["email"], note, linked, reads, shares)
     made = {"status": "applied", "effects": jsonable(effects), "object_id": obj.id or _about(effects)}
     conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(**made, decided_by=user["id"], decided_at=T.now()))
     W.run_changed(conn, ws, run["id"], "action.applied")

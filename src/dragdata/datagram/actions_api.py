@@ -53,7 +53,7 @@ class RunBody(BaseModel):
     note: str = Field(default="", max_length=500)
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)
     linked: list[list[Annotated[str, Field(max_length=40)]]] | None = Field(default=None, max_length=20)  # as shown
-    worked_out: dict[str, Any] | None = Field(default=None, max_length=AX.MAX_LOOKUPS)  # as shown
+    worked_out: dict[str, Any] | None = Field(default=None, max_length=AX.MAX_LOOKUPS + 20)  # as shown
     fits: list[Annotated[str, Field(max_length=40)] | None] | None = Field(default=None, max_length=20)  # as shown
 
 

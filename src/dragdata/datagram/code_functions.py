@@ -47,7 +47,7 @@ def one_answer() -> Iterator[None]:
 
 class Example(_Strict):
     given: list[Scalar | None | list[Scalar | None]] = Field(max_length=P.MAX_INPUTS)
-    gives: Scalar | None = None
+    gives: Scalar | None | list[Scalar | None] = None
     today: date | None = None  # for a function that uses today(): the day on which this holds
 
 
@@ -74,6 +74,11 @@ def own(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, str]]:
     shares one limit of steps, and so does all that ``one_answer`` holds."""
     meter, all_of_them = _ANSWER.get() or P.Meter(), _ready(_current(conn, ws))
     return {f.name: (_called(f, meter, all_of_them), f.use, f.about or "Written in code by an owner") for f in all_of_them.values()}
+
+
+def ready(conn: Connection, ws: str) -> dict[str, P.Function]:
+    """The functions by name, for something other than a formula to call."""
+    return _ready(_current(conn, ws))
 
 
 def _ready(rows: Iterable[Any]) -> dict[str, P.Function]:
@@ -155,13 +160,16 @@ def _value(v: Any, kind: str, what: str) -> Any:
     return out
 
 
-def _plain(v: Any) -> Any:
+def plain(v: Any) -> Any:
+    """What the code gave, as it is shown and written. An empty text is a blank."""
     from .formulas import _shown
-    return _shown(v)
+    return [plain(x) for x in v] if isinstance(v, list) else None if v == "" else _shown(v)
 
 
 def _same(a: Any, b: Any) -> bool:
     # Ten decimals are what is shown and written, so an example does not have to spell out a third.
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(None if x == "" else x, y) for x, y in zip(a, b))
     with localcontext(prec=60):  # the usual 28 digits are too few for a long number with ten decimals
         return round(a, 10) == round(b, 10) if isinstance(a, Decimal) and isinstance(b, Decimal) else a == b
 
@@ -184,7 +192,7 @@ def _attempt(code: str, examples: list[Example], others: dict[str, P.Function]) 
             got = None if got == "" else got
         except P.CodeError as exc:
             got, problem = None, str(exc)
-        out.append({"gives": _plain(got), "problem": problem, "right": problem is None and _same(got, said)})
+        out.append({"gives": plain(got), "problem": problem, "right": problem is None and _same(got, said)})
     return {**_described(f), "examples": out}
 
 
@@ -204,7 +212,8 @@ def users(conn: Connection, ws: str, name: str) -> list[str]:
     out = [f"{r.type}.{r.name}" for r in conn.execute(sa.select(t.name.label("type"), c.name, c.formula).join(
         T.object_types, t.id == c.object_type_id).where(c.workspace_id == ws).order_by(t.name, c.name)) if name in calls(r.formula)]
     out += [r.title for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active").order_by(a.title))
-            if any(name in calls(k.get("formula") or "") for k in r.definition.get("lookups", ()))]
+            if any(name in calls(k.get("formula") or "") for k in r.definition.get("lookups", ()))
+            or any((e.get("each") or {}).get("function") == name for e in r.definition["edits"])]
     for r in _current(conn, ws):
         try:
             if any(name == called for called, _, _ in P.parsed(r.code).calls):
@@ -220,6 +229,11 @@ def hold(conn: Connection, ws: str, texts: Iterable[str]) -> None:
     from .formulas import FUNCTIONS
     if any(calls(t) - FUNCTIONS.keys() - L.FUNCTIONS.keys() for t in texts):
         _lock(conn, ws, "_shared")
+
+
+def hold_all(conn: Connection, ws: str) -> None:
+    """The same for what names a function outside a formula."""
+    _lock(conn, ws, "_shared")
 
 
 def _lock(conn: Connection, ws: str, how: str = "") -> None:

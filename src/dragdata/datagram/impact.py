@@ -186,6 +186,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs += conditions.reads(ad)
         pairs += [(n["property"], "tells the person it names") for n in ad.get("notify", ()) if n.get("property")]
         pairs += [(i["property"], "works something out with it" if k.get("formula") else "looks something up with it") for k in ad.get("lookups", ()) for i in k["inputs"] if i.get("property")]
+        pairs += [(i["property"], "works out with it what linked records get") for e in ad["edits"] for i in (e.get("each") or {}).get("inputs", ()) if i.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
         got += _asked({k.get("query") for k in ad.get("lookups", ())})
         inputs = {p["name"]: p.get("object_type_id") for p in ad["parameters"]}
@@ -199,6 +200,8 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         for e in edits:
             if e["op"] == "set_linked" and e["object_type_id"] == type_id:
                 got.append({"property": e["property"], "how": "changes it on linked records"})
+                of_them = {p for p in ((e.get("each") or {}).get("sort_by"), *(i.get("linked") for i in (e.get("each") or {}).get("inputs", ()))) if p}
+                got += [{"property": p, "how": "works out what each linked record gets"} for p in sorted(of_them)]
                 if e.get("only_if"):
                     got.append({"property": e["only_if"]["property"], "how": "a condition"})
             if e["op"] == "remove_link" and e["object_type_id"] == type_id:
