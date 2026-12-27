@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from pydantic import Field
 from sqlalchemy.engine import Connection
 
+from . import code_functions as CF
 from . import db as T
 from . import graphops as G
 from . import interfaces as I
@@ -44,6 +45,7 @@ class FormulaError(ActionError):
     pass
 
 
+Own = dict[str, tuple[Callable[[list[Any]], Any], str, str]]  # like FUNCTIONS
 Env = tuple[Callable[[str], Any], date]  # how to get a property's value, and which day is today
 
 
@@ -191,10 +193,10 @@ def _plus_days(d: date, n: Decimal) -> date | None:
 
 
 class _Parser:
-    def __init__(self, text: str, kinds: dict[str, str], ways: Callable[[str], L.Way] | None = None):
+    def __init__(self, text: str, kinds: dict[str, str], ways: Callable[[str], L.Way] | None = None, own: Own | None = None):
         if len(text) > MAX_LENGTH:
             raise FormulaError(f"A formula can have {MAX_LENGTH} characters")
-        self.functions = FUNCTIONS
+        self.functions = {**FUNCTIONS, **(own or {})}
         self.kinds, self.inputs, self.tokens, self.at, self.depth = kinds, set[str](), list(tokens(text)), 0, 0
         self.ways, self.linked, self.within = ways, list[L.Linked](), None  # type: tuple[Any, list, L.Way | None]
 
@@ -339,7 +341,7 @@ class _Parser:
             return self.over_linked(name.lower())
         found = self.functions.get(name.lower())
         if found is None:
-            raise FormulaError(f"There is no function {name!r}. You can use {', '.join([*FUNCTIONS, *(L.FUNCTIONS if self.ways else ())])}")
+            raise FormulaError(f"There is no function {name!r}. You can use {', '.join([*self.functions, *(L.FUNCTIONS if self.ways else ())])}")
         args: list[Expr] = []
         if not self.peek(")"):
             args.append(self.either())
@@ -500,8 +502,9 @@ class Calculated:
         return get
 
 
-def build(properties: list[dict], formulas: dict[str, str], ways: Callable[[str], L.Way] | None = None) -> Calculated:
-    """Read every formula of a type, those that others use first. ``ways`` finds the linked records that a word stands for."""
+def build(properties: list[dict], formulas: dict[str, str], ways: Callable[[str], L.Way] | None = None, own: Own | None = None) -> Calculated:
+    """Read every formula of a type, those that others use first. ``ways`` finds the linked records that a word stands for,
+    and ``own`` holds the functions that the workspace wrote in code."""
     out = Calculated({p["name"]: kind_of(p) for p in properties})
     stored, named = set(out.kinds), {n: names_in(text) for n, text in formulas.items()}
     # A name stays the formula's even if a file brings a property called the same. Otherwise the ones that use it
@@ -531,7 +534,7 @@ def build(properties: list[dict], formulas: dict[str, str], ways: Callable[[str]
                 return
             kinds[other] = out.ready[other].kind
         try:
-            p = _Parser(formulas[name], kinds, ways)
+            p = _Parser(formulas[name], kinds, ways, own)
             expr = p.whole()
         except FormulaError as exc:
             out.problems[name] = str(exc)
@@ -542,9 +545,9 @@ def build(properties: list[dict], formulas: dict[str, str], ways: Callable[[str]
     return out
 
 
-def expression(text: str, kinds: dict[str, str]) -> tuple[str, Callable[[dict[str, Any], date], Any]]:
+def expression(text: str, kinds: dict[str, str], own: Own | None = None) -> tuple[str, Callable[[dict[str, Any], date], Any]]:
     """A formula over named values that belong to no object type: the kind it gives, and how to work it out."""
-    expr = _Parser(text, kinds).whole()
+    expr = _Parser(text, kinds, None, own).whole()
 
     def work(values: dict[str, Any], today: date) -> Any:
         try:
@@ -635,7 +638,8 @@ def _texts(conn: Connection, ws: str, type_id: str) -> dict[str, str]:
         F.c.workspace_id == ws, F.c.object_type_id == type_id).order_by(F.c.created_at, F.c.name))}
 
 
-def _ways(conn: Connection, ws: str, type_id: str, instead: dict[str, dict[str, str]] | None = None, far: int = L.FAR) -> Callable[[str], L.Way]:
+def _ways(conn: Connection, ws: str, type_id: str, instead: dict[str, dict[str, str]] | None = None, far: int = L.FAR,
+          own: Own | None = None) -> Callable[[str], L.Way]:
     """Finds linked records by name. ``instead`` holds formulas to use in place of the saved ones, by type. ``far`` is how many
     links can follow each other, which also ends formulas of two types that read each other."""
     ends: list[L.End] | None = None
@@ -654,16 +658,22 @@ def _ways(conn: Connection, ws: str, type_id: str, instead: dict[str, dict[str, 
         if e.type_id not in read:
             texts = (instead or {}).get(e.type_id)
             read[e.type_id] = build(types[e.type_id]["properties"], _texts(conn, ws, e.type_id) if texts is None else texts,
-                                    _ways(conn, ws, e.type_id, instead, far - 1))
+                                    _ways(conn, ws, e.type_id, instead, far - 1, own), own)
         return L.Way(e.link_type_id, e.link, e.own, e.type_id, e.type_name, read[e.type_id])
     return way
+
+
+def _built(conn: Connection, ws: str, type_id: str, properties: list[dict], texts: dict[str, str],
+           instead: dict[str, dict[str, str]] | None = None) -> Calculated:
+    own = CF.own(conn, ws)
+    return build(properties, texts, _ways(conn, ws, type_id, instead, own=own), own)
 
 
 def target(conn: Connection, ws: str, ident: str) -> I.Target | None:
     """What a metric or rule is about. An object type also has its calculated properties, an interface does not."""
     t = I.target(conn, ws, ident)
     if t and not t.is_interface and (texts := _texts(conn, ws, ident)):
-        t.calculated = build(t.properties, texts, _ways(conn, ws, ident))
+        t.calculated = _built(conn, ws, ident, t.properties, texts)
         t.properties = [*t.properties, *t.calculated.properties]
     return t
 
@@ -674,7 +684,7 @@ def listed(conn: Connection, ws: str) -> dict[str, list[dict]]:
     types, out = G._type_map(conn, ws) if rows else {}, {}
     for tid in dict.fromkeys(r["object_type_id"] for r in rows):
         mine = [r for r in rows if r["object_type_id"] == tid]
-        made = build(types[tid]["properties"], {r["name"]: r["formula"] for r in mine}, _ways(conn, ws, tid))
+        made = _built(conn, ws, tid, types[tid]["properties"], {r["name"]: r["formula"] for r in mine})
         out[tid] = [{"name": r["name"], "formula": r["formula"], "description": r["description"],
                      "type": _TYPE[made.ready[r["name"]].kind] if r["name"] in made.ready else None,
                      "reads": sorted(made.needs.get(r["name"], ())), "linked": _linked_reads(made, r["name"]), "problem": made.problems.get(r["name"])} for r in mine]
@@ -702,7 +712,7 @@ def on_object(conn: Connection, ws: str, detail: dict, view: View, rows: Rows | 
     texts = {} if o["stub"] else _texts(conn, ws, tid)
     if not texts:
         return []
-    made, today = build(detail["type"]["properties"], texts, _ways(conn, ws, tid)), T.now().date()
+    made, today = _built(conn, ws, tid, detail["type"]["properties"], texts), T.now().date()
     # Someone who sees only some objects gets no value that others went into.
     seen = [n for n in made.ready if not made.hidden(view, tid, n) and not (rows and rows.limited and made.linked_of([n]))]
     found = L.load(conn, ws, made, seen, today, [o["id"]])
@@ -721,10 +731,10 @@ def _checked(conn: Connection, ws: str, t: dict, texts: dict[str, str], body: Fo
     if body.name in names_in(body.formula):
         raise FormulaError("A formula cannot use itself")
     after = {**texts, body.name: body.formula}
-    made = build(t["properties"], after, _ways(conn, ws, t["id"], {t["id"]: after}))
+    made = _built(conn, ws, t["id"], t["properties"], after, {t["id"]: after})
     if why := made.problems.get(body.name):
         raise FormulaError(why)
-    before = build(t["properties"], texts, _ways(conn, ws, t["id"]))
+    before = _built(conn, ws, t["id"], t["properties"], texts)
     for n, why in made.problems.items():
         if n not in before.problems:
             raise FormulaError(f"{n} uses it and would stop working: {why}", 409)
@@ -740,8 +750,8 @@ def _would_break(conn: Connection, ws: str, type_id: str, after: dict[str, str])
             F.c.object_type_id)).scalars().all():
         texts = _texts(conn, ws, tid)
         if any(_about(text) for text in texts.values()):
-            now = build(types[tid]["properties"], texts, _ways(conn, ws, tid))
-            then = build(types[tid]["properties"], texts, _ways(conn, ws, tid, {type_id: after}))
+            now = _built(conn, ws, tid, types[tid]["properties"], texts)
+            then = _built(conn, ws, tid, types[tid]["properties"], texts, {type_id: after})
             if broken := next((n for n in then.problems if n not in now.problems), None):
                 return f"{types[tid]['name']}.{broken}", then.problems[broken]
     return None
@@ -770,6 +780,7 @@ def preview(conn: Connection, ws: str, type_id: str, body: FormulaBody, view: Vi
 
 def save(conn: Connection, ws: str, type_id: str, body: FormulaBody, view: View, user: dict) -> None:
     t, texts = _type(conn, ws, type_id, change=True, text=body.formula), _texts(conn, ws, type_id)
+    CF.hold(conn, ws, [body.formula])
     made = _checked(conn, ws, t, texts, body)
     if made.hidden(view, type_id, body.name):
         raise FormulaError("It uses a property that is hidden from your role", 403)

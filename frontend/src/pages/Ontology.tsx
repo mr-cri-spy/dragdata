@@ -7,6 +7,7 @@ import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Modal, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { FormatProperty } from "../components/format";
 import { RenameProperty } from "../components/rename";
+import { CodeFunctionsPanel } from "../components/code";
 import { Formulas, type Formula, type FormulaFunction, type LinkedName } from "../components/formulas";
 import { ActionTypesPanel, RunHistory } from "../components/actions";
 import { DraftButton } from "../components/drafts";
@@ -174,7 +175,7 @@ function LinkLimit({ ws, link, source, target, canEdit, onChanged }: { ws: strin
   );
 }
 
-type OTab = "types" | "interfaces" | "shared" | "links" | "mappings" | "versions" | "actions";
+type OTab = "types" | "functions" | "interfaces" | "shared" | "links" | "mappings" | "versions" | "actions";
 export function Ontology() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
@@ -200,6 +201,7 @@ export function Ontology() {
                 { id: "shared", label: `Shared properties (${d.shared_properties.length})` },
                 { id: "links", label: `Link types (${d.link_types.length})` },
                 { id: "mappings", label: `Mappings (${d.mappings.length})` },
+                { id: "functions", label: "Functions" },
                 { id: "versions", label: "Version history" },
                 { id: "actions", label: "Actions" },
               ]} />
@@ -235,6 +237,7 @@ export function Ontology() {
                 <DetailedLinksPanel ws={ws} items={d.detailed_links} types={d.object_types} links={d.link_types} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} /></div>
               )}
               {tab === "mappings" && <div className="panel"><MappingTable mappings={d.mappings} ws={ws} onChanged={state.reload} showDataset /></div>}
+              {tab === "functions" && <CodeFunctionsPanel ws={ws} isOwner={role === "owner"} onChanged={state.reload} />}
               {tab === "versions" && (
                 <div className="panel">
                   {d.versions.length === 0 ? <Empty title="No ontology changes recorded" /> : (

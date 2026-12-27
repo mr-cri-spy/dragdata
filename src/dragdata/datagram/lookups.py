@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy.engine import Connection
 
 from . import actions as AX
+from . import code_functions as CF
 from . import db as T
 from . import formulas as F
 from . import saved_sql as SQ
@@ -42,12 +43,14 @@ def _called(k: Lookup) -> str:
 def check(conn: Connection, ws: str, d: ActionDefinition, about: Target) -> None:
     """Refuse a definition whose lookups could never work, while the owner can still correct it."""
     view, known = View.load(conn, ws), {p["name"] for p in about.properties}
+    CF.hold(conn, ws, [k.formula for k in d.lookups if k.formula])
+    own = CF.own(conn, ws)
     for k in d.lookups:
         for i in k.inputs:
             if i.property and i.property not in known:
                 raise ActionError(f"A lookup reads {i.property!r}, which is not a property of {about.name}")
         if k.formula:
-            _check_formula(d, k, about, view)
+            _check_formula(d, k, about, view, own)
             continue
         if k.chosen:
             _check_chosen(conn, ws, d, k, view)
@@ -96,13 +99,13 @@ def _properties(about: Target) -> dict[str, str]:
     return {p["name"]: F.kind_of(p) for p in about.properties}
 
 
-def _check_formula(d: ActionDefinition, k: Lookup, about: Target, view: View) -> None:
+def _check_formula(d: ActionDefinition, k: Lookup, about: Target, view: View, own: F.Own) -> None:
     if hidden := next((i.property for i in k.inputs if i.property and about.hides(view, i.property)), None):
         raise ActionError(f"{hidden} is hidden from some members, so an action cannot work something out with it")
     if thing := next((i.name for i in k.inputs if i.parameter and next(p.type for p in d.parameters if p.name == i.parameter) == "object"), None):
         raise ActionError(f"{thing} is a record. Look up one of its properties first, and use that in the formula")
     try:
-        gives, _ = F.expression(k.formula or "", _kinds(d, k, _properties(about)))
+        gives, _ = F.expression(k.formula or "", _kinds(d, k, _properties(about)), own)
     except ActionError as exc:
         raise ActionError(f"The formula of {_called(k)}: {exc}") from exc
     if gives != _KINDS.get(k.type, F.TEXT):
@@ -112,12 +115,12 @@ def _check_formula(d: ActionDefinition, k: Lookup, about: Target, view: View) ->
         raise ActionError(f"The formula of {_called(k)} does not use {min(idle)!r}")
 
 
-def _of_formula(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, params: dict, view: View) -> tuple[Any, list[tuple[str, str]]]:
+def _of_formula(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, params: dict, view: View, own: F.Own) -> tuple[Any, list[tuple[str, str]]]:
     """What the formula gives, and the [type, property] pairs behind it. Without a value for a name it needs it is blank."""
     from . import interfaces as I  # it builds on ``actions``
     read = [(obj.object_type_id, i.property) for i in k.inputs if i.property]
     about = I.target(conn, ws, obj.object_type_id) if read else None
-    _, work = F.expression(k.formula or "", _kinds(d, k, _properties(about) if about else {}))
+    _, work = F.expression(k.formula or "", _kinds(d, k, _properties(about) if about else {}), own)
     return work(_given(k, {}, obj, params, view) or {}, T.now().date()), read
 
 
@@ -179,11 +182,12 @@ def _typed(k: Lookup, v: Any) -> Any:
 def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: dict) -> tuple[dict[str, Any], list[list[str]]]:
     """What each lookup finds for this object, without the blank ones, and every [type, property] that was read for it."""
     view = View.load(conn, ws)
+    own = CF.own(conn, ws) if any(k.formula for k in d.lookups) else {}
     out: dict[str, Any] = {}
     behind: set[tuple[str, str]] = set()
     for k in d.lookups:
         if k.chosen or k.formula:
-            v, read = _of_chosen(conn, ws, d, k, params, view) if k.chosen else _of_formula(conn, ws, d, k, obj, {**params, **out}, view)
+            v, read = _of_chosen(conn, ws, d, k, params, view) if k.chosen else _of_formula(conn, ws, d, k, obj, {**params, **out}, view, own)
             behind.update(read)
             if v not in (None, ""):
                 out[k.name] = _typed(k, v)
