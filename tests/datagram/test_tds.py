@@ -125,6 +125,35 @@ def test_a_total_that_was_not_compared_is_not_said_to_agree():
     assert got.unread == ["line 10: no tax that can be read"] and not got.notes  # not said a second time as a difference
 
 
+def test_agreement_is_said_only_of_lines_that_are_used():
+    (tan, total, lines), second = TWO
+    got = _site((tan, total, [lines[0].replace("08-May-2026", ""), *lines[1:]]), second)
+    assert len(got.lines) == 3 and got.unread == ["line 10: no date"] and not got.notes
+    got = _site(*TWO, below=ALL.format("200000.00^20000.00"))
+    assert not got.unread and got.notes == ["The total of all customers could not be compared with the lines"]
+
+
+def test_a_difference_of_exactly_one_rupee():
+    lines = [f"1027^0{n}-May-2026^F^15-Aug-2026^-^100001.00^{tds}^{tds}" for n, tds in ((1, "10000.10"), (2, "10000.20"))]
+    assert _site(("DEMA10001K", "200002.00^20000.80^20000.80", lines)).notes == [ADD_UP]
+    assert ["20,001.30" in u for u in _site(("DEMA10001K", "200002.00^20001.30^20000.30", lines)).unread] == [True]
+
+
+def test_a_customer_whose_name_begins_like_a_total():
+    text = "Sr. No.^Name of Deductor^TAN of Deductor^Total Tax Deducted(Rs.)\n1^ASHA LTD^DEMA10001K^10.00\n^Section^Transaction Date^Tax Deducted(Rs.)\n" \
+           "^1027^08-May-2026^10.00\n2^GROSS TOTAL FITNESS LTD^DEMB10002S^20.00\n^1027^09-May-2026^20.00\n"
+    got = read_statement("s.txt", text.encode())
+    assert [(x["tan"], x["name"], x["tds"]) for x in got.lines] == [("DEMA10001K", "ASHA LTD", 10), ("DEMB10002S", "GROSS TOTAL FITNESS LTD", 20)]
+    assert not got.unread and got.notes == [ADD_UP]
+
+
+def test_a_tan_in_the_first_column_and_an_amount_that_the_lines_do_not_have():
+    text = "TAN of Deductor^Name of Deductor^Total Tax Deducted^Total TDS Deposited\nDEMA10001K^Asha^100^100\n^Section^Transaction Date^Tax Deducted\n^1027^08-May-2026^{}\n"
+    got = read_statement("s.txt", text.format(100).encode())
+    assert [(x["tan"], x["tds"]) for x in got.lines] == [("DEMA10001K", 100)] and not got.unread and not got.notes  # TDS deposited was not compared
+    assert ["tax deducted" in u for u in read_statement("s.txt", text.format(90).encode()).unread] == [True]
+
+
 @pytest.mark.parametrize("part", ["PART-II-Details of Tax Deducted at Source for Form No. 121",
                                   "PART-IV-Details of Tax Deducted at Source on transfer of Virtual Digital Asset (For Seller)"])
 def test_parts_of_the_new_act_that_are_not_ordinary_tds(part):

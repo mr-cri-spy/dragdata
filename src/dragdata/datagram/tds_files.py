@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -219,29 +220,36 @@ def _read_days(out: Read, lines: list[dict[str, Any]], *keys: str) -> None:
 class _Totals:
     """Compares the lines that were read with the totals that the statement prints, so that a misread file does not go unnoticed.
 
-    A total counts every line, whatever its status, and a line that takes back an earlier one counts as less.
+    A total counts every line, whatever its status, and a line that takes back an earlier one counts as less. A total is compared
+    only with lines that have such an amount: an amount that is not there is not zero.
     """
+    KEYS = {"tds": "tax deducted", "deposited": "TDS deposited", "paid": "amount paid"}
 
     def __init__(self, out: Read) -> None:
         self.out, self.agreed, self.compared, self.whole, self.told = out, 0, 0, True, True
-        self.every = dict.fromkeys(("paid", "tds", "deposited"), 0.0)
-        self.read = dict(self.every)
-        self.open: tuple[dict[str, Any], dict[str, float]] | None = None
+        self.every: list[dict[str, Decimal]] = []  # the amounts of each line
+        self.read: list[dict[str, Decimal]] = []  # those of this customer
+        self.open: tuple[dict[str, Any], dict[str, Decimal]] | None = None
 
-    def _printed(self, cells: list[Any], heads: dict[str, int]) -> dict[str, float]:
+    def _printed(self, cells: list[Any], heads: dict[str, int]) -> dict[str, Decimal]:
         """The amounts stand last, in the order of their headings. Counting cells would go wrong where empty ones are left out."""
-        names = sorted((k for k in self.every if k in heads), key=heads.__getitem__)
-        found = [float(n) for c in cells if _said(c) and (n := amount(c)) is not None]
+        names = sorted((k for k in self.KEYS if k in heads), key=heads.__getitem__)
+        found = [n for c in cells if _said(c) and (n := amount(c)) is not None]
         return dict(zip(names, found, strict=True)) if names and len(found) == len(names) else {}
 
-    def _compare(self, where: dict[str, Any], printed: dict[str, float], read: dict[str, float], whose: str) -> None:
+    def _compare(self, where: dict[str, Any], printed: dict[str, Decimal], lines: list[dict[str, Decimal]], whose: str) -> None:
         self.compared += 1
-        wrong = next((k for k in ("tds", "deposited", "paid") if k in printed and abs(printed[k] - read[k]) >= 1), None)
-        if wrong is None:
-            self.agreed += 1
-            return
-        what = {"tds": "tax deducted", "deposited": "TDS deposited", "paid": "amount paid"}[wrong]
-        self.out.unread.append(f"{_place(where)}: the total {what} is {printed[wrong]:,.2f}, but the lines of {whose} add up to {read[wrong]:,.2f}")
+        for k, what in self.KEYS.items():
+            if k not in printed:
+                continue
+            if any(k not in line for line in lines):
+                self.told = False
+                continue
+            total = sum((line[k] for line in lines), Decimal(0))
+            if abs(printed[k] - total) >= 1:
+                self.out.unread.append(f"{_place(where)}: the total {what} is {printed[k]:,.2f}, but the lines of {whose} add up to {total:,.2f}")
+                return
+        self.agreed += 1
 
     def customer(self, where: dict[str, Any], cells: list[Any], heads: dict[str, int]) -> None:
         self.close()
@@ -249,13 +257,11 @@ class _Totals:
             self.open = (where, printed)
         else:
             self.told = False
-        self.read = dict.fromkeys(self.every, 0.0)
+        self.read = []
 
-    def line(self, numbers: dict[str, Any]) -> None:
-        for k, v in numbers.items():
-            self.every[k] += float(v)
-            if self.open:
-                self.read[k] += float(v)
+    def line(self, numbers: dict[str, Decimal]) -> None:
+        self.every.append(numbers)
+        self.read.append(numbers)
 
     def unread(self) -> None:
         """A line that is reported by itself. It is not reported again as a difference."""
@@ -268,13 +274,16 @@ class _Totals:
 
     def all_customers(self, where: dict[str, Any], cells: list[Any], heads: dict[str, int]) -> None:
         self.close()
-        if self.whole and self.compared == self.agreed and (printed := self._printed(cells, heads)):
+        if not (printed := self._printed(cells, heads)):
+            self.told = False
+            self.out.notes.append("The total of all customers could not be compared with the lines")
+        elif self.whole and self.compared == self.agreed:
             self._compare(where, printed, self.every, "all customers")
 
-    def note(self) -> str | None:
-        """Said only if every customer had a total that could be compared."""
-        sure = self.compared and self.compared == self.agreed and self.whole and self.told
-        return "The lines add up to the totals that the statement shows" if sure else None
+    def note(self) -> None:
+        """Said only if every total could be compared, and every line is used."""
+        if self.compared and self.compared == self.agreed and self.whole and self.told and not self.out.unread:
+            self.out.notes.append("The lines add up to the totals that the statement shows")
 
 
 def _finish(out: Read, what: str) -> Read:
@@ -339,11 +348,11 @@ def read_statement(name: str, data: bytes) -> Read:
         if not use:
             left[part] += "date" in heads
             continue
-        if any(_ALL_PARTIES.match(c) for c in filled[:2]):
+        if any(_ALL_PARTIES.match(c) for c in filled[:2]) and not any(TAN.fullmatch(c.upper()) for c in filled):
             totals.all_customers(where, row, total_heads or heads)
             continue
         if "date" not in heads:  # a customer and its totals
-            if hit := next((i for i, c in enumerate(said) if TAN.fullmatch(c.upper())), None):
+            if (hit := next((i for i, c in enumerate(said) if TAN.fullmatch(c.upper())), None)) is not None:
                 tan, who = said[hit].upper(), _said(_at(row, heads, "name"))
                 totals.customer(where, row[hit + 1:], heads)
             continue
@@ -378,9 +387,8 @@ def read_statement(name: str, data: bytes) -> Read:
         raise ExtractionError("NO_TABLE", "No table with a TAN, a date and the tax deducted was found. Download the statement as text "
                               "from the tax site, or use a table with these columns")
     totals.close()
-    if added_up := totals.note():
-        out.notes.append(added_up)
     _read_days(out, found, "date", "booked_on")
+    totals.note()
     if none_deducted:
         out.notes.append(f"{none_deducted:,} {'line' if none_deducted == 1 else 'lines'} without any tax left out")
     if lost := [p for p, k in left.items() if k]:
