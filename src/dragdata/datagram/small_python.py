@@ -990,7 +990,7 @@ class _Reader:
             return n.value
         if isinstance(n, ast.Name) and n.id not in self.names:
             return n.id
-        raise self.no(n, 'Write the name of the type or link itself, as in Invoice or "Sales invoice"')
+        raise self.no(n, _NAME_IT)
 
     def counted(self, n: ast.Call, name: str, least: int, most: int) -> None:
         if not least <= len(n.args) <= most:
@@ -1011,6 +1011,7 @@ class _Reader:
         return lambda r: _text("".join(p(r) for p in parts))
 
 
+_NAME_IT = 'Write the name of the type or link itself, as in Invoice or "Sales invoice"'
 _NOT_SET = "A record is changed with change(record, amount=5), and not by giving its property a value"
 _NOT_CALLED = f"cannot be called in a function. You can use {', '.join(FUNCTIONS)}, and the functions in code by their name"
 _SPECS = {f"{comma}.{n}f" for comma in ("", ",") for n in range(5)}
@@ -1095,6 +1096,14 @@ def _said_record(n: ast.expr | None) -> tuple[str, bool] | None:
     return (n.id, blank) if isinstance(n, ast.Name) and n.id[:1].isupper() else None
 
 
+def _searches(f: ast.FunctionDef) -> bool:
+    """Whether it looks for records. ``find(x)`` with a value of its own calls a function named find, saved before the word
+    meant a search."""
+    own = {a.arg for a in f.args.args} | {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "find" and (
+        not n.args or (isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)) or (isinstance(n.args[0], ast.Name) and n.args[0].id not in own)) for n in ast.walk(f))
+
+
 def read(text: str, others: Mapping[str, Function] | None = None) -> Function:
     """The function that ``text`` holds, or a ``CodeError`` that says what is wrong and where. It can call ``others``."""
     f, others = parsed(text), others or {}
@@ -1102,7 +1111,7 @@ def read(text: str, others: Mapping[str, Function] | None = None) -> Function:
         if name == f.name:
             raise CodeError("A function cannot call itself", line)
         if (o := others.get(name)) is None:
-            raise CodeError(f"{name} {_NOT_CALLED}", line)
+            raise CodeError(_NAME_IT if name == "find" else f"{name} {_NOT_CALLED}", line)
         if o.on_records:
             raise CodeError(f"{name} works on records, so no other function can call it", line)
         if count != len(o.inputs):
@@ -1145,7 +1154,7 @@ def parsed(text: str) -> Function:
     changes = isinstance(f.returns, ast.Name) and f.returns.id == CHANGES
     record = _said_record(f.returns.slice if _is_list(f.returns) else f.returns)
     reader = _Reader(text, changes or record is not None or any(_said_record(a.annotation) for a in f.args.args)
-                     or any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "find" for n in ast.walk(f)), changes)
+                     or _searches(f), changes)
     if f.decorator_list or f.args.vararg or f.args.kwarg or f.args.kwonlyargs or f.args.posonlyargs or f.args.defaults or getattr(f, "type_params", None):
         raise CodeError("A function here has plain inputs: no star, no value to start with and nothing above it", f.lineno)
     if f.name.startswith("_") or f.name in KNOWN or (reader.on_records and f.name in ON_RECORDS) or f.name != f.name.lower() or not f.name.isascii():

@@ -126,3 +126,12 @@ def test_the_longest_name():
     P.read(f"def {'a' * 80}(x: number) -> number:\n    return x\n")
     with pytest.raises(P.CodeError, match="80 letters"):
         P.read(f"def {'a' * 81}(x: number) -> number:\n    return x\n")
+
+
+def test_a_saved_function_named_find_can_still_be_called():
+    old = {"find": P.read("def find(x: number) -> number:\n    return x + 1\n")}
+    f = P.read("def f(x: number) -> number:\n    y = x * 2\n    return find(y) + find(5)\n", old)
+    assert not f.on_records and f.call([Decimal(3)], date(2026, 1, 1), None, old) == 13
+    assert P.read("def f(x: number) -> number:\n    return len(find(Invoice))\n", old).on_records
+    with pytest.raises(P.CodeError, match="Write the name of the type"):
+        P.read("def f(x: text) -> number:\n    return find(x)\n")
