@@ -337,18 +337,28 @@ class _Parser:
         raise FormulaError(f"Something is missing before {value!r}")
 
     def call(self, name: str) -> Expr:
+        if name.lower() == "list":
+            raise FormulaError("list(...) can only be handed to a function in code, as in late_fees(list(Invoice, amount))")
         if name.lower() in L.FUNCTIONS:
             return self.over_linked(name.lower())
         found = self.functions.get(name.lower())
         if found is None:
             raise FormulaError(f"There is no function {name!r}. You can use {', '.join([*self.functions, *(L.FUNCTIONS if self.ways else ())])}")
+        in_code = name.lower() not in FUNCTIONS
         args: list[Expr] = []
         if not self.peek(")"):
-            args.append(self.either())
+            args.append(self.handed(in_code))
             while self.take(","):
-                args.append(self.either())
+                args.append(self.handed(in_code))
         self.close()
         return found[0](args)
+
+    def handed(self, in_code: bool) -> Expr:
+        """One value for a function. One in code can also get a list of linked values, and nothing else can."""
+        if in_code and self.peek("list") and self.tokens[self.at + 1:self.at + 2] == [("op", "(")]:
+            self.at += 2
+            return self.over_linked("list")
+        return self.either()
 
     def over_linked(self, how: str) -> Expr:
         """``total(Invoice, amount, due < today())``: what follows the first word is about each linked record."""
@@ -376,11 +386,13 @@ class _Parser:
             _need(f"The condition of {how}", [only], YESNO)
         if value and how in ("total", "average"):
             _need(how, [value], NUMBER)
-        elif value and value.kind not in (NUMBER, DATE):
+        elif value and value.kind == EMPTY:
+            raise FormulaError(f"{how} needs a value of each record")
+        elif value and how != "list" and value.kind not in (NUMBER, DATE):
             raise FormulaError(f"{how} needs a number or a date, not a {value.kind}")
         key = "\0" + repr((how, way.link_type_id, way.own, self.tokens[start:self.at]))  # the same words give the same value
         self.linked.append(L.Linked(key, how, way, value, only, frozenset(names)))
-        return Expr(value.kind if value else NUMBER, lambda env: env[0](key))
+        return Expr(CF.P.list_of(value.kind) if how == "list" and value else value.kind if value else NUMBER, lambda env: env[0](key))
 
     def not_linked(self, name: str, way: L.Way) -> str:
         if name in way.calculated.problems:

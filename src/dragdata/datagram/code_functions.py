@@ -24,10 +24,11 @@ from .actions import ActionError, Scalar, _Strict
 
 C = T.code_functions
 MAX_FUNCTIONS, MAX_EXAMPLES, KEPT = 50, 20, 20
+MAX_GIVEN = 100  # values in one list of an example
 
 
 class Example(_Strict):
-    given: list[Scalar | None] = Field(max_length=P.MAX_INPUTS)
+    given: list[Scalar | None | list[Scalar | None]] = Field(max_length=P.MAX_INPUTS)
     gives: Scalar | None = None
     today: date | None = None  # for a function that uses today(): the day on which this holds
 
@@ -101,15 +102,22 @@ def listed(conn: Connection, ws: str) -> list[dict]:
 
 
 def _described(f: P.Function) -> dict:
-    return {"use": f.use, "about": f.about, "gives": f.gives, "inputs": [{"name": n, "kind": k, "blank": b} for n, k, b in f.inputs]}
+    return {"use": f.use, "about": f.about, "gives": f.gives, "inputs": [
+        {"name": n, "kind": k, "blank": b or n in f.gaps} for n, k, b in f.inputs]}
 
 
 # --------------------------------------------------------------------------- trying it
 def _value(v: Any, kind: str, what: str) -> Any:
     """What a person filled in, as the code gets it."""
     from .formulas import _typed
+    if one := next((k for k in P.KINDS.values() if kind == P.list_of(k)), None):
+        if not isinstance(v, list) or len(v) > MAX_GIVEN:
+            raise ActionError(f"{what} has to be a list of up to {MAX_GIVEN} values")
+        return [_value(x, one, f"Each value of {what}") for x in v]
     if v in (None, ""):
         return None
+    if isinstance(v, list):
+        raise ActionError(f"{what} has to be one {kind}")
     out = _typed(kind, v)
     if out is None or (kind == P.TEXT and not isinstance(v, str)):
         raise ActionError(f"{what} has to be a {kind}")

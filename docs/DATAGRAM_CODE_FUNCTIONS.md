@@ -25,6 +25,39 @@ and automatic requests, over linked records as in `total(Invoice, late_fee(amoun
 [inside an action](DATAGRAM_ACTIONS.md#values-from-a-formula). Agents see its name and what it is for. The rates above
 are made up.
 
+## A list from linked records
+
+An input can be a list: `amounts: list[number]`. A formula fills it with a value of each linked record, which is how a
+function goes through the invoices of a customer one by one:
+
+```python
+def still_open(dates: list[date], amounts: list[number], paid: number) -> number:
+    """How many are still open when the oldest is paid first."""
+    count = 0
+    for day, amount in sorted(zip(dates, amounts)):
+        paid -= amount
+        if paid < 0:
+            count += 1
+    return count
+```
+
+```
+still_open(list(Invoice, due), list(Invoice, amount), received)
+```
+
+- `list(Invoice, amount, due < today())` leaves records out with a condition, as `total` does. It can only be handed to a
+  function in code.
+- Lists of the same records with the same condition, or none, are in the same order, so `zip` puts what belongs together
+  side by side. That order says nothing else: use `sorted` if it matters.
+- **Unknown is not left out.** If one record has no usable value, the function is not run and the answer is blank. Write
+  `list[number | None]` to handle the blanks in the code. If it cannot be known whether a record counts, the answer is
+  blank in any case.
+- With nothing linked, the list is empty. With more than 1,000 records, the answer is blank.
+- What is said about [linked records](DATAGRAM_FORMULAS.md#adding-up-linked-records) holds here too: who may not see a
+  property does not see an answer made with it, and a past day uses the links and values of that day.
+
+In an example, the values of a list have a `;` between them.
+
 ## Saving one
 
 - **Examples come first.** A function is saved with at least one example of what goes in and what has to come out, and
@@ -39,14 +72,14 @@ are made up.
 
 ## What it can do
 
-An input, and the answer, is a `number`, `text`, `date` or `yesno`. If a value is blank, the function is not run and
+An input, and the answer, is a `number`, `text`, `date` or `yesno`, and an input can be a list of one of these. If a value is blank, the function is not run and
 the answer is blank. Write `days: number | None` to handle the blank in the code.
 
 | | |
 |---|---|
 | Lines | names, `x += 1`, `if`, `for`, `while`, `break`, `continue`, `return` |
 | Values | exact decimals, texts, `f"{x:,.2f}"`, dates, `True`, `None`, lists, tables such as `{"A": 1}`, and `[x for x in a if x]` |
-| Functions | `len min max sum abs round range sorted floor ceil str number date today` |
+| Functions | `len min max sum abs round range sorted zip floor ceil str number date today` |
 | Of a text | `.lower() .upper() .strip() .split() .replace() .join() .startswith() .endswith() .isdigit()` |
 | Of others | `.append()` of a list, `.get()` of a table, `.year .month .day .weekday()` of a date |
 
@@ -71,7 +104,7 @@ that the formula hands it and nothing else, so what is hidden from someone stays
 
 ## What it cannot do
 
-Read or search objects by itself, change anything, call another function in code or a web service, or use a library.
+Read or search objects by itself, get more of a linked record than the lists it is handed, change anything, call another function in code or a web service, or use a library.
 Foundry's functions can do these. Cleaning steps and combined tables cannot call a function yet. Changes to a function
 do not go through a [draft](DATAGRAM_DRAFTS.md).
 

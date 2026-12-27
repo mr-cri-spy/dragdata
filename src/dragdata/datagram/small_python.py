@@ -70,6 +70,7 @@ class Function:
     inputs: tuple[tuple[str, str, bool], ...]  # name, kind, and whether it also takes a blank
     gives: str
     body: Callable[[_Run], Any]
+    gaps: frozenset[str] = frozenset()  # the inputs that are lists in which a value can be blank
 
     @property
     def use(self) -> str:
@@ -77,12 +78,18 @@ class Function:
 
     def call(self, values: list[Any], today: date, meter: Meter | None = None) -> Any:
         """The answer, or None when a value it needs is blank. Raises ``CodeError`` when the code cannot go on."""
-        if any(v is None and not blank for v, (_, _, blank) in zip(values, self.inputs)):
+        if any(v is None and not blank or isinstance(v, list | tuple) and None in v and n not in self.gaps
+               for v, (n, _, blank) in zip(values, self.inputs)):
             return None
-        if next((True for v in values if isinstance(v, str) and len(v) > MAX_TEXT), False):
-            raise CodeError(f"A text can have {MAX_TEXT:,} characters here")
-        run = _Run({n: v for (n, _, _), v in zip(self.inputs, values)}, today)
+        for v in values:
+            if isinstance(v, list | tuple) and len(v) > MAX_LIST:
+                raise CodeError(f"A list can have {MAX_LIST:,} values, and there are {len(v):,}")
+            if any(isinstance(x, str) and len(x) > MAX_TEXT for x in (v if isinstance(v, list | tuple) else (v,))):
+                raise CodeError(f"A text can have {MAX_TEXT:,} characters here")
+        # A list is copied, so that the code can add to its own without changing it for the next one.
+        run = _Run({n: list(v) if isinstance(v, list | tuple) else v for (n, _, _), v in zip(self.inputs, values)}, today)
         try:
+            run.spend(sum(len(v) for v in values if isinstance(v, list | tuple)))
             out = self.body(run)
         finally:
             if meter:
@@ -95,6 +102,11 @@ class Function:
 
 
 # --------------------------------------------------------------------------- values
+def list_of(kind: str) -> str:
+    """What an input is that takes a list."""
+    return f"list of {kind}"
+
+
 def _kind(v: Any) -> str:
     return (YESNO if isinstance(v, bool) else NUMBER if isinstance(v, Decimal) else TEXT if isinstance(v, str) else DATE if isinstance(v, date)
             else "nothing" if v is None else "list" if isinstance(v, list | tuple) else "table of values")
@@ -276,11 +288,29 @@ def _to_date(run: _Run, *args: Any) -> date | None:
 
 
 def _sorted(run: _Run, values: Any) -> list:
+    """Also of rows, such as those of zip: by the first value of each, and by the next one where those are the same."""
     out = _many(run, (values,), "sorted")
-    for v in out:
-        _order(out[0], v)
+    if out and isinstance(out[0], list | tuple):
+        if any(not isinstance(v, list | tuple) or len(v) != len(out[0]) for v in out):
+            raise CodeError("sorted needs rows with the same number of values")
+        run.spend(len(out) * len(out[0]))
+        for v in out:
+            for x, y in zip(out[0], v):
+                _order(x, y)
+    else:
+        for v in out:
+            _order(out[0], v)
     run.spend(len(out) * 4)
     return sorted(out)
+
+
+def _zip(run: _Run, *lists: Any) -> list:
+    if any(not isinstance(v, list | tuple) for v in lists):
+        raise CodeError("zip needs lists")
+    if len({len(v) for v in lists}) != 1:
+        raise CodeError("zip needs lists that are as long as each other")
+    run.spend(len(lists) * len(lists[0]))
+    return [list(row) for row in zip(*lists)]
 
 
 def _len(run: _Run, v: Any) -> Decimal:
@@ -295,7 +325,7 @@ def _to_whole(how: str) -> Callable:
 
 FUNCTIONS: dict[str, tuple[Callable, int, int]] = {  # how it works, and how many values it takes
     "len": (_len, 1, 1), "min": (_extreme(min, "min"), 1, 20), "max": (_extreme(max, "max"), 1, 20), "sum": (_sum, 1, 1),
-    "abs": (lambda run, n: abs(_want(n, NUMBER, "abs")), 1, 1), "round": (_round, 1, 2), "range": (_range, 1, 3), "sorted": (_sorted, 1, 1),
+    "abs": (lambda run, n: abs(_want(n, NUMBER, "abs")), 1, 1), "round": (_round, 1, 2), "range": (_range, 1, 3), "sorted": (_sorted, 1, 1), "zip": (_zip, 2, 10),
     "floor": (_to_whole(ROUND_FLOOR), 1, 1), "ceil": (_to_whole(ROUND_CEILING), 1, 1),
     "str": (lambda run, v: _say(v), 1, 1), "number": (_to_number, 1, 1), "date": (_to_date, 1, 3), "today": (lambda run: run.today, 0, 0)}
 
@@ -340,7 +370,7 @@ METHODS: dict[str, tuple[type, Callable, int, int]] = {
     "isdigit": (str, lambda run, s: s.isdigit(), 0, 0), "append": (list, _append, 1, 1), "get": (dict, _get, 1, 2),
     "weekday": (date, lambda run, d: Decimal(d.weekday()), 0, 0)}
 OF_A_DATE = ("year", "month", "day")
-KNOWN = {*FUNCTIONS, *KINDS}  # a function or an input with such a name would hide what it means
+KNOWN = {*FUNCTIONS, *KINDS, "list"}  # a function or an input with such a name would hide what it means
 
 
 # --------------------------------------------------------------------------- reading the code
@@ -798,6 +828,11 @@ def _said_kind(n: ast.expr | None) -> tuple[str, bool] | None:
     return (KINDS[n.id], blank) if isinstance(n, ast.Name) and n.id in KINDS else None
 
 
+def _said_list(n: ast.expr | None) -> tuple[str, bool] | None:
+    """``list[number]`` or ``list[number | None]``."""
+    return _said_kind(n.slice) if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == "list" else None
+
+
 @lru_cache(maxsize=256)
 def read(text: str) -> Function:
     """The function that ``text`` holds, or a ``CodeError`` that says what is wrong and where."""
@@ -816,11 +851,15 @@ def read(text: str) -> Function:
         raise CodeError(f"{f.name} cannot be the name. Use small letters, and not the name of something that is there already", f.lineno)
     if not 1 <= len(f.args.args) <= MAX_INPUTS:
         raise CodeError(f"A function has 1 to {MAX_INPUTS} inputs", f.lineno)
-    inputs = []
+    inputs, gaps = [], set()
     for a in f.args.args:
-        if (kind := _said_kind(a.annotation)) is None:
-            raise CodeError(f"Say what {a.arg} is: number, text, date or yesno, as in {a.arg}: number. Add | None if it can be blank", a.lineno)
-        inputs.append((reader.new_name(a, a.arg), *kind))
+        many = _said_list(a.annotation)
+        if (kind := many or _said_kind(a.annotation)) is None:
+            raise CodeError(f"Say what {a.arg} is: number, text, date or yesno, as in {a.arg}: number, or {a.arg}: list[number]. "
+                            "Add | None if it can be blank", a.lineno)
+        inputs.append((reader.new_name(a, a.arg), list_of(kind[0]) if many else kind[0], not many and kind[1]))
+        if many and kind[1]:
+            gaps.add(a.arg)
     gives = _said_kind(f.returns)
     if gives is None:
         raise CodeError("Say what it gives: -> number, -> text, -> date or -> yesno", f.lineno)
@@ -834,4 +873,4 @@ def read(text: str) -> Function:
     def work(r: _Run) -> Any:
         out = body(r)
         return out[0] if out is not None else None
-    return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), gives[0], work)
+    return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), gives[0], work, frozenset(gaps))

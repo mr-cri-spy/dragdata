@@ -30,6 +30,7 @@ FUNCTIONS = {
     "total": ("total(Linked, value, condition)", "A value of each linked record, added up. The condition can be left out"),
     "average": ("average(Linked, value, condition)", "The average over linked records"),
     "smallest": ("smallest(Linked, value, condition)", "The smallest number or earliest date among linked records"),
+    "list": ("list(Linked, value, condition)", "A value of each linked record as a list, for a function in code. The condition can be left out"),
     "largest": ("largest(Linked, value, condition)", "The biggest number or latest date among linked records"),
 }
 PLAIN = re.compile(r"[A-Za-z_]\w*")
@@ -61,9 +62,9 @@ class Linked:
     names: frozenset[str]  # the properties and formulas of the linked type that it reads
 
     @property
-    def none(self) -> Decimal | None:
+    def none(self) -> Decimal | tuple | None:
         """The result where nothing is linked."""
-        return Decimal(0) if self.how in ("count", "total") else None
+        return () if self.how == "list" else Decimal(0) if self.how in ("count", "total") else None
 
     @property
     def pairs(self) -> set[tuple[str, str]]:
@@ -155,13 +156,18 @@ def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], tod
         tallies: list[dict[str, list]] = [defaultdict(list) for _ in specs]
         reads = {n for s in specs for n in s.names}
         further = load(conn, ws, way.calculated, reads, today, None if ids is None else owners.keys(), past)  # how far is limited where they are read
-        for oid, props in _records(conn, ws, way, owners, ids, past):
+        found = _records(conn, ws, way, owners, ids, past)
+        if any(s.how == "list" for s in specs):  # always in the same order, and in the same one for every list of these records
+            found = iter(sorted(found, key=lambda r: r[0]))
+        for oid, props in found:
             get = way.calculated.reader(props or {}, reads, today, dict.fromkeys(further.specs) if props is None else further.of(oid))
             for s, tally in zip(specs, tallies):
                 counts = True if s.only is None else _run(s.only, get, today)
                 if counts is False:
                     continue
                 value = None if counts is None else Decimal(1) if s.value is None else _run(s.value, get, today)
+                if s.how == "list" and counts:  # a blank in a list is seen by the function that gets it
+                    value = (value,)
                 for owner in owners[oid]:
                     tally[owner].append(value)
         for s, tally in zip(specs, tallies):
@@ -190,6 +196,8 @@ def _together(how: str, values: list) -> Any:
     from .formulas import sized  # it builds on this module
     if any(v is None for v in values):
         return None
+    if how == "list":
+        return tuple(v for v, in values)
     if how in ("smallest", "largest"):
         return min(values) if how == "smallest" else max(values)
     total = sized(sum(values, Decimal(0)))

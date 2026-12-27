@@ -40,6 +40,7 @@ A formula can use other formulas of the same type, but not in a circle.
 | `total(Invoice, amount)` | their amounts, added up |
 | `total(Invoice, amount - first(paid, 0), due < today())` | the same for a value worked out on each, and only where the last part is yes |
 | `average`, `smallest`, `largest` | written the same way. The last two also take dates |
+| `my_function(list(Invoice, amount))` | the value of each, handed to a [function in code](DATAGRAM_CODE_FUNCTIONS.md#a-list-from-linked-records) |
 
 The first word says which records: the name of the linked type, or the name of the link when several links lead to that
 type. The form has a button for each. What follows is about each linked record, and can use the formulas of its type.

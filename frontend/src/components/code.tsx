@@ -7,7 +7,8 @@ import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
 type Value = string | number | boolean | null;
 interface Input { name: string; kind: string; blank: boolean }
-interface Example { given: Value[]; gives: Value; today?: string | null }
+type Given = Value | Value[];
+interface Example { given: Given[]; gives: Value; today?: string | null }
 interface CodeFunction {
   name: string; version: number; code: string; examples: Example[]; by: string | null; at: string; used_by: string[]; use: string; about: string;
   inputs: Input[]; gives: string | null; problem: string | null; earlier: { version: number; code: string; by: string | null; at: string }[];
@@ -23,7 +24,24 @@ const START = `def late_fee(amount: number, days: number) -> number:
     return round(fee, 2)
 `;
 const said = (v: Value | undefined) => (v === null || v === undefined ? "" : v === true ? "yes" : v === false ? "no" : String(v));
-const fits = (e: Example, n: number): Example => ({ ...e, given: Array.from({ length: n }, (_, i) => e.given[i] ?? null) });
+const isList = (i: Input) => i.kind.startsWith("list of ");
+const fits = (e: Example, inputs: Input[]): Example => ({ ...e, given: inputs.map((input, i) => {
+  const v = e.given[i] ?? null;
+  return isList(input) ? (Array.isArray(v) ? v : v === null ? [] : [v]) : Array.isArray(v) ? v[0] ?? null : v;
+}) });
+// The values of a list with ; between them. One that is blank has nothing before its ; and so the last one needs its own.
+const listed = (v: Value[]) => v.map(said).join("; ") + (v.length > 0 && !said(v[v.length - 1]) ? ";" : "");
+const unlisted = (text: string): Value[] => {
+  const parts = text.split(";").map((p) => p.trim());
+  return (parts[parts.length - 1] ? parts : parts.slice(0, -1)).map((p) => p || null);
+};
+
+/** Keeps what is typed as it is typed, so that a ; at the end does not vanish. */
+function ListInput({ label, value, onChange }: { label: string; value: Value[]; onChange: (v: Value[]) => void }) {
+  const [text, setText] = useState(listed(value));
+  const shown = JSON.stringify(unlisted(text)) === JSON.stringify(value.map((v) => said(v) || null)) ? text : listed(value);
+  return <input className="input" aria-label={label} value={shown} placeholder="1; 2; 3" onChange={(e) => { setText(e.target.value); onChange(unlisted(e.target.value)); }} />;
+}
 
 function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | null; onClose: () => void; onSaved: () => void }) {
   const [code, setCode] = useState(old?.code ?? START);
@@ -39,16 +57,16 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
       post<Tried>(`/workspaces/${ws}/functions/try`, { code, examples: [] }).then((shape) => {
         if (!current) return null;
         setInputs(shape.inputs);
-        return post<Tried>(`/workspaces/${ws}/functions/try`, { code, examples: examples.map((e) => fits(e, shape.inputs.length)) });
+        return post<Tried>(`/workspaces/${ws}/functions/try`, { code, examples: examples.map((e) => fits(e, shape.inputs)) });
       }).then((d) => { if (d && current) setResult({ of: asked, d }); }, (e: Error) => { if (current) setResult({ of: asked, error: e.message }); });
     }, 400);
     return () => { current = false; clearTimeout(timer); };
   }, [ws, code, examples, asked]);
-  const change = (i: number, how: (e: Example) => Example) => setExamples(examples.map((e, at) => (at === i ? how(fits(e, inputs.length)) : e)));
+  const change = (i: number, how: (e: Example) => Example) => setExamples(examples.map((e, at) => (at === i ? how(fits(e, inputs)) : e)));
   const fresh = result?.of === asked ? result : null;
   const right = !!fresh?.d && examples.length > 0 && fresh.d.examples.every((e) => e.right);
   const dated = code.includes("today(");
-  const save = () => run(() => put(`/workspaces/${ws}/functions`, { code, examples: examples.map((e) => fits(e, inputs.length)), replaces: old?.version ?? 0 }), "Function saved")
+  const save = () => run(() => put(`/workspaces/${ws}/functions`, { code, examples: examples.map((e) => fits(e, inputs)), replaces: old?.version ?? 0 }), "Function saved")
     .then((r) => { if (r) { onSaved(); onClose(); } });
   return (
     <Modal wide title={old ? `Function ${old.name}` : "New function"} onClose={onClose} footer={<>
@@ -60,13 +78,15 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
       <div className="small" role="status" data-testid="code-result">{fresh?.error ? <p style={{ color: "var(--bad)" }}>{fresh.error}.</p>
         : fresh?.d ? <p>{fresh.d.use} gives a {fresh.d.gives}. {examples.length === 0 ? "Add an example to save it." : right ? "Every example comes out as it says." : "Not every example comes out as it says."}</p> : <p className="muted">Trying…</p>}</div>
       <div className="table-wrap"><table className="data" data-testid="code-examples">
-        <thead><tr>{inputs.map((i) => <th key={i.name}>{i.name}<div className="xs muted">{i.kind}{i.blank ? " or blank" : ""}</div></th>)}{dated && <th>On the day</th>}<th>Has to give</th><th>Gives</th><th aria-label="Remove" /></tr></thead>
+        <thead><tr>{inputs.map((i) => <th key={i.name}>{i.name}<div className="xs muted">{i.kind}{i.blank ? (isList(i) ? " or blanks" : " or blank") : ""}</div></th>)}{dated && <th>On the day</th>}<th>Has to give</th><th>Gives</th><th aria-label="Remove" /></tr></thead>
         <tbody>{examples.map((e, i) => {
           const got = fresh?.d?.examples[i];
           return (
             <tr key={i}>
-              {inputs.map((input, at) => <td key={input.name}><input className="input" aria-label={`${input.name} in example ${i + 1}`} value={said(e.given[at])} placeholder={input.kind === "date" ? "2026-12-31" : input.kind === "yes or no" ? "yes" : "blank"}
-                onChange={(ev) => change(i, (x) => ({ ...x, given: x.given.map((v, n) => (n === at ? ev.target.value || null : v)) }))} /></td>)}
+              {inputs.map((input, at) => <td key={input.name}>{isList(input) ? <ListInput label={`${input.name} in example ${i + 1}`} value={fits(e, inputs).given[at] as Value[]}
+                onChange={(list) => change(i, (x) => ({ ...x, given: x.given.map((v, n) => (n === at ? list : v)) }))} />
+                : <input className="input" aria-label={`${input.name} in example ${i + 1}`} value={said(fits(e, inputs).given[at] as Value)} placeholder={input.kind === "date" ? "2026-12-31" : input.kind === "yes or no" ? "yes" : "blank"}
+                onChange={(ev) => change(i, (x) => ({ ...x, given: x.given.map((v, n) => (n === at ? ev.target.value || null : v)) }))} />}</td>)}
               {dated && <td><input className="input" type="date" aria-label={`Day of example ${i + 1}`} value={e.today ?? ""} onChange={(ev) => change(i, (x) => ({ ...x, today: ev.target.value || null }))} /></td>}
               <td><input className="input" aria-label={`What example ${i + 1} has to give`} value={said(e.gives)} placeholder="blank" onChange={(ev) => change(i, (x) => ({ ...x, gives: ev.target.value || null }))} /></td>
               <td className="small">{got && <span className="row" style={{ color: got.right ? "var(--ok)" : "var(--bad)" }}>{got.right ? <Check size={13} aria-label="Right" /> : <X size={13} aria-label="Not right" />} {got.problem ?? (said(got.gives) || "blank")}</span>}</td>
@@ -75,13 +95,15 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
           );
         })}</tbody>
       </table></div>
-      <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} disabled={examples.length >= 20} onClick={() => setExamples([...examples, { given: inputs.map(() => null), gives: null }])}><Plus size={13} /> Add an example</button>
+      {inputs.some(isList) && <p className="xs muted">Write the values of a list with ; between them, as in 100; 250.5; 70.</p>}
+      <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} disabled={examples.length >= 20} onClick={() => setExamples([...examples, { given: inputs.map((x) => (isList(x) ? [] : null)), gives: null }])}><Plus size={13} /> Add an example</button>
       <details className="more"><summary>What the code can do</summary>
         <div className="small stack tight">
           <p>It is a small part of Python: names, if, for, while, lists, tables such as {"{\"A\": 1}"}, and text such as {"f\"{x:.2f}\""}. An input is a number, text, date or yesno. Without a value for one, the function gives a blank. Write <span className="mono">days: number | None</span> to handle the blank yourself.</p>
-          <p className="mono xs">len min max sum abs round range sorted floor ceil str number date today</p>
+          <p className="mono xs">len min max sum abs round range sorted zip floor ceil str number date today</p>
           <p className="mono xs">.lower() .upper() .strip() .split() .replace() .join() .startswith() .endswith() .isdigit() .append() .get() .weekday() .year .month .day</p>
           <p>It cannot read objects, files or the web, and it stops after 20,000 steps. Hand it the values it needs from a formula, such as <span className="mono">late_fee(amount, days_between(due, today()))</span>.</p>
+          <p>An input can also be a list, such as <span className="mono">amounts: list[number]</span>. A formula fills it with a value of each linked record: <span className="mono">still_open(list(Invoice, amount))</span>. Two lists of the same records are in the same order, so <span className="mono">zip(dates, amounts)</span> puts what belongs together side by side.</p>
         </div>
       </details>
       {old && old.earlier.length > 0 && <details className="more"><summary>Earlier versions ({old.earlier.length})</summary>
