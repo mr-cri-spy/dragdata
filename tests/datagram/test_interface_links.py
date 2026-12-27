@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 import sqlalchemy as sa
-from rdflib import OWL, RDFS
+from rdflib import OWL, RDF, RDFS
 
 from dragdata.datagram import db as T
 from dragdata.datagram import impact
@@ -116,6 +116,88 @@ def test_a_link_in_use_cannot_be_taken_off(w):
     w.call("DELETE", "measures/busy")
     _action(w)
     assert "uses the link documents" in _interface(w, 409, own={}, links=[])["detail"]
+
+
+def _rule(w, status=200, own=None, **rule):
+    """Party, with rules for its shared link."""
+    return _interface(w, status, own, links=[{"name": "documents", **rule}])
+
+
+def _limit(w, near, on, status=200):
+    side = "one_target" if w.links[near]["direction"] == "out" else "one_source"
+    return w.call("PUT", f"ontology/links/{w.links[near]['link_type_id']}/limit", {side: on}, status)
+
+
+def _shape(w, name="Party"):
+    return next(i for i in w.get("ontology")["interfaces"] if i["name"] == name)
+
+
+def test_a_shared_link_can_be_left_out_by_a_type_when_not_required(w):
+    only = {"Customer": w.links["Customer"]}
+    _rule(w, own=only, required=False)
+    assert _shape(w)["problem"] is None
+    _metric(w)
+    assert [o["id"] for o in w.get("measures/busy")["result"]["objects"]] == [w.ids["C1"]]
+    _metric(w, name="idle", conditions=[{"link_type_id": "documents", "op": "is_empty"}])
+    assert {o["id"] for o in w.get("measures/idle")["result"]["objects"]} == {w.ids["S1"], w.ids["S2"]}
+    _action(w)
+    a = w.get("action-types")["items"][0]
+    assert a["applies_to_names"] == ["Customer"] and "Supplier has no documents" in a["left_out"][0]
+    assert "cannot be used here" in _run(w, "S1", 422)["detail"]
+    party = next(i for i in _mcp(w)("datagram_ontology")[0]["interfaces"] if i["name"] == "Party")
+    assert set(party["links"]["documents"]) == {"Customer"} and party["link_rules"] == {"documents": "not every type has it"}
+    with w.dg.rt.engine.connect() as conn:
+        assert len(list(ontology_rdf(conn, w.ws).subjects(RDFS.subPropertyOf, workspace_ns(w.ws)["interface.Party.documents.link"]))) == 1
+    assert "does not say which link" in _rule(w, 422, own=only)["detail"]
+    assert "No object type has the link 'documents'" in _rule(w, 422, own={}, required=False)["detail"]
+
+
+def test_a_shared_link_can_say_where_it_leads(w):
+    assert "must lead to Invoice, but the one of Supplier leads to Bill" in _rule(w, 422, to=w.types["Invoice"])["detail"]
+    assert "no longer in the ontology" in _rule(w, 422, to="if_nothing")["detail"]
+    document = {"name": "Document", "properties": [{"name": "amount", "type": "integer"}], "links": []}
+    cover = [{"object_type_id": w.types[n], "properties": {"amount": "amount"}} for n in ("Invoice", "Bill")]
+    iid = w.call("PUT", "ontology/interfaces", {**document, "implementations": cover})["id"]
+    _rule(w, to=iid)
+    assert _shape(w)["links"] == [{"name": "documents", "to": iid}]
+    # Document may not lose bills, or go, while Party leads to it.
+    assert "Party would stop working" in w.call("PUT", "ontology/interfaces", {**document, "implementations": cover[:1]}, 409)["detail"]
+    assert "Party would stop working" in w.call("DELETE", "ontology/interfaces/Document", status=409)["detail"]
+    with w.dg.rt.engine.connect() as conn:
+        g, ns = ontology_rdf(conn, w.ws), workspace_ns(w.ws)
+    assert (ns["interface.Party.documents.link"], RDFS.range, ns["interface.Document"]) in g
+    _rule(w)
+    w.call("DELETE", "ontology/interfaces/Document")
+
+
+def test_a_shared_link_can_say_at_most_one(w):
+    assert "choose one Invoice for each Customer" in _rule(w, 422, one=True)["detail"]
+    _limit(w, "Customer", True)
+    assert "choose one Bill for each Supplier" in _rule(w, 422, one=True)["detail"]
+    _limit(w, "Supplier", True)
+    _rule(w, one=True)
+    assert _shape(w)["links"] == [{"name": "documents", "one": True}]
+    assert "Party says that each object has only one" in _limit(w, "Supplier", False, 409)["detail"]
+    with w.dg.rt.engine.connect() as conn:
+        assert (workspace_ns(w.ws)["interface.Party.documents.link"], RDF.type, OWL.FunctionalProperty) in ontology_rdf(conn, w.ws)
+    _rule(w)
+    _limit(w, "Supplier", False)
+
+
+def test_an_interface_that_extends_two_keeps_the_stricter_rule(w):
+    one = {"properties": [], "implementations": [{"object_type_id": w.types["Customer"], "properties": {},
+                                                  "links": {"documents": w.links["Customer"]}}]}
+    base = {**one, "properties": [{"name": "name"}], "implementations": [
+        {**one["implementations"][0], "properties": {"name": w.maps[w.types["Customer"]]["name"]}}]}
+    _limit(w, "Customer", True)
+    a = w.call("PUT", "ontology/interfaces", {"name": "Loose", **base, "links": [{"name": "documents", "required": False}]})["id"]
+    b = w.call("PUT", "ontology/interfaces", {"name": "Strict", **base, "links": [{"name": "documents", "one": True, "to": w.types["Invoice"]}]})["id"]
+    both = {"name": "Both", **base, "properties": [], "extends": [a, b], "links": []}
+    w.call("PUT", "ontology/interfaces", both)
+    assert _shape(w, "Both")["links"] == [{"name": "documents", "source": "Loose", "one": True, "to": w.types["Invoice"]}]
+    c = w.call("PUT", "ontology/interfaces", {"name": "Other", **base, "links": [{"name": "documents", "to": b}],
+                                              "implementations": base["implementations"]}, 422)
+    assert "must lead to Strict" in c["detail"]
 
 
 # --------------------------------------------------------------------------- metrics and rules

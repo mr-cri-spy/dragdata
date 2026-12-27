@@ -225,7 +225,8 @@ class DataGramMCP:
                                 "extends": [x["name"] for x in shapes if x["id"] in i["extends"]],
                                 "types": {types[x["object_type_id"]]["name"]: x["properties"] for x in i["implementations"]},
                                 "links": {n["name"]: {types[x["object_type_id"]]["name"]: ltypes[x["links"][n["name"]]["link_type_id"]]["name"]
-                                                      for x in i["implementations"]} for n in i["links"]}}
+                                                      for x in i["implementations"] if n["name"] in x["links"]} for n in i["links"]},
+                                "link_rules": {n["name"]: rule for n in i["links"] if (rule := I.in_words(n, types, shapes))}}
                                for i in shapes if i["problem"] is None],
                 "interfaces_to_repair": [{"name": i["name"], "problem": i["problem"]} for i in shapes if i["problem"]],
                 "link_types": [{"name": lt["name"], "from": types.get(lt["source_type_id"], {}).get("name"),

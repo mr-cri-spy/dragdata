@@ -10,7 +10,9 @@ import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "
 interface Prop { name: string; type: string; required: boolean; source?: string }
 interface OwnLink { link_type_id: string; direction: "out" | "in" }
 interface Covers { object_type_id: string; properties: Record<string, string>; links?: Record<string, OwnLink>; source?: string }
-interface SharedLink { name: string; source?: string }
+/** A rule that is not there has its usual value: leads anywhere, any number, and every type has it. */
+interface Rules { to?: string | null; one?: boolean; required?: boolean }
+interface SharedLink extends Rules { name: string; source?: string }
 type LinkTypes = Parameters<typeof waysFrom>[2];
 interface Definition { name: string; description: string; extends?: string[]; properties: Prop[]; links?: SharedLink[]; implementations: Covers[] }
 /** `properties` and `implementations` include what comes from other interfaces. `own` is what is written on this one. */
@@ -56,7 +58,7 @@ export function InterfacesPanel({ ws, items, types, links, canEdit, onChanged }:
             <tbody>{it.properties.map((p) => (
               <tr key={p.name}><td>{p.name} {p.required && <Badge>required</Badge>}{p.source && <span className="xs faint"> from {p.source}</span>}</td>{it.implementations.map((i) => <td key={i.object_type_id} className="mono xs">{i.properties[p.name] ?? "–"}</td>)}</tr>
             ))}{it.links.map((l) => (
-              <tr key={`link ${l.name}`}><td>{l.name} <Badge tone="info">link</Badge>{l.source && <span className="xs faint"> from {l.source}</span>}</td>{it.implementations.map((i) => <td key={i.object_type_id} className="small">{waysFrom({ id: i.object_type_id }, types, links).find((w) => w.value === wayOf(i.links[l.name]))?.label ?? "–"}</td>)}</tr>
+              <tr key={`link ${l.name}`}><td>{l.name} <Badge tone="info">link</Badge> <span className="xs faint">{rulesInWords(l, (id) => items.find((x) => x.id === id)?.name ?? nameOf(id))}</span>{l.source && <span className="xs faint"> from {l.source}</span>}</td>{it.implementations.map((i) => <td key={i.object_type_id} className="small">{waysFrom({ id: i.object_type_id }, types, links).find((w) => w.value === wayOf(i.links[l.name]))?.label ?? "–"}</td>)}</tr>
             ))}</tbody>
           </table></div>
         </section>
@@ -84,6 +86,8 @@ function Objects({ ws, it, onClose }: { ws: string; it: Interface; onClose: () =
   );
 }
 
+const rulesInWords = (l: Rules, nameOf: (id: string) => string) =>
+  [l.to && `leads to ${nameOf(l.to)}`, l.one && "at most one each", l.required === false && "optional"].filter(Boolean).join(", ");
 const wayOf = (l?: OwnLink) => (l ? `${l.link_type_id}:${l.direction}` : "");
 
 function Edit({ ws, types, links, others, start, isNew, onClose, onSaved }: { ws: string; types: ObjectType[]; links: LinkTypes; others: Interface[]; start: Definition; isNew: boolean; onClose: () => void; onSaved: () => void }) {
@@ -127,16 +131,21 @@ function Edit({ ws, types, links, others, start, isNew, onClose, onSaved }: { ws
     setShared(shared.filter((l) => !inheritedLink(l.name)));
   };
   // A shared link has one choice for each type: the way that type follows it.
-  const [shared, setShared] = useState<{ name: string; ways: Record<string, string> }[]>((start.links ?? []).map((l) => ({
-    name: l.name, ways: Object.fromEntries(start.implementations.map((i) => [i.object_type_id, wayOf(i.links?.[l.name])])) })));
+  const [shared, setShared] = useState<(Rules & { name: string; ways: Record<string, string> })[]>((start.links ?? []).map((l) => ({
+    name: l.name, to: l.to, one: l.one, required: l.required, ways: Object.fromEntries(start.implementations.map((i) => [i.object_type_id, wayOf(i.links?.[l.name])])) })));
   const [filledWays, setFilledWays] = useState<Record<string, string>>({});  // by "<type id> <link>"
-  const inheritedLinks = [...new Map(parents.flatMap((o) => o.links.map((l) => [l.name, { ...l, source: l.source ?? o.name }]))).values()];
+  const inheritedLinks = [...new Map(parents.flatMap((o) => o.links.map((l) => [l.name, { ...l, source: l.source ?? o.name }]))).values()].map((l) => {
+    const all = parents.flatMap((o) => o.links.filter((x) => x.name === l.name)); // what any of them asks for is asked for here
+    return { ...l, to: all.find((x) => x.to)?.to, one: all.some((x) => x.one), required: all.some((x) => x.required !== false) };
+  });
   const wayFor = (t: ObjectType, name: string) => filledWays[`${t.id} ${name}`] ?? wayOf([start, ...parents]
     .map((o) => o.implementations.find((i) => i.object_type_id === t.id)?.links?.[name]).find(Boolean));
   const linkRows = [
-    ...inheritedLinks.map((l) => ({ name: l.name, source: l.source, way: (t: ObjectType) => wayFor(t, l.name), pick: (t: ObjectType, v: string) => setFilledWays({ ...filledWays, [`${t.id} ${l.name}`]: v }), i: -1 })),
-    ...shared.map((l, i) => ({ name: l.name, source: "", way: (t: ObjectType) => l.ways[t.id] ?? "", pick: (t: ObjectType, v: string) => setShared(shared.map((x, j) => (j === i ? { ...x, ways: { ...x.ways, [t.id]: v } } : x))), i })),
+    ...inheritedLinks.map((l) => ({ ...l, way: (t: ObjectType) => wayFor(t, l.name), pick: (t: ObjectType, v: string) => setFilledWays({ ...filledWays, [`${t.id} ${l.name}`]: v }), i: -1 })),
+    ...shared.map((l, i) => ({ ...l, source: "", way: (t: ObjectType) => l.ways[t.id] ?? "", pick: (t: ObjectType, v: string) => setShared(shared.map((x, j) => (j === i ? { ...x, ways: { ...x.ways, [t.id]: v } } : x))), i })),
   ];
+  const rule = (i: number, c: Rules) => setShared(shared.map((x, j) => (j === i ? { ...x, ...c } : x)));
+  const nameOf = (id: string) => [...others, ...types].find((x) => x.id === id)?.name ?? "Removed type";
   const { run, busy } = useAction();
   const chosen = types.filter((t) => picked[t.id]);
   const toggle = (id: string, on: boolean) => {
@@ -155,7 +164,7 @@ function Edit({ ws, types, links, others, start, isNew, onClose, onSaved }: { ws
     setPicked(Object.fromEntries(Object.entries(picked).map(([id, row]) => [id, [...row, ""]])));
   };
   const save = () => run(() => put(`/workspaces/${ws}/ontology/interfaces`, {
-    name, description, extends: above, links: shared.map((l) => ({ name: l.name })), properties: props.map(({ name: n, type, required }) => ({ name: n, type, required })),
+    name, description, extends: above, links: shared.map((l) => ({ name: l.name, to: l.to || null, one: !!l.one, required: l.required !== false })), properties: props.map(({ name: n, type, required }) => ({ name: n, type, required })),
     implementations: chosen.map((t) => ({ object_type_id: t.id, properties: Object.fromEntries([...inherited.map((p) => [p.name, filler(t, p.name)]), ...props.map((p, i) => [p.name, picked[t.id][i]])].filter(([, v]) => v)),
       links: Object.fromEntries(linkRows.filter((l) => l.way(t)).map((l) => { const [link_type_id, direction] = l.way(t).split(":"); return [l.name, { link_type_id, direction }]; })) })),
   }), "Interface saved").then((r) => { if (r) onSaved(); });
@@ -194,12 +203,19 @@ function Edit({ ws, types, links, others, start, isNew, onClose, onSaved }: { ws
       </table></div>
       <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={add}><Plus size={13} /> Add a property</button>
       {linkRows.length > 0 && <div className="table-wrap"><table className="data" data-testid="shared-links">
-        <thead><tr><th>Shared link</th>{chosen.map((t) => <th key={t.id}>{t.name}</th>)}<th /></tr></thead>
+        <thead><tr><th>Shared link</th><th>Leads to</th><th>Only one</th><th>Required</th>{chosen.map((t) => <th key={t.id}>{t.name}</th>)}<th /></tr></thead>
         <tbody>{linkRows.map((l) => (
           <tr key={l.i < 0 ? `from-${l.name}` : l.i}>
             <td>{l.i < 0 ? <>{l.name} <span className="xs faint">from {l.source}</span></> : <input className="input" style={{ width: 130 }} placeholder="documents" aria-label={`Shared link ${l.i + 1}`} value={l.name} onChange={(e) => setShared(shared.map((x, j) => (j === l.i ? { ...x, name: e.target.value } : x)))} />}</td>
+            {l.i < 0 ? <><td className="small">{l.to ? nameOf(l.to) : "Anything"}</td><td>{l.one ? "Yes" : "No"}</td><td>{l.required !== false ? "Yes" : "No"}</td></> : <>
+              <td><select className="input" aria-label={`Where ${l.name} leads`} value={l.to ?? ""} onChange={(e) => rule(l.i, { to: e.target.value || null })}>
+                <option value="">Anything</option>
+                {others.length > 0 && <optgroup label="Interfaces">{others.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</optgroup>}
+                <optgroup label="Types">{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</optgroup></select></td>
+              <td><input type="checkbox" aria-label={`At most one of ${l.name} for each object`} checked={!!l.one} onChange={(e) => rule(l.i, { one: e.target.checked })} /></td>
+              <td><input type="checkbox" aria-label={`${l.name} is required`} checked={l.required !== false} onChange={(e) => rule(l.i, { required: e.target.checked })} /></td></>}
             {chosen.map((t) => <td key={t.id}><select className="input" aria-label={`${l.name} of ${t.name}`} value={l.way(t)} onChange={(e) => l.pick(t, e.target.value)}>
-              <option value="">Choose…</option>{waysFrom(t, types, links).map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select></td>)}
+              <option value="">{l.required === false ? "None" : "Choose…"}</option>{waysFrom(t, types, links).map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select></td>)}
             <td>{l.i >= 0 && <button type="button" className="btn sm ghost icon" aria-label={`Remove the link ${l.name}`} onClick={() => setShared(shared.filter((_, j) => j !== l.i))}><Trash2 size={13} /></button>}</td>
           </tr>
         ))}</tbody>
