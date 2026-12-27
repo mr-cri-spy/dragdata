@@ -110,7 +110,7 @@ def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int
             sa.or_(T.merges.c.undone_at.is_(None), T.merges.c.undone_at > as_of))
         q = q.where(T.objects.c.created_at <= as_of,
                     sa.or_(T.objects.c.status.in_(("active", "merged")),
-                           sa.and_(T.objects.c.status == "retired", T.objects.c.updated_at > as_of)),
+                           sa.and_(T.objects.c.status.in_(("retired", "deleted")), T.objects.c.updated_at > as_of)),
                     T.objects.c.id.not_in(merged_then))
     else:
         q = q.where(T.objects.c.status == "active")
@@ -134,7 +134,7 @@ def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int
         nodes = [{**n, "title": titles.get(n["id"], n["title"]), "status": "active"} for n in nodes]
         moved = _links_as_of(conn, ws, as_of)
         lq = lq.where(T.links.c.created_at <= as_of)
-        live = sa.or_(T.links.c.status == "active", sa.and_(T.links.c.status.in_(("removed", "dormant", "ended")), T.links.c.updated_at > as_of))
+        live = sa.or_(T.links.c.status == "active", sa.and_(T.links.c.status.in_(("removed", "cut", "dormant", "ended")), T.links.c.updated_at > as_of))
         edges = [edge_view(e, ltypes) for e in conn.execute(lq.where(live, inside)) if e.id not in moved]
         moved_ids = list(moved)
         for i in range(0, len(moved_ids), 500):

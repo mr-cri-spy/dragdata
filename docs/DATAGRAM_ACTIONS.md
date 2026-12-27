@@ -12,7 +12,8 @@ checks and history.
 | Parameters | The inputs: text, number, date, yes/no, choice, or another object |
 | Lookups | Up to three values that a [saved query](#values-that-a-saved-query-works-out) works out when the action runs |
 | Checks | Conditions on a property, an input or a lookup, each with the message to show when it fails |
-| Edits | Set a property (from an input, a lookup, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, or [create a record](#creating-a-record) |
+| Edits | Set a property (from an input, a lookup, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, [create a record](#creating-a-record), or [remove a link or delete the record](#removing-a-link-or-deleting-a-record) |
+| Starts from | A record that is there, or [nothing](#creating-a-record-on-its-own) when the action creates one on its own |
 | Role | Who may run and approve it: editors, or owners only |
 | Approval | Whether a person's request waits for someone else. A request from an agent or from a [rule](DATAGRAM_AUTOMATIONS.md) always waits |
 
@@ -117,13 +118,54 @@ an invoice typed in by hand:
 - Undo hides the record and its link. It is refused once anything else has changed the record, linked
   to it or merged it. After an undo, the same number can be used again.
 - Requests from an agent or a rule wait for a person, who sees the new record before it exists.
-- An action on an interface cannot do this. Nor can it create the CashFlow, tax and document types,
-  which DataGram fills in itself.
+- An action on an interface cannot create a linked record. It can create one [on its own](#creating-a-record-on-its-own).
+- No action can create the CashFlow, tax and document types, which DataGram fills in itself.
 - A person who cannot see one of the properties it fills in cannot run it or see its history.
 
-Before going back to a version of DataGram without linked edits or created records, undo or keep a copy of the runs that
-used them and retire those actions. An older version can neither run them nor check who may see their
-linked values.
+## Creating a record on its own
+
+"Add a customer" has no record to start from. Such an action has `"starts_from": "nothing"`, creates one record of its
+own type, and is run from the Ontology page, the API or MCP without an `object_id`:
+
+```json
+{"name": "add_customer", "title": "Add a customer", "object_type_id": "ot_customer", "starts_from": "nothing",
+ "parameters": [{"name": "number", "type": "text"}, {"name": "name", "type": "text"}],
+ "edits": [{"op": "create_object", "object_type_id": "ot_customer", "key": "number",
+            "values": [{"property": "name", "parameter": "name"}]}]}
+```
+
+- It can also link the new record to records the person chooses, with `add_link`.
+- Its checks can only be about what the person fills in. It cannot use a saved query, because there is no record to ask about.
+- On an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party`, the person also chooses the type, in
+  an input called `_type`. The shared names are saved under each type's own property.
+- A rule cannot ask for one, because a rule always finds a record first.
+- Numbers, approval, conflicts and undo work as in [Creating a record](#creating-a-record).
+
+## Removing a link or deleting a record
+
+An editor can do both by hand on a record's page: the cross on the **Links** tab, and **Delete**. An owner can also make
+them part of an action:
+
+```json
+{"op": "remove_link", "link_type_id": "lt_...", "parameter": "invoice"}
+{"op": "delete_object"}
+```
+
+- **A file does not undo a person's decision.** A removed link stays removed when a file states it again, and a deleted
+  record stays deleted when a file with its number is loaded.
+- A deleted record disappears from lists, search, metrics, questions, exports and the graph, with its links. Its page
+  still opens by its address, and shows its history. "As of" an earlier day still shows it.
+- Undo brings it back with what the files say **by then**. If no file or person holds anything about it any more, it stays hidden.
+- The number of a deleted record cannot be given to a new one. Undo the deletion instead.
+- `remove_link` is refused if the two records are not linked that way, both when asked and when approved. Its undo is
+  refused if the same link was added again since, or if the link's limit is already used up.
+- An action that deletes can first set properties, such as why. It cannot also link or create.
+- The CashFlow, tax and document records, and the links CashFlow works out, cannot be deleted or removed this way.
+- An agent can only ask. A person approves.
+
+Before going back to a version of DataGram without linked edits, created records, removed links or deleted records, undo or
+keep a copy of the runs that used them and retire those actions. An older version can neither run them nor check who may
+see their linked values, and may show a deleted record or a removed link again when a file states it.
 
 One-off edits, manual links and approved agent proposals are stored in the same history and are
 undone the same way.
@@ -142,7 +184,7 @@ invoices of one customer on hold.
   stops the whole request, with its name.
 - Each object has its own run, in its own history, and can be undone by itself. **Undo all of them** undoes the rest
   together. If one was changed again since, nothing is undone.
-- Only actions that fill in properties can do this. One that links, creates or changes other records runs on one object
+- Only actions that fill in properties or delete can do this. One that links, creates or changes other records runs on one object
   at a time, and so does one with a value from a saved query, or on objects of several types at once.
 - On a 4-core container with PostgreSQL 16, 193 objects took about five seconds. Free hosting is slower.
 
@@ -157,7 +199,9 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `DELETE /action-types/{id}` | owner | Retire one. Its history stays |
 | `GET /action-types/{name}/linked?object_id=&given=` | viewer | The linked records it would change now. `given` names each optional input that is filled in |
 | `POST /action-types/{name}/worked-out` | viewer | What its saved queries work out for `{object_id, parameters}`, and why it would be refused, if so. Changes nothing |
-| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup |
+| `POST /objects/{id}/delete` | editor | Delete a record. The answer holds the `run_id` to undo |
+| `POST /links/{id}/remove` | editor | Remove a link, in the same way |
+| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup. An action that starts from nothing takes no `object_id` |
 | `POST /reviews/{id}/resolve` | editor | Approve or reject a waiting run |
 | `GET /action-runs?object_id=` | viewer | History |
 | `POST /action-runs/{id}/undo` | editor | Undo an applied run |
@@ -224,7 +268,7 @@ A change to a linked record also carries its own `object`, with the id, type, ke
 
 ## Limits today
 
-- An action changes one object, its links and the records one or two links away, or fills in properties on up to 200 objects at once. It can create records linked to that object. It cannot merge objects.
+- An action changes one object, its links and the records one or two links away, or fills in properties on, or deletes, up to 200 objects at once. It can create records linked to that object, or one record on its own. It cannot merge objects.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this
   history and send no webhook.

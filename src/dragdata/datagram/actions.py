@@ -2,8 +2,8 @@
 
 Two layers:
 
-* **Edits** (:func:`set_property`, :func:`add_link`, :func:`merge`, :func:`undo_effects`): the
-  primitive changes. One action can also set a property on every record linked to its object, or create
+* **Edits** (:func:`set_property`, :func:`add_link`, :func:`remove_link`, :func:`delete_object`, :func:`merge`,
+  :func:`undo_effects`): the primitive changes. One action can also set a property on every record linked to its object, or create
   a record (:mod:`.creation`). Each returns an *effect* that says how to undo it.
 * **Action types**: named, versioned definitions a workspace owns. A definition declares typed
   parameters, checks that must pass, the edits to make, the role needed and whether a second
@@ -18,6 +18,7 @@ import re
 from contextlib import nullcontext
 from collections.abc import Collection, Sequence
 from datetime import date
+from types import SimpleNamespace
 from decimal import Context, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -28,9 +29,11 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import graphops as G
 from . import knowledge, link_history, link_limits
+from . import valid_time as V
 from . import webhooks as W
 from .auth import ROLES
-from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects
+from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects, retire, revive
+from .renames import FIXED
 from .visibility import EVERYTHING, View, current_names
 
 if TYPE_CHECKING:
@@ -114,6 +117,77 @@ def connect(conn: Connection, ws: str, lt: str, source_id: str, target_id: str, 
     return lid
 
 
+def remove_link(conn: Connection, ws: str, link_id: str) -> dict:
+    """Take away one link. It stays away when a file states it again, until a person adds it or undoes this."""
+    lk = conn.execute(sa.select(T.links, T.link_types.c.name).join(T.link_types, T.link_types.c.id == T.links.c.link_type_id).where(
+        T.links.c.workspace_id == ws, T.links.c.id == link_id).with_for_update(of=T.links)).first()
+    if lk is None or lk.status != "active":
+        raise ActionError("This link is not there any more", 404)
+    if any(e.get("projection") == "cashflow" for e in lk.evidence or []):
+        raise ActionError("CashFlow works out this link, so it cannot be removed here. Change it in CashFlow", 409)
+    link_history.changing_ids(conn, [lk.id])
+    conn.execute(T.links.update().where(T.links.c.id == lk.id).values(status="cut", updated_at=T.now()))
+    return {"op": "remove_link", "link_id": lk.id, "source_id": lk.source_id, "target_id": lk.target_id, "name": lk.name}
+
+
+def _put_back(conn: Connection, ws: str, link_id: str) -> None:
+    """Undo the removal of a link. It counts again if a file, a document or a person still supports it."""
+    lk = conn.execute(sa.select(T.links).where(T.links.c.workspace_id == ws, T.links.c.id == link_id).with_for_update()).first()
+    if lk is None or lk.status != "cut":
+        raise ActionError("The link that this removed was added again or merged since. Undo that first", 409)
+    ends = [lk.source_id, lk.target_id]
+    there = conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(
+        T.objects.c.id.in_(ends), T.objects.c.status == "active")).scalar_one() == len(ends)
+    if lk.evidence and there and (why := link_limits.problem(conn, ws, lk.link_type_id, *ends)):
+        raise ActionError(why, 409)
+    link_history.changing_ids(conn, [lk.id])
+    conn.execute(T.links.update().where(T.links.c.id == lk.id).values(
+        status="removed" if not lk.evidence else "active" if there else "dormant", updated_at=T.now()))
+    if V.in_use(conn, ws):
+        V.settle_links(conn, ends)
+
+
+def delete_object(conn: Connection, ws: str, oid: str, actor: str) -> dict:
+    """Hide an object and its links everywhere. Files that hold it do not bring it back; undoing this does.
+
+    Its values stay stored as they are, so an undo shows what the files say by then."""
+    obj = _object(conn, ws, oid)
+    t = G._type_map(conn, ws)[obj.object_type_id]
+    if t["origin"] in FIXED:
+        raise ActionError(f"DataGram fills in {t['name']} itself, so one cannot be deleted here")
+    now = T.now()
+    conn.execute(T.object_versions.insert().values(
+        id=T.new_id("ver"), workspace_id=ws, object_id=oid, version=obj.version + 1, properties={}, job_id=None,
+        changed=jsonable({k: {"from": v, "to": None} for k, v in (obj.properties or {}).items()}),
+        reason=f"deleted by {actor}", created_at=now))
+    conn.execute(T.objects.update().where(T.objects.c.id == oid).values(version=obj.version + 1, properties={}, conflicts=[]))
+    r = T.review_tasks.c
+    for task in conn.execute(sa.select(r.id, r.payload).where(r.workspace_id == ws, r.kind == "conflict", r.status == "open")).all():
+        if (task.payload or {}).get("object_id") == oid:
+            conn.execute(T.review_tasks.update().where(r.id == task.id).values(
+                status="superseded", resolved_at=now, resolution={"reason": "the object was deleted"}))
+    retire(conn, ws, {oid}, "deleted")
+    return {"op": "delete_object", "object_id": oid, "type": t["name"], "key": obj.key_value, "title": obj.title,
+            "bare": not _has_values(conn, oid)}
+
+
+def _has_values(conn: Connection, oid: str) -> bool:
+    a = T.assertions.c
+    return conn.execute(sa.select(a.id).where(a.object_id == oid, a.active.is_(True)).limit(1)).first() is not None
+
+
+def _bring_back(conn: Connection, ws: str, effect: dict, actor: str) -> None:
+    oid = effect["object_id"]
+    obj = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid).with_for_update()).first()
+    if obj is None or obj.status != "deleted":
+        raise ActionError(f"{effect['title']} is not deleted any more", 409)
+    # As if no file held it: working it out again brings it back when something still does.
+    conn.execute(T.objects.update().where(T.objects.c.id == oid).values(status="retired"))
+    if effect["bare"]:  # only links and other records mention it
+        revive(conn, {oid})
+    recompute_objects(conn, ws, {oid}, None, f"undone by {actor}")
+
+
 def merge(conn: Connection, ws: str, survivor: str, other: str, actor_id: str, task: str | None = None) -> dict:
     try:
         res = G.merge_objects(conn, ws, survivor, other, actor_id, task)
@@ -139,6 +213,10 @@ def undo_effects(conn: Connection, ws: str, effects: list[dict], actor: str) -> 
             link_history.changing_ids(conn, [e["link_id"]])
             conn.execute(T.links.update().where(T.links.c.workspace_id == ws, T.links.c.id == e["link_id"]).values(
                 status="removed", updated_at=T.now()))
+        elif e["op"] == "remove_link":
+            _put_back(conn, ws, e["link_id"])
+        elif e["op"] == "delete_object":
+            _bring_back(conn, ws, e, actor)
         elif e["op"] == "merge_objects":
             try:
                 G.undo_merge(conn, ws, e["merge_id"])
@@ -346,8 +424,24 @@ class LinkEdit(_Strict):
     parameter: Name
 
 
+class UnlinkEdit(_Strict):
+    """Remove the link between the object and the one that ``parameter`` holds."""
+    op: Literal["remove_link"]
+    link_type_id: str = Field(max_length=40)
+    direction: Literal["out", "in"] | None = None  # "out" when the action's object is the link's source
+    object_type_id: str | None = Field(default=None, max_length=40)  # of the other end, filled in on saving
+    parameter: Name
+
+
+class DeleteEdit(_Strict):
+    """Delete the object, after the other edits."""
+    op: Literal["delete_object"]
+
+
 class CreateEdit(_Strict):
-    """Create a record that is linked to the object. The type and the link are stored ones, or new names."""
+    """Create a record that is linked to the object. The type and the link are stored ones, or new names.
+
+    In an action that starts from nothing, the record is what the action is about, and it has no link."""
     op: Literal["create_object"]
     object_type_id: str | None = Field(default=None, max_length=40)
     new_type: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9 ]{1,58}[A-Za-z0-9]$")
@@ -373,10 +467,12 @@ class ActionDefinition(_Strict):
     title: str = Field(min_length=3, max_length=120)
     description: str = Field(default="", max_length=1000)
     object_type_id: str = Field(max_length=40)
+    starts_from: Literal["object", "nothing"] = "object"  # nothing: it creates one of object_type_id
     parameters: list[Parameter] = Field(default_factory=list, max_length=20)
     lookups: list[Lookup] = Field(default_factory=list, max_length=3)
     checks: list[Check] = Field(default_factory=list, max_length=20)
-    edits: list[Annotated[SetEdit | LinkedEdit | LinkEdit | CreateEdit, Field(discriminator="op")]] = Field(min_length=1, max_length=20)
+    edits: list[Annotated[SetEdit | LinkedEdit | LinkEdit | UnlinkEdit | CreateEdit | DeleteEdit, Field(discriminator="op")]] = Field(
+        min_length=1, max_length=20)
     required_role: Literal["editor", "owner"] = "editor"
     requires_approval: bool = True
 
@@ -388,7 +484,7 @@ class ActionDefinition(_Strict):
         for c in self.checks:
             if c.parameter and c.parameter not in params:
                 raise ValueError(f"check reads unknown parameter {c.parameter!r}")
-        uses = [v for e in self.edits for v in (e.values if isinstance(e, CreateEdit) else [e])]
+        uses = [v for e in self.edits if not isinstance(e, DeleteEdit) for v in (e.values if isinstance(e, CreateEdit) else [e])]
         found = {k.name for k in self.lookups}
         if len(found) != len(self.lookups) or found & params.keys():
             raise ValueError("each lookup needs a name of its own")
@@ -403,10 +499,10 @@ class ActionDefinition(_Strict):
         for u in uses:
             if u.parameter and u.parameter not in params:
                 raise ValueError(f"edit reads unknown parameter {u.parameter!r}")
-            if isinstance(u, LinkEdit) and params[u.parameter].type != "object":
-                raise ValueError("add_link needs an object parameter")
+            if isinstance(u, LinkEdit | UnlinkEdit) and params[u.parameter].type != "object":
+                raise ValueError(f"{u.op} needs an object parameter")
             if isinstance(u, _Sets) and u.parameter and params[u.parameter].type == "object":
-                raise ValueError("an object parameter can only be used by add_link")
+                raise ValueError("an object parameter can only be used by add_link and remove_link")
         for e in self.edits:
             if isinstance(e, CreateEdit) and e.key and (e.key not in params or params[e.key].type not in ("text", "number")):
                 raise ValueError("the key of a new record must be a text or number parameter")
@@ -414,7 +510,21 @@ class ActionDefinition(_Strict):
                    else (e.property,) for e in self.edits if isinstance(e, _Sets)]
         if len(set(targets)) != len(targets):
             raise ValueError("an action can set each property once")
+        ops = [e.op for e in self.edits]
+        if "delete_object" in ops and (ops.count("delete_object") > 1 or {"add_link", "remove_link", "create_object"} & set(ops)):
+            raise ValueError("an action that deletes its object can set properties first, but not link it or create records for it")
+        if self.starts_from == "nothing":
+            self._from_nothing(ops)
         return self
+
+    def _from_nothing(self, ops: list[str]) -> None:
+        made = [e for e in self.edits if isinstance(e, CreateEdit)]
+        if len(made) != 1 or set(ops) - {"create_object", "add_link"}:
+            raise ValueError("an action that starts from nothing creates one record, and can link it to others")
+        if made[0].object_type_id != self.object_type_id or made[0].link_type_id or made[0].link_name:
+            raise ValueError("the record it creates has the object_type_id of the action, and no link of its own")
+        if any(c.property for c in self.checks) or self.lookups:
+            raise ValueError("an action that starts from nothing has no object to check or look up")
 
     def set_from_lookups(self) -> set[str]:
         """The lookups whose value is written somewhere, and not only checked."""
@@ -432,6 +542,8 @@ def _stored(d: ActionDefinition) -> dict:
     out = d.model_dump(mode="json")
     if not out["lookups"]:
         del out["lookups"]
+    if out["starts_from"] == "object":
+        del out["starts_from"]
     for e in (*out["checks"], *out["edits"], *(v for e in out["edits"] for v in e.get("values", ()))):
         for name in ("then", "lookup"):
             if e.get(name, 0) is None:
@@ -446,8 +558,11 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     """Create an action type, or a new version of the one with the same name."""
     about, own, left_out = per_type(conn, ws, d)
     from . import creation  # it builds on this module
+    if any(isinstance(e, DeleteEdit) for e in d.edits) and G._type_map(conn, ws).get(about.id, {}).get("origin") in FIXED:
+        raise ActionError(f"DataGram fills in {about.name} itself, so an action cannot delete one")
     d = d.model_copy(update={"edits": [
-        _shared(about, e) if isinstance(e, LinkedEdit) and about.is_interface else
+        _shared(about, e) if isinstance(e, LinkedEdit | UnlinkEdit) and about.is_interface else
+        _unlinks(conn, ws, about.id, about.name, e) if isinstance(e, UnlinkEdit) else
         _resolve(conn, ws, about.id, about.name, e) if isinstance(e, LinkedEdit) else
         creation.resolve(conn, ws, about, d, e, user) if isinstance(e, CreateEdit) else e for e in d.edits]})
     try:  # with the directions filled in, two edits can turn out to be the same one
@@ -468,6 +583,9 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
         for e in d.edits:
             if isinstance(e, SetEdit) and e.property not in known:
                 raise ActionError(f"{e.property!r} is not a property of {about.name}. Add it to the interface first")
+            for v in e.values if isinstance(e, CreateEdit) else ():
+                if v.property not in known:
+                    raise ActionError(f"{v.property!r} is not a property of {about.name}. Add it to the interface first")
         if not own:
             raise ActionError(f"No type of {about.name} can use this action: {next(iter(left_out.values()))}")
     else:
@@ -490,10 +608,12 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     return aid
 
 
-def _shared(about: Target, e: LinkedEdit) -> LinkedEdit:
+def _shared(about: Target, e: LinkedEdit | UnlinkEdit) -> LinkedEdit | UnlinkEdit:
     """``e`` as an interface keeps it: its link is a shared one, so each type fills in the rest for itself."""
     if e.link_type_id not in about.link_names:
         raise ActionError(f"{e.link_type_id!r} is not a shared link of {about.name}. Add it to the interface first")
+    if isinstance(e, UnlinkEdit):
+        return e.model_copy(update={"direction": None, "object_type_id": None})
     return e.model_copy(update={"direction": None, "object_type_id": None,
                                 "then": e.then and e.then.model_copy(update={"from_type_id": None})})
 
@@ -512,7 +632,12 @@ def _resolve(conn: Connection, ws: str, type_id: str, name: str, e: LinkedEdit) 
     return e.model_copy(update={"direction": direction, "object_type_id": other, "then": then})
 
 
-def _follow(conn: Connection, ws: str, type_id: str, name: str, step: LinkedEdit | Step) -> tuple[str, str]:
+def _unlinks(conn: Connection, ws: str, type_id: str, name: str, e: UnlinkEdit) -> UnlinkEdit:
+    direction, other = _follow(conn, ws, type_id, name, e)
+    return e.model_copy(update={"direction": direction, "object_type_id": other})
+
+
+def _follow(conn: Connection, ws: str, type_id: str, name: str, step: LinkedEdit | UnlinkEdit | Step) -> tuple[str, str]:
     """The direction of ``step`` from an object of ``type_id``, and the type it leads to."""
     lt = G._link_type_map(conn, ws).get(step.link_type_id)
     if lt is None or lt["status"] == "rejected" or type_id not in (lt["source_type_id"], lt["target_type_id"]):
@@ -569,6 +694,27 @@ def _own(conn: Connection, ws: str, d: ActionDefinition, about: Target, t: dict)
     for e in d.edits:
         if isinstance(e, SetEdit):
             e = e.model_copy(update={"property": names[e.property]})
+        elif isinstance(e, DeleteEdit):
+            if t["origin"] in FIXED:
+                return f"DataGram fills in {t['name']} itself, so an action cannot delete one"
+        elif isinstance(e, CreateEdit):  # only in an action that starts from nothing
+            if missing := next((v.property for v in e.values if v.property not in names), None):
+                return f"{t['name']} does not say which property is its {missing}"
+            if t["origin"] in FIXED or not t["key_property"]:
+                return f"An action cannot create a {t['name']}"
+            if any(names[v.property] == t["key_property"] for v in e.values):
+                return f"{t['key_property']} identifies each {t['name']}, so the key has to fill it in"
+            if len({names[v.property] for v in e.values}) != len(e.values):
+                return f"It would set the same property of {t['name']} twice"
+            e = e.model_copy(update={"object_type_id": t["id"], "values": [
+                v.model_copy(update={"property": names[v.property]}) for v in e.values]})
+        elif isinstance(e, UnlinkEdit):
+            if (way := about.way(t["id"], e.link_type_id)) is None:
+                return f"{t['name']} has no {e.link_type_id}"
+            try:
+                e = _unlinks(conn, ws, t["id"], t["name"], e.model_copy(update=way._asdict()))
+            except ActionError as exc:
+                return str(exc)
         elif isinstance(e, LinkedEdit):
             if e.link_type_id not in about.link_names:
                 return f"{about.name} no longer has a link {e.link_type_id}"
@@ -624,6 +770,8 @@ def per_type(conn: Connection, ws: str, d: ActionDefinition) -> tuple[Target, di
 def _for_object(conn: Connection, ws: str, d: ActionDefinition, type_id: str) -> ActionDefinition:
     if d.object_type_id == type_id:
         return d
+    if d.starts_from == "nothing" and not d.object_type_id.startswith("if_"):
+        raise ActionError("This action creates another type of record")
     if d.object_type_id.startswith("if_"):
         _, own, left_out = per_type(conn, ws, d)
         if type_id in own:
@@ -681,15 +829,20 @@ def list_action_types(conn: Connection, ws: str, view: View, object_type_id: str
             on = [t for t in on if t in own and view.allows_run(t, {}, own[t].model_dump(mode="json"))]
             if not on:
                 continue
-        if object_type_id and object_type_id not in on:
+        alone = r.definition.get("starts_from") == "nothing"
+        if object_type_id and (alone or object_type_id not in on):
             continue
-        out.append({**r.definition, "id": r.id, "version": r.version, "object_type": name, "applies_to": on,
+        out.append({**r.definition, "starts_from": "nothing" if alone else "object", "id": r.id, "version": r.version, "object_type": name, "applies_to": on,
                     "applies_to_names": [types[t]["name"] for t in on if t in types],
                     "left_out": list(left.values()), "problem": problem,
                     "also_changes": _also_changes(
                         [own[t].model_dump(mode="json") for t in ([object_type_id] if object_type_id else on)]
                         if ident.startswith("if_") else [r.definition], types, links),
-                    "creates": [{"type": types.get(e["object_type_id"], {}).get("name"),
+                    "deletes": any(e["op"] == "delete_object" for e in r.definition["edits"]),
+                    "unlinks": [{"link": links.get(e["link_type_id"], {}).get("name") or e["link_type_id"],
+                                 "type": types.get(e["object_type_id"], {}).get("name"), "parameter": e["parameter"]}
+                                for e in r.definition["edits"] if e["op"] == "remove_link"],
+                    "creates": [{"type": types.get(e["object_type_id"], {}).get("name") or name,
                                  "link": links.get(e["link_type_id"], {}).get("name"),
                                  "properties": [v["property"] for v in e["values"]]}
                                 for e in r.definition["edits"] if e["op"] == "create_object"]})
@@ -713,6 +866,8 @@ def parameter_schema(d: dict) -> dict:
     """The definition's parameters as JSON Schema, for agents and generated forms."""
     kinds = {"number": {"type": "number"}, "boolean": {"type": "boolean"}, "date": {"type": "string", "format": "date"}}
     props = {}
+    if several := d.get("starts_from") == "nothing" and d["object_type_id"].startswith("if_"):
+        props[TYPE] = {"type": "string", "enum": d["applies_to_names"], "description": "Which type of record to create"}
     for p in d["parameters"]:
         spec = dict(kinds.get(p["type"], {"type": "string"}))
         if p["type"] == "choice":
@@ -721,8 +876,33 @@ def parameter_schema(d: dict) -> dict:
         if p["type"] == "object":
             spec["description"] += " (an object ID)"
         props[p["name"]] = spec
-    return {"type": "object", "properties": props, "required": [p["name"] for p in d["parameters"] if p["required"]],
+    return {"type": "object", "properties": props, "required": [*([TYPE] if several else []), *(p["name"] for p in d["parameters"] if p["required"])],
             "additionalProperties": False}
+
+
+TYPE = "_type"  # the input that says which type of an interface a new record is. No parameter can have this name
+
+
+def _new_record(conn: Connection, ws: str, d: ActionDefinition, given: dict) -> tuple[Any, dict, dict]:
+    """What an action that starts from nothing has in place of its object, its other inputs, and the type as an input."""
+    given, types = dict(given), G._type_map(conn, ws)
+    want = given.pop(TYPE, None)
+    if not d.object_type_id.startswith("if_"):
+        if want is not None:
+            raise ActionError(f"Unknown inputs: {TYPE}")
+        t = types[d.object_type_id]
+        said = {}
+    else:
+        _, own, left_out = per_type(conn, ws, d)
+        names = {types[i]["name"]: types[i] for i in own}
+        if want is None:
+            raise ActionError(f"Say in {TYPE} which type of record to create: {', '.join(sorted(names))}")
+        found = names.get(str(want)) or next((t for t in names.values() if t["id"] == want), None)
+        if found is None:
+            why = next((w for i, w in left_out.items() if want in (i, types[i]["name"])), None)
+            raise ActionError(f"This action cannot be used here: {why}" if why else f"{TYPE} must be one of: {', '.join(sorted(names))}")
+        t, said = found, {TYPE: found["name"]}
+    return SimpleNamespace(id=None, object_type_id=t["id"], title=f"new {t['name']}", properties={}), given, said
 
 
 def _clean_parameters(conn: Connection, ws: str, d: ActionDefinition, given: dict) -> dict:
@@ -868,6 +1048,25 @@ def _linked(conn: Connection, ws: str, d: ActionDefinition, object_id: str, give
     return out
 
 
+def _to_remove(conn: Connection, ws: str, e: UnlinkEdit, object_id: str, other: str) -> str:
+    """The link that ``e`` removes."""
+    source, target = (object_id, other) if e.direction == "out" else (other, object_id)
+    k = T.links.c
+    lid = conn.execute(sa.select(k.id).where(k.workspace_id == ws, k.link_type_id == e.link_type_id, k.status == "active",
+                                             k.source_id == source, k.target_id == target)).scalar()
+    if lid is None:
+        at = dict(conn.execute(sa.select(T.objects.c.id, T.objects.c.title).where(T.objects.c.id.in_([object_id, other]))).all())
+        raise LinkedError(f"{at[object_id]} and {at[other]} do not have this link", 409)
+    return lid
+
+
+def _check_removals(conn: Connection, ws: str, d: ActionDefinition, object_id: str | None, params: dict) -> None:
+    """Refuse to remove a link that is not there, while the person or agent can still correct it."""
+    for e in d.edits:
+        if isinstance(e, UnlinkEdit) and e.parameter in params:
+            _to_remove(conn, ws, e, object_id or "", params[e.parameter])
+
+
 def _ids(linked: list[list]) -> list[list[str]]:
     return [[r.id for r in rows] for rows in linked]
 
@@ -928,11 +1127,19 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, sub
             return T.now().date().isoformat() if e.special == "today" else submitted_by
         return e.value
     now: dict[tuple[str, str], Any] = {}  # set by this run already: two links can lead to the same record
-    for e in d.edits:
+    about = obj.id  # in an action that starts from nothing, the record it creates
+    for e in sorted(d.edits, key=lambda e: 0 if isinstance(e, CreateEdit) and about is None else 2 if isinstance(e, DeleteEdit) else 1):
+        if isinstance(e, DeleteEdit):
+            effects.append(delete_object(conn, ws, about, actor))
+            continue
+        if isinstance(e, UnlinkEdit):
+            if e.parameter in given:
+                effects.append(remove_link(conn, ws, _to_remove(conn, ws, e, about, given[e.parameter])))
+            continue
         rows = next(left) if isinstance(e, LinkedEdit) else []
         if isinstance(e, LinkEdit):
             if e.parameter in given:
-                effects.append(add_link(conn, ws, obj.id, given[e.parameter], e.name, actor))
+                effects.append(add_link(conn, ws, about, given[e.parameter], e.name, actor))
             continue
         why = f"{d.title}: {obj.title}. {note}".strip()[:500]
         if isinstance(e, CreateEdit):
@@ -940,6 +1147,7 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, sub
             effects.append(creation.create(
                 conn, ws, e, obj.id, given.get(e.key or ""),
                 {v.property: value_of(v) for v in e.values if not v.source or v.source in given}, actor, why))
+            about = about or effects[-1]["object_id"]
             continue
         if e.source and e.source not in given:
             continue  # an optional input left blank changes nothing
@@ -957,11 +1165,12 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, sub
     return effects
 
 
-def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dict, *, submitted_by: str,
+def submit(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, *, submitted_by: str,
            user: dict | None, role: str | None, view: View, note: str = "",
            idempotency_key: str | None = None, via: str = "agent", rule: dict | None = None,
            expected: list[list[str]] | None = None, worked_out: dict | None = None, task: str | None = None) -> dict:
     """Submit an action. ``user`` is None for an agent or a rule (``via``), whose run always waits for approval.
+    ``object_id`` is None for an action that starts from nothing.
 
     ``rule`` is the ``rule_id`` that asks and the properties it ``reads``; two rules never share a request.
     ``expected`` is the linked records the person was shown, and ``worked_out`` the values of lookups; if they are not
@@ -977,13 +1186,24 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
     if user and ROLES[role or "viewer"] < ROLES[d.required_role]:
         raise ActionError(f"This action needs the {d.required_role} role", 403)
     from . import creation  # it builds on this module
+    alone = d.starts_from == "nothing"
+    if alone == bool(object_id):
+        raise ActionError("This action creates a new record, so it is not run on an object" if alone else
+                          "Say which object to run this action on")
     creation.lock_types(conn, d)
     _one_at_a_time(conn, row.id, d)
-    obj = _object(conn, ws, object_id)
+    said: dict = {}
+    if alone:
+        obj, parameters, said = _new_record(conn, ws, d, parameters)
+    else:
+        obj = _object(conn, ws, object_id or "")
     d = _for_object(conn, ws, d, obj.object_type_id)
+    if alone:
+        creation.lock_types(conn, d)
     if not view.allows_run(obj.object_type_id, {}, d.model_dump(mode="json")):
         raise ActionError("This action uses a property that is hidden from you", 403)
     params = _clean_parameters(conn, ws, d, parameters)
+    asked = jsonable({**params, **said})
     same = [T.action_runs.c.workspace_id == ws]
     if idempotency_key:
         same.append(T.action_runs.c.idempotency_key == idempotency_key)
@@ -995,7 +1215,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
                 T.review_tasks, T.review_tasks.c.id == T.action_runs.c.review_task_id)).where(*same)).mappings():
             if rule and (seen["payload"] or {}).get("rule_id") != rule["rule_id"]:
                 continue
-            if (seen["action_name"], seen["object_id"], seen["parameters"]) == (name, object_id, jsonable(params)):
+            if (seen["action_name"], None if alone else seen["object_id"], seen["parameters"]) == (name, object_id, asked):
                 # The action may have been redefined since, so what counts is what the saved run used.
                 if not view.allows_run(obj.object_type_id, {**seen, **{k: (seen["payload"] or {}).get(k) for k in (
                         "reads", "edits")}}, None):
@@ -1011,6 +1231,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
     if expected is not None and _ids(linked) != expected:
         raise ActionError("The linked records are not the ones you were shown. Check the new list and send it again", 409)
     creation.check(conn, ws, d, params, obj.id)
+    _check_removals(conn, ws, d, obj.id, params)
     waits = user is None or d.requires_approval
     rid = T.new_id("run")
     effects = [] if waits else _apply(conn, ws, d, obj, given, submitted_by, submitted_by, note, linked, reads)
@@ -1020,12 +1241,12 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
         conn.execute(T.review_tasks.insert().values(
             id=task_id, workspace_id=ws, kind="action_run", status="open", title=f"{d.title}: {obj.title}"[:400],
             fingerprint=f"action:{rid}", created_at=T.now(), payload=jsonable({
-                "run_id": rid, "action": d.name, "title": d.title, "object_id": obj.id, "parameters": params,
+                "run_id": rid, "action": d.name, "title": d.title, "object_id": obj.id, "parameters": asked,
                 "edits": _shown_edits(d), "submitted_by": submitted_by, "linked": _ids(linked), "creates": creation.names(conn, ws, d),
                 "via": via, "note": note, **({"worked_out": written, "labels": {k.name: k.label or k.name for k in d.lookups}} if written else {}),
                 **(rule or {}), "reads": [*(rule or {}).get("reads", []), *_reads(d), *reads]})))
     values = {"id": rid, "workspace_id": ws, "action_type_id": row.id, "action_name": d.name, "action_version": row.version,
-              "object_id": obj.id, "parameters": jsonable(params), "status": "waiting" if waits else "applied",
+              "object_id": obj.id or _created(effects), "parameters": asked, "status": "waiting" if waits else "applied",
               "submitted_by": submitted_by[:320], "submitted_by_id": user["id"] if user else None,
               "via": via, "decided_by": None, "review_task_id": task_id,
               "effects": jsonable(effects), "note": note, "idempotency_key": idempotency_key,
@@ -1034,6 +1255,11 @@ def submit(conn: Connection, ws: str, name: str, object_id: str, parameters: dic
     if not waits:
         W.run_changed(conn, ws, rid, "action.applied")
     return run_view(values)
+
+
+def _created(effects: list[dict]) -> str | None:
+    """The record that an action which starts from nothing has made, if it is applied."""
+    return next((e["object_id"] for e in effects if e["op"] == "create_object"), None)
 
 
 def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, role: str) -> dict:
@@ -1058,13 +1284,18 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
     from . import creation  # it builds on this module
     creation.lock_types(conn, d)
     _one_at_a_time(conn, row.id, d)
-    obj = _object(conn, ws, run["object_id"])
+    given = run["parameters"]
+    if d.starts_from == "nothing":
+        obj, given, _ = _new_record(conn, ws, d, given)
+    else:
+        obj = _object(conn, ws, run["object_id"])
     own = _for_object(conn, ws, d, obj.object_type_id)
     if own is not d and _shown_edits(own) != task["payload"].get("edits"):
         raise ActionError("The interface was changed after this was submitted, so it would now change another property. "
                           "Reject it and submit it again", 409)
     d = own
-    params = _clean_parameters(conn, ws, d, run["parameters"])
+    creation.lock_types(conn, d)
+    params = _clean_parameters(conn, ws, d, given)
     given, _, reads = _lookups(conn, ws, d, obj, params, task["payload"].get("worked_out", {}))
     _run_checks(d, obj, given)
     linked = _linked(conn, ws, d, obj.id, params)
@@ -1079,7 +1310,7 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
         note = ""  # an object's history has no record of what the rule read, so the reason stays on the request
     effects = _apply(conn, ws, d, obj, given, run["submitted_by"], user["email"], note, linked, reads)
     conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(
-        status="applied", effects=jsonable(effects), decided_by=user["id"], decided_at=T.now()))
+        status="applied", effects=jsonable(effects), object_id=obj.id or _created(effects), decided_by=user["id"], decided_at=T.now()))
     W.run_changed(conn, ws, run["id"], "action.applied")
     return {"applied": True, "run_id": run["id"]}
 
@@ -1111,6 +1342,15 @@ def run_view(r: Any, repeated: bool = False) -> dict:
     return {**{k: r[k] for k in keep}, "repeated": repeated, "together": key.split(":")[1] if key.startswith(MANY_KEY) else None}
 
 
+def chosen(conn: Connection, ws: str, given: list[dict | None]) -> list[dict[str, str]]:
+    """For each set of inputs, the titles of the records chosen in it, by id. A page then never has to show an id."""
+    ids = [{v for v in (p or {}).values() if isinstance(v, str) and v.startswith("obj_")} for p in given]
+    wanted = set().union(*ids)
+    titles = {r.id: r.title for r in conn.execute(sa.select(T.objects.c.id, T.objects.c.title).where(
+        T.objects.c.workspace_id == ws, T.objects.c.id.in_(wanted)))} if wanted else {}
+    return [{i: titles[i] for i in some if i in titles} for some in ids]
+
+
 def list_runs(conn: Connection, ws: str, view: View, object_id: str | None = None, limit: int = 100) -> list[dict]:
     q = sa.select(T.action_runs, T.objects.c.title.label("object_title"), T.objects.c.object_type_id,
                   T.action_types.c.definition, T.review_tasks.c.payload).select_from(
@@ -1131,4 +1371,4 @@ def list_runs(conn: Connection, ws: str, view: View, object_id: str | None = Non
         if view.allows_run(r["object_type_id"], {**r, "reads": (r["payload"] or {}).get("reads")}, r["definition"],
                            abouts.get(ident)):
             out.append({**run_view(r), "object_title": r["object_title"]})
-    return out
+    return [{**r, "names": n} for r, n in zip(out, chosen(conn, ws, [r["parameters"] for r in out]))]

@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeftRight, GitBranch, GitMerge, Link2, Network, Pencil, Undo2, Zap } from "lucide-react";
+import { ArrowLeftRight, GitBranch, GitMerge, Link2, Network, Pencil, Trash2, Undo2, X, Zap } from "lucide-react";
 import { post, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, SourceChip, Tabs, TypeChip, useAction, useApi } from "../components/ui";
-import { PickObject, RunAction, RunHistory, type ActionType } from "../components/actions";
+import { DeleteNote, PickObject, RunAction, RunHistory, type ActionType } from "../components/actions";
 import { OriginsModal } from "../components/combine";
 import { OverTime, type Timeline } from "../components/timeline";
 import { num, show, stamp, when } from "../format";
@@ -61,6 +61,7 @@ export function EntityPage() {
   const [tab, setTab] = useState<ETab>("properties");
   const [editing, setEditing] = useState<string | null | undefined>(undefined);
   const [merging, setMerging] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [action, setAction] = useState<ActionType | null>(null);
   const [choosing, setChoosing] = useState(false);
   const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited ? null : `/workspaces/${ws}/action-types`, [ws]);
@@ -74,7 +75,7 @@ export function EntityPage() {
     <Async state={state}>
       {(d) => {
         const o = d.object;
-        const available = (actionTypes.data?.items ?? []).filter((a) => a.applies_to.includes(o.type_id) && (a.required_role === "editor" || actionTypes.data?.role === "owner"));
+        const available = (actionTypes.data?.items ?? []).filter((a) => a.starts_from === "object" && a.applies_to.includes(o.type_id) && (a.required_role === "editor" || actionTypes.data?.role === "owner"));
         const conflicts = new Map((o.conflicts ?? []).map((c) => [c.property, c]));
         const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})])).filter((p) => !o.hidden_properties.includes(p));
         return (
@@ -90,12 +91,18 @@ export function EntityPage() {
                   {canEdit && o.status === "active" && <button className="btn" onClick={() => setEditing(null)}><Pencil /> Edit property</button>}
                   {canEdit && o.status === "active" && <button className="btn" onClick={() => setLinking(true)}><Link2 /> Link</button>}
                   {canEdit && o.status === "active" && <button className="btn" onClick={() => setMerging(true)}><GitMerge /> Merge</button>}
+                  {canEdit && o.status === "active" && <button className="btn" onClick={() => setDeleting(true)}><Trash2 /> Delete</button>}
                 </>
               }
             />
             {o.status === "retired" && (
               <div className="note-box" style={{ marginBottom: 16 }}>No current file holds this object any more. Its history is below, and it returns if a new file mentions it.</div>
             )}
+            {o.status === "deleted" && (
+              <div className="note-box" style={{ marginBottom: 16 }}>Someone deleted this. Files that hold it do not bring it back. {canEdit ? "To bring it back, undo the deletion under History and undo." : "An editor can undo that."}</div>
+            )}
+            {deleting && <Modal title={`Delete ${o.title}?`} onClose={() => setDeleting(false)} footer={<><button className="btn" onClick={() => setDeleting(false)}>Cancel</button>
+              <button className="btn primary" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/objects/${oid}/delete`), "Deleted. You can undo it under History and undo.").then((r) => { if (r) { setDeleting(false); setTab("history"); state.reload(); } })}>Delete</button></>}><DeleteNote /></Modal>}
             {o.merged_into && (
               <div className="note-box" style={{ marginBottom: 16 }}>
                 This object was merged into <Link to={`/w/${ws}/objects/${o.merged_into}`}>another object</Link>.
@@ -188,7 +195,7 @@ export function EntityPage() {
               <div className="panel">
                 {d.links.length === 0 ? <Empty title="No links" /> : (
                   <div className="table-wrap"><table className="data">
-                    <thead><tr><th>Direction</th><th>Relationship</th><th>Other object</th><th>Type</th><th>Via</th><th className="num">Evidence</th></tr></thead>
+                    <thead><tr><th>Direction</th><th>Relationship</th><th>Other object</th><th>Type</th><th>Via</th><th className="num">Evidence</th>{canEdit && <th />}</tr></thead>
                     <tbody>
                       {d.links.map((l) => (
                         <tr key={l.id} className="clickable" onClick={() => nav(`/w/${ws}/objects/${l.other.id}`)}>
@@ -198,6 +205,7 @@ export function EntityPage() {
                           <td><TypeChip name={l.other.type} /></td>
                           <td className="mono xs">{l.via ?? "–"}</td>
                           <td className="num">{l.evidence?.length ?? 0}</td>
+                          {canEdit && <td><button className="btn sm ghost icon" aria-label={`Remove the link to ${l.other.title}`} title="Remove this link" disabled={busy} onClick={(e) => { e.stopPropagation(); run(() => post(`/workspaces/${ws}/links/${l.id}/remove`), "Link removed. You can undo it under History and undo.").then((r) => { if (r) state.reload(); }); }}><X size={13} /></button></td>}
                         </tr>
                       ))}
                     </tbody>

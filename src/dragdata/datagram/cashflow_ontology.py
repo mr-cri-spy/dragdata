@@ -726,7 +726,7 @@ def project_cashflow_ontology(conn: Connection, ws: str, records: list[dict[str,
     for old in conn.execute(sa.select(k.id, k.status, k.evidence).where(
             k.workspace_id == ws, k.link_type_id.in_(managed_link_types)), execution_options=STREAM):
         unrelated = [item for item in (old.evidence or []) if item.get("projection") != "cashflow"]
-        status = "active"
+        status = "cut" if old.status == "cut" else "active"  # what a person removed stays removed
         if old.id in keys:
             have.add(old.id)
             proof = unrelated + [item for item in expected_edges[keys[old.id]] if item not in unrelated]

@@ -166,11 +166,11 @@ TOOLS: list[dict] = [
      "description": "Fill in one of the workspace's actions for an object. Inputs and checks are validated now; a "
                     "person then approves or rejects it, and nothing changes before that.",
      "inputSchema": _schema({"action": {**_STR, "description": "The action's name from datagram_actions"},
-                             "object_id": _STR,
+                             "object_id": {**_STR, "description": "The object to run it on. Leave it out for an action with needs_object false"},
                              "parameters": {"type": "object", "description": "Values matching the action's input schema"},
                              "rationale": {**_STR, "minLength": 10, "maxLength": 500,
                                            "description": "Why, citing the sources you relied on"}},
-                            ["action", "object_id", "rationale"]),
+                            ["action", "rationale"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
                      "openWorldHint": False}},
 ]
@@ -394,13 +394,16 @@ class DataGramMCP:
         want = str(a.get("type") or "").lower()
         return {"actions": [{"name": d["name"], "title": d["title"], "description": d["description"],
                              "object_type": d["object_type"], "object_types": d["applies_to_names"],
+                             "needs_object": d["starts_from"] == "object",
                              "input_schema": AX.parameter_schema(d),
                              "checks": [c["message"] for c in d["checks"]],
                              "looks_up": [k["label"] or k["name"] for k in d.get("lookups", ())],
                              "also_changes": [f"{x['property']} of each {x['type']} linked by {x['then']['link'] if x['then'] else x['link']}"
                                               + (f" to every {x['then']['type']} that is linked by {x['link']}" if x["then"] else "")
                                               for x in d["also_changes"]],
-                             "creates": [f"one {x['type']} linked by {x['link']}, with {', '.join(x['properties']) or 'no values'}"
+                             **({"deletes": "the object it is run on"} if d["deletes"] else {}),
+                             **({"removes_links": [f"{x['link']} to the object in {x['parameter']}" for x in d["unlinks"]]} if d["unlinks"] else {}),
+                             "creates": [f"one {x['type']}{' linked by ' + x['link'] if x['link'] else ''}, with {', '.join(x['properties']) or 'no values'}"
                                          for x in d["creates"]]}
                             for d in items if d["applies_to"] and (not want or want in {
                                 str(n).lower() for n in (d["object_type"], *d["applies_to_names"])})]}
@@ -424,7 +427,7 @@ class DataGramMCP:
             raise ToolError("parameters must be an object")
         try:
             with self.engine.begin() as conn:
-                run = AX.submit(conn, self.ws, str(a["action"]), str(a["object_id"]), params, submitted_by=self.actor,
+                run = AX.submit(conn, self.ws, str(a["action"]), str(a["object_id"]) if a.get("object_id") else None, params, submitted_by=self.actor,
                                 user=None, role=None, view=View.load(conn, self.ws), note=str(a["rationale"])[:500])
                 if not run["repeated"]:
                     conn.execute(T.audit_events.insert().values(

@@ -1,6 +1,7 @@
 """Actions that create a record: a follow-up on a customer, a credit note on an invoice.
 
-A new record belongs to the object the action was run on and is linked to it. It holds only what the
+A new record belongs to the object the action was run on and is linked to it, or stands on its own if the action
+starts from nothing. It holds only what the
 person or agent filled in, with the same kind of evidence as an edit made by hand, so a file loaded later
 that has the same identity adds to it. Undoing the run hides it again, unless something else has used it since.
 """
@@ -30,6 +31,8 @@ _LETTERS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # none that look alike
 # --------------------------------------------------------------------------- saving the definition
 def resolve(conn: Connection, ws: str, about: Target, d: ActionDefinition, e: CreateEdit, user: dict) -> CreateEdit:
     """``e`` naming the stored type and link of the records it creates. Both are added if they are new."""
+    if d.starts_from == "nothing" and about.is_interface:
+        return e  # each of its types gets its own version, see ``actions.per_type``
     if about.is_interface:
         raise ActionError(f"{about.name} covers several types, which have different links. "
                           "To create records too, make the action for one type")
@@ -57,6 +60,8 @@ def resolve(conn: Connection, ws: str, about: Target, d: ActionDefinition, e: Cr
     if any(v.property == t["key_property"] for v in e.values):
         raise ActionError(f"{t['key_property']} identifies each {t['name']}. Say which input holds it as the key instead")
     add_properties(conn, ws, t["id"], d.name, e.values, [*d.parameters, *d.lookups], user)
+    if d.starts_from == "nothing":
+        return e
     direction = e.direction or "in"
     if e.link_type_id:
         lt = G._link_type_map(conn, ws).get(e.link_type_id)
@@ -97,6 +102,8 @@ def _same(conn: Connection, ws: str, t: dict, key: str) -> sa.Row | None:
     o = T.objects.c
     row = conn.execute(sa.select(T.objects).where(
         o.workspace_id == ws, o.object_type_id == t["id"], o.key_value == key).with_for_update()).first()
+    if row is not None and row.status == "deleted":
+        raise ActionError(f"{t['name']} {key} was deleted. Undo that instead of creating it again", 409)
     if row is not None and row.status != "retired":
         raise ActionError(f"{t['name']} {key} already exists", 409)
     return row
@@ -109,14 +116,14 @@ def _given_key(t: dict, given: Any) -> str:
     return key
 
 
-def check(conn: Connection, ws: str, d: ActionDefinition, params: dict, about_id: str) -> None:
+def check(conn: Connection, ws: str, d: ActionDefinition, params: dict, about_id: str | None) -> None:
     """Refuse a record that already exists, or one link too many, while the person or agent can still correct it."""
     types = G._type_map(conn, ws)
     for e in d.edits:
         if not isinstance(e, CreateEdit):
             continue
         ends = (about_id, None) if e.direction == "out" else (None, about_id)
-        if why := link_limits.problem(conn, ws, e.link_type_id or "", *ends):
+        if about_id and (why := link_limits.problem(conn, ws, e.link_type_id or "", *ends)):
             raise LinkedError(why, 409)  # the limit or the other link can go, so a rule tries again
         if e.key and e.key in params:
             t = types[e.object_type_id or ""]
@@ -129,9 +136,9 @@ def names(conn: Connection, ws: str, d: ActionDefinition) -> list[str]:
     return [types[e.object_type_id or ""]["name"] for e in d.edits if isinstance(e, CreateEdit)]
 
 
-def create(conn: Connection, ws: str, e: CreateEdit, about_id: str, given: Any, values: dict[str, Any], actor: str,
+def create(conn: Connection, ws: str, e: CreateEdit, about_id: str | None, given: Any, values: dict[str, Any], actor: str,
            note: str) -> dict:
-    """Create one record and link it to ``about_id``. ``given`` is its identity, or None to number it here."""
+    """Create one record and link it to ``about_id``, if there is one. ``given`` is its identity, or None to number it here."""
     t = G._type_map(conn, ws)[e.object_type_id or ""]
     if given is None:
         given = "".join(w[0] for w in tokens(t["name"])).upper()[:4] + "-" + "".join(secrets.choice(_LETTERS) for _ in range(8))
@@ -153,8 +160,10 @@ def create(conn: Connection, ws: str, e: CreateEdit, about_id: str, given: Any, 
              "location": {"actor": actor, "note": note}, "active": True, "created_at": now} for p, v in facts.items()]
     conn.execute(T.assertions.insert(), rows)
     recompute_objects(conn, ws, {oid}, None, f"created by {actor}")
-    source, target = (about_id, oid) if e.direction == "out" else (oid, about_id)
-    link = connect(conn, ws, e.link_type_id or "", source, target, actor)
+    link = None
+    if about_id:
+        source, target = (about_id, oid) if e.direction == "out" else (oid, about_id)
+        link = connect(conn, ws, e.link_type_id or "", source, target, actor)
     title = conn.execute(sa.select(T.objects.c.title).where(T.objects.c.id == oid)).scalar_one()
     return {"op": "create_object", "object_id": oid, "object_type_id": t["id"], "type": t["name"], "key": key, "title": title,
             "values": [{"property": p, "value": jsonable(v)} for p, v in facts.items()],
@@ -176,7 +185,8 @@ def undo(conn: Connection, ws: str, effect: dict, actor: str) -> None:
                                              lk.c.id != effect["link_id"]).limit(1)).first():
         raise ActionError(f"Other records were linked to {obj.title}, which this created. Remove those links first", 409)
     knowledge.stop(conn, ws, a.c.object_id == oid, a.c.id.in_(mine))
-    link_history.changing_ids(conn, [effect["link_id"]])
+    if effect["link_id"]:
+        link_history.changing_ids(conn, [effect["link_id"]])
     conn.execute(lk.update().where(lk.c.workspace_id == ws, lk.c.id == effect["link_id"]).values(
         status="removed", updated_at=T.now()))
     recompute_objects(conn, ws, {oid}, None, f"undone by {actor}", {oid})

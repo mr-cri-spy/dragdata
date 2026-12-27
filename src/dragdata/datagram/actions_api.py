@@ -39,7 +39,7 @@ from .visibility import HIDDEN, View, guard
 
 
 class RunBody(BaseModel):
-    object_id: str = Field(max_length=40)
+    object_id: str | None = Field(default=None, max_length=40)  # none for an action that starts from nothing
     parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
     note: str = Field(default="", max_length=500)
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)

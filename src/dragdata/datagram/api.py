@@ -1349,6 +1349,30 @@ def build_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "action.create_link", lid, {"name": body.name})
         return {"id": lid, "run_id": run_id}
 
+    @router.post("/workspaces/{ws}/links/{lid}/remove")
+    def remove_link(ws: str, lid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            try:
+                effect = AX.remove_link(conn, ws, lid)
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            run_id = AX.record_edit(conn, ws, effect["source_id"], effect, user)
+            audit(conn, ws, user, "action.remove_link", lid, {"name": effect["name"]})
+        return {"ok": True, "run_id": run_id}
+
+    @router.post("/workspaces/{ws}/objects/{oid}/delete")
+    def delete_object(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            try:
+                effect = AX.delete_object(conn, ws, oid, user["email"])
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            run_id = AX.record_edit(conn, ws, oid, effect, user)
+            audit(conn, ws, user, "action.delete_object", oid, {"type": effect["type"]})
+        return {"ok": True, "run_id": run_id}
+
     @router.post("/workspaces/{ws}/objects/{oid}/merge")
     def merge(ws: str, oid: str, body: MergeBody, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
@@ -1457,6 +1481,8 @@ def build_router(rt: Runtime) -> APIRouter:
                     objs = conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(ids))).all()
                     item["objects"] = [{**G.node_view(o, types), "properties": view.props(o.object_type_id, o.properties)}
                                        for o in objs]
+                if r["kind"] == "action_run":
+                    item["names"] = AX.chosen(conn, ws, [r["payload"].get("parameters")])[0]
                 items.append(item)
         return {"items": items}
 
@@ -1568,6 +1594,8 @@ def build_router(rt: Runtime) -> APIRouter:
             ("resolve_conflict", "Choose a value for a conflict", "editor", "review.approve", "Other values stay as inactive history"),
             ("update_property", "Update a permitted property", "editor", "action.update_property", "Adds a manual assertion; source evidence is kept; Undo in the action history"),
             ("create_link", "Create a relationship", "editor", "action.create_link", "Typed manual link with the actor recorded; Undo in the action history"),
+            ("remove_link", "Remove a relationship", "editor", "action.remove_link", "Stays removed when a file states it again; Undo in the action history"),
+            ("delete_object", "Delete an object", "editor", "action.delete_object", "Hidden with its links; files do not bring it back; Undo in the action history"),
             ("correct_mapping", "Correct a field mapping", "editor", "ontology.mapping_updated", "Renames the property on that dataset's evidence"),
             ("reprocess_file", "Reprocess a file", "editor", "file.reprocess", "Deterministic identities: no duplicates are created"),
             ("export_dataset", "Export a dataset", "viewer", "dataset.exported", "CSV with formula-injection protection"),

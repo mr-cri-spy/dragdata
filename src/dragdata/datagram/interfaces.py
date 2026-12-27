@@ -394,8 +394,8 @@ def _users(conn: Connection, ws: str, iid: str) -> list[tuple[str, set[str | Non
     for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active")):
         d = r.definition
         if d["object_type_id"] == iid:
-            found.append((r.title, {_link(x["link_type_id"]) if x.get("op") == "set_linked" else x.get("property")
-                                    for x in (*d["checks"], *d["edits"], *(i for k in d.get("lookups", ()) for i in k["inputs"]))}))
+            found.append((r.title, {_link(x["link_type_id"]) if x.get("op") in ("set_linked", "remove_link") else x.get("property")
+                                    for x in (*d["checks"], *d["edits"], *(v for e in d["edits"] for v in e.get("values", ())), *(i for k in d.get("lookups", ()) for i in k["inputs"]))}))
         elif any(p.get("object_type_id") == iid for p in d["parameters"]):
             found.append((r.title, set()))
     return found
