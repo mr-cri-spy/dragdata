@@ -79,21 +79,25 @@ class Place(NamedTuple):
         return self.name if self.others else None
 
 
+def _sheet(saved: Any) -> str | None:
+    """The table that the checks are for when a file has several."""
+    return saved.part or saved.sheet
+
+
 def set_of(conn: Connection, ws: str, at: Place) -> Any:
-    return next((r for r in sets_for(conn, ws, at.filename) if r.part == at.name or r.part == at.part), None)
+    return next((r for r in sets_for(conn, ws, at.filename) if r.part == at.part or _sheet(r) == at.name), None)
 
 
 def astray(conn: Connection, ws: str, at: Place) -> list[Any]:
     """The sets for this file whose sheet is not in it any more, or that do not say which of its sheets they are for."""
-    return [r for r in sets_for(conn, ws, at.filename) if r.part not in {at.part, at.name, *at.others}]
+    return [r for r in sets_for(conn, ws, at.filename) if r.part != at.part and _sheet(r) not in {at.name, *at.others}]
 
 
 def _table(saved: Any, tables: list[Table]) -> Table | None:
-    if saved.part is not None:
-        return next((t for t in tables if (t.part or t.name) == saved.part), None)
-    # It was the only one. Among several it is the one that has all of its columns, if that says which.
-    fit = tables if len(tables) == 1 else [t for t in tables if saved.kinds.keys() <= set(t.columns)]
-    return fit[0] if len(fit) == 1 else None
+    if saved.part is None and len(tables) == 1:
+        return tables[0]
+    # Never by its columns: the right sheet may have lost one, and a sheet that has them all may be another.
+    return next((t for t in tables if (t.part or t.name) == _sheet(saved)), None)
 
 
 def _file(conn: Connection, ws: str, dataset_id: str) -> Any:
@@ -182,7 +186,7 @@ def save(conn: Connection, ws: str, at: Place, body: FileChecks, kinds: dict) ->
     if not files.replace("*", "").strip(" ."):
         raise NotForFile("Name the files more closely than that")
     now = set_of(conn, ws, at)
-    part = now.part if now else at.part
+    part = now.part if now and now.part else at.part
     same = conn.execute(sa.select(F.c.id).where(F.c.workspace_id == ws, sa.func.lower(F.c.files) == files.lower(),
                                                 F.c.part.is_(None) if part is None else F.c.part == part)).scalar()
     if same and (now is None or same != now.id):
@@ -191,7 +195,7 @@ def save(conn: Connection, ws: str, at: Place, body: FileChecks, kinds: dict) ->
         if now:
             conn.execute(F.delete().where(F.c.id == now.id))
         return files
-    values = {"files": files, "part": part, "version": T.new_id("chk"), "checks": [c.model_dump(mode="json") for c in body.checks],
+    values = {"files": files, "part": part, "sheet": at.name, "version": T.new_id("chk"), "checks": [c.model_dump(mode="json") for c in body.checks],
               "kinds": {n: k.model_dump(mode="json") for n, k in kinds.items()}, "results": None, "checked_at": None}
     if now:
         conn.execute(F.update().where(F.c.id == now.id).values(**values))

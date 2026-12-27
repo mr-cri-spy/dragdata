@@ -238,17 +238,33 @@ def test_each_sheet_has_its_own_checks(w):
 def test_a_sheet_that_is_added_does_not_take_over_the_checks(w):
     a = _put(w, book(Invoices=GOOD), "books.xlsx")
     _save(w, a["id"], FILLED)
-    assert "1 row without customer_id" in _put(w, book(Invoices=BAD, Customers=people), "books.xlsx")["error"]  # one sheet has these columns
-    more = GOOD + b"I5,C1,1,open\nI6,C1,1,open\n"
-    b = _put(w, book(Invoices=BAD, Archive=more), "books.xlsx")
+    assert _put(w, book(Sales=GOOD + b"I4,C2,5,open\n"), "books.xlsx")["status"] == "COMPLETED"  # the only one, whatever it is called
+    assert "1 row without customer_id" in _put(w, book(Invoices=BAD, Archive=GOOD), "books.xlsx")["error"]
+    # The sheet lost a column, and another one has them all: that does not make it the one to check.
+    fewer = b"invoice_id,customer_id,amount\nI1,,10\n"
+    assert "1 row without customer_id" in _put(w, book(Archive=GOOD, Invoices=fewer), "books.xlsx")["error"]
+    b = _put(w, book(Invoices=GOOD, Archive=BAD), "books.xlsx")
+    assert b["status"] == "COMPLETED"
+    got = w.call("GET", f"datasets/{_table(w, b['id'], 'Invoices')}/checks")
+    assert len(got["checks"]) == 1 and got["astray"] == []
+    got = w.call("GET", f"datasets/{_table(w, b['id'], 'Archive')}/checks")
+    assert got["checks"] == [] and got["astray"] == []
+    _save(w, b["id"], FILLED, POSITIVE, part="Invoices")
+    assert w.dg.count(T.file_checks) == 1
+
+
+def test_checks_of_the_only_sheet_are_for_none_of_several_with_other_names(w):
+    a = _put(w, book(Invoices=GOOD), "books.xlsx")
+    _save(w, a["id"], FILLED)
+    b = _put(w, book(Bills=GOOD, Archive=GOOD), "books.xlsx")
     assert b["status"] == "HELD" and "several tables" in b["error"]
     w.call("POST", f"files/{b['id']}/load-anyway", {})
     w.dg.drain()
-    got = w.call("GET", f"datasets/{_table(w, b['id'], 'Invoices')}/checks")
-    assert got["checks"] == [] and [(x["part"], len(x["checks"])) for x in got["astray"]] == [(None, 1)]
-    _save(w, b["id"], FILLED, part="Invoices", drop=[got["astray"][0]["id"]])
+    got = w.call("GET", f"datasets/{_table(w, b['id'], 'Bills')}/checks")
+    assert got["checks"] == [] and [(x["part"], len(x["checks"])) for x in got["astray"]] == [("Invoices", 1)]
+    _save(w, b["id"], FILLED, part="Bills", drop=[got["astray"][0]["id"]])
     assert w.dg.count(T.file_checks) == 1
-    assert _put(w, book(Invoices=GOOD, Archive=BAD), "books.xlsx")["status"] == "COMPLETED"
+    assert _put(w, book(Bills=GOOD, Archive=BAD), "books.xlsx")["status"] == "COMPLETED"
 
 
 def test_the_checks_of_a_sheet_that_is_gone_can_be_removed(w):

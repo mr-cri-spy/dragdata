@@ -13,7 +13,7 @@ export interface ChecksOf { count: number; broken: number; checked_at: string | 
 interface Result { ok: boolean; then: Then; message: string; broken: number; rows: number[] }
 interface Known { columns: { name: string; kind: string }[]; rows: number; checks: Check[]; suggested: Check[]; files?: string; filename?: string; astray?: Astray[] }
 /** Checks for a sheet that the file does not have any more, or that do not say which of its sheets they are for. */
-interface Astray { id: string; files: string; part: string | null; checks: Check[] }
+interface Astray { id: string; files: string; part: string; checks: Check[] }
 /** As it is typed. Numbers and lists stay text until they are sent. */
 interface Draft { id: number; kind: Check["kind"]; column: string; columns: string[]; text: string; most: string; allow: string; then: Then }
 
@@ -87,7 +87,7 @@ function Editor({ base, name, known, onClose, onSaved }: { base: string; name: s
           <p className="xs muted">The next version of a file has the same name. If the name changes each month, write * for the part that does, as in invoices*.csv.</p></>}
         {(known.astray ?? []).filter((a) => !drop.includes(a.id)).map((a) => (
           <div className="reading-step" key={a.id} data-testid="astray">
-            <p className="small"><TriangleAlert size={13} /> {a.part ? <>There are checks for the table <strong>{a.part}</strong>, which is not in this file any more.</> : "There are checks from when this file had one table."} They can hold new versions until you move or remove them: {a.checks.map((c) => c.kind === "recent" || c.kind === "count" ? KINDS.find(([k]) => k === c.kind)![1].toLowerCase() : words(c)).join(", ")}.</p>
+            <p className="small"><TriangleAlert size={13} /> There are checks for the table <strong>{a.part}</strong>, which is not in this file any more. They can hold new versions until you move or remove them: {a.checks.map((c) => c.kind === "recent" || c.kind === "count" ? KINDS.find(([k]) => k === c.kind)![1].toLowerCase() : words(c)).join(", ")}.</p>
             <div className="row wrap"><button className="btn sm" disabled={drafts.length + a.checks.length > 20} onClick={() => move(a)}>Use them for this table</button><button className="btn sm" onClick={() => setDrop([...drop, a.id])}>Remove them</button></div>
           </div>
         ))}

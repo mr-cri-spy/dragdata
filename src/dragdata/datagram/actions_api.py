@@ -782,7 +782,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         kinds = K.kinds_of(columns, rows)
         return {"columns": [{"name": n, "kind": kinds[n].kind} for n in columns], "rows": len(rows), "checks": saved.checks if saved else [],
                 "suggested": K.suggest(columns, rows, kinds), "files": saved.files if saved else at.filename, "filename": at.filename,
-                "astray": [{"id": r.id, "files": r.files, "part": r.part, "checks": r.checks} for r in astray]}
+                "astray": [{"id": r.id, "files": r.files, "part": r.part or r.sheet, "checks": r.checks} for r in astray]}
 
     @router.post("/workspaces/{ws}/datasets/{did}/checks/preview")
     def preview_file_checks(ws: str, did: str, body: FC.FileChecks, user: dict = Depends(current_user)) -> dict:

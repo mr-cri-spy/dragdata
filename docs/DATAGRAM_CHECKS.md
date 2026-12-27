@@ -32,7 +32,8 @@ not every hour. Nothing is sent by email.
 
 Checks on a dataset are for the next versions of its file, which have the same name. If the name changes each month, write `*`
 for the part that does: `invoices*.csv` covers `invoices jan.csv` and `invoices feb.csv`. In a workbook with several sheets,
-each sheet has its own checks. If a sheet with checks is gone or has a new name, the file is held, since nothing says that its
+each sheet has its own checks. The only sheet of a workbook may change its name, but once there are several, the checks stay
+with the sheet that has the name it had when they were set. If a sheet with checks is gone or has a new name, the file is held, since nothing says that its
 rows are fine. Load it anyway, and **Checks** on any of its sheets then offers to use the checks of the lost sheet there, or to
 remove them.
 

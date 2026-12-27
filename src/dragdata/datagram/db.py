@@ -700,6 +700,7 @@ file_checks = sa.Table(
     "file_checks", metadata, _id(), _ws(),
     sa.Column("files", sa.String(300), nullable=False),  # a file name, in which * stands for anything
     sa.Column("part", sa.String(200)),  # the sheet or table; null: the only one
+    sa.Column("sheet", sa.String(200)),  # what the table was called when the checks were set, also if it was the only one
     sa.Column("version", sa.String(40), nullable=False),
     sa.Column("checks", sa.JSON, nullable=False),
     sa.Column("kinds", sa.JSON, nullable=False),
