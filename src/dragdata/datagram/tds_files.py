@@ -31,7 +31,8 @@ MAX_ZIPPED = 25 * 1024 * 1024  # what the file inside a zip may be, unpacked
 TAN = re.compile(r"[A-Z]{4}\d{5}[A-Z]")
 PAN = re.compile(r"[A-Z]{5}\d{4}[A-Z]", re.I)  # also inside a longer word: a name hidden too often does no harm
 _PART = re.compile(r"part[\s-]*([a-h]\d?|[ivx]+)\b", re.I)
-_OTHER_PARTS = re.compile(r"15\s*g|15\s*h|immovable|proviso|194\s*-?\s*(?:ia|ib|m|b|r|s)\b|collected|lower", re.I)
+_OTHER_PARTS = re.compile(r"15\s*g|15\s*h|\b121\b|immovable|virtual|landlord|tenant|seller|buyer|proviso|194\s*-?\s*(?:ia|ib|m|b|r|s)\b|collected|lower", re.I)
+_ALL_PARTIES = re.compile(r"(?:gross|grand)\s+total\b", re.I)  # "Gross Total Across Deductor(s)", below the last customer
 
 # The names a column goes by, without spaces, marks and currency.
 _STATEMENT = {
@@ -215,6 +216,67 @@ def _read_days(out: Read, lines: list[dict[str, Any]], *keys: str) -> None:
             out.lines.append(line)
 
 
+class _Totals:
+    """Compares the lines that were read with the totals that the statement prints, so that a misread file does not go unnoticed.
+
+    A total counts every line, whatever its status, and a line that takes back an earlier one counts as less.
+    """
+
+    def __init__(self, out: Read) -> None:
+        self.out, self.agreed, self.compared, self.whole, self.told = out, 0, 0, True, True
+        self.every = dict.fromkeys(("paid", "tds", "deposited"), 0.0)
+        self.read = dict(self.every)
+        self.open: tuple[dict[str, Any], dict[str, float]] | None = None
+
+    def _printed(self, cells: list[Any], heads: dict[str, int]) -> dict[str, float]:
+        """The amounts stand last, in the order of their headings. Counting cells would go wrong where empty ones are left out."""
+        names = sorted((k for k in self.every if k in heads), key=heads.__getitem__)
+        found = [float(n) for c in cells if _said(c) and (n := amount(c)) is not None]
+        return dict(zip(names, found, strict=True)) if names and len(found) == len(names) else {}
+
+    def _compare(self, where: dict[str, Any], printed: dict[str, float], read: dict[str, float], whose: str) -> None:
+        self.compared += 1
+        wrong = next((k for k in ("tds", "deposited", "paid") if k in printed and abs(printed[k] - read[k]) >= 1), None)
+        if wrong is None:
+            self.agreed += 1
+            return
+        what = {"tds": "tax deducted", "deposited": "TDS deposited", "paid": "amount paid"}[wrong]
+        self.out.unread.append(f"{_place(where)}: the total {what} is {printed[wrong]:,.2f}, but the lines of {whose} add up to {read[wrong]:,.2f}")
+
+    def customer(self, where: dict[str, Any], cells: list[Any], heads: dict[str, int]) -> None:
+        self.close()
+        if printed := self._printed(cells, heads):
+            self.open = (where, printed)
+        else:
+            self.told = False
+        self.read = dict.fromkeys(self.every, 0.0)
+
+    def line(self, numbers: dict[str, Any]) -> None:
+        for k, v in numbers.items():
+            self.every[k] += float(v)
+            if self.open:
+                self.read[k] += float(v)
+
+    def unread(self) -> None:
+        """A line that is reported by itself. It is not reported again as a difference."""
+        self.open, self.whole = None, False
+
+    def close(self) -> None:
+        if self.open:
+            self._compare(*self.open, self.read, "this customer")
+        self.open = None
+
+    def all_customers(self, where: dict[str, Any], cells: list[Any], heads: dict[str, int]) -> None:
+        self.close()
+        if self.whole and self.compared == self.agreed and (printed := self._printed(cells, heads)):
+            self._compare(where, printed, self.every, "all customers")
+
+    def note(self) -> str | None:
+        """Said only if every customer had a total that could be compared."""
+        sure = self.compared and self.compared == self.agreed and self.whole and self.told
+        return "The lines add up to the totals that the statement shows" if sure else None
+
+
 def _finish(out: Read, what: str) -> Read:
     if len(out.lines) > MAX_LINES:
         raise ExtractionError("RESOURCE_LIMIT", f"The file has more than {MAX_LINES:,} {what}")
@@ -232,6 +294,8 @@ def read_statement(name: str, data: bytes) -> Read:
     who = tan = ""
     part, use, seen_table, used_part = "", True, False, False
     none_deducted = 0
+    totals = _Totals(out)
+    total_heads: dict[str, int] = {}  # they stand above the first customer only
     for n, (where, row) in enumerate(_rows(name, data)):
         if n > MAX_ROWS:
             raise ExtractionError("RESOURCE_LIMIT", f"The file has more than {MAX_ROWS:,} rows")
@@ -246,6 +310,8 @@ def read_statement(name: str, data: bytes) -> Read:
             text = " ".join(filled)
             use = bool(re.search(r"deducted\s+at\s+source", text, re.I)) and not _OTHER_PARTS.search(text)
             used_part = used_part or use
+            total_heads = {}
+            totals.close()
             part, heads, who, tan = f"Part {m[1].upper()}", {}, "", ""
             continue
         if about:
@@ -262,7 +328,10 @@ def read_statement(name: str, data: bytes) -> Read:
         columns = _columns(row, _STATEMENT)
         if len(columns) >= 3 and ("tds" in columns or "deposited" in columns):
             heads, seen_table = columns, True
+            if "date" not in columns:
+                total_heads = columns
             if "tan" in columns:
+                totals.close()
                 who = tan = ""
             continue
         if not heads:
@@ -270,14 +339,19 @@ def read_statement(name: str, data: bytes) -> Read:
         if not use:
             left[part] += "date" in heads
             continue
+        if any(_ALL_PARTIES.match(c) for c in filled[:2]):
+            totals.all_customers(where, row, total_heads or heads)
+            continue
         if "date" not in heads:  # a customer and its totals
-            if hit := next((c for c in said if TAN.fullmatch(c.upper())), None):
-                tan, who = hit.upper(), _said(_at(row, heads, "name"))
+            if hit := next((i for i, c in enumerate(said) if TAN.fullmatch(c.upper())), None):
+                tan, who = said[hit].upper(), _said(_at(row, heads, "name"))
+                totals.customer(where, row[hit + 1:], heads)
             continue
         own = next((c.upper() for c in said if TAN.fullmatch(c.upper())), "")
         if own and "tan" not in heads:  # the next customer, without headings of its own
             words = [c for c in filled if TAN.fullmatch(c.upper()) is None and amount(c) is None]
             tan, who = own, words[0] if words else ""
+            totals.customer(where, row[said.index(next(c for c in said if c.upper() == own)) + 1:], total_heads)
             continue
         if own:
             tan, who = own, _said(_at(row, heads, "name"))
@@ -289,7 +363,9 @@ def read_statement(name: str, data: bytes) -> Read:
             continue  # a remark or a total
         if (bad := [k for k, v in numbers.items() if v is None]) or not tan:
             out.unread.append(f"{_place(where)}: " + (f"no {'tax' if bad[0] != 'paid' else 'amount'} that can be read" if bad else "no TAN of the customer"))
+            totals.unread()
             continue
+        totals.line(numbers)
         tds = float(numbers.get("tds", numbers.get("deposited")) or 0)
         deposited = float(numbers.get("deposited", numbers.get("tds")) or 0)
         if not tds and not deposited:
@@ -301,6 +377,9 @@ def read_statement(name: str, data: bytes) -> Read:
     if not seen_table and not used_part:
         raise ExtractionError("NO_TABLE", "No table with a TAN, a date and the tax deducted was found. Download the statement as text "
                               "from the tax site, or use a table with these columns")
+    totals.close()
+    if added_up := totals.note():
+        out.notes.append(added_up)
     _read_days(out, found, "date", "booked_on")
     if none_deducted:
         out.notes.append(f"{none_deducted:,} {'line' if none_deducted == 1 else 'lines'} without any tax left out")

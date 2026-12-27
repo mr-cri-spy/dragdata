@@ -495,15 +495,18 @@ def sample(today: date) -> tuple[list[dict[str, Any]], bytes, bytes]:
              ("DBT INFRA PROJECTS LIMITED", "DEMD10004D", [(on(2, 10), 700_000, 70_000, "F")]),
              ("SAMPLE BANK LIMITED", "DEME10005B", [(on(3, 31), 84_000, 8_400, "F")])]
     year = f"{start}-{(start + 1) % 100:02d}"
-    text = ["File Creation Date^Permanent Account Number (PAN)^Current Status of PAN^Financial Year^Assessment Year^Name of Assessee",
-            f"{made:%d-%m-%Y}^NOT A REAL PAN^Active^{year}^{start + 1}-{(start + 2) % 100:02d}^SAMPLE SOFTWARE SERVICES (MADE UP)", "",
+    text = ["^Form 26AS^", "",
+            "File Creation Date^Permanent Account Number (PAN)^Current Status of PAN^Financial Year^Assessment Year^Name of Assessee^Address Line 1^Statecode^Pin Code",
+            f"{made:%d-%m-%Y}^NOT A REAL PAN^Active^{year}^{start + 1}-{(start + 2) % 100:02d}^SAMPLE SOFTWARE SERVICES (MADE UP)^^^", "",
             "^PART-I - Details of Tax Deducted at Source^",
             "Sr. No.^Name of Deductor^TAN of Deductor^^^^^Total Amount Paid / Credited(Rs.)^Total Tax Deducted(Rs.)^Total TDS Deposited(Rs.)"]
     for n, (name, tan, lines) in enumerate(given, start=1):
-        text += [f"{n}^{name}^{tan}^^^^^{sum(x[1] for x in lines)}.00^{sum(x[2] for x in lines)}.00^{sum(x[2] for x in lines)}.00",
+        text += [f"{n}^{name}^{tan}^^^^^{sum(x[1] for x in lines)}.00^{sum(x[2] for x in lines)}.00^{sum(x[2] for x in lines)}.00^",
                  "^Sr. No.^Section^Transaction Date^Status of Booking^Date of Booking^Remarks^Amount Paid / Credited(Rs.)^Tax Deducted(Rs.)^TDS Deposited(Rs.)"]
-        text += [f"^{k}^{'194A' if 'BANK' in name else '194J'}^{day:%d-%b-%Y}^{status}^{min(report_due(day), made):%d-%b-%Y}^-^{paid}.00^{tds}.00^{tds}.00"
+        text += [f"^{k}^{'194A' if 'BANK' in name else '194J'}^{day:%d-%b-%Y}^{status}^{min(report_due(day), made):%d-%b-%Y}^-^{paid}.00^{tds}.00^{tds}.00^"
                  for k, (day, paid, tds, status) in enumerate(lines, start=1)] + [""]
-    text += ["^PART-II - Details of Tax Deducted at Source for 15G / 15H^",
+    paid_in_all, tds_in_all = (sum(x[k] for *_, lines in given for x in lines) for k in (1, 2))
+    text += [f"^Gross Total Across Deductor(s)^^^^^^{paid_in_all}.00^{tds_in_all}.00^{tds_in_all}.00^", "",
+             "^PART-II - Details of Tax Deducted at Source for 15G / 15H^",
              "Sr. No.^Name of Deductor^TAN of Deductor^^^^^Total Amount Paid / Credited(Rs.)^Total Tax Deducted(Rs.)^Total TDS Deposited(Rs.)", "^No Transactions Present^"]
     return records, "\n".join(text).encode(), "\n".join(",".join(row) for row in ledger).encode()
