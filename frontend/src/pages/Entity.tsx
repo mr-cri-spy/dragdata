@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeftRight, GitBranch, GitMerge, Link2, Network, Pencil, Trash2, Undo2, X, Zap } from "lucide-react";
+import { ArrowLeftRight, GitBranch, GitMerge, Link2, MessageCircleQuestion, Network, Pencil, Trash2, Undo2, X, Zap } from "lucide-react";
 import { post, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, SourceChip, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { DeleteNote, PickObject, RunAction, RunHistory, type ActionType } from "../components/actions";
+import { AskFunction, canAsk, type CodeFunction } from "../components/code";
 import { DetailedOnObject, type DetailedOn } from "../components/detailed";
 import { OriginsModal } from "../components/combine";
 import { OverTime, type Timeline } from "../components/timeline";
@@ -68,6 +69,8 @@ export function EntityPage() {
   const [action, setAction] = useState<ActionType | null>(null);
   const [choosing, setChoosing] = useState(false);
   const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited ? null : `/workspaces/${ws}/action-types`, [ws]);
+  const written = useApi<{ items: CodeFunction[] }>(limited ? null : `/workspaces/${ws}/functions`, [ws]);
+  const [asking, setAsking] = useState(false);
   const [more, setMore] = useState(false);
   const [linking, setLinking] = useState(false);
   const [linkName, setLinkName] = useState("related to");
@@ -80,6 +83,7 @@ export function EntityPage() {
       {(d) => {
         const o = d.object;
         const available = (actionTypes.data?.items ?? []).filter((a) => a.starts_from === "object" && a.applies_to.includes(o.type_id) && (a.required_role === "editor" || actionTypes.data?.role === "owner"));
+        const askable = (written.data?.items ?? []).filter((f) => canAsk(f) && f.inputs.some((i) => i.object_type_id === o.type_id));
         const conflicts = new Map((o.conflicts ?? []).map((c) => [c.property, c]));
         const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})])).filter((p) => !o.hidden_properties.includes(p));
         const formats = new Map(d.type.properties.map((p) => [p.name, p.format])), place = (p: string) => rank(formats.get(p));
@@ -95,6 +99,7 @@ export function EntityPage() {
                   {!limited && <Link className="btn" to={`/w/${ws}/graph?focus=${oid}`}><Network /> In graph</Link>}
                   {!limited && <Link className="btn" to={`/w/${ws}/lineage/${oid}`}><GitBranch /> Lineage</Link>}
                   {canEdit && o.status === "active" && available.length > 0 && <button className="btn primary" onClick={() => setChoosing(true)}><Zap /> Actions</button>}
+                  {o.status === "active" && askable.length > 0 && <button className="btn" onClick={() => setAsking(true)}><MessageCircleQuestion /> Ask</button>}
                   {canEdit && o.status === "active" && <button className="btn" onClick={() => setEditing(null)}><Pencil /> Edit property</button>}
                   {canEdit && o.status === "active" && <button className="btn" onClick={() => setLinking(true)}><Link2 /> Link</button>}
                   {canEdit && o.status === "active" && <button className="btn" onClick={() => setMerging(true)}><GitMerge /> Merge</button>}
@@ -108,6 +113,7 @@ export function EntityPage() {
             {o.status === "deleted" && (
               <div className="note-box" style={{ marginBottom: 16 }}>Someone deleted this. Files that hold it do not bring it back. {canEdit ? "To bring it back, undo the deletion under History and undo." : "An editor can undo that."}</div>
             )}
+            {asking && <AskFunction ws={ws} functions={askable} about={{ id: oid, title: o.title, type_id: o.type_id }} onClose={() => setAsking(false)} />}
             {deleting && <Modal title={`Delete ${o.title}?`} onClose={() => setDeleting(false)} footer={<><button className="btn" onClick={() => setDeleting(false)}>Cancel</button>
               <button className="btn primary" disabled={busy} onClick={() => run(() => post(`/workspaces/${ws}/objects/${oid}/delete`), "Deleted. You can undo it under History and undo.").then((r) => { if (r) { setDeleting(false); setTab("history"); state.reload(); } })}>Delete</button></>}><DeleteNote /></Modal>}
             {o.merged_into && (

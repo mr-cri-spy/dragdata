@@ -47,8 +47,9 @@ CODE = "code:"  # what the plan is called among the values that were worked out
 class World:
     """What one run of a function sees and wants to change. Nothing is written here."""
 
-    def __init__(self, conn: Connection, ws: str):
-        self.conn, self.ws, self.view = conn, ws, View.load(conn, ws)
+    def __init__(self, conn: Connection, ws: str, view: View | None = None, whose: str = "some members"):
+        """``view`` is what the reader may see, and ``whose`` names them. Without it, what every member may."""
+        self.conn, self.ws, self.view, self.whose = conn, ws, View.load(conn, ws) if view is None else view, whose
         self.types = {i: t for i, t in G._type_map(conn, ws).items() if t["status"] != "rejected"}
         self.links = [lt for lt in G._link_type_map(conn, ws).values() if lt["status"] != "rejected"]
         self.rows: dict[str, Any] = {}  # the stored records it has met
@@ -77,7 +78,7 @@ class World:
             near = next((n for n in have if n.replace("_", "").casefold() == name.replace("_", "").casefold()), None)
             raise CodeError(f"{t['name']} has no property {name}" + (f". It has {near}" if near else ""))
         if self.view.hides(type_id, p["name"]):
-            raise CodeError(f"{p['name']} of {t['name']} is hidden from some members, so a function cannot use it")
+            raise CodeError(f"{p['name']} of {t['name']} is hidden from {self.whose}, so a function cannot use it")
         return p
 
     def property_of_any(self, name: str) -> None:

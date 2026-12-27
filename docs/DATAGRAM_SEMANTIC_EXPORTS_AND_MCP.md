@@ -100,6 +100,7 @@ Claude Desktop / Claude Code configuration (`mcpServers` entry):
 | `datagram_propose_change` | **proposes only**: opens an `agent_proposal` review task and writes an audit event |
 | `datagram_measures` | the workspace's metrics and rules with current results, and the objects behind one of them |
 | `datagram_sql` | the rows of one [read-only SQL query](DATAGRAM_SQL.md) over the objects, or of a saved one by its name and inputs. Without a query, the tables and the saved queries there are |
+| `datagram_function` | the answer of one of the [functions in code](DATAGRAM_CODE_FUNCTIONS.md#asking-a-function), with the records that it looked at. Without a name, the functions there are |
 | `datagram_actions` | lists the workspace's defined actions with their input schemas and checks |
 | `datagram_usage` | what feeds a type or property, and which metrics, rules, actions and interfaces use it |
 | `datagram_submit_action` | **submits only**: validates the inputs and checks, then waits for a person to approve |

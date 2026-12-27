@@ -246,7 +246,7 @@ def test_no_private_name_is_reachable(w):
 def test_only_an_action_can_call_it(w):
     _code(w)
     assert "settle" in w.call("PUT", f"ontology/types/{w.type_id}/formulas", {"name": "x", "formula": "settle(1, 2)"}, 422)["detail"]
-    assert "only an action can call it" in _code(w, "def other(x: number) -> number:\n    return settle(x, x)\n", 422)["detail"]
+    assert "no other function can call it" in _code(w, "def other(x: number) -> number:\n    return settle(x, x)\n", 422)["detail"]
     assert "an example holds none" in w.call("POST", "functions/try", {"code": SETTLE, "examples": [{"given": [1, 2]}]}, 422)["detail"]
 
 

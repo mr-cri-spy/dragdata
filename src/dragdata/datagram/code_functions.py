@@ -153,12 +153,18 @@ def listed(conn: Connection, ws: str) -> list[dict]:
         kept.setdefault(r.name, []).append({"version": r.version, "code": r.code, "by": r.created_by, "at": r.created_at, "deleted": r.deleted})
     rows = _current(conn, ws)
     others, uses = _ready(rows), _uses(conn, ws)
+    t = T.object_types.c
+    types = {r.name.casefold(): r.id for r in conn.execute(sa.select(t.id, t.name).where(t.workspace_id == ws, t.status != "rejected"))}
     for r in rows:
         item = {"name": r.name, "version": r.version, "code": r.code, "examples": r.examples, "by": r.created_by, "at": r.created_at,
                 "used_by": _of(uses, r.name), "earlier": [v for v in kept[r.name][1:] if not v["deleted"]][:KEPT], "problem": None}
         try:
             f = P.read(r.code, others)
-            out.append({**item, **_described(f), "problem": _strange(conn, ws, f)})
+            shape = _described(f)
+            for i in shape["inputs"]:  # so that a page can offer the records to choose from
+                if i["kind"].endswith(P.RECORD):
+                    i["object_type_id"] = types.get(i["kind"].removesuffix(P.RECORD).casefold())
+            out.append({**item, **shape, "problem": _strange(conn, ws, f)})
         except P.CodeError as exc:
             out.append({**item, "use": r.name, "about": "", "inputs": [], "gives": None, "problem": str(exc)})
     return out
@@ -218,7 +224,7 @@ def _strange(conn: Connection, ws: str, f: P.Function) -> str | None:
 def _attempt(code: str, examples: list[Example], others: dict[str, P.Function]) -> dict:
     f = P.read(code, others)
     if f.on_records and examples:
-        raise ActionError(f"{f.name} works on records, and an example holds none. The form of its action shows what it would change")
+        raise ActionError(f"{f.name} works on records, and an example holds none. {'The form of its action shows what it would change' if f.gives == P.CHANGES else 'Ask it about a record instead'}")
     out = []
     for n, e in enumerate(examples, 1):
         if len(e.given) != len(f.inputs):
