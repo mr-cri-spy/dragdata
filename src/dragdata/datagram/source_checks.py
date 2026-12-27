@@ -22,7 +22,7 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import profiling as P
 from .actions import _Strict
-from .cleaning import CleaningError, Column, Formula, Kind, Row, _formula, kinds_of
+from .cleaning import CleaningError, Column, Formula, Kind, Own, Row, TooMuch, _formula, kinds_of
 from .formulas import DATE, NUMBER, TEXT, YESNO, FormulaError
 from .source_reading import _text
 
@@ -108,7 +108,7 @@ def cells(t: Any) -> tuple[list[str], list[Row], list[int]]:
 
 
 # --------------------------------------------------------------------------- doing them
-def _breaks(c: Any, columns: list[str], rows: list[Row], kinds: dict[str, Kind]) -> tuple[list[int], str]:
+def _breaks(c: Any, columns: list[str], rows: list[Row], kinds: dict[str, Kind], own: Own | None = None) -> tuple[list[int], str]:
     """The rows that break it, and what to say after how many they are."""
     for n in getattr(c, "columns", None) or ([c.column] if hasattr(c, "column") else []):
         if n not in columns:
@@ -130,7 +130,7 @@ def _breaks(c: Any, columns: list[str], rows: list[Row], kinds: dict[str, Kind])
         few = ", ".join(c.values[:4]) + (f" or {len(c.values) - 4} more" if len(c.values) > 4 else "")
         return [i for i, r in enumerate(rows) if not P.is_null(r[c.column]) and r[c.column].strip().casefold() not in known], f"where {c.column} is not one of {few}"
     try:
-        holds, unread = _formula(c.formula, {n: kinds.get(n, Kind()) for n in columns}, YESNO)
+        holds, unread = _formula(c.formula, {n: kinds.get(n, Kind()) for n in columns}, YESNO, own)
     except (FormulaError, CleaningError) as exc:
         raise Broken(str(exc)) from exc
     out = []
@@ -154,7 +154,8 @@ def _newest(c: Recent, columns: list[str], rows: list[Row], kinds: dict[str, Kin
     return f"The newest {c.column} is {ago:,} days ago, and at most {c.days:,} are expected" if ago > c.days else None
 
 
-def run(checks: Iterable[Any], columns: list[str], rows: list[Row], at: list[int], kinds: dict[str, Kind], today: date | None = None) -> list[dict]:
+def run(checks: Iterable[Any], columns: list[str], rows: list[Row], at: list[int], kinds: dict[str, Kind], today: date | None = None,
+        own: Own | None = None) -> list[dict]:
     """One result for each check: whether it holds, and what to tell when it does not. No value of a row is told."""
     out = []
     for c in checks:
@@ -169,10 +170,10 @@ def run(checks: Iterable[Any], columns: list[str], rows: list[Row], at: list[int
             elif c.kind == "recent":
                 said = _newest(c, columns, rows, kinds, today or T.now().date())
             else:
-                bad, what = _breaks(c, columns, rows, kinds)
+                bad, what = _breaks(c, columns, rows, kinds, own)
                 if len(bad) * 100 > c.allow * len(rows):
                     said = f"{len(bad):,} of {len(rows):,} {'row' if len(rows) == 1 else 'rows'} {what}"
-        except Broken as exc:
+        except (Broken, TooMuch) as exc:
             said, bad = str(exc), []
         out.append({"ok": said is None, "then": c.then, "message": said or "", "broken": len(bad), "rows": [at[i] for i in bad[:NAMED]]})
     return out
@@ -209,7 +210,7 @@ def of(conn: Connection, source_id: str) -> Any:
     return conn.execute(sa.select(K).where(K.c.source_id == source_id)).first()
 
 
-def look(body: Checks, t: Any) -> tuple[list[dict], dict[str, Kind]]:
+def look(body: Checks, t: Any, own: Own | None = None) -> tuple[list[dict], dict[str, Kind]]:
     """What these checks say of a table, and how its columns are read. A check that cannot be done is refused."""
     columns, rows, at = cells(t)
     kinds = kinds_of(columns, rows)
@@ -218,10 +219,10 @@ def look(body: Checks, t: Any) -> tuple[list[dict], dict[str, Kind]]:
             if c.kind == "recent":
                 _newest(c, columns, [], kinds, T.now().date())
             elif c.kind != "count":
-                _breaks(c, columns, [], kinds)
+                _breaks(c, columns, [], kinds, own)
         except Broken as exc:
             raise CleaningError(f"Check {i}: {exc}") from exc
-    return run(body.checks, columns, rows, at, kinds), kinds
+    return run(body.checks, columns, rows, at, kinds, own=own), kinds
 
 
 def save(conn: Connection, ws: str, source_id: str, body: Checks, kinds: dict[str, Kind]) -> None:
@@ -231,8 +232,8 @@ def save(conn: Connection, ws: str, source_id: str, body: Checks, kinds: dict[st
                                        kinds={n: k.model_dump(mode="json") for n, k in kinds.items()}, results=None, checked_at=None))
 
 
-def of_pull(saved: Any, t: Any) -> list[dict]:
-    return run(CHECKS.validate_python(saved.checks), *cells(t), KINDS.validate_python(saved.kinds))
+def of_pull(saved: Any, t: Any, own: Own | None = None) -> list[dict]:
+    return run(CHECKS.validate_python(saved.checks), *cells(t), KINDS.validate_python(saved.kinds), own=own)
 
 
 def remember(conn: Connection, saved: Any, results: list[dict]) -> set[int]:

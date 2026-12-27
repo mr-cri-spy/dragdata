@@ -12,7 +12,7 @@ Start with a table and add up to 30 steps. They run in order.
 | Join another table | Brings in columns of another table, for rows whose values are the same in up to five pairs of columns. Keeps every row, only those with a match, or only those without one |
 | Add the rows of another table | Puts them below. Columns go by their name |
 | Work out totals | One row for each combination of values, with a sum, number, average, smallest, largest or number of different values |
-| The [cleaning steps](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in) | Keep rows, calculate, tidy, replace, fill, rename, leave out, keep one of each |
+| The [cleaning steps](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in) | Keep rows, calculate, tidy, replace, fill, rename, leave out, keep one of each. A formula in them can call a [function in code](DATAGRAM_CODE_FUNCTIONS.md) |
 
 **Try it** shows what every step did, such as "4 rows matched, 1 did not", and the first ten rows. Nothing is saved yet.
 
@@ -62,7 +62,7 @@ also keep CashFlow up to date.
 - "Made from" lists the first 100 source rows of a row, and says how many there are.
 - The rows of one join may lead back to 2,000,000 source rows together. More is refused.
 - One is made at a time. Joining 50,000 invoices with their customers and loading nothing yet takes about 2 seconds.
-- No code, no matching on nearly the same values, and no streaming.
+- Code only as a [function that works on one row](DATAGRAM_CODE_FUNCTIONS.md#in-the-steps-and-checks-of-a-table). No code over a whole table, no matching on nearly the same values, and no streaming.
 - A table loaded from Word, PDF or a sheet can be used as well. Text of a document cannot.
 - An older version of DataGram does not know combined tables. After going back to one, they are not made again, and it does not
   hide what they worked out from hidden properties. Delete such results first.

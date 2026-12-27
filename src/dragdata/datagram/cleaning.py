@@ -1,7 +1,7 @@
 """Cleaning steps: what an owner wants done to the rows of a source before they are loaded.
 
-Steps run in order, without code. A condition or a new value is a formula, read by the same small parser as calculated
-properties, over the columns as they are at that step.
+Steps run in order. A condition or a new value is a formula, read by the same small parser as calculated properties, over
+the columns as they are at that step. It can call the functions in code of the workspace, which come in as ``own``.
 
 * **The same row always gives the same result.** What a column holds (numbers, dates and in which order) is settled when
   the steps are saved and kept with them. So a pull of ten changed rows cleans them exactly like a pull of everything.
@@ -21,6 +21,7 @@ from pydantic import Field
 from . import profiling as P
 from .actions import _number, _Strict
 from .formulas import DATE, FUNCTIONS, NUMBER, TEXT, YESNO, Expr, FormulaError, _Parser, _simple, say, tokens
+from .small_python import TooMuch
 
 MAX_STEPS = 20
 Column = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[^\x00-\x1f]+$")]
@@ -104,6 +105,7 @@ class Kind(_Strict):
 
 
 Row = dict[str, str]
+Own = dict[str, tuple[Callable, str, str]]  # from code_functions.own_for_rows
 
 
 def kinds_of(columns: list[str], rows: list[Row]) -> dict[str, Kind]:
@@ -133,14 +135,14 @@ class Cleaned:
         return ". ".join(parts)
 
 
-def clean(columns: list[str], rows: list[Row], steps: list[Step], kinds: dict[str, Kind], key: str = "") -> Cleaned:
+def clean(columns: list[str], rows: list[Row], steps: list[Step], kinds: dict[str, Kind], key: str = "", own: Own | None = None) -> Cleaned:
     """Run every step. ``key`` is the column that tells rows apart when only changes are read, so no step may touch it."""
     out = Cleaned(list(columns), [dict(r) for r in rows])
     known = {c: kinds.get(c, Kind()) for c in columns}
     for i, step in enumerate(steps, start=1):
         try:
-            _run(step, out, known, key)
-        except (CleaningError, FormulaError) as exc:
+            _run(step, out, known, key, own)
+        except (CleaningError, FormulaError, TooMuch) as exc:
             raise CleaningError(f"Step {i}: {exc}") from exc
     if not out.columns:
         raise CleaningError("The steps leave no column")
@@ -158,7 +160,7 @@ def _free(out: Cleaned, column: str, besides: str = "") -> None:
         raise CleaningError(f"There is already a column {other!r}")
 
 
-def _run(step: Any, out: Cleaned, known: dict[str, Kind], key: str) -> None:
+def _run(step: Any, out: Cleaned, known: dict[str, Kind], key: str, own: Own | None = None) -> None:
     touched = {"calculate": lambda: [step.column], "replace": lambda: [step.column], "fill": lambda: [step.column],
                "rename": lambda: [step.column], "drop": lambda: step.columns, "tidy": lambda: step.columns}.get(step.op, list)()
     if key and key in touched:
@@ -167,7 +169,7 @@ def _run(step: Any, out: Cleaned, known: dict[str, Kind], key: str) -> None:
         raise CleaningError("Rows cannot be compared with each other when only changes are read")
     changed = left_out = unread = 0
     if step.op == "keep":
-        test, problem = _formula(step.formula, known, YESNO)
+        test, problem = _formula(step.formula, known, YESNO, own)
         kept = []
         for r in out.rows:
             v = test(r)
@@ -178,7 +180,7 @@ def _run(step: Any, out: Cleaned, known: dict[str, Kind], key: str) -> None:
     elif step.op == "calculate":
         if step.column not in out.columns:
             _free(out, step.column)
-        value, problem = _formula(step.formula, known)
+        value, problem = _formula(step.formula, known, own=own)
         for r in out.rows:
             new = "" if (v := value(r)) is None else say(v)
             unread += problem(r)
@@ -247,7 +249,7 @@ class _Value:
             return None
 
 
-def _formula(text: str, known: dict[str, Kind], kind: str = "") -> tuple[_Value, Callable[[Row], int]]:
+def _formula(text: str, known: dict[str, Kind], kind: str = "", own: Own | None = None) -> tuple[_Value, Callable[[Row], int]]:
     """The formula, and how many cells it uses that hold something it cannot read. Ask that after working out the row."""
     found = [*tokens(text), ("end", "")]
     if any(k == "name" and v.lower() == "today" and after == ("op", "(") for (k, v), after in zip(found, found[1:])):
@@ -260,7 +262,7 @@ def _formula(text: str, known: dict[str, Kind], kind: str = "") -> tuple[_Value,
             failed.append(None)
         return found
     p = _Parser(text, {c: k.kind for c, k in known.items()})
-    p.functions = {**FUNCTIONS, "number": (_simple("number", NUMBER, number, TEXT), *FUNCTIONS["number"][1:])}
+    p.functions = {**FUNCTIONS, **(own or {}), "number": (_simple("number", NUMBER, number, TEXT), *FUNCTIONS["number"][1:])}
     expr = p.whole()
     if kind and expr.kind != kind:
         raise FormulaError(f"It must give {kind}, and gives a {expr.kind}")

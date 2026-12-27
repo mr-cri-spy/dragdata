@@ -783,9 +783,10 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             name = own_source(conn, ws, sid, made=False)
             config, secret = R.config_of(conn, rt.settings, ws, sid)
+            own, offered = CF.own_for_rows(conn, ws), CF.offered_for_rows(conn, ws)
             audit(conn, ws, user, action, sid, {"name": name, "steps": len(body.steps), "only_changes": bool(body.key)})
         try:  # outside the transaction: the other system may be slow
-            return R.try_out(config, secret, rt.settings, body)
+            return {**R.try_out(config, secret, rt.settings, body, own), "functions": offered}
         except (S.SourceError, W.WebhookError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -801,6 +802,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             require_role(conn, ws, user, "owner")
             name = own_source(conn, ws, sid, made=False)
+            CF.hold_for_rows(conn, ws, body.steps)
             S.pull_now(conn, ws, sid)  # first, because it waits for a pull that is just storing its file
             R.save(conn, ws, sid, body, kinds)
             audit(conn, ws, user, "source.reading_saved", sid, {"name": name, "reading": body.model_dump(mode="json")})
@@ -812,8 +814,9 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             own_source(conn, ws, sid)
             _, t, _ = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+            own = CF.own_for_rows(conn, ws)
         try:
-            return K.look(body, t)
+            return K.look(body, t, own)
         except R.CleaningError as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -824,11 +827,11 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             own_source(conn, ws, sid)
             _, t, _ = S.last_pull(conn, rt.store, rt.settings, ws, sid)
-            saved = K.of(conn, sid)
+            saved, offered = K.of(conn, sid), CF.offered_for_rows(conn, ws)
         columns, rows, _ = K.cells(t)
         kinds = K.kinds_of(columns, rows)
         return {"columns": [{"name": n, "kind": kinds[n].kind} for n in columns], "rows": len(rows), "checks": saved.checks if saved else [],
-                "suggested": K.suggest(columns, rows, kinds)}
+                "suggested": K.suggest(columns, rows, kinds), "functions": offered}
 
     @router.post("/workspaces/{ws}/sources/{sid}/checks/preview")
     def preview_checks(ws: str, sid: str, body: K.Checks, user: dict = Depends(current_user)) -> dict:
@@ -842,6 +845,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             require_role(conn, ws, user, "owner")
             name = own_source(conn, ws, sid)
+            CF.hold_for_rows(conn, ws, body.checks)
             K.save(conn, ws, sid, body, kinds)
             audit(conn, ws, user, "source.checks_saved", sid, {"name": name, "checks": body.model_dump(mode="json")["checks"]})
         return {"results": results}
@@ -857,9 +861,11 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         except (ExtractionError, StorageError, FileNotFoundError) as exc:
             raise HTTPException(422, "The stored file could not be read") from exc
 
-    def judged(body: K.Checks, t: Any) -> tuple[list[dict], dict]:
+    def judged(ws: str, body: K.Checks, t: Any) -> tuple[list[dict], dict]:
+        with rt.engine.connect() as conn:
+            own = CF.own_for_rows(conn, ws)
         try:
-            return K.look(body, t)
+            return K.look(body, t, own)
         except R.CleaningError as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -869,24 +875,27 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         at, t = uploaded(ws, did, user)
         with change() as conn:
             saved, astray = FC.set_of(conn, ws, at), FC.astray(conn, ws, at)
+            offered = CF.offered_for_rows(conn, ws)
         columns, rows, _ = K.cells(t)
         kinds = K.kinds_of(columns, rows)
         return {"columns": [{"name": n, "kind": kinds[n].kind} for n in columns], "rows": len(rows), "checks": saved.checks if saved else [],
                 "suggested": K.suggest(columns, rows, kinds), "files": saved.files if saved else at.filename, "filename": at.filename,
+                "functions": offered,
                 "astray": [{"id": r.id, "files": r.files, "part": r.part or r.sheet, "checks": r.checks} for r in astray]}
 
     @router.post("/workspaces/{ws}/datasets/{did}/checks/preview")
     def preview_file_checks(ws: str, did: str, body: FC.FileChecks, user: dict = Depends(current_user)) -> dict:
         """What these checks say of the rows there are now. Changes nothing."""
-        return {"results": judged(body, uploaded(ws, did, user)[1])[0]}
+        return {"results": judged(ws, body, uploaded(ws, did, user)[1])[0]}
 
     @router.put("/workspaces/{ws}/datasets/{did}/checks")
     def save_file_checks(ws: str, did: str, body: FC.FileChecks, user: dict = Depends(current_user)) -> dict:
         """Check every later file of this name like this. What is loaded already stays."""
         at, t = uploaded(ws, did, user)
-        results, kinds = judged(body, t)
+        results, kinds = judged(ws, body, t)
         with change() as conn:
             require_role(conn, ws, user, "owner")
+            CF.hold_for_rows(conn, ws, body.checks)
             files = FC.save(conn, ws, at, body, kinds)
             audit(conn, ws, user, "file.checks_saved", did, {"files": files, "part": at.part, "checks": body.model_dump(mode="json")["checks"]})
         return {"results": results}
@@ -897,7 +906,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         """The tables that can be combined. Those already made are among the sources."""
         with rt.engine.connect() as conn:
             require_role(conn, ws, user, "owner")
-            return {"tables": X.choices(conn, ws)}
+            return {"tables": X.choices(conn, ws), "functions": CF.offered_for_rows(conn, ws)}
 
     @router.post("/workspaces/{ws}/combined/preview")
     def preview_combined(ws: str, body: X.Tables, user: dict = Depends(current_user)) -> dict:
@@ -914,6 +923,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             require_role(conn, ws, user, "owner")
             X.check(conn, ws, body.name.strip(), body.config)
+            CF.hold_for_rows(conn, ws, body.config.steps)
             sid = S.create(conn, rt.settings, ws, body.name.strip(), body.config, "", body.every, user)
             audit(conn, ws, user, "combined.created", sid, {"name": body.name, "every": body.every, "steps": len(body.config.steps)})
         return {"id": sid}
@@ -925,6 +935,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             name = own_source(conn, ws, sid, made=True)
             X.check(conn, ws, name, body.config, sid)
+            CF.hold_for_rows(conn, ws, body.config.steps)
             conn.execute(T.data_sources.update().where(T.data_sources.c.id == sid).values(
                 config=body.config.model_dump(mode="json"), every=body.every))
             S.pull_now(conn, ws, sid, accept_changes=True)  # the owner has seen what it gives

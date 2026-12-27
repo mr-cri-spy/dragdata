@@ -13,6 +13,7 @@ export type Step =
   | { op: "rename"; column: string; to: string };
 export interface Reading { steps: Step[]; changed_by: string; key: string }
 interface Seen {
+  functions: InCode[];
   columns: { name: string; kind: string }[]; changed_by: string[]; keys: string[]; sample: boolean; before: number; after: number;
   steps: Note[]; result: { columns: string[]; rows: string[][] };
 }
@@ -52,13 +53,24 @@ export const after = (columns: string[], d: Draft) =>
     : d.op === "drop" ? columns.filter((c) => !d.columns.includes(c))
       : d.op === "calculate" && d.column.trim() && !columns.includes(d.column.trim()) ? [...columns, d.column.trim()] : columns;
 
+export interface InCode { use: string; what: string }
+/** The functions in code that a formula over rows can call. Picking one puts it in the formula. */
+export function PickFunction({ from, formula, set }: { from: InCode[]; formula: string; set: (formula: string) => void }) {
+  if (!from.length) return null;
+  return (
+    <details data-testid="pick-function"><summary className="small">Functions in code</summary>
+      <table className="data"><tbody>{from.map((f) => <tr key={f.use}><td><button type="button" className="btn sm ghost mono xs" onClick={() => set(formula.trim() ? `${formula.trimEnd()} ${f.use}` : f.use)}>{f.use}</button></td><td className="small">{f.what}</td></tr>)}</tbody></table>
+    </details>);
+}
+
 /** What to fill in for one cleaning step. `now` are the columns there are before it. */
-export function StepFields({ d, now, set }: { d: Draft; now: string[]; set: (c: Partial<Draft>) => void }) {
+export function StepFields({ d, now, functions, set }: { d: Draft; now: string[]; functions: InCode[]; set: (c: Partial<Draft>) => void }) {
   const pick = (label: string) => <Field label={label}><select className="input" value={d.column} onChange={(e) => set({ column: e.target.value })}><option value="">Choose one</option>{now.map((c) => <option key={c}>{c}</option>)}{d.column && !now.includes(d.column) && <option value={d.column}>{d.column} (not there)</option>}</select></Field>;
   return (
     <>
       {d.op === "calculate" && <Field label="Column, new or one that is there"><input className="input" list={`columns-${d.id}`} value={d.column} onChange={(e) => set({ column: e.target.value })} /><datalist id={`columns-${d.id}`}>{now.map((c) => <option key={c} value={c} />)}</datalist></Field>}
-      {(d.op === "keep" || d.op === "calculate") && <Field label="Formula"><input className="input mono" value={d.formula} onChange={(e) => set({ formula: e.target.value })} /></Field>}
+      {(d.op === "keep" || d.op === "calculate") && <><Field label="Formula"><input className="input mono" value={d.formula} onChange={(e) => set({ formula: e.target.value })} /></Field>
+        <PickFunction from={functions} formula={d.formula} set={(formula) => set({ formula })} /></>}
       {(d.op === "replace" || d.op === "fill" || d.op === "rename") && pick("Column")}
       {d.op === "fill" && <Field label="Put this in empty cells"><input className="input" value={d.value} onChange={(e) => set({ value: e.target.value })} /></Field>}
       {d.op === "rename" && <Field label="New name"><input className="input" value={d.value} onChange={(e) => set({ value: e.target.value })} /></Field>}
@@ -112,7 +124,7 @@ export function ReadingEditor({ ws, source, onClose, onSaved }: { ws: string; so
                 <div className="row"><strong className="small">{i + 1}</strong>
                   <select className="input" aria-label={`Step ${i + 1}`} value={d.op} onChange={(e) => set(d.id, { op: e.target.value as Step["op"], ...EMPTY })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                   <button className="btn sm ghost icon" aria-label={`Remove step ${i + 1}`} onClick={() => change(drafts.filter((x) => x.id !== d.id))}><Trash2 size={13} /></button></div>
-                <StepFields d={d} now={now} set={(c) => set(d.id, c)} />
+                <StepFields d={d} now={now} functions={first.functions} set={(c) => set(d.id, c)} />
                 {note && d.op !== "drop" && d.op !== "rename" && <p className="small muted">{said(note)}</p>}
               </div>
             );

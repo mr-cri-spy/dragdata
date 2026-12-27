@@ -25,6 +25,7 @@ from pydantic import Field, TypeAdapter, model_validator
 from sqlalchemy.engine import Connection, Engine
 
 from . import cleaning as C
+from . import code_functions as CF
 from . import db as T
 from . import profiling as P
 from . import sources as S
@@ -170,6 +171,7 @@ def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Pos
         if row is None:
             return Got(*reader(c, secret, settings))
         file = S.in_use(conn, src, f"{src['name']}.csv")
+        own = CF.own_for_rows(conn, src["workspace_id"])  # read with the version: a function that changes gives it another one
     reading = Reading.model_validate(row["reading"])
     kinds = TypeAdapter(dict[str, C.Kind]).validate_python(row["kinds"])
     fresh = list(kinds) if row["whole_at"] is None else None
@@ -177,7 +179,7 @@ def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Pos
         if not reading.steps:  # taken away: the source is loaded as it is again
             return Got(*reader(c, secret, settings), version=row["version"], promised=row["columns"])
         names, rows = _table(c, secret, settings, reader)
-        done = C.clean(names, rows, reading.steps, kinds)
+        done = C.clean(names, rows, reading.steps, kinds, own=own)
         return Got(_whole_file(settings, done.columns, done.rows), "csv", done.said(), row["version"], columns=names,
                    promised=fresh, source_rows=len(rows))
 
@@ -188,7 +190,7 @@ def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Pos
     if since is not None:
         got = read_changes(c, secret, settings, reading, since)
         if got.names == row["columns"]:
-            done = C.clean(got.names, _dicts(got.names, got.rows), reading.steps, kinds, reading.key)
+            done = C.clean(got.names, _dicts(got.names, got.rows), reading.steps, kinds, reading.key, own)
             last = list(csv.reader(io.StringIO(store.read(file.storage_key, settings.max_file_bytes).decode(), newline="")))
             if last and last[0] == done.columns:
                 merged = {r[reading.key]: r for r in _dicts(done.columns, last[1:])}
@@ -206,7 +208,7 @@ def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Pos
                                ". ".join([*said, *filter(None, [done.said()])]), row["version"], got.mark or since, got.names,
                                hashes(got.keys - merged.keys()), whole=False)
     got = read_changes(c, secret, settings, reading, None)
-    done = C.clean(got.names, _dicts(got.names, got.rows), reading.steps, kinds, reading.key)
+    done = C.clean(got.names, _dicts(got.names, got.rows), reading.steps, kinds, reading.key, own)
     return Got(_whole_file(settings, done.columns, done.rows), "csv", done.said(), row["version"], got.mark, got.names,
                hashes(got.keys - {r[reading.key] for r in done.rows}), promised=fresh, source_rows=len(got.rows))
 
@@ -231,7 +233,7 @@ def remember(conn: Connection, settings: Settings, src, got: Got, file_id: str) 
 
 
 # --------------------------------------------------------------------------- definitions
-def try_out(c: S.Postgres | S.WebFile, secret: str, settings: Settings, reading: Reading) -> dict:
+def try_out(c: S.Postgres | S.WebFile, secret: str, settings: Settings, reading: Reading, own: C.Own | None = None) -> dict:
     """What the steps do to the rows there are now (the first thousand of a database table), before anything is saved."""
     marks: list[str] = []
     types: dict[str, int] = {}
@@ -258,7 +260,7 @@ def try_out(c: S.Postgres | S.WebFile, secret: str, settings: Settings, reading:
         if known := _KINDS.get(types.get(n, 0)):
             kinds[n] = C.Kind.model_validate({"kind": known})
     try:
-        done = C.clean(names, rows, reading.steps, kinds, reading.key)
+        done = C.clean(names, rows, reading.steps, kinds, reading.key, own)
     except CleaningError as exc:
         raise S.SourceError(str(exc)) from exc
     unique = [n for n in names if rows and all(not P.is_null(r[n]) for r in rows) and len({r[n] for r in rows}) == len(rows)]

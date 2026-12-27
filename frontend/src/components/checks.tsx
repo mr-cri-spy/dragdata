@@ -3,6 +3,7 @@ import { useState } from "react";
 import { CircleCheck, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { post, put } from "../api";
 import { num } from "../format";
+import { PickFunction, type InCode } from "./reading";
 import { Async, Badge, Field, Modal, useAction, useApi } from "./ui";
 
 type Then = "stop" | "warn";
@@ -11,7 +12,7 @@ type Check = { then?: Then; allow?: number } & (
   | { kind: "rule"; formula: string } | { kind: "recent"; column: string; days: number } | { kind: "count"; least: number | null; most: number | null });
 export interface ChecksOf { count: number; broken: number; checked_at: string | null }
 interface Result { ok: boolean; then: Then; message: string; broken: number; rows: number[] }
-interface Known { columns: { name: string; kind: string }[]; rows: number; checks: Check[]; suggested: Check[]; files?: string; filename?: string; astray?: Astray[] }
+interface Known { functions: InCode[]; columns: { name: string; kind: string }[]; rows: number; checks: Check[]; suggested: Check[]; files?: string; filename?: string; astray?: Astray[] }
 /** Checks for a sheet that the file does not have any more, or that do not say which of its sheets they are for. */
 interface Astray { id: string; files: string; part: string; checks: Check[] }
 /** As it is typed. Numbers and lists stay text until they are sent. */
@@ -103,6 +104,7 @@ function Editor({ base, name, known, onClose, onSaved }: { base: string; name: s
               {d.kind === "unique" && <fieldset className="choices"><legend className="small">Columns, taken together</legend><div className="row wrap">{[...names, ...d.columns.filter((c) => !names.includes(c))].map((c) => <label className="check" key={c}><input type="checkbox" checked={d.columns.includes(c)} onChange={(e) => set(d.id, { columns: e.target.checked ? [...d.columns, c] : d.columns.filter((x) => x !== c) })} /> {c}{!names.includes(c) && " (not there)"}</label>)}</div></fieldset>}
               {d.kind === "one_of" && <Field label="Values, one on each line"><textarea className="input" rows={3} value={d.text} onChange={(e) => set(d.id, { text: e.target.value })} /></Field>}
               {d.kind === "rule" && <Field label="Rule, such as amount >= 0 and status != &quot;void&quot;"><input className="input mono" value={d.text} onChange={(e) => set(d.id, { text: e.target.value })} /></Field>}
+              {d.kind === "rule" && <PickFunction from={known.functions} formula={d.text} set={(text) => set(d.id, { text })} />}
               {d.kind === "recent" && <Field label="At most this many days ago"><input className="input" inputMode="numeric" value={d.text} onChange={(e) => set(d.id, { text: e.target.value })} /></Field>}
               {d.kind === "count" && <div className="grid-2"><Field label="At least"><input className="input" inputMode="numeric" value={d.text} onChange={(e) => set(d.id, { text: e.target.value })} /></Field><Field label="At most"><input className="input" inputMode="numeric" value={d.most} onChange={(e) => set(d.id, { most: e.target.value })} /></Field></div>}
               <div className="grid-2">

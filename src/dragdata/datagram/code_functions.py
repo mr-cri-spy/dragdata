@@ -1,7 +1,7 @@
 """Functions that an owner writes in code, for what a formula cannot say: steps, loops and tables of rates.
 
 A formula calls one by its name, ``late_fee(amount, days_late)``, so it works wherever a formula does: on an object
-type, in metrics and rules, and inside an action. The code is a small part of Python that ``small_python`` runs itself.
+type, in metrics and rules, inside an action, and in the steps and checks of a table. The code is a small part of Python that ``small_python`` runs itself.
 
 A function is saved with examples of what it must give, and is not saved while one of them comes out different. Every
 version is kept. While something uses a function, what goes in and what comes out stay of the same kind.
@@ -27,6 +27,8 @@ from .actions import ActionError, Scalar, _Strict
 C = T.code_functions
 MAX_FUNCTIONS, MAX_EXAMPLES, KEPT = 50, 20, 20
 MAX_GIVEN = 100  # values in one list of an example
+_BY_AN_OWNER = "Written in code by an owner"
+_DATED = "uses today(), which would make old rows out of date. Use it in a formula of the object type instead"
 
 
 _ANSWER: ContextVar[P.Meter | None] = ContextVar("steps_of_one_answer", default=None)
@@ -73,7 +75,31 @@ def own(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, str]]:
     """The functions of a workspace as ``formulas.FUNCTIONS`` lists its own. All that is worked out with one such list
     shares one limit of steps, and so does all that ``one_answer`` holds."""
     meter, all_of_them = _ANSWER.get() or P.Meter(), _ready(_current(conn, ws))
-    return {f.name: (_called(f, meter, all_of_them), f.use, f.about or "Written in code by an owner") for f in all_of_them.values()}
+    return {f.name: (_called(f, meter, all_of_them), f.use, f.about or _BY_AN_OWNER) for f in all_of_them.values()}
+
+
+def own_for_rows(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, str]]:
+    """The same for the steps and checks of a table, where the same row has to give the same on every day."""
+    found, all_of_them = own(conn, ws), ready(conn, ws)
+
+    def never(name: str) -> Callable[[list[Any]], Any]:
+        def make(args: list[Any]) -> Any:
+            from .formulas import FormulaError
+            raise FormulaError(f"{name} {_DATED}")
+        return make
+    return {n: (never(n), *f[1:]) if _dated(all_of_them[n], all_of_them) else f for n, f in found.items()}
+
+
+def offered_for_rows(conn: Connection, ws: str) -> list[dict]:
+    """Those that a step or check of a table can call. It has no linked records, so there is nothing to make a list from."""
+    lists = {P.list_of(k) for k in P.KINDS.values()}
+    fs = ready(conn, ws)
+    return [{"use": f.use, "what": f.about or _BY_AN_OWNER} for f in fs.values()
+            if not _dated(f, fs) and not lists & {f.gives, *(k for _, k, _ in f.inputs)}]
+
+
+def _dated(f: P.Function, others: dict[str, P.Function]) -> bool:
+    return f.dated or any(others[n].dated for n in P.behind(f, others))
 
 
 def ready(conn: Connection, ws: str) -> dict[str, P.Function]:
@@ -126,10 +152,10 @@ def listed(conn: Connection, ws: str) -> list[dict]:
             C.c.workspace_id == ws).order_by(C.c.version.desc())):
         kept.setdefault(r.name, []).append({"version": r.version, "code": r.code, "by": r.created_by, "at": r.created_at, "deleted": r.deleted})
     rows = _current(conn, ws)
-    others = _ready(rows)
+    others, uses = _ready(rows), _uses(conn, ws)
     for r in rows:
         item = {"name": r.name, "version": r.version, "code": r.code, "examples": r.examples, "by": r.created_by, "at": r.created_at,
-                "used_by": users(conn, ws, r.name), "earlier": [v for v in kept[r.name][1:] if not v["deleted"]][:KEPT], "problem": None}
+                "used_by": _of(uses, r.name), "earlier": [v for v in kept[r.name][1:] if not v["deleted"]][:KEPT], "problem": None}
         try:
             out.append({**item, **_described(P.read(r.code, others))})
         except P.CodeError as exc:
@@ -208,19 +234,55 @@ def calls(text: str) -> set[str]:
 
 
 def users(conn: Connection, ws: str, name: str) -> list[str]:
+    return _of(_uses(conn, ws), name)
+
+
+def _of(uses: list[tuple[str, set[str]]], name: str) -> list[str]:
+    return [who for who, names in uses if name in names]
+
+
+def _uses(conn: Connection, ws: str) -> list[tuple[str, set[str]]]:
+    """All that can call a function, with the names it calls."""
     c, a, t = T.calculated_properties.c, T.action_types.c, T.object_types.c
-    out = [f"{r.type}.{r.name}" for r in conn.execute(sa.select(t.name.label("type"), c.name, c.formula).join(
-        T.object_types, t.id == c.object_type_id).where(c.workspace_id == ws).order_by(t.name, c.name)) if name in calls(r.formula)]
-    out += [r.title for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active").order_by(a.title))
-            if any(name in calls(k.get("formula") or "") for k in r.definition.get("lookups", ()))
-            or any((e.get("each") or {}).get("function") == name for e in r.definition["edits"])]
+    out = [(f"{r.type}.{r.name}", calls(r.formula)) for r in conn.execute(sa.select(t.name.label("type"), c.name, c.formula).join(
+        T.object_types, t.id == c.object_type_id).where(c.workspace_id == ws).order_by(t.name, c.name))]
+    for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active").order_by(a.title)):
+        out.append((r.title, _called_in(r.definition.get("lookups", ())) | {(e.get("each") or {}).get("function") for e in r.definition["edits"]}))
+    out += [(who, names) for who, names, _ in _tables(conn, ws)]
     for r in _current(conn, ws):
         try:
-            if any(name == called for called, _, _ in P.parsed(r.code).calls):
-                out.append(f"{r.name} (function)")
+            out.append((f"{r.name} (function)", {called for called, _, _ in P.parsed(r.code).calls}))
         except P.CodeError:
             continue
     return out
+
+
+def _called_in(items: Iterable[dict]) -> set[str]:
+    return set().union(*(calls(x.get("formula") or "") for x in items))
+
+
+def _tables(conn: Connection, ws: str) -> list[tuple[str, set[str], str | None]]:
+    """The steps and checks of tables, with the names they call, and the source whose rows the steps make."""
+    s, r, k, f = T.data_sources.c, T.source_readings.c, T.source_checks.c, T.file_checks.c
+    out: list[tuple[str, set[str], str | None]] = []
+    for x in conn.execute(sa.select(s.id, s.name, s.config, r.reading, k.checks).select_from(
+            T.data_sources.outerjoin(T.source_readings, r.source_id == s.id).outerjoin(T.source_checks, k.source_id == s.id)).where(
+            s.workspace_id == ws).order_by(s.name)):
+        steps = x.config["steps"] if x.config["kind"] == "tables" else (x.reading or {}).get("steps", ())
+        out += [(f"{x.name} (steps)", _called_in(steps), x.id), (f"{x.name} (checks)", _called_in(x.checks or ()), None)]
+    out += [(f"{x.files} (checks)", _called_in(x.checks), None) for x in conn.execute(
+        sa.select(f.files, f.checks).where(f.workspace_id == ws).order_by(f.files))]
+    return out
+
+
+def _make_again(conn: Connection, ws: str, names: set[str]) -> None:
+    """The rows of a table that these functions worked out are of the code as it was. A combined table that follows its
+    tables is made again now, and a source reads everything at its next pull, not only what changed."""
+    from .source_reading import read_whole
+    s = T.data_sources
+    for sid in [x for _, called, x in _tables(conn, ws) if x and called & names]:
+        conn.execute(s.update().where(s.c.id == sid, s.c.every == "change").values(next_run_at=T.now()))
+        read_whole(conn, sid)
 
 
 # --------------------------------------------------------------------------- saving
@@ -229,6 +291,21 @@ def hold(conn: Connection, ws: str, texts: Iterable[str]) -> None:
     from .formulas import FUNCTIONS
     if any(calls(t) - FUNCTIONS.keys() - L.FUNCTIONS.keys() for t in texts):
         _lock(conn, ws, "_shared")
+
+
+def hold_for_rows(conn: Connection, ws: str, items: Iterable[Any]) -> None:
+    """``hold`` for the steps or checks of a table, which may name a function that is gone since they were tried."""
+    from .formulas import FUNCTIONS, RESERVED
+    names = _called_in(x.model_dump() for x in items) - FUNCTIONS.keys() - set(RESERVED)
+    if not names:
+        return
+    hold_all(conn, ws)
+    fs = ready(conn, ws)
+    for name in sorted(names):
+        if name not in fs:
+            raise ActionError(f"There is no function {name} here")
+        if _dated(fs[name], fs):
+            raise ActionError(f"{name} {_DATED}")
 
 
 def hold_all(conn: Connection, ws: str) -> None:
@@ -265,11 +342,15 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
         raise ActionError(f"{used[0]} uses {f.name}, so its inputs and what it gives have to stay of the same kind. "
                           "Make another function for a different one", 409)
     others[f.name] = f
-    for name, other in others.items():
-        if name != f.name and f.name in P.behind(other, others) and (
-                wrong := _wrong(have[name].code, [Example(**e) for e in have[name].examples], others)):
+    follow = {name for name, other in others.items() if name != f.name and f.name in P.behind(other, others)}
+    if old and _dated(f, others) and (rows_of := next((who for who, called, _ in _tables(conn, ws) if called & {f.name, *follow}), None)):
+        raise ActionError(f"{rows_of} uses {f.name}, where the same row has to give the same on every day. So it cannot use today()", 409)
+    for name in sorted(follow):
+        if wrong := _wrong(have[name].code, [Example(**e) for e in have[name].examples], others):
             raise ActionError(f"{name} calls {f.name}, and would no longer give what its examples say. {wrong}", 409)
     version = _add(conn, ws, f.name, body.code, [e.model_dump(mode="json") for e in body.examples], user)
+    if old and old.code != body.code:
+        _make_again(conn, ws, {f.name, *follow})
     return {"name": f.name, "version": version}
 
 

@@ -76,6 +76,7 @@ class Function:
     gaps: frozenset[str] = frozenset()  # the inputs that are lists in which a value can be blank
     gives_gaps: bool = False  # it gives a list in which a value can be blank
     calls: tuple[tuple[str, int, int], ...] = ()  # the other functions in code that it calls, with how many values and on which line
+    dated: bool = False  # whether it asks for today itself
 
     @property
     def use(self) -> str:
@@ -437,6 +438,7 @@ class _Reader:
         self.text, self.depth, self.loops = text, 0, 0
         self.names: set[str] = set()
         self.calls: list[tuple[str, int, int]] = []
+        self.dated = False
 
     def no(self, node: ast.AST, why: str) -> CodeError:
         return CodeError(why, getattr(node, "lineno", None))
@@ -800,6 +802,7 @@ class _Reader:
             return method
         if not isinstance(n.func, ast.Name):
             raise self.no(n, f"This {_NOT_CALLED}")
+        self.dated |= n.func.id == "today"
         if (name := n.func.id) not in FUNCTIONS:  # ``read`` looks whether there is such a function
             self.calls.append((name, len(args), n.lineno))
             return lambda r: _other(r, name, [a(r) for a in args])
@@ -957,4 +960,4 @@ def parsed(text: str) -> Function:
         out = body(r)
         return out[0] if out is not None else None
     return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), list_of(gives[0]) if gives_many else gives[0], work, frozenset(gaps),
-                    bool(gives_many and gives[1]), tuple(reader.calls))
+                    bool(gives_many and gives[1]), tuple(reader.calls), reader.dated)
