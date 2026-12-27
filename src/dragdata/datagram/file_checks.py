@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from pydantic import Field, StringConstraints
 from sqlalchemy.engine import Connection
 
+from . import code_functions as CF
 from . import db as T
 from . import source_checks as K
 from .config import Settings
@@ -139,14 +140,16 @@ def brief_of(conn: Connection, ws: str, dataset_id: str) -> dict | None:
 def judge(conn: Connection, ws: str, filename: str, extraction: Extraction) -> list[tuple[Any, list[dict]]]:
     """What every set of checks for this file says of it. A table that is not there breaks all of its checks."""
     out = []
-    for saved in sets_for(conn, ws, filename):
+    sets = sets_for(conn, ws, filename)
+    own = CF.own_for_rows(conn, ws) if sets else {}
+    for saved in sets:
         t = _table(saved, extraction.tables)
         if t is None:
             why = f"The file has no table {saved.part!r}" if saved.part else "The file has several tables now, and it is not clear which one the checks are for" \
                 if extraction.tables else "The file holds no table"
             results = [{"ok": False, "then": c["then"], "message": why, "broken": 0, "rows": []} for c in saved.checks]
         else:
-            results = K.of_pull(saved, t)
+            results = K.of_pull(saved, t, own)
         out.append((saved, results))
     return out
 

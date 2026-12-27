@@ -193,6 +193,41 @@ each of that customer's open invoices on hold:
    "property": "state", "value": "stopped", "only_if": {"property": "state", "op": "eq", "value": "ready"}}
   ```
 
+### A value of its own for each linked record
+
+Instead of one value for all, a [function in code](DATAGRAM_CODE_FUNCTIONS.md) can work out what each record gets. "Record
+a payment" on a customer then spreads what came in over that customer's invoices, the oldest first:
+
+```python
+def spread(received: number, open: list[number]) -> list[number | None]:
+    """What each invoice gets of a payment, the first one first."""
+    out = []
+    for amount in open:
+        part = min(received, amount)
+        received -= part
+        out.append(part if part > 0 else None)
+    return out
+```
+
+```json
+{"op": "set_linked", "link_type_id": "lt_...", "property": "paid",
+ "each": {"function": "spread", "sort_by": "dueDate",
+          "inputs": [{"name": "received", "parameter": "received"}, {"name": "open", "linked": "amount"}]}}
+```
+
+- The function gets lists with one value for each record (`linked`), next to inputs of the action, properties of the
+  object, looked up values, today or a fixed value. `sort_by` says in which order the records come. Those without a
+  value there come last.
+- It gives a list back, as long as there are records and in the same order. A blank in it leaves that record as it is.
+  A list of another length is refused.
+- **Every value is shown first**, to the person who runs it and to the approver. If a record, an input or the function has
+  changed by then and a value would come out different, nothing is done.
+- **Unknown is not left out.** If a record has no value for a list that does not take blanks, the action is refused and
+  says which input is missing it.
+- What a member is not allowed to see cannot be handed to the function, as its answer is written where others see it.
+- It runs once over all records of the edit, at most 200. Two such edits in one action do not see what the other writes.
+- On an [interface](DATAGRAM_INTERFACES.md) every type has to have the properties it uses, under the same name.
+
   The records in between are not changed, and `only_if` is about the records at the end. The object
   itself is never one of them. All the rules above hold: the same preview, approval, undo and limit of 200.
   A second edit without `then` can change the records in between in the same run.

@@ -61,6 +61,8 @@ Checks are deleted with the last loaded file that they are for.
 - The first file of a name cannot be checked before it is loaded, unless a name with `*` covers it already.
 - A table inside a PDF or Word file can be checked, but which table is which goes by its order there.
 - A check reads one table. "Every customer on an invoice is a known customer" needs a combined table that joins the two.
+- A rule can call a [function in code](DATAGRAM_CODE_FUNCTIONS.md#in-the-steps-and-checks-of-a-table), such as one that looks at the last
+  digit of a number.
 - `today()` cannot be used in a rule. Use the check on the newest date.
 - A source, or one table or sheet of a file, has at most 20 checks. It needs one good load before the first can be made.
 

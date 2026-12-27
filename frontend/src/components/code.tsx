@@ -8,12 +8,12 @@ import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 type Value = string | number | boolean | null;
 interface Input { name: string; kind: string; blank: boolean }
 type Given = Value | Value[];
-interface Example { given: Given[]; gives: Value; today?: string | null }
+interface Example { given: Given[]; gives: Given; today?: string | null }
 interface CodeFunction {
   name: string; version: number; code: string; examples: Example[]; by: string | null; at: string; used_by: string[]; use: string; about: string;
   inputs: Input[]; gives: string | null; problem: string | null; earlier: { version: number; code: string; by: string | null; at: string }[];
 }
-interface Tried { use: string; inputs: Input[]; gives: string; examples: { gives: Value; problem: string | null; right: boolean }[] }
+interface Tried { use: string; inputs: Input[]; gives: string; examples: { gives: Given; problem: string | null; right: boolean }[] }
 
 const START = `def late_fee(amount: number, days: number) -> number:
     """What a late payer owes on top."""
@@ -25,7 +25,7 @@ const START = `def late_fee(amount: number, days: number) -> number:
 `;
 const said = (v: Value | undefined) => (v === null || v === undefined ? "" : v === true ? "yes" : v === false ? "no" : String(v));
 const isList = (i: Input) => i.kind.startsWith("list of ");
-const fits = (e: Example, inputs: Input[]): Example => ({ ...e, given: inputs.map((input, i) => {
+const fits = (e: Example, inputs: Input[], gives = ""): Example => ({ ...e, gives: !gives ? e.gives : gives.startsWith("list of ") ? (Array.isArray(e.gives) || e.gives === null ? e.gives : [e.gives]) : Array.isArray(e.gives) ? e.gives[0] ?? null : e.gives, given: inputs.map((input, i) => {
   const v = e.given[i] ?? null;
   return isList(input) ? (Array.isArray(v) ? v : v === null ? [] : [v]) : Array.isArray(v) ? v[0] ?? null : v;
 }) });
@@ -47,6 +47,7 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
   const [code, setCode] = useState(old?.code ?? START);
   const [examples, setExamples] = useState<Example[]>(old?.examples ?? [{ given: ["1000", "45"], gives: "10" }]);
   const [inputs, setInputs] = useState<Input[]>(old?.inputs ?? []);
+  const [gives, setGives] = useState(old?.gives ?? "");
   const [result, setResult] = useState<{ of: string; d?: Tried; error?: string } | null>(null);
   const { run, busy } = useAction();
   const asked = JSON.stringify([code, examples]);
@@ -56,8 +57,8 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
       // First what goes in, as that says how many values an example has.
       post<Tried>(`/workspaces/${ws}/functions/try`, { code, examples: [] }).then((shape) => {
         if (!current) return null;
-        setInputs(shape.inputs);
-        return post<Tried>(`/workspaces/${ws}/functions/try`, { code, examples: examples.map((e) => fits(e, shape.inputs)) });
+        setInputs(shape.inputs); setGives(shape.gives);
+        return post<Tried>(`/workspaces/${ws}/functions/try`, { code, examples: examples.map((e) => fits(e, shape.inputs, shape.gives)) });
       }).then((d) => { if (d && current) setResult({ of: asked, d }); }, (e: Error) => { if (current) setResult({ of: asked, error: e.message }); });
     }, 400);
     return () => { current = false; clearTimeout(timer); };
@@ -66,7 +67,7 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
   const fresh = result?.of === asked ? result : null;
   const right = !!fresh?.d && examples.length > 0 && fresh.d.examples.every((e) => e.right);
   const dated = /\btoday\s*\(/.test(code);
-  const save = () => run(() => put(`/workspaces/${ws}/functions`, { code, examples: examples.map((e) => fits(e, inputs)), replaces: old?.version ?? 0 }), "Function saved")
+  const save = () => run(() => put(`/workspaces/${ws}/functions`, { code, examples: examples.map((e) => fits(e, inputs, gives)), replaces: old?.version ?? 0 }), "Function saved")
     .then((r) => { if (r) { onSaved(); onClose(); } });
   return (
     <Modal wide title={old ? `Function ${old.name}` : "New function"} onClose={onClose} footer={<>
@@ -88,14 +89,15 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
                 : <input className="input" aria-label={`${input.name} in example ${i + 1}`} value={said(fits(e, inputs).given[at] as Value)} placeholder={input.kind === "date" ? "2026-12-31" : input.kind === "yes or no" ? "yes" : "blank"}
                 onChange={(ev) => change(i, (x) => ({ ...x, given: x.given.map((v, n) => (n === at ? ev.target.value || null : v)) }))} />}</td>)}
               {dated && <td><input className="input" type="date" aria-label={`Day of example ${i + 1}`} value={e.today ?? ""} onChange={(ev) => change(i, (x) => ({ ...x, today: ev.target.value || null }))} /></td>}
-              <td><input className="input" aria-label={`What example ${i + 1} has to give`} value={said(e.gives)} placeholder="blank" onChange={(ev) => change(i, (x) => ({ ...x, gives: ev.target.value || null }))} /></td>
-              <td className="small">{got && <span className="row" style={{ color: got.right ? "var(--ok)" : "var(--bad)" }}>{got.right ? <Check size={13} aria-label="Right" /> : <X size={13} aria-label="Not right" />} {got.problem ?? (said(got.gives) || "blank")}</span>}</td>
+              <td>{gives.startsWith("list of ") ? <ListInput label={`What example ${i + 1} has to give`} value={(fits(e, inputs, gives).gives ?? []) as Value[]} onChange={(list) => change(i, (x) => ({ ...x, gives: list }))} />
+                : <input className="input" aria-label={`What example ${i + 1} has to give`} value={said(fits(e, inputs, gives).gives as Value)} placeholder="blank" onChange={(ev) => change(i, (x) => ({ ...x, gives: ev.target.value || null }))} />}</td>
+              <td className="small">{got && <span className="row" style={{ color: got.right ? "var(--ok)" : "var(--bad)" }}>{got.right ? <Check size={13} aria-label="Right" /> : <X size={13} aria-label="Not right" />} {got.problem ?? ((Array.isArray(got.gives) ? listed(got.gives) : said(got.gives)) || "blank")}</span>}</td>
               <td><button type="button" className="btn sm ghost icon" aria-label={`Remove example ${i + 1}`} onClick={() => setExamples(examples.filter((_, at) => at !== i))}><Trash2 size={12} /></button></td>
             </tr>
           );
         })}</tbody>
       </table></div>
-      {inputs.some(isList) && <p className="xs muted">Write the values of a list with ; between them, as in 100; 250.5; 70.</p>}
+      {(inputs.some(isList) || gives.startsWith("list of ")) && <p className="xs muted">Write the values of a list with ; between them, as in 100; 250.5; 70.</p>}
       <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} disabled={examples.length >= 20} onClick={() => setExamples([...examples, { given: inputs.map((x) => (isList(x) ? [] : null)), gives: null }])}><Plus size={13} /> Add an example</button>
       <details className="more"><summary>What the code can do</summary>
         <div className="small stack tight">
@@ -105,6 +107,7 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
           <p>It can call the other functions here by their name, up to five deep.</p>
           <p>It cannot read objects, files or the web, and it stops after 20,000 steps. Hand it the values it needs from a formula, such as <span className="mono">late_fee(amount, days_between(due, today()))</span>.</p>
           <p>An input can also be a list, such as <span className="mono">amounts: list[number]</span>. A formula fills it with a value of each linked record: <span className="mono">still_open(list(Invoice, amount))</span>. Two lists of the same records are in the same order, so <span className="mono">zip(dates, amounts)</span> puts what belongs together side by side.</p>
+          <p>It can also give a list: <span className="mono">-&gt; list[number | None]</span>. An action can then write one value on each linked record, such as a payment spread over the oldest invoices. A blank leaves that record as it is.</p>
         </div>
       </details>
       {old && old.earlier.length > 0 && <details className="more"><summary>Earlier versions ({old.earlier.length})</summary>

@@ -14,7 +14,7 @@ type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object";
 export interface Parameter { name: string; label: string; type: ParamType; required: boolean; choices: string[]; object_type_id: string | null;
   start?: { value?: unknown; property?: string; special?: "today" | "submitted_by" }; asked_if?: Condition[]; only?: Condition[] }
 interface CheckDef extends Condition { message: string; either?: Condition[] }
-interface Edit { op: "set_property" | "add_link" | "remove_link" | "set_linked" | "create_object" | "delete_object"; key?: string | null; if_exists?: "change" | null; values?: { property: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null }[]; link_type_id?: string; object_type_id?: string; only_if?: { property: string; op: string; value?: unknown } | null; property?: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string }
+interface Edit { op: "set_property" | "add_link" | "remove_link" | "set_linked" | "create_object" | "delete_object"; key?: string | null; if_exists?: "change" | null; values?: { property: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null }[]; link_type_id?: string; object_type_id?: string; only_if?: { property: string; op: string; value?: unknown } | null; property?: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string; each?: { function: string } | null }
 export interface ActionType {
   id: string; name: string; title: string; description: string; object_type_id: string; object_type: string | null; version: number;
   applies_to: string[]; applies_to_names: string[]; left_out: string[]; problem: string | null;
@@ -90,7 +90,8 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
   const given = action.parameters.filter((p) => (!p.required || p.asked_if?.length) && sent[p.name] !== undefined).map((p) => `&given=${p.name}`).join("");
   const plan = useApi<LinkedPlan>(others ? `/workspaces/${ws}/action-types/${action.name}/linked${qs({ object_id: oid })}${given}` : null);
   // The same for a value that is looked up: it is shown first, and the server refuses it if it changed.
-  const looks = !!action.lookups?.length;
+  const shares = action.edits.some((e) => e.each);  // a function gives each linked record its own value
+  const looks = !!action.lookups?.length || shares;
   const [asked, setAsked] = useState<string>();
   const wanted = JSON.stringify({ object_id: oid, parameters: sent });
   useEffect(() => { const t = setTimeout(() => setAsked(wanted), 400); return () => clearTimeout(t); }, [wanted]);
@@ -102,7 +103,7 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
   const stale = asked !== wanted || found.loading || found.answers !== wanted;
   const waiting = (others && (plan.loading || !!plan.error || !plan.data)) || (looks && (stale || !!found.error || !!found.data?.refused)) || (either && (unsure || !!fits.error || !!fits.data?.refused));
   const submit = () => run(() => post(`/workspaces/${ws}/action-types/${action.name}/runs`, { object_id: oid, parameters: sent, note, idempotency_key: key, linked: others ? plan.data?.items.map((x) => x.records.map((r) => r.id)) : undefined,
-    worked_out: looks ? Object.fromEntries((found.data?.items ?? []).filter((x) => x.written).map((x) => [x.name, x.value])) : undefined,
+    worked_out: looks ? { ...Object.fromEntries((found.data?.items ?? []).filter((x) => x.written).map((x) => [x.name, x.value])), ...found.data?.shares } : undefined,
     fits: either ? fits.data?.items.map((x) => x.record?.id ?? null) : undefined }),
     action.requires_approval ? "Sent for approval" : "Done").then((r) => { if (r) { onDone(); onClose(); } else { if (others) plan.reload(); if (looks) found.reload(); if (either) fits.reload(); } });
   return (
@@ -127,11 +128,11 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
       })}
       {looks && missing.length === 0 && <div className="stack tight" data-testid="worked-out" aria-live="polite">
         {found.error && !found.loading && asked === wanted ? <p className="small" style={{ color: "var(--bad)" }}>{found.error}</p>
-          : stale || !found.data ? <p className="small muted">Working out {action.lookups!.map((k) => k.label || human(k.name)).join(", ")}…</p> : <>
+          : stale || !found.data ? <p className="small muted">Working out {action.lookups?.map((k) => k.label || human(k.name)).join(", ") || "what each linked record gets"}…</p> : <>
             {found.data.items.map((x) => <p key={x.name} className="small">{human(x.label)}: <b>{x.value === null ? "nothing found" : show(x.value)}</b></p>)}
             {found.data.refused && <p className="small" style={{ color: "var(--bad)" }}>{found.data.refused}</p>}</>}
       </div>}
-      {others && <AlsoChanges state={plan} />}
+      {others && <AlsoChanges state={plan} edits={action.edits} shares={missing.length > 0 || stale || found.error || found.data?.refused ? null : found.data?.shares ?? {}} />}
       {either && missing.length === 0 && ((fits.error && !fits.loading && asked === wanted) || (!unsure && fits.data?.refused)) && <p className="small" style={{ color: "var(--bad)" }}>{fits.error || fits.data?.refused}</p>}
       {action.creates.map((c, i) => c.or_changes && (missing.length > 0 || unsure || !fits.data?.items[i]) ? <p key={i} className="small" data-testid="creates"><b>Creates a new {which ? String(values[TYPE] ?? "record") : c.type}</b>{oid && ", linked to this one"}, <b>or changes the one</b> that has this number already.</p>
         : c.or_changes && fits.data?.items[i].record ? <WillChange key={i} ws={ws} x={fits.data.items[i]} />
@@ -150,20 +151,34 @@ interface Fits { items: { type: string; record: { id: string; title: string; now
 /** The record that is there already, which the action changes instead of creating one. */
 const WillChange = ({ ws, x }: { ws: string; x: Fits["items"][number] }) => <p className="small" data-testid="creates"><b>Changes the {x.type} <Link to={`/w/${ws}/objects/${x.record!.id}`}>{x.record!.title}</Link></b>, which is there already.{x.record!.now.length > 0 && ` Now: ${x.record!.now.map((v) => `${human(v.property).toLowerCase()} ${show(v.value)}`).join(", ")}.`}</p>;
 
-interface WorkedOut { items: { name: string; label: string; value: unknown; written: boolean }[]; refused: string | null }
+type Shares = Record<string, Record<string, unknown>>;  // "linked:0" for the first linked change, with the value of each record
+interface WorkedOut { items: { name: string; label: string; value: unknown; written: boolean }[]; refused: string | null; shares?: Shares }
 interface LinkedPlan { items: { property: string; type: string; records: { id: string; title: string }[] }[] }
 
-/** Every linked record the action would change if it ran now. */
-function AlsoChanges({ state }: { state: Loaded<LinkedPlan> }) {
+/** Every linked record the action would change if it ran now. `shares` is null while what each one gets is not known. */
+function AlsoChanges({ state, edits, shares }: { state: Loaded<LinkedPlan>; edits: Edit[]; shares: Shares | null }) {
+  const own = edits.filter((e) => e.op === "set_linked").map((e) => !!e.each);
   return (
     <Async state={state}>{(d) => (
-      <div className="stack tight" data-testid="also-changes">{d.items.map((x, i) => (
+      <div className="stack tight" data-testid="also-changes">{d.items.map((x, i) => own[i] ? <OwnValues key={i} x={x} values={shares && (shares[`linked:${i}`] ?? {})} /> : (
         <div key={i} className="small">
           <b>{x.records.length === 0 ? `No linked ${x.type} needs its ${human(x.property).toLowerCase()} changed.` : `Also changes ${human(x.property).toLowerCase()} on ${x.records.length} linked ${x.type} ${x.records.length === 1 ? "record" : "records"}:`}</b>
           {x.records.length > 0 && <div className="muted" style={{ maxHeight: 120, overflow: "auto" }}>{x.records.map((r) => r.title).join(", ")}</div>}
         </div>
       ))}</div>
     )}</Async>
+  );
+}
+
+function OwnValues({ x, values }: { x: LinkedPlan["items"][number]; values: Record<string, unknown> | null }) {
+  const get = x.records.filter((r) => values && r.id in values);
+  if (!values) return <p className="small muted">What each linked {x.type} gets as its {human(x.property).toLowerCase()} is shown here once it is worked out.</p>;
+  if (get.length === 0) return <p className="small"><b>No linked {x.type} gets another {human(x.property).toLowerCase()}.</b></p>;
+  return (
+    <div className="stack tight small" data-testid="shares"><b>Also changes {human(x.property).toLowerCase()} on {get.length} of {x.records.length} linked {x.type} {x.records.length === 1 ? "record" : "records"}</b>
+      <div className="table-wrap" style={{ maxHeight: 220, overflow: "auto" }}><table className="data"><thead><tr><th>{x.type}</th><th>New {human(x.property).toLowerCase()}</th></tr></thead>
+        <tbody>{get.map((r) => <tr key={r.id}><td>{r.title}</td><td>{show(values[r.id])}</td></tr>)}</tbody></table></div>
+    </div>
   );
 }
 
@@ -217,8 +232,10 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
   const chosen = (e: Edit) => { const id = String(p.parameters?.[e.parameter!]); return link(id, r.names?.[id] ?? "a record that is gone"); };
   const after = (e: Pick<Edit, "parameter" | "lookup" | "special" | "value">) => e.lookup ? show(p.worked_out?.[e.lookup]) : e.parameter ? show(p.parameters?.[e.parameter]) : e.special === "today" ? "Date of approval" : e.special === "submitted_by" ? String(p.submitted_by) : show(e.value);
   const given = (e: Pick<Edit, "parameter" | "lookup">) => e.lookup ? p.worked_out?.[e.lookup] != null : !e.parameter || p.parameters?.[e.parameter] !== undefined;
+  const own = (i: number) => (p.worked_out?.[`linked:${i}`] ?? {}) as Record<string, unknown>;  // what a function gives each linked record
+  const looked = Object.entries(p.worked_out ?? {}).filter(([k]) => !k.startsWith("linked:"));
   const sets = (p.edits ?? []).filter((e) => e.op === "set_property" && given(e));
-  const others = (p.edits ?? []).filter((e) => e.op === "set_linked").flatMap((e, i) => given(e) ? (p.linked?.[i] ?? []).map((id) => ({ e, o: r.objects?.find((x) => x.id === id), key: `${i}-${id}` })) : []);
+  const others = (p.edits ?? []).filter((e) => e.op === "set_linked").flatMap((e, i) => given(e) ? (p.linked?.[i] ?? []).filter((id) => !e.each || id in own(i)).map((id) => ({ e, next: e.each ? show(own(i)[id]) : after(e), o: r.objects?.find((x) => x.id === id), key: `${i}-${id}` })) : []);
   const rows = p.change === "set_property" ? [row("p", p.property ?? "", show(p.value))]
     : sets.map((e, i) => row(String(i), e.property ?? "", after(e)));
   const links = (p.edits ?? []).filter((e) => e.op === "add_link" && e.parameter && p.parameters?.[e.parameter]);
@@ -239,7 +256,8 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
       {others.length > 0 && <div className="stack tight" data-testid="linked-changes">
         <p className="small"><b>Also changes {others.length} linked {others.length === 1 ? "record" : "records"}</b></p>
         <div className="table-wrap" style={{ maxHeight: 300, overflow: "auto" }}><table className="data"><thead><tr><th>Record</th><th>Property</th><th>Now</th><th>After approval</th></tr></thead>
-          <tbody>{others.map(({ e, o, key }) => <tr key={key}><td>{o ? link(o.id, o.title) : "A record that is gone"}</td><td>{human(e.property ?? "")}</td><td className="muted">{show(o?.properties?.[e.property ?? ""])}</td><td style={{ fontWeight: 500 }}>{after(e)}</td></tr>)}</tbody></table></div>
+          <tbody>{others.map(({ e, o, key, next }) => <tr key={key}><td>{o ? link(o.id, o.title) : "A record that is gone"}</td><td>{human(e.property ?? "")}</td><td className="muted">{show(o?.properties?.[e.property ?? ""])}</td><td style={{ fontWeight: 500 }}>{next}</td></tr>)}</tbody></table></div>
+        {(p.edits ?? []).some((e) => e.each) && <p className="small muted">A function worked out what each one gets. It is worked out again on approval, and refused if it is no longer the same.</p>}
       </div>}
       {made.map((e, i) => {
         const id = p.fits?.[i], old = id ? r.objects?.find((o) => o.id === id) : undefined;  // there already: changed, not created
@@ -254,7 +272,7 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
           </div>
         );
       })}
-      {p.worked_out && <p className="small muted" data-testid="worked-out">Looked up: {Object.entries(p.worked_out).map(([k, v]) => `${human(p.labels?.[k] ?? k)} ${v === null ? "nothing found" : show(v)}`).join(", ")}. It is looked up again on approval, and refused if it is no longer the same.</p>}
+      {looked.length > 0 && <p className="small muted" data-testid="worked-out">Looked up: {looked.map(([k, v]) => `${human(p.labels?.[k] ?? k)} ${v === null ? "nothing found" : show(v)}`).join(", ")}. It is looked up again on approval, and refused if it is no longer the same.</p>}
       {p.change === "merge_objects" && <p className="small">Merge {link(p.related_object_id, "this object")} into {obj?.title}. The evidence and links move across.</p>}
       {p.change === "add_link" && <p className="small">Link {obj?.title} to {link(p.related_object_id, "this object")} as “{p.link_name ?? "related to"}”.</p>}
       {cuts.map((e, i) => <p key={i} className="small">Remove the link between {obj?.title} and {chosen(e)}. It stays removed when a file states it again.</p>)}
@@ -277,7 +295,9 @@ type Home = "object" | "new" | "key" | "used";  // on the object, on the record 
 interface InputRow { target: string; type: ParamType | "unlink" | "record"; link?: string; of?: string; required: boolean; choices: string; on: Home;
   more?: boolean; start?: string; starts?: string; when?: Cond; fit?: Cond }  // what it starts with, when it is asked for, and which records fit
 interface FixedRow { on: Home; property: string; source: string; value: string }
-interface LinkedRow { link: string; then: string; property: string; source: string; value: string; when: string; op: string; than: string }
+/** `source` can be "fn:name" for a function that gives a list. Then `gets` says what fills in each of its inputs, `values` holds typed ones, and `order` is the property the records are sorted by. */
+interface LinkedRow { link: string; then: string; property: string; source: string; value: string; when: string; op: string; than: string; gets?: Record<string, string>; values?: Record<string, string>; order?: string }
+interface CodeInfo { name: string; use: string; about: string; gives: string | null; inputs: { name: string; kind: string; blank: boolean }[] }
 /** Who is told once the action is applied: a role, or `member` for one person. */
 interface NoteRow { to: "submitted_by" | "editors" | "owners" | "member" | "property"; member: string; property: string; message: string }
 const TELLS = { submitted_by: "Who asked for it", editors: "Owners and editors", owners: "Owners", member: "One member", property: "Whoever the record names" } as const;
@@ -305,6 +325,9 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const [notes, setNotes] = useState<NoteRow[]>([]);
   const members = useApi<{ items: { id: string; email: string; name: string }[] }>(`/workspaces/${ws}/members`, [ws]);
   const queries = useApi<{ items: SavedQuery[] }>(`/workspaces/${ws}/sql/saved`, [ws]);
+  const code = useApi<{ items: CodeInfo[] }>(`/workspaces/${ws}/functions`, [ws]);
+  const sharing = (code.data?.items ?? []).filter((f) => f.gives?.startsWith("list of "));  // those that can fill in linked records
+  const sharer = (r: LinkedRow) => sharing.find((f) => r.source === `fn:${f.name}`);
   const usable = (queries.data?.items ?? []).filter((q) => !q.problem);
   const [approval, setApproval] = useState(true);
   const [ownerOnly, setOwnerOnly] = useState(false);
@@ -352,7 +375,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const lookName = (id: string) => slug(looks.find((k) => k.id === id)?.label ?? "");
   const dropLook = (id: string) => {  // and what used it
     setLooks(looks.filter((k) => k.id !== id)); setChecks(checks.map((r) => ({ ...r, any: r.any.filter((c) => c.subject !== `look:${id}`) })).filter((r) => r.any.length));
-    setFixed(fixed.filter((f) => f.source !== `look:${id}`)); setLinked(linked.filter((l) => l.source !== `look:${id}`));
+    setFixed(fixed.filter((f) => f.source !== `look:${id}`)); setLinked(linked.filter((l) => l.source !== `look:${id}` && !Object.values(l.gets ?? {}).includes(`look:${id}`)));
   };
   // The inputs that hold a record of a known type, whose properties can then be read.
   const ofType = (r: InputRow) => r.type === "unlink" ? ways.find((w) => w.value === (r.link || ways[0]?.value))?.other.id : r.type === "object" || r.type === "record" ? r.of : undefined;
@@ -366,6 +389,12 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     return [...above().map((x) => ({ name: free(x.label.trim()), from: { parameter: x.name } })), ...looks.slice(0, i).filter((k) => slug(k.label)).map((k) => ({ name: free(k.label.trim()), from: { lookup: slug(k.label) } })), ...theirs];
   };
   const looksReady = looks.every((k) => k.query === "formula" ? !!slug(k.label) && !!k.formula?.trim() : slug(k.label) && k.query.startsWith("chosen:") ? !!held(k.query)?.properties.some((p) => p.name === k.property) : slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
+  const sharesReady = linked.every((r) => !r.source.startsWith("fn:") || !!sharer(r)?.inputs.every((i) => r.gets?.[i.name] && (r.gets[i.name] !== "value" || !!r.values?.[i.name])));
+  const eachBody = (r: LinkedRow, f: CodeInfo) => ({ function: f.name, ...(r.order ? { sort_by: r.order } : {}), inputs: f.inputs.map((i) => {
+    const from = r.gets?.[i.name] ?? "", v = r.values?.[i.name] ?? "";
+    return { name: i.name, ...(from.startsWith("theirs:") ? { linked: from.slice(7) } : from.startsWith("input:") ? { parameter: from.slice(6) } : from.startsWith("prop:") ? { property: from.slice(5) }
+      : from.startsWith("look:") ? { lookup: lookName(from.slice(5)) } : from === "today" ? { special: "today" } : { value: i.kind === "number" ? Number(v) : i.kind === "yes or no" ? v === "yes" : v }) };
+  }) });
   // The inputs above row `i` that a condition can read, or all of them.
   const above = (i = inputs.length): Readable[] => inputs.slice(0, i).filter((x) => slug(x.target) && !["object", "unlink", "record"].includes(x.type)).map((x) => ({ name: slug(x.target), label: x.target,
     ...(x.type === "boolean" ? { choices: [["true", "Yes"], ["false", "No"]] as [string, string][] } : x.type === "choice" ? { choices: x.choices.split(",").map((c) => c.trim()).filter(Boolean).map((c) => [c, c] as [string, string]) } : {}) }));
@@ -411,7 +440,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
             ...fixed.filter((r) => r.property && r.on === "new").map((r) => ({ property: propName(r.property.trim(), theirs), ...from(r) }))] }] : []),
         ...linked.filter((r) => r.link && r.property).map((r) => ({ op: "set_linked", link_type_id: r.link.split(":")[0], direction: r.link.split(":")[1], property: r.property,
           ...(r.then ? { then: { link_type_id: r.then.split(":")[0], direction: r.then.split(":")[1] } } : {}),
-          ...(r.source === "value" ? { value: r.value } : r.source.startsWith("input:") ? { parameter: r.source.slice(6) } : r.source.startsWith("look:") ? { lookup: lookName(r.source.slice(5)) } : { special: r.source }),
+          ...(sharer(r) ? { each: eachBody(r, sharer(r)!) } : r.source === "value" ? { value: r.value } : r.source.startsWith("input:") ? { parameter: r.source.slice(6) } : r.source.startsWith("look:") ? { lookup: lookName(r.source.slice(5)) } : { special: r.source }),
           ...(r.when ? { only_if: { property: r.when, op: r.op, ...(r.op.startsWith("is_") ? {} : { value: r.than }) } } : {}) })),
         ...(deletes ? [{ op: "delete_object" }] : []),
       ],
@@ -423,7 +452,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     run(() => put(`/workspaces/${ws}/action-types`, body), "Action saved").then((r) => { if (r) { onDone(); onClose(); } });
   };
   return (
-    <Modal title="New action" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || slug(title).length < 2 || !typeId || (made === "new" && newType.trim().length < 3) || !looksReady || notes.some((n) => n.message.trim().length < 3 || (n.to === "member" && !n.member) || (n.to === "property" && !named.includes(n.property))) || inputs.some((r) => r.type === "record" && !r.of)} onClick={save}>Save action</button></>}>
+    <Modal title="New action" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || slug(title).length < 2 || !typeId || (made === "new" && newType.trim().length < 3) || !looksReady || !sharesReady || notes.some((n) => n.message.trim().length < 3 || (n.to === "member" && !n.member) || (n.to === "property" && !named.includes(n.property))) || inputs.some((r) => r.type === "record" && !r.of)} onClick={save}>Save action</button></>}>
       <Field label="What does it do?"><input className="input" placeholder="Raise the credit limit" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
       <Field label="What does it start from?"><select className="input" value={alone ? "nothing" : "object"} onChange={(e) => {
         const on = e.target.value === "nothing"; setAlone(on); setDeletes(false); setChecks([]); setLinked([]); setLooks([]); chooseMade("");
@@ -536,16 +565,34 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
           const { near, far } = reached(r); const set = (change: Partial<LinkedRow>) => patchRow(linked, setLinked, i, change);
           return (
             <div key={i} className="row wrap">
-              <select className="input" style={{ width: 230 }} aria-label="Which linked records" value={r.link} onChange={(e) => set({ link: e.target.value, then: "", property: "", when: "" })}><option value="">Every linked…</option>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>
-              {near && !shape && <select className="input" style={{ width: 230 }} aria-label="Go one link further" value={r.then} onChange={(e) => set({ then: e.target.value, property: "", when: "" })}><option value="">Change the {near.name}</option>{waysFrom(near, types, links).map((w) => <option key={w.value} value={w.value}>Go on to its {w.label}</option>)}</select>}
+              <select className="input" style={{ width: 230 }} aria-label="Which linked records" value={r.link} onChange={(e) => set({ link: e.target.value, then: "", property: "", when: "", gets: {}, order: "" })}><option value="">Every linked…</option>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>
+              {near && !shape && <select className="input" style={{ width: 230 }} aria-label="Go one link further" value={r.then} onChange={(e) => set({ then: e.target.value, property: "", when: "", gets: {}, order: "" })}><option value="">Change the {near.name}</option>{waysFrom(near, types, links).map((w) => <option key={w.value} value={w.value}>Go on to its {w.label}</option>)}</select>}
               <select className="input" style={{ width: 150 }} aria-label="Property to change on them" value={r.property} onChange={(e) => set({ property: e.target.value })}><option value="">Property…</option>{far?.properties.filter((p) => p.name !== far.key_property).map((p) => <option key={p.name}>{p.name}</option>)}</select>
-              <select className="input" style={{ width: 160 }} aria-label="Where their value comes from" value={r.source} onChange={(e) => set({ source: e.target.value })}><option value="value">This value</option>{inputs.filter((x) => x.target.trim() && !["object", "unlink", "record"].includes(x.type)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}{lookOptions}<option value="today">Date it is applied</option><option value="submitted_by">Who asked for it</option></select>
+              <select className="input" style={{ width: 160 }} aria-label="Where their value comes from" value={r.source} onChange={(e) => set({ source: e.target.value, gets: {} })}><option value="value">This value</option>{inputs.filter((x) => x.target.trim() && !["object", "unlink", "record"].includes(x.type)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}{lookOptions}<option value="today">Date it is applied</option><option value="submitted_by">Who asked for it</option>
+                {sharing.length > 0 && <optgroup label="A value of its own, from a function">{sharing.map((f) => <option key={f.name} value={`fn:${f.name}`}>{f.use}</option>)}</optgroup>}</select>
               {r.source === "value" && <input className="input" style={{ width: 120 }} aria-label="Value for them" value={r.value} onChange={(e) => set({ value: e.target.value })} />}
               <span className="small muted">only where</span>
               <select className="input" style={{ width: 150 }} aria-label="Only where this property" value={r.when} onChange={(e) => set({ when: e.target.value })}><option value="">Always</option>{far?.properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>
               {r.when && <select className="input" style={{ width: 130 }} aria-label="Comparison for them" value={r.op} onChange={(e) => set({ op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}
               {r.when && !r.op.startsWith("is_") && <input className="input" style={{ width: 110 }} aria-label="Value to compare them with" value={r.than} onChange={(e) => set({ than: e.target.value })} />}
               {remove(linked, setLinked, i)}
+              {sharer(r) && <div className="stack tight" style={{ flexBasis: "100%", paddingLeft: 16 }} data-testid="shares-from">
+                {sharer(r)!.inputs.map((n) => (
+                  <div key={n.name} className="row wrap">
+                    <span className="small mono" style={{ width: 154 }}>{n.name}</span>
+                    <select className="input" style={{ width: 250 }} aria-label={`What fills in ${n.name}`} value={r.gets?.[n.name] ?? ""} onChange={(e) => set({ gets: { ...r.gets, [n.name]: e.target.value } })}>
+                      <option value="">Filled in with…</option>
+                      {n.kind.startsWith("list of ") ? far?.properties.map((p) => <option key={p.name} value={`theirs:${p.name}`}>The {p.name} of each {far.name}</option>) : <>
+                        {inputs.filter((x) => x.target.trim() && !["object", "unlink", "record"].includes(x.type)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}
+                        {readable.map((p) => <option key={p} value={`prop:${p}`}>Its {p}</option>)}{lookOptions}{(n.kind === "date" || n.kind === "text") && <option value="today">Today's date</option>}<option value="value">This value</option></>}
+                    </select>
+                    {r.gets?.[n.name] === "value" && (n.kind === "yes or no" ? <select className="input" style={{ width: 120 }} aria-label={`Value for ${n.name}`} value={r.values?.[n.name] ?? ""} onChange={(e) => set({ values: { ...r.values, [n.name]: e.target.value } })}><option value="">Choose…</option><option value="yes">Yes</option><option value="no">No</option></select>
+                      : <input className="input" style={{ width: 140 }} type={n.kind === "date" ? "date" : n.kind === "number" ? "number" : "text"} step="any" aria-label={`Value for ${n.name}`} value={r.values?.[n.name] ?? ""} onChange={(e) => set({ values: { ...r.values, [n.name]: e.target.value } })} />)}
+                  </div>))}
+                <div className="row wrap"><span className="small" style={{ width: 154 }}>In the order of their</span>
+                  <select className="input" style={{ width: 250 }} aria-label="In which order the function gets them" value={r.order ?? ""} onChange={(e) => set({ order: e.target.value })}><option value="">No order</option>{far?.properties.map((p) => <option key={p.name}>{p.name}</option>)}</select></div>
+                <span className="small muted">The function gives one value for each of them, in that order. A blank leaves that one as it is.</span>
+              </div>}
             </div>
           );
         })}

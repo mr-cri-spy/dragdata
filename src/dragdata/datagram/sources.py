@@ -379,6 +379,7 @@ def _suspicious(old: dict | None, columns: list[str], rows: int) -> str | None:
 def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
              reader: Callable[[Postgres | WebFile, str, Settings], tuple[bytes, str]] | None = None) -> str | None:
     """Run the next due pull. Returns the source id, or None when nothing is due."""
+    from . import code_functions as CF
     from . import combine as X
     from . import notices as NT
     from . import source_checks as K
@@ -397,6 +398,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                             .order_by(r.c.started_at.desc()).limit(1)).mappings().first()
         before = conn.execute(sa.select(r.c.status).where(r.c.source_id == row["id"]).order_by(r.c.started_at.desc()).limit(1)).scalar()
         checks = K.of(conn, row["id"])
+        own = CF.own_for_rows(conn, row["workspace_id"]) if checks else {}
     results: list[dict] = []
     out: dict = {"status": "failed", "message": "", "rows": None, "columns": [], "file_id": None}
     key = None
@@ -417,7 +419,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
         if old and got.promised is not None and t.rows:  # what new steps take away is wanted, what the source lost is not
             old, columns, count = {"columns": got.promised, "rows": old["rows"]}, got.columns or t.columns, got.source_rows or count
         why = None if row["accept_changes"] and t.rows else _suspicious(old, columns, count)
-        results = K.of_pull(checks, t) if checks and t.rows else []
+        results = K.of_pull(checks, t, own) if checks and t.rows else []
         stops, warns = K.told(results, "stop"), K.told(results, "warn")
         if stops and row["accept_changes"]:
             stops, warns = "", ". ".join(filter(None, [f"Loaded although a check failed: {stops}", warns]))

@@ -161,12 +161,17 @@ def _requests(conn: Connection, ws: str, type_id: str, old: str, new: str) -> No
         mine |= set(conn.execute(sa.select(T.objects.c.id).where(
             T.objects.c.id.in_(ids[i:i + 500]), T.objects.c.object_type_id == type_id)).scalars())
 
+    def in_each(e: dict, *keys: str) -> dict:
+        return _in_each(e, old, new, *keys)
+
     def edit(e: dict, own: bool) -> dict:
+        e = in_each(e, "property") if own else e
         if e.get("object_type_id", type_id if own else None) != type_id:
             return e
         e = {**e, "property": new} if e.get("property") == old else e
         if e.get("values"):  # of a record it creates
             e = {**e, "values": [{**v, "property": new} if v["property"] == old else v for v in e["values"]]}
+        e = in_each(e, "linked")
         only = e.get("only_if")
         return {**e, "only_if": {**only, "property": new}} if only and only["property"] == old else e
 
@@ -185,6 +190,17 @@ def _requests(conn: Connection, ws: str, type_id: str, old: str, new: str) -> No
             values["fingerprint"] = x.fingerprint.replace(f":{old}:", f":{new}:", 1)
             values["title"] = x.title.replace(f"Conflicting {old} for", f"Conflicting {new} for", 1)[:400]
         conn.execute(r.update().where(r.c.id == x.id).values(**values))
+
+
+def _in_each(e: dict, old: str, new: str, *keys: str) -> dict:
+    """The function of a linked edit reads properties of the object (``property``) and of the records (``linked``)."""
+    each = e.get("each")
+    if not each:
+        return e
+    each = {**each, "inputs": [{k: new if k in keys and v == old else v for k, v in i.items()} for i in each["inputs"]]}
+    if "linked" in keys and each.get("sort_by") == old:
+        each["sort_by"] = new
+    return {**e, "each": each}
 
 
 def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str, measures: bool = True) -> list[str]:
@@ -223,8 +239,9 @@ def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str, me
         asks = {p["name"] for p in d["parameters"] if p.get("object_type_id") == type_id}
         if "lookups" in d:
             d["lookups"] = [fix(k, "property") if k.get("chosen") in asks else k for k in d["lookups"]]
+        d["edits"] = [_in_each(e, old, new, "property") if own else e for e in d["edits"]]
         d["edits"] = [
-            {**(fix(e, "property") or {}), "only_if": fix(e.get("only_if"), "property")}
+            _in_each({**(fix(e, "property") or {}), "only_if": fix(e.get("only_if"), "property")}, old, new, "linked")
             if e["op"] == "set_linked" and e["object_type_id"] == type_id else
             {**e, "values": [fix(v, "property") for v in e["values"]]}
             if e["op"] == "create_object" and e["object_type_id"] == type_id else

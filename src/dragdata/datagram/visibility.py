@@ -125,7 +125,8 @@ class View:
         # An edit that names its own type changes or creates other records, which can hide other properties.
         for e in (*(run.get("effects") or []), *(run.get("edits") or []), *((definition or {}).get("edits") or [])):
             if e.get("object_type_id") and any(self.hides(e["object_type_id"], p) for p in (
-                    e.get("property"), (e.get("only_if") or {}).get("property"),
+                    e.get("property"), (e.get("only_if") or {}).get("property"), (e.get("each") or {}).get("sort_by"),
+                    *(i.get("linked") for i in (e.get("each") or {}).get("inputs") or []),
                     *(v["property"] for v in e.get("values") or []))):
                 return False
         # On an interface the records at the end of a shared link differ by type, so what is changed there cannot be told.
@@ -144,6 +145,7 @@ class View:
                      if e.get("property") and not e.get("object_type_id")}
             names |= {p for p, _ in C.reads(definition)}
             names |= {i["property"] for k in definition.get("lookups") or [] for i in k["inputs"] if i.get("property")}
+            names |= {i["property"] for e in definition.get("edits") or [] for i in (e.get("each") or {}).get("inputs") or [] if i.get("property")}
             if definition.get("object_type_id") != type_id:
                 own = (about.maps.get(type_id or "") if about else None) or {}
                 if names - own.keys():

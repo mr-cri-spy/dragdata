@@ -214,11 +214,13 @@ def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameter
     """The values for the person about to run the action, and why it would be refused, if so."""
     d, obj, params = AX.about_to_run(conn, ws, name, object_id, parameters, view, who)
     found, _ = work_out(conn, ws, d, obj, params)
-    refused = None
+    refused, shares = None, {}
     try:
         AX._run_checks(d, obj, {**params, **found}, who)
+        shares = AX._shares(conn, ws, d, obj, {**params, **found}, AX._linked(conn, ws, d, obj.id, params, lock=False)) if obj.id else {}
     except ActionError as exc:
         refused = str(exc)
     written = d.set_from_lookups()
     return {"items": [{"name": k.name, "label": _called(k), "value": AX.exact(found.get(k.name)), "written": k.name in written}
-                      for k in d.lookups], "refused": refused}
+                      for k in d.lookups], "refused": refused,
+            **({"shares": {k: {i: AX.exact(v) for i, v in part.items()} for k, part in shares.items()}} if shares else {})}

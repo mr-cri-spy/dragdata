@@ -58,6 +58,14 @@ still_open(list(Invoice, due), list(Invoice, amount), received)
 
 In an example, the values of a list have a `;` between them.
 
+## A list as the answer
+
+A function can give a list: `-> list[number]`, or `-> list[number | None]` if some values can be blank. A formula has one
+value, so it can only hand such a list on to another function. An action can write it: one value on
+[each linked record](DATAGRAM_ACTIONS.md#a-value-of-its-own-for-each-linked-record), such as a payment spread over the
+oldest invoices. That is how a function decides on changes. It still changes nothing itself: the action does, after a
+person has seen every value, and one undo takes all of it back.
+
 ## A function that calls another
 
 A function can call the other ones of the workspace by their name, as in `amount * rate(days)`, so that a table of rates
@@ -66,6 +74,22 @@ is written once. Not itself, not in a circle, and at most five deep. They share 
 When the inner one changes, the examples of every function that calls it are tried again first. If one of them would come
 out different, the change is not saved, and the message says which. While another function calls it, it cannot be deleted.
 
+## In the steps and checks of a table
+
+A [cleaning step](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in), a step of a [combined table](DATAGRAM_COMBINED_TABLES.md)
+and a rule among the [checks](DATAGRAM_CHECKS.md) call a function too, as in `band(amount)`. The editor lists those that fit.
+
+- **New code, new rows.** When the function changes, or one that it calls, a combined table that is made again "when a table
+  changes" is made again at once. One with a schedule waits for its time, and a source reads everything at its next pull, not
+  only what changed. So no table mixes rows of the old code with rows of the new.
+- **Not with `today()`**, not even through another function, because rows loaded earlier would go out of date. A function that a
+  table uses cannot start to use it.
+- Not with a list, as a row has no linked records.
+- If the code cannot go on for a row, the new cell is empty. That is not counted among the cells that could not be read.
+- All rows of one table share the 20 million steps below. The function at the top of this page takes about 110 steps for a row,
+  and 1.7 seconds for 50,000 rows on a 4-core container, where a plain formula takes 0.4. If the steps do not suffice, the step
+  fails and the earlier rows stay.
+
 ## Saving one
 
 - **Examples come first.** A function is saved with at least one example of what goes in and what has to come out, and
@@ -73,14 +97,14 @@ out different, the change is not saved, and the message says which. While anothe
   get them right too, or change them in the open. An example can name the day that `today()` stands for.
 - **Every version is kept**, with who saved it and when, also after it is deleted. The last 20 are shown, and the code
   of each can be put back.
-- **What uses it keeps working.** While a formula, an action or another function calls a function, its inputs and what it gives have to
+- **What uses it keeps working.** While a formula, an action, a table or another function calls a function, its inputs and what it gives have to
   stay of the same kind, and it cannot be deleted. A new version counts at once, for everything that calls it and for
   past days too.
 - Only an owner writes, tries or deletes one. Every member can read the code.
 
 ## What it can do
 
-An input, and the answer, is a `number`, `text`, `date` or `yesno`, and an input can be a list of one of these. If a value is blank, the function is not run and
+An input, and the answer, is a `number`, `text`, `date` or `yesno`, and both can be a list of one of these. If a value is blank, the function is not run and
 the answer is blank. Write `days: number | None` to handle the blank in the code.
 
 | | |
@@ -112,8 +136,9 @@ that the formula hands it and nothing else, so what is hidden from someone stays
 
 ## What it cannot do
 
-Read or search objects by itself, get more of a linked record than the lists it is handed, change anything, call a web service, or use a library.
-Foundry's functions can do these. Cleaning steps and combined tables cannot call a function yet. Changes to a function
+Read or search objects by itself, get more of a linked record than the lists it is handed, create, link or delete records, change
+anything other than through an action as above, call a web service, or use a library.
+Foundry's functions can do these. Changes to a function
 do not go through a [draft](DATAGRAM_DRAFTS.md).
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

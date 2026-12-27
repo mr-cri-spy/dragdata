@@ -45,6 +45,8 @@ first 1,000 rows. Saving starts a pull of everything.
   rows meanwhile, or CashFlow could use fewer than half the rows it used before, that pull is still
   [held](#a-bad-pull-does-not-replace-good-data).
 - A column counts as numbers when nearly all its values are. For one that is not, write `number(amount)`.
+- A formula can call a [function in code](DATAGRAM_CODE_FUNCTIONS.md#in-the-steps-and-checks-of-a-table). When its code changes, the
+  next pull reads everything.
 - `today()` is not allowed here, because rows loaded earlier would go out of date. Use it in a formula of the object
   type.
 - If a step needs a column that is gone, the pull fails, says which step, and the earlier data stays.

@@ -4,7 +4,7 @@ import { Combine, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { del, patch, post, put } from "../api";
 import { num, show, stamp } from "../format";
 import { useOnEvents } from "../state";
-import { after, EMPTY, OPS, ready, rows, said, StepFields, toDraft, toStep, type Draft, type Note, type Step } from "./reading";
+import { after, EMPTY, OPS, ready, rows, said, StepFields, toDraft, toStep, type Draft, type InCode, type Note, type Step } from "./reading";
 import { ChecksBadge, ChecksEditor, type ChecksOf } from "./checks";
 import { CashFlowFeed, TONE, type Feed, type Run } from "./sources";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
@@ -35,7 +35,7 @@ const same = (a: Ref, b: Ref) => a.file === b.file && a.part === b.part;
 /** Owners make a new table from tables that are already loaded. The API enforces the role too. */
 export function CombinedPanel({ ws }: { ws: string }) {
   const state = useApi<{ items: Made[] }>(`/workspaces/${ws}/sources`, [ws]);
-  const tables = useApi<{ tables: Table[] }>(`/workspaces/${ws}/combined`, [ws]);
+  const tables = useApi<{ tables: Table[]; functions: InCode[] }>(`/workspaces/${ws}/combined`, [ws]);
   useOnEvents(() => { state.reload(); tables.reload(); }, 1500);
   const [editing, setEditing] = useState<Made | "new" | null>(null);
   const [feeding, setFeeding] = useState<Made | null>(null);
@@ -76,7 +76,7 @@ export function CombinedPanel({ ws }: { ws: string }) {
           </table></div>
         ); }}
       </Async>
-      {editing && tables.data && <Editor ws={ws} made={editing === "new" ? null : editing} tables={tables.data.tables} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); state.reload(); }} />}
+      {editing && tables.data && <Editor ws={ws} made={editing === "new" ? null : editing} tables={tables.data.tables} functions={tables.data.functions} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); state.reload(); }} />}
       {feeding && <CashFlowFeed ws={ws} source={feeding} onClose={() => setFeeding(null)} onSaved={() => { setFeeding(null); state.reload(); }} />}
       {checking && <ChecksEditor ws={ws} source={checking} onClose={() => setChecking(null)} onSaved={() => { setChecking(null); state.reload(); }} />}
     </div>
@@ -97,7 +97,7 @@ const note = (x: Item, n: Seen["steps"][number]) =>
       : n.groups !== undefined ? `${rows(n.groups)} now${n.unread ? `. ${num(n.unread)} cells could not be read` : ""}`
         : x.is === "clean" && (x.d.op === "drop" || x.d.op === "rename") ? null : said(n);
 
-function Editor({ ws, made, tables, onClose, onSaved }: { ws: string; made: Made | null; tables: Table[]; onClose: () => void; onSaved: () => void }) {
+function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string; made: Made | null; tables: Table[]; functions: InCode[]; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(made?.name ?? "");
   const [every, setEvery] = useState(made ? made.every ?? "" : "change");
   const [table, setTable] = useState<Ref>(made?.config.table ?? NONE);
@@ -152,7 +152,7 @@ function Editor({ ws, made, tables, onClose, onSaved }: { ws: string; made: Made
                   <optgroup label="Clean">{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</optgroup>
                 </select>
                 <button className="btn sm ghost icon" aria-label={`Remove step ${i + 1}`} onClick={() => change(items.filter((y) => y.id !== x.id))}><Trash2 size={13} /></button></div>
-              {x.is === "clean" && <StepFields d={x.d} now={now} set={(c) => swap({ ...x, d: { ...x.d, ...c } })} />}
+              {x.is === "clean" && <StepFields d={x.d} now={now} functions={functions} set={(c) => swap({ ...x, d: { ...x.d, ...c } })} />}
               {x.is === "append" && pickTable(x.s.table, (t) => swap({ ...x, s: { ...x.s, table: t } }), "Table. Columns with the same name are put together")}
               {x.is === "join" && <JoinFields s={x.s} now={now} there={columnsOf(x.s.table)} set={(c) => swap({ ...x, s: { ...x.s, ...c } })}
                 table={pickTable(x.s.table, (t) => {

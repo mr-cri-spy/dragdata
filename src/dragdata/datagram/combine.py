@@ -373,10 +373,10 @@ def _group(c: Combined, s: Group) -> None:
     c.out.columns, c.out.rows = [*s.by, *(t.column for t in s.totals)], rows
 
 
-def _clean(c: Combined, s: Any) -> None:
+def _clean(c: Combined, s: Any, own: C.Own) -> None:
     """A cleaning step, and what it means for where the columns come from."""
-    formula = C._formula(s.formula, c.kinds)[0].inputs if s.op in ("keep", "calculate") else set()
-    C._run(s, c.out, c.kinds, "")
+    formula = C._formula(s.formula, c.kinds, own=own)[0].inputs if s.op in ("keep", "calculate") else set()
+    C._run(s, c.out, c.kinds, "", own)
     if s.op == "keep":
         _condition(c, _reads(c, *formula))
     elif s.op == "unique":
@@ -393,6 +393,8 @@ def _clean(c: Combined, s: Any) -> None:
 
 
 def combine(read: _Reader, t: Tables, most: int) -> Combined:
+    from .code_functions import own_for_rows  # it builds on this module
+    own = own_for_rows(read.conn, read.ws)
     first = read.read(t.table)
     c = Combined(C.Cleaned(first.columns, first.rows), first.kinds, first.origins, before=len(first.rows))
     _condition(c, first.conditions)
@@ -405,8 +407,8 @@ def combine(read: _Reader, t: Tables, most: int) -> Combined:
             elif isinstance(s, Group):
                 _group(c, s)
             else:
-                _clean(c, s)
-        except (C.CleaningError, FormulaError, CombineError) as exc:
+                _clean(c, s, own)
+        except (C.CleaningError, FormulaError, CombineError, C.TooMuch) as exc:
             raise CombineError(f"Step {i}: {exc}") from exc
         c.out.notes[-1]["rows"] = len(c.out.rows)
     if not c.out.columns:
