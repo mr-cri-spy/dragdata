@@ -64,7 +64,7 @@ that the formula hands it and nothing else, so what is hidden from someone stays
 
 | Limit | |
 |---|---|
-| One call | 20,000 steps, texts of 4,000 characters, lists of 1,000 values |
+| One call | 20,000 steps, texts of 4,000 characters, lists of 1,000 values; a number with more than 59 zeros behind the point is 0 |
 | All calls for one answer | 20 million steps. After that the page says so, instead of leaving values out of a total |
 | One function | 4,000 characters, 10 inputs, 20 examples |
 | One workspace | 50 functions |

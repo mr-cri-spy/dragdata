@@ -47,6 +47,7 @@ def test_what_a_formula_cannot_say(x, tax):
     ("return \"-\".join(sorted(\"b a\".split()))[0:2].upper()", "text", "A-"),
     ("return 1 == True", "yesno", False), ("return 1 < x + 1 < 3 and not \"a\" in [\"b\"]", "yesno", True),
     ("return number(\"1,250\") + number(\"x\") if x > 5 else number(\"1,250\")", "number", Decimal(1250)),
+    ("y = 0.1 ** 100\ny = y ** 100\nreturn str(y ** 99)", "text", "0"),  # its text was a million characters long
     ("return None", "number", None), ("if x > 5:\n    return 1", "number", None)])
 def test_what_it_can_do(lines, gives, want):
     got = _run(lines, gives=gives) if "return None" not in lines else _run(lines + " if x else 1", gives=gives)

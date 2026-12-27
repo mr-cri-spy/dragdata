@@ -26,6 +26,7 @@ MAX_CODE, MAX_INPUTS, MAX_TEXT, MAX_LIST, MAX_DEPTH = 4_000, 10, 4_000, 1_000, 4
 STEPS = 20_000  # for one call
 STEPS_TOGETHER = 20_000_000  # for everything that is worked out in one go
 BIGGEST = Decimal(10) ** 25
+SMALLEST = -60  # with more zeros than this behind the point a number is 0: written out it could fill the memory
 
 
 class CodeError(ActionError):
@@ -112,7 +113,7 @@ def _want(v: Any, kind: str, what: str) -> Any:
 def _number(n: Decimal) -> Decimal:
     if not n.is_finite() or abs(n) >= BIGGEST:
         raise CodeError("The number is too big")
-    return n
+    return n if n.adjusted() >= SMALLEST else Decimal(0)
 
 
 def _whole(v: Any, what: str) -> int:
