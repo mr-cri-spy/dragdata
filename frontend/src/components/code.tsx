@@ -102,6 +102,7 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
           <p>It is a small part of Python: names, if, for, while, lists, tables such as {"{\"A\": 1}"}, and text such as {"f\"{x:.2f}\""}. An input is a number, text, date or yesno. Without a value for one, the function gives a blank. Write <span className="mono">days: number | None</span> to handle the blank yourself.</p>
           <p className="mono xs">len min max sum abs round range sorted zip floor ceil str number date today</p>
           <p className="mono xs">.lower() .upper() .strip() .split() .replace() .join() .startswith() .endswith() .isdigit() .append() .get() .weekday() .year .month .day</p>
+          <p>It can call the other functions here by their name, up to five deep.</p>
           <p>It cannot read objects, files or the web, and it stops after 20,000 steps. Hand it the values it needs from a formula, such as <span className="mono">late_fee(amount, days_between(due, today()))</span>.</p>
           <p>An input can also be a list, such as <span className="mono">amounts: list[number]</span>. A formula fills it with a value of each linked record: <span className="mono">still_open(list(Invoice, amount))</span>. Two lists of the same records are in the same order, so <span className="mono">zip(dates, amounts)</span> puts what belongs together side by side.</p>
         </div>

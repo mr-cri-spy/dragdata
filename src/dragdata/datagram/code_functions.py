@@ -54,18 +54,29 @@ def _current(conn: Connection, ws: str) -> list[Any]:
 def own(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, str]]:
     """The functions of a workspace as ``formulas.FUNCTIONS`` lists its own. All that is worked out with one such list
     shares one limit of steps."""
-    meter = P.Meter()
-    out = {}
-    for r in _current(conn, ws):
-        try:
-            f = P.read(r.code)
-        except P.CodeError:  # written for a later version of this program: the formulas that use it say that it is not there
-            continue
-        out[f.name] = (_called(f, meter), f.use, f.about or "Written in code by an owner")
-    return out
+    meter, all_of_them = P.Meter(), _ready(_current(conn, ws))
+    return {f.name: (_called(f, meter, all_of_them), f.use, f.about or "Written in code by an owner") for f in all_of_them.values()}
 
 
-def _called(f: P.Function, meter: P.Meter) -> Callable[[list[Any]], Any]:
+def _ready(rows: Iterable[Any]) -> dict[str, P.Function]:
+    """The functions that can be called. One written for a later version of this program cannot, nor can one that calls it:
+    the formulas that use it say that it is not there."""
+    out: dict[str, P.Function] = {}
+    left = list(rows)
+    while left:
+        waits = []
+        for r in left:  # those that others call have to be there first
+            try:
+                out[r.name] = P.read(r.code, out)
+            except P.CodeError:
+                waits.append(r)
+        if len(waits) == len(left):
+            break
+        left = waits
+    return dict(sorted(out.items()))
+
+
+def _called(f: P.Function, meter: P.Meter, others: dict[str, P.Function]) -> Callable[[list[Any]], Any]:
     from .formulas import EMPTY, Expr, FormulaError  # it builds on this module
 
     def make(args: list[Any]) -> Any:
@@ -77,7 +88,7 @@ def _called(f: P.Function, meter: P.Meter) -> Callable[[list[Any]], Any]:
 
         def run(env: tuple[Callable[[str], Any], date]) -> Any:
             try:
-                out = f.call([a.run(env) for a in args], env[1], meter)
+                out = f.call([a.run(env) for a in args], env[1], meter, others)
             except P.CodeError:  # as with a division by zero in a formula, it is not known
                 return None
             return None if out == "" else out
@@ -91,11 +102,13 @@ def listed(conn: Connection, ws: str) -> list[dict]:
     for r in conn.execute(sa.select(C.c.name, C.c.version, C.c.code, C.c.created_by, C.c.created_at, C.c.deleted).where(
             C.c.workspace_id == ws).order_by(C.c.version.desc())):
         kept.setdefault(r.name, []).append({"version": r.version, "code": r.code, "by": r.created_by, "at": r.created_at, "deleted": r.deleted})
-    for r in _current(conn, ws):
+    rows = _current(conn, ws)
+    others = _ready(rows)
+    for r in rows:
         item = {"name": r.name, "version": r.version, "code": r.code, "examples": r.examples, "by": r.created_by, "at": r.created_at,
                 "used_by": users(conn, ws, r.name), "earlier": [v for v in kept[r.name][1:] if not v["deleted"]][:KEPT], "problem": None}
         try:
-            out.append({**item, **_described(P.read(r.code))})
+            out.append({**item, **_described(P.read(r.code, others))})
         except P.CodeError as exc:
             out.append({**item, "use": r.name, "about": "", "inputs": [], "gives": None, "problem": str(exc)})
     return out
@@ -134,17 +147,21 @@ def _same(a: Any, b: Any) -> bool:
     return round(a, 10) == round(b, 10) if isinstance(a, Decimal) and isinstance(b, Decimal) else a == b
 
 
-def attempt(body: TryBody | CodeBody) -> dict:
-    """What the function gives for each example, and whether that is what was said. Nothing is read or saved."""
-    f = P.read(body.code)
+def attempt(conn: Connection, ws: str, body: TryBody | CodeBody) -> dict:
+    """What the function gives for each example, and whether that is what was said. No object is read, and nothing is saved."""
+    return _attempt(body.code, body.examples, _ready(_current(conn, ws)))
+
+
+def _attempt(code: str, examples: list[Example], others: dict[str, P.Function]) -> dict:
+    f = P.read(code, others)
     out = []
-    for n, e in enumerate(body.examples, 1):
+    for n, e in enumerate(examples, 1):
         if len(e.given) != len(f.inputs):
             raise ActionError(f"Example {n} has {len(e.given)} values, and {f.use} takes {len(f.inputs)}")
         given = [_value(v, kind, f"{name} in example {n}") for v, (name, kind, _) in zip(e.given, f.inputs)]
         said = _value(e.gives, f.gives, f"What example {n} gives")
         try:
-            got, problem = f.call(given, e.today or T.now().date()), None
+            got, problem = f.call(given, e.today or T.now().date(), None, others), None
             got = None if got == "" else got
         except P.CodeError as exc:
             got, problem = None, str(exc)
@@ -169,6 +186,12 @@ def users(conn: Connection, ws: str, name: str) -> list[str]:
         T.object_types, t.id == c.object_type_id).where(c.workspace_id == ws).order_by(t.name, c.name)) if name in calls(r.formula)]
     out += [r.title for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active").order_by(a.title))
             if any(name in calls(k.get("formula") or "") for k in r.definition.get("lookups", ()))]
+    for r in _current(conn, ws):
+        try:
+            if any(name == called for called, _, _ in P.parsed(r.code).calls):
+                out.append(f"{r.name} (function)")
+        except P.CodeError:
+            continue
     return out
 
 
@@ -187,16 +210,16 @@ def _lock(conn: Connection, ws: str) -> None:
 
 def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
     from .formulas import FUNCTIONS, RESERVED
-    f = P.read(body.code)
+    _lock(conn, ws)
+    rows = _current(conn, ws)
+    others, have = _ready(rows), {r.name: r for r in rows}
+    f = P.read(body.code, others)
     if f.name in FUNCTIONS or f.name in L.FUNCTIONS or f.name in RESERVED:
         raise ActionError(f"Formulas already have a function {f.name}. Give yours another name", 409)
     if not body.examples:
         raise ActionError("Give at least one example of what it must give. It is tried again each time someone changes the function")
-    for n, e in enumerate(attempt(body)["examples"], 1):
-        if not e["right"]:
-            raise ActionError(f"Example {n}: " + (e["problem"] or f"it gives {'nothing' if e['gives'] is None else e['gives']}, and not what the example says"))
-    _lock(conn, ws)
-    have = {r.name: r for r in _current(conn, ws)}
+    if wrong := _wrong(body.code, body.examples, others):
+        raise ActionError(wrong)
     old = have.get(f.name)
     if (old.version if old else 0) != body.replaces:
         raise ActionError(f"There is already a function {f.name}" if old and not body.replaces else
@@ -206,13 +229,26 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
     if old and _shape(old.code) not in (None, _shape(body.code)) and (used := users(conn, ws, f.name)):
         raise ActionError(f"{used[0]} uses {f.name}, so its inputs and what it gives have to stay of the same kind. "
                           "Make another function for a different one", 409)
+    others[f.name] = f
+    for name, other in others.items():
+        if name != f.name and f.name in P.behind(other, others) and (
+                wrong := _wrong(have[name].code, [Example(**e) for e in have[name].examples], others)):
+            raise ActionError(f"{name} calls {f.name}, and would no longer give what its examples say. {wrong}", 409)
     version = _add(conn, ws, f.name, body.code, [e.model_dump(mode="json") for e in body.examples], user)
     return {"name": f.name, "version": version}
 
 
+def _wrong(code: str, examples: list[Example], others: dict[str, P.Function]) -> str | None:
+    """The first example that does not come out as it says."""
+    for n, e in enumerate(_attempt(code, examples, others)["examples"], 1):
+        if not e["right"]:
+            return f"Example {n}: " + (e["problem"] or f"it gives {'nothing' if e['gives'] is None else e['gives']}, and not what the example says")
+    return None
+
+
 def _shape(code: str) -> tuple | None:
     try:
-        f = P.read(code)
+        f = P.parsed(code)
     except P.CodeError:
         return None
     return tuple(kind for _, kind, _ in f.inputs), f.gives

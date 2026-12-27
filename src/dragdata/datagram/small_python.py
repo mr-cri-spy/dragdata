@@ -2,7 +2,7 @@
 
 The text is read with Python's own parser and then run by the interpreter below. It is never given to ``exec`` or
 ``eval``. What is not listed here does not exist for it: no import, no file, no network, no name of this program and no
-attribute besides the few that are named. Every step is counted, and texts and lists have a longest length, so that a
+attribute besides the few that are named. A function can call another one of the workspace. Every step is counted, and texts and lists have a longest length, so that a
 function ends whatever it was asked to do.
 
 Numbers are exact decimals, also those written as 0.1. ``round`` rounds a half away from zero, as the formulas do.
@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import ast
 import operator
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from functools import lru_cache
@@ -23,6 +23,7 @@ from .actions import ActionError
 NUMBER, TEXT, DATE, YESNO = "number", "text", "date", "yes or no"
 KINDS = {"number": NUMBER, "text": TEXT, "date": DATE, "yesno": YESNO}  # how an input is written -> what it is
 MAX_CODE, MAX_INPUTS, MAX_TEXT, MAX_LIST, MAX_DEPTH = 4_000, 10, 4_000, 1_000, 40
+FAR = 5  # functions that call each other, one inside the other
 STEPS = 20_000  # for one call
 STEPS_TOGETHER = 20_000_000  # for everything that is worked out in one go
 BIGGEST = Decimal(10) ** 25
@@ -53,6 +54,7 @@ class _Run:
     names: dict[str, Any]
     today: date
     left: int = STEPS
+    others: Mapping[str, Function] = field(default_factory=dict)  # the functions it can call
 
     def spend(self, n: int) -> None:
         self.left -= n
@@ -71,13 +73,28 @@ class Function:
     gives: str
     body: Callable[[_Run], Any]
     gaps: frozenset[str] = frozenset()  # the inputs that are lists in which a value can be blank
+    calls: tuple[tuple[str, int, int], ...] = ()  # the other functions in code that it calls, with how many values and on which line
 
     @property
     def use(self) -> str:
         return f"{self.name}({', '.join(n for n, _, _ in self.inputs)})"
 
-    def call(self, values: list[Any], today: date, meter: Meter | None = None) -> Any:
-        """The answer, or None when a value it needs is blank. Raises ``CodeError`` when the code cannot go on."""
+    def call(self, values: list[Any], today: date, meter: Meter | None = None, others: Mapping[str, Function] | None = None) -> Any:
+        """The answer, or None when a value it needs is blank. Raises ``CodeError`` when the code cannot go on.
+        ``others`` are the functions that it was read with."""
+        run = _Run({}, today, others=others or {})
+        try:
+            return self.work(run, values)
+        except RecursionError as exc:
+            raise CodeError("There are too many parts inside each other") from exc
+        finally:
+            if meter:
+                meter.left -= STEPS - run.left + 20
+                if meter.left < 0:
+                    raise TooMuch("The functions in code take too long on this many records", 409)
+
+    def work(self, run: _Run, values: list[Any]) -> Any:
+        """The same as a part of ``run``, which goes on with the steps that this leaves."""
         if any(v is None and not blank or isinstance(v, list | tuple) and None in v and n not in self.gaps
                for v, (n, _, blank) in zip(values, self.inputs)):
             return None
@@ -87,15 +104,12 @@ class Function:
             if any(isinstance(x, str) and len(x) > MAX_TEXT for x in (v if isinstance(v, list | tuple) else (v,))):
                 raise CodeError(f"A text can have {MAX_TEXT:,} characters here")
         # A list is copied, so that the code can add to its own without changing it for the next one.
-        run = _Run({n: list(v) if isinstance(v, list | tuple) else v for (n, _, _), v in zip(self.inputs, values)}, today)
+        mine = _Run({n: list(v) if isinstance(v, list | tuple) else v for (n, _, _), v in zip(self.inputs, values)}, run.today, run.left, run.others)
         try:
-            run.spend(sum(len(v) for v in values if isinstance(v, list | tuple)))
-            out = self.body(run)
+            mine.spend(sum(len(v) for v in values if isinstance(v, list | tuple)))
+            out = self.body(mine)
         finally:
-            if meter:
-                meter.left -= STEPS - run.left + 20
-                if meter.left < 0:
-                    raise TooMuch("The functions in code take too long on this many records", 409)
+            run.left = mine.left
         if out is not None and _kind(out) != self.gives:
             raise CodeError(f"It gave {_a(out)}, and it is said to give a {self.gives}")
         return out
@@ -319,6 +333,25 @@ def _len(run: _Run, v: Any) -> Decimal:
     return Decimal(len(v))
 
 
+def _other(run: _Run, name: str, values: list[Any]) -> Any:
+    """Another function in code, called by the one that runs."""
+    f = run.others[name]
+    for v, (n, kind, _) in zip(values, f.inputs):
+        if v is None:
+            continue
+        if isinstance(v, list | tuple) and kind.startswith(list_of("")):
+            run.spend(len(v))
+            wrong = next((x for x in v if x is not None and list_of(_kind(x)) != kind), None)
+            if wrong is not None:
+                raise CodeError(f"{n} of {name} is a {kind}, and got {_a(wrong)} in it")
+        elif _kind(v) != kind:
+            raise CodeError(f"{n} of {name} is a {kind}, and got {_a(v)}")
+    try:
+        return f.work(run, values)
+    except CodeError as exc:
+        raise CodeError(f"{name} stopped. {exc}") from exc
+
+
 def _to_whole(how: str) -> Callable:
     return lambda run, n: _number(_want(n, NUMBER, "floor or ceil").to_integral_value(how)) + 0
 
@@ -392,6 +425,7 @@ class _Reader:
     def __init__(self, text: str):
         self.text, self.depth, self.loops = text, 0, 0
         self.names: set[str] = set()
+        self.calls: list[tuple[str, int, int]] = []
 
     def no(self, node: ast.AST, why: str) -> CodeError:
         return CodeError(why, getattr(node, "lineno", None))
@@ -753,9 +787,11 @@ class _Reader:
                     raise CodeError(f"{_a(v)} has no .{name}()".capitalize())
                 return work(r, v, *(a(r) for a in args))
             return method
-        if not isinstance(n.func, ast.Name) or n.func.id not in FUNCTIONS:
-            called = n.func.id if isinstance(n.func, ast.Name) else "This"
-            raise self.no(n, f"{called} cannot be called in a function. You can use {', '.join(FUNCTIONS)}")
+        if not isinstance(n.func, ast.Name):
+            raise self.no(n, f"This {_NOT_CALLED}")
+        if (name := n.func.id) not in FUNCTIONS:  # ``read`` looks whether there is such a function
+            self.calls.append((name, len(args), n.lineno))
+            return lambda r: _other(r, name, [a(r) for a in args])
         do, least, most = FUNCTIONS[n.func.id]
         self.counted(n, n.func.id, least, most)
         return lambda r: do(r, *(a(r) for a in args))
@@ -779,6 +815,7 @@ class _Reader:
         return lambda r: _text("".join(p(r) for p in parts))
 
 
+_NOT_CALLED = f"cannot be called in a function. You can use {', '.join(FUNCTIONS)}, and the functions in code by their name"
 _SPECS = {f"{comma}.{n}f" for comma in ("", ",") for n in range(5)}
 
 
@@ -833,9 +870,42 @@ def _said_list(n: ast.expr | None) -> tuple[str, bool] | None:
     return _said_kind(n.slice) if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == "list" else None
 
 
+def read(text: str, others: Mapping[str, Function] | None = None) -> Function:
+    """The function that ``text`` holds, or a ``CodeError`` that says what is wrong and where. It can call ``others``."""
+    f, others = parsed(text), others or {}
+    for name, count, line in f.calls:
+        if name == f.name:
+            raise CodeError("A function cannot call itself", line)
+        if (o := others.get(name)) is None:
+            raise CodeError(f"{name} {_NOT_CALLED}", line)
+        if count != len(o.inputs):
+            raise CodeError(f"{o.use} takes {len(o.inputs)} value{'' if len(o.inputs) == 1 else 's'}, not {count}", line)
+        if f.name in behind(o, others):
+            raise CodeError(f"{name} calls {f.name}, so the two would go on calling each other", line)
+        if (far := _far(o, others)) >= FAR:
+            raise CodeError(f"With {name} it is {far + 1} functions deep, and {FAR} is the most", line)
+    return f
+
+
+def behind(f: Function, others: Mapping[str, Function]) -> set[str]:
+    """Every function that ``f`` calls, also through another."""
+    found, new = set[str](), {f.name}
+    while new := {name for n in new for name, _, _ in (f if n == f.name else others[n]).calls if name in others} - found:
+        found |= new
+    return found
+
+
+def _far(f: Function, others: Mapping[str, Function], known: dict[str, int] | None = None) -> int:
+    """How many functions deep it goes, itself included."""
+    known = {} if known is None else known
+    if f.name not in known:
+        known[f.name] = 1 + max((_far(others[n], others, known) for n, _, _ in f.calls if n in others), default=0)
+    return known[f.name]
+
+
 @lru_cache(maxsize=256)
-def read(text: str) -> Function:
-    """The function that ``text`` holds, or a ``CodeError`` that says what is wrong and where."""
+def parsed(text: str) -> Function:
+    """The same without a look at the functions that it calls."""
     if len(text) > MAX_CODE:
         raise CodeError(f"A function can have {MAX_CODE:,} characters")
     try:
@@ -873,4 +943,4 @@ def read(text: str) -> Function:
     def work(r: _Run) -> Any:
         out = body(r)
         return out[0] if out is not None else None
-    return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), gives[0], work, frozenset(gaps))
+    return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), gives[0], work, frozenset(gaps), tuple(reader.calls))

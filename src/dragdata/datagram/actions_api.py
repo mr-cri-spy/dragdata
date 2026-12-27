@@ -462,13 +462,13 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     @router.post("/workspaces/{ws}/functions/try")
     def try_function(ws: str, body: CF.TryBody, user: dict = Depends(current_user)) -> dict:
-        """What the code gives for its examples. Nothing is read or saved."""
+        """What the code gives for its examples. No object is read, and nothing is saved."""
         with rt.engine.connect() as conn:
             require_role(conn, ws, user, "owner")
-        try:
-            return CF.attempt(body)
-        except AX.ActionError as exc:
-            raise HTTPException(exc.status, str(exc)) from exc
+            try:
+                return CF.attempt(conn, ws, body)
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
 
     @router.put("/workspaces/{ws}/functions")
     def save_function(ws: str, body: CF.CodeBody, user: dict = Depends(current_user)) -> dict:

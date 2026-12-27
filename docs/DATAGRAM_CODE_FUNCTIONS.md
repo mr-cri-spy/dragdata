@@ -58,6 +58,14 @@ still_open(list(Invoice, due), list(Invoice, amount), received)
 
 In an example, the values of a list have a `;` between them.
 
+## A function that calls another
+
+A function can call the other ones of the workspace by their name, as in `amount * rate(days)`, so that a table of rates
+is written once. Not itself, not in a circle, and at most five deep. They share the 20,000 steps of one call.
+
+When the inner one changes, the examples of every function that calls it are tried again first. If one of them would come
+out different, the change is not saved, and the message says which. While another function calls it, it cannot be deleted.
+
 ## Saving one
 
 - **Examples come first.** A function is saved with at least one example of what goes in and what has to come out, and
@@ -65,7 +73,7 @@ In an example, the values of a list have a `;` between them.
   get them right too, or change them in the open. An example can name the day that `today()` stands for.
 - **Every version is kept**, with who saved it and when, also after it is deleted. The last 20 are shown, and the code
   of each can be put back.
-- **What uses it keeps working.** While a formula or an action calls a function, its inputs and what it gives have to
+- **What uses it keeps working.** While a formula, an action or another function calls a function, its inputs and what it gives have to
   stay of the same kind, and it cannot be deleted. A new version counts at once, for everything that calls it and for
   past days too.
 - Only an owner writes, tries or deletes one. Every member can read the code.
@@ -104,7 +112,7 @@ that the formula hands it and nothing else, so what is hidden from someone stays
 
 ## What it cannot do
 
-Read or search objects by itself, get more of a linked record than the lists it is handed, change anything, call another function in code or a web service, or use a library.
+Read or search objects by itself, get more of a linked record than the lists it is handed, change anything, call a web service, or use a library.
 Foundry's functions can do these. Cleaning steps and combined tables cannot call a function yet. Changes to a function
 do not go through a [draft](DATAGRAM_DRAFTS.md).
 
