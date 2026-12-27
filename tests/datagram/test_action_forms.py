@@ -360,7 +360,7 @@ def test_a_date_written_another_way_asks_the_same(w):
 def test_a_long_number_to_start_with_keeps_its_digits(w):
     _save(w, parameters=[{"name": "amount", "type": "number", "start": {"value": "9007199254740993"}}],
           edits=[{"op": "set_property", "property": "amount", "parameter": "amount"}])
-    assert int(_form(w)["start"]["amount"]) == 9007199254740993
+    assert _form(w)["start"]["amount"] == "9007199254740993"  # as text: a browser would round the number
 
 
 def test_the_form_for_a_rule_leaves_out_what_depends_on_who_asks(w):

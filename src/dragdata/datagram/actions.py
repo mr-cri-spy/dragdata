@@ -326,39 +326,42 @@ class Parameter(_Strict):
 
 
 class LookupInput(_Strict):
-    """What one input of a saved query is filled with. Left blank, the query uses the value it starts with."""
-    name: str = Field(min_length=1, max_length=40)
+    """What one input of a saved query, or one name in a formula, is filled with. Left blank, a query uses the value it
+    starts with, and a formula has no value there."""
+    name: PropName
     parameter: Name | None = None
     property: PropName | None = None  # of the object
     value: Scalar | None = None
     special: Literal["object_id", "today"] | None = None
+    lookup: Name | None = None  # what a lookup above this one found
 
     @model_validator(mode="after")
     def _one_source(self) -> LookupInput:
-        if sum(x is not None for x in (self.parameter, self.property, self.value, self.special)) != 1:
-            raise ValueError("an input takes exactly one of parameter, property, value or special")
+        if sum(x is not None for x in (self.parameter, self.property, self.value, self.special, self.lookup)) != 1:
+            raise ValueError("an input takes exactly one of parameter, property, value, special or lookup")
         return self
 
 
 class Lookup(_Strict):
-    """One value that is found when the action runs, for checks and edits: what a saved query works out, or a property
-    of a record that the person chose. See ``lookups``."""
+    """One value that is found when the action runs, for checks and edits: what a saved query or a formula works
+    out, or a property of a record that the person chose. See ``lookups``."""
     name: Name
     label: str = Field(default="", max_length=120)
     query: str | None = Field(default=None, max_length=40)  # the id of the saved query
     chosen: Name | None = None  # the input that holds the record, instead of a query
     property: PropName | None = None  # of that record
+    formula: str | None = Field(default=None, min_length=1, max_length=1000)  # over ``inputs``, by their names
     type: Literal["number", "text", "date"] = "number"
     inputs: list[LookupInput] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
     def _once(self) -> Lookup:
         if len({i.name for i in self.inputs}) != len(self.inputs):
-            raise ValueError("an input of a saved query can be filled in once")
-        if (self.query is None) == (self.chosen is None) or (self.chosen is None) != (self.property is None):
-            raise ValueError("a lookup takes a saved query, or the property of a chosen record")
+            raise ValueError("an input can be filled in once")
+        if sum(x is not None for x in (self.query, self.chosen, self.formula)) != 1 or (self.chosen is None) != (self.property is None):
+            raise ValueError("a lookup takes a saved query, a formula, or the property of a chosen record")
         if self.chosen and self.inputs:
-            raise ValueError("only a saved query has inputs")
+            raise ValueError("only a saved query or a formula has inputs")
         return self
 
 
@@ -479,7 +482,7 @@ class ActionDefinition(_Strict):
     object_type_id: str = Field(max_length=40)
     starts_from: Literal["object", "nothing"] = "object"  # nothing: it creates one of object_type_id
     parameters: list[Parameter] = Field(default_factory=list, max_length=20)
-    lookups: list[Lookup] = Field(default_factory=list, max_length=3)
+    lookups: list[Lookup] = Field(default_factory=list, max_length=5)
     checks: list[Check] = Field(default_factory=list, max_length=20)
     edits: list[Annotated[SetEdit | LinkedEdit | LinkEdit | UnlinkEdit | CreateEdit | DeleteEdit, Field(discriminator="op")]] = Field(
         min_length=1, max_length=20)
@@ -506,12 +509,16 @@ class ActionDefinition(_Strict):
             raise ValueError(f"a message names {{{min(slots)}}}, which is not an input of this action")
         if unknown := wanted - found - {None}:
             raise ValueError(f"unknown lookup {min(filter(None, unknown))!r}")
-        if unused := found - wanted:
+        if unused := found - wanted - {i.lookup for k in self.lookups for i in k.inputs}:
             raise ValueError(f"nothing uses the lookup {min(unused)!r}")
         for i in (i for k in self.lookups for i in k.inputs if i.parameter):
             if i.parameter not in params:
                 raise ValueError(f"a lookup reads unknown parameter {i.parameter!r}")
+        above: set[str] = set()
         for k in self.lookups:
+            if late := {i.lookup for i in k.inputs if i.lookup} - above:
+                raise ValueError(f"{k.name!r} can only use what is looked up above it, and {min(late)!r} is not")
+            above.add(k.name)
             if k.chosen and (k.chosen not in params or not params[k.chosen].object_type_id):
                 raise ValueError(f"{k.chosen!r} must be an input for an object of one type, to read a property of it")
         for u in uses:
@@ -556,8 +563,9 @@ class ActionDefinition(_Strict):
             raise ValueError("an action that starts from nothing creates one record, and can link it to others")
         if made[0].object_type_id != self.object_type_id or made[0].link_type_id or made[0].link_name:
             raise ValueError("the record it creates has the object_type_id of the action, and no link of its own")
-        if C.reads(self.model_dump(exclude_none=True)) or any(k.query for k in self.lookups):
-            raise ValueError("an action that starts from nothing has no object to check or to ask a saved query about")
+        if C.reads(self.model_dump(exclude_none=True)) or any(
+                k.query or any(i.property or i.special == "object_id" for i in k.inputs) for k in self.lookups):
+            raise ValueError("an action that starts from nothing has no object to check, to work something out from or to ask a saved query about")
 
     def set_from_lookups(self) -> set[str]:
         """The lookups whose value is written somewhere or told to people, and not only checked."""
@@ -581,9 +589,12 @@ def _stored(d: ActionDefinition) -> dict:
         if n["property"] is None:
             del n["property"]
     for k in out.get("lookups", ()):
-        for name in ("query", "chosen", "property"):
+        for name in ("query", "chosen", "property", "formula"):
             if k[name] is None:
                 del k[name]
+        for i in k["inputs"]:
+            if i["lookup"] is None:
+                del i["lookup"]
     if out["starts_from"] == "object":
         del out["starts_from"]
     for p in out["parameters"]:

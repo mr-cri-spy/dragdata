@@ -424,6 +424,11 @@ def _typed(kind: str, v: Any) -> Any:
     return str(v)
 
 
+def kind_of(p: dict) -> str:
+    """What kind of value a property holds."""
+    return _KIND.get(p.get("type") or "", TEXT)
+
+
 def _shown(v: Any) -> Any:
     if isinstance(v, Decimal) and v.as_tuple().exponent < -10:
         with localcontext(prec=MAX_LENGTH + 20):  # a number written in a formula can be as long as the formula
@@ -497,8 +502,8 @@ class Calculated:
 
 def build(properties: list[dict], formulas: dict[str, str], ways: Callable[[str], L.Way] | None = None) -> Calculated:
     """Read every formula of a type, those that others use first. ``ways`` finds the linked records that a word stands for."""
-    out = Calculated({p["name"]: _KIND.get(p.get("type") or "", TEXT) for p in properties})
-    stored, named = set(out.kinds), {n: _names(text) for n, text in formulas.items()}
+    out = Calculated({p["name"]: kind_of(p) for p in properties})
+    stored, named = set(out.kinds), {n: names_in(text) for n, text in formulas.items()}
     # A name stays the formula's even if a file brings a property called the same. Otherwise the ones that use it
     # would go on with other values and nobody would be told.
     words = {n: found & (formulas.keys() - {n}) for n, found in named.items()}
@@ -537,7 +542,19 @@ def build(properties: list[dict], formulas: dict[str, str], ways: Callable[[str]
     return out
 
 
-def _names(text: str) -> set[str]:
+def expression(text: str, kinds: dict[str, str]) -> tuple[str, Callable[[dict[str, Any], date], Any]]:
+    """A formula over named values that belong to no object type: the kind it gives, and how to work it out."""
+    expr = _Parser(text, kinds).whole()
+
+    def work(values: dict[str, Any], today: date) -> Any:
+        try:
+            return _shown(expr.run((lambda name: _typed(kinds[name], values.get(name)), today)))
+        except (DecimalException, OverflowError):
+            return None
+    return expr.kind, work
+
+
+def names_in(text: str) -> set[str]:
     """The properties and formulas of its own type that a formula names."""
     try:
         list(tokens(text))
@@ -701,7 +718,7 @@ def _checked(conn: Connection, ws: str, t: dict, texts: dict[str, str], body: Fo
         raise FormulaError(f"{t['name']} already has a property {body.name}", 409)
     if any(n.casefold() == body.name.casefold() and n != body.name for n in texts):
         raise FormulaError("Another formula has this name in other capitals", 409)
-    if body.name in _names(body.formula):
+    if body.name in names_in(body.formula):
         raise FormulaError("A formula cannot use itself")
     after = {**texts, body.name: body.formula}
     made = build(t["properties"], after, _ways(conn, ws, t["id"], {t["id"]: after}))
@@ -773,7 +790,7 @@ def delete(conn: Connection, ws: str, type_id: str, name: str, user: dict) -> No
     t, texts = _type(conn, ws, type_id, change=True), _texts(conn, ws, type_id)
     if name not in texts:
         raise FormulaError("Formula not found", 404)
-    if other := next((n for n, text in texts.items() if n != name and name in _names(text)), None):
+    if other := next((n for n, text in texts.items() if n != name and name in names_in(text)), None):
         raise FormulaError(f"{other} uses {name}. Change or delete that one first", 409)
     if broken := _would_break(conn, ws, type_id, {n: text for n, text in texts.items() if n != name}):
         raise FormulaError(f"{broken[0]} uses {name}. Change or delete that one first", 409)

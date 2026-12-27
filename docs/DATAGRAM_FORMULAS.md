@@ -72,7 +72,8 @@ itself cannot be used. [Combined tables](DATAGRAM_COMBINED_TABLES.md) do both.
 - The page of an object, and MCP (`datagram_get_object`, `datagram_ontology`).
 - "What uses this" lists it, and [renaming a property](DATAGRAM_RENAMES.md) changes the formula too.
 
-Not in: interfaces, search, exports, the checks of an action, and limits on what a member sees.
+Not in: interfaces, search, exports, the checks of an action (an action can have
+[its own formula](DATAGRAM_ACTIONS.md#values-from-a-formula) and check that), and limits on what a member sees.
 
 If a later file brings a column with the same name, the formula stops and says so. The formulas and metrics that use
 it stop too, instead of quietly using the column. Rename the new property to start them again. An object type can have 30 formulas.

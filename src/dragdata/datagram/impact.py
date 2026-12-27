@@ -185,7 +185,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs += [(None, "deletes one") for e in ad["edits"] if e["op"] == "delete_object"]
         pairs += conditions.reads(ad)
         pairs += [(n["property"], "tells the person it names") for n in ad.get("notify", ()) if n.get("property")]
-        pairs += [(i["property"], "looks something up with it") for k in ad.get("lookups", ()) for i in k["inputs"] if i.get("property")]
+        pairs += [(i["property"], "works something out with it" if k.get("formula") else "looks something up with it") for k in ad.get("lookups", ()) for i in k["inputs"] if i.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
         got += _asked({k.get("query") for k in ad.get("lookups", ())})
         inputs = {p["name"]: p.get("object_type_id") for p in ad["parameters"]}

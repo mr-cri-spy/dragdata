@@ -10,7 +10,7 @@ checks and history.
 |---|---|
 | Object type | The kind of object the action changes, or an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party` to cover several |
 | Parameters | The inputs: text, number, date, yes/no, choice, or another object. Each can [start with a value, be asked for only when it matters, or offer only some records](#a-form-that-adapts) |
-| Lookups | Up to three values found when the action runs: what a [saved query](#values-that-a-saved-query-works-out) works out, or a property of a [chosen record](#values-from-a-chosen-record) |
+| Lookups | Up to five values found when the action runs: what a [saved query](#values-that-a-saved-query-works-out) works out, a property of a [chosen record](#values-from-a-chosen-record), or what a [formula](#values-from-a-formula) gives |
 | Checks | Conditions on a property, an input, a lookup or [who asks](#checks-with-alternatives), each with the message to show when it fails |
 | Edits | Set a property (from an input, a lookup, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, [create a record](#creating-a-record), or [remove a link or delete the record](#removing-a-link-or-deleting-a-record) |
 | Starts from | A record that is there, or [nothing](#creating-a-record-on-its-own) when the action creates one on its own |
@@ -102,7 +102,32 @@ A new order often takes its price from the product that the person picks. A look
 - Unlike a saved query, it also works in an action that [starts from nothing](#creating-a-record-on-its-own).
 - If the property is hidden from the person, so is the action.
 - On the Ontology page, add an input of the kind **Record to read**, or say which type a link goes to. Then choose
-  **Look up a value**.
+  **Look up or work out a value**.
+
+## Values from a formula
+
+An order line is worth its price times its quantity. A lookup can work that out with a [formula](DATAGRAM_FORMULAS.md):
+
+```json
+"parameters": [{"name": "product", "type": "object", "object_type_id": "ot_product"}, {"name": "quantity", "type": "number"}],
+"lookups": [
+  {"name": "price", "chosen": "product", "property": "price", "type": "number"},
+  {"name": "worth", "formula": "round(price * quantity, 2)", "type": "number",
+   "inputs": [{"name": "price", "lookup": "price"}, {"name": "quantity", "parameter": "quantity"}]}
+]
+```
+
+- `inputs` says what each name in the formula stands for: an input of the action (`parameter`), a `property` of the record,
+  a fixed `value`, `"special": "today"`, or what a `lookup` above it found. A saved query can use an earlier lookup the same way.
+- It has the operators and functions of a formula on a type, but cannot add up linked records. Use a saved query for that.
+- If a value it needs is missing, the result is empty, never zero. `first(discount, 0)` says otherwise.
+- It works like the other lookups: shown before the action runs, usable in a check and in what is written, and worked out
+  again on approval. If the result to be written is no longer the same, the action is refused.
+- A formula that cannot work, or that gives a date where a number is promised, is refused when the action is saved.
+- It cannot use a property that is hidden from some members.
+- It also works in an action that [starts from nothing](#creating-a-record-on-its-own), without properties.
+- On the Ontology page, choose **Look up or work out a value**, then **A formula**. The names it can use are listed below it.
+  An input that only the formula needs, such as a discount, is marked **Only used below** under **More…**, and is not saved.
 
 ## Telling people
 
@@ -220,7 +245,7 @@ own type, and is run from the Ontology page, the API or MCP without an `object_i
 
 - It can also link the new record to records the person chooses, with `add_link`.
 - Its checks can only be about what the person fills in. It cannot use a saved query, because there is no record to ask about,
-  but it can read a property of a [chosen record](#values-from-a-chosen-record).
+  but it can read a property of a [chosen record](#values-from-a-chosen-record) and use a [formula](#values-from-a-formula).
 - On an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party`, the person also chooses the type, in
   an input called `_type`. The shared names are saved under each type's own property.
 - A rule cannot ask for one, because a rule always finds a record first.
@@ -270,7 +295,7 @@ them part of an action:
 - An agent can only ask. A person approves.
 
 Before going back to a version of DataGram without linked edits, created records, records that are created or changed, removed links, deleted records, notes,
-values from a chosen record, a form that adapts or a check with an alternative, undo or
+values from a chosen record or a formula, a form that adapts or a check with an alternative, undo or
 keep a copy of the runs that used them and retire those actions. An older version can neither run them nor check who may
 see their linked values, and may show a deleted record or a removed link again when a file states it.
 
@@ -395,7 +420,7 @@ A change to a linked record also carries its own `object`, with the id, type, ke
 
 - An action changes one object, its links and the records one or two links away, or fills in properties on, or deletes, up to 200 objects at once. It can create records linked to that object, or one record on its own, or change the one that has the number already. It cannot merge objects.
 - An input holds one value: no lists and no attached files. Inputs cannot be grouped into sections, and a condition cannot match a pattern in a text.
-- An action cannot run code. What it works out comes from a saved query.
+- An action cannot run code. What it works out comes from a saved query or a formula. One with either cannot run on many objects at once, and a rule cannot ask for it.
 - Notes go to members only, in the app. An email says that something waits, not what, and needs a mail server. There are no phone messages.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this
