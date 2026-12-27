@@ -123,8 +123,10 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
 
     def _asked(ids: set[str | None]) -> list[dict]:
         """What the saved queries with these ids read of this type."""
-        return [r for kept in queries if kept["id"] in ids for about, p in kept["reads"] if about not in links
-                for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])]
+        asked = [x for kept in queries if kept["id"] in ids for x in kept["reads"]]
+        return [r for about, p in asked if about not in links
+                for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])] + [
+            {"property": None, "how": f"joins over {links[about]['name']} with a saved query"} for about, _ in asked if about in links]
 
     def of(d: M.MeasureDefinition) -> list[dict]:
         pairs: list[tuple[str | None, str]] = []
@@ -393,7 +395,7 @@ def _links(conn: Connection, ws: str) -> set[str]:
 
 
 def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str]:
-    """Metrics and rules that read one of these types, directly, through an interface, a link or another metric."""
+    """Metrics and rules that read one of these types, directly, through an interface, a link, a saved query or another metric."""
     interfaces = I.list_interfaces(conn, ws)
     shapes = {i["id"]: {x["object_type_id"] for x in i["implementations"]} for i in interfaces}
     links = {k for k, lt in G._link_type_map(conn, ws).items() if type_ids & {lt["source_type_id"], lt["target_type_id"]}}
@@ -404,6 +406,10 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
               or _counts(interfaces, d) & links}
     reaching = F.reaching(conn, ws)
     direct |= {d.name for d in rows if any(reaching.get((d.object_type_id, p), set()) & type_ids for p in d.properties())}
+    if any(c.query for d in rows for c in d.conditions):
+        asked = {q["id"] for q in SQ.uses(conn, ws) if any(
+            about in links or shapes.get(about, {about}) & type_ids or reaching.get((about, p), set()) & type_ids for about, p in q["reads"])}
+        direct |= {d.name for d in rows if any(c.query in asked for c in d.conditions)}
     saved = {d.name: d for d in rows}
     return [d.name for d in rows if d.name in direct or any(p.name in direct for p in M.parts_of(d, saved))]
 

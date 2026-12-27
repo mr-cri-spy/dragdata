@@ -672,6 +672,43 @@ def earlier_file(conn: Connection, ws: str, name: str, sha256: str) -> tuple[sa.
     return same, replaced
 
 
+def in_graph(f: Any) -> sa.ColumnElement[bool]:
+    """Whether the graph holds what a file says, also while it waits to be read again."""
+    return sa.and_(f.deleted_at.is_(None), f.status != "SUPERSEDED", sa.exists().where(T.datasets.c.file_id == f.id))
+
+
+def _was_held(f: Any) -> sa.ColumnElement[bool]:
+    return sa.exists().where(T.jobs.c.file_id == f.id, T.jobs.c.state == "HELD")
+
+
+def _waited(conn: Connection, file_id: str) -> bool:
+    """Whether a check held this file and it was never loaded, whatever became of it since."""
+    f = T.files.c
+    return conn.execute(sa.select(f.id).where(f.id == file_id, _was_held(f), ~sa.exists().where(T.datasets.c.file_id == f.id))).first() is not None
+
+
+def came_too_late(conn: Connection, ws: str, file: Any, on_its_way: bool = False) -> bool:
+    """Whether a file that was held has a newer version in the graph, or ``on_its_way``. Loading it would put older values over newer ones."""
+    f = T.files.c
+    there = sa.or_(in_graph(f), f.status.in_([*ACTIVE_STATES, "STORED"])) if on_its_way else in_graph(f)
+    return _waited(conn, file.id) and conn.execute(sa.select(f.id).where(
+        f.workspace_id == ws, f.filename == file.filename, f.deleted_at.is_(None), f.id != file.id, f.created_at > file.created_at, there).limit(1)).first() is not None
+
+
+def replaces(conn: Connection, ws: str, file: Any) -> list[str]:
+    """The versions that step back for this file, the newest last.
+
+    That was settled when its upload began. A held file can be loaded long after that, so what it replaces is settled when it
+    is loaded, and so is whether it is itself replaced by a version whose upload began before that."""
+    f = T.files.c
+    earlier = sa.select(f.id).where(f.workspace_id == ws, f.filename == file.filename, f.duplicate_of.is_(None), f.id != file.id,
+                                    f.created_at < file.created_at, in_graph(f)).order_by(f.created_at)
+    if _waited(conn, file.id):
+        return list(conn.execute(earlier).scalars())[-1:]
+    first = [file.supersedes] if file.supersedes else []
+    return first + [i for i in conn.execute(earlier.where(_was_held(f))).scalars() if i not in first]
+
+
 def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
     """Stop a file from supporting the graph: it was replaced, deleted or is being read again.
 
@@ -1015,14 +1052,20 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
     # Reprocessing replaces this file's own evidence; identities are deterministic. An older version
     # of the same file steps back first, so that only what the new one still says stays in the graph.
     withdrawn = withdraw_file(conn, ws, fid)
-    alike = None
-    if file_row.supersedes:
-        f = T.files.c
-        if conn.execute(T.files.update().where(f.id == file_row.supersedes, f.status != "SUPERSEDED").values(status="SUPERSEDED")).rowcount \
-                and len(extraction.tables) == 1 and not extraction.blocks:
-            alike = file_row.supersedes
-    if file_row.supersedes and not alike:
-        withdrawn |= withdraw_file(conn, ws, file_row.supersedes)
+    alike, f = None, T.files.c
+    # One load of a name at a time, so that two workers cannot each miss the other's.
+    conn.execute(sa.select(f.id).where(f.workspace_id == ws, f.filename == file_row.filename).order_by(f.id).with_for_update()).all()
+    if came_too_late(conn, ws, file_row):
+        raise ExtractionError("NEWER_VERSION", "A newer version of this file is in use. To go back to this one, upload it again")
+    before = replaces(conn, ws, file_row)
+    for old in before:
+        if conn.execute(T.files.update().where(f.id == old, f.status != "SUPERSEDED").values(status="SUPERSEDED")).rowcount \
+                and old == before[-1] and len(extraction.tables) == 1 and not extraction.blocks:
+            alike = old
+        else:
+            withdrawn |= withdraw_file(conn, ws, old)
+    if before and before[-1] != file_row.supersedes:
+        conn.execute(T.files.update().where(f.id == fid).values(supersedes=before[-1]))
     knowledge.file_forgotten(conn, fid)
     link_history.file_forgotten(conn, ws, fid)
     conn.execute(T.value_periods.delete().where(T.value_periods.c.file_id == fid))
@@ -1124,7 +1167,6 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
         _check_cancel(engine, job_id)
         held, broken = _checked(engine, job, file_row, extraction)
         if held:
-            emit(engine, ws, job_id, fid, "HELD", held)
             return "HELD"
 
         emit(engine, ws, job_id, fid, "PROFILING", "Profiling columns and data quality")
@@ -1196,11 +1238,14 @@ def _checked(engine: Engine, job: Any, file_row: Any, extraction: Extraction) ->
         loaded = conn.execute(sa.select(T.datasets.c.id).where(T.datasets.c.file_id == fid).limit(1)).first() is not None
         if stops and not loaded and job.kind != FC.ANYWAY:
             f = T.files.c
-            earlier = conn.execute(sa.select(f.id).where(f.id == file_row.supersedes, f.deleted_at.is_(None), f.status.in_(LOADED))).first()
+            earlier = conn.execute(sa.select(f.id).where(f.id.in_(replaces(conn, ws, file_row)), in_graph(f))).first()
             held = f"Held: {stops}. " + ("The earlier version is still in use" if earlier else "Nothing was loaded")
             conn.execute(T.jobs.update().where(T.jobs.c.id == job.id).values(
                 state="HELD", finished_at=T.now(), lease_owner=None, lease_expires_at=None))
-            conn.execute(T.files.update().where(f.id == fid).values(status="HELD", error=held))
+            conn.execute(T.files.update().where(f.id == fid).values(status="HELD", error=held, updated_at=T.now()))
+            # With the rest: once this is known the file can be queued again, and nothing may set it back to held.
+            conn.execute(T.job_events.insert().values(workspace_id=ws, job_id=job.id, file_id=fid, state="HELD", message=held[:500],
+                                                      detail={}, created_at=T.now()))
             NT.file_checked(conn, ws, file_row, held, held=True)
             return held, ""
         said = ". ".join(filter(None, [f"A check that stops was broken: {stops}" if stops else "", f"A check found something: {warns}" if warns else ""]))

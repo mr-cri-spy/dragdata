@@ -106,7 +106,7 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
   const multiplies = ["sum", "avg", "min", "max"].includes(f.aggregate);
   const bases = metrics.filter((m) => !m.over && !m.problem && (!f.groupBy || m.object_type_id === f.typeId));
   const name = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 60);
-  const open = filled.some((r) => queryOf(r)?.inputs.some((i) => i.default === null && isOpen(r.inputs?.[i.name])));
+  const open = filled.some((r) => queryOf(r)?.inputs.some((i) => (r.inputs?.[i.name]?.value ? isOpen(r.inputs[i.name]) : i.default === null)));
   const ready = !open && name.length >= 2 && f.title.length >= 3 && f.typeId && (isRule ? filled.length > 0 : f.aggregate === "count" || f.property);
   const save = () => run(() => put(`/workspaces/${ws}/measures`, {
     kind: f.kind, name, title: f.title, object_type_id: f.typeId, severity: f.severity,

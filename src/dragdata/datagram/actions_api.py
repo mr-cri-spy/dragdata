@@ -756,8 +756,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return {"results": results}
 
     # ---------------------------------------------------------------- the same for uploaded files (owners only)
-    def uploaded(ws: str, did: str, user: dict) -> tuple[str, str | None, Any]:
-        """The file that holds this table, which part of it that is, and its rows, read again from storage."""
+    def uploaded(ws: str, did: str, user: dict) -> tuple[FC.Place, Any]:
+        """Which table of which file this is, and its rows, read again from storage."""
         with change() as conn:
             require_role(conn, ws, user, "owner")
             f = FC.file_of(conn, ws, did)
@@ -775,28 +775,29 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/datasets/{did}/checks")
     def file_checks(ws: str, did: str, user: dict = Depends(current_user)) -> dict:
         """The checks for the next version of this file, and some that the rows there are now suggest."""
-        name, part, t = uploaded(ws, did, user)
+        at, t = uploaded(ws, did, user)
         with change() as conn:
-            saved = FC.set_of(conn, ws, name, part)
+            saved, astray = FC.set_of(conn, ws, at), FC.astray(conn, ws, at)
         columns, rows, _ = K.cells(t)
         kinds = K.kinds_of(columns, rows)
         return {"columns": [{"name": n, "kind": kinds[n].kind} for n in columns], "rows": len(rows), "checks": saved.checks if saved else [],
-                "suggested": K.suggest(columns, rows, kinds), "files": saved.files if saved else name, "filename": name}
+                "suggested": K.suggest(columns, rows, kinds), "files": saved.files if saved else at.filename, "filename": at.filename,
+                "astray": [{"id": r.id, "files": r.files, "part": r.part, "checks": r.checks} for r in astray]}
 
     @router.post("/workspaces/{ws}/datasets/{did}/checks/preview")
     def preview_file_checks(ws: str, did: str, body: FC.FileChecks, user: dict = Depends(current_user)) -> dict:
         """What these checks say of the rows there are now. Changes nothing."""
-        return {"results": judged(body, uploaded(ws, did, user)[2])[0]}
+        return {"results": judged(body, uploaded(ws, did, user)[1])[0]}
 
     @router.put("/workspaces/{ws}/datasets/{did}/checks")
     def save_file_checks(ws: str, did: str, body: FC.FileChecks, user: dict = Depends(current_user)) -> dict:
         """Check every later file of this name like this. What is loaded already stays."""
-        name, part, t = uploaded(ws, did, user)
+        at, t = uploaded(ws, did, user)
         results, kinds = judged(body, t)
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            files = FC.save(conn, ws, name, part, body, kinds)
-            audit(conn, ws, user, "file.checks_saved", did, {"files": files, "part": part, "checks": body.model_dump(mode="json")["checks"]})
+            files = FC.save(conn, ws, at, body, kinds)
+            audit(conn, ws, user, "file.checks_saved", did, {"files": files, "part": at.part, "checks": body.model_dump(mode="json")["checks"]})
         return {"results": results}
 
     # ---------------------------------------------------------------- tables made from other tables (owners only)

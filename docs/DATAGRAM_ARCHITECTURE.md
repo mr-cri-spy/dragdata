@@ -15,9 +15,9 @@ industry knowledge on top. The IRS tax model is the first pack.
                                       Worker thread (or `python -m dragdata.datagram.worker`)
                                         claim job with a lease (conditional UPDATE, 90 s)
                                         heartbeat ─ recover expired leases ─ max 3 attempts
-                                        EXTRACTING → PROFILING → SCHEMA_DISCOVERY → MAPPING
+                                        EXTRACTING (→ HELD, if a check stops it) → PROFILING → SCHEMA_DISCOVERY → MAPPING
                                         → ENTITY_RESOLUTION → GRAPH_UPDATING → VALIDATING
-                                        → COMPLETED | NEEDS_REVIEW | PARTIALLY_COMPLETED | HELD | FAILED
+                                        → COMPLETED | NEEDS_REVIEW | PARTIALLY_COMPLETED | FAILED
  graph, search, ask, lineage ◀──────  graphops / ai (deterministic) ◀─────────────────────── Postgres
  Pip companion ◀────────────────────  assistant: guide mode, or Claude (opt-in, server-side key)
 ```

@@ -457,7 +457,7 @@ def _say(v: Any, names: dict[str, str]) -> str:
     if isinstance(v, dict):
         if "op" in v:
             if v.get("query"):
-                given = _say(v.get("inputs"), names)
+                given = ", ".join(f"{k}: {_say(x, names)}" for k, x in (v.get("inputs") or {}).items())
                 return f"{'is' if v['op'] == 'in' else 'is not'} listed by the saved query {names.get(v['query'], 'that is gone')}" + (f" with {given}" if given else "")
             about = v.get("property") or f"links by {names.get(v.get('link_type_id') or '', 'a link')}"
             days = v.get("days_from_today")

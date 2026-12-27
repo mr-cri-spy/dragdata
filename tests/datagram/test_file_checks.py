@@ -1,7 +1,9 @@
 """Checks on uploaded files: a bad new version is held before it replaces a good one."""
 from __future__ import annotations
 
+import hashlib
 import io
+from datetime import timedelta
 
 import openpyxl
 import pytest
@@ -10,6 +12,7 @@ import sqlalchemy as sa
 from dragdata.datagram import assistant as A
 from dragdata.datagram import db as T
 from dragdata.datagram import file_checks as FC
+from dragdata.datagram import pipeline as PL
 
 from .test_sources import H, Work
 
@@ -113,6 +116,57 @@ def test_a_held_file_is_not_loaded_over_a_newer_one(w):
         assert "newer version" in w.call("POST", f"files/{b['id']}/{path}", {}, 409)["detail"]
 
 
+def _start(w, body, name="invoices.csv"):
+    """An upload that has begun, and a function that finishes it."""
+    item = w.call("POST", "uploads", {"files": [{"filename": name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}]})["items"][0]
+
+    def finish():
+        w.dg.client.put(item["upload"]["url"], content=body, headers=item["upload"]["headers"])
+        w.call("POST", f"files/{item['file_id']}/finalize", {})
+        w.dg.drain()
+        return _file(w, item["file_id"])
+    return finish
+
+
+@pytest.mark.parametrize("name, files", [("invoices.csv", None), ("invoices feb.csv", "invoices*.csv")])
+def test_a_newer_upload_that_began_before_a_held_file_was_loaded_replaces_it(w, name, files):
+    a = _put(w, GOOD)
+    _save(w, a["id"], FILLED, **({"files": files} if files else {}))
+    b = _put(w, BAD, name)
+    finish = _start(w, (HEAD + "I1,C1,12,open\n").encode(), name)  # it knows only the version before the held one
+    w.call("POST", f"files/{b['id']}/load-anyway", {})
+    w.dg.drain()
+    assert _file(w, b["id"])["status"] == "COMPLETED"
+    c = finish()
+    assert c["status"] == "COMPLETED" and c["supersedes"] == b["id"] and _file(w, b["id"])["status"] == "SUPERSEDED"
+    assert files or list(_amounts(w).values()) == [12]
+
+
+def test_a_held_file_does_not_go_over_a_newer_one_that_came_in_meanwhile(w):
+    a = _put(w, GOOD)
+    _save(w, a["id"], FILLED)
+    b = _put(w, BAD)
+    finish = _start(w, GOOD + b"I4,C2,5,open\n")
+    w.call("POST", f"files/{b['id']}/load-anyway", {})
+    with w.dg.rt.engine.begin() as conn:  # the newer one is loaded first
+        conn.execute(T.jobs.update().where(T.jobs.c.file_id == b["id"], T.jobs.c.state == "QUEUED").values(created_at=T.now() + timedelta(hours=1)))
+    c = finish()
+    assert c["status"] == "COMPLETED" and len(_amounts(w)) == 4
+    late = _file(w, b["id"])
+    assert late["status"] == "FAILED" and "A newer version of this file is in use" in late["error"]
+    assert "newer version" in w.call("POST", f"files/{b['id']}/retry", {}, 409)["detail"]
+
+
+def test_cancelling_a_second_look_does_not_forget_that_it_was_held(w):
+    a = _put(w, GOOD)
+    _save(w, a["id"], FILLED)
+    b = _put(w, BAD)
+    w.call("POST", f"files/{b['id']}/retry", {})
+    w.call("POST", f"files/{b['id']}/cancel", {})
+    _put(w, GOOD + b"I4,C2,5,open\n")
+    assert "newer version" in w.call("POST", f"files/{b['id']}/retry", {}, 409)["detail"]
+
+
 def test_a_file_in_use_that_is_read_again_only_says_what_is_broken(w):
     a = _put(w, BAD)
     _save(w, a["id"], FILLED)
@@ -131,7 +185,9 @@ def test_a_column_that_is_gone_holds_the_file(w):
 # --------------------------------------------------------------------------- which files
 @pytest.mark.parametrize("files, name, fits", [
     ("invoices.csv", "Invoices.csv", True), ("invoices.csv", "invoices2.csv", False), ("invoices*.csv", "invoices jan.csv", True),
-    ("invoices*.csv", "old invoices.csv", False), ("in.oices.csv", "invoices.csv", False), ("*", "x", True)])
+    ("invoices*.csv", "old invoices.csv", False), ("in.oices.csv", "invoices.csv", False), ("*", "x", True),
+    ("a*b*c", "a-b-b-c", True), ("a*b*c", "a-c-b", False), ("ab*bc", "abc", False), ("a**.csv", "a.csv", True), ("a" + "*" * 200 + ".csv", "a" * 200 + ".txt", False),
+    ("*a" * 100, "a" * 199 + "b", False)])
 def test_only_a_star_is_special(files, name, fits):
     assert FC.covers(files, name) is fits
 
@@ -156,23 +212,69 @@ def test_names_that_do_not_fit_or_say_nothing_are_refused(w):
     _save(w, a["id"], {"kind": "filled", "column": "nope"}, status=422)
 
 
+def book(**sheets):
+    wb, out = openpyxl.Workbook(), io.BytesIO()
+    wb.remove(wb.active)
+    for name, body in sheets.items():
+        ws = wb.create_sheet(name)
+        for line in body.decode().strip().split("\n"):
+            ws.append([v or None for v in line.split(",")])
+    wb.save(out)
+    return out.getvalue()
+
+
+people = b"customer_id,name\nC1,Asha\nC2,Ravi\n"
+
+
 def test_each_sheet_has_its_own_checks(w):
-    def book(**sheets):
-        wb, out = openpyxl.Workbook(), io.BytesIO()
-        wb.remove(wb.active)
-        for name, body in sheets.items():
-            ws = wb.create_sheet(name)
-            for line in body.decode().strip().split("\n"):
-                ws.append([v or None for v in line.split(",")])
-        wb.save(out)
-        return out.getvalue()
-    people = b"customer_id,name\nC1,Asha\nC2,Ravi\n"
     a = _put(w, book(Invoices=GOOD, Customers=people), "books.xlsx")
     _save(w, a["id"], FILLED, part="Invoices")
     assert w.call("GET", f"datasets/{_table(w, a['id'], 'Customers')}/checks")["checks"] == []
     assert _put(w, book(Invoices=BAD, Customers=people), "books.xlsx")["status"] == "HELD"
     assert "The file has no table 'Invoices'" in _put(w, book(Bills=GOOD, Customers=people), "books.xlsx")["error"]
     assert _put(w, book(Invoices=GOOD, Customers=people + b"C3,Mira\n"), "books.xlsx")["status"] == "COMPLETED"
+
+
+def test_a_sheet_that_is_added_does_not_take_over_the_checks(w):
+    a = _put(w, book(Invoices=GOOD), "books.xlsx")
+    _save(w, a["id"], FILLED)
+    assert "1 row without customer_id" in _put(w, book(Invoices=BAD, Customers=people), "books.xlsx")["error"]  # one sheet has these columns
+    more = GOOD + b"I5,C1,1,open\nI6,C1,1,open\n"
+    b = _put(w, book(Invoices=BAD, Archive=more), "books.xlsx")
+    assert b["status"] == "HELD" and "several tables" in b["error"]
+    w.call("POST", f"files/{b['id']}/load-anyway", {})
+    w.dg.drain()
+    got = w.call("GET", f"datasets/{_table(w, b['id'], 'Invoices')}/checks")
+    assert got["checks"] == [] and [(x["part"], len(x["checks"])) for x in got["astray"]] == [(None, 1)]
+    _save(w, b["id"], FILLED, part="Invoices", drop=[got["astray"][0]["id"]])
+    assert w.dg.count(T.file_checks) == 1
+    assert _put(w, book(Invoices=GOOD, Archive=BAD), "books.xlsx")["status"] == "COMPLETED"
+
+
+def test_the_checks_of_a_sheet_that_is_gone_can_be_removed(w):
+    a = _put(w, book(Invoices=GOOD, Customers=people), "books.xlsx")
+    _save(w, a["id"], FILLED, part="Invoices")
+    b = _put(w, book(Customers=people), "books.xlsx")
+    assert b["status"] == "HELD"
+    w.call("POST", f"files/{b['id']}/load-anyway", {})
+    w.dg.drain()
+    assert w.dg.count(T.file_checks) == 1  # loading it once is not a reason to drop them
+    (lost,) = w.call("GET", f"datasets/{_table(w, b['id'])}/checks")["astray"]
+    assert lost["part"] == "Invoices"
+    _save(w, b["id"], drop=[lost["id"]])
+    assert w.dg.count(T.file_checks) == 0
+    assert _put(w, book(Customers=people + b"C3,Mira\n"), "books.xlsx")["status"] == "COMPLETED"
+
+
+def test_the_checks_of_a_sheet_stay_its_own_when_it_is_the_only_one_left(w):
+    a = _put(w, book(Invoices=GOOD, Customers=people), "books.xlsx")
+    _save(w, a["id"], FILLED, part="Invoices")
+    b = _put(w, book(Invoices=GOOD + b"I4,C2,5,open\n"), "books.xlsx")
+    got = w.call("GET", f"datasets/{_table(w, b['id'])}/checks")
+    assert len(got["checks"]) == 1 and got["astray"] == [] and w.call("GET", f"datasets/{_table(w, b['id'])}")["dataset"]["checks"]["count"] == 1
+    _save(w, b["id"], FILLED, POSITIVE)
+    assert w.dg.count(T.file_checks) == 1
+    assert _put(w, book(Invoices=BAD, Customers=people), "books.xlsx")["status"] == "HELD"
 
 
 def test_what_a_source_pulls_keeps_the_checks_of_the_source(w):
@@ -228,6 +330,35 @@ def test_checks_go_with_the_last_file_they_are_for(w):
     assert w.dg.count(T.file_checks) == 1
     w.call("DELETE", f"files/{b['id']}")
     assert w.dg.count(T.file_checks) == 0
+
+
+def test_checks_stay_while_their_file_is_read_again(w):
+    a, b = _put(w, GOOD), _put(w, people, "customers.csv")
+    _save(w, a["id"], FILLED)
+    w.call("POST", f"files/{a['id']}/reprocess", {})
+    w.call("DELETE", f"files/{b['id']}")
+    assert w.dg.count(T.file_checks) == 1
+    w.call("POST", f"files/{a['id']}/cancel", {})
+    c = _put(w, people + b"C9,Dev\n", "customers.csv")
+    w.call("DELETE", f"files/{c['id']}")
+    assert w.dg.count(T.file_checks) == 1
+
+
+def test_long_names_have_notes_of_their_own(w):
+    names = ["a" * 196 + end for end in ("-one.csv", "-two.csv")]
+    _save(w, _put(w, GOOD, "a.csv")["id"], FILLED, files="a*.csv")
+    for n in [*names, names[0]]:
+        _put(w, BAD, n)
+    assert sorted(x["count"] for x in _notes(w)) == [1, 2]
+
+
+def test_a_held_file_that_is_queued_again_is_not_set_back(w, monkeypatch):
+    a = _put(w, GOOD)
+    _save(w, a["id"], FILLED)
+    said = []
+    monkeypatch.setattr(PL, "emit", lambda *args, _emit=PL.emit, **kw: (said.append(args[4]), _emit(*args, **kw)))
+    b = _put(w, BAD)
+    assert "HELD" not in said and [e["state"] for e in w.call("GET", f"files/{b['id']}")["events"]][-1] == "HELD"
 
 
 def test_a_held_file_is_not_counted_as_being_processed(w):

@@ -48,7 +48,7 @@ class Condition(_Strict):
     """``property <op> value``, a comparison on how many links of one type the object has, or whether a saved query lists it."""
     property: PropName | None = None
     link_type_id: str | None = Field(default=None, max_length=40)
-    query: str | None = Field(default=None, max_length=40)  # the id of a saved query that lists objects by their ``_id``
+    query: str | None = Field(default=None, min_length=1, max_length=40)  # the id of a saved query that lists objects by their ``_id``
     inputs: dict[str, Scalar] = Field(default_factory=dict, max_length=10)  # values for it, instead of its own first ones
     op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty"]
     value: Scalar | list[Scalar] | None = None

@@ -7,6 +7,7 @@ Nothing is sent by email. That needs a mail service, and a webhook can already t
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -112,10 +113,16 @@ def pulled(conn: Connection, ws: str, source_id: str, name: str, status: str, me
          message + (". The earlier data is still in use." if status == "held" else ""), None, None, source_id)
 
 
+def _file_key(filename: str) -> str:
+    """One subject for each name. A long one is told from others like it by its hash."""
+    key = FILES + filename
+    return key if len(key) <= 200 else FILES + hashlib.sha256(filename.encode()).hexdigest()
+
+
 def file_checked(conn: Connection, ws: str, file: Any, message: str, held: bool) -> None:
     """Tell the owners, and the person who uploaded it, what the checks say of a file."""
     to = {uid for uid, (_, role) in _members(conn, ws).items() if role == "owner" or uid == file.uploaded_by and role == "editor"}
-    _add(conn, ws, to, f"{FILES}{file.filename}"[:200], f"{file.filename} was held" if held else f"{file.filename}: a check found something",
+    _add(conn, ws, to, _file_key(file.filename), f"{file.filename} was held" if held else f"{file.filename}: a check found something",
          f"{message}.", None, None)
 
 

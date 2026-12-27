@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from .measures import Condition
 
 SECONDS = 5.0  # each, to read and to run: a page can show many rules
-LOOKED_AT = 500  # answers that are compared with the ids there are
+AT_ONCE = 500  # answers that are compared with the ids there are, in one go
 
 
 def _found(conn: Connection, ws: str, c: Condition, view: View) -> tuple[dict, dict]:
@@ -55,9 +55,9 @@ def ids(conn: Connection, ws: str, c: Condition) -> set[str]:
         raise ActionError(f"The saved query {s['name']} has to give one column, the _id of each object")
     out = {r[0] for r in found["rows"] if r[0] is not None}
     # A list of names would match nothing, and "not on the list" would then match everything.
-    some = [v for v in sorted(out, key=str)[:LOOKED_AT] if isinstance(v, str)]
-    o = T.objects.c
-    if conn.execute(sa.select(sa.func.count()).where(o.workspace_id == ws, o.id.in_(some))).scalar_one() < min(len(out), LOOKED_AT):
+    named, o = sorted(v for v in out if isinstance(v, str)), T.objects.c
+    if sum(conn.execute(sa.select(sa.func.count()).where(o.workspace_id == ws, o.id.in_(named[i:i + AT_ONCE]))).scalar_one()
+           for i in range(0, len(named), AT_ONCE)) < len(out):
         raise ActionError(f"The saved query {s['name']} has to list objects by their _id, such as SELECT _id FROM a table, and it gives something else")
     return out
 

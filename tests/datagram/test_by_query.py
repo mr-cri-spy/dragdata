@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import pytest
 
+from dragdata.datagram.impact import _touched_measures
+from dragdata.datagram.proposals import _say
+
 from .test_saved_sql import _list, _rename, _save
 from .test_sql import w  # noqa: F401
 
@@ -150,3 +153,37 @@ def test_a_rule_with_a_query_asks_for_an_action(w, q):  # noqa: F811
     paid = next(o["id"] for o in w.get("objects?size=50")["items"] if o["key"].upper() == "I3")
     w.call("POST", f"objects/{paid}/properties", {"property": "paid", "value": 70})
     assert w.call("POST", f"reviews/{tasks[0]['id']}/resolve", {"decision": "approve"}, 409)
+
+
+def test_every_answer_has_to_be_an_id(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("dragdata.datagram.by_query.AT_ONCE", 2)
+    mixed = _save(w, "Mixed", "SELECT _id FROM Customer UNION ALL SELECT 'zzz'")["id"]
+    assert "by their _id" in _rule(w, mixed, 422)["detail"]
+    _rule(w, _save(w, "All", "SELECT _id FROM Customer UNION ALL SELECT _id FROM Invoice")["id"])
+    assert len(_names(_now(w))) == 3
+
+
+def test_a_query_without_an_id_is_refused(w):  # noqa: F811
+    for op in ("in", "is_empty"):
+        _rule(w, "", 422, op=op)
+    w.call("GET", "measures")
+
+
+def test_links_that_a_condition_reads_are_told(w, q):  # noqa: F811
+    _rule(w, q)
+    inv = next(t["id"] for t in w.call("GET", "ontology")["object_types"] if t["name"] == "Invoice")
+    used = next(u for u in w.call("GET", f"ontology/types/{inv}/usage")["used_by"] if u["name"] == "mostly_open")
+    assert any("joins over" in r["how"] for r in used["reads"])
+
+
+def test_a_preview_knows_what_a_query_reads(w):  # noqa: F811
+    _rule(w, _save(w, "If any", "SELECT _id FROM Customer WHERE EXISTS (SELECT 1 FROM Invoice)")["id"])
+    inv = next(t["id"] for t in w.call("GET", "ontology")["object_types"] if t["name"] == "Invoice")
+    with w.dg.rt.engine.connect() as conn:
+        assert "mostly_open" in _touched_measures(conn, w.ws, {inv})
+
+
+def test_every_input_is_said_by_its_name():
+    names = {"sq": "Mostly one"}
+    said = [_say({"query": "sq", "op": "in", "inputs": {"op": "Goa", "object_type_id": "x", "limit": n}}, names) for n in (10, 20)]
+    assert said[0] == "is listed by the saved query Mostly one with op: Goa, object_type_id: x, limit: 10" and said[1] != said[0]

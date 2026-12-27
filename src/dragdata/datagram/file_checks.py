@@ -11,18 +11,17 @@ The checks themselves, and how they are judged, are those of ``source_checks``. 
 """
 from __future__ import annotations
 
-import re
-from typing import Annotated, Any
+from typing import Annotated, Any, NamedTuple
 
 import sqlalchemy as sa
-from pydantic import StringConstraints
+from pydantic import Field, StringConstraints
 from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import source_checks as K
 from .config import Settings
 from .extract import Extraction, Table, extract
-from .pipeline import LOADED
+from .pipeline import LOADED, in_graph
 from .storage import ObjectStore
 
 F = T.file_checks
@@ -32,6 +31,7 @@ ANYWAY = "ingest_anyway"  # the kind of a job that loads a file although a check
 
 class FileChecks(K.Checks):
     files: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)] | None = None  # null: the file's own name
+    drop: list[Annotated[str, StringConstraints(max_length=40)]] = Field(default_factory=list, max_length=MAX_SETS)  # sets that went astray, to remove
 
 
 class NotForFile(ValueError):
@@ -40,7 +40,18 @@ class NotForFile(ValueError):
 
 def covers(files: str, filename: str) -> bool:
     """Only * is special. Capitals do not matter."""
-    return re.fullmatch(".*".join(re.escape(p) for p in files.casefold().split("*")), filename.casefold(), re.DOTALL) is not None
+    (first, *middle), name = files.casefold().split("*"), filename.casefold()
+    if not middle:
+        return first == name
+    last = middle.pop()
+    if len(name) < len(first) + len(last) or not (name.startswith(first) and name.endswith(last)):
+        return False
+    at, end = len(first), len(name) - len(last)
+    for piece in middle:  # the first place it fits is as good as any, so there is no going back
+        if (found := name.find(piece, at, end)) < 0:
+            return False
+        at = found + len(piece)
+    return True
 
 
 def pulled(conn: Connection, ws: str, filename: str) -> bool:
@@ -57,19 +68,32 @@ def sets_for(conn: Connection, ws: str, filename: str) -> list[Any]:
     return sorted(found, key=lambda r: ("*" in r.files, -len(r.files), r.files, r.part or ""))
 
 
-def part_of(tables: list[Table], t: Table) -> str | None:
-    """How a table is found again in the next version: by its sheet, or as the only one, whatever the sheet is called."""
-    return (t.part or t.name) if len(tables) > 1 else None
+class Place(NamedTuple):
+    """A table of a file, and how it is found again in the next version: by its sheet, or as the only one, whatever that is called."""
+    filename: str
+    name: str
+    others: frozenset[str] = frozenset()
+
+    @property
+    def part(self) -> str | None:
+        return self.name if self.others else None
 
 
-def set_of(conn: Connection, ws: str, filename: str, part: str | None) -> Any:
-    return next((r for r in sets_for(conn, ws, filename) if r.part == part), None)
+def set_of(conn: Connection, ws: str, at: Place) -> Any:
+    return next((r for r in sets_for(conn, ws, at.filename) if r.part == at.name or r.part == at.part), None)
+
+
+def astray(conn: Connection, ws: str, at: Place) -> list[Any]:
+    """The sets for this file whose sheet is not in it any more, or that do not say which of its sheets they are for."""
+    return [r for r in sets_for(conn, ws, at.filename) if r.part not in {at.part, at.name, *at.others}]
 
 
 def _table(saved: Any, tables: list[Table]) -> Table | None:
-    if saved.part is None:
-        return max(tables, key=lambda t: len(t.rows), default=None)
-    return next((t for t in tables if (t.part or t.name) == saved.part), None)
+    if saved.part is not None:
+        return next((t for t in tables if (t.part or t.name) == saved.part), None)
+    # It was the only one. Among several it is the one that has all of its columns, if that says which.
+    fit = tables if len(tables) == 1 else [t for t in tables if saved.kinds.keys() <= set(t.columns)]
+    return fit[0] if len(fit) == 1 else None
 
 
 def _file(conn: Connection, ws: str, dataset_id: str) -> Any:
@@ -91,20 +115,20 @@ def file_of(conn: Connection, ws: str, dataset_id: str) -> Any:
     return found
 
 
-def read(store: ObjectStore, settings: Settings, f: Any) -> tuple[str, str | None, Table]:
+def read(store: ObjectStore, settings: Settings, f: Any) -> tuple[Place, Table]:
     tables = extract(f.format, store.read(f.storage_key, settings.max_file_bytes), f.filename, settings.max_rows_per_file).tables
     t = next((t for t in tables if (t.part or t.name) == f.source_part), None)
     if t is None:
         raise NotForFile("This table is no longer found in its file. Reprocess the file first")
-    return f.filename, part_of(tables, t), t
+    return Place(f.filename, f.source_part, frozenset(x.part or x.name for x in tables if x is not t)), t
 
 
 def brief_of(conn: Connection, ws: str, dataset_id: str) -> dict | None:
     """The checks for this table in short, as next to a source."""
     f, d = _file(conn, ws, dataset_id), T.datasets.c
-    tables = conn.execute(sa.select(sa.func.count()).select_from(T.datasets).where(d.kind == "table", d.file_id == sa.select(d.file_id).where(
-        d.id == dataset_id).scalar_subquery())).scalar_one() if f else 0
-    c = set_of(conn, ws, f.filename, f.source_part if tables > 1 else None) if f else None
+    others = conn.execute(sa.select(d.source_part).where(d.kind == "table", d.id != dataset_id, d.file_id == sa.select(d.file_id).where(
+        d.id == dataset_id).scalar_subquery())).scalars() if f else ()
+    c = set_of(conn, ws, Place(f.filename, f.source_part, frozenset(others))) if f else None
     return {"count": len(c.checks), "broken": sum(not r["ok"] for r in c.results or []), "checked_at": c.checked_at} if c else None
 
 
@@ -114,7 +138,8 @@ def judge(conn: Connection, ws: str, filename: str, extraction: Extraction) -> l
     for saved in sets_for(conn, ws, filename):
         t = _table(saved, extraction.tables)
         if t is None:
-            why = f"The file has no table {saved.part!r}" if saved.part else "The file holds no table"
+            why = f"The file has no table {saved.part!r}" if saved.part else "The file has several tables now, and it is not clear which one the checks are for" \
+                if extraction.tables else "The file holds no table"
             results = [{"ok": False, "then": c["then"], "message": why, "broken": 0, "rows": []} for c in saved.checks]
         else:
             results = K.of_pull(saved, t)
@@ -147,14 +172,17 @@ def remember(conn: Connection, judged: list[tuple[Any, list[dict]]]) -> None:
         conn.execute(F.update().where(F.c.id == saved.id, F.c.version == saved.version).values(results=results, checked_at=T.now()))
 
 
-def save(conn: Connection, ws: str, filename: str, part: str | None, body: FileChecks, kinds: dict) -> str:
+def save(conn: Connection, ws: str, at: Place, body: FileChecks, kinds: dict) -> str:
     """Change the set that is for this table now, or make one. Without checks it is removed. Returns the names it is for."""
-    files = body.files or filename
+    if gone := [r.id for r in astray(conn, ws, at) if r.id in body.drop]:
+        conn.execute(F.delete().where(F.c.id.in_(gone)))
+    filename, files = at.filename, body.files or at.filename
     if not covers(files, filename):
         raise NotForFile(f"{files} does not fit the name of this file, {filename}")
     if not files.replace("*", "").strip(" ."):
         raise NotForFile("Name the files more closely than that")
-    now = set_of(conn, ws, filename, part)
+    now = set_of(conn, ws, at)
+    part = now.part if now else at.part
     same = conn.execute(sa.select(F.c.id).where(F.c.workspace_id == ws, sa.func.lower(F.c.files) == files.lower(),
                                                 F.c.part.is_(None) if part is None else F.c.part == part)).scalar()
     if same and (now is None or same != now.id):
@@ -177,7 +205,7 @@ def save(conn: Connection, ws: str, filename: str, part: str | None, body: FileC
 def forget_unused(conn: Connection, ws: str) -> None:
     """Drop the checks that no file in use shows any more, because nobody could change them."""
     f = T.files.c
-    names = conn.execute(sa.select(f.filename).where(f.workspace_id == ws, f.deleted_at.is_(None), f.status.in_(LOADED)).distinct()).scalars().all()
+    names = conn.execute(sa.select(f.filename).where(f.workspace_id == ws, in_graph(f)).distinct()).scalars().all()
     for r in conn.execute(sa.select(F.c.id, F.c.files).where(F.c.workspace_id == ws)).all():
         if not any(covers(r.files, n) for n in names):
             conn.execute(F.delete().where(F.c.id == r.id))

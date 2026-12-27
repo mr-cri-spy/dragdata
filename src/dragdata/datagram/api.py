@@ -39,7 +39,7 @@ from .extract import FORMATS, ExtractionError, detect_format
 from .flow import flow
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
-from .pipeline import ACTIVE_STATES, LOADED, TERMINAL, earlier_file, emit, jsonable, recompute_objects, remove_file
+from .pipeline import ACTIVE_STATES, TERMINAL, came_too_late, earlier_file, emit, jsonable, recompute_objects, remove_file
 from .row_limits import Rows
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
@@ -917,16 +917,10 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(409, f"Cannot {doing} a file that is {f.status}")
             if not f.sha256:
                 raise HTTPException(409, "The upload never completed; upload the file again")
-            values = {}
-            if f.status == "HELD":  # it was not loaded then, and what it replaces may be another version by now
-                x = T.files.c
-                if conn.execute(sa.select(x.id).where(x.workspace_id == ws, x.filename == f.filename, x.deleted_at.is_(None), x.id != fid,
-                                                      x.created_at > f.created_at, x.status.in_([*LOADED, *ACTIVE_STATES, "STORED"])).limit(1)).first():
-                    raise HTTPException(409, "A newer version of this file was uploaded since. To go back to this one, upload it again")
-                replaced = earlier_file(conn, ws, f.filename, f.sha256)[1]
-                values = {"supersedes": replaced.id} if replaced else {}
+            if came_too_late(conn, ws, f, on_its_way=True):
+                raise HTTPException(409, "A newer version of this file was uploaded since. To go back to this one, upload it again")
             jid = _queue(conn, ws, fid, kind)
-            conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED", error=None, **values))
+            conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED", error=None))
             conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED",
                                                       created_at=T.now(), message=f"{f.filename}: queued ({doing})",
                                                       detail={}))
