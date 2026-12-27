@@ -119,8 +119,9 @@ def owes(customer: Customer) -> number:
 ```
 
 An action uses it as a [value that is looked up](DATAGRAM_ACTIONS.md#values-from-a-function), to refuse the action or to
-write it. People and agents can [ask it](#asking-a-function) too. A formula, a metric and a table cannot call it. It has
-the limits and no examples, as above.
+write it. People and agents can [ask it](#asking-a-function) too. One that gives a list of records can say which ones a
+[metric or rule](DATAGRAM_METRICS_AND_RULES.md#objects-that-a-function-lists) is about. A formula and a table cannot call it.
+It has the limits and no examples, as above.
 
 ## Asking a function
 
@@ -218,8 +219,8 @@ that the formula hands it and nothing else (one that works on records asks DataG
 
 ## What it cannot do
 
-Read records for a formula, a metric or a rule: a formula hands it values, and for the others there are
-[saved queries](DATAGRAM_SQL.md). Call a web service, use a library, or merge records. Foundry's functions can do these. Changes to
+Read records for a formula, which hands it values instead, or give a metric its number: it can only list the objects that the
+metric is about. Call a web service, use a library, or merge records. Foundry's functions can do these. Changes to
 a function do not go through a [draft](DATAGRAM_DRAFTS.md).
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

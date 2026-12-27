@@ -16,9 +16,11 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
+from . import by_function as BF
 from . import by_query
 from . import conditions as C
 from . import db as T
+from . import graphops as G
 from . import measures as M
 from .interfaces import Target
 from .pipeline import jsonable
@@ -102,6 +104,8 @@ def _reads(conn: Connection, ws: str, d: M.MeasureDefinition, about: Target) -> 
     pairs = {(tid, p if m is None else m.get(p)) for tid, m in about.maps.items() for p in names}
     pairs |= {x for c in d.conditions if c.property for x in about.linked_behind(c.property)}
     pairs |= {x for c in d.conditions if c.query for x in by_query.behind(conn, ws, c)}
+    if in_code := {c.function for c in d.conditions if c.function}:
+        pairs |= {(tid, p) for tid in G._type_map(conn, ws) for p in BF.touches(conn, ws, in_code, tid)}
     return sorted([tid, p] for tid, p in pairs if p)
 
 

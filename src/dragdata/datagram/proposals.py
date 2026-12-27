@@ -488,9 +488,10 @@ def _say(v: Any, names: dict[str, str]) -> str:
         return ("; " if any(isinstance(x, dict) for x in v) else ", ").join(_say(x, names) for x in v)
     if isinstance(v, dict):
         if "op" in v:
-            if v.get("query"):
+            if v.get("query") or v.get("function"):
                 given = ", ".join(f"{k}: {_say(x, names)}" for k, x in (v.get("inputs") or {}).items())
-                return f"{'is' if v['op'] == 'in' else 'is not'} listed by the saved query {names.get(v['query'], 'that is gone')}" + (f" with {given}" if given else "")
+                lister = f"function {v['function']}" if v.get("function") else f"saved query {names.get(v['query'], 'that is gone')}"
+                return f"{'is' if v['op'] == 'in' else 'is not'} listed by the {lister}" + (f" with {given}" if given else "")
             about = v.get("property") or f"links by {names.get(v.get('link_type_id') or '', 'a link')}"
             days = v.get("days_from_today")
             value = f"{abs(days)} days {'ago' if days < 0 else 'from today'}" if days is not None else _say(v.get("value"), names)

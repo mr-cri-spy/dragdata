@@ -271,6 +271,9 @@ def _uses(conn: Connection, ws: str) -> list[tuple[str, set[str]]]:
     d = T.dashboards.c
     out += [(f"{r.name} (dashboard)", {t.get("function") for t in r.definition["tiles"]}) for r in conn.execute(
         sa.select(d.name, d.definition).where(d.workspace_id == ws).order_by(d.name))]
+    m = T.measures.c
+    out += [(r.title, {k.get("function") for k in r.definition.get("conditions", ())}) for r in conn.execute(
+        sa.select(m.title, m.definition).where(m.workspace_id == ws).order_by(m.title))]
     for r in _current(conn, ws):
         try:
             out.append((f"{r.name} (function)", {called for called, _, _ in P.parsed(r.code).calls}))

@@ -45,8 +45,8 @@ class Step(_Strict):
     def _about_a_link(self) -> Step:
         if (self.details or self.back) and not (self.link or "").startswith("dl_"):
             raise ValueError("only a link with details has records in between")
-        if any(c.query for c in (*self.conditions, *self.details)):
-            raise ValueError("a saved query can filter a metric or a rule, not an Explore page")
+        if any(c.by_list() for c in (*self.conditions, *self.details)):
+            raise ValueError("a saved query or a function can filter a metric or a rule, not an Explore page")
         return self
 
     @model_serializer(mode="wrap")

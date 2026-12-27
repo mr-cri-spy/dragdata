@@ -44,6 +44,10 @@ MAX_ASKED = 400  # questions to the database in one run
 CODE = "code:"  # what the plan is called among the values that were worked out
 
 
+class Hidden(CodeError):
+    """The function reads a property that the reader may not see."""
+
+
 class World:
     """What one run of a function sees and wants to change. Nothing is written here."""
 
@@ -78,7 +82,7 @@ class World:
             near = next((n for n in have if n.replace("_", "").casefold() == name.replace("_", "").casefold()), None)
             raise CodeError(f"{t['name']} has no property {name}" + (f". It has {near}" if near else ""))
         if self.view.hides(type_id, p["name"]):
-            raise CodeError(f"{p['name']} of {t['name']} is hidden from {self.whose}, so a function cannot use it")
+            raise Hidden(f"{p['name']} of {t['name']} is hidden from {self.whose}, so a function cannot use it")
         return p
 
     def property_of_any(self, name: str) -> None:

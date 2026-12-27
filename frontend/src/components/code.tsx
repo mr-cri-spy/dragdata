@@ -5,6 +5,7 @@ import { Check, MessageCircleQuestion, Pencil, Plus, Trash2, X } from "lucide-re
 import { del, post, put } from "../api";
 import { num, show, stamp } from "../format";
 import { PickObject } from "./actions";
+import type { Kind } from "./savedsql";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 
 type Value = string | number | boolean | null;
@@ -61,6 +62,11 @@ export interface Answer { gives: string; today: string | null; value: Given; rec
 const givesText = (gives: string) => (gives.startsWith("list of ") ? `${gives.slice(0, 8)}${gives.endsWith(" record") ? `${gives.slice(8)}s` : gives.slice(8)}` : gives);
 /** Those that anyone can ask. One that says what to change belongs to an action. */
 export const canAsk = (f: CodeFunction) => !f.problem && !!f.gives && f.gives !== "changes";
+
+const KIND: Record<string, Kind> = { text: "text", number: "number", date: "date", "yes or no": "yesno" };
+/** One value that is filled in by hand: not a record, and not a list. */
+export const isPlain = (i: Input) => i.kind in KIND;
+export const plainInputs = (f?: CodeFunction) => (f?.inputs ?? []).filter(isPlain).map((i) => ({ name: i.name, type: KIND[i.kind], default: null, blank: i.blank }));
 
 const Records = ({ ws, items }: { ws: string; items: Seen[] }) => <table className="data"><tbody>{items.map((r) => (
   <tr key={r.id}><td><Link to={`/w/${ws}/objects/${r.id}`} target="_blank">{r.title}</Link></td><td><TypeChip name={r.type} /></td></tr>))}</tbody></table>;

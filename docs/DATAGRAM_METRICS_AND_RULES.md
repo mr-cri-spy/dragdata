@@ -57,6 +57,24 @@ close to an object set function in Foundry, with SQL for the function.
 
 **Before going back to an older DataGram,** delete metrics and rules that use a saved query. It cannot read them.
 
+## Objects that a function lists
+
+Some lists need several steps, such as "the fewest customers who together owe half of everything". An owner writes a
+[function in code](DATAGRAM_CODE_FUNCTIONS.md) that gives a list of records, and a metric or rule takes it as a condition:
+`{"function": "few", "op": "in", "inputs": {"share": 0.5}}`. `not_in` takes the objects that it does not list.
+
+- It has to give a list of the type that the metric or rule is about, as in `-> list[Customer]`. For an interface, one of its
+  types is enough.
+- Its inputs are values that are filled in once. There is no chosen record to give it.
+- It is read as a viewer who holds no security label, answers only for today, and is not for a limited member or an Explore
+  page, all as with a saved query above.
+- It can read up to 2,000 records and list up to 1,000, and it runs each time the number is shown. When it needs more, or cannot
+  work the list out, the metric or rule says so instead of showing a number.
+- While a metric or rule uses it, it cannot be deleted, and its inputs and what it gives stay of the same kind. An owner can
+  still change what it does.
+
+**Before going back to an older DataGram,** delete metrics and rules that use a function. It cannot read them.
+
 ## Multiplying on each object
 
 "Value of stock" adds up `quantity` with `"times": "unitPrice"`: each object's quantity is multiplied by its

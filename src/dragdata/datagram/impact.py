@@ -150,6 +150,8 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs += [(c.property, "a condition") for c in d.conditions if c.property]
         got = reads(d.object_type_id, pairs or [(None, "counts these objects")])
         got += _asked({c.query for c in d.conditions if c.query})
+        if type_id in types:
+            got += [{"property": p, "how": "a function in code works with it"} for p in BF.touches(conn, ws, {c.function for c in d.conditions if c.function}, type_id)]
         if d.object_type_id not in names and _counts(shapes, d) & links.keys():
             got += [{"property": None, "how": "a condition on links"}]
         return got
@@ -416,7 +418,7 @@ def _links(conn: Connection, ws: str) -> set[str]:
 
 
 def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str]:
-    """Metrics and rules that read one of these types, directly, through an interface, a link, a saved query or another metric."""
+    """Metrics and rules that read one of these types, directly, through an interface, a link, a saved query or another metric, and all that a function lists objects for."""
     interfaces = I.list_interfaces(conn, ws)
     shapes = {i["id"]: {x["object_type_id"] for x in i["implementations"]} for i in interfaces}
     links = {k for k, lt in G._link_type_map(conn, ws).items() if type_ids & {lt["source_type_id"], lt["target_type_id"]}}
@@ -431,6 +433,7 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
         asked = {q["id"] for q in SQ.uses(conn, ws) if any(
             about in links or shapes.get(about, {about}) & type_ids or reaching.get((about, p), set()) & type_ids for about, p in q["reads"])}
         direct |= {d.name for d in rows if any(c.query in asked for c in d.conditions)}
+    direct |= {d.name for d in rows if any(c.function for c in d.conditions)}  # its code does not tell every type that it follows links to
     saved = {d.name: d for d in rows}
     return [d.name for d in rows if d.name in direct or any(p.name in direct for p in M.parts_of(d, saved))]
 

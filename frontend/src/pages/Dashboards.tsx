@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { ArrowLeft, ArrowRight, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { del, get, post, put } from "../api";
 import { RunAction, type ActionType } from "../components/actions";
-import { Answered, canAsk, type Answer as Said, type CodeFunction } from "../components/code";
+import { Answered, canAsk, isPlain, plainInputs, type Answer as Said, type CodeFunction } from "../components/code";
 import type { Interface } from "../components/interfaces";
 import { InputFields, isOpen, typed, type Inputs, type Kind as AsKind, type SavedQuery, type Scalar as Value } from "../components/savedsql";
 import { PageHead } from "../components/Shell";
@@ -127,11 +127,8 @@ async function application(ws: string, type: Choices["types"][number], from: Cho
   ] };
 }
 
-const KIND: Record<string, AsKind> = { text: "text", number: "number", date: "date", "yes or no": "yesno" };
-/** The inputs that are filled in by hand: all but the records. */
-const plainInputs = (f?: CodeFunction) => (f?.inputs ?? []).filter((i) => i.kind in KIND).map((i) => ({ name: i.name, type: KIND[i.kind], default: null, blank: i.blank }));
 /** A tile has one chosen record and no lists to fill in, so a function that needs more cannot stand on it. */
-const onTile = (f: CodeFunction) => canAsk(f) && f.inputs.every((i) => i.kind in KIND || i.object_type_id || i.blank) && f.inputs.filter((i) => i.object_type_id && !i.blank).length < 2;
+const onTile = (f: CodeFunction) => canAsk(f) && f.inputs.every((i) => isPlain(i) || i.object_type_id || i.blank) && f.inputs.filter((i) => i.object_type_id && !i.blank).length < 2;
 
 function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: string[]; from: Choices; onKeep: (t: Tile) => void; onClose: () => void }) {
   const [t, setT] = useState(tile);
