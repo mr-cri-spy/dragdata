@@ -9,9 +9,9 @@ checks and history.
 | Part | Meaning |
 |---|---|
 | Object type | The kind of object the action changes, or an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party` to cover several |
-| Parameters | The inputs: text, number, date, yes/no, choice, or another object |
+| Parameters | The inputs: text, number, date, yes/no, choice, or another object. Each can [start with a value, be asked for only when it matters, or offer only some records](#a-form-that-adapts) |
 | Lookups | Up to three values found when the action runs: what a [saved query](#values-that-a-saved-query-works-out) works out, or a property of a [chosen record](#values-from-a-chosen-record) |
-| Checks | Conditions on a property, an input or a lookup, each with the message to show when it fails |
+| Checks | Conditions on a property, an input, a lookup or [who asks](#checks-with-alternatives), each with the message to show when it fails |
 | Edits | Set a property (from an input, a lookup, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, [create a record](#creating-a-record), or [remove a link or delete the record](#removing-a-link-or-deleting-a-record) |
 | Starts from | A record that is there, or [nothing](#creating-a-record-on-its-own) when the action creates one on its own |
 | Notes | Who is [told in the app](#telling-people) once it is applied, and what |
@@ -32,6 +32,37 @@ or retire one, and each save makes a new version.
 - All edits in a run succeed together or not at all.
 - Undo reverses the edits, newest first. It refuses if someone has changed the same value since.
 - Pass an `idempotency_key` when submitting to make a retry safe.
+
+## A form that adapts
+
+An owner sets this for each input under **More…** when defining the action.
+
+- **Starts with.** What the input holds when the form opens: a value, a property of the record, today's date, or the
+  email address of who asks. The person can change it. It only helps to fill in the form: a request through the API that
+  leaves the input out is not given it, because nobody saw it.
+- **Ask for it only if.** A condition on an input above it, on a property of the record, or on who asks. While it does
+  not hold, the input is not shown, is not required, and is refused when it is sent all the same. Through the API up to
+  five conditions can be given, and all of them must hold.
+- **Only those where.** For an input that takes a record of one type: which ones can be chosen, such as open invoices, or
+  those of at least the amount filled in above. The form lists the ones that fit, 20 at a time, and reads at most
+  20,000 records to find them. Through the API up to five conditions can be given.
+
+These are rules, not only help on the page. They hold when the request is made and again when it is approved, for people,
+agents and other programs. If the record changed in between and another input is needed by then, the approval says which
+one. A property that is hidden from some members cannot decide which records can be chosen, as the list would tell its
+value. When it is hidden later, the action is refused.
+
+An action whose form depends on the record itself runs on one record at a time, and a rule cannot ask for it.
+
+## Checks with alternatives
+
+A check passes when its condition holds, or one of up to five alternatives: "the discount is at most 10, **or** the role
+of who asks is owner". A condition can compare with a value, with another input ("the end is after the start") or with a
+property of the record. Next to a blank there is nothing to compare with, so it does not hold.
+
+A condition on who asks reads their email address or their role in the workspace, as it is at that moment. On
+approval it is still about who asked, not who approves. An agent or a rule is not a person, so no such condition holds
+for it, "is not" neither.
 
 ## Values that a saved query works out
 
@@ -276,6 +307,8 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `GET /action-types/{name}/linked?object_id=&given=` | viewer | The linked records it would change now. `given` names each optional input that is filled in |
 | `POST /action-types/{name}/worked-out` | viewer | What its lookups find for `{object_id, parameters}`, and why it would be refused, if so. Changes nothing |
 | `POST /action-types/{name}/fits` | viewer | For the same body, the records it would [change and not create](#creating-or-changing-whichever-fits), or why it would be refused. Changes nothing |
+| `POST /action-types/{name}/form` | viewer | For the same body, which inputs are `asked` for, and what each has at the `start`. Without an `object_id`, what depends on the record is blank. Changes nothing |
+| `POST /action-types/{name}/choices` | viewer | The records that can be chosen for one input: the same body with `parameter` and a search text `q`. `more` says that there may be others. Changes nothing |
 | `POST /objects/{id}/delete` | editor | Delete a record. The answer holds the `run_id` to undo |
 | `POST /links/{id}/remove` | editor | Remove a link, in the same way |
 | `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out, fits}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup. `fits` is optional as well: for each record to create, the id of the one that was shown as there already, or `null`. An action that starts from nothing takes no `object_id` |
@@ -310,6 +343,19 @@ With a saved query, the definition also holds:
 "lookups": [{"name": "owes", "label": "Owes in total", "query": "sq_...", "type": "number",
              "inputs": [{"name": "customer", "special": "object_id"}, {"name": "more", "parameter": "amount"}]}],
 "checks": [{"lookup": "owes", "op": "lte", "value": 400000, "message": "That is over the credit limit"}]
+```
+
+With a form that adapts, and a check with an alternative:
+
+```json
+"parameters": [
+  {"name": "city", "start": {"property": "city"}},
+  {"name": "why", "type": "choice", "choices": ["asked", "other"], "start": {"value": "asked"}},
+  {"name": "reason", "asked_if": [{"parameter": "why", "op": "eq", "value": "other"}]},
+  {"name": "invoice", "type": "object", "object_type_id": "ot_...", "only": [{"property": "status", "op": "eq", "value": "open"}]}
+],
+"checks": [{"parameter": "city", "op": "ne", "with_property": "city", "message": "Only an owner can confirm the same city",
+            "either": [{"person": "role", "op": "eq", "value": "owner"}]}]
 ```
 
 Check operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `is_set`, `is_empty`. Values
@@ -348,6 +394,8 @@ A change to a linked record also carries its own `object`, with the id, type, ke
 ## Limits today
 
 - An action changes one object, its links and the records one or two links away, or fills in properties on, or deletes, up to 200 objects at once. It can create records linked to that object, or one record on its own, or change the one that has the number already. It cannot merge objects.
+- An input holds one value: no lists and no attached files. Inputs cannot be grouped into sections, and a condition cannot match a pattern in a text.
+- An action cannot run code. What it works out comes from a saved query.
 - Notes go to members only, in the app. An email says that something waits, not what, and needs a mail server. There are no phone messages.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this

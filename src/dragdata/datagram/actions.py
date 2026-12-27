@@ -19,20 +19,26 @@ from contextlib import nullcontext
 from collections.abc import Collection, Sequence
 from datetime import date
 from types import SimpleNamespace
-from decimal import Context, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import sqlalchemy as sa
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 from sqlalchemy.engine import Connection
 
+from . import conditions as C
 from . import db as T
 from . import graphops as G
 from . import knowledge, link_history, link_limits
 from . import valid_time as V
 from . import notices as NT
 from . import webhooks as W
-from .auth import ROLES
+from .auth import ROLES, membership
+from .conditions import WIDE as WIDE  # other modules take this from here
+from .conditions import Check, Comparison, Condition, Fit, Name, PropName, Scalar, Start, compare
+from .conditions import Strict as _Strict
+from .conditions import number as _number
+from .conditions import plain as _plain
+from .conditions import rounded as _rounded  # noqa: F401 (and this)
 from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects, retire, revive
 from .renames import FIXED
 from .visibility import EVERYTHING, View, current_names
@@ -294,14 +300,7 @@ def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: d
 # --------------------------------------------------------------------------- action types
 MANY_KEY = "many:"  # how the idempotency key of a run starts that is one of several, see ``many``
 MAX_LINKED = 200  # linked records one edit may change, so a person can still review the list
-Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,59}$")]
-PropName = Annotated[str, Field(min_length=1, max_length=120)]
 _NEW_PROPERTY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")
-Scalar = str | bool | int | float
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class Parameter(_Strict):
@@ -311,24 +310,18 @@ class Parameter(_Strict):
     required: bool = True
     choices: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(default_factory=list, max_length=50)
     object_type_id: str | None = Field(default=None, max_length=40)
+    start: Start | None = None  # what the form opens with. A request without the input is not given it
+    asked_if: list[Condition] = Field(default_factory=list, max_length=5)  # all must hold, or the input is not asked for
+    only: list[Fit] = Field(default_factory=list, max_length=5)  # which records can be chosen: those that meet all
 
     @model_validator(mode="after")
     def _choices(self) -> Parameter:
         if (self.type == "choice") != bool(self.choices):
             raise ValueError("choices are required for a choice parameter, and only allowed there")
-        return self
-
-
-class _Comparison(_Strict):
-    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty"]
-    value: Scalar | list[Scalar] | None = None
-
-    @model_validator(mode="after")
-    def _right_side(self) -> _Comparison:
-        if self.op in ("in", "not_in") and not isinstance(self.value, list):
-            raise ValueError(f"{self.op} needs a list of values")
-        if self.op in ("eq", "ne", "gt", "gte", "lt", "lte") and (self.value is None or isinstance(self.value, list)):
-            raise ValueError(f"{self.op} needs one value")
+        if self.only and not self.object_type_id:
+            raise ValueError("only an input for an object of one type can say which records fit")
+        if self.start and self.type == "object":
+            raise ValueError("an input for an object cannot start with a value")
         return self
 
 
@@ -369,21 +362,7 @@ class Lookup(_Strict):
         return self
 
 
-class Check(_Comparison):
-    """Passes when ``<property, parameter or lookup> <op> <value>`` holds; otherwise ``message`` is shown."""
-    property: PropName | None = None
-    parameter: Name | None = None
-    lookup: Name | None = None
-    message: str = Field(min_length=3, max_length=300)
-
-    @model_validator(mode="after")
-    def _one_subject(self) -> Check:
-        if sum(x is not None for x in (self.property, self.parameter, self.lookup)) != 1:
-            raise ValueError("a check reads exactly one property, one parameter or one lookup")
-        return self
-
-
-class Only(_Comparison):
+class Only(Comparison):
     property: PropName
 
 
@@ -513,14 +492,15 @@ class ActionDefinition(_Strict):
         params = {p.name: p for p in self.parameters}
         if len(params) != len(self.parameters):
             raise ValueError("parameter names must be unique")
-        for c in self.checks:
-            if c.parameter and c.parameter not in params:
-                raise ValueError(f"check reads unknown parameter {c.parameter!r}")
+        for c in (x for k in self.checks for x in (k, *k.either)):
+            if unknown := {c.parameter, c.with_parameter} - params.keys() - {None}:
+                raise ValueError(f"check reads unknown parameter {min(filter(None, unknown))!r}")
+        self._form()
         uses = [v for e in self.edits if not isinstance(e, DeleteEdit) for v in (e.values if isinstance(e, CreateEdit) else [e])]
         found = {k.name for k in self.lookups}
         if len(found) != len(self.lookups) or found & params.keys():
             raise ValueError("each lookup needs a name of its own")
-        wanted = {c.lookup for c in self.checks} | self.set_from_lookups()
+        wanted = {x.lookup for c in self.checks for x in (c, *c.either)} | self.set_from_lookups()
         wanted |= {s for n in self.notify for s in NT.SLOT.findall(n.message)} & found
         if slots := NT.unknown_slots(self):
             raise ValueError(f"a message names {{{min(slots)}}}, which is not an input of this action")
@@ -555,13 +535,28 @@ class ActionDefinition(_Strict):
             self._from_nothing(ops)
         return self
 
+    def _form(self) -> None:
+        """An input can only depend on the ones before it, so there is always an order in which to ask."""
+        before: set[str] = set()
+        for p in self.parameters:
+            for c in (*p.asked_if, *p.only):
+                if isinstance(c, Condition) and c.lookup:
+                    raise ValueError("what is looked up comes after the inputs, so it cannot decide which ones are asked")
+                if late := {getattr(c, "parameter", None), c.with_parameter} - before - {None}:
+                    raise ValueError(f"{p.name!r} can only depend on an input above it, and {min(filter(None, late))!r} is not")
+            if p.start and p.start.value is not None:
+                clean(p, p.start.value)
+            if p.start and p.start.special and p.type != "text" and (p.start.special, p.type) != ("today", "date"):
+                raise ValueError(f"{p.name!r} cannot start with that")
+            before.add(p.name)
+
     def _from_nothing(self, ops: list[str]) -> None:
         made = [e for e in self.edits if isinstance(e, CreateEdit)]
         if len(made) != 1 or set(ops) - {"create_object", "add_link"}:
             raise ValueError("an action that starts from nothing creates one record, and can link it to others")
         if made[0].object_type_id != self.object_type_id or made[0].link_type_id or made[0].link_name:
             raise ValueError("the record it creates has the object_type_id of the action, and no link of its own")
-        if any(c.property for c in self.checks) or any(k.query for k in self.lookups):
+        if C.reads(self.model_dump(exclude_none=True)) or any(k.query for k in self.lookups):
             raise ValueError("an action that starts from nothing has no object to check or to ask a saved query about")
 
     def set_from_lookups(self) -> set[str]:
@@ -591,11 +586,25 @@ def _stored(d: ActionDefinition) -> dict:
                 del k[name]
     if out["starts_from"] == "object":
         del out["starts_from"]
-    for e in (*out["checks"], *out["edits"], *(v for e in out["edits"] for v in e.get("values", ()))):
+    for p in out["parameters"]:
+        for name in ("start", "asked_if", "only"):
+            if not p[name]:
+                del p[name]
+            else:
+                p[name] = _bare(p[name])
+    out["checks"] = [_bare(c, ("property", "parameter", "value")) for c in out["checks"]]
+    for e in (*out["edits"], *(v for e in out["edits"] for v in e.get("values", ()))):
         for name in ("then", "lookup", "if_exists"):
             if e.get(name, 0) is None:
                 del e[name]
     return out
+
+
+def _bare(part: Any, keep: tuple[str, ...] = ()) -> Any:
+    """Without what is blank, but for the names in ``keep``, which a check has always held."""
+    if isinstance(part, list):
+        return [_bare(x) for x in part]
+    return {k: _bare(v) if k == "either" else v for k, v in part.items() if k in keep or v not in (None, [])}
 
 
 _KINDS = {"number": "decimal", "date": "date", "boolean": "boolean"}
@@ -620,12 +629,13 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
         if p.object_type_id and _types_of(conn, ws, p.object_type_id) is None:
             raise ActionError(f"Parameter {p.name!r} names an unknown object type")
     known = {p["name"] for p in about.properties}
-    for c in d.checks:
-        if c.property and c.property not in known:
-            raise ActionError(f"A check reads {c.property!r}, which is not a property of {about.name}")
+    if missing := next(((p, how) for p, how in C.reads(d.model_dump(exclude_none=True)) if p not in known), None):
+        raise ActionError(f"It reads {missing[0]!r} ({missing[1]}), which is not a property of {about.name}")
+    from . import forms  # it builds on this module
+    forms.check(conn, ws, d)
     sets = set() if about.is_interface else {e.property for e in d.edits if isinstance(e, SetEdit)}  # these may be new
-    if missing := {n.property for n in d.notify if n.property} - known - sets:
-        raise ActionError(f"It tells the person in {min(missing)!r}, which is not a property of {about.name}")
+    if strange := {n.property for n in d.notify if n.property} - known - sets:
+        raise ActionError(f"It tells the person in {min(strange)!r}, which is not a property of {about.name}")
     if d.lookups:
         from . import lookups  # it builds on this module
         lookups.check(conn, ws, d, about)
@@ -733,7 +743,8 @@ def _own(conn: Connection, ws: str, d: ActionDefinition, about: Target, t: dict)
     """``d`` under the property names of one type, or why that type cannot use it."""
     names = about.maps[t["id"]] or {}
     inputs = [i for k in d.lookups for i in k.inputs]
-    wanted = [x.property for x in (*d.checks, *d.edits, *inputs) if isinstance(x, Check | SetEdit | LookupInput) and x.property]
+    wanted = [p for p, _ in C.reads(d.model_dump(exclude_none=True))]
+    wanted += [x.property for x in (*d.edits, *inputs) if isinstance(x, SetEdit | LookupInput) and x.property]
     wanted += [n.property for n in d.notify if n.property]
     if missing := next((p for p in wanted if p not in names), None):
         return f"{t['name']} does not say which property is its {missing}"
@@ -784,7 +795,8 @@ def _own(conn: Connection, ws: str, d: ActionDefinition, about: Target, t: dict)
         "lookups": [k.model_copy(update={"inputs": [i.model_copy(update={"property": names[i.property]}) if i.property else i
                                                     for i in k.inputs]}) for k in d.lookups],
         "notify": [n.model_copy(update={"property": names[n.property]}) if n.property else n for n in d.notify],
-        "checks": [c.model_copy(update={"property": names[c.property]}) if c.property else c for c in d.checks]})
+        "parameters": [Parameter.model_validate(C.renamed_input(p.model_dump(exclude_none=True), names)) for p in d.parameters],
+        "checks": [Check.model_validate(C.renamed(c.model_dump(exclude_none=True), names)) for c in d.checks]})
 
 
 def _on_type(conn: Connection, ws: str, about: Target, t: dict, e: LinkedEdit) -> LinkedEdit:
@@ -851,8 +863,10 @@ def _shown_edits(d: ActionDefinition) -> list[dict]:
 def _reads(d: ActionDefinition) -> list[list[str]]:
     """Every [type, property] that ``d``, written for one type, reads or sets. A run keeps this list, so later
     versions of the action cannot change who may see the run."""
-    pairs = {(d.object_type_id, x.property) for x in (*d.checks, *d.edits, *(i for k in d.lookups for i in k.inputs))
-             if isinstance(x, Check | SetEdit | LookupInput) and x.property}
+    pairs = {(d.object_type_id, x.property) for x in (*d.edits, *(i for k in d.lookups for i in k.inputs))
+             if isinstance(x, SetEdit | LookupInput) and x.property}
+    said = d.model_dump(exclude_none=True)
+    pairs |= {(d.object_type_id, p) for p, _ in C.reads(said)} | {(t, p) for t, p in C.reads_chosen(said) if not t.startswith("if_")}
     pairs |= {(d.object_type_id, n.property) for n in d.notify if n.property}
     for e in d.edits:
         if isinstance(e, LinkedEdit):
@@ -921,6 +935,7 @@ def _also_changes(definitions: list[dict], types: dict[str, dict], links: dict[s
 def parameter_schema(d: dict) -> dict:
     """The definition's parameters as JSON Schema, for agents and generated forms."""
     kinds = {"number": {"type": "number"}, "boolean": {"type": "boolean"}, "date": {"type": "string", "format": "date"}}
+    labels = {p["name"]: p["label"] for p in d["parameters"]}
     props = {}
     if several := d.get("starts_from") == "nothing" and d["object_type_id"].startswith("if_"):
         props[TYPE] = {"type": "string", "enum": d["applies_to_names"], "description": "Which type of record to create"}
@@ -931,8 +946,13 @@ def parameter_schema(d: dict) -> dict:
         spec["description"] = p["label"] or p["name"].replace("_", " ")
         if p["type"] == "object":
             spec["description"] += " (an object ID)"
+        if p.get("only"):
+            spec["description"] += ". Only a record where " + " and ".join(C.in_words(c, labels) for c in p["only"])
+        if p.get("asked_if"):
+            spec["description"] += (". Give it" + (", and it is required," if p["required"] else "") + " only if "
+                                    + " and ".join(C.in_words(c, labels) for c in p["asked_if"]))
         props[p["name"]] = spec
-    return {"type": "object", "properties": props, "required": [*([TYPE] if several else []), *(p["name"] for p in d["parameters"] if p["required"])],
+    return {"type": "object", "properties": props, "required": [*([TYPE] if several else []), *(p["name"] for p in d["parameters"] if p["required"] and not p.get("asked_if"))],
             "additionalProperties": False}
 
 
@@ -961,91 +981,69 @@ def _new_record(conn: Connection, ws: str, d: ActionDefinition, given: dict) -> 
     return SimpleNamespace(id=None, object_type_id=t["id"], title=f"new {t['name']}", properties={}), given, said
 
 
-def _clean_parameters(conn: Connection, ws: str, d: ActionDefinition, given: dict) -> dict:
+def clean(p: Parameter, v: Any) -> Any:
+    """One value for ``p`` that is not blank, as it is stored. Whether an object is there is not asked."""
+    label = p.label or p.name
+    if p.type == "boolean":
+        if not isinstance(v, bool):
+            raise ActionError(f"{label} must be true or false")
+        return v
+    if p.type == "number":
+        number = None if isinstance(v, bool) else _number(v)
+        if number is None:
+            raise ActionError(f"{label} must be a number")
+        return _plain(number)
+    if not isinstance(v, str) or len(v) > 2000:
+        raise ActionError(f"{label} must be text of at most 2,000 characters")
+    if p.type == "date":
+        try:
+            return date.fromisoformat(v).isoformat()
+        except ValueError as exc:
+            raise ActionError(f"{label} must be a date such as 2026-12-31") from exc
+    if p.type == "choice" and v not in p.choices:
+        raise ActionError(f"{label} must be one of: {', '.join(p.choices)}")
+    return v
+
+
+def _clean_parameters(conn: Connection, ws: str, d: ActionDefinition, given: dict, obj: Any, who: dict) -> dict:
+    """The inputs as they are stored. ``obj`` is None where the form is the same for every object, see ``conditions.varies``."""
     unknown = set(given) - {p.name for p in d.parameters}
     if unknown:
         raise ActionError(f"Unknown inputs: {', '.join(sorted(map(str, unknown)))}")
+    props = (obj.properties or {}) if obj else {}
     out: dict[str, Any] = {}
     for p in d.parameters:
         v = given.get(p.name)
         label = p.label or p.name
+        if not all(c.holds(props, out, who) for c in p.asked_if):
+            if v not in (None, ""):  # it depends on what changed since, or on an input that was mistyped, so say it
+                raise ActionError(f"{label} is not asked for in this case, so leave it out", 409)
+            continue
         if v is None or v == "":
             if p.required:
                 raise ActionError(f"{label} is required")
             continue
-        if p.type == "boolean":
-            if not isinstance(v, bool):
-                raise ActionError(f"{label} must be true or false")
-        elif p.type == "number":
-            number = None if isinstance(v, bool) else _number(v)
-            if number is None:
-                raise ActionError(f"{label} must be a number")
-            v = _plain(number)
-        elif not isinstance(v, str) or len(v) > 2000:
-            raise ActionError(f"{label} must be text of at most 2,000 characters")
-        elif p.type == "date":
-            try:
-                v = date.fromisoformat(v).isoformat()
-            except ValueError as exc:
-                raise ActionError(f"{label} must be a date such as 2026-12-31") from exc
-        elif p.type == "choice" and v not in p.choices:
-            raise ActionError(f"{label} must be one of: {', '.join(p.choices)}")
-        elif p.type == "object":
+        v = clean(p, v)
+        if p.type == "object":
             other = _object(conn, ws, v)
             if p.object_type_id and other.object_type_id not in (_types_of(conn, ws, p.object_type_id) or ()):
                 raise ActionError(f"{label} is the wrong type of object")
+            if p.only:
+                from . import forms  # it builds on this module
+                forms.refuse_unfit(conn, ws, p, other, props, out)
         out[p.name] = v
     return out
 
 
-def _number(v: Any) -> Decimal | None:
-    if isinstance(v, bool) or v is None:
-        return None
-    try:
-        n = Decimal(str(v).replace(",", "").strip())
-    except InvalidOperation:
-        return None
-    return n if n.is_finite() and abs(n.adjusted()) < 30 else None
+def who_asks(conn: Connection, ws: str, email: str, user_id: str | None) -> dict:
+    """What a condition can know about the person who asks. Nothing for an agent or a rule."""
+    return {"email": email, "role": membership(conn, ws, {"id": user_id})} if user_id else {}
 
 
-def _plain(n: Decimal) -> int | float | str:
-    """As JSON stores imported numbers; text only when a float would lose digits."""
-    if n == n.to_integral_value():
-        return int(n)
-    return float(n) if Decimal(repr(float(n))) == n else format(n, "f")
-
-
-WIDE = Context(prec=100)  # digits enough for every number that ``_number`` takes; the usual 28 are not
-
-
-def _rounded(n: Decimal, to: str) -> Decimal:
-    return n.quantize(Decimal(to), context=WIDE)
-
-
-_ISO = re.compile(r"\d{4}-\d{2}-\d{2}")
-
-
-def compare(left: Any, op: str, right: Any) -> bool:
-    """Compare as numbers when both sides are numbers, else as text (ISO dates sort correctly)."""
-    if op in ("is_set", "is_empty"):
-        return (left not in (None, "")) == (op == "is_set")
-    if op in ("in", "not_in"):
-        return any(compare(left, "eq", x) for x in right) == (op == "in")
-    if left in (None, ""):
-        return op == "ne"
-    a, b = _number(left), _number(right)
-    if a is None or b is None:
-        if op in ("gt", "gte", "lt", "lte") and not (_ISO.match(str(left)) and _ISO.match(str(right))):
-            return False  # "abc" > 5 has no answer, so the check does not pass
-        a, b = str(left).casefold(), str(right).casefold()  # type: ignore[assignment]
-    return {"eq": a == b, "ne": a != b, "gt": a > b, "gte": a >= b, "lt": a < b, "lte": a <= b}[op]
-
-
-def _run_checks(d: ActionDefinition, obj, given: dict) -> None:
+def _run_checks(d: ActionDefinition, obj, given: dict, who: dict) -> None:
     """``given`` holds the inputs and what the lookups found."""
     for c in d.checks:
-        left = (obj.properties or {}).get(c.property) if c.property else given.get(c.parameter or c.lookup or "")
-        if not compare(left, c.op, c.value):
+        if not c.passes(obj.properties or {}, given, who):
             raise ActionError(c.message, 409)
 
 
@@ -1131,7 +1129,7 @@ def linked_records(conn: Connection, ws: str, name: str, object_id: str, view: V
                    given: Collection[str] = ()) -> list[dict]:
     """The linked records that running the action on this object would change, for the person about to run it.
 
-    ``given`` names the optional inputs they filled in."""
+    ``given`` names the inputs they filled in that are optional, or not always asked for."""
     row = conn.execute(sa.select(T.action_types.c.definition).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name, T.action_types.c.status == "active")).first()
     if row is None:
@@ -1142,14 +1140,14 @@ def linked_records(conn: Connection, ws: str, name: str, object_id: str, view: V
         raise ActionError("This action uses a property that is hidden from you", 403)
     types = G._type_map(conn, ws)
     edits = [e for e in d.edits if isinstance(e, LinkedEdit)]
-    inputs = {p.name for p in d.parameters if p.required} | set(given)
+    inputs = {p.name for p in d.parameters if p.required and not p.asked_if} | set(given)
     return [{"property": e.property, "type": types[e.object_type_id or ""]["name"],
              "records": [{"id": r.id, "title": r.title} for r in rows]}
             for e, rows in zip(edits, _linked(conn, ws, d, obj.id, inputs, lock=False), strict=True)]
 
 
 def about_to_run(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict,
-                 view: View) -> tuple[ActionDefinition, Any, dict]:
+                 view: View, who: dict) -> tuple[ActionDefinition, Any, dict]:
     """The definition, object and inputs of an action that a person has open and may run. Changes nothing."""
     a = T.action_types.c
     row = conn.execute(sa.select(a.definition).where(a.workspace_id == ws, a.name == name, a.status == "active")).first()
@@ -1164,7 +1162,7 @@ def about_to_run(conn: Connection, ws: str, name: str, object_id: str | None, pa
     d = _for_object(conn, ws, d, obj.object_type_id)
     if not view.allows_run(obj.object_type_id, {}, d.model_dump(mode="json")):
         raise ActionError("This action uses a property that is hidden from you", 403)
-    params = _clean_parameters(conn, ws, d, parameters)
+    params = _clean_parameters(conn, ws, d, parameters, obj, who)
     return d, obj, params
 
 
@@ -1288,7 +1286,8 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
         creation.lock_types(conn, d)
     if not view.allows_run(obj.object_type_id, {}, d.model_dump(mode="json")):
         raise ActionError("This action uses a property that is hidden from you", 403)
-    params = _clean_parameters(conn, ws, d, parameters)
+    who = who_asks(conn, ws, submitted_by, user["id"] if user else None)
+    params = _clean_parameters(conn, ws, d, parameters, obj, who)
     asked = jsonable({**params, **said})
     same = [T.action_runs.c.workspace_id == ws]
     if idempotency_key:
@@ -1312,7 +1311,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
             if idempotency_key:
                 raise ActionError("This idempotency key was already used for a different request", 409)
     given, written, reads = _lookups(conn, ws, d, obj, params, worked_out)
-    _run_checks(d, obj, given)
+    _run_checks(d, obj, given, who)
     linked = _linked(conn, ws, d, obj.id, params)
     if expected is not None and _ids(linked) != expected:
         raise ActionError("The linked records are not the ones you were shown. Check the new list and send it again", 409)
@@ -1393,9 +1392,10 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
                           "Reject it and submit it again", 409)
     d = own
     creation.lock_types(conn, d)
-    params = _clean_parameters(conn, ws, d, given)
+    who = who_asks(conn, ws, run["submitted_by"], run["submitted_by_id"])
+    params = _clean_parameters(conn, ws, d, given, obj, who)
     given, _, reads = _lookups(conn, ws, d, obj, params, task["payload"].get("worked_out", {}))
-    _run_checks(d, obj, given)
+    _run_checks(d, obj, given, who)
     linked = _linked(conn, ws, d, obj.id, params)
     if _ids(linked) != task["payload"].get("linked", []):
         raise ActionError("The linked records are not the same ones as when this was submitted. "

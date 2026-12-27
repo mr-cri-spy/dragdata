@@ -17,6 +17,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
 from . import by_query
+from . import conditions as C
 from . import db as T
 from . import measures as M
 from .interfaces import Target
@@ -65,7 +66,9 @@ def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, param
         raise AX.ActionError(f"The rule is about {about.name}, and the action changes another type of object")
     if not all(view.allows_run(tid, {}, own[tid].model_dump(mode="json")) for tid in both):
         raise AX.ActionError(UNSEEN, 403)
-    return d, action, AX._clean_parameters(conn, ws, ad, parameters), both, about
+    if C.varies(action.definition):
+        raise AX.ActionError("What this action asks for depends on the object, so a person or an agent has to ask for it")
+    return d, action, AX._clean_parameters(conn, ws, ad, parameters, None, {}), both, about
 
 
 def _matching(conn: Connection, ws: str, d: M.MeasureDefinition, about: Target, type_ids: set[str]) -> dict[str, int]:

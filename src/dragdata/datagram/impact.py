@@ -19,6 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
+from . import conditions
 from . import dashboards as DB
 from . import db as T
 from . import explorations as X
@@ -182,13 +183,14 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         ad = act.definition
         pairs = [(e["property"], "changes it") for e in ad["edits"] if e["op"] == "set_property"]
         pairs += [(None, "deletes one") for e in ad["edits"] if e["op"] == "delete_object"]
-        pairs += [(c["property"], "a check") for c in ad["checks"] if c.get("property")]
+        pairs += conditions.reads(ad)
         pairs += [(n["property"], "tells the person it names") for n in ad.get("notify", ()) if n.get("property")]
         pairs += [(i["property"], "looks something up with it") for k in ad.get("lookups", ()) for i in k["inputs"] if i.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
         got += _asked({k.get("query") for k in ad.get("lookups", ())})
         inputs = {p["name"]: p.get("object_type_id") for p in ad["parameters"]}
         got += [r for k in ad.get("lookups", ()) if k.get("chosen") for r in reads(inputs[k["chosen"]], [(k["property"], "reads it from a chosen record")])]
+        got += [r for about, p in conditions.reads_chosen(ad) for r in reads(about, [(p, "limits what can be chosen")])]
         if any(p.get("object_type_id") in names for p in ad["parameters"]):
             got.append({"property": None, "how": "asks for one as an input"})
         edits = ad["edits"]

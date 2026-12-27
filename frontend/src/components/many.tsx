@@ -2,6 +2,7 @@ import { useState } from "react";
 import { post } from "../api";
 import { show } from "../format";
 import { human, ValueInput, type ActionType } from "./actions";
+import { useForm, varies } from "./forms";
 import { Field, Modal, useAction, useToast } from "./ui";
 
 export const MAX_MANY = 200;
@@ -9,7 +10,7 @@ interface Plan { total: number; deletes: boolean; sets: { property: string; valu
 
 /** An action that only fills in properties or deletes can run on many objects; the others need a look at each one. */
 export const runsOnMany = (a: ActionType, typeId: string, role: string) => !a.problem && a.applies_to.includes(typeId) && (a.required_role === "editor" || role === "owner")
-  && !a.lookups?.length && a.edits.every((e) => e.op === "set_property" || e.op === "delete_object") && !a.parameters.some((p) => p.type === "object");
+  && !a.lookups?.length && !varies(a) && a.edits.every((e) => e.op === "set_property" || e.op === "delete_object") && !a.parameters.some((p) => p.type === "object");
 
 /** Fill in, see what would change on each object, then run. What runs is exactly what was shown. */
 export function RunOnMany({ ws, action, explored, onDone, onClose }: { ws: string; action: ActionType; explored: unknown; onDone: () => void; onClose: () => void }) {
@@ -20,9 +21,10 @@ export function RunOnMany({ ws, action, explored, onDone, onClose }: { ws: strin
   const { run, busy } = useAction();
   const toast = useToast();
   const base = `/workspaces/${ws}/explore/actions/${action.name}`;
-  const missing = action.parameters.some((p) => p.required && values[p.name] === undefined);
-  const look = () => run(() => post<Plan>(`${base}/plan`, { explored, parameters: values, note })).then((p) => { if (p) setPlan(p); });
-  const go = () => run(() => post<{ objects: number; waiting: boolean }>(`${base}/runs`, { explored, parameters: values, note, shown: plan?.shown, together })).then((r) => {
+  const form = useForm(ws, action, undefined, values);
+  const missing = !form.ready || form.missing.length > 0;
+  const look = () => run(() => post<Plan>(`${base}/plan`, { explored, parameters: form.sent, note })).then((p) => { if (p) setPlan(p); });
+  const go = () => run(() => post<{ objects: number; waiting: boolean }>(`${base}/runs`, { explored, parameters: form.sent, note, shown: plan?.shown, together })).then((r) => {
     if (!r) { setPlan(null); return; }
     toast(r.waiting ? `Sent ${r.objects} for approval, as one request.` : `${plan?.deletes ? "Deleted" : "Changed"} ${r.objects}. You can undo them together under Recent changes on the Ontology page, or on any of the objects.`);
     onDone(); onClose();
@@ -36,7 +38,8 @@ export function RunOnMany({ ws, action, explored, onDone, onClose }: { ws: strin
     </>}>
       {!plan ? <>
         {action.description && <p className="small muted">{action.description}</p>}
-        {action.parameters.map((p) => <Field key={p.name} label={(p.label || human(p.name)) + (p.required ? "" : " (optional)")}><ValueInput p={p} value={values[p.name]} set={(v) => setValues({ ...values, [p.name]: v === "" ? undefined : v })} /></Field>)}
+        {form.error && <p className="small" style={{ color: "var(--bad)" }}>{form.error}</p>}
+        {form.asked.map((p) => <Field key={p.name} label={(p.label || human(p.name)) + (p.required ? "" : " (optional)")}><ValueInput p={p} value={form.sent[p.name]} set={(v) => setValues({ ...values, [p.name]: v === "" ? undefined : v })} /></Field>)}
         <Field label="Note for the record (optional)"><input className="input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         <p className="small muted">Nothing changes yet. First you see the list.</p>
       </> : <div className="stack" data-testid="many-plan">

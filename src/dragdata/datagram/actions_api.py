@@ -22,6 +22,7 @@ from . import drafts as DR
 from . import explorations as KE
 from . import explore as E
 from . import file_checks as FC
+from . import forms as FO
 from . import formulas as FX
 from . import interfaces as I
 from . import lookups as LU
@@ -58,6 +59,11 @@ class RunBody(BaseModel):
 class LookBeforeBody(BaseModel):
     object_id: str | None = Field(default=None, max_length=40)  # none for an action that starts from nothing
     parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
+
+
+class ChoicesBody(LookBeforeBody):
+    parameter: str = Field(max_length=60)
+    q: str = Field(default="", max_length=200)
 
 
 class ReadBody(BaseModel):
@@ -136,6 +142,9 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         """What is there now, or as the person's draft would have it."""
         return DR.reading(rt.engine, ws, user, draft) if draft else change()
 
+    def asks(conn: sa.Connection, ws: str, user: dict) -> dict:
+        return AX.who_asks(conn, ws, user["email"], user["id"])
+
     def audit(conn, ws: str, user: dict, action: str, target: str, detail: dict) -> None:
         conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=user["id"], action=action, target=target,
                                                     detail=jsonable(detail), created_at=T.now()))
@@ -191,14 +200,28 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         """What the saved queries of the action find for these inputs, and why it would be refused, if so. Changes nothing."""
         with change() as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
-            return jsonable(LU.shown(conn, ws, name, body.object_id, body.parameters, view))
+            return jsonable(LU.shown(conn, ws, name, body.object_id, body.parameters, view, asks(conn, ws, user)))
 
     @router.post("/workspaces/{ws}/action-types/{name}/fits")
     def fits(ws: str, name: str, body: LookBeforeBody, user: dict = Depends(current_user)) -> dict:
         """Which records the action would change because they are there already, and not create. Changes nothing."""
         with change() as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
-            return jsonable(CR.shown(conn, ws, name, body.object_id, body.parameters, view))
+            return jsonable(CR.shown(conn, ws, name, body.object_id, body.parameters, view, asks(conn, ws, user)))
+
+    @router.post("/workspaces/{ws}/action-types/{name}/form")
+    def form(ws: str, name: str, body: LookBeforeBody, user: dict = Depends(current_user)) -> dict:
+        """Which inputs to ask this person for, with these filled in so far, and what each starts with. Changes nothing."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            return jsonable(FO.shown(conn, ws, name, body.object_id, body.parameters, view, asks(conn, ws, user)))
+
+    @router.post("/workspaces/{ws}/action-types/{name}/choices")
+    def choices(ws: str, name: str, body: ChoicesBody, user: dict = Depends(current_user)) -> dict:
+        """The records that can be chosen for one input. Changes nothing."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            return jsonable(FO.choices(conn, ws, name, body.object_id, body.parameters, body.parameter, body.q, view, asks(conn, ws, user)))
 
     @router.get("/workspaces/{ws}/action-runs")
     def runs(ws: str, object_id: str | None = Query(default=None, max_length=40),

@@ -17,8 +17,8 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
+from . import conditions, row_limits
 from . import db as T
-from . import row_limits
 from .visibility import current_names
 from .visibility import renamed as rename_limit
 
@@ -213,11 +213,13 @@ def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str, me
         d = dict(r.definition)
         own = d["object_type_id"] == type_id
         if own:
-            d["checks"] = [fix(c, "property") for c in d["checks"]]
+            d["checks"] = [conditions.renamed(c, {old: new}) for c in d["checks"]]
             if "notify" in d:
                 d["notify"] = [fix(n, "property") for n in d["notify"]]
             if "lookups" in d:
                 d["lookups"] = [{**k, "inputs": [fix(i, "property") for i in k["inputs"]]} for k in d["lookups"]]
+        d["parameters"] = [conditions.renamed_input(p, {old: new} if own else {}, {old: new} if p.get("object_type_id") == type_id else {})
+                           for p in d["parameters"]]
         asks = {p["name"] for p in d["parameters"] if p.get("object_type_id") == type_id}
         if "lookups" in d:
             d["lookups"] = [fix(k, "property") if k.get("chosen") in asks else k for k in d["lookups"]]

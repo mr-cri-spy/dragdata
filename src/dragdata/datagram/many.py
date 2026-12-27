@@ -14,6 +14,7 @@ from pydantic import Field
 from sqlalchemy.engine import Connection
 
 from . import actions as AX
+from . import conditions as C
 from . import db as T
 from . import explore as E
 from . import notices as NT
@@ -78,7 +79,10 @@ def _plan(conn: Connection, ws: str, name: str, m: Many, view: View, user: dict,
     d = AX._for_object(conn, ws, d, about.id)
     if not view.allows_run(about.id, {}, d.model_dump(mode="json")):
         raise ActionError(HIDDEN, 403)
-    params = AX._clean_parameters(conn, ws, d, m.parameters)
+    if C.varies(row.definition):
+        raise ActionError("What this action asks for depends on the object, so it runs on one object at a time")
+    who = AX.who_asks(conn, ws, user["email"], user["id"])
+    params = AX._clean_parameters(conn, ws, d, m.parameters, None, who)
     sets = [(e, jsonable(_value(e, params, user["email"]))) for e in d.edits
             if isinstance(e, SetEdit) and (not e.parameter or e.parameter in params)]
     deletes = any(isinstance(e, DeleteEdit) for e in d.edits)
@@ -88,7 +92,7 @@ def _plan(conn: Connection, ws: str, name: str, m: Many, view: View, user: dict,
     for o, _ in found:
         now = o.properties or {}
         try:
-            AX._run_checks(d, o, params)
+            AX._run_checks(d, o, params, who)
             if not deletes and all(now.get(e.property) == v for e, v in sets):
                 raise ActionError("It already has these values")
         except ActionError as exc:
