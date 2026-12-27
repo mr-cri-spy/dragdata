@@ -10,7 +10,6 @@ from __future__ import annotations
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
-import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import actions as AX
@@ -158,20 +157,7 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: d
 
 def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, view: View) -> dict:
     """The values for the person about to run the action, and why it would be refused, if so."""
-    a = T.action_types.c
-    row = conn.execute(sa.select(a.definition).where(a.workspace_id == ws, a.name == name, a.status == "active")).first()
-    d = ActionDefinition.model_validate(row.definition) if row else None
-    if d and d.starts_from == "nothing" and object_id is None:
-        obj, parameters, _ = AX._new_record(conn, ws, d, parameters)
-    else:
-        obj = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == object_id,
-                                                      T.objects.c.status == "active")).first()
-    if d is None or obj is None:
-        raise ActionError("The action or the object was not found", 404)
-    d = AX._for_object(conn, ws, d, obj.object_type_id)
-    if not view.allows_run(obj.object_type_id, {}, d.model_dump(mode="json")):
-        raise ActionError("This action uses a property that is hidden from you", 403)
-    params = AX._clean_parameters(conn, ws, d, parameters)
+    d, obj, params = AX.about_to_run(conn, ws, name, object_id, parameters, view)
     found, _ = work_out(conn, ws, d, obj, params)
     refused = None
     try:

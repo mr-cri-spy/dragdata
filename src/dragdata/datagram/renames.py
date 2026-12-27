@@ -214,6 +214,8 @@ def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str, me
         own = d["object_type_id"] == type_id
         if own:
             d["checks"] = [fix(c, "property") for c in d["checks"]]
+            if "notify" in d:
+                d["notify"] = [fix(n, "property") for n in d["notify"]]
             if "lookups" in d:
                 d["lookups"] = [{**k, "inputs": [fix(i, "property") for i in k["inputs"]]} for k in d["lookups"]]
         asks = {p["name"] for p in d["parameters"] if p.get("object_type_id") == type_id}

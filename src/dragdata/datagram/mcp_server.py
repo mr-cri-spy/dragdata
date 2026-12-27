@@ -409,6 +409,7 @@ class DataGramMCP:
                              **({"deletes": "the object it is run on"} if d["deletes"] else {}),
                              **({"removes_links": [f"{x['link']} to the object in {x['parameter']}" for x in d["unlinks"]]} if d["unlinks"] else {}),
                              "creates": [f"one {x['type']}{' linked by ' + x['link'] if x['link'] else ''}, with {', '.join(x['properties']) or 'no values'}"
+                                         + (f". If one has the number in {x['or_changes']} already, that one is changed" if x["or_changes"] else "")
                                          for x in d["creates"]]}
                             for d in items if d["applies_to"] and (not want or want in {
                                 str(n).lower() for n in (d["object_type"], *d["applies_to_names"])})]}

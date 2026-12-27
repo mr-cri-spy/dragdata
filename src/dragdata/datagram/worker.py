@@ -27,6 +27,7 @@ from . import automations as AU
 from . import db as T
 from .cashflow_feed import check_day
 from .config import Settings
+from .note_emails import mail_one
 from .pipeline import ACTIVE_STATES, emit, process_job
 from .sources import pull_one
 from .storage import ObjectStore
@@ -201,6 +202,8 @@ class Worker:
         if settings is not None:
             self._beside("webhooks", lambda: deliver_one(self.engine, settings))
             self._beside("sources", lambda: pull_one(self.engine, self.store, settings))
+            if settings.emails:
+                self._beside("emails", lambda: mail_one(self.engine, settings))
         while not self._stop.is_set():
             try:
                 did = self.run_one()

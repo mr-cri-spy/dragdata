@@ -2,11 +2,29 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bell as Icon } from "lucide-react";
-import { get, post } from "../api";
+import { get, post, put } from "../api";
 import { when } from "../format";
 import { useOnEvents } from "../state";
+import { useAction } from "./ui";
 
 interface Notice { id: string; title: string; text: string; object_id: string | null; created_at: string; read: boolean; waits: boolean; count: number; status: string; place?: string }
+
+interface Email { offered: boolean; on: boolean; address: string; problem: string }
+
+/** Whether this person also gets an email when notes wait. Shown only where DataGram can send one. */
+function ByEmail({ ws }: { ws: string }) {
+  const [email, setEmail] = useState<Email | null>(null);
+  const { run, busy } = useAction();
+  useEffect(() => { get<Email>(`/workspaces/${ws}/notices/email`).then(setEmail).catch(() => {}); }, [ws]);
+  if (!email?.offered) return null;
+  return (
+    <div className="panel-body stack tight" style={{ borderTop: "1px solid var(--line)" }}>
+      <label className="check"><input type="checkbox" checked={email.on} disabled={busy} onChange={(e) => { const on = e.target.checked; void run(async () => setEmail(await put<Email>(`/workspaces/${ws}/notices/email`, { on }))); }} /> Email me when something waits here</label>
+      <span className="xs muted">To {email.address}, at most every 15 minutes. It says how many wait, not what they say.</span>
+      {email.on && email.problem && <span className="xs" role="status">The last email was not sent. {email.problem}.</span>}
+    </div>
+  );
+}
 
 export function Bell({ ws }: { ws: string }) {
   const [data, setData] = useState<{ items: Notice[]; unread: number }>({ items: [], unread: 0 });
@@ -38,6 +56,7 @@ export function Bell({ ws }: { ws: string }) {
               <span className="xs muted">{when(n.created_at)}{n.status === "undone" && ", undone since"}{!n.read && <span className="sr-only">, unread</span>}</span>
             </Link>
           ))}
+          <ByEmail ws={ws} />
         </div>
       )}
     </div>

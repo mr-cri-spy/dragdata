@@ -165,7 +165,7 @@ def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
         T.object_types, T.object_types.c.id == T.objects.c.object_type_id).where(
         T.objects.c.id == run["object_id"])).first()
     view = View.load(conn, ws)  # another system sees what a viewer sees
-    public = {"set_property": ("op", "property", "previous", "value"), "add_link": ("op", "link_id", "target_id", "name"),
+    public = {"set_property": ("op", "property", "previous", "value"), "add_link": ("op", "link_id", "source_id", "target_id", "name"),
               "merge_objects": ("op", "survivor", "merged"), "remove_link": ("op", "link_id", "source_id", "target_id", "name"),
               "delete_object": ("op",)}
     ids = {e["object_id"] for e in run["effects"] if e.get("object_type_id")}

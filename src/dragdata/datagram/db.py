@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 metadata = sa.MetaData()
 
 
@@ -625,6 +625,16 @@ notices = sa.Table(  # a note to one member, see ``notices``
     sa.Column("count", sa.Integer, nullable=False, default=1),
     _ts("created_at"), _ts("read_at", True),
     sa.Index("ix_notice_reader", "workspace_id", "user_id", "read_at"))
+
+note_emails = sa.Table(  # a member who wants an email when notes wait, see ``note_emails``
+    "note_emails", metadata, _id(), _ws(),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
+    _ts("told_until"),  # notes up to here were in an email, or came before the person asked for them
+    _ts("next_at"),  # not before this, also while a worker is sending one
+    sa.Column("attempts", sa.Integer, nullable=False, default=0),
+    sa.Column("last_error", sa.Text, nullable=False, default=""),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "user_id", name="uq_note_email"))
 
 webhook_deliveries = sa.Table(
     "webhook_deliveries", metadata, _id(), _ws(),
