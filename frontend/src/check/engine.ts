@@ -8,6 +8,7 @@ export class CheckError extends Error {
 }
 export type Status = { state: "loading"; said: string } | { state: "ready" } | { state: "broken"; said: string };
 
+const MAX_BYTES = 25 * 1024 * 1024;  // as in the rules, which check it too
 const TOO_LONG = 120_000;
 
 export class Engine {
@@ -34,7 +35,12 @@ export class Engine {
       else {
         const waiting = this.open.get(data.id);
         this.open.delete(data.id);
-        const got = JSON.parse(data.json) as { value: unknown } | { code: string; error: string };
+        let got: { value: unknown } | { code: string; error: string };
+        try {
+          got = JSON.parse(data.json);
+        } catch {
+          got = { code: "FAILED", error: "The answer could not be read" };
+        }
         if ("error" in got) waiting?.failed(new CheckError(got.code, got.error));
         else waiting?.done(got.value);
       }
@@ -42,6 +48,7 @@ export class Engine {
   }
 
   async ask<T>(name: string, args: object = {}, file?: File): Promise<T> {
+    if (file && file.size > MAX_BYTES) throw new CheckError("RESOURCE_LIMIT", "The file is larger than 25 MB");
     const data = await file?.arrayBuffer();
     return new Promise<T>((done, failed) => {
       const id = this.next++;

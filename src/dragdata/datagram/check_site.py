@@ -23,6 +23,7 @@ PAGE_CSP = "; ".join([*_COMMON, "script-src 'self'", "style-src 'self' 'unsafe-i
                       "connect-src 'none'", "worker-src 'self'"])
 # The worker loads Python once. It has a policy of its own, since only it may run WebAssembly.
 WORKER_CSP = "; ".join([*_COMMON, "script-src 'self' 'wasm-unsafe-eval'", "connect-src 'self'"])
+PAGE = "tds-check.html"
 WORKER = "tds-check-worker"
 
 

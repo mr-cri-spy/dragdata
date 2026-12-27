@@ -96,6 +96,16 @@ def test_a_fault_does_not_show_the_contents_and_only_known_questions_are_answere
     assert got["code"] == "FAILED" and json.loads(call(Check(), "report", '{"today": "Asha 123"}'))["error"].count("Asha") == 0
 
 
+def test_an_amount_beyond_all_numbers_is_told_and_not_answered_as_infinity():
+    check = Check()
+    ledger = b"Date,Customer,TDS Amount\n2025-05-02,Asha,1e400\n2025-05-02,Bina,100\n"
+    assert "1e400" in json.dumps(_ask(check, "look", ledger, kind="books", filename="l.csv"))
+    _ask(check, "take", today=TODAY)
+    assert [line["tds"] for line in check.files[0]["lines"]] == [100.0]
+    check.files[0]["lines"][0]["tds"] = float("inf")
+    assert "Infinity" not in call(check, "report", json.dumps({"today": TODAY}))
+
+
 # ------------------------------------------------------------------ the layout without the contents
 @pytest.mark.parametrize("text,said", [
     ("Asha Traders, 02-May-2025, 1,250.00", "Aaa Aaa, 99-Mon-9999, 9,999.99"), ("Name of Deductor", "Name of Deductor"),
@@ -132,6 +142,8 @@ def test_the_page_is_open_but_may_send_nothing(dg, tmp_path, monkeypatch):
     client = TestClient(dg.app)  # nobody is signed in
     page = client.get("/app/tds-check")
     assert page.status_code == 200 and "connect-src 'none'" in page.headers["content-security-policy"]
+    for other in ("/app/tds-check.html", "/app/assets/%2e%2e/tds-check.html"):
+        assert client.get(other).headers["content-security-policy"] == page.headers["content-security-policy"], other
     worker = client.get("/app/assets/tds-check-worker-abc.js").headers["content-security-policy"]
     assert "connect-src 'self'" in worker and "'wasm-unsafe-eval'" in worker
     assert "wasm" not in client.get("/app/assets/index-abc.js").headers["content-security-policy"] + page.headers["content-security-policy"]

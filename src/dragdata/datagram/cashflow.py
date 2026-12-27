@@ -6,6 +6,7 @@ records, carries source-document evidence, and exposes the scoring factors used 
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -54,7 +55,7 @@ def amount(value: Any) -> Decimal | None:
             found = Decimal(text)  # 4.85E+5, as a spreadsheet may write it
         except InvalidOperation:
             return None
-    return found if found is not None and found.is_finite() else None
+    return found if found is not None and math.isfinite(float(found)) else None  # 1e400 is a Decimal, but not a float
 
 
 def _number(value: Any) -> float:

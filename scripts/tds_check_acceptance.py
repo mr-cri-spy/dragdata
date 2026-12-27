@@ -52,6 +52,15 @@ def main() -> None:
         page.get_by_role("button", name="Show the layout of ledger.csv").click()
         assert "Kaveri" not in page.get_by_label("Layout", exact=True).input_value()
         page.keyboard.press("Escape")
+        # An amount beyond all numbers is told, and Escape closes one dialog at a time.
+        page.get_by_test_id("check-books").set_input_files({"name": "odd.csv", "mimeType": "text/csv", "buffer": b"Date,Customer,TDS Amount\n2025-05-02,Asha,1e400\n2025-05-02,Bina,100\n"})
+        page.get_by_role("button", name="Show the layout of this file").click()
+        page.get_by_label("Layout", exact=True).wait_for()
+        for left in (1, 0):
+            page.keyboard.press("Escape")
+            page.wait_for_function("n => document.querySelectorAll('[role=dialog]').length === n", arg=left)
+        page.get_by_test_id("check-books").set_input_files({"name": "large.csv", "mimeType": "text/csv", "buffer": b"x" * (26 * 1024 * 1024)})
+        page.get_by_text("larger than 25 MB").first.wait_for()
         page.screenshot(path=args.shots / "tds-check.png", full_page=True)
         assert len(asked) == before, asked[before:]
         assert not faults, faults

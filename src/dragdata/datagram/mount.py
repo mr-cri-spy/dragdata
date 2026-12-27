@@ -76,6 +76,10 @@ def install_datagram(app: FastAPI, settings: Settings | None = None, start_worke
             raise HTTPException(503, "The DataGram web app has not been built (npm run build in frontend/)")
         return FileResponse(path, headers={"content-security-policy": policy, "cache-control": "no-store"})
 
+    def policy_of(name: str) -> str:
+        """The free check keeps its own rules at every address that serves its page or its program."""
+        return check_site.WORKER_CSP if name.startswith(check_site.WORKER) else check_site.PAGE_CSP if name == check_site.PAGE else csp
+
     def index() -> FileResponse:
         return page("index.html", csp)
 
@@ -86,7 +90,7 @@ def install_datagram(app: FastAPI, settings: Settings | None = None, start_worke
     @app.get("/app/tds-check", include_in_schema=False)
     def tds_check() -> FileResponse:
         """Open to everybody. The files that a person chooses there stay on that person's computer."""
-        return page("tds-check.html", check_site.PAGE_CSP)
+        return page(check_site.PAGE, check_site.PAGE_CSP)
 
     @app.get("/app/tds-check/rules.zip", include_in_schema=False)
     def tds_check_rules(request: Request) -> Response:
@@ -102,11 +106,11 @@ def install_datagram(app: FastAPI, settings: Settings | None = None, start_worke
             target = (APP_DIR / path).resolve()
             if APP_DIR.resolve() in target.parents and target.is_file():
                 return FileResponse(target, headers={"cache-control": "public, max-age=31536000, immutable",
-                                                     "content-security-policy": check_site.WORKER_CSP if target.name.startswith(check_site.WORKER) else csp})
+                                                     "content-security-policy": policy_of(target.name)})
             raise HTTPException(404, "Not found")
         static = (APP_DIR / path).resolve()
         if path and APP_DIR.resolve() in static.parents and static.is_file():
-            return FileResponse(static, headers={"content-security-policy": csp})
+            return FileResponse(static, headers={"content-security-policy": policy_of(static.name)})
         return index()
 
     if rt.worker:

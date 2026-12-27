@@ -118,7 +118,7 @@ def call(check: Check, name: str, args: str, data: bytes | None = None) -> str:
         if name not in CALLS:
             raise ValueError(name)
         given = json.loads(args)
-        return json.dumps({"value": getattr(check, name)(**given, **({"data": data} if data is not None else {}))}, default=str)
+        return json.dumps({"value": getattr(check, name)(**given, **({"data": data} if data is not None else {}))}, default=str, allow_nan=False)
     except ExtractionError as exc:
         return json.dumps({"code": exc.code, "error": exc.message})
     except Exception as exc:  # shown to the person, who alone has the file. The words of the error may hold a part of it
