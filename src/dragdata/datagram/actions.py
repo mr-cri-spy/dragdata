@@ -499,7 +499,7 @@ class CodeEdit(_Strict):
     action. An input for a record takes the object itself, as ``object_id``, or one that the person chose."""
     op: Literal["by_function"]
     function: Name
-    inputs: list[LookupInput] = Field(min_length=1, max_length=10)
+    inputs: list[LookupInput] = Field(default_factory=list, max_length=10)  # an input that takes a blank can be left out
 
     @model_validator(mode="after")
     def _once(self) -> CodeEdit:

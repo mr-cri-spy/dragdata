@@ -920,7 +920,11 @@ class _Reader:
                 r.names[name] = v
                 return each(r)
             try:
-                return _sorted_by(r, over(r), key, back)
+                values = over(r)
+                if each is None and isinstance(values, list | tuple) and values and isinstance(values[0], list | tuple):
+                    rows = _sorted(r, values)
+                    return rows[::-1] if back else rows
+                return _sorted_by(r, values, key, back)
             finally:
                 r.names = kept
         return run
@@ -960,14 +964,15 @@ class _Reader:
             elif word in ("link", "unlink"):
                 out = getattr(r.world, word)(*given, fixed or None)
             elif word == "delete":
-                out = r.world.delete(given[0])
+                out = None
+                r.world.delete(given[0])
             else:
                 values = {_want(k, TEXT, "The name of a property"): v for k, v in (table(r) if table else {}).items()}
                 for k, p in named:
                     if k in values:
                         raise CodeError(f"{k} is given twice")
                     values[k] = p(r)
-                out = r.world.change(given[0], values) if word == "change" else getattr(r.world, word)(fixed, values)
+                out = getattr(r.world, word)(given[0] if word == "change" else fixed, values)
             if isinstance(out, list):
                 r.spend(len(out))
             return out
@@ -1132,7 +1137,7 @@ def parsed(text: str) -> Function:
                      or any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "find" for n in ast.walk(f)), changes)
     if f.decorator_list or f.args.vararg or f.args.kwarg or f.args.kwonlyargs or f.args.posonlyargs or f.args.defaults or getattr(f, "type_params", None):
         raise CodeError("A function here has plain inputs: no star, no value to start with and nothing above it", f.lineno)
-    if f.name.startswith("_") or f.name in KNOWN or f.name in ON_RECORDS or f.name != f.name.lower() or not f.name.isascii():
+    if f.name.startswith("_") or f.name in KNOWN or (reader.on_records and f.name in ON_RECORDS) or f.name != f.name.lower() or not f.name.isascii():
         raise CodeError(f"{f.name} cannot be the name. Use small letters, and not the name of something that is there already", f.lineno)
     if len(f.name) > MAX_NAME:
         raise CodeError(f"The name can have {MAX_NAME} letters", f.lineno)

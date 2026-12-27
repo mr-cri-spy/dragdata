@@ -164,13 +164,16 @@ def _requests(conn: Connection, ws: str, type_id: str, old: str, new: str) -> No
     def in_each(e: dict, *keys: str) -> dict:
         return _in_each(e, old, new, *keys)
 
+    def renamed(v: dict) -> dict:
+        return {**v, "property": new} if v["property"] == old else v
+
     def edit(e: dict, own: bool) -> dict:
         e = in_each(e, "property") if own else e
         if e.get("object_type_id", type_id if own else None) != type_id:
             return e
         e = {**e, "property": new} if e.get("property") == old else e
         if e.get("values"):  # of a record it creates
-            e = {**e, "values": [{**v, "property": new} if v["property"] == old else v for v in e["values"]]}
+            e = {**e, "values": [renamed(v) for v in e["values"]]}
         e = in_each(e, "linked")
         only = e.get("only_if")
         return {**e, "only_if": {**only, "property": new}} if only and only["property"] == old else e
@@ -181,6 +184,12 @@ def _requests(conn: Connection, ws: str, type_id: str, old: str, new: str) -> No
             p["property"] = new
         if p.get("edits"):
             p["edits"] = [edit(e, own) for e in p["edits"]]
+        if p.get("changes"):  # what a function decided, and what the approval compares it with
+            from . import by_function as BF  # it builds on this module
+            same = (p.get("worked_out") or {}).get(BF.CODE) == BF.digest(p["changes"])
+            p["changes"] = [{**c, "values": [renamed(v) for v in c["values"]]} if c.get("values") and c.get("object_type_id") == type_id else c for c in p["changes"]]
+            if same:
+                p["worked_out"] = {**p["worked_out"], BF.CODE: BF.digest(p["changes"])}
         if p.get("reads"):  # both names, as a limit on either one must keep the request hidden
             p["reads"] = p["reads"] + [[type_id, new] for tid, name in p["reads"] if (tid, name) == (type_id, old)]
         if p == x.payload:

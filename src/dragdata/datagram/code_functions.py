@@ -341,6 +341,8 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
     f = P.read(body.code, others)
     if f.name in FUNCTIONS or f.name in L.FUNCTIONS or f.name in RESERVED:
         raise ActionError(f"Formulas already have a function {f.name}. Give yours another name", 409)
+    if f.name in P.ON_RECORDS and f.name not in have:  # one from before these words meant something goes on
+        raise ActionError(f"{f.name} already means something in a function that works on records. Give yours another name", 409)
     if problem := _strange(conn, ws, f):
         raise ActionError(problem)
     if not body.examples and not f.on_records:
@@ -356,6 +358,8 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
     if old and _shape(old.code) not in (None, _shape(body.code)) and (used := users(conn, ws, f.name)):
         raise ActionError(f"{used[0]} uses {f.name}, so its inputs and what it gives have to stay of the same kind. "
                           "Make another function for a different one", 409)
+    if old and f.on_records and f.name in others and not others[f.name].on_records and (used := users(conn, ws, f.name)):
+        raise ActionError(f"{used[0]} uses {f.name}, so it cannot begin to read or change records. Make another function for that", 409)
     others[f.name] = f
     follow = {name for name, other in others.items() if name != f.name and f.name in P.behind(other, others)}
     if old and _dated(f, others) and (rows_of := next((who for who, called, _ in _tables(conn, ws) if called & {f.name, *follow}), None)):

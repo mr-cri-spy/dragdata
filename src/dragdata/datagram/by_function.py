@@ -35,6 +35,7 @@ from .renames import FIXED
 from .small_python import CodeError, Record
 from .visibility import View, current_names
 
+MOVED = "Someone else was changing the same records at that moment. Try again"
 MAX_CHANGES = 200  # records and links together, so a person can still read the list
 MAX_READ = 2_000  # records in one run. They are locked while it is applied
 MAX_SEARCHED = 20_000  # records of one type that ``find`` goes through
@@ -55,8 +56,9 @@ class World:
         self.values: dict[str, dict[str, Any]] = {}  # what it sets, by record
         self.made: dict[str, tuple[str, Any]] = {}  # the type and the key of each new record
         self.joined: dict[tuple[str, str, str], None] = {}
-        self.cut: dict[str, tuple[dict, Any]] = {}
+        self.cut: dict[str, tuple[dict, str, str]] = {}
         self.gone: dict[str, None] = {}
+        self.followed: set[tuple[str, str, str]] = set()  # the links it went over: the type of link, which end was known, and that record
         self.asked = self.through = 0
 
     # ----------------------------------------------------------------- names
@@ -129,6 +131,7 @@ class World:
         if record.id in self.made:
             return []
         self._question()
+        self.followed.add((end.link_type_id, end.own, record.id))
         k, o = T.links.c, T.objects.c
         mine, other = (k.source_id, k.target_id) if end.own == "source" else (k.target_id, k.source_id)
         rows = self.conn.execute(sa.select(T.objects).where(
@@ -241,6 +244,7 @@ class World:
         if source in self.made or target in self.made:
             return None
         self._question()
+        self.followed.add((lt["id"], "source", source))
         k = T.links.c
         return self.conn.execute(sa.select(k.id).where(k.workspace_id == self.ws, k.link_type_id == lt["id"], k.status == "active",
                                                        k.source_id == source, k.target_id == target)).scalar()
@@ -306,6 +310,18 @@ class World:
 
 
 # --------------------------------------------------------------------------- saving
+def touches(conn: Connection, ws: str, names: set[str], type_id: str) -> list[str]:
+    """The properties of a type that these functions read or change, as far as their code tells: a record in a loop can be of
+    any type, so a property that is used on one counts for every type that has it."""
+    if not names:
+        return []
+    ready, t = CF.ready(conn, ws), G._type_map(conn, ws)[type_id]
+    have, before = {p["name"] for p in t["properties"]}, current_names(t["properties"])
+    used = {before.get(p, p) for n in names if n in ready for word, props, _ in ready[n].names
+            if not word or word.casefold() == t["name"].casefold() for p in props}
+    return sorted(used & have)
+
+
 def names_problem(conn: Connection, ws: str, f: P.Function) -> str | None:
     """A type or property that the function names and that is not there, or that it cannot use."""
     if not f.on_records:
@@ -368,7 +384,7 @@ def _fill(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, f: P.Functi
     if hidden := next((i.property for i in k.inputs if i.property and View.load(conn, ws).hides(d.object_type_id, i.property)), None):
         raise ActionError(f"{hidden} is hidden from some members, so an action cannot work something out with it", 409)
     records = {p.name: p.object_type_id for p in d.parameters if p.type == "object"}
-    kinds = LU._kinds(d, k, mine)
+    kinds = LU._kinds(d, k, mine, {n: kind for n, kind, _ in f.inputs})
     for name, kind, _ in f.inputs:
         if (i := given.get(name)) is None:
             continue
@@ -387,31 +403,48 @@ def _fill(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, f: P.Functi
 def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, given: dict, seen: dict | None, lock: bool = True) -> tuple[list[dict], list[list[str]]]:
     """The plan, and every [type, property] behind it. ``given`` holds the inputs and what the lookups found.
 
-    With ``lock``, every record that the function has read is locked and it runs once more, so that nobody changes one of
-    them between the plan and the edits. With ``seen``, anything but the plan that was shown is refused."""
+    With ``lock``, every record and link that the function has read is locked and it runs once more, so that nobody changes
+    one of them between the plan and the edits. With ``seen``, anything but the plan that was shown is refused."""
     e = next((e for e in d.edits if isinstance(e, CodeEdit)), None)
     if e is None:
         return [], []
     world, plan = _run(conn, ws, d, e, obj, given)
     if lock:
-        try:
-            # A savepoint, so the caller can still record the refusal after a deadlock.
-            with conn.begin_nested() if conn.dialect.name == "postgresql" else nullcontext():
-                o = T.objects.c
-                for some in L._parts(world.rows):
-                    conn.execute(sa.select(o.id).where(o.id.in_(some)).order_by(o.id).with_for_update()).all()
-        except sa.exc.OperationalError as exc:
-            if getattr(exc.orig, "sqlstate", None) != "40P01":
-                raise
-            raise LinkedError("Someone else was changing the same records at that moment. Try again", 409) from exc
+        _hold(conn, world)
         again, plan_now = _run(conn, ws, d, e, obj, given)
-        if plan_now != plan or not again.rows.keys() <= world.rows.keys():
-            raise LinkedError("Someone else was changing the same records at that moment. Try again", 409)
+        if plan_now != plan or _reaches_more(again, world):
+            raise LinkedError(MOVED, 409)
+        world.behind |= again.behind  # it can come to the same plan another way
     if seen is not None and seen.get(CODE) != digest(plan):
         raise ActionError("What the function would change is not the same any more. Look at the new list and send it again", 409)
     if not plan:
         raise LinkedError(f"{e.function} found nothing to change", 409)
     return plan, [list(p) for p in sorted(world.behind)]
+
+
+def _hold(conn: Connection, world: World) -> None:
+    """Lock what a run has read. A new link needs both of its records, so with those locked nobody can add one either."""
+    o, k = T.objects.c, T.links.c
+    ways: dict[tuple[str, str], list[str]] = {}
+    for link_type, own, record in sorted(world.followed):
+        ways.setdefault((link_type, own), []).append(record)
+    try:
+        # A savepoint, so the caller can still record the refusal after a deadlock.
+        with conn.begin_nested() if conn.dialect.name == "postgresql" else nullcontext():
+            for some in L._parts(world.rows):
+                conn.execute(sa.select(o.id).where(o.id.in_(some)).order_by(o.id).with_for_update()).all()
+            for (link_type, own), records in ways.items():
+                end = k.source_id if own == "source" else k.target_id
+                for some in L._parts(records):
+                    conn.execute(sa.select(k.id).where(k.link_type_id == link_type, k.status == "active", end.in_(some)).order_by(k.id).with_for_update()).all()
+    except sa.exc.OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "40P01":
+            raise
+        raise LinkedError(MOVED, 409) from exc
+
+
+def _reaches_more(again: World, world: World) -> bool:
+    return not (again.rows.keys() <= world.rows.keys() and again.followed <= world.followed)
 
 
 def _run(conn: Connection, ws: str, d: ActionDefinition, e: CodeEdit, obj: Any, given: dict) -> tuple[World, list[dict]]:
@@ -423,9 +456,17 @@ def _run(conn: Connection, ws: str, d: ActionDefinition, e: CodeEdit, obj: Any, 
     return world, world.plan()
 
 
-def value(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, given: dict) -> tuple[Any, list[tuple[str, str]]]:
-    """The one value that a function works out for a lookup, and the [type, property] pairs behind it."""
-    world, v = _work(conn, ws, d, k, k.function or "", LU._KINDS.get(k.type, F.TEXT), obj, given)
+def value(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, given: dict, lock: bool = True) -> tuple[Any, list[tuple[str, str]]]:
+    """The one value that a function works out for a lookup, and the [type, property] pairs behind it. ``lock`` as for ``work_out``."""
+    def run() -> tuple[World, Any]:
+        return _work(conn, ws, d, k, k.function or "", LU._KINDS.get(k.type, F.TEXT), obj, given)
+    world, v = run()
+    if lock and world.rows:
+        _hold(conn, world)
+        again, now = run()
+        if now != v or _reaches_more(again, world):
+            raise LinkedError(MOVED, 409)
+        world.behind |= again.behind
     return CF.plain(v), sorted(world.behind)
 
 
@@ -437,11 +478,11 @@ def _work(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, name: str, 
         raise ActionError(f"The function {name} is gone, no longer works or has other inputs than when this action was made", 409)
     world = World(conn, ws)
     mine = {p["name"]: F.kind_of(p) for p in world.types[obj.object_type_id]["properties"]}
-    kinds, plain = LU._kinds(d, k, mine), LU._given(k, {}, obj, given, world.view) or {}
+    kinds, plain = LU._kinds(d, k, mine, {n: kind for n, kind, _ in f.inputs}), LU._given(k, {}, obj, given, world.view) or {}
     world.behind |= {(obj.object_type_id, i.property) for i in k.inputs if i.property}
     values: list[Any] = []
     for name, kind, blank in f.inputs:
-        v = plain.get(name)
+        v: Any = plain.get(name)
         if v is not None:
             v = world.record(str(v)) if kind.endswith(" record") else F._typed(kinds[name], v)
         if v is None and not blank:

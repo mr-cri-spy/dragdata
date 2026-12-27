@@ -61,7 +61,7 @@ def check(conn: Connection, ws: str, d: ActionDefinition) -> None:
         if thing := next((p.name for p in d.parameters if p.type == "object" and p.name in {i.parameter for i in each.inputs}), None):
             raise ActionError(f"{thing} is a record. Look up one of its properties first, and hand over that")
         _open(view, d, e)
-        kinds = {**LU._kinds(d, _own(each), mine), **{i.name: CF.P.list_of(theirs[i.linked]) for i in each.inputs if i.linked}}
+        kinds = {**LU._kinds(d, _own(each), mine, wanted), **{i.name: CF.P.list_of(theirs[i.linked]) for i in each.inputs if i.linked}}
         if wrong := next((n for n in wanted if kinds[n] != wanted[n]), None):
             raise ActionError(f"{wrong} of {f.name} is a {wanted[wrong]}, and would get a {kinds[wrong]}")
 
@@ -90,7 +90,7 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, given: di
         if f is None:
             raise ActionError(f"The function {each.function} is gone or no longer works", 409)
         rows = _in_order(rows, each.sort_by, theirs)
-        kinds, own = LU._kinds(d, _own(each), mine), LU._given(_own(each), {}, obj, given, view) or {}
+        kinds, own = LU._kinds(d, _own(each), mine, {name: kind for name, kind, _ in f.inputs}), LU._given(_own(each), {}, obj, given, view) or {}
         values = {name: F._typed(kinds[name], own.get(name)) for name in kinds}
         for i in each.inputs:
             if i.linked:

@@ -19,6 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
+from . import by_function as BF
 from . import conditions
 from . import dashboards as DB
 from . import db as T
@@ -190,6 +191,9 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs += [(i["property"], "a function decides with it what changes") for e in ad["edits"] if e["op"] == "by_function" for i in e["inputs"] if i.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
         got += _asked({k.get("query") for k in ad.get("lookups", ())})
+        in_code = {k["function"] for k in ad.get("lookups", ()) if k.get("function")} | {e["function"] for e in ad["edits"] if e["op"] == "by_function"}
+        if type_id in types:
+            got += [{"property": p, "how": "a function in code works with it"} for p in BF.touches(conn, ws, in_code, type_id)]
         inputs = {p["name"]: p.get("object_type_id") for p in ad["parameters"]}
         got += [r for k in ad.get("lookups", ()) if k.get("chosen") for r in reads(inputs[k["chosen"]], [(k["property"], "reads it from a chosen record")])]
         got += [r for about, p in conditions.reads_chosen(ad) for r in reads(about, [(p, "limits what can be chosen")])]

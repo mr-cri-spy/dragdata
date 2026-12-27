@@ -149,7 +149,7 @@ and a rule among the [checks](DATAGRAM_CHECKS.md) call a function too, as in `ba
 
 ## Saving one
 
-- **Examples come first.** A function that gives a value is saved with at least one example of what goes in and what has to come out, and
+- **Examples come first.** A function that works only with the values it is handed is saved with at least one example of what goes in and what has to come out, and
   is not saved while one of them comes out different. The examples stay with it, so whoever changes it later has to
   get them right too, or change them in the open. An example can name the day that `today()` stands for.
 - **Every version is kept**, with who saved it and when, also after it is deleted. The last 20 are shown, and the code

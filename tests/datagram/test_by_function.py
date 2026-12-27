@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import pytest
+import sqlalchemy as sa
 
+from dragdata.datagram import actions as AX
 from dragdata.datagram import by_function as BF
 from dragdata.datagram import small_python as P
 
@@ -367,6 +369,105 @@ def test_it_looks_again_after_taking_the_locks(w, monkeypatch):
     assert len(runs) == 2 and _paid(w) == [0, 0, 0, 0]
 
 
+def test_it_holds_the_links_it_went_over(w, monkeypatch):
+    """Nobody can remove one of them between the plan and the edits, also not when a lookup has read it."""
+    from dragdata.datagram import db as T
+    held = []
+    real = BF._hold
+
+    def seen(conn, world):
+        held.append(({tuple(x[1:]) for x in world.followed}, len(world.rows)))
+        real(conn, world)
+    monkeypatch.setattr(BF, "_hold", seen)
+    _code(w)
+    _save(w)
+    _look(w)
+    assert held == []  # only looking locks nothing
+    _run(w)
+    assert held == [({("target", w.ids["C1"])}, 4)]
+    _code(w, OWES)
+    _save_owes(w)
+    _look(w)
+    _run(w)
+    assert len(held) == 2 and held[1][1] == 4
+    if w.dg.rt.engine.dialect.name != "postgresql":
+        return
+    with w.dg.rt.engine.connect() as one, w.dg.rt.engine.connect() as other:
+        world = BF.World(one, w.ws)
+        world.linked(world.record(w.ids["C1"]), "Invoice")
+        real(one, world)
+        link = other.execute(sa.select(T.links.c.id).where(T.links.c.target_id == w.ids["C1"])).scalars().first()
+        other.execute(sa.text("SET lock_timeout = '200ms'"))
+        with pytest.raises(sa.exc.OperationalError):
+            AX.remove_link(other, w.ws, link)
+
+
+def test_what_a_lookup_read_is_looked_at_again(w, monkeypatch):
+    _code(w, OWES)
+    _save_owes(w)
+    real, runs = BF._work, []
+
+    def once(*args):
+        world, v = real(*args)
+        runs.append(v)
+        return world, v if len(runs) == 1 else v + 1
+    monkeypatch.setattr(BF, "_work", once)
+    assert "at that moment" in _run(w, status=409)["detail"] and len(runs) == 2
+
+
+def test_a_waiting_plan_survives_a_rename(w):
+    _code(w)
+    _save(w, requires_approval=True)
+    _run(w)
+    w.call("POST", f"ontology/types/{w.types['Invoice']['id']}/rename-property", {"property": "paid", "to": "settled"})
+    [task] = [t for t in w.get("reviews")["items"] if t["kind"] == "action_run"]
+    assert {v["property"] for c in task["payload"]["changes"] if c["op"] == "change" for v in c["values"]} == {"settled"}
+    w.call("POST", f"reviews/{task['id']}/resolve", {"decision": "approve"})
+    assert w.props("I2")["settled"] == 200
+
+
+def test_fixed_days_and_inputs_left_out(w):
+    _code(w, "def settle(day: date, note: text | None) -> changes:\n    for i in find(Invoice, state=\"open\"):\n"
+             "        if i.due and i.due < day:\n            change(i, state=note or \"late\")\n")
+    assert "is a date, and would get a text" in _save(w, 422, [{"name": "day", "value": "soon"}])["detail"]
+    _save(w, inputs=[{"name": "day", "value": "2026-04-01"}])
+    _run(w)
+    assert [w.props(k)["state"] for k in ("I1", "I2", "I3", "I4")] == ["open", "late", "open", "held"]
+    _code(w, "def close(note: text | None) -> changes:\n    for i in find(Invoice, state=\"open\"):\n        change(i, state=note or \"done\")\n")
+    _save(w, inputs=[], function="close", name="shut")
+    w.call("POST", "action-types/shut/runs", {"object_id": w.ids["C1"], "parameters": {"received": 1}})
+    assert w.props("I1")["state"] == "done"
+
+
+def test_a_function_in_use_cannot_begin_to_read_records(w):
+    plain = "def twice(x: number) -> number:\n    return x * 2\n"
+    _code(w, plain, examples=[{"given": [2], "gives": 4}])
+    reads = plain.replace("    return", "    rows = find(Customer)\n    return")
+    w.call("PUT", f"ontology/types/{w.types['Invoice']['id']}/formulas", {"name": "double", "formula": "twice(amount)"})
+    assert "cannot begin to read or change records" in _code(w, reads, 409, 1)["detail"]
+    w.call("DELETE", f"ontology/types/{w.types['Invoice']['id']}/formulas/double")
+    _code(w, reads, replaces=1)
+
+
+def test_a_name_from_before_goes_on(w):
+    """``change`` could name a function before it became a word of its own."""
+    from dragdata.datagram import code_functions as CF
+    code = "def change(x: number) -> number:\n    return x + 1\n"
+    assert "already means something" in _code(w, code, 409, examples=[{"given": [2], "gives": 3}])["detail"]
+    with w.dg.rt.engine.begin() as conn:
+        CF._add(conn, w.ws, "change", code, [{"given": [2], "gives": 3}], {"email": "a@example.com"})
+    w.call("PUT", f"ontology/types/{w.types['Invoice']['id']}/formulas", {"name": "more", "formula": "change(amount)"})
+    _code(w, code.replace("+ 1", "+ 2"), replaces=1, examples=[{"given": [2], "gives": 4}])
+
+
+def test_what_the_code_touches_is_listed(w):
+    _code(w)
+    _save(w)
+    used = w.get(f"ontology/types/{w.types['Invoice']['id']}/usage")
+    found = {r["property"] for u in used["used_by"] if u["kind"] == "action" for r in u["reads"] if "function in code" in r["how"]}
+    assert {"paid", "due", "amount"} <= found
+
+
 def test_searches_have_a_limit_together(w, monkeypatch):
     monkeypatch.setattr(BF, "MAX_THROUGH", 10)
     assert "goes through more than 10 records" in _of(w, 'for i in range(4):\n    x = find(Invoice)\ndelete(customer)', status=409)["detail"]
@@ -385,3 +486,11 @@ def test_sorted_with_a_key():
         P.read("def f(xs: list[number]) -> number:\n    return sorted(xs, key=len)[0]\n")
     with pytest.raises(P.CodeError, match="lambda cannot be used"):
         P.read("def f(x: number) -> number:\n    g = lambda y: y\n    return x\n")
+
+
+def test_sorted_rows_without_a_key():
+    from datetime import date
+    from decimal import Decimal as D
+    for way, first in (("", 1), (", reverse=False", 1), (", reverse=True", 3)):
+        f = P.read(f"def f(xs: list[number], ys: list[number]) -> number:\n    return sorted(zip(xs, ys){way})[0][0]\n")
+        assert f.call([[D(2), D(3), D(1)], [D(1), D(1), D(1)]], date(2026, 1, 1)) == first
