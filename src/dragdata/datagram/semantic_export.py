@@ -208,8 +208,16 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             for x in above:
                 if any(q["name"] == n["name"] for q in x["links"]):
                     g.add((shared_link, RDFS.subPropertyOf, ns[f"interface.{_local(x['name'])}.{_local(n['name'])}.link"]))
+            if n.get("to"):  # an interface that needs repair is not in the export
+                to = types.get(n["to"])
+                far = next((f"interface.{_local(x['name'])}" for x in d["interfaces"] if x["id"] == n["to"]), None)
+                if to or far:
+                    g.add((shared_link, RDFS.range, _type_iri(ns, to) if to else ns[far or ""]))
+            if n.get("one"):
+                g.add((shared_link, RDF.type, OWL.FunctionalProperty))
             for x in i["implementations"]:
-                own = x["links"][n["name"]]
+                if (own := x["links"].get(n["name"])) is None:
+                    continue
                 way = _link_iri(ns, by_id[own["link_type_id"]], types)
                 if own["direction"] == "in":  # the type is at the far end, so its way back is the shared one
                     g.add((way + ".back", RDF.type, OWL.ObjectProperty))

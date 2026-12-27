@@ -592,7 +592,9 @@ def _on_type(conn: Connection, ws: str, about: Target, t: dict, e: LinkedEdit) -
 
     Its properties are looked up under the name they have now: a rename cannot rewrite a definition that is also
     about records of other types."""
-    e = e.model_copy(update=about.way(t["id"], e.link_type_id)._asdict())
+    if (own := about.way(t["id"], e.link_type_id)) is None:
+        raise ActionError(f"{t['name']} has no {e.link_type_id}")
+    e = e.model_copy(update=own._asdict())
     types = G._type_map(conn, ws)
     _, other = _follow(conn, ws, t["id"], t["name"], e)
     if e.then:
