@@ -8,9 +8,11 @@ version is kept. While something uses a function, what goes in and what comes ou
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 import sqlalchemy as sa
@@ -25,6 +27,22 @@ from .actions import ActionError, Scalar, _Strict
 C = T.code_functions
 MAX_FUNCTIONS, MAX_EXAMPLES, KEPT = 50, 20, 20
 MAX_GIVEN = 100  # values in one list of an example
+
+
+_ANSWER: ContextVar[P.Meter | None] = ContextVar("steps_of_one_answer", default=None)
+
+
+@contextmanager
+def one_answer() -> Iterator[None]:
+    """All that is worked out inside shares one limit of steps, such as the parts of a metric and the days of its chart."""
+    if _ANSWER.get():
+        yield
+        return
+    before = _ANSWER.set(P.Meter())
+    try:
+        yield
+    finally:
+        _ANSWER.reset(before)
 
 
 class Example(_Strict):
@@ -53,8 +71,8 @@ def _current(conn: Connection, ws: str) -> list[Any]:
 
 def own(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, str]]:
     """The functions of a workspace as ``formulas.FUNCTIONS`` lists its own. All that is worked out with one such list
-    shares one limit of steps."""
-    meter, all_of_them = P.Meter(), _ready(_current(conn, ws))
+    shares one limit of steps, and so does all that ``one_answer`` holds."""
+    meter, all_of_them = _ANSWER.get() or P.Meter(), _ready(_current(conn, ws))
     return {f.name: (_called(f, meter, all_of_them), f.use, f.about or "Written in code by an owner") for f in all_of_them.values()}
 
 
@@ -144,7 +162,8 @@ def _plain(v: Any) -> Any:
 
 def _same(a: Any, b: Any) -> bool:
     # Ten decimals are what is shown and written, so an example does not have to spell out a third.
-    return round(a, 10) == round(b, 10) if isinstance(a, Decimal) and isinstance(b, Decimal) else a == b
+    with localcontext(prec=60):  # the usual 28 digits are too few for a long number with ten decimals
+        return round(a, 10) == round(b, 10) if isinstance(a, Decimal) and isinstance(b, Decimal) else a == b
 
 
 def attempt(conn: Connection, ws: str, body: TryBody | CodeBody) -> dict:
@@ -199,13 +218,15 @@ def users(conn: Connection, ws: str, name: str) -> list[str]:
 def hold(conn: Connection, ws: str, texts: Iterable[str]) -> None:
     """Before a formula that calls a function is saved: until that is done, nobody changes or deletes a function."""
     from .formulas import FUNCTIONS
-    if conn.dialect.name == "postgresql" and any(calls(t) - FUNCTIONS.keys() - L.FUNCTIONS.keys() for t in texts):  # SQLite has one writer at a time
-        conn.execute(sa.text("SELECT pg_advisory_xact_lock_shared(7265202, hashtext(:ws))"), {"ws": ws})
+    if any(calls(t) - FUNCTIONS.keys() - L.FUNCTIONS.keys() for t in texts):
+        _lock(conn, ws, "_shared")
 
 
-def _lock(conn: Connection, ws: str) -> None:
+def _lock(conn: Connection, ws: str, how: str = "") -> None:
     if conn.dialect.name == "postgresql":
-        conn.execute(sa.text("SELECT pg_advisory_xact_lock(7265202, hashtext(:ws))"), {"ws": ws})
+        conn.execute(sa.text(f"SELECT pg_advisory_xact_lock{how}(7265202, hashtext(:ws))"), {"ws": ws})
+    else:  # SQLite has one writer at a time: a change of nothing makes this one it before it looks who uses what
+        conn.execute(C.update().where(sa.false()).values(version=C.c.version))
 
 
 def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
@@ -261,12 +282,14 @@ def _add(conn: Connection, ws: str, name: str, code: str, examples: list, user: 
     return last + 1
 
 
-def delete(conn: Connection, ws: str, name: str, user: dict) -> None:
+def delete(conn: Connection, ws: str, name: str, version: int, user: dict) -> None:
     """It stays in the history, as a version that says it was deleted."""
     _lock(conn, ws)
     old = next((r for r in _current(conn, ws) if r.name == name), None)
     if old is None:
         raise ActionError("Function not found", 404)
+    if old.version != version:
+        raise ActionError(f"Someone changed {name} since you opened this page. Look at it again first", 409)
     if used := users(conn, ws, name):
         raise ActionError(f"{used[0]} uses {name}. Change or delete that one first", 409)
     _add(conn, ws, name, old.code, old.examples, user, deleted=True)

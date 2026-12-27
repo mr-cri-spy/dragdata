@@ -23,6 +23,7 @@ from .actions import ActionError
 NUMBER, TEXT, DATE, YESNO = "number", "text", "date", "yes or no"
 KINDS = {"number": NUMBER, "text": TEXT, "date": DATE, "yesno": YESNO}  # how an input is written -> what it is
 MAX_CODE, MAX_INPUTS, MAX_TEXT, MAX_LIST, MAX_DEPTH = 4_000, 10, 4_000, 1_000, 40
+MAX_NAME = 80
 FAR = 5  # functions that call each other, one inside the other
 STEPS = 20_000  # for one call
 STEPS_TOGETHER = 20_000_000  # for everything that is worked out in one go
@@ -98,6 +99,8 @@ class Function:
         if any(v is None and not blank or isinstance(v, list | tuple) and None in v and n not in self.gaps
                for v, (n, _, blank) in zip(values, self.inputs)):
             return None
+        values = [_number(v) if isinstance(v, Decimal) else [_number(x) if isinstance(x, Decimal) else x for x in v]
+                  if isinstance(v, list | tuple) and len(v) <= MAX_LIST else v for v in values]
         for v in values:
             if isinstance(v, list | tuple) and len(v) > MAX_LIST:
                 raise CodeError(f"A list can have {MAX_LIST:,} values, and there are {len(v):,}")
@@ -919,6 +922,8 @@ def parsed(text: str) -> Function:
         raise CodeError("A function here has plain inputs: no star, no value to start with and nothing above it", f.lineno)
     if f.name.startswith("_") or f.name in KNOWN or f.name != f.name.lower() or not f.name.isascii():
         raise CodeError(f"{f.name} cannot be the name. Use small letters, and not the name of something that is there already", f.lineno)
+    if len(f.name) > MAX_NAME:
+        raise CodeError(f"The name can have {MAX_NAME} letters", f.lineno)
     if not 1 <= len(f.args.args) <= MAX_INPUTS:
         raise CodeError(f"A function has 1 to {MAX_INPUTS} inputs", f.lineno)
     inputs, gaps = [], set()

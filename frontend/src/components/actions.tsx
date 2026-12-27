@@ -331,10 +331,11 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const makes = types.find((t) => t.id === made);
   const madeName = makes?.name ?? (newType.trim() || "new record");
   const madeLinks = makes ? ways.filter((w) => w.other.id === makes.id) : [];
+  const reset = (r: InputRow): InputRow => (r.on === "used" ? r : { ...r, on: "object" });  // what is only used stays so
   const chooseMade = (id: string) => {
     setMade(id); setMadeLink(ways.find((w) => w.other.id === id)?.value ?? "");
     // Rows meant for a record that is no longer created go back to the object.
-    if (!id) { setInputs(inputs.map((r) => ({ ...r, on: "object" }))); setFixed(fixed.map((r) => ({ ...r, on: "object" }))); }
+    if (!id) { setInputs(inputs.map(reset)); setFixed(fixed.map((r) => ({ ...r, on: "object" }))); }
   };
   const home = (on: Home, set: (h: Home) => void, withKey: boolean) => alone ? !withKey ? null : (
     <select className="input" style={{ width: 190 }} aria-label="Where it is saved" value={on === "key" ? "key" : "object"} onChange={(e) => set(e.target.value as Home)}>
@@ -361,7 +362,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const usableIn = (i: number): { name: string; from: Record<string, string> }[] => {
     const theirs = own.map((p) => ({ name: p, from: { property: p } }));
     const taken = new Set(own.map((p) => p.toLowerCase()));
-    const free = (n: string) => { const name = taken.has(n.toLowerCase()) ? `new ${n}` : n; taken.add(name.toLowerCase()); return name; };
+    const free = (n: string) => { let name = n; while (taken.has(name.toLowerCase())) name = `new ${name}`; taken.add(name.toLowerCase()); return name; };
     return [...above().map((x) => ({ name: free(x.label.trim()), from: { parameter: x.name } })), ...looks.slice(0, i).filter((k) => slug(k.label)).map((k) => ({ name: free(k.label.trim()), from: { lookup: slug(k.label) } })), ...theirs];
   };
   const looksReady = looks.every((k) => k.query === "formula" ? !!slug(k.label) && !!k.formula?.trim() : slug(k.label) && k.query.startsWith("chosen:") ? !!held(k.query)?.properties.some((p) => p.name === k.property) : slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
@@ -426,7 +427,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       <Field label="What does it do?"><input className="input" placeholder="Raise the credit limit" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
       <Field label="What does it start from?"><select className="input" value={alone ? "nothing" : "object"} onChange={(e) => {
         const on = e.target.value === "nothing"; setAlone(on); setDeletes(false); setChecks([]); setLinked([]); setLooks([]); chooseMade("");
-        setFixed(fixed.filter((f) => !f.source.startsWith("look:")).map((r) => ({ ...r, on: "object" }))); setInputs(inputs.filter((r) => !on || r.type !== "unlink").map((r) => ({ ...r, on: "object" })));
+        setFixed(fixed.filter((f) => !f.source.startsWith("look:")).map((r) => ({ ...r, on: "object" }))); setInputs(inputs.filter((r) => !on || r.type !== "unlink").map(reset));
       }}><option value="object">A record that is there</option><option value="nothing">Nothing: it creates a new record</option></select></Field>
       <Field label={alone ? "Which type of record does it create?" : "Which objects does it change?"}><select className="input" value={typeId} onChange={(e) => { setTypeId(e.target.value); setChecks([]); setLinked([]); setLooks([]); setFixed(fixed.filter((f) => !f.source.startsWith("look:"))); chooseMade(""); }}>
         {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -435,7 +436,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       {shape && <p className="small muted">Works on {shape.implementations.map((x) => types.find((t) => t.id === x.object_type_id)?.name).filter(Boolean).join(", ")}. Use the shared names: {props.join(", ")}. {alone ? "The person chooses the type." : "Each type's own property is changed."}</p>}
       <datalist id="action-props">{props.map((p) => <option key={p} value={p} />)}</datalist>
       <datalist id="new-props">{makes?.properties.filter((p) => p.name !== makes.key_property).map((p) => <option key={p.name} value={p.name} />)}</datalist>
-      {!alone && <label className="check"><input type="checkbox" checked={deletes} onChange={(e) => { setDeletes(e.target.checked); if (e.target.checked) { chooseMade(""); setInputs(inputs.filter((r) => r.type !== "object" && r.type !== "unlink").map((r) => ({ ...r, on: "object" }))); } }} /> Delete the record at the end. Its history stays, and it can be undone</label>}
+      {!alone && <label className="check"><input type="checkbox" checked={deletes} onChange={(e) => { setDeletes(e.target.checked); if (e.target.checked) { chooseMade(""); setInputs(inputs.filter((r) => r.type !== "object" && r.type !== "unlink").map(reset)); } }} /> Delete the record at the end. Its history stays, and it can be undone</label>}
       {type && !alone && !deletes && <div className="field stack tight"><span>Create a record too?</span>
         <div className="row wrap">
           <select className="input" style={{ width: 230 }} aria-label="Record to create" value={made} onChange={(e) => chooseMade(e.target.value)}>

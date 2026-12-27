@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from pydantic import Field, model_serializer, model_validator
 from sqlalchemy.engine import Connection
 
+from . import code_functions as CF
 from . import db as T
 from . import formats
 from . import formulas as F
@@ -408,6 +409,7 @@ def _ranked(groups: list[dict]) -> list[dict]:
     return sorted(groups, key=lambda x: (-(_number(x["value"]) or Decimal(0)), str(x["group"])))
 
 
+@CF.one_answer()
 def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample: int = 0, every_group: bool = False,
             seen: Rows = EVERY_ROW, only: list[Condition] | None = None, of: Callable[[MeasureDefinition], Of] | None = None) -> dict:
     """The value now over the objects in ``seen``, worked out with the other metrics it uses.
@@ -527,6 +529,7 @@ class _History:
             return f"{self.renamed[0]} had another name until then"
         return "that is when DataGram first learnt of these objects"
 
+    @CF.one_answer()
     def on(self, day: date, sample: int = 0) -> dict:
         today = T.now().date()
         if day > today:
@@ -546,6 +549,7 @@ def _saved(conn: Connection, ws: str, name: str) -> tuple[MeasureDefinition, sa.
     return (MeasureDefinition.model_validate(row.definition), row) if row else None
 
 
+@CF.one_answer()
 def history(conn: Connection, ws: str, name: str, view: View, days: int = 30) -> dict | None:
     """The value at the end of up to 31 evenly spaced days, and now. A large type gets fewer days."""
     found = _saved(conn, ws, name)

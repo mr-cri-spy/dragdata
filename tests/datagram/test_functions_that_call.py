@@ -35,7 +35,7 @@ def test_one_calls_the_other(w):  # noqa: F811
 
 def test_a_change_is_tried_on_those_that_call_it(w):  # noqa: F811
     _both(w)
-    assert "fee (function) uses rate" in w.call("DELETE", "functions/rate", None, 409)["detail"]
+    assert "fee (function) uses rate" in w.call("DELETE", "functions/rate?version=1", None, 409)["detail"]
     assert "stay of the same kind" in _put(w, RATE.replace("number:", "text:").replace("0.01 if days < 60 else 0.02", "\"a\"").replace("return 0\n", "return \"b\"\n"),
                                            [{"given": [1], "gives": "a"}], 1, 409)["detail"]
     dearer = _put(w, RATE.replace("0.01", "0.03"), [{"given": [10], "gives": 0.03}], 1, 409)["detail"]

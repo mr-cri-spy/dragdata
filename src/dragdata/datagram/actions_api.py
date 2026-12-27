@@ -53,7 +53,7 @@ class RunBody(BaseModel):
     note: str = Field(default="", max_length=500)
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)
     linked: list[list[Annotated[str, Field(max_length=40)]]] | None = Field(default=None, max_length=20)  # as shown
-    worked_out: dict[str, Any] | None = Field(default=None, max_length=3)  # as shown
+    worked_out: dict[str, Any] | None = Field(default=None, max_length=AX.MAX_LOOKUPS)  # as shown
     fits: list[Annotated[str, Field(max_length=40)] | None] | None = Field(default=None, max_length=20)  # as shown
 
 
@@ -479,10 +479,10 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return saved
 
     @router.delete("/workspaces/{ws}/functions/{name}")
-    def delete_function(ws: str, name: str, user: dict = Depends(current_user)) -> dict:
+    def delete_function(ws: str, name: str, version: int, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            CF.delete(conn, ws, name, user)
+            CF.delete(conn, ws, name, version, user)
             audit(conn, ws, user, "function.deleted", name, {})
         return {"ok": True}
 

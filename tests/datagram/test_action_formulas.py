@@ -147,3 +147,22 @@ def test_an_agent_sees_that_something_is_worked_out(w):
     _save(w)
     got, err = _mcp(w)("datagram_actions")
     assert not err and got["actions"][0]["looks_up"] == ["After discount"]
+
+
+def test_a_long_whole_number_is_sent_back_as_it_was_shown(w):
+    _save(w, parameters=[{"name": "count", "type": "number"}], checks=[],
+          lookups=[{"name": "after", "formula": "count + 1", "inputs": [{"name": "count", "parameter": "count"}]}])
+    [shown] = _look(w, count="9007199254740992")["items"]
+    assert shown["value"] == "9007199254740993"  # as text: a browser would round the number
+    run = {"object_id": w.ids["I1"], "parameters": {"count": "9007199254740992"}}
+    assert "not the same any more" in w.call("POST", "action-types/reduce/runs", {**run, "worked_out": {"after": "9007199254740992"}}, 409)["detail"]
+    w.call("POST", "action-types/reduce/runs", {**run, "worked_out": {"after": shown["value"]}})
+    assert w.props("I1")["net"] == 9007199254740993
+
+
+def test_as_many_values_as_an_action_can_work_out(w):
+    names = ["aa", "bb", "cc", "dd", "ee"]
+    _save(w, checks=[], lookups=[{"name": n, "formula": "discount + 1", "inputs": [{"name": "discount", "parameter": "discount"}]} for n in names],
+          edits=[{"op": "set_property", "property": f"net_{n}", "lookup": n} for n in names])
+    w.call("POST", "action-types/reduce/runs", {"object_id": w.ids["I1"], "parameters": {"discount": 1}, "worked_out": dict.fromkeys(names, 2)})
+    assert w.props("I1")["net_ee"] == 2

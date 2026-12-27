@@ -66,7 +66,7 @@ def test_an_action_uses_it(w):
                                   "inputs": [{"name": "amount", "property": "amount"}, {"name": "discount", "parameter": "discount"}]}])
     assert _look(w, discount=40)["items"][0]["value"] == 1
     assert w.get("functions")["items"][0]["used_by"] == ["Give a discount"]
-    assert "uses late_fee" in w.call("DELETE", "functions/late_fee", None, 409)["detail"]
+    assert "uses late_fee" in w.call("DELETE", "functions/late_fee?version=1", None, 409)["detail"]
 
 
 def test_every_example_has_to_come_out(w):
@@ -90,7 +90,7 @@ def test_what_goes_in_and_comes_out_stays_the_same_while_it_is_used(w):
     _formula(w, "late_fee(amount, 95)")
     other = FEE.replace("days: number | None", "days: number | None, extra: number")
     assert "Invoice.fee uses late_fee" in _put(w, other, [{"given": [100, 31, 0], "gives": 1}], 1, 409)["detail"]
-    assert "uses late_fee" in w.call("DELETE", "functions/late_fee", None, 409)["detail"]
+    assert "uses late_fee" in w.call("DELETE", "functions/late_fee?version=1", None, 409)["detail"]
     assert _put(w, FEE.replace("0.02", "0.03"), [{"given": [100, 91], "gives": 3}], 1)["version"] == 2
     assert _value(w, "I1") == 3
     earlier = w.get("functions")["items"][0]["earlier"]
@@ -102,11 +102,11 @@ def test_nobody_overwrites_what_they_have_not_seen(w):
     assert "already a function" in _put(w, status=409)["detail"]
     _put(w, replaces=1)
     assert "since you opened it" in _put(w, replaces=1, status=409)["detail"]
-    w.call("DELETE", "functions/late_fee")
+    w.call("DELETE", "functions/late_fee?version=2")
     assert w.get("functions")["items"] == []
     assert "since you opened it" in _put(w, replaces=2, status=409)["detail"]
     assert _put(w)["version"] == 4  # the deletion is the third
-    assert w.call("DELETE", "functions/other", None, 404)
+    assert w.call("DELETE", "functions/other?version=1", None, 404)
 
 
 def test_a_name_of_a_formula_function_stays_that(w):
@@ -127,7 +127,8 @@ def test_who_may_not_see_what_goes_in_does_not_see_what_comes_out(w):
     w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "amount", "visible_to": "owner"})
     assert _value(w, "I1") == 2
     tool = _mcp(w)
-    assert '"fee"' not in json.dumps(tool("datagram_get_object", id=w.ids["I1"])[0])
+    got, failed = tool("datagram_get_object", object_id=w.ids["I1"])
+    assert not failed and "calculated" in got and '"fee"' not in json.dumps(got)
     seen, _ = tool("datagram_ontology")
     assert seen["functions_in_code"] == [{"use": "late_fee(amount, days)", "what": "What a late payer owes on top."}]
 
@@ -149,6 +150,52 @@ def test_only_an_owner_writes_code(w):
     _put(w, status=403, client=editor)
     w.call("POST", "functions/try", {"code": FEE, "examples": GOOD}, 403, editor)
     _put(w)
-    w.call("DELETE", "functions/late_fee", None, 403, editor)
+    w.call("DELETE", "functions/late_fee?version=1", None, 403, editor)
     assert w.get("functions", viewer)["items"][0]["code"] == FEE
     w.call("PUT", f"ontology/types/{w.inv}/formulas", {"name": "fee", "formula": "late_fee(amount, 95)"}, client=editor)
+
+
+def test_all_parts_and_days_of_one_answer_share_the_steps(w, monkeypatch):
+    from dragdata.datagram import measures as M
+    from dragdata.datagram import small_python as P
+    _put(w)
+    _formula(w, "late_fee(amount, 95)")
+    made, real = [], P.Meter
+    monkeypatch.setattr(P, "Meter", lambda: made.append(real()) or made[-1])
+    fees = {"kind": "metric", "title": "Fees", "object_type_id": w.inv, "aggregate": "sum", "property": "fee"}
+    w.call("PUT", "measures", {**fees, "name": "fees"})
+    w.call("PUT", "measures", {**fees, "name": "share", "over": "fees"})
+    d = M.MeasureDefinition(**fees, name="share", over="fees")
+    with w.dg.rt.engine.connect() as conn:
+        for work in (lambda: M.current(conn, w.ws, d, M.EVERYTHING), lambda: M.history(conn, w.ws, "share", M.EVERYTHING)):
+            made.clear()
+            work()
+            assert len(made) == 1 and made[0].left < P.STEPS_TOGETHER - 100
+    with w.dg.rt.engine.connect() as conn:  # and the next answer starts again
+        made.clear()
+        M.current(conn, w.ws, d, M.EVERYTHING)
+    assert len(made) == 1
+
+
+def test_deleting_what_someone_changed_since(w):
+    _put(w)
+    _put(w, replaces=1)
+    assert "since you opened" in w.call("DELETE", "functions/late_fee?version=1", None, 409)["detail"]
+    w.call("DELETE", "functions/late_fee", None, 422)
+    w.call("DELETE", "functions/late_fee?version=2")
+
+
+def test_a_long_number_in_an_example(w):
+    same = "def same(x: number) -> number:\n    return x\n"
+    _put(w, same, [{"given": ["1000000000000000000000"], "gives": "1000000000000000000000"}])
+    assert "not what the example says" in _put(w, same, [{"given": ["1000000000000000000000"], "gives": "1000000000000000000001"}], 1, 422)["detail"]
+
+
+def test_a_formula_waits_for_a_change_of_a_function(w):
+    """On SQLite too: whoever looks who uses a function already holds the one place to write."""
+    from dragdata.datagram import code_functions as CF
+    for hold in (lambda c: CF._lock(c, w.ws), lambda c: CF.hold(c, w.ws, ["late_fee(amount, 1)"])):
+        with w.dg.rt.engine.begin() as conn:
+            hold(conn)
+            if conn.dialect.name == "sqlite":
+                assert conn.connection.dbapi_connection.in_transaction

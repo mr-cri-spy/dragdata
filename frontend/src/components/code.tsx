@@ -65,7 +65,7 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
   const change = (i: number, how: (e: Example) => Example) => setExamples(examples.map((e, at) => (at === i ? how(fits(e, inputs)) : e)));
   const fresh = result?.of === asked ? result : null;
   const right = !!fresh?.d && examples.length > 0 && fresh.d.examples.every((e) => e.right);
-  const dated = code.includes("today(");
+  const dated = /\btoday\s*\(/.test(code);
   const save = () => run(() => put(`/workspaces/${ws}/functions`, { code, examples: examples.map((e) => fits(e, inputs)), replaces: old?.version ?? 0 }), "Function saved")
     .then((r) => { if (r) { onSaved(); onClose(); } });
   return (
@@ -140,7 +140,7 @@ export function CodeFunctionsPanel({ ws, isOwner, onChanged }: { ws: string; isO
               <td className="small nowrap">{f.version}, {stamp(f.at)}<div className="xs muted">{f.by}</div></td>
               <td>{isOwner && <span className="row">
                 <button className="btn sm ghost icon" aria-label={`Edit function ${f.name}`} onClick={() => setEditing(f)}><Pencil size={12} /></button>
-                <button className="btn sm ghost icon" aria-label={`Delete function ${f.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/functions/${f.name}`), "Function deleted").then((r) => { if (r) changed(); })}><Trash2 size={12} /></button>
+                <button className="btn sm ghost icon" aria-label={`Delete function ${f.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/functions/${f.name}?version=${f.version}`), "Function deleted").then((r) => { if (r) changed(); })}><Trash2 size={12} /></button>
               </span>}</td>
             </tr>))}</tbody>
         </table></div>)}</Async></div>

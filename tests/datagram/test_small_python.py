@@ -115,3 +115,14 @@ def test_all_calls_share_one_limit():
     with pytest.raises(P.TooMuch):
         for _ in range(5):
             f.call([Decimal(1)], TODAY, meter)
+
+
+def test_a_very_small_number_that_is_handed_over():
+    f = P.read("def f(x: number, a: list[number]) -> text:\n    return str(x) + str(a[0])\n")
+    assert f.call([Decimal("1e-5120"), [Decimal("1e-5120")]], date(2026, 1, 1)) == "00"
+
+
+def test_the_longest_name():
+    P.read(f"def {'a' * 80}(x: number) -> number:\n    return x\n")
+    with pytest.raises(P.CodeError, match="80 letters"):
+        P.read(f"def {'a' * 81}(x: number) -> number:\n    return x\n")

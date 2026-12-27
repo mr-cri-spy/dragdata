@@ -299,6 +299,7 @@ def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: d
 
 # --------------------------------------------------------------------------- action types
 MANY_KEY = "many:"  # how the idempotency key of a run starts that is one of several, see ``many``
+MAX_LOOKUPS = 5
 MAX_LINKED = 200  # linked records one edit may change, so a person can still review the list
 _NEW_PROPERTY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")
 
@@ -482,7 +483,7 @@ class ActionDefinition(_Strict):
     object_type_id: str = Field(max_length=40)
     starts_from: Literal["object", "nothing"] = "object"  # nothing: it creates one of object_type_id
     parameters: list[Parameter] = Field(default_factory=list, max_length=20)
-    lookups: list[Lookup] = Field(default_factory=list, max_length=5)
+    lookups: list[Lookup] = Field(default_factory=list, max_length=MAX_LOOKUPS)
     checks: list[Check] = Field(default_factory=list, max_length=20)
     edits: list[Annotated[SetEdit | LinkedEdit | LinkEdit | UnlinkEdit | CreateEdit | DeleteEdit, Field(discriminator="op")]] = Field(
         min_length=1, max_length=20)
@@ -1184,6 +1185,11 @@ def about_to_run(conn: Connection, ws: str, name: str, object_id: str | None, pa
     return d, obj, params
 
 
+def exact(v: Any) -> Any:
+    """A whole number that a browser cannot hold, as text, so that the page sends back the same digits."""
+    return str(v) if isinstance(v, int) and abs(v) > 2 ** 53 - 1 else v
+
+
 def _lookups(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict,
              seen: dict | None = None) -> tuple[dict, dict, list[list[str]]]:
     """The inputs with what the lookups found, the found values that are written, and the properties behind them.
@@ -1194,7 +1200,7 @@ def _lookups(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict,
     from . import lookups  # it builds on this module
     found, reads = lookups.work_out(conn, ws, d, obj, params)
     written = {k: found.get(k) for k in sorted(d.set_from_lookups())}
-    if seen is not None and jsonable(written) != seen:
+    if seen is not None and {k: exact(v) for k, v in jsonable(written).items()} != {k: exact(v) for k, v in seen.items()}:
         raise ActionError("What was worked out for this action is not the same any more. Look at the new value and send it again", 409)
     return {**params, **found}, written, reads
 

@@ -124,17 +124,12 @@ def _start(p: Parameter, props: dict, who: dict) -> Any:
         return None
 
 
-def _exact(v: Any) -> Any:
-    """A whole number that a browser cannot hold, as text, so that the page sends back the same digits."""
-    return str(v) if isinstance(v, int) and abs(v) > 2 ** 53 - 1 else v
-
-
 def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, view: View, who: dict) -> dict:
     """Which inputs to ask for, with ``parameters`` filled in so far, and what each input starts with. Changes nothing."""
     d, obj = _opened(conn, ws, name, object_id, view)
     props = obj.properties or {}
     starts = {p.name: _start(p, props, who) for p in d.parameters}
-    return {"asked": list(_asked(d, props, parameters, who)), "start": {k: _exact(v) for k, v in starts.items() if v is not None}}
+    return {"asked": list(_asked(d, props, parameters, who)), "start": {k: AX.exact(v) for k, v in starts.items() if v is not None}}
 
 
 def choices(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, parameter: str, q: str,

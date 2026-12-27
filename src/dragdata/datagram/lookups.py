@@ -220,5 +220,5 @@ def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameter
     except ActionError as exc:
         refused = str(exc)
     written = d.set_from_lookups()
-    return {"items": [{"name": k.name, "label": _called(k), "value": found.get(k.name), "written": k.name in written}
+    return {"items": [{"name": k.name, "label": _called(k), "value": AX.exact(found.get(k.name)), "written": k.name in written}
                       for k in d.lookups], "refused": refused}
