@@ -77,6 +77,90 @@ def test_other_parts_of_the_statement_are_left_out_and_said():
     assert len(got.lines) == 7 and any("Part VI" in n for n in got.notes)
 
 
+def _site(*blocks, year="Tax Year", value="2026-27", part="PART-I - Details of Tax Deducted at Source", below=""):
+    """A made-up file, laid out as public descriptions of the tax site's text file show it."""
+    text = f"^Form 26AS^\r\n\r\nFile Creation Date^Permanent Account Number (PAN)^Current Status of PAN^{year}^Name of Assessee^Address Line 1^Statecode^Pin Code\r\n" \
+           f"26-07-2027^NOT A REAL PAN^ACTIVE^{value}^   MADE UP TRADERS^1 A ROAD^KERALA^600001\r\n\r\n^{part}^\r\n" \
+           "Sr. No.^Name of Deductor^TAN of Deductor^^^^^Total Amount Paid / Credited(Rs.)^Total Tax Deducted(Rs.)^Total TDS Deposited(Rs.)\r\n"
+    for n, (tan, total, lines) in enumerate(blocks, start=1):
+        text += f"{n}^MADE UP {n} LIMITED^{tan}^^^^^{total}^\r\n^Sr. No.^Section^Transaction Date^Status of Booking^Date of Booking^Remarks^" \
+                "Amount Paid / Credited(Rs.)^Tax Deducted(Rs.)^TDS Deposited(Rs.)\r\n" + "".join(f"^{k}^{x}^\r\n" for k, x in enumerate(lines, start=1)) + "\r\n"
+    return read_statement("26as.txt", (text + below).encode())
+
+
+TWO = (("DEMA10001K", "150000.00^15000.00^15000.00", ["1027^08-May-2026^F^15-Aug-2026^-^100000.00^10000.00^10000.00",
+                                                        "1027^08-Jun-2026^F^15-Aug-2026^G^(50000.00)^(5000.00)^(5000.00)",
+                                                        "1027^08-Jun-2026^O^15-Aug-2026^-^100000.00^10000.00^10000.00"]),
+       ("DEMB10002S", "50000.00^5000.00^0.00", ["1024^31-Mar-2027^U^20-May-2027^-^50000.00^5000.00^0.00"]))
+ALL = "^Gross Total Across Deductor(s)^^^^^^{}^\r\n"
+ADD_UP = "The lines add up to the totals that the statement shows"
+
+
+@pytest.mark.parametrize("year,value", [("Tax Year", "2026-27"), ("Financial Year^Assessment Year", "2026-2027^2027-2028")])
+def test_the_lines_add_up_to_the_totals_of_the_statement(year, value):
+    got = _site(*TWO, year=year, value=value, below=ALL.format("200000.00^20000.00^15000.00"))
+    assert (got.years, got.made_on, got.owner, got.unread, got.notes) == (["2026-27"], "2027-07-26", "MADE UP TRADERS", [], [ADD_UP])
+    assert [(x["tan"], x["section"], x["status"], x["tds"]) for x in got.lines] == [
+        ("DEMA10001K", "1027", "F", 10_000), ("DEMA10001K", "1027", "F", -5_000), ("DEMA10001K", "1027", "O", 10_000), ("DEMB10002S", "1024", "U", 5_000)]
+
+
+def test_a_difference_from_a_total_is_a_line_that_cannot_be_read():
+    (tan, _, lines), second = TWO
+    got = _site((tan, "150000.00^15500.00^15000.00", lines), second, below=ALL.format("200000.00^20500.00^15000.00"))
+    assert len(got.lines) == 4 and got.unread == ["line 8: the total tax deducted is 15,500.00, but the lines of this customer add up to 15,000.00"]  # said once
+    assert ADD_UP not in got.notes
+    # A customer of which the file shows only the total: nothing of it may count as not reported.
+    assert ["add up to 0.00" in u for u in _site(second, (tan, "150000.00^15000.00^15000.00", [])).unread] == [True]
+    # A whole customer is gone, and only the last line shows it.
+    assert _site(second, below=ALL.format("200000.00^20000.00^15000.00")).unread == [
+        "line 12: the total tax deducted is 20,000.00, but the lines of all customers add up to 5,000.00"]
+
+
+def test_a_total_that_was_not_compared_is_not_said_to_agree():
+    (tan, _, lines), second = TWO
+    got = _site((tan, "150000.00^15000.00", lines), second)  # two amounts below three headings: which is missing is not known
+    assert not got.unread and not got.notes
+    broken = [lines[0].replace("^10000.00^10000.00", "^abc^10000.00"), *lines[1:]]
+    got = _site((tan, "150000.00^15000.00^15000.00", broken), second, below=ALL.format("200000.00^20000.00^15000.00"))
+    assert got.unread == ["line 10: no tax that can be read"] and not got.notes  # not said a second time as a difference
+
+
+def test_agreement_is_said_only_of_lines_that_are_used():
+    (tan, total, lines), second = TWO
+    got = _site((tan, total, [lines[0].replace("08-May-2026", ""), *lines[1:]]), second)
+    assert len(got.lines) == 3 and got.unread == ["line 10: no date"] and not got.notes
+    got = _site(*TWO, below=ALL.format("200000.00^20000.00"))
+    assert not got.unread and got.notes == ["The total of all customers could not be compared with the lines"]
+
+
+def test_a_difference_of_exactly_one_rupee():
+    lines = [f"1027^0{n}-May-2026^F^15-Aug-2026^-^100001.00^{tds}^{tds}" for n, tds in ((1, "10000.10"), (2, "10000.20"))]
+    assert _site(("DEMA10001K", "200002.00^20000.80^20000.80", lines)).notes == [ADD_UP]
+    assert ["20,001.30" in u for u in _site(("DEMA10001K", "200002.00^20001.30^20000.30", lines)).unread] == [True]
+
+
+def test_a_customer_whose_name_begins_like_a_total():
+    text = "Sr. No.^Name of Deductor^TAN of Deductor^Total Tax Deducted(Rs.)\n1^ASHA LTD^DEMA10001K^10.00\n^Section^Transaction Date^Tax Deducted(Rs.)\n" \
+           "^1027^08-May-2026^10.00\n2^GROSS TOTAL FITNESS LTD^DEMB10002S^20.00\n^1027^09-May-2026^20.00\n"
+    got = read_statement("s.txt", text.encode())
+    assert [(x["tan"], x["name"], x["tds"]) for x in got.lines] == [("DEMA10001K", "ASHA LTD", 10), ("DEMB10002S", "GROSS TOTAL FITNESS LTD", 20)]
+    assert not got.unread and got.notes == [ADD_UP]
+
+
+def test_a_tan_in_the_first_column_and_an_amount_that_the_lines_do_not_have():
+    text = "TAN of Deductor^Name of Deductor^Total Tax Deducted^Total TDS Deposited\nDEMA10001K^Asha^100^100\n^Section^Transaction Date^Tax Deducted\n^1027^08-May-2026^{}\n"
+    got = read_statement("s.txt", text.format(100).encode())
+    assert [(x["tan"], x["tds"]) for x in got.lines] == [("DEMA10001K", 100)] and not got.unread and not got.notes  # TDS deposited was not compared
+    assert ["tax deducted" in u for u in read_statement("s.txt", text.format(90).encode()).unread] == [True]
+
+
+@pytest.mark.parametrize("part", ["PART-II-Details of Tax Deducted at Source for Form No. 121",
+                                  "PART-IV-Details of Tax Deducted at Source on transfer of Virtual Digital Asset (For Seller)"])
+def test_parts_of_the_new_act_that_are_not_ordinary_tds(part):
+    got = _site(*TWO, part=part)
+    assert not got.lines and not got.unread and "not about ordinary TDS" in got.notes[0]
+
+
 def test_a_statement_in_a_workbook():
     book = openpyxl.Workbook()
     for row in [["Form 26AS"], [], HEAD.strip().split(","), ["Asha Ltd", "DEMA10001K", "194C", date(2025, 5, 3), "F", 1000, 20, 20]]:

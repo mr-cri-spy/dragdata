@@ -22,6 +22,11 @@ not be read. A new file takes the place of the old one for the same tax years, a
 made, the person says it. The PAN and the address are not kept, also not in the name of the file. A PDF is
 refused, because an amount in the wrong column would go unnoticed.
 
+A statement prints a total for each customer, and in some copies one for all customers. The lines that were read are added up and compared
+with them: amount paid, tax deducted and TDS deposited. A difference of one rupee or more counts as a line that cannot be read,
+so that nobody is asked for tax because a file was misread. If every total agrees, the page says so. If a total could not be
+compared, the page does not say that it agrees.
+
 ## The results
 
 | Result | Meaning | What to do |
@@ -101,7 +106,13 @@ their rows are limited, the page is closed to them.
 ## What has not been checked
 
 - The columns, the dates, the status letters and the part titles follow the guide of the tax site (TRACES) and a public sample of the
-  PDF. The guide does not describe the text file itself, so its layout was tried with a made-up file only, not yet with one from a real taxpayer.
+  PDF. The guide does not describe the text file itself. Its layout was compared with public descriptions: a
+  [question on Stack Overflow](https://stackoverflow.com/questions/68580694) shows the headings and the order of a file for 2018-19, and the
+  page of [another reader](https://calcguru.in/form-26as-to-excel/) names what differs from tax year 2026-27 on (the heading "Tax Year", payment
+  codes of four digits, Form 121) and that entries taken back stand in brackets. Made-up files with all of this are read. A file from a real
+  taxpayer was not tried yet.
+- That a total counts every line, whatever its status, follows [the guide of a program](https://xmatix.com/docs/finance/tax-center/tds-reconciliation/)
+  that compares the same totals. It was not seen in a document of the tax department.
 - The password of a company's file, the date of incorporation, is what tax publishers say. The guide names only the date of birth.
 - The last day to correct is two years after the end of the tax year in which the customer's report was due (Income-tax Act 2025,
   section 397(3)(f)). This follows the wording of the section on a site that reprints the Act. The PDF of the tax department
