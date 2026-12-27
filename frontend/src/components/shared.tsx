@@ -28,6 +28,8 @@ function Edit({ ws, types, start, onClose, onSaved }: { ws: string; types: Objec
   const [f, setF] = useState(start);
   const { run, busy } = useAction();
   const toast = useToast();
+  // One that no longer fits stays in the list until a person takes it off, instead of leaving without a word.
+  const gone = (t: ObjectType) => t.status === "rejected" ? "no longer in the ontology" : start.was && start.picked[t.id] === start.was && !t.properties.some((p) => p.name === start.was) ? `has no ${start.was} any more` : null;
   const chosen = types.filter((t) => f.picked[t.id]);
   const renamed = chosen.filter((t) => f.picked[t.id] !== f.name.trim());
   const save = () => run(() => put<{ updated?: string[] }>(`/workspaces/${ws}/ontology/shared-properties`, {
@@ -44,8 +46,8 @@ function Edit({ ws, types, start, onClose, onSaved }: { ws: string; types: Objec
       <div className="table-wrap"><table className="data" data-testid="shared-types">
         <thead><tr><th>Object type</th><th>Its property</th></tr></thead>
         <tbody>{types.map((t) => (
-          <tr key={t.id}><td>{t.name}</td><td><select className="input" aria-label={`Property of ${t.name}`} value={f.picked[t.id] ?? ""} onChange={(e) => setF({ ...f, picked: { ...f.picked, [t.id]: e.target.value } })}>
-            <option value="">Does not use it</option>{t.properties.map((p) => <option key={p.name}>{p.name}</option>)}</select></td></tr>
+          <tr key={t.id}><td>{t.name}{gone(t) && <div className="xs" style={{ color: "var(--warn)" }}>{gone(t)}</div>}</td><td><select className="input" aria-label={`Property of ${t.name}`} value={f.picked[t.id] ?? ""} onChange={(e) => setF({ ...f, picked: { ...f.picked, [t.id]: e.target.value } })}>
+            <option value="">Does not use it</option>{gone(t) && start.was && !t.properties.some((p) => p.name === start.was) && <option>{start.was}</option>}{t.properties.map((p) => <option key={p.name}>{p.name}</option>)}</select></td></tr>
         ))}</tbody>
       </table></div>
       {f.name.trim() && renamed.length > 0 && <p className="small">{renamed.map((t) => `${f.picked[t.id]} of ${t.name}`).join(" and ")} will be renamed to {f.name.trim()}. Metrics, rules, formulas, actions and later files follow.</p>}
@@ -79,14 +81,14 @@ export function SharedPropertiesPanel({ ws, items, types, canEdit, onChanged }: 
               <td className="small">{KINDS.find(([v]) => v === s.type)?.[1]}</td>
               <td><span className="row wrap">{types.filter((t) => s.used_by.includes(t.id)).map((t) => <TypeChip key={t.id} name={t.name} />)}</span></td>
               <td>{canEdit && <span className="row nowrap">
-                <button className="btn sm ghost icon" aria-label={`Edit ${s.name}`} onClick={() => setEditing({ ...s, was: s.name, picked: Object.fromEntries(usable.filter((t) => s.used_by.includes(t.id) && t.properties.some((p) => p.name === s.name)).map((t) => [t.id, s.name])) })}><Pencil size={13} /></button>
+                <button className="btn sm ghost icon" aria-label={`Edit ${s.name}`} onClick={() => setEditing({ ...s, was: s.name, picked: Object.fromEntries(s.used_by.map((id) => [id, s.name])) })}><Pencil size={13} /></button>
                 <button className="btn sm ghost icon" aria-label={`Stop sharing ${s.name}`} title="Stop sharing. Each type keeps the property." disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/ontology/shared-properties/${s.name}`), "Each type now has it as its own property").then((r) => { if (r) onChanged(); })}><Trash2 size={13} /></button>
               </span>}</td>
             </tr>
           ))}</tbody>
         </table></div>
       )}</div>
-      {editing && <Edit ws={ws} types={usable} start={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged(); }} />}
+      {editing && <Edit ws={ws} types={types.filter((t) => t.status !== "rejected" || editing.picked[t.id])} start={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged(); }} />}
     </div>
   );
 }

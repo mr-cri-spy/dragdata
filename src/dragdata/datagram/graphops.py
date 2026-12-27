@@ -314,7 +314,7 @@ def object_detail(conn: Connection, ws: str, oid: str, view: View, rows: Rows = 
                    "version": o.version, "created_at": o.created_at, "updated_at": o.updated_at,
                    "merged_into": o.merged_into, "key_property": t.get("key_property"),
                    "title_property": t.get("title_property")},
-        "type": {"id": t.get("id"), "name": t.get("name"), "properties": t.get("properties", [])},
+        "type": {"id": t.get("id"), "name": t.get("name"), "properties": view.described(o.object_type_id, t.get("properties", []))},
         "links": [{"id": lk.id, "direction": "out" if lk.source_id == oid else "in",
                    "link_type": ltypes.get(lk.link_type_id, {}).get("name"),
                    "via": ltypes.get(lk.link_type_id, {}).get("via_property"),

@@ -11,7 +11,7 @@ person decides which of them mean the same.
 |---|---|
 | Name | A type that called it something else is [renamed](DATAGRAM_RENAMES.md) when it joins. Metrics, rules, formulas, actions, saved queries and later files follow. Renaming the shared property renames it on every type, or on none when one of them refuses |
 | Description | Shown on each type, given to agents, and written to the OWL export |
-| Kind of value | A type whose property holds another kind cannot join. If a later file changes the kind, the page says so |
+| Kind of value | A type whose property holds another kind cannot join. Text takes any kind, because a phone number can be read as a number in one file and as text in another. If a later file changes the kind, the page says so |
 | How it is shown | The [format](DATAGRAM_VALUE_FORMATS.md) and the place on the page are the same on all of them. A type that joins takes them over |
 | Who sees it | Setting a [limit](DATAGRAM_PROPERTY_VISIBILITY.md) or a [security label](DATAGRAM_LABELS.md) on one type sets it on all of them |
 

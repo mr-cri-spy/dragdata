@@ -178,7 +178,7 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             g.add((c, DG.titleProperty, _prop_iri(ns, t, t["title_property"])))
 
     for x in d["shared"]:
-        above_them = ns[f"shared.{_local(x['name'])}"]
+        above_them = ns[f"shared/{_local(x['name'])}"]  # with a slash, so it is never a property of a type called shared
         g.add((above_them, RDF.type, OWL.DatatypeProperty))
         g.add((above_them, RDFS.label, Literal(x["name"])))
         if x["description"]:

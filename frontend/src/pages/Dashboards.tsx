@@ -257,7 +257,6 @@ export function Dashboards() {
   const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
   const all = useApi<{ items: { id: string; name: string }[] }>(`/workspaces/${ws}/dashboards`, [ws]);
   const id = did ?? all.data?.items[0]?.id;
-  const formatOf = useFormats(ws);
   let only: Only[] = [];
   try { only = JSON.parse(q.get("only") ?? "[]") as Only[]; } catch { /* a link that was cut off */ }
   const day = q.get("on") ?? "";
@@ -265,6 +264,7 @@ export function Dashboards() {
   try { of = JSON.parse(q.get("of") ?? "{}") as Record<string, string>; } catch { /* the same */ }
   const page = Number(q.get("page")) || 0;
   const state = useApi<Dashboard>(id ? `/workspaces/${ws}/dashboards/${id}?only=${encodeURIComponent(JSON.stringify(only))}${day ? `&on=${day}` : ""}${page ? `&page=${page}` : ""}&of=${encodeURIComponent(JSON.stringify(of))}` : null, [ws, id, q.toString()]);
+  const formatOf = useFormats(ws, state.data);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [acting, setActing] = useState<{ a: ActionType; oid: string } | null>(null);
   const measures = useApi<{ items: Measure[] }>(canEdit ? `/workspaces/${ws}/measures` : null, [ws]);

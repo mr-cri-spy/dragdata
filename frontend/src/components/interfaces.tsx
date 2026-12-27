@@ -71,7 +71,7 @@ export function InterfacesPanel({ ws, items, types, links, canEdit, onChanged }:
 
 function Objects({ ws, it, onClose }: { ws: string; it: Interface; onClose: () => void }) {
   const state = useApi<{ total: number; items: (NodeView & { shared: Record<string, unknown> })[] }>(`/workspaces/${ws}/objects?type_id=${it.id}&size=100`, [ws, it.id]);
-  const formatOf = useFormats(ws);
+  const formatOf = useFormats(ws, state.data);
   return (
     <Modal title={it.name} onClose={onClose} wide>
       <Async state={state}>{(d) => <>

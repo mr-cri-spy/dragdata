@@ -711,12 +711,14 @@ def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) 
     """The metrics and rules a limited member was given, over their own objects. How each is defined is left out,
     because a condition can name something they do not see."""
     m, g = T.measures.c, T.member_measures.c
-    out = []
+    out, shown = [], formats.listed(conn, ws, view)
     for r in conn.execute(sa.select(m.definition).select_from(T.member_measures.join(T.measures, m.id == g.measure_id)).where(
             g.workspace_id == ws, g.user_id == user_id).order_by(m.title)).all():
         d = MeasureDefinition.model_validate(r.definition)
         item: dict = {"name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "severity": d.severity,
                       "group_by": d.group_by, "result": None, "problem": None}
+        if fmt := formats.of_measure(d, shown):
+            item["format"] = fmt
         try:
             _check_references(conn, ws, d, view)
             now = current(conn, ws, d, view, sample=50, seen=seen)

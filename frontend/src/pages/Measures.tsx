@@ -6,7 +6,7 @@ import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
 import { show } from "../format";
 import { useOnEvents, useSession } from "../state";
-import { Value, type Format } from "../values";
+import { Value, useFormats, type Format } from "../values";
 import { AutomationsPanel } from "../components/automations";
 import { DraftButton } from "../components/drafts";
 import { InputFields, isOpen, typed, type Inputs, type SavedQuery, type Scalar } from "../components/savedsql";
@@ -60,6 +60,7 @@ const Parts = ({ r }: { r: Result }) => !r.over && !r.parts ? null : (
 function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Measure; day: string | null; days: number; onClose: () => void }) {
   const [day, setDay] = useState(first);
   const state = useApi<Measure>(`/workspaces/${ws}/measures/${about.name}${day ? `?on=${day}` : ""}`, [ws, about.name, day]);
+  const formatOf = useFormats(ws, state.data);
   return (
     <Modal title={about.title} onClose={onClose}>
       <div className="stack">
@@ -71,7 +72,7 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
             {m.times && <p className="small muted">Each value is {m.property} × {m.times} of one object.</p>}
             <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}{!day && (about.kind === "rule" || about.aggregate === "count") && !about.conditions.some((c) => c.query) && <> <Link to={exploreLink(ws, { steps: [{ object_type_id: about.object_type_id, conditions: about.conditions }] })}>Explore them</Link></>}</p>
             <div style={{ maxHeight: 320, overflow: "auto" }}><table className="data"><tbody>
-              {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num"><Value v={o.value} f={about.format} plain={number} /></td>}</tr>)}
+              {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num"><Value v={o.value} f={m.times ? undefined : formatOf(m.object_type_id, m.property)} plain={number} /></td>}</tr>)}
             </tbody></table></div>
           </div>
         ) : <p className="small">{m.problem}.</p>}</Async>

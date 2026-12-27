@@ -14,6 +14,8 @@ export const dayName = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDat
 export function Trend({ ws, name, title, days, fresh, percent, format, onPick }: { ws: string; name: string; title: string; days: number; fresh: string; percent?: boolean; format?: Format; onPick: (day: string | null) => void }) {
   const number = (v: unknown, unit = "%") => formatted(v, format) ?? (percent && v !== null && Number.isFinite(Number(v)) ? `${plain(Math.round(Number(v) * 1e4) / 100)}${unit}` : plain(v));
   const short = (v: number) => formatted(v, format && { ...format, compact: true, decimals: undefined }) ?? (percent ? number(v) : v.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 }));
+  // From 5% to 7% is two points, not "2%".
+  const moved = (n: number) => (format?.style === "percent" || format?.style === "ratio" ? `${plain(Math.round(n * (format.style === "ratio" ? 1e6 : 1e4)) / 1e4)} points` : number(n, " points"));
   const { data, error, loading } = useApi<History>(`/workspaces/${ws}/measures/${name}/history?days=${days}`, [ws, name, days, fresh]);
   const [at, setAt] = useState<number | null>(null);
   if (error) return <p className="xs muted">The past cannot be shown: {error}.</p>;
@@ -44,7 +46,7 @@ export function Trend({ ws, name, title, days, fresh, percent, format, onPick }:
   return (
     <div className="trend" data-testid="trend" style={{ opacity: loading ? 0.6 : 1 }}>
       <div className="xs trend-say">{i === null
-        ? <span className="muted">{change === null ? "Since" : change === 0 ? "Unchanged since" : `${change > 0 ? "Up" : "Down"} ${number(Math.abs(change), " points")} since`} {dayName(pts[0].on)}</span>
+        ? <span className="muted">{change === null ? "Since" : change === 0 ? "Unchanged since" : `${change > 0 ? "Up" : "Down"} ${moved(Math.abs(change))} since`} {dayName(pts[0].on)}</span>
         : <><strong>{pts[i].value === null ? "No value" : number(pts[i].value)}</strong> <span className="muted">{i === last ? "now" : dayName(pts[i].on)}</span></>}</div>
       <div className="trend-plot">
         <div className="trend-axis xs muted" aria-hidden><span>{short(high)}</span>{high !== low && <span>{short(low)}</span>}</div>

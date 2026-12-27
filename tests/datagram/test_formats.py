@@ -120,6 +120,25 @@ def test_who_may_choose_and_what_a_reader_is_told(w):
     assert w.call("GET", "ontology/formats", client=viewer) == {"formats": {}}
 
 
+def test_how_a_hidden_property_is_shown_is_hidden_with_it(w):
+    """A colour can name a value, so the rule says something about the values."""
+    editor = _member(w, "editor")
+    w.call("PATCH", "", {"settings": {"review_definitions": True}})
+    asked = _format(w, "Invoice", "total", client=editor, colors=[{"op": "is", "value": "1250.50", "color": "red"}])
+    w.call("POST", f"reviews/{asked['review_id']}/resolve", {"decision": "approve"})
+    _format(w, "Invoice", "total", colors=[{"op": "is", "value": "1250.50", "color": "red"}], **INR)
+    invoice = w.get(f"objects?type_id={w.types['Invoice']}")["items"][0]["id"]
+    paths = ("ontology", f"objects/{invoice}", "ontology/formats", "reviews?status=all")
+    assert all("1250.50" in str(w.call("GET", p, client=editor)) for p in paths if "objects" not in p)
+    w.call("PUT", f"ontology/types/{w.types['Invoice']}/visibility", {"property": "total", "visible_to": "owner"})
+    for p in paths:
+        assert "1250.50" not in str(w.call("GET", p, client=editor)), p
+    assert w.call("GET", f"objects/{invoice}")["type"]["properties"] != w.call("GET", f"objects/{invoice}", client=editor)["type"]["properties"]
+    agent = _mcp(w)
+    assert "INR" not in str(agent("datagram_ontology")) and "1250.50" not in str(agent("datagram_get_object", object_id=invoice))
+    assert "may not see total" in _format(w, "Invoice", "total", 403, editor, style="plain")["detail"]
+
+
 def test_an_owner_can_be_asked_first(w):
     editor = _member(w, "editor")
     w.call("PATCH", "", {"settings": {"review_definitions": True}})
@@ -130,6 +149,28 @@ def test_an_owner_can_be_asked_first(w):
     assert task["payload"]["rows"] == [["Shown as", "", "An amount of money"], ["Currency", "", "INR"], ["On the page", "", "First on the page"]]
     w.call("POST", f"reviews/{asked['review_id']}/resolve", {"decision": "approve"})
     assert _kept(w, "Invoice", "total") == {**INR, "place": "first"}
+
+
+def test_nobody_approves_it_for_a_type_that_joined_since(w):
+    editor = _member(w, "editor")
+    used = [{"object_type_id": w.types[k], "property": "opened"} for k in ("Customer", "Supplier")]
+    w.call("PUT", "ontology/shared-properties", {"name": "opened", "type": "date", "used_by": used[:1]})
+    w.call("PATCH", "", {"settings": {"review_definitions": True}})
+    asked = _format(w, "Customer", "opened", client=editor, style="month")
+    w.call("PUT", "ontology/shared-properties", {"name": "opened", "type": "date", "used_by": used})
+    assert "has changed since" in w.call("POST", f"reviews/{asked['review_id']}/resolve", {"decision": "approve"}, 409)["detail"]
+    w.call("POST", f"reviews/{asked['review_id']}/resolve", {"decision": "reject"})
+    asked = _format(w, "Customer", "opened", client=editor, style="month")
+    task = next(t for t in w.get("reviews")["items"] if t["id"] == asked["review_id"])
+    assert task["payload"]["rows"] == [["Shown as", "", "April 2026"], ["Also on", "", "Supplier"]]
+
+
+def test_a_unit_that_is_called_like_a_choice_stays_as_it_was_written(w):
+    editor = _member(w, "editor")
+    w.call("PATCH", "", {"settings": {"review_definitions": True}})
+    asked = _format(w, "Invoice", "total", client=editor, style="number", unit="day")
+    task = next(t for t in w.get("reviews")["items"] if t["id"] == asked["review_id"])
+    assert ["Unit", "", "day"] in task["payload"]["rows"]
 
 
 def test_agents_learn_what_a_number_is_an_amount_of(w):
@@ -145,6 +186,10 @@ def test_explore_begins_with_what_was_put_first(w):
     _format(w, "Invoice", "total", place="last")
     columns = w.call("POST", "explore", {"steps": [{"object_type_id": w.types["Invoice"]}]})["columns"]
     assert columns[0] == "rate" and columns[-1] == "total"
+    w.call("PUT", "ontology/interfaces", {"name": "Bill", "properties": [{"name": n, "type": "decimal"} for n in ("amount", "tax")], "implementations": [
+        {"object_type_id": w.types["Invoice"], "properties": {"amount": "total", "tax": "rate"}}]})
+    bill = w.get("ontology")["interfaces"][0]["id"]
+    assert w.call("POST", "explore", {"steps": [{"object_type_id": bill}]})["columns"] == ["tax", "amount"]
 
 
 LATE = {"op": "past", "value": "", "color": "red"}

@@ -72,6 +72,10 @@ class View:
     def hides(self, type_id: str | None, prop: str | None) -> bool:
         return prop in self.hidden.get(type_id or "", ())
 
+    def described(self, type_id: str | None, properties: list[dict]) -> list[dict]:
+        """How properties are defined. A colour can name a value, so what is hidden comes without how it is shown."""
+        return [{k: v for k, v in p.items() if k != "format"} if self.hides(type_id, p["name"]) else p for p in properties]
+
     def props(self, type_id: str, values: dict | None) -> dict:
         gone = self.hidden.get(type_id)
         return {k: v for k, v in (values or {}).items() if k not in gone} if gone else values or {}
@@ -131,9 +135,11 @@ class View:
         return not touched & gone
 
     def allows_task(self, conn: Connection, task: Any) -> bool:
-        if not self or task.get("kind") == "definition":  # definitions are open to every member, and hold no values of theirs
+        if not self:
             return True
         p = task["payload"] or {}
+        if task.get("kind") == "definition":  # open to every member, but how a value is coloured can name the value
+            return not any(s["op"] == "format_property" and self.hides(s["at"], s["body"]["property"]) for s in p.get("steps") or [p])
         o = T.objects.c
         type_id = conn.execute(sa.select(o.object_type_id).where(o.id == p.get("object_id"))).scalar()
         definition = conn.execute(sa.select(T.action_types.c.definition).where(

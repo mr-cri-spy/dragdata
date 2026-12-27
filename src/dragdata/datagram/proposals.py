@@ -244,7 +244,9 @@ def _property_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
 
 
 def _format_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
-    return FM.now(_row(conn, ws, T.object_types, at), body.property)
+    """With the types that share the property, so that nobody approves it for a type they were not told about."""
+    fmt, same = FM.now(_row(conn, ws, T.object_types, at), body.property), SP.types_with(conn, ws, at, body.property)
+    return fmt if fmt is None or not same else {**fmt, "also": sorted(t for t in same if t != at)}
 
 
 def _limit_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
@@ -512,7 +514,7 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
         M.stored(body) if op == "save_measure" else I._stored(body) if op == "save_interface" else SP.stored(body) if op == "save_shared_property"
         else FM.said(FM.stored(body)) if op == "format_property" else _said(body))
     if op == "format_property":
-        was = FM.said(was or {})
+        also, was = (was or {}).get("also", []), FM.said({k: v for k, v in (was or {}).items() if k != "also"})
     called = names.get(at, "") if op in ("update_type", "limit_link") else body.property if op == "format_property" else (
         (_row(conn, ws, T.mappings, at) or {}).get("source_column", "") if op == "update_mapping" else then.get("title") or (was or {}).get("title") or body.name)
     verb = "Delete" if op.startswith("delete_") else "Add" if was is None and op.startswith("save_") else "Change"
@@ -521,6 +523,8 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
     rows = [[label.get(k, k.replace("_", " ").capitalize()), a, b] for k in {**(was or {}), **then}
             if k != "kind" and (k != "severity" or what == "rule")
             and (a := _say((was or {}).get(k), names)) != (b := _say(then.get(k), names)) and {a, b} != {"", "No"}]
+    if op == "format_property" and also:
+        rows.append(["Also on", "", ", ".join(names[t] for t in also if t in names)])
     if op == "save_shared_property":  # a type that joins under another name
         rows += [[f"Property of {names.get(u.object_type_id, 'a type')}", u.property, body.name] for u in body.used_by if u.property != body.name]
     return f"{verb} {what} {called}{of}", rows

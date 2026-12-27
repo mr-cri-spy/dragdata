@@ -27,11 +27,19 @@ function numberText(v: string, f: Format): string | null {
   return f.unit ? `${text} ${f.unit}` : text;
 }
 
-function dateText(v: string, style: Style): string | null {
-  const [, day, time, zone] = DAY.exec(v) ?? [];
+/** The moment a text means. Null for one that is not a date, also for 30 February, which a browser would make 2 March. */
+function moment(v: string): { at: Date; time?: string; zone?: string } | null {
+  const [, day, time, zone] = DAY.exec(v) ?? [], own = day ? new Date(`${day}T00:00Z`) : null;
+  if (!own || Number.isNaN(own.getTime()) || own.toISOString().slice(0, 10) !== day) return null;
   // Without a zone it is the day and hour that the file says, wherever the reader is.
-  const at = day ? new Date(`${day}T${time ?? "00:00"}${zone ?? "Z"}`) : null;
-  if (!at || Number.isNaN(at.getTime())) return null;
+  const at = new Date(`${day}T${time ?? "00:00"}${zone ?? "Z"}`);
+  return Number.isNaN(at.getTime()) ? null : { at, time, zone };
+}
+
+function dateText(v: string, style: Style): string | null {
+  const found = moment(v);
+  if (!found) return null;
+  const { at, time, zone } = found;
   const timeZone = zone ? undefined : "UTC";
   if (style === "ago") {
     const days = daysUntil(v) ?? 0, far = Math.abs(days);
@@ -47,14 +55,17 @@ export function formatted(v: unknown, f?: Format): string | null {
   return f.style in DATES || f.style === "ago" ? dateText(String(v), f.style) : numberText(String(v), f);
 }
 
-/** Whole days from the reader's today to the day of the value. Without a zone it is the day that the file says. */
+/** Whole days from the reader's today to the day of the value. */
 function daysUntil(v: string): number | null {
-  const [, day, time, zone] = DAY.exec(v) ?? [];
-  const at = day ? new Date(`${day}T${time ?? "00:00"}${zone ?? "Z"}`) : null;
-  if (!at || Number.isNaN(at.getTime())) return null;
+  const found = moment(v);
+  if (!found) return null;
+  const { at, zone } = found;
   const now = new Date(), there = zone ? Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()) : Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate());
   return Math.round((there - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5);
 }
+
+/** Whether two texts are the same number, so that 5 is 5.00. Past 15 digits a browser would take different numbers for one. */
+const sameNumber = (a: string, b: string) => [a, b].every((x) => NUMBER.test(x) && x.replace(/\D/g, "").length <= 15) && Number(a) === Number(b);
 
 function fits(v: unknown, c: Color): boolean {
   const empty = v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length);
@@ -63,7 +74,7 @@ function fits(v: unknown, c: Color): boolean {
   const text = String(v), number = NUMBER.test(text) ? Number(text) : null, days = c.op === "past" || c.op === "within" ? daysUntil(text) : null;
   const a = text.trim().toLocaleLowerCase(), b = c.value.toLocaleLowerCase();
   switch (c.op) {
-    case "is": return a === b || (number !== null && NUMBER.test(c.value) && number === Number(c.value));
+    case "is": return a === b || sameNumber(text, c.value);
     case "contains": return a.includes(b);
     case "starts": return a.startsWith(b);
     case "below": return number !== null && number < Number(c.value);
@@ -83,11 +94,12 @@ export function Value({ v, f, plain = show }: { v: unknown; f?: Format; plain?: 
   return text === null && !look ? <>{plain(v)}</> : <span className={look} title={text === null ? undefined : String(v)}>{text ?? plain(v)}</span>;
 }
 
-/** The format of a property of a type or interface. Someone who may see only some records gets those of a record with the record. */
-export function useFormats(ws: string): (type?: string | null, property?: string | null) => Format | undefined {
+/** The format of a property of a type or interface. Someone who may see only some records gets those of a record with the record.
+    ``shown`` is what the page shows: when that is loaded again, so are the formats. */
+export function useFormats(ws: string, shown?: unknown): (type?: string | null, property?: string | null) => Format | undefined {
   const { workspaces } = useSession();
   const own = workspaces.find((w) => w.id === ws);
-  const { data } = useApi<{ formats: Record<string, Record<string, Format>> }>(!own || own.limited ? null : `/workspaces/${ws}/ontology/formats`, [ws]);
+  const { data } = useApi<{ formats: Record<string, Record<string, Format>> }>(!own || own.limited ? null : `/workspaces/${ws}/ontology/formats`, [ws, shown]);
   return (type, property) => (type && property ? data?.formats[type]?.[property] : undefined);
 }
 

@@ -19,6 +19,7 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import interfaces as I
 from .actions import ActionError, PropName, _Strict
+from .auth import membership
 from .pipeline import _record_ontology_change
 from .visibility import View
 
@@ -102,11 +103,14 @@ def _locked(conn: Connection, ws: str, ids: list[str]) -> list[Any]:
 def save(conn: Connection, ws: str, type_id: str, d: PropertyFormat, user: dict) -> list[str]:
     """Set the format, on every type that shares the property. Returns the names of the other types."""
     from .shared_properties import types_with  # it uses this module
+    I._one_at_a_time(conn, ws)  # or a type that joins at the same moment is missed
     found = {t["id"]: t for t in _locked(conn, ws, [type_id, *types_with(conn, ws, type_id, d.property)])}
     if type_id not in found:
         raise ActionError("Object type not found", 404)
     if now(found[type_id], d.property) is None:
         raise ActionError(f"{found[type_id]['name']} has no property {d.property}", 404)
+    if View.load(conn, ws, membership(conn, ws, user) or "viewer", user["id"]).hides(type_id, d.property):
+        raise ActionError(f"You may not see {d.property}, so an owner has to choose how it is shown", 403)
     fmt = stored(d)
     chosen = [found.pop(type_id), *(t for t in found.values() if now(t, d.property) is not None)]
     for t in chosen:
@@ -149,6 +153,16 @@ def listed(conn: Connection, ws: str, view: View) -> Formats:
     return {k: v for k, v in out.items() if v}
 
 
+def history(change: dict, types: list[dict], view: View) -> dict:
+    """A change of the ontology for this reader. It has the names of its day, so what is not known to be open is left out."""
+    if not view or change.get("op") != "format_property":
+        return change
+    if any(t["name"] == change.get("type") and p["name"] == change.get("property") and not view.hides(t["id"], p["name"])
+           for t in types for p in t["properties"]):
+        return change
+    return {k: v for k, v in change.items() if k != "format"}
+
+
 def of_measure(d: Any, formats: Formats) -> dict | None:
     """The format of a metric that adds up, averages or picks values of one property. Other results are other quantities."""
     if d.aggregate in ("count", "count_distinct") or d.times or d.over or d.plus or d.minus or d.percent:
@@ -159,7 +173,7 @@ def of_measure(d: Any, formats: Formats) -> dict | None:
 
 def said(fmt: dict) -> dict:
     """The format in the words of the page, for who approves it."""
-    out = {k: SAID.get(v, v) for k, v in fmt.items() if k != "colors"}
+    out = {k: SAID.get(v, v) if k in ("style", "place") else v for k, v in fmt.items() if k != "colors"}
     if colors := fmt.get("colors"):
         out["colors"] = "; ".join(f"{c['color']} if it {COLOR_OPS[c['op']]} {c['value']}".strip() for c in colors)
     return out

@@ -5,6 +5,7 @@ import pytest
 import sqlalchemy as sa
 from rdflib import OWL, RDF, RDFS, Literal
 
+from dragdata.datagram import combine
 from dragdata.datagram import db as T
 from dragdata.datagram.semantic_export import ontology_rdf, workspace_ns
 
@@ -112,6 +113,16 @@ def test_joining_takes_the_strictest_limit_and_only_an_owner_can_do_that(w):
     _share(w, client=editor, description="A number that works")
 
 
+def test_a_limit_that_comes_with_joining_reaches_what_was_made_from_the_values(w, monkeypatch):
+    told = []
+    monkeypatch.setattr(combine, "_withdraw", lambda conn, ws: told.append(ws))
+    _share(w)
+    assert told == []  # nothing got stricter
+    _see(w, "Customer", "owner")
+    _share(w, "Customer", "Supplier", "Staff")
+    assert told == [w.ws, w.ws]  # when the owner limited it, and when Staff joined
+
+
 def test_a_type_that_is_taken_off_and_a_deleted_one_stay_hidden(w):
     _share(w)
     _see(w, "Customer", "owner")
@@ -204,7 +215,7 @@ def test_agents_exports_and_usage_know_it(w):
     with w.dg.rt.engine.connect() as conn:
         g = ontology_rdf(conn, w.ws)
     ns = workspace_ns(w.ws)
-    above = ns["shared.phone"]
+    above = ns["shared/phone"]
     assert (above, RDF.type, OWL.DatatypeProperty) in g and (above, RDFS.comment, Literal("Where to call them")) in g
     assert set(g.subjects(RDFS.subPropertyOf, above)) == {ns["Customer.phone"], ns["Supplier.phone"]}
     used = w.get(f"ontology/types/{w.types['Customer']}/usage")["used_by"]

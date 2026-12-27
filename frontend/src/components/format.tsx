@@ -24,7 +24,7 @@ export function FormatProperty({ type, property, shared, onClose, onSaved }: { t
   const code = (f.currency ?? "").toUpperCase(), wrong = money && !/^[A-Z]{3}$/.test(code);
   const colors = f.colors ?? [], ops = (Object.keys(OPS) as ColorOp[]).filter((o) => o === "below" || o === "above" ? number : o === "past" || o === "within" ? date : true);
   const setColor = (i: number, c: Partial<Color> | null) => setF({ ...f, colors: c ? colors.map((x, n) => (n === i ? { ...x, ...c } : x)) : colors.filter((_, n) => n !== i) });
-  const open = colors.some((c) => !bare(c.op) && !c.value.trim() || (c.op === "below" || c.op === "above") && !/^-?\d{1,15}(\.\d{1,6})?$/.test(c.value.trim()) || c.op === "within" && !/^\d{1,4}$/.test(c.value.trim()));
+  const open = colors.some((c) => !bare(c.op) && !c.value.trim() || (c.op === "below" || c.op === "above") && !/^-?\d{1,15}(\.\d{1,6})?$/.test(c.value.trim()) || c.op === "within" && !(/^\d+$/.test(c.value.trim()) && Number(c.value) <= 3650));
   const pick = (style: string) => setF({ place: f.place, colors: f.colors, ...(style ? { style: style as Style } : {}), ...(number && style ? { decimals: f.decimals, compact: f.compact } : {}), ...(style === "currency" ? { currency: "INR" } : style === "number" || style === "plain" ? { unit: f.unit } : {}) });
   const sample = date ? (property.type === "date" ? new Date().toISOString().slice(0, 10) : new Date().toISOString().slice(0, 16)) : f.style === "ratio" ? "0.1825" : f.style === "percent" ? "18.25" : property.type === "integer" ? "1234567" : "1234567.5";
   const said = wrong ? null : formatted(sample, { ...f, currency: code });

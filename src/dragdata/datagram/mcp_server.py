@@ -205,7 +205,7 @@ class DataGramMCP:
     # ------------------------------------------------------------------ tools
     def ontology(self, _: dict) -> dict:
         with self.engine.connect() as conn:
-            types = G._type_map(conn, self.ws)
+            types, view = G._type_map(conn, self.ws), View.load(conn, self.ws)
             ltypes = G._link_type_map(conn, self.ws)
             shapes = I.list_interfaces(conn, self.ws)
             held, detailed = link_limits.in_words(conn, self.ws), detailed_links.in_words(conn, self.ws)
@@ -219,7 +219,7 @@ class DataGramMCP:
                                   "properties": [{"name": p["name"], "type": p.get("type"),
                                                   **({"shared": True, "description": shared[t["id"], p["name"]]} if (t["id"], p["name"]) in shared else {}),
                                                   **({"unit": said} if (said := formats.in_words(p.get("format") or {})) else {})}
-                                                 for p in t["properties"]],
+                                                 for p in view.described(t["id"], t["properties"])],
                                   "calculated_properties": [{k: f[k] for k in ("name", "type", "formula", "description")}
                                                             for f in made.get(t["id"], []) if not f["problem"]],
                                   "linked_records": [{"name": x["use"], "type": x["type"], "link": x["link"]} for x in L.names(L.ends(types, ltypes.values(), t["id"]))]}

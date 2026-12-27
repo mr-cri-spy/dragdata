@@ -167,7 +167,6 @@ export function Explore() {
   const [listing, setListing] = useState(false);
   const kept = useApi<{ items: Kept[] }>(`/workspaces/${ws}/explorations`, [ws]);
   const items = kept.data?.items ?? [];
-  const formatOf = useFormats(ws);
   const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[] }>(`/workspaces/${ws}/ontology`, [ws]);
   const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
   const biggest = [...types].sort((a, b) => Number(a.name === EVIDENCE) - Number(b.name === EVIDENCE) || b.object_count - a.object_count)[0];
@@ -179,6 +178,7 @@ export function Explore() {
   const body = asked && JSON.stringify({ ...asked, size: SIZE });
   const state = useApi<Found>(body ? `/workspaces/${ws}/explore` : null, [ws], body ?? undefined);
   useOnEvents(state.reload, 5000);
+  const formatOf = useFormats(ws, state.data);
   // While the answer to a new question loads, the old one stays on the page. Its charts, links and columns must not be put into the new question.
   const old = state.answers !== (body ?? undefined);
   const move = (c: Partial<Exploration>) => x && nav(exploreLink(ws, { ...x, page: 0, ...c }));

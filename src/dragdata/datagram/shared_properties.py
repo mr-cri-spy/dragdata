@@ -21,6 +21,7 @@ from . import formats
 from . import graphops as G
 from .actions import ActionError, PropName, _Strict
 from .auth import ROLES, membership
+from .combine import changed
 from .interfaces import _FITS, Kind, _one_at_a_time
 from .pipeline import _record_ontology_change
 from .renames import rename_property
@@ -105,6 +106,7 @@ def refuse_alone(conn: Connection, ws: str, type_id: str, prop: str) -> None:
 # --------------------------------------------------------------------------- who may see it
 def hide(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -> list[str]:
     """Set who sees a property, on every type that shares it. Returns the names of the other types."""
+    _one_at_a_time(conn, ws)  # or a type that joins at the same moment is missed
     types = G._type_map(conn, ws)
     others = [t for t in types_with(conn, ws, type_id, prop) if t != type_id and t in types
               and any(p["name"] == prop for p in types[t]["properties"])]
@@ -115,6 +117,7 @@ def hide(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) ->
 
 def with_shared(conn: Connection, ws: str, label_id: str | None, pairs: list[Pair]) -> list[Pair]:
     """What a security label is put on, with the same property of the other types that share it."""
+    _one_at_a_time(conn, ws)
     had = {(t, p) for t, p in conn.execute(sa.select(ON.object_type_id, ON.property).where(ON.label_id == label_id))} if label_id else set()
     types, out = G._type_map(conn, ws), dict.fromkeys(pairs)
     for d in listed(conn, ws):
@@ -157,6 +160,7 @@ def _protect(conn: Connection, ws: str, name: str, types: list[dict], owner: boo
         if rows:
             conn.execute(T.label_properties.insert(), rows)
             no_title(conn, t["id"], name)
+    changed(conn, ws)  # tables that were made with these values, as when an owner sets a limit
 
 
 # --------------------------------------------------------------------------- definitions

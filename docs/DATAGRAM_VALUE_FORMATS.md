@@ -46,7 +46,8 @@ Choosing a currency does **not** convert anything, and does not check that the f
 Editors. It can be [reviewed by an owner](DATAGRAM_REVIEWED_CHANGES.md) and be part of a [draft](DATAGRAM_DRAFTS.md). A
 [renamed](DATAGRAM_RENAMES.md) property keeps its format, and later files do not change it. A
 [shared property](DATAGRAM_SHARED_PROPERTIES.md) has one format on every type. Someone who may not see a property is not told
-its format. Agents get the bare value, and the unit or currency in `datagram_ontology`.
+its format, also not in the history or in a request that waits for review, and cannot choose it, because a colour can name a
+value. When a type joins a shared property while a request waits, the request has to be made again. Agents get the bare value, and the unit or currency in `datagram_ontology`.
 
 ## Limits
 

@@ -1174,7 +1174,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/ontology")
     def ontology(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         with DR.reading(engine, ws, user, draft) if draft else engine.connect() as conn:
-            ws_guard(conn, ws, user)
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
             types = conn.execute(sa.select(T.object_types).where(T.object_types.c.workspace_id == ws)
                                  .order_by(T.object_types.c.created_at)).mappings().all()
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
@@ -1197,7 +1197,7 @@ def build_router(rt: Runtime) -> APIRouter:
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
         return {"object_types": [{**t, "object_count": counts.get(t["id"], 0), "properties": [
                     {**p, "visible_to": limits.get(t["id"], {}).get(p["name"], "viewer"),
-                     "labels": labelled.get((t["id"], p["name"]), [])} for p in t["properties"]],
+                     "labels": labelled.get((t["id"], p["name"]), [])} for p in view.described(t["id"], t["properties"])],
                                   "formulas": calculated.get(t["id"], []), "linked": linked.names(linked.ends(by_id, ltypes, t["id"]))}
                                  for t in types],
                 "interfaces": interfaces, "shared_properties": shared,
@@ -1206,7 +1206,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 "detailed_links": detailed,
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
-                "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
+                "mappings": [dict(m) for m in maps], "versions": [{**v, "change": P.FM.history(v["change"] or {}, types, view)} for v in versions]}
 
     @router.patch("/workspaces/{ws}/ontology/types/{tid}")
     def patch_type(ws: str, tid: str, body: P.TypePatch, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
