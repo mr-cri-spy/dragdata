@@ -11,7 +11,7 @@ which. From then on each good pull replaces what the last one gave CashFlow, and
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -26,7 +26,8 @@ from .cashflow import amount
 from .cashflow_bank import BANK, IN, OUT, PAID_OUT, line_ids
 from .cashflow_ontology import sync
 from .pipeline import jsonable
-from .profiling import _MARKED, day_month_order, is_null, parse_date
+from .profiling import _MARKED, day_month_order, is_null
+from .profiling import read_dates as _dates
 
 RecordType = Literal["order", "delivery", "invoice", "payment", "bank"]
 MAX_ROWS = 5000  # as for an import by hand
@@ -69,21 +70,6 @@ class Feed(BaseModel):
 
 
 # --------------------------------------------------------------------------- reading rows
-def _dates(values: list[Any], order: str | None = None) -> dict[str, str | None]:
-    """Each value as a day. What one value shows about the order of day and month holds for the whole column."""
-    texts = {str(v).strip() for v in values if not is_null(v)}
-    found = day_month_order(texts)
-    month_first = (order if found == "unknown" else found) == "month"
-    return {t: _day(t, month_first) for t in texts}
-
-
-def _day(text: str, month_first: bool = False) -> str | None:
-    try:
-        return datetime.fromisoformat(text).date().isoformat()  # with a time or a time zone, as databases write it
-    except ValueError:
-        return (parse_date(text, month_first) or "")[:10] or None
-
-
 def _amounts(field: str, values: list[Any], bank: bool = False) -> list[Decimal | None]:
     """Each value as money. Where only some rows are marked Dr or Cr, the side opposite to the field's own is below zero.
 

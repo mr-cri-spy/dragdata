@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { post } from "../api";
-import { Mark } from "../components/Shell";
+import { Mark } from "../components/Mark";
 import { Badge, ErrorBox, Field, Loading, useAction } from "../components/ui";
 import { LAST_WS_KEY } from "../state";
 

@@ -12,9 +12,10 @@ import urllib.parse
 from pathlib import Path
 
 import sqlalchemy as sa
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse, Response
 
+from . import check_site
 from . import db as T
 from .actions_api import build_actions_router
 from .agent_access import build_agent_router
@@ -69,15 +70,31 @@ def install_datagram(app: FastAPI, settings: Settings | None = None, start_worke
     app.state.datagram = rt
     csp = spa_csp(settings)
 
-    def index() -> FileResponse:
-        path = APP_DIR / "index.html"
+    def page(name: str, policy: str) -> FileResponse:
+        path = APP_DIR / name
         if not path.exists():
             raise HTTPException(503, "The DataGram web app has not been built (npm run build in frontend/)")
-        return FileResponse(path, headers={"content-security-policy": csp, "cache-control": "no-store"})
+        return FileResponse(path, headers={"content-security-policy": policy, "cache-control": "no-store"})
+
+    def index() -> FileResponse:
+        return page("index.html", csp)
 
     @app.get("/app", include_in_schema=False)
     def app_root() -> RedirectResponse:
         return RedirectResponse("/app/")
+
+    @app.get("/app/tds-check", include_in_schema=False)
+    def tds_check() -> FileResponse:
+        """Open to everybody. The files that a person chooses there stay on that person's computer."""
+        return page("tds-check.html", check_site.PAGE_CSP)
+
+    @app.get("/app/tds-check/rules.zip", include_in_schema=False)
+    def tds_check_rules(request: Request) -> Response:
+        data, tag = check_site.rules()
+        headers = {"etag": tag, "cache-control": "no-cache"}
+        if request.headers.get("if-none-match", "").removeprefix("W/") == tag:
+            return Response(status_code=304, headers=headers)
+        return Response(data, media_type="application/zip", headers=headers)
 
     @app.get("/app/{path:path}", include_in_schema=False)
     def app_files(path: str) -> FileResponse:
@@ -85,7 +102,7 @@ def install_datagram(app: FastAPI, settings: Settings | None = None, start_worke
             target = (APP_DIR / path).resolve()
             if APP_DIR.resolve() in target.parents and target.is_file():
                 return FileResponse(target, headers={"cache-control": "public, max-age=31536000, immutable",
-                                                     "content-security-policy": csp})
+                                                     "content-security-policy": check_site.WORKER_CSP if target.name.startswith(check_site.WORKER) else csp})
             raise HTTPException(404, "Not found")
         static = (APP_DIR / path).resolve()
         if path and APP_DIR.resolve() in static.parents and static.is_file():

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { post, type User } from "../api";
-import { Mark } from "../components/Shell";
+import { Mark } from "../components/Mark";
 import { ErrorBox, Field } from "../components/ui";
 
 const LOGIN_AUTOCOMPLETE = "current-password";

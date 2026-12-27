@@ -17,17 +17,19 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import PurePosixPath
 from typing import Any
 
 from .cashflow import amount
-from .cashflow_feed import _dates
 from .extract import ExtractionError, check_zip_safety
 from .extract.tabular import decode_text
+from .profiling import read_dates as _dates
 
 MAX_LINES = 20_000
 MAX_ROWS = 100_000
 MAX_ZIPPED = 25 * 1024 * 1024  # what the file inside a zip may be, unpacked
 TAN = re.compile(r"[A-Z]{4}\d{5}[A-Z]")
+PAN = re.compile(r"[A-Z]{5}\d{4}[A-Z]", re.I)  # also inside a longer word: a name hidden too often does no harm
 _PART = re.compile(r"part[\s-]*([a-h]\d?|[ivx]+)\b", re.I)
 _OTHER_PARTS = re.compile(r"15\s*g|15\s*h|immovable|proviso|194\s*-?\s*(?:ia|ib|m|b|r|s)\b|collected|lower", re.I)
 
@@ -113,6 +115,18 @@ def unzip(name: str, data: bytes, password: str) -> tuple[str, bytes]:
     if len(out) > MAX_ZIPPED:
         raise ExtractionError("RESOURCE_LIMIT", "The file inside the zip file is too large")
     return it.filename.replace("\\", "/").rsplit("/", 1)[-1], out
+
+
+def open_file(kind: str, filename: str, data: bytes, password: str = "") -> tuple[str, Read]:
+    """A file as a person chose it, also a zip. The tax site puts the PAN in the name of the file. It is not kept, here or in the lines."""
+    name = PAN.sub("PAN", PurePosixPath(filename.replace("\\", "/")).name)
+    if name.lower().endswith(".zip"):
+        name, data = unzip(name, data, password)
+        name = PAN.sub("PAN", name)[:300]
+    got = (read_statement if kind == "statement" else read_books)(name, data)
+    if not got.years and not got.unread:
+        raise ExtractionError("NO_TDS", "The file has no line with TDS, and does not say which tax year it is for")
+    return name, got
 
 
 def _rows(name: str, data: bytes) -> Iterator[tuple[dict[str, Any], list[Any]]]:

@@ -75,6 +75,26 @@ The table `tds_summaries` can be emptied at any time. Do so after running an old
 
 **Load an example** shows a made-up company. It is kept apart from the CashFlow data, and goes when a real file is added.
 
+## The free check, without an account
+
+`/app/tds-check` checks one company and needs no account. The person's files are read **in the browser** and are not uploaded:
+the page loads Python as WebAssembly ([Pyodide](https://pyodide.org), MPL-2.0) and the same rules as the server, and needs no internet after that.
+
+| What | How it is kept true |
+|---|---|
+| The page cannot send a file | The browser enforces `connect-src 'none'` for the page. Only its worker may load from this server, and it gives up its network functions once it is ready |
+| Nobody else is contacted | Python, the fonts and the rules come from the same server |
+| It gives the same results as the server | `/app/tds-check/rules.zip` is made from the installed files (`check_site.py`), so there is no second copy of the rules |
+
+`tests/datagram/test_tds_check.py` runs the zip file without any other package, and `scripts/tds_check_acceptance.py` uses the page in
+Chromium with the internet off. Compared with the account, it has no invoices and receipts, no list of clients, and remembers nothing: closing the page forgets everything.
+
+**Layout of a file.** If a file cannot be read, or is read wrongly, the person can look at its layout and send it to us.
+Names become `Aaa`, digits `9`, and a PAN or a TAN `<PAN>` or `<TAN>`. Only words that tax files use in their headings are kept, also where
+one is part of a name, such as Bank. DataGram does not send it (`tds_shape.py`).
+
+## Who may do what
+
 Viewers can read the page. Editors add files, link names and write letters. If a field of CashFlow is hidden from someone, or
 their rows are limited, the page is closed to them.
 
