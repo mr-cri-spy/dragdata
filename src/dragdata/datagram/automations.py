@@ -17,6 +17,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
 from . import by_query
+from . import conditions as C
 from . import db as T
 from . import measures as M
 from .interfaces import Target
@@ -35,10 +36,11 @@ def _parts(ids: list[str]) -> list[list[str]]:
     return [ids[i:i + 500] for i in range(0, len(ids), 500)]
 
 
-def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, parameters: dict
+def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, parameters: dict | None
           ) -> tuple[M.MeasureDefinition, sa.Row, dict, set[str], Target]:
     """The rule, the action, its clean inputs, the types both cover and what the rule is about, or an ``ActionError``
-    that says why not. Matching uses the same ``Target``, as a formula could be edited in between."""
+    that says why not. Matching uses the same ``Target``, as a formula could be edited in between.
+    With no ``parameters``, the inputs are not looked at."""
     rule = conn.execute(sa.select(T.measures).where(
         T.measures.c.workspace_id == ws, T.measures.c.id == measure_id, T.measures.c.kind == "rule")).first()
     if rule is None:
@@ -65,7 +67,9 @@ def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, param
         raise AX.ActionError(f"The rule is about {about.name}, and the action changes another type of object")
     if not all(view.allows_run(tid, {}, own[tid].model_dump(mode="json")) for tid in both):
         raise AX.ActionError(UNSEEN, 403)
-    return d, action, AX._clean_parameters(conn, ws, ad, parameters), both, about
+    if C.varies(action.definition):
+        raise AX.ActionError("What this action asks for depends on the object, so a person or an agent has to ask for it")
+    return d, action, {} if parameters is None else AX._clean_parameters(conn, ws, ad, parameters, None, {}), both, about
 
 
 def _matching(conn: Connection, ws: str, d: M.MeasureDefinition, about: Target, type_ids: set[str]) -> dict[str, int]:
@@ -212,7 +216,7 @@ def check_one(engine: Engine) -> str | None:
 def _check(engine: Engine, a, lease: _Lease) -> dict:
     ws = a["workspace_id"]
     with engine.begin() as conn:
-        d, action, params, types, about = _load(conn, ws, a["measure_id"], a["action_type_id"], a["parameters"])
+        d, action, _, types, about = _load(conn, ws, a["measure_id"], a["action_type_id"], None)
         found = _matching(conn, ws, d, about, types)
         seen = {r.object_id: r for r in conn.execute(sa.select(H).where(H.c.automation_id == a["id"]))}
         gone = [r for oid, r in seen.items() if oid not in found]
@@ -224,6 +228,10 @@ def _check(engine: Engine, a, lease: _Lease) -> dict:
             H.c.automation_id == a["id"], T.action_runs.c.status == "waiting")).scalar_one()
         view = View.load(conn, ws)
         origin = {"rule_id": a["measure_id"], "reads": _reads(conn, ws, d, about)}
+    # Only now, so that requests which no longer match are withdrawn even while an input cannot be used, such as a
+    # record that does not fit any more.
+    with engine.begin() as conn:
+        params = _load(conn, ws, a["measure_id"], a["action_type_id"], a["parameters"])[2]
 
     def tried(oid: str) -> str:  # a refused object is worth another try only once it or the action has changed
         return f"{found[oid]}:{action.version}"

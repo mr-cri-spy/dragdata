@@ -1,0 +1,65 @@
+import type { ReactNode } from "react";
+
+export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"]];
+
+/** A condition as the server keeps it. */
+export interface Condition { property?: string | null; parameter?: string | null; lookup?: string | null; person?: "email" | "role" | null; op: string; value?: unknown; with_parameter?: string | null; with_property?: string | null }
+
+/**
+ * One while it is written. `subject` is a property, "input:name", "look:id", "who:email" or "who:role". `beside` says what it
+ * is compared with: "" for the typed `value`, or "input:name" or "prop:name".
+ */
+export interface Cond { subject: string; op: string; beside: string; value: string }
+export const NONE: Cond = { subject: "", op: "eq", beside: "", value: "" };
+/** An input that a condition can read. `choices` when its value is one of a few. */
+export interface Readable { name: string; label: string; choices?: [string, string][] }
+
+const ROLES: [string, string][] = [["owner", "Owner"], ["editor", "Editor"]];
+const blank = (op: string) => op.startsWith("is_");
+
+export function condBody(c: Cond, lookName: (id: string) => string): Condition {
+  const [kind, rest] = [c.subject.split(":")[0], c.subject.slice(c.subject.indexOf(":") + 1)];
+  const reads = kind === "input" ? { parameter: rest } : kind === "look" ? { lookup: lookName(rest) } : kind === "who" ? { person: rest as "email" | "role" } : { property: c.subject.replace(/^prop:/, "") };
+  return { ...reads, op: c.op, ...right(c) };
+}
+
+/** What it is compared with. */
+export const right = (c: Cond) => blank(c.op) ? {} : c.beside.startsWith("input:") ? { with_parameter: c.beside.slice(6) } : c.beside.startsWith("prop:") ? { with_property: c.beside.slice(5) } : { value: c.value };
+
+export const condReady = (c: Cond) => !!c.subject && (blank(c.op) || !!c.beside || !!c.value.trim());
+
+/** Subject, comparison and what it is compared with, as three or four fields in a row. */
+export function ConditionFields({ c, set, own, subjects, inputs, looks, who, first, about }: {
+  c: Cond; set: (change: Partial<Cond>) => void;
+  own: string[];  // the properties of the action's record: what it can be compared with
+  subjects: string[];  // the properties it can read
+  inputs: Readable[]; looks?: ReactNode; who?: boolean;
+  first: string; about: string;  // the first option, and what the fields are called for a screen reader
+}) {
+  const choices = c.subject === "who:role" ? ROLES : inputs.find((x) => `input:${x.name}` === c.subject)?.choices;
+  return (
+    <>
+      <select className="input" style={{ width: 160 }} aria-label={about} value={c.subject} onChange={(e) => set({ subject: e.target.value, value: "", beside: "" })}>
+        <option value="">{first}</option>
+        {subjects.map((p) => <option key={p} value={`prop:${p}`}>{p}</option>)}
+        {(c.subject.startsWith("input:") || first !== "Its property…") && inputs.map((x) => <option key={x.name} value={`input:${x.name}`}>The {x.label} filled in</option>)}
+        {looks}
+        {who && <><option value="who:role">The role of who asks</option><option value="who:email">The email of who asks</option></>}
+      </select>
+      {c.subject && <select className="input" style={{ width: 130 }} aria-label={`${about}: comparison`} value={c.op} onChange={(e) => set({ op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}
+      {c.subject && !blank(c.op) && (inputs.length > 0 || own.length > 0) && c.subject !== "who:role" && <select className="input" style={{ width: 150 }} aria-label={`${about}: compared with`} value={c.beside} onChange={(e) => set({ beside: e.target.value })}>
+        <option value="">This value</option>
+        {inputs.filter((x) => `input:${x.name}` !== c.subject).map((x) => <option key={x.name} value={`input:${x.name}`}>The {x.label} filled in</option>)}
+        {own.filter((p) => first === "Its property…" || `prop:${p}` !== c.subject).map((p) => <option key={p} value={`prop:${p}`}>The record's {p}</option>)}
+      </select>}
+      {c.subject && !blank(c.op) && !c.beside && (choices ? <select className="input" style={{ width: 120 }} aria-label={`${about}: value`} value={c.value} onChange={(e) => set({ value: e.target.value })}><option value="">Choose…</option>{choices.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+        : <input className="input" style={{ width: 110 }} aria-label={`${about}: value`} value={c.value} onChange={(e) => set({ value: e.target.value })} />)}
+    </>
+  );
+}
+
+/** In words, for a message the person did not write. */
+export function condWords(c: Cond, lookLabel: (id: string) => string) {
+  const name = (s: string) => s.startsWith("look:") ? lookLabel(s.slice(5)) : s === "who:role" ? "your role" : s === "who:email" ? "your email address" : s.replace(/^prop:/, "its ").replace(/^input:/, "").replace(/_/g, " ");
+  return `${name(c.subject)} ${OPS.find((o) => o[0] === c.op)?.[1]} ${blank(c.op) ? "" : c.beside ? name(c.beside) : c.value}`.trim();
+}

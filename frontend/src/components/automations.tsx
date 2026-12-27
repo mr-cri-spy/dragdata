@@ -5,6 +5,7 @@ import { del, patch, post } from "../api";
 import { stamp } from "../format";
 import { useOnEvents } from "../state";
 import { ValueInput, human, type ActionType } from "./actions";
+import { useForm, varies } from "./forms";
 import type { Interface } from "./interfaces";
 import { Async, Badge, Empty, ErrorBox, Field, Modal, useAction, useApi } from "./ui";
 
@@ -20,10 +21,11 @@ function Define({ ws, rules, actions, interfaces, onDone, onClose }: { ws: strin
   const { run, busy } = useAction();
   const about = rules.find((r) => r.name === ruleName)?.object_type_id;
   const members = interfaces.find((i) => i.id === about)?.implementations.map((t) => t.object_type_id);
-  const fits = actions.filter((a) => !a.lookups?.length && a.applies_to.some((t) => t === about || members?.includes(t)));
+  const fits = actions.filter((a) => !a.lookups?.length && !varies(a) && a.applies_to.some((t) => t === about || members?.includes(t)));
   const action = fits.find((a) => a.name === actionName);
-  const body = { rule: ruleName, action: actionName, parameters: values };
-  const ready = action && action.parameters.every((p) => !p.required || values[p.name] !== undefined);
+  const form = useForm(ws, action, undefined, values, true);
+  const body = { rule: ruleName, action: actionName, parameters: form.sent };
+  const ready = action && form.ready && form.missing.length === 0;
   const reset = () => { setValues({}); setSeen(null); };
   return (
     <Modal title="Ask for an action automatically" onClose={onClose} footer={<>
@@ -36,11 +38,12 @@ function Define({ ws, rules, actions, interfaces, onDone, onClose }: { ws: strin
       <Field label="When something starts to match"><select className="input" value={ruleName} onChange={(e) => { setRule(e.target.value); setAction(""); reset(); }}>{rules.map((r) => <option key={r.name} value={r.name}>{r.title}</option>)}</select></Field>
       {fits.length === 0 ? <p className="small">No action changes this kind of object yet. Define one on the <Link to={`/w/${ws}/ontology`}>Ontology page</Link>, under Actions.</p>
         : <Field label="Ask for this action"><select className="input" value={actionName} onChange={(e) => { setAction(e.target.value); reset(); }}><option value="">Choose…</option>{fits.map((a) => <option key={a.name} value={a.name}>{a.title}</option>)}</select></Field>}
-      {action?.parameters.map((p) => {
+      {form.error && <p className="small" style={{ color: "var(--bad)" }}>{form.error}</p>}
+      {action && form.asked.map((p) => {
         const label = (p.label || human(p.name)) + (p.required ? "" : " (optional)");
         const set = (v: unknown) => { setValues({ ...values, [p.name]: v === "" ? undefined : v }); setSeen(null); };
-        return p.type !== "object" ? <Field key={p.name} label={label}><ValueInput p={p} value={values[p.name]} set={set} /></Field>
-          : <Field key={p.name} label={`${label}: object ID, the same one every time`}><input className="input mono" value={String(values[p.name] ?? "")} onChange={(e) => set(e.target.value.trim())} /></Field>;
+        return p.type !== "object" ? <Field key={p.name} label={label}><ValueInput p={p} value={form.sent[p.name]} set={set} /></Field>
+          : <Field key={p.name} label={`${label}: object ID, the same one every time`}><input className="input mono" value={String(form.sent[p.name] ?? "")} onChange={(e) => set(e.target.value.trim())} /></Field>;
       })}
       </fieldset>
       {seen ? <p className="small" data-testid="automation-preview">{seen.matching} {seen.matching === 1 ? "object matches" : "objects match"} today{seen.matching > seen.first ? `. The first ${seen.first} go to the review queue, and the rest follow as you decide those` : seen.matching ? ", and will go to the review queue" : ""}.</p>

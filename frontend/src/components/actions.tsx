@@ -7,10 +7,13 @@ import { show, stamp } from "../format";
 import { waysFrom } from "../ways";
 import type { Interface } from "./interfaces";
 import type { SavedQuery } from "./savedsql";
+import { condBody, condReady, ConditionFields, condWords, NONE, OPS, right, type Cond, type Condition, type Readable } from "./conditions";
+import { PickFitting, useForm } from "./forms";
 
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object";
-export interface Parameter { name: string; label: string; type: ParamType; required: boolean; choices: string[]; object_type_id: string | null }
-interface CheckDef { property?: string | null; parameter?: string | null; lookup?: string | null; op: string; value?: unknown; message: string }
+export interface Parameter { name: string; label: string; type: ParamType; required: boolean; choices: string[]; object_type_id: string | null;
+  start?: { value?: unknown; property?: string; special?: "today" | "submitted_by" }; asked_if?: Condition[]; only?: Condition[] }
+interface CheckDef extends Condition { message: string; either?: Condition[] }
 interface Edit { op: "set_property" | "add_link" | "remove_link" | "set_linked" | "create_object" | "delete_object"; key?: string | null; if_exists?: "change" | null; values?: { property: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null }[]; link_type_id?: string; object_type_id?: string; only_if?: { property: string; op: string; value?: unknown } | null; property?: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string }
 export interface ActionType {
   id: string; name: string; title: string; description: string; object_type_id: string; object_type: string | null; version: number;
@@ -79,15 +82,17 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
   const { run, busy } = useAction();
   const set = (name: string, v: unknown) => setValues((prev) => ({ ...prev, [name]: v === "" ? undefined : v }));
   const which = action.starts_from === "nothing" && action.object_type_id.startsWith("if_");
-  const missing = [...(which && !values[TYPE] ? [TYPE] : []), ...action.parameters.filter((p) => p.required && (values[p.name] === undefined))];
+  const form = useForm(ws, action, oid, values);
+  const sent: Record<string, unknown> = { ...(values[TYPE] ? { [TYPE]: values[TYPE] } : {}), ...form.sent };
+  const missing = [...(which && !values[TYPE] ? [TYPE] : []), ...form.missing, ...(form.ready ? [] : ["form"])];
   // The run is tied to the linked records shown here: it waits for the list, and the server refuses it if the list changed.
   const others = action.also_changes.length > 0;
-  const given = action.parameters.filter((p) => !p.required && values[p.name] !== undefined).map((p) => `&given=${p.name}`).join("");
+  const given = action.parameters.filter((p) => (!p.required || p.asked_if?.length) && sent[p.name] !== undefined).map((p) => `&given=${p.name}`).join("");
   const plan = useApi<LinkedPlan>(others ? `/workspaces/${ws}/action-types/${action.name}/linked${qs({ object_id: oid })}${given}` : null);
   // The same for a value that is looked up: it is shown first, and the server refuses it if it changed.
   const looks = !!action.lookups?.length;
   const [asked, setAsked] = useState<string>();
-  const wanted = JSON.stringify({ object_id: oid, parameters: values });
+  const wanted = JSON.stringify({ object_id: oid, parameters: sent });
   useEffect(() => { const t = setTimeout(() => setAsked(wanted), 400); return () => clearTimeout(t); }, [wanted]);
   const found = useApi<WorkedOut>(looks && asked && missing.length === 0 ? `/workspaces/${ws}/action-types/${action.name}/worked-out` : null, [], asked);
   // And for a record that may be there already: whether it is changed or created is shown first.
@@ -96,7 +101,7 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
   const unsure = asked !== wanted || fits.loading || fits.answers !== wanted;
   const stale = asked !== wanted || found.loading || found.answers !== wanted;
   const waiting = (others && (plan.loading || !!plan.error || !plan.data)) || (looks && (stale || !!found.error || !!found.data?.refused)) || (either && (unsure || !!fits.error || !!fits.data?.refused));
-  const submit = () => run(() => post(`/workspaces/${ws}/action-types/${action.name}/runs`, { object_id: oid, parameters: values, note, idempotency_key: key, linked: others ? plan.data?.items.map((x) => x.records.map((r) => r.id)) : undefined,
+  const submit = () => run(() => post(`/workspaces/${ws}/action-types/${action.name}/runs`, { object_id: oid, parameters: sent, note, idempotency_key: key, linked: others ? plan.data?.items.map((x) => x.records.map((r) => r.id)) : undefined,
     worked_out: looks ? Object.fromEntries((found.data?.items ?? []).filter((x) => x.written).map((x) => [x.name, x.value])) : undefined,
     fits: either ? fits.data?.items.map((x) => x.record?.id ?? null) : undefined }),
     action.requires_approval ? "Sent for approval" : "Done").then((r) => { if (r) { onDone(); onClose(); } else { if (others) plan.reload(); if (looks) found.reload(); if (either) fits.reload(); } });
@@ -107,13 +112,15 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
     </>}>
       {action.description && <p className="small muted">{action.description}</p>}
       {which && <Field label="Which type?"><select className="input" value={String(values[TYPE] ?? "")} onChange={(e) => set(TYPE, e.target.value)}><option value="">Choose…</option>{action.applies_to_names.map((n) => <option key={n}>{n}</option>)}</select></Field>}
-      {action.parameters.map((p) => {
+      {form.error && <p className="small" style={{ color: "var(--bad)" }}>{form.error}</p>}
+      {form.asked.map((p) => {
         const label = (p.label || human(p.name)) + (p.required ? "" : " (optional)");
-        const value = values[p.name];
+        const value = sent[p.name], pick = (n: NodeView) => { set(p.name, n.id); setPicked({ ...picked, [p.name]: n.title }); };
         if (p.type === "object") return (
           <div className="field" key={p.name}><span>{label}</span>
             {picked[p.name] ? <span className="row">{picked[p.name]}<button type="button" className="btn sm" onClick={() => { set(p.name, undefined); setPicked({ ...picked, [p.name]: "" }); }}>Change</button></span>
-              : <PickObject ws={ws} typeId={p.object_type_id ?? undefined} exclude={oid ?? ""} label={`Find ${label.toLowerCase()}`} onPick={(n) => { set(p.name, n.id); setPicked({ ...picked, [p.name]: n.title }); }} />}
+              : p.only?.length ? <PickFitting ws={ws} oid={oid} action={action.name} p={p} parameters={form.deciding} label={`Find ${label.toLowerCase()}`} onPick={pick} />
+              : <PickObject ws={ws} typeId={p.object_type_id ?? undefined} exclude={oid ?? ""} label={`Find ${label.toLowerCase()}`} onPick={pick} />}
           </div>
         );
         return <Field key={p.name} label={label}><ValueInput p={p} value={value} set={(v) => set(p.name, v)} /></Field>;
@@ -264,11 +271,11 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
 }
 
 // ----------------------------------------------------------------- definitions
-const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"]];
 const propName = (s: string, known: string[]) => (known.includes(s) || /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(s) ? s : slug(s));
 const slug = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 50);
 type Home = "object" | "new" | "key";  // on the object, on the record it creates, or as the number of that record
-interface InputRow { target: string; type: ParamType | "unlink" | "record"; link?: string; of?: string; required: boolean; choices: string; on: Home }
+interface InputRow { target: string; type: ParamType | "unlink" | "record"; link?: string; of?: string; required: boolean; choices: string; on: Home;
+  more?: boolean; start?: string; starts?: string; when?: Cond; fit?: Cond }  // what it starts with, when it is asked for, and which records fit
 interface FixedRow { on: Home; property: string; source: string; value: string }
 interface LinkedRow { link: string; then: string; property: string; source: string; value: string; when: string; op: string; than: string }
 /** Who is told once the action is applied: a role, or `member` for one person. */
@@ -276,7 +283,7 @@ interface NoteRow { to: "submitted_by" | "editors" | "owners" | "member" | "prop
 const TELLS = { submitted_by: "Who asked for it", editors: "Owners and editors", owners: "Owners", member: "One member", property: "Whoever the record names" } as const;
 /** A value that a saved query works out, or with `query` "chosen:input" the `property` of the record chosen there. `from` says for each input of the query where it comes from, and `fixed` holds typed values. */
 interface LookRow { id: string; label: string; query: string; property: string; type: "number" | "text" | "date"; from: Record<string, string>; fixed: Record<string, string> }
-interface CheckRow { subject: string; op: string; value: string; message: string }
+interface CheckRow { any: Cond[]; message: string }  // it passes when one of them holds
 
 function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onDone: () => void; onClose: () => void }) {
   const [title, setTitle] = useState("");
@@ -340,7 +347,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const remove = <T,>(rows: T[], set: (r: T[]) => void, i: number) => <button type="button" className="btn sm ghost icon" aria-label="Remove this row" onClick={() => set(rows.filter((_, j) => j !== i))}><Trash2 size={13} /></button>;
   const lookName = (id: string) => slug(looks.find((k) => k.id === id)?.label ?? "");
   const dropLook = (id: string) => {  // and what used it
-    setLooks(looks.filter((k) => k.id !== id)); setChecks(checks.filter((c) => c.subject !== `look:${id}`));
+    setLooks(looks.filter((k) => k.id !== id)); setChecks(checks.map((r) => ({ ...r, any: r.any.filter((c) => c.subject !== `look:${id}`) })).filter((r) => r.any.length));
     setFixed(fixed.filter((f) => f.source !== `look:${id}`)); setLinked(linked.filter((l) => l.source !== `look:${id}`));
   };
   // The inputs that hold a record of a known type, whose properties can then be read.
@@ -348,6 +355,18 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const holders = inputs.filter((r) => slug(r.target) && ofType(r));
   const held = (query: string) => types.find((t) => t.id === ofType(holders.find((r) => query === `chosen:${slug(r.target)}`) ?? { type: "text" } as InputRow));
   const looksReady = looks.every((k) => slug(k.label) && k.query.startsWith("chosen:") ? !!held(k.query)?.properties.some((p) => p.name === k.property) : slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
+  // The inputs above row `i` that a condition can read, or all of them.
+  const above = (i = inputs.length): Readable[] => inputs.slice(0, i).filter((x) => slug(x.target) && !["object", "unlink", "record"].includes(x.type)).map((x) => ({ name: slug(x.target), label: x.target,
+    ...(x.type === "boolean" ? { choices: [["true", "Yes"], ["false", "No"]] as [string, string][] } : x.type === "choice" ? { choices: x.choices.split(",").map((c) => c.trim()).filter(Boolean).map((c) => [c, c] as [string, string]) } : {}) }));
+  const own = alone ? [] : readable;
+  const extras = (r: InputRow) => {
+    const s = r.start ?? "", v = r.starts ?? "";
+    return {
+      ...(s === "value" && v !== "" ? { start: { value: r.type === "boolean" ? v === "true" : v } } : s.startsWith("prop:") ? { start: { property: s.slice(5) } } : s === "today" || s === "submitted_by" ? { start: { special: s } } : {}),
+      ...(r.when && condReady(r.when) ? { asked_if: [condBody(r.when, lookName)] } : {}),
+      ...(r.fit && ofType(r) && condReady(r.fit) ? { only: [{ property: r.fit.subject.slice(5), op: r.fit.op, ...right(r.fit) }] } : {}),
+    };
+  };
   const lookOptions = looks.filter((k) => k.label.trim()).map((k) => <option key={k.id} value={`look:${k.id}`}>{k.label.trim()}</option>);
   const lookBody = (k: LookRow) => k.query.startsWith("chosen:") ? { name: slug(k.label), label: k.label.trim(), chosen: k.query.slice(7), property: k.property, type: k.type } : ({ name: slug(k.label), label: k.label.trim(), query: k.query, type: k.type,
     inputs: (usable.find((q) => q.id === k.query)?.inputs ?? []).filter((i) => k.from[i.name]).map((i) => {
@@ -365,7 +384,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     const change = either && key ? { if_exists: "change" } : {};
     const body = {
       name: slug(title), title, object_type_id: typeId, ...(alone ? { starts_from: "nothing" } : {}), requires_approval: approval, required_role: ownerOnly ? "owner" : "editor",
-      parameters: given.map((r) => ({ name: slug(r.target), label: r.target, type: r.type === "unlink" || r.type === "record" ? "object" : r.type, required: r.required, ...(ofType(r) ? { object_type_id: ofType(r) } : {}), choices: r.type === "choice" ? r.choices.split(",").map((c) => c.trim()).filter(Boolean) : [] })),
+      parameters: given.map((r) => ({ name: slug(r.target), label: r.target, type: r.type === "unlink" || r.type === "record" ? "object" : r.type, required: r.required, ...(ofType(r) ? { object_type_id: ofType(r) } : {}), choices: r.type === "choice" ? r.choices.split(",").map((c) => c.trim()).filter(Boolean) : [], ...extras(r) })),
       ...(looks.length ? { lookups: looks.map(lookBody) } : {}),
       ...(notes.length ? { notify: notes.map((n) => ({ ...(n.to === "member" ? { members: [n.member] } : n.to === "property" ? { property: n.property } : { to: n.to }), message: n.message.trim() })) } : {}),
       edits: [
@@ -384,7 +403,10 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
           ...(r.when ? { only_if: { property: r.when, op: r.op, ...(r.op.startsWith("is_") ? {} : { value: r.than }) } } : {}) })),
         ...(deletes ? [{ op: "delete_object" }] : []),
       ],
-      checks: checks.filter((r) => r.subject).map((r) => ({ ...(r.subject.startsWith("look:") ? { lookup: lookName(r.subject.slice(5)) } : r.subject.startsWith("input:") ? { parameter: r.subject.slice(6) } : { property: r.subject }), op: r.op, ...(r.op.startsWith("is_") ? {} : { value: r.value }), message: r.message || `${human(r.subject.startsWith("look:") ? looks.find((k) => k.id === r.subject.slice(5))?.label ?? "" : r.subject.replace("input:", ""))} ${OPS.find((o) => o[0] === r.op)?.[1]} ${r.op.startsWith("is_") ? "" : r.value}`.trim() + " is required" })),
+      checks: checks.map((r) => ({ ...r, any: r.any.filter((c) => c.subject) })).filter((r) => r.any.length).map((r) => {
+        const [own, ...either] = r.any.map((c) => condBody(c, lookName));
+        return { ...own, ...(either.length ? { either } : {}), message: r.message || `Only allowed when ${r.any.map((c) => condWords(c, (id) => looks.find((k) => k.id === id)?.label ?? "")).join(" or ")}`.slice(0, 300) };
+      }),
     };
     run(() => put(`/workspaces/${ws}/action-types`, body), "Action saved").then((r) => { if (r) { onDone(); onClose(); } });
   };
@@ -426,7 +448,20 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
             {r.type === "choice" && <input className="input" style={{ width: 180 }} placeholder="Low, Medium, High" aria-label="Choices, separated by commas" value={r.choices} onChange={(e) => patchRow(inputs, setInputs, i, { choices: e.target.value })} />}
             {!["object", "unlink", "record"].includes(r.type) && home(r.on, (on) => patchRow(inputs, setInputs, i, { on }), r.type === "text" || r.type === "number")}
             <label className="check"><input type="checkbox" checked={r.required} onChange={(e) => patchRow(inputs, setInputs, i, { required: e.target.checked })} /> Required</label>
+            <button type="button" className="btn sm ghost" aria-expanded={!!r.more} onClick={() => patchRow(inputs, setInputs, i, { more: !r.more })}>{r.more ? "Less" : "More…"}</button>
             {remove(inputs, setInputs, i)}
+            {r.more && <div className="stack tight" style={{ flexBasis: "100%", paddingLeft: 16 }} data-testid="input-more">
+              {!["object", "unlink", "record"].includes(r.type) && <div className="row wrap"><span className="small" style={{ width: 110 }}>Starts with</span>
+                <select className="input" style={{ width: 200 }} aria-label="What it starts with" value={r.start ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { start: e.target.value, starts: "" })}>
+                  <option value="">Nothing</option><option value="value">This value</option>{(r.type === "date" || r.type === "text") && <option value="today">Today's date</option>}{r.type === "text" && <option value="submitted_by">The email of who asks</option>}{own.map((p) => <option key={p} value={`prop:${p}`}>The record's {p}</option>)}
+                </select>
+                {r.start === "value" && <div style={{ width: 160 }}><ValueInput p={{ name: "", label: "", required: false, object_type_id: null, type: r.type as ParamType, choices: r.choices.split(",").map((c) => c.trim()).filter(Boolean) }} value={r.starts === "" ? undefined : r.starts} set={(v) => patchRow(inputs, setInputs, i, { starts: String(v) })} /></div>}
+                <span className="small muted">The person can change it</span></div>}
+              <div className="row wrap"><span className="small" style={{ width: 110 }}>Ask for it only if</span>
+                <ConditionFields c={r.when ?? NONE} set={(change) => patchRow(inputs, setInputs, i, { when: { ...(r.when ?? NONE), ...change } })} own={own} subjects={own} inputs={above(i)} who first="Always ask" about="Ask only if" /></div>
+              {ofType(r) && <div className="row wrap"><span className="small" style={{ width: 110 }}>Only those where</span>
+                <ConditionFields c={r.fit ?? NONE} set={(change) => patchRow(inputs, setInputs, i, { fit: { ...(r.fit ?? NONE), ...change } })} own={own} subjects={(types.find((t) => t.id === ofType(r))?.properties ?? []).map((p) => p.name)} inputs={above(i)} first="Its property…" about="Only records where" /></div>}
+            </div>}
           </div>
         ))}
         <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setInputs([...inputs, { target: "", type: "text", required: true, choices: "", on: made ? "new" : "object" }])}><Plus size={13} /> Add a value</button>
@@ -500,15 +535,20 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       </div>}
       <div className="field stack tight"><span>Only allow it when</span>
         {checks.map((r, i) => (
-          <div key={i} className="row wrap">
-            <select className="input" style={{ width: 150 }} aria-label="Property to check" value={r.subject} onChange={(e) => patchRow(checks, setChecks, i, { subject: e.target.value })}><option value="">{alone ? "Value…" : "Property…"}</option>{!alone && readable.map((p) => <option key={p}>{p}</option>)}{inputs.filter((x) => x.target.trim() && !["object", "unlink", "record"].includes(x.type)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}{lookOptions}</select>
-            <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => patchRow(checks, setChecks, i, { op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-            {!r.op.startsWith("is_") && <input className="input" style={{ width: 110 }} aria-label="Value to compare with" value={r.value} onChange={(e) => patchRow(checks, setChecks, i, { value: e.target.value })} />}
-            <input className="input" style={{ width: 220 }} placeholder="Message when it is not allowed" aria-label="Message when it is not allowed" value={r.message} onChange={(e) => patchRow(checks, setChecks, i, { message: e.target.value })} />
-            {remove(checks, setChecks, i)}
+          <div key={i} className="stack tight" data-testid="check">
+            {r.any.map((c, j) => <div key={j} className="row wrap">
+              {j > 0 && <span className="small muted">or</span>}
+              <ConditionFields c={c} set={(change) => patchRow(checks, setChecks, i, { any: r.any.map((x, k) => (k === j ? { ...x, ...change } : x)) })} own={own} subjects={own} inputs={above()} looks={lookOptions} who first={alone ? "Value…" : "Property…"} about="Allow it when" />
+              {j > 0 && <button type="button" className="btn sm ghost icon" aria-label="Remove this alternative" onClick={() => patchRow(checks, setChecks, i, { any: r.any.filter((_, k) => k !== j) })}><Trash2 size={13} /></button>}
+            </div>)}
+            <div className="row wrap">
+              <input className="input" style={{ width: 320 }} placeholder="Message when it is not allowed" aria-label="Message when it is not allowed" value={r.message} onChange={(e) => patchRow(checks, setChecks, i, { message: e.target.value })} />
+              {r.any.length < 6 && <button type="button" className="btn sm ghost" onClick={() => patchRow(checks, setChecks, i, { any: [...r.any, NONE] })}><Plus size={13} /> Or</button>}
+              {remove(checks, setChecks, i)}
+            </div>
           </div>
         ))}
-        <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setChecks([...checks, { subject: "", op: "eq", value: "", message: "" }])}><Plus size={13} /> Add a check</button>
+        <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setChecks([...checks, { any: [NONE], message: "" }])}><Plus size={13} /> Add a check</button>
       </div>
       <div className="field stack tight" data-testid="notify"><span>Tell people once it is applied</span>
         {notes.map((n, i) => (
@@ -554,7 +594,7 @@ export function ActionTypesPanel({ ws, types, links, interfaces, onChanged }: { 
                   {a.deletes && <div className="xs muted">and deletes it</div>}
                   {a.left_out.map((x) => <div key={x} className="xs muted">Not used where: {x}</div>)}
                   {a.problem && <div className="xs" style={{ color: "var(--warn)" }}>{a.problem}</div>}</td>
-                <td className="small">{a.parameters.map((p) => p.label || human(p.name)).join(", ") || "–"}{!!a.lookups?.length && <div className="xs muted">looks up {a.lookups.map((k) => k.label || human(k.name)).join(", ")}</div>}</td>
+                <td className="small">{a.parameters.map((p) => (p.label || human(p.name)) + (p.asked_if?.length ? " (only when needed)" : "")).join(", ") || "–"}{!!a.lookups?.length && <div className="xs muted">looks up {a.lookups.map((k) => k.label || human(k.name)).join(", ")}</div>}</td>
                 <td className="small">{a.checks.map((c) => c.message).join("; ") || "–"}</td>
                 <td>{a.requires_approval ? <Badge tone="info">needs approval</Badge> : <Badge>people run it directly</Badge>}{!!a.notify?.length && <div className="xs muted">then tells {a.notify.flatMap((n) => [...(n.to ? [TELLS[n.to].toLowerCase()] : []), ...(n.members ?? []), ...(n.property ? [`whoever ${n.property} names`] : [])]).join(", ")}</div>}</td>
                 <td className="num">{a.version}</td>

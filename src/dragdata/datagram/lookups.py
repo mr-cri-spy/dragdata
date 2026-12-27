@@ -155,13 +155,13 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: d
     return out, [list(p) for p in sorted(behind)]
 
 
-def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, view: View) -> dict:
+def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, view: View, who: dict) -> dict:
     """The values for the person about to run the action, and why it would be refused, if so."""
-    d, obj, params = AX.about_to_run(conn, ws, name, object_id, parameters, view)
+    d, obj, params = AX.about_to_run(conn, ws, name, object_id, parameters, view, who)
     found, _ = work_out(conn, ws, d, obj, params)
     refused = None
     try:
-        AX._run_checks(d, obj, {**params, **found})
+        AX._run_checks(d, obj, {**params, **found}, who)
     except ActionError as exc:
         refused = str(exc)
     written = d.set_from_lookups()

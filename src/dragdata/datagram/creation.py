@@ -161,10 +161,10 @@ def _linked(conn: Connection, link_type_id: str | None, source_id: str | None, t
                                                lk.target_id == target_id, lk.status == "active")).first() is not None
 
 
-def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, view: View) -> dict:
+def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, view: View, who: dict) -> dict:
     """Which records the action would change and not create, with what they hold now in the properties it fills in, for
     the person about to run it. And why it would be refused, if so."""
-    d, obj, params = about_to_run(conn, ws, name, object_id, parameters, view)
+    d, obj, params = about_to_run(conn, ws, name, object_id, parameters, view, who)
     types = G._type_map(conn, ws)
     try:
         there = check(conn, ws, d, params, obj.id)

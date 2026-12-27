@@ -18,6 +18,7 @@ import sqlalchemy as sa
 from fastapi import HTTPException, Request
 from sqlalchemy.engine import Connection, Engine
 
+from . import conditions as C
 from . import db as T
 from . import labels
 from .auth import ROLES, membership, user_from_request
@@ -33,9 +34,11 @@ HIDDEN = "Part of this is hidden from your role. Ask a workspace owner"
 class View:
     """What one reader may see in one workspace. Falsy when nothing is hidden from them."""
 
-    def __init__(self, hidden: dict[str, set[str]] | None = None, columns: dict[str, set[str]] | None = None):
+    def __init__(self, hidden: dict[str, set[str]] | None = None, columns: dict[str, set[str]] | None = None,
+                 shared: dict[str, dict[str, dict[str, str]]] | None = None):
         self.hidden = hidden or {}  # object type id -> property names
         self.columns = columns or {}  # dataset id -> source columns that feed them
+        self.shared = shared or {}  # interface id -> object type id -> shared name -> the type's own
 
     def __bool__(self) -> bool:
         return bool(self.hidden)
@@ -66,11 +69,23 @@ class View:
                     T.made_files, made.file_id == d.file_id).where(made.workspace_id == ws)):
                 if gone := hidden_columns(worked_out, conditions, seen):
                     columns[did].update(gone)
-        return cls(dict(hidden), dict(columns))
+        shared = {}
+        if hidden:
+            from .interfaces import list_interfaces  # it builds on this module
+            shared = {i["id"]: {t["object_type_id"]: t["properties"] for t in i["implementations"]} for i in list_interfaces(conn, ws)}
+        return cls(dict(hidden), dict(columns), shared)
 
     # ------------------------------------------------------------------ objects
     def hides(self, type_id: str | None, prop: str | None) -> bool:
         return prop in self.hidden.get(type_id or "", ())
+
+    def hides_choice(self, ident: str, prop: str) -> bool:
+        """Whether something that a record must have to be chosen is hidden, on an interface for any one of its types."""
+        if not ident.startswith("if_"):
+            return self.hides(ident, prop)
+        if self and ident not in self.shared:
+            return True  # the interface is gone, so it cannot be told
+        return any(self.hides(tid, own.get(prop)) for tid, own in self.shared.get(ident, {}).items())
 
     def described(self, type_id: str | None, properties: list[dict]) -> list[dict]:
         """How properties are defined. A colour can name a value, so what is hidden comes without how it is shown."""
@@ -116,6 +131,8 @@ class View:
         # On an interface the records at the end of a shared link differ by type, so what is changed there cannot be told.
         if self and any(e["op"] == "set_linked" and not e.get("object_type_id") for e in (definition or {}).get("edits") or []):
             return False
+        if any(self.hides_choice(t, p) for t, p in C.reads_chosen(definition or {})):
+            return False
         gone = self.hidden.get(type_id or "")
         if not gone:
             return True
@@ -123,8 +140,9 @@ class View:
         touched |= {e.get("property") for part in ("effects", "edits") for e in run.get(part) or []
                     if not e.get("object_type_id")}
         if definition:
-            names = {e["property"] for part in ("checks", "edits", "notify") for e in definition.get(part) or []
+            names = {e["property"] for part in ("edits", "notify") for e in definition.get(part) or []
                      if e.get("property") and not e.get("object_type_id")}
+            names |= {p for p, _ in C.reads(definition)}
             names |= {i["property"] for k in definition.get("lookups") or [] for i in k["inputs"] if i.get("property")}
             if definition.get("object_type_id") != type_id:
                 own = (about.maps.get(type_id or "") if about else None) or {}
@@ -305,7 +323,7 @@ CLEARED = {
                                  "/action-runs", "/notices", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history", "/dashboards", "/dashboards/{board}", "/ontology/formats", "/explorations", "/drafts", "/drafts/{rid}", "/sql/tables", "/sql/saved")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
-                                  "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-types/{name}/fits", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run",
+                                  "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-types/{name}/fits", "/action-types/{name}/form", "/action-types/{name}/choices", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run",
                                   "/explore/actions/{name}/plan", "/explore/actions/{name}/runs", "/action-runs/undo",
                                   "/drafts", "/drafts/{rid}/finish", "/drafts/{rid}/take-back")),
     ("DELETE", _WS + "/drafts/{rid}"),

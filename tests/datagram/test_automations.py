@@ -307,3 +307,16 @@ def test_too_many_linked_records_is_tried_again_at_every_check(w, monkeypatch):
     monkeypatch.setattr(AX, "MAX_LINKED", limit)  # as when some of the links are removed: the customer is the same
     r = w.check()["result"]
     assert r["asked"] == 1 and r["refused"] == [] and w.ids["C1"] in w.open()
+
+
+def test_an_input_that_stopped_fitting_does_not_keep_old_requests(w):
+    w.call("PUT", "action-types", {**ACTION, "object_type_id": w.type_id, "parameters": [
+        *ACTION["parameters"], {"name": "like", "type": "object", "object_type_id": w.type_id, "only": [{"property": "city", "op": "is_set"}]}],
+        "edits": [*ACTION["edits"], {"op": "add_link", "name": "like", "parameter": "like"}]})
+    w.add(parameters={"reason": "large", "like": w.ids["C3"]})
+    w.check()
+    assert w.ids["C1"] in w.open()
+    w.edit("C1", 10)
+    w.call("POST", f"objects/{w.ids['C3']}/properties", {"property": "city", "value": None, "note": ""})
+    assert "cannot be chosen" in w.check()["result"]["problem"]
+    assert set(w.open()) == {w.ids["C2"]}
