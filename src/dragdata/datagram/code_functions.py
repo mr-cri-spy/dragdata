@@ -268,6 +268,9 @@ def _uses(conn: Connection, ws: str) -> list[tuple[str, set[str]]]:
         out.append((r.title, _called_in(r.definition.get("lookups", ())) | {(e.get("each") or e).get("function") for e in r.definition["edits"]}
                  | {k.get("function") for k in r.definition.get("lookups", ())}))
     out += [(who, names) for who, names, _ in _tables(conn, ws)]
+    d = T.dashboards.c
+    out += [(f"{r.name} (dashboard)", {t.get("function") for t in r.definition["tiles"]}) for r in conn.execute(
+        sa.select(d.name, d.definition).where(d.workspace_id == ws).order_by(d.name))]
     for r in _current(conn, ws):
         try:
             out.append((f"{r.name} (function)", {called for called, _, _ in P.parsed(r.code).calls}))

@@ -164,6 +164,8 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
 
     for board in DB.uses(conn, ws):
         got = [r for about, p in board["reads"] for r in reads(about, [(p, "shows it" if p else "shows these objects")])]
+        if type_id in types:
+            got += [{"property": p, "how": "a function in code works with it"} for p in BF.touches(conn, ws, board["functions"], type_id)]
         yield {"kind": "dashboard", "name": board["id"], "title": board["name"], "reads": got}
 
     for kept in X.uses(conn, ws):

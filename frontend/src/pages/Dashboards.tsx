@@ -3,8 +3,9 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { ArrowLeft, ArrowRight, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { del, get, post, put } from "../api";
 import { RunAction, type ActionType } from "../components/actions";
+import { Answered, canAsk, type Answer as Said, type CodeFunction } from "../components/code";
 import type { Interface } from "../components/interfaces";
-import { InputFields, isOpen, typed, type Inputs, type SavedQuery, type Scalar as Value } from "../components/savedsql";
+import { InputFields, isOpen, typed, type Inputs, type Kind as AsKind, type SavedQuery, type Scalar as Value } from "../components/savedsql";
 import { PageHead } from "../components/Shell";
 import { Trend } from "../components/trend";
 import { Async, Badge, Empty, Field, Modal, Tabs, useAction, useApi } from "../components/ui";
@@ -15,11 +16,11 @@ import { AnswerTable, type Answer } from "./Sql";
 import { Bars, amount, leftOut, number, type Measure, type Result } from "./Measures";
 import type { LinkType, ObjectType } from "./Ontology";
 
-type Kind = "number" | "chart" | "list" | "note" | "record" | "query";
-interface Tile { kind: Kind; title: string; width: 1 | 2 | 3; measure: string | null; trend: boolean; object_type_id: string | null; columns: string[]; sort: string | null; descending: boolean; rows: number; action: string | null; text: string; page?: number; follows?: string | null; link?: string | null; then?: string | null; opens?: number | null; query?: string | null; inputs?: Record<string, Value>; takes?: string | null }
+type Kind = "number" | "chart" | "list" | "note" | "record" | "query" | "function";
+interface Tile { kind: Kind; title: string; width: 1 | 2 | 3; measure: string | null; trend: boolean; object_type_id: string | null; columns: string[]; sort: string | null; descending: boolean; rows: number; action: string | null; text: string; page?: number; follows?: string | null; link?: string | null; then?: string | null; opens?: number | null; query?: string | null; function?: string | null; inputs?: Record<string, Value>; takes?: string | null }
 interface About { name: string; title: string; kind: "metric" | "rule"; percent: boolean; group_by: string | null; severity: "low" | "medium" | "high"; object_type_id: string; format?: Format }
 interface Shown extends Omit<Tile, "columns"> {
-  columns: string[]; problem: string | null; about?: About | null; result?: Result; not_filtered_by?: string[]; asked?: string; answer?: Answer;
+  columns: string[]; problem: string | null; about?: About | null; result?: Result; not_filtered_by?: string[]; asked?: string; answer?: Answer; said?: Said & { total: number };
   columns_left_out?: number; waits_for?: string; total?: number; objects?: { id: string; title: string; type_id: string; values: unknown[] }[];
 }
 interface Dashboard { id: string; name: string; version: number; tiles: Shown[]; filters: { property: string; values: unknown[] }[]; pages: string[]; page: number; to_choose: string[]; chosen: Picked[] }
@@ -28,13 +29,13 @@ type Scalar = string | number | boolean | null;
 interface Only { property: string; value: Scalar }
 
 const BLANK: Tile = { kind: "number", title: "", width: 1, measure: null, trend: false, object_type_id: null, columns: [], sort: null, descending: false, rows: 10, action: null, text: "" };
-const stored = (t: Tile | Shown): Tile => ({ kind: t.kind, title: t.title, width: t.width, measure: t.measure, trend: t.trend, object_type_id: t.object_type_id, columns: t.columns, sort: t.sort, descending: t.descending, rows: t.rows, action: t.action, text: t.text, page: t.page ?? 0, follows: t.follows ?? null, link: t.link ?? null, then: t.then ?? null, opens: t.opens ?? null, query: t.query ?? null, inputs: t.inputs ?? {}, takes: t.takes ?? null });
+const stored = (t: Tile | Shown): Tile => ({ kind: t.kind, title: t.title, width: t.width, measure: t.measure, trend: t.trend, object_type_id: t.object_type_id, columns: t.columns, sort: t.sort, descending: t.descending, rows: t.rows, action: t.action, text: t.text, page: t.page ?? 0, follows: t.follows ?? null, link: t.link ?? null, then: t.then ?? null, opens: t.opens ?? null, query: t.query ?? null, function: t.function ?? null, inputs: t.inputs ?? {}, takes: t.takes ?? null });
 const said = (v: Scalar) => (v === null ? "no value" : show(v));
 
 function TileView({ ws, t, formatOf, d, only, day, actions, onPick, onChoose, onAct }: { ws: string; t: Shown; formatOf: ReturnType<typeof useFormats>; d: Dashboard; only: Only[]; day: string; actions: ActionType[]; onPick: (o: Only) => void; onChoose: (type: string, id: string, opens: number | null) => void; onAct: (a: ActionType, oid: string) => void }) {
   const plain = (v: unknown) => (typeof v === "number" ? num(v) : show(v));
   const f = (column: string) => formatOf(t.object_type_id ?? t.about?.object_type_id, column);
-  const title = t.title || t.about?.title || (t.kind === "note" ? "" : t.kind === "record" ? t.objects?.[0]?.title ?? "Chosen record" : t.kind === "query" ? t.asked ?? "Saved query" : "Objects");
+  const title = t.title || t.about?.title || (t.kind === "note" ? "" : t.kind === "record" ? t.objects?.[0]?.title ?? "Chosen record" : t.kind === "query" ? t.asked ?? "Saved query" : t.kind === "function" ? t.asked ?? t.function ?? "Function" : "Objects");
   const action = actions.find((a) => a.name === t.action);
   const unfiltered = t.not_filtered_by ?? [];
   const pickable = t.kind === "list" && t.objects?.some((o) => d.to_choose.includes(o.type_id) && o.type_id !== t.follows);
@@ -58,6 +59,7 @@ function TileView({ ws, t, formatOf, d, only, day, actions, onPick, onChoose, on
         </>}
         {t.answer && (t.answer.rows.length === 1 && t.answer.columns.length === 1 && typeof t.answer.rows[0][0] === "number" ? <div style={{ fontSize: 28, fontWeight: 600 }}>{number(t.answer.rows[0][0])}</div>
           : t.answer.rows.length === 0 ? <p className="small muted">Nothing here.</p> : <AnswerTable ws={ws} answer={t.answer} />)}
+        {t.said && <Answered ws={ws} answer={t.said} total={t.said.total} />}
         {t.answer?.more && <p className="xs muted">Showing the first {num(t.answer.rows.length)}.</p>}
         {t.answer?.notes.map((n) => <p key={n} className="xs muted">{n}.</p>)}
         {t.result && t.kind === "chart" && (t.result.groups?.length ? <Bars groups={t.result.groups} hidden={t.result.groups_hidden ?? 0} percent={t.about?.percent} format={t.about?.format} onPick={(g) => t.about?.group_by && onPick({ property: t.about.group_by, value: g })} /> : <p className="small muted">Nothing to show.</p>)}
@@ -77,7 +79,7 @@ function TileView({ ws, t, formatOf, d, only, day, actions, onPick, onChoose, on
         ))}
         {t.kind === "list" && (t.total ?? 0) > (t.objects?.length ?? 0) && <p className="xs muted">Showing {num(t.objects?.length)} of {num(t.total)}.</p>}
         {!!t.columns_left_out && <p className="xs muted">{t.columns_left_out} {t.columns_left_out === 1 ? "column is" : "columns are"} hidden from you or no longer there.</p>}
-        {unfiltered.length > 0 && <p className="xs" style={{ color: "var(--warn)" }}>Not filtered by {unfiltered.join(", ")}{t.kind === "query" ? ": a saved query has inputs instead" : ": these objects do not have it"}.</p>}
+        {unfiltered.length > 0 && <p className="xs" style={{ color: "var(--warn)" }}>Not filtered by {unfiltered.join(", ")}{t.kind === "query" ? ": a saved query has inputs instead" : t.kind === "function" ? ": a function has inputs instead" : ": these objects do not have it"}.</p>}
       </div>
     </section>
   );
@@ -85,7 +87,7 @@ function TileView({ ws, t, formatOf, d, only, day, actions, onPick, onChoose, on
 
 /** A type that this one is linked to. `only`: by no other link. `then` and `over`: two links away. `down`: it refers to this one, not the other way round. */
 interface Lead { type_id: string; type: string; link: string; link_id: string; only: boolean; then: string | null; over: string; down: boolean }
-interface Choices { queries: SavedQuery[]; measures: Measure[]; types: { id: string; name: string; count: number; shared: boolean; properties: { name: string }[]; formulas: string[]; leads: Lead[] }[]; actions: ActionType[] }
+interface Choices { queries: SavedQuery[]; functions: CodeFunction[]; measures: Measure[]; types: { id: string; name: string; count: number; shared: boolean; properties: { name: string }[]; formulas: string[]; leads: Lead[] }[]; actions: ActionType[] }
 
 /** What the objects of one type are linked to, except their own type, directly and then over one other type. */
 function leadsOf(types: ObjectType[], links: LinkType[], id: string): Lead[] {
@@ -125,6 +127,12 @@ async function application(ws: string, type: Choices["types"][number], from: Cho
   ] };
 }
 
+const KIND: Record<string, AsKind> = { text: "text", number: "number", date: "date", "yes or no": "yesno" };
+/** The inputs that are filled in by hand: all but the records. */
+const plainInputs = (f?: CodeFunction) => (f?.inputs ?? []).filter((i) => i.kind in KIND).map((i) => ({ name: i.name, type: KIND[i.kind], default: null, blank: i.blank }));
+/** A tile has one chosen record and no lists to fill in, so a function that needs more cannot stand on it. */
+const onTile = (f: CodeFunction) => canAsk(f) && f.inputs.every((i) => i.kind in KIND || i.object_type_id || i.blank) && f.inputs.filter((i) => i.object_type_id && !i.blank).length < 2;
+
 function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: string[]; from: Choices; onKeep: (t: Tile) => void; onClose: () => void }) {
   const [t, setT] = useState(tile);
   const set = (c: Partial<Tile>) => setT({ ...t, ...c });
@@ -135,22 +143,33 @@ function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: s
   const acts = from.actions.filter((a) => type && (a.applies_to.includes(type.id) || a.object_type_id === type.id));
   const leads = type?.leads ?? [];
   const query = from.queries.find((s) => s.id === t.query);
-  const [filled, setFilled] = useState<Inputs>(() => Object.fromEntries((query?.inputs ?? []).map((i) => { const v = tile.inputs?.[i.name]; return [i.name, { type: i.type, value: v == null ? "" : typeof v === "boolean" ? (v ? "yes" : "no") : String(v) }]; })));
-  const choose = (s?: SavedQuery) => { setFilled(Object.fromEntries((s?.inputs ?? []).map((i) => [i.name, { type: i.type, value: "" }]))); set({ query: s?.id ?? null, inputs: {}, takes: null, follows: null }); };
-  const asks = query?.inputs.filter((i) => i.name !== t.takes) ?? [];
-  const keep = () => onKeep(t.kind === "query" ? { ...t, inputs: Object.fromEntries(asks.filter((i) => !isOpen(filled[i.name])).map((i) => [i.name, typed(filled[i.name])])) } : t);
-  const ready = t.kind === "query" ? !!query && asks.every((i) => filled[i.name]?.value ? !isOpen(filled[i.name]) : i.default !== null) : t.kind === "note" ? t.text.trim() : t.kind === "record" ? t.object_type_id : t.measure || (t.kind === "list" && t.object_type_id);
+  const [filled, setFilled] = useState<Inputs>(() => Object.fromEntries((query?.inputs ?? plainInputs(from.functions.find((f) => f.name === tile.function))).map((i) => { const v = tile.inputs?.[i.name]; return [i.name, { type: i.type, value: v == null ? "" : typeof v === "boolean" ? (v ? "yes" : "no") : String(v) }]; })));
+  const code = from.functions.find((f) => f.name === t.function);
+  const clear = (all: { name: string; type: AsKind }[]) => setFilled(Object.fromEntries(all.map((i) => [i.name, { type: i.type, value: "" }])));
+  const choose = (s?: SavedQuery) => { clear(s?.inputs ?? []); set({ query: s?.id ?? null, inputs: {}, takes: null, follows: null }); };
+  // The input that needs a record gets the chosen one, as nothing else can fill it in.
+  const ask = (f?: CodeFunction) => { const r = f?.inputs.find((i) => i.object_type_id && !i.blank); clear(f ? plainInputs(f) : []); set({ function: f?.name ?? null, inputs: {}, takes: r?.name ?? null, follows: r?.object_type_id ?? null }); };
+  const inputs = t.kind === "function" ? (code ? plainInputs(code) : []) : (query?.inputs ?? []).map((i) => ({ ...i, blank: i.default !== null }));
+  const asks = inputs.filter((i) => i.name !== t.takes), takers = code?.inputs.filter((i) => i.object_type_id) ?? [];
+  const keep = () => onKeep(t.kind === "query" || t.kind === "function" ? { ...t, inputs: Object.fromEntries(asks.filter((i) => !isOpen(filled[i.name])).map((i) => [i.name, typed(filled[i.name])])) } : t);
+  const ready = t.kind === "query" || t.kind === "function" ? !!(query ?? code) && asks.every((i) => filled[i.name]?.value ? !isOpen(filled[i.name]) : i.blank) : t.kind === "note" ? t.text.trim() : t.kind === "record" ? t.object_type_id : t.measure || (t.kind === "list" && t.object_type_id);
   const about = t.measure ? `m:${t.measure}` : t.object_type_id ? `t:${t.object_type_id}` : "";
   return (
     <Modal title="Tile" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!ready} onClick={keep}>Done</button></>}>
-      <Field label="What to show"><select className="input" value={t.kind} onChange={(e) => setT({ ...BLANK, kind: e.target.value as Kind, title: t.title, page: t.page, width: ["list", "query"].includes(e.target.value) ? 3 : t.width })}>
-        <option value="number">One number</option><option value="chart">Bars for each group</option><option value="list">A list of objects</option><option value="record">The record someone chose</option>{(from.queries.length > 0 || t.kind === "query") && <option value="query">The answer of a saved query</option>}<option value="note">A note</option></select></Field>
+      <Field label="What to show"><select className="input" value={t.kind} onChange={(e) => setT({ ...BLANK, kind: e.target.value as Kind, title: t.title, page: t.page, width: ["list", "query", "function"].includes(e.target.value) ? 3 : t.width })}>
+        <option value="number">One number</option><option value="chart">Bars for each group</option><option value="list">A list of objects</option><option value="record">The record someone chose</option>{(from.queries.length > 0 || t.kind === "query") && <option value="query">The answer of a saved query</option>}{(from.functions.length > 0 || t.kind === "function") && <option value="function">The answer of a function</option>}<option value="note">A note</option></select></Field>
       {t.kind === "note" ? <Field label="Text"><textarea className="input" rows={4} style={{ height: "auto", padding: 8 }} maxLength={2000} value={t.text} onChange={(e) => set({ text: e.target.value })} /></Field> : t.kind === "query" ? <>
         <Field label="Which query"><select className="input" value={t.query ?? ""} onChange={(e) => choose(from.queries.find((s) => s.id === e.target.value))}><option value="">Choose…</option>{from.queries.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
         {query?.description && <p className="small muted">{query.description}</p>}
         {query?.inputs.some((i) => i.type === "text") && <Field label="Fill an input with the chosen record (optional)"><select className="input" value={t.takes ? `${t.takes} ${t.follows}` : ""} onChange={(e) => { const [takes, follows] = e.target.value.split(" "); set({ takes: takes || null, follows: follows ?? null }); }}><option value="">No</option>{query.inputs.filter((i) => i.type === "text").flatMap((i) => from.types.filter((x) => !x.shared && x.count > 0).map((x) => <option key={i.name + x.id} value={`${i.name} ${x.id}`}>:{i.name} is the _id of the chosen {x.name}</option>))}</select></Field>}
         {query && asks.length > 0 && <InputFields names={asks.map((i) => i.name)} saved={query.inputs} inputs={filled} onChange={setFilled} />}
         <Field label="Rows"><select className="input" value={t.rows} onChange={(e) => set({ rows: Number(e.target.value) })}>{[5, 10, 25, 50].map((n) => <option key={n}>{n}</option>)}</select></Field>
+      </> : t.kind === "function" ? <>
+        <Field label="Which function"><select className="input" value={t.function ?? ""} onChange={(e) => ask(from.functions.find((f) => f.name === e.target.value))}><option value="">Choose…</option>{from.functions.map((f) => <option key={f.name} value={f.name}>{f.use}</option>)}</select></Field>
+        {code?.about && <p className="small muted">{code.about}</p>}
+        {takers.length > 0 && <Field label="The chosen record goes into"><select className="input" value={t.takes ?? ""} onChange={(e) => { const i = takers.find((x) => x.name === e.target.value); set({ takes: i?.name ?? null, follows: i?.object_type_id ?? null }); }}>{takers.every((i) => i.blank) && <option value="">None</option>}{takers.filter((i) => !i.blank || takers.every((x) => x.blank)).map((i) => <option key={i.name} value={i.name}>{i.name}, the chosen {from.types.find((x) => x.id === i.object_type_id)?.name}</option>)}</select></Field>}
+        {code && asks.length > 0 && <InputFields names={asks.map((i) => i.name)} saved={asks} mark="" inputs={filled} onChange={setFilled} />}
+        {code?.gives?.startsWith("list of ") && <Field label="Rows"><select className="input" value={t.rows} onChange={(e) => set({ rows: Number(e.target.value) })}>{[5, 10, 25, 50].map((n) => <option key={n}>{n}</option>)}</select></Field>}
       </> : (
         <Field label={t.kind === "list" ? "Which objects" : t.kind === "record" ? "Of which type" : "Metric or rule"}><select className="input" value={about} onChange={(e) => { const v = e.target.value; set({ measure: v.startsWith("m:") ? v.slice(2) : null, object_type_id: v.startsWith("t:") ? v.slice(2) : null, columns: [], sort: null, action: null, follows: null, link: null, then: null }); }}>
           <option value="">Choose…</option>
@@ -160,7 +179,7 @@ function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: s
       )}
       {t.kind === "chart" && usable.length === 0 && <p className="small muted">No metric is split into groups yet. Make one on the Metrics and rules page with “Split by”.</p>}
       {t.kind === "number" && <label className="check small"><input type="checkbox" checked={t.trend} onChange={(e) => set({ trend: e.target.checked })} /> Show how it moved</label>}
-      {t.kind !== "note" && t.kind !== "record" && t.kind !== "query" && leads.length > 0 && <Field label="Only those linked to a chosen record (optional)"><select className="input" value={t.follows ? leads.findIndex((l) => l.type_id === t.follows && l.then === (t.then ?? null) && (l.only || l.link_id === t.link)) : ""} onChange={(e) => { const l = leads[Number(e.target.value)]; set(e.target.value === "" ? { follows: null, link: null, then: null } : { follows: l.type_id, link: l.only ? null : l.link_id, then: l.then }); }}><option value="">No, all of them</option>{leads.map((l, i) => <option key={i} value={i}>The chosen {l.type}{l.then ? `, over ${l.over}` : l.only ? "" : `, by ${l.link}`}</option>)}</select></Field>}
+      {t.kind !== "note" && t.kind !== "record" && t.kind !== "query" && t.kind !== "function" && leads.length > 0 && <Field label="Only those linked to a chosen record (optional)"><select className="input" value={t.follows ? leads.findIndex((l) => l.type_id === t.follows && l.then === (t.then ?? null) && (l.only || l.link_id === t.link)) : ""} onChange={(e) => { const l = leads[Number(e.target.value)]; set(e.target.value === "" ? { follows: null, link: null, then: null } : { follows: l.type_id, link: l.only ? null : l.link_id, then: l.then }); }}><option value="">No, all of them</option>{leads.map((l, i) => <option key={i} value={i}>The chosen {l.type}{l.then ? `, over ${l.over}` : l.only ? "" : `, by ${l.link}`}</option>)}</select></Field>}
       {t.kind === "list" && pages.length > 1 && <Field label="Choosing one goes to"><select className="input" value={t.opens ?? ""} onChange={(e) => set({ opens: e.target.value === "" ? null : Number(e.target.value) })}><option value="">The same page</option>{pages.map((p, i) => <option key={p} value={i}>{p}</option>)}</select></Field>}
       {(t.kind === "list" || t.kind === "record") && props.length > 0 && <>
         <fieldset className="field choices"><legend className="small">Columns (up to 8)</legend><div className="row wrap">{props.map((p) => <label key={p} className="check small"><input type="checkbox" checked={t.columns.includes(p)} disabled={!t.columns.includes(p) && t.columns.length >= 8} onChange={(e) => set({ columns: e.target.checked ? [...t.columns, p] : t.columns.filter((x) => x !== p) })} /> {p}</label>)}</div></fieldset>
@@ -172,7 +191,7 @@ function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: s
         {acts.length > 0 && <Field label={t.kind === "record" ? "Action (optional)" : "Action next to each one (optional)"}><select className="input" value={t.action ?? ""} onChange={(e) => set({ action: e.target.value || null })}><option value="">None</option>{acts.map((a) => <option key={a.name} value={a.name}>{a.title}</option>)}</select></Field>}
       </>}
       <div className="row wrap">
-        <Field label="Title (optional)"><input className="input" value={t.title} maxLength={120} placeholder={query?.name ?? measure?.title} onChange={(e) => set({ title: e.target.value })} /></Field>
+        <Field label="Title (optional)"><input className="input" value={t.title} maxLength={120} placeholder={query?.name ?? code?.use ?? measure?.title} onChange={(e) => set({ title: e.target.value })} /></Field>
         <Field label="Width"><select className="input" value={t.width} onChange={(e) => set({ width: Number(e.target.value) as 1 | 2 | 3 })}><option value={1}>One third</option><option value={2}>Two thirds</option><option value={3}>Full</option></select></Field>
         {pages.length > 1 && <Field label="Page"><select className="input" value={t.page ?? 0} onChange={(e) => set({ page: Number(e.target.value) })}>{pages.map((p, i) => <option key={p} value={i}>{p}</option>)}</select></Field>}
       </div>
@@ -195,7 +214,7 @@ function Editor({ ws, start, from, onSaved, onClose }: { ws: string; start: Draf
   const typeOf = (t: Tile) => from.types.find((x) => x.id === (from.measures.find((m) => m.name === t.measure)?.object_type_id ?? t.object_type_id));
   const props = Array.from(new Set(d.tiles.flatMap((t) => typeOf(t)?.properties.map((p) => p.name) ?? []))).sort();
   const filters = d.filters.filter((f) => props.includes(f));
-  const says = (t: Tile) => t.kind === "note" ? t.text : t.kind === "query" ? t.title || from.queries.find((s) => s.id === t.query)?.name || "A saved query that is gone" : t.kind === "record" ? t.title || `The chosen ${typeOf(t)?.name}` : t.title || from.measures.find((m) => m.name === t.measure)?.title || typeOf(t)?.name || t.measure;
+  const says = (t: Tile) => t.kind === "note" ? t.text : t.kind === "query" ? t.title || from.queries.find((s) => s.id === t.query)?.name || "A saved query that is gone" : t.kind === "function" ? t.title || from.functions.find((f) => f.name === t.function)?.use || `${t.function}, which cannot be asked here`: t.kind === "record" ? t.title || `The chosen ${typeOf(t)?.name}` : t.title || from.measures.find((m) => m.name === t.measure)?.title || typeOf(t)?.name || t.measure;
   const save = () => { const body = { name: d.name.trim(), tiles: d.tiles, filters, pages: d.pages.map((p) => p.trim()), version: d.version }; run(() => (d.id ? put<{ id: string }>(`/workspaces/${ws}/dashboards/${d.id}`, body) : post<{ id: string }>(`/workspaces/${ws}/dashboards`, body)), "Dashboard saved").then((r) => { if (r) onSaved(r.id); }); };
   return (
     <div className="stack">
@@ -221,7 +240,7 @@ function Editor({ ws, start, from, onSaved, onClose }: { ws: string; start: Draf
           <section key={i} className={`panel w${t.width}`} aria-label={`Tile ${i + 1}`}>
             <div className="panel-body stack tight">
               <strong className="truncate">{says(t)}</strong>
-              <span className="xs muted">{{ number: "One number", chart: "Bars for each group", list: "List of objects", record: "One chosen record", query: "Answer of a saved query", note: "Note" }[t.kind]}{t.follows && `, of the chosen ${from.types.find((x) => x.id === t.follows)?.name ?? "record"}`}</span>
+              <span className="xs muted">{{ number: "One number", chart: "Bars for each group", list: "List of objects", record: "One chosen record", query: "Answer of a saved query", function: "Function", note: "Note" }[t.kind]}{t.follows && `, of the chosen ${from.types.find((x) => x.id === t.follows)?.name ?? "record"}`}</span>
               <span className="row wrap">
                 <button className="btn sm icon" aria-label={`Move tile ${i + 1} earlier`} disabled={at === 0} onClick={() => swap(i, here[at - 1].i)}><ArrowLeft size={13} /></button>
                 <button className="btn sm icon" aria-label={`Move tile ${i + 1} later`} disabled={at === here.length - 1} onClick={() => swap(i, here[at + 1].i)}><ArrowRight size={13} /></button>
@@ -271,10 +290,12 @@ export function Dashboards() {
   const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[] }>(canEdit ? `/workspaces/${ws}/ontology` : null, [ws]);
   const actions = useApi<{ role: string; items: ActionType[] }>(canEdit ? `/workspaces/${ws}/action-types` : null, [ws]);
   const queries = useApi<{ items: SavedQuery[] }>(canEdit ? `/workspaces/${ws}/sql/saved` : null, [ws]);
+  const written = useApi<{ items: CodeFunction[] }>(canEdit ? `/workspaces/${ws}/functions` : null, [ws]);
   const { run, busy } = useAction();
   useOnEvents(state.reload, 3000);
   const from: Choices = {
     queries: (queries.data?.items ?? []).filter((s) => !s.problem),
+    functions: (written.data?.items ?? []).filter(onTile),
     measures: measures.data?.items ?? [],
     types: [...(onto.data?.object_types ?? []).filter((t) => t.status !== "rejected").map((t) => ({ id: t.id, name: t.name, count: t.object_count, shared: false, properties: [...t.properties, ...t.formulas.filter((f) => !f.problem)], formulas: t.formulas.filter((f) => !f.problem).map((f) => f.name), leads: leadsOf(onto.data?.object_types ?? [], onto.data?.link_types ?? [], t.id) })), ...(onto.data?.interfaces ?? []).filter((i) => !i.problem).map((i) => ({ id: i.id, name: i.name, count: 0, shared: true, properties: i.properties, formulas: [], leads: [] }))],
     actions: (actions.data?.items ?? []).filter((a) => !a.problem && a.starts_from === "object" && (a.required_role === "editor" || actions.data?.role === "owner")),
@@ -284,7 +305,7 @@ export function Dashboards() {
   const pick = (o: Only) => go([...only.filter((x) => x.property !== o.property), o]);
   const drop = (p: string) => go(only.filter((x) => x.property !== p));
   const blank = (name: string, tiles: Tile[]): Draft => ({ id: null, name, version: null, tiles, filters: [], pages: [] });
-  const ready = !!measures.data && !!onto.data && !!queries.data;
+  const ready = !!measures.data && !!onto.data && !!queries.data && !!written.data;
   const ideas = starter(from.measures);
   return (
     <>

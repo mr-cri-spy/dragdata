@@ -14,6 +14,7 @@ Everyone in the workspace can open it, except members who may see only some obje
 | A list of objects | What a rule found, what a metric used, or every object of a type or interface. Up to 8 columns and 50 rows, sorted by any property or formula, with an [action](DATAGRAM_ACTIONS.md) beside each row |
 | The record someone chose | Up to 8 properties of one object, with an action. It is empty until somebody chooses one |
 | The answer of a saved query | The rows of a [saved SQL query](DATAGRAM_SQL.md), or one large number when that is the whole answer. Its inputs can be filled in, and one of them can take the chosen record |
+| The answer of a function | What a [function in code](DATAGRAM_CODE_FUNCTIONS.md#asking-a-function) gives: a value or a list of records, with the records it looked at. One of its inputs can take the chosen record, and the others are filled in |
 | A note | Plain text |
 
 A dashboard holds up to 6 pages with 16 tiles each, and offers up to 5 filters. When a workspace has metrics and no
@@ -31,6 +32,7 @@ away: payments follow the chosen customer over their invoices.
 - The chosen record is in the address, so a link opens the same page about the same customer.
 - On a past day, the links and values are those that were known on that day.
 - A saved query follows it too: say which input gets the `_id` of the chosen record, as in `WHERE l.to_id = :customer`.
+- A function follows it as well. Its input for a customer gets the chosen customer.
 - Only the open page is worked out, so many pages do not make one page slow.
 
 **Start with a small application** drafts this for a type: a list to choose from, and a page about the
@@ -54,13 +56,15 @@ cannot be filtered, none is, because a filtered sum less an unfiltered one is a 
 address, so a link opens the same view, worked out for whoever opens it.
 
 A saved query is not narrowed by the filters, and says so. It has no answer for a past day. Each has 2 seconds to read the
-objects and 2 to run, and a page can have 4 of them.
+objects and 2 to run, and a page can have 4 of them. A function is not narrowed either and has no
+answer for a past day. It counts towards the 4, and has [its own limits](DATAGRAM_CODE_FUNCTIONS.md#why-it-is-safe-to-run).
 
 ## When something changes
 
 - Renaming a property updates the dashboards that use it.
 - The list of what uses a type or a property names dashboards too.
 - A deleted metric or saved query leaves a tile that says it is gone. The other tiles keep working.
+- A function that a dashboard shows cannot be deleted, and its inputs keep their kind. A new version of its code shows at once.
 - If two people edit at once, the second save is refused instead of undoing the first.
 
 ## API

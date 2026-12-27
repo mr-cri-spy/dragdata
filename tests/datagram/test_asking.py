@@ -1,6 +1,8 @@
 """A question that a function in code answers, for a person or an agent, without an action."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from . import test_by_function as base
@@ -124,3 +126,50 @@ def test_the_page_knows_which_records_to_offer(w):
     _code(w, LATE)
     [f] = w.get("functions")["items"]
     assert [i.get("object_type_id") for i in f["inputs"]] == [w.type_id, None] and f["on_records"] and f["problem"] is None
+
+
+# --------------------------------------------------------------------------- on a dashboard
+def _board(w, *tiles, status=200, name="Money"):
+    return w.call("POST", "dashboards", {"name": name, "tiles": list(tiles)}, status)
+
+
+def _shown(w, did, client=None, **q):
+    return w.get(f"dashboards/{did}?" + "&".join(f"{k}={v}" for k, v in q.items()), client)["tiles"]
+
+
+def test_a_tile_follows_the_chosen_record(w):
+    _code(w, OWES)
+    _code(w, LATE)
+    some = {"kind": "list", "object_type_id": w.type_id}
+    owes = {"kind": "function", "function": "owes", "follows": w.type_id, "takes": "customer", "inputs": {"state": "open"}}
+    did = _board(w, some, owes, {**owes, "function": "late", "inputs": {"day": "2026-06-01"}, "rows": 1})["id"]
+    assert _shown(w, did)[1]["waits_for"] == "Customer"
+    of = json.dumps({w.type_id: w.ids["C1"]})
+    _, a, b = _shown(w, did, of=of)
+    assert (a["said"]["value"], a["said"]["looked_at"]["count"], a["asked"]) == (600, 4, "owes(customer, state)")
+    assert [r["title"] for r in b["said"]["records"]] == ["I2"] and b["said"]["total"] == 2
+    assert "not on a past day" in _shown(w, did, of=of, on="2020-01-01")[1]["problem"]
+    assert "Money (dashboard) uses owes" in w.call("DELETE", "functions/owes?version=1", status=409)["detail"]
+    [used] = [u for u in w.get(f"ontology/types/{w.types['Invoice']['id']}/usage")["used_by"] if u["kind"] == "dashboard"]
+    assert {"amount", "paid"} <= {r["property"] for r in used["reads"] if "function in code" in r["how"]}
+    viewer = w.member("viewer@example.com", "viewer")
+    w.call("PUT", f"ontology/types/{w.types['Invoice']['id']}/visibility", {"property": "paid", "visible_to": "editor"})
+    [_, a, _] = _shown(w, did, viewer, of=of)
+    assert "hidden from you" in a["problem"] and "said" not in a
+
+
+def test_tiles_that_cannot_work_are_refused(w):
+    _code(w, OWES)
+    _code(w)
+    _code(w, "def fee(amount: number) -> number:\n    return amount * 2\n", examples=[{"given": [1], "gives": 2}])
+    some = {"kind": "list", "object_type_id": w.type_id}
+    good = {"kind": "function", "function": "owes", "follows": w.type_id, "takes": "customer"}
+    for bad, why in (({**good, "function": "gone"}, "no function"), ({**good, "function": "settle"}, "only an action"), ({**good, "takes": "state"}, "is a text, and not a Customer"),
+                     ({**good, "takes": None, "follows": None}, "has to be the chosen record"), ({**good, "inputs": {"other": 1}}, "no input other"),
+                     ({**good, "query": "sq_1"}, "only a tile"), ({"kind": "function", "function": "fee"}, "needs a value"),
+                     ({"kind": "function", "function": "fee", "inputs": {"amount": "x"}}, "has to be a number"), ({"kind": "function"}, "choose a function")):
+        assert why in json.dumps(_board(w, some, bad, status=404 if why == "no function" else 422)["detail"]), why
+    fee = {"kind": "function", "function": "fee", "inputs": {"amount": 4}}
+    _board(w, *[fee] * 5, status=422)
+    did = _board(w, *[fee] * 4)["id"]
+    assert [t["said"]["value"] for t in _shown(w, did)] == [8] * 4

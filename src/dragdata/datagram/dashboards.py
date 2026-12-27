@@ -1,4 +1,4 @@
-"""Dashboards: a page that a team puts together from saved metrics, rules, lists of objects, saved queries and notes.
+"""Dashboards: a page that a team puts together from saved metrics, rules, lists of objects, saved queries, functions and notes.
 
 A dashboard stores what to show and never a number. Each reader gets their own numbers, worked out when they open it,
 so a property hidden from them stays hidden here too. A filter, such as one city, narrows every tile whose objects have
@@ -18,6 +18,7 @@ from pydantic import Field, model_validator
 from sqlalchemy.engine import Connection
 
 from . import actions as AX
+from . import asking as ASK
 from . import db as T
 from . import formats
 from . import formulas as F
@@ -34,11 +35,11 @@ from .visibility import View
 
 D = T.dashboards
 MAX_TILES, MAX_PAGES, MAX_PER_WORKSPACE, MAX_ROWS = 16, 6, 50, 50  # tiles are counted on each page
-MAX_QUERIES, SECONDS = 4, 2.0  # on one page, and for each of them
+MAX_QUERIES, SECONDS = 4, 2.0  # on one page, functions included, and for each query
 
 
 class Tile(_Strict):
-    kind: Literal["number", "chart", "list", "note", "record", "query"]
+    kind: Literal["number", "chart", "list", "note", "record", "query", "function"]
     title: str = Field(default="", max_length=120)
     width: Literal[1, 2, 3] = 1  # of the three columns of the page
     measure: Name | None = None  # of a number, a chart, or a list of the objects behind it
@@ -56,8 +57,9 @@ class Tile(_Strict):
     then: str | None = Field(default=None, max_length=40)  # and by this one from there, when the chosen one is two links away
     opens: int | None = Field(default=None, ge=0, lt=MAX_PAGES)  # the page to go to when one of a list is chosen
     query: str | None = Field(default=None, max_length=40)  # the id of a saved query
-    inputs: dict[str, Scalar] = Field(default_factory=dict, max_length=SQ.MAX_INPUTS)  # values for it, instead of its own first ones
-    takes: str | None = Field(default=None, max_length=40)  # the input that gets the _id of the chosen record
+    function: Name | None = None  # one in code, which answers with a value or with records
+    inputs: dict[str, Scalar] = Field(default_factory=dict, max_length=SQ.MAX_INPUTS)  # values for either, instead of a query's own first ones
+    takes: str | None = Field(default=None, max_length=80)  # the input that gets the chosen record, for a query its _id
 
     @model_validator(mode="after")
     def _shape(self) -> Tile:
@@ -67,9 +69,9 @@ class Tile(_Strict):
         elif self.kind == "record":
             if self.object_type_id is None or self.measure is not None:
                 raise ValueError("choose the type of the record to show")
-        elif self.kind == "query":
-            if self.query is None or self.measure is not None or self.object_type_id is not None:
-                raise ValueError("choose a saved query")
+        elif self.kind in ("query", "function"):
+            if getattr(self, self.kind) is None or self.measure is not None or self.object_type_id is not None:
+                raise ValueError("choose a saved query" if self.kind == "query" else "choose a function")
             if (self.follows is None) != (self.takes is None) or self.link:
                 raise ValueError("say which input gets the chosen record, and of which type it is")
         elif self.kind == "list":
@@ -77,10 +79,11 @@ class Tile(_Strict):
                 raise ValueError("a list shows the objects of one type, or of one metric or rule")
         elif self.measure is None:
             raise ValueError("choose a metric or rule")
-        if self.kind != "query" and (self.query or self.inputs or self.takes):
-            raise ValueError("only a tile with a saved query has inputs")
+        if self.query and self.kind != "query" or self.function and self.kind != "function" or (
+                self.kind not in ("query", "function") and (self.inputs or self.takes)):
+            raise ValueError("only a tile with a saved query or a function has inputs")
         if self.follows and self.kind in ("note", "record"):
-            raise ValueError("only numbers, bars, lists and queries can follow a chosen record")
+            raise ValueError("only numbers, bars, lists, queries and functions can follow a chosen record")
         if self.link and not self.follows:
             raise ValueError("a link needs a record to follow")
         if self.then and not self.link:
@@ -118,8 +121,8 @@ class DashboardBody(_Strict):
             raise ValueError("a tile is on, or opens, a page that is not there")
         if max(Counter(t.page for t in self.tiles).values(), default=0) > MAX_TILES:
             raise ValueError(f"a page can have {MAX_TILES} tiles")
-        if max(Counter(t.page for t in self.tiles if t.kind == "query").values(), default=0) > MAX_QUERIES:
-            raise ValueError(f"a page can have {MAX_QUERIES} tiles with a saved query")
+        if max(Counter(t.page for t in self.tiles if t.kind in ("query", "function")).values(), default=0) > MAX_QUERIES:
+            raise ValueError(f"a page can have {MAX_QUERIES} tiles with a saved query or a function")
         return self
 
     def stored(self) -> dict:
@@ -128,7 +131,7 @@ class DashboardBody(_Strict):
         if not self.pages:
             del out["pages"]
         for t in out["tiles"]:
-            for k in ("page", "follows", "link", "then", "opens", "query", "inputs", "takes"):
+            for k in ("page", "follows", "link", "then", "opens", "query", "function", "inputs", "takes"):
                 if t[k] is None or (k in ("page", "inputs") and not t[k]):
                     del t[k]
         return out
@@ -250,6 +253,9 @@ def _check(conn: Connection, ws: str, t: Tile, view: View) -> set[str]:
             raise ActionError(f"The query has no input {t.takes} for text, which the chosen record needs")
         SQ.values(asks, t.inputs | ({t.takes: "obj_1"} if t.takes else {}))
         return set()
+    if t.kind == "function":
+        ASK.check(conn, ws, t.function or "", t.inputs, t.takes, _followed(conn, ws, t.follows).name if t.follows else None)
+        return set()
     d = _definition(conn, ws, t)
     about = M._check_references(conn, ws, d, view)
     known = _known(about)
@@ -301,6 +307,8 @@ def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], 
                     out["waits_for"] = _followed(conn, ws, t.needs).name
                 elif t.kind == "query":
                     out |= _answer(conn, ws, t, view, chosen, day, record["id"] if record else None)
+                elif t.kind == "function":
+                    out |= _asked(conn, ws, t, view, chosen, day, record["id"] if record else None)
                 else:
                     out |= _work(conn, ws, t, view, chosen, day, record["id"] if record else None)
             except ActionError as exc:
@@ -322,6 +330,15 @@ def _answer(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen]
         raise
     with question:
         return {"asked": question.name, "answer": question.answer(t.rows, 100_000), "not_filtered_by": [c.property for c in chosen]}
+
+
+def _asked(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], day: date | None, record: str | None) -> dict:
+    if day and day < T.now().date():
+        raise ActionError("A function reads the records as they are now, and not on a past day")
+    said = ASK.ask(conn, ws, t.function or "", t.inputs | ({t.takes: record} if t.takes and record else {}), view)
+    records = said["records"]
+    return {"asked": said["use"], "said": {**said, "records": records and records[:t.rows], "total": len(records or ())},
+            "not_filtered_by": [c.property for c in chosen]}
 
 
 def _chosen(conn: Connection, ws: str, tid: str, oid: str) -> dict | None:
@@ -462,5 +479,5 @@ def uses(conn: Connection, ws: str) -> list[dict]:
             if t.kind != "note" and (about := _about(conn, ws, t)):
                 reads += [(x, None) for x in followed(t, links)]
                 reads += [(about, None), *((about, p) for p in (*t.columns, *([t.sort] if t.sort else [])))]
-        out.append({"id": r.id, "name": r.name, "reads": reads})
+        out.append({"id": r.id, "name": r.name, "reads": reads, "functions": {t.function for t in body.tiles if t.function}})
     return out

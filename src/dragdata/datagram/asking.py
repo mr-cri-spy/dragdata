@@ -5,6 +5,7 @@ The records it looked at come with the answer, so that a number can be followed 
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from pydantic import Field
@@ -32,14 +33,35 @@ def offered(conn: Connection, ws: str) -> list[P.Function]:
     return [f for f in CF.ready(conn, ws).values() if f.gives != P.CHANGES]
 
 
-def ask(conn: Connection, ws: str, name: str, given: dict[str, Any], view: View) -> dict:
-    ready = CF.ready(conn, ws)
+def _found(ready: dict[str, P.Function], name: str, given: Iterable[str]) -> P.Function:
     if (f := ready.get(name)) is None:
         raise ActionError(f"There is no function {name!r} that works", 404)
     if f.gives == P.CHANGES:
         raise ActionError(f"{f.name} says what to change, so only an action can run it")
-    if odd := given.keys() - {n for n, _, _ in f.inputs}:
+    if odd := set(given) - {n for n, _, _ in f.inputs}:
         raise ActionError(f"{f.use} has no input {min(odd)}")
+    return f
+
+
+def check(conn: Connection, ws: str, name: str, given: dict[str, Any], takes: str | None, type_name: str | None) -> None:
+    """Refuse a question that could never be answered, for a page that asks it again and again. ``takes`` is the input that
+    gets the chosen record, which is of ``type_name``. Nobody changes a function until this is saved."""
+    CF.hold_all(conn, ws)
+    f = _found(CF.ready(conn, ws), name, [*given, *([takes] if takes else [])])
+    for n, kind, blank in sorted(f.inputs, key=lambda i: i[0] != takes):  # a wrong choice of that input is the better thing to say
+        if n == takes:
+            if kind.casefold() != P.record_of(type_name or "").casefold():
+                raise ActionError(f"{n} of {f.name} is a {kind}, and not a {type_name}")
+        elif kind.endswith(P.RECORD):
+            if n in given or not blank:
+                raise ActionError(f"{n} of {f.name} is a {kind}, so it has to be the chosen record")
+        elif CF._value(given.get(n), kind, n) is None and not blank:
+            raise ActionError(f"{n} of {f.name} needs a value")
+
+
+def ask(conn: Connection, ws: str, name: str, given: dict[str, Any], view: View) -> dict:
+    ready = CF.ready(conn, ws)
+    f = _found(ready, name, given)
     world = World(conn, ws, view, "you")
     values = [_input(world, n, kind, blank or n in f.gaps, given.get(n)) for n, kind, blank in f.inputs]
     today = T.now().date()
