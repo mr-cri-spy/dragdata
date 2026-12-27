@@ -18,6 +18,7 @@ and metrics still find past values. Stored versions of an object are history and
 | Refused | Why |
 |---|---|
 | A name another property has, in any case | Two properties would become one |
+| A [shared property](DATAGRAM_SHARED_PROPERTIES.md), on one type alone | It is renamed once, for every type that has it |
 | `name`, unless it is the title property | It is what DataGram calls an object |
 | Properties of the CashFlow, tax and document types | DataGram's own code reads them by name |
 

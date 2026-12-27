@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent, type PointerEvent } from "react";
 import { show } from "../format";
+import { formatted, type Format } from "../values";
 import { useApi } from "./ui";
 
 interface Point { on: string; value: number | string | null; objects_used: number; warning: string | null }
@@ -10,9 +11,9 @@ const plain = (v: unknown) => (typeof v === "number" ? v.toLocaleString(undefine
 export const dayName = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 /** How one metric or rule moved. ``onPick`` gets the day a person chose, or null for now. */
-export function Trend({ ws, name, title, days, fresh, percent, onPick }: { ws: string; name: string; title: string; days: number; fresh: string; percent?: boolean; onPick: (day: string | null) => void }) {
-  const number = (v: unknown, unit = "%") => (percent && v !== null && Number.isFinite(Number(v)) ? `${plain(Math.round(Number(v) * 1e4) / 100)}${unit}` : plain(v));
-  const short = (v: number) => (percent ? number(v) : v.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 }));
+export function Trend({ ws, name, title, days, fresh, percent, format, onPick }: { ws: string; name: string; title: string; days: number; fresh: string; percent?: boolean; format?: Format; onPick: (day: string | null) => void }) {
+  const number = (v: unknown, unit = "%") => formatted(v, format) ?? (percent && v !== null && Number.isFinite(Number(v)) ? `${plain(Math.round(Number(v) * 1e4) / 100)}${unit}` : plain(v));
+  const short = (v: number) => formatted(v, format && { ...format, compact: true, decimals: undefined }) ?? (percent ? number(v) : v.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 }));
   const { data, error, loading } = useApi<History>(`/workspaces/${ws}/measures/${name}/history?days=${days}`, [ws, name, days, fresh]);
   const [at, setAt] = useState<number | null>(null);
   if (error) return <p className="xs muted">The past cannot be shown: {error}.</p>;

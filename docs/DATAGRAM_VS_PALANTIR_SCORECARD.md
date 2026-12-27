@@ -15,8 +15,9 @@ was at an earlier version.
 
 ## Verdict
 
-**DataGram is not more powerful than Palantir Foundry overall.** Of twelve areas, it matches two, each
-in a different way from Foundry, and partly covers the other ten. No area is absent any more. On 22
+**DataGram is not more powerful than Palantir Foundry overall.** Of twelve areas, it matches three: two
+in a different way from Foundry, and one (interfaces and shared properties, since 27 December) in its main functions.
+It partly covers the other nine. No area is absent any more. On 22
 December it matched one, and actions, rules and metrics were missing.
 
 **Where DataGram does something the Foundry pages read do not show:**
@@ -49,7 +50,7 @@ app signing in through OAuth. Each is tested only against files or servers made 
 | # | Area | DataGram on main | Foundry | Verdict |
 |---|---|---|---|---|
 | 1 | Object and link types | Types, properties, keys and links are discovered from files. A link can be limited to one record at either end, and the records that break it are listed ([details](DATAGRAM_LINK_LIMITS.md)). A link can [carry details](DATAGRAM_DETAILED_LINKS.md), such as how many and when, which are read from the records in between. A property can be renamed, and everything that uses it follows ([details](DATAGRAM_RENAMES.md)). A property can be [calculated from others](DATAGRAM_FORMULAS.md) with a formula, or added up over linked records | One-to-one to many-to-many links, object-backed links, up to 2,000 properties per type | **Partial** |
-| 2 | Interfaces, shared properties | Editors map several types onto one interface, such as `Party` over customers and suppliers. Search, questions, metrics, MCP and the OWL export read it, and an action can change every type it covers ([details](DATAGRAM_INTERFACES.md)). An interface can extend others, and name a link that its types share, so one metric or action follows it on all of them. It can say where the link must lead, that a record may have only one, and whether every type needs it. An action on it can also create a record of a chosen type, remove a shared link and delete a record. A property cannot be shared between types without an interface | Both, and actions can target interfaces | **Partial** |
+| 2 | Interfaces, shared properties | Editors map several types onto one interface, such as `Party` over customers and suppliers. Search, questions, metrics, MCP and the OWL export read it, and an action can change every type it covers ([details](DATAGRAM_INTERFACES.md)). An interface can extend others, and name a link that its types share, so one metric or action follows it on all of them. It can say where the link must lead, that a record may have only one, and whether every type needs it. An action on it can also create a record of a chosen type, remove a shared link and delete a record. A [shared property](DATAGRAM_SHARED_PROPERTIES.md) gives several types one name, one meaning, one [way to show its values](DATAGRAM_VALUE_FORMATS.md) and one answer to who may see it, changed in one place | Both, and actions can target interfaces. A shared property also carries a value format and how prominent it is | **Matching** in the main functions, with the gaps [below](#notes-on-the-closer-calls) |
 | 3 | Action types, write-back | Owners define actions with typed inputs, checks, a role and optional approval. Every run is recorded and can be undone. Signed webhooks tell other systems. A rule can ask for an action by itself, and a person approves it ([details](DATAGRAM_AUTOMATIONS.md)). An action changes one object, its links and the [records one or two links away](DATAGRAM_ACTIONS.md#changing-linked-records), and can create a record, [linked](DATAGRAM_ACTIONS.md#creating-a-record) or [on its own](DATAGRAM_ACTIONS.md#creating-a-record-on-its-own), [remove a link and delete a record](DATAGRAM_ACTIONS.md#removing-a-link-or-deleting-a-record), which files loaded later respect. It can take values from a record the person chooses, and [tells people in the app](DATAGRAM_ACTIONS.md#telling-people), but not by email. It follows at most two links. One that fills in properties or deletes can run on up to [200 explored objects](DATAGRAM_ACTIONS.md#one-action-on-many-objects), with one approval and one undo | Typed parameters, rules, submission criteria, notifications, webhooks | **Partial** |
 | 4 | Functions and rules | People define rules as conditions on properties, dates and link counts, and write [formulas](DATAGRAM_FORMULAS.md) over the values of one object and of the records linked to it, up to two links away. People and agents can ask with [read-only SQL](DATAGRAM_SQL.md) over the objects and links, and save a query with inputs for the team, dashboards, agents and other programs. A saved query can also work out a value [inside an action](DATAGRAM_ACTIONS.md#values-that-a-saved-query-works-out), to refuse it or to write it, and list the objects that [a rule or metric is about](DATAGRAM_METRICS_AND_RULES.md#objects-that-a-saved-query-lists), for today only. No functions in code. Owners switch the seven CashFlow checks on or off and set their limits and ranking, with saved versions and a preview. How each check reads the records, and the tax calculations, are still Python in the repository | TypeScript and Python functions, Ontology SQL functions, no-code AIP Logic | **Partial** |
 | 5 | Metrics | Named counts, sums, averages and splits over one object type or interface. Each lists the objects it used and what it left out. Each also has a value for any past day, with a chart. The app, `ask` and MCP share them. A metric can add, take away and be divided by others, with every part shown. It can multiply two properties on each object, such as quantity times price. A metric over one object type can also use a formula, such as what each customer owes over all their invoices | Computed through functions and Workshop. A separate governed metric layer is not documented in the pages read | **Partial** |
@@ -70,6 +71,12 @@ a JSON export and warns against depending on its shape.
 
 ### Notes on the closer calls
 
+- **Interfaces and shared properties (2).** Compared with Palantir's pages as read on 27 December 2026. Both sides define, extend and
+  map interfaces, say where a shared link must lead, search through an interface, and create, change, link and delete records
+  through one. Both keep a property's name, meaning, kind, value format, colours and prominence in one place for several types. What Foundry has and
+  DataGram does not: colours that depend on another property, an interface built from shared properties, limits on which actions
+  an interface's types must have (a beta), interfaces in code, and thousands of types under one interface. What DataGram has and
+  those pages call "in development": totals over an interface. Neither side was compared by hand in a Foundry tenant.
 - **Lineage (7).** DataGram is stronger on "which row did this number come from, and who disagreed?".
   Foundry is stronger on "what breaks downstream if I change this dataset?" across pipelines and
   code. DataGram now answers it for its own files, types and definitions, with the numbers before and after, and draws them
@@ -206,6 +213,9 @@ copy was a few days older.
   [December 2026](https://www.palantir.com/docs/foundry/announcements/2026-12)
 - Added on 24 December: [Time Travel](https://www.palantir.com/docs/foundry/dataset-preview/time-travel/),
   [entity resolution](https://www.palantir.com/foundry-entity-resolution/) (a product page, not documentation)
+- Added on 27 December: [interfaces](https://www.palantir.com/docs/foundry/interfaces/interface-overview/),
+  [shared properties](https://www.palantir.com/docs/foundry/object-link-types/shared-property-overview/) and
+  [editing them](https://www.palantir.com/docs/foundry/object-link-types/edit-shared-property/)
 - Community forum, not official: [entity resolution](https://community.palantir.com/t/entity-resolution-fuzzy-matching/2160),
   [RDF and OWL export](https://community.palantir.com/t/is-there-a-native-rdf-or-owl-export-for-the-ontology/7187)
 

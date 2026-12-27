@@ -6,6 +6,7 @@ import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
 import { show } from "../format";
 import { useOnEvents, useSession } from "../state";
+import { Value, type Format } from "../values";
 import { AutomationsPanel } from "../components/automations";
 import { DraftButton } from "../components/drafts";
 import { InputFields, isOpen, typed, type Inputs, type SavedQuery, type Scalar } from "../components/savedsql";
@@ -18,7 +19,7 @@ export interface Condition { property?: string | null; link_type_id?: string | n
 interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; times?: string | null; group_by?: string | null; plus?: string[]; minus?: string[]; over?: string | null; percent?: boolean; severity: "low" | "medium" | "high" }
 interface Part { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }
 export interface Result { divided?: number | string | null; over?: Part; own?: number | string | null; parts?: (Part & { role: "plus" | "minus" })[]; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: { group: string | null; value: number | string | null; objects: number }[]; groups_hidden?: number; objects?: (NodeView & { value: unknown })[] }
-export interface Measure extends Definition { id: string; object_type: string | null; version: number; result: Result | null; problem: string | null }
+export interface Measure extends Definition { id: string; object_type: string | null; version: number; result: Result | null; problem: string | null; format?: Format }
 interface Suggestion { definition: Definition; object_type: string; why: string; result: Result }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
 
@@ -29,7 +30,7 @@ export const leftOut = (r: Pick<Part, "left_out">) => Object.entries(r.left_out)
 const TONE = { low: "", medium: "warn", high: "bad" } as const;
 
 /** One bar for each group. With ``onPick`` a group can be chosen, to filter by it. */
-export function Bars({ groups, hidden, percent, onPick }: { groups: NonNullable<Result["groups"]>; hidden: number; percent?: boolean; onPick?: (group: string | null) => void }) {
+export function Bars({ groups, hidden, percent, format, onPick }: { groups: NonNullable<Result["groups"]>; hidden: number; percent?: boolean; format?: Format; onPick?: (group: string | null) => void }) {
   const top = Math.max(...groups.map((g) => Math.abs(Number(g.value) || 0)), 0) || 1;
   return (
     <table className="data"><tbody>
@@ -37,7 +38,7 @@ export function Bars({ groups, hidden, percent, onPick }: { groups: NonNullable<
         <tr key={String(g.group)}>
           <td className="small" style={{ width: "35%" }}>{onPick ? <button type="button" className="btn sm ghost" title="Show only these" onClick={() => onPick(g.group)}>{g.group ?? "No value"}</button> : g.group ?? "No value"}</td>
           <td><div aria-hidden style={{ height: 8, borderRadius: 4, background: "var(--accent)", width: `${Math.max(2, (Math.abs(Number(g.value) || 0) / top) * 100)}%` }} /></td>
-          <td className="num" style={{ width: "25%" }}>{amount(g.value, percent)}</td>
+          <td className="num" style={{ width: "25%" }}><Value v={g.value} f={format} plain={(v) => amount(v, percent)} /></td>
         </tr>
       ))}
       {groups.length + hidden > 8 && <tr><td colSpan={3} className="xs muted">{groups.length + hidden - 8} more groups</td></tr>}
@@ -62,15 +63,15 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
   return (
     <Modal title={about.title} onClose={onClose}>
       <div className="stack">
-        <Trend ws={ws} name={about.name} title={about.title} days={days} fresh={fresh(about)} percent={about.percent} onPick={setDay} />
+        <Trend ws={ws} name={about.name} title={about.title} days={days} fresh={fresh(about)} percent={about.percent} format={about.format} onPick={setDay} />
         <Async state={state}>{(m) => m.result ? (
           <div className="stack tight" data-testid="behind">
-            <div className="row wrap"><h3>{day ? `As known at the end of ${dayName(day)}` : "Now"}: {amount(m.result.value, m.percent)}</h3>{day && <button className="btn sm" onClick={() => setDay(null)}>Back to now</button>}</div>
+            <div className="row wrap"><h3>{day ? `As known at the end of ${dayName(day)}` : "Now"}: <Value v={m.result.value} f={m.format} plain={(v) => amount(v, m.percent)} /></h3>{day && <button className="btn sm" onClick={() => setDay(null)}>Back to now</button>}</div>
             <Parts r={m.result} />
             {m.times && <p className="small muted">Each value is {m.property} × {m.times} of one object.</p>}
             <p className="small muted">{m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}{m.result.objects_used > (m.result.objects?.length ?? 0) && `, showing the first ${m.result.objects?.length}`}. {day ? "Each opens as it is today." : "Open one to see the file and row each value came from."}{!day && (about.kind === "rule" || about.aggregate === "count") && !about.conditions.some((c) => c.query) && <> <Link to={exploreLink(ws, { steps: [{ object_type_id: about.object_type_id, conditions: about.conditions }] })}>Explore them</Link></>}</p>
             <div style={{ maxHeight: 320, overflow: "auto" }}><table className="data"><tbody>
-              {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num">{number(o.value)}</td>}</tr>)}
+              {m.result.objects?.map((o) => <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td><td className="mono xs">{o.key}</td>{m.property && <td className="num"><Value v={o.value} f={about.format} plain={number} /></td>}</tr>)}
             </tbody></table></div>
           </div>
         ) : <p className="small">{m.problem}.</p>}</Async>
@@ -206,15 +207,15 @@ export function Measures() {
                   <div className="panel-head"><h3>{m.title}</h3>{remove(m)}</div>
                   <div className="panel-body stack tight">
                     {m.result ? <>
-                      <div style={{ fontSize: 28, fontWeight: 600 }}>{amount(m.result.value, m.percent)}</div>
+                      <div style={{ fontSize: 28, fontWeight: 600 }}><Value v={m.result.value} f={m.format} plain={(v) => amount(v, m.percent)} /></div>
                       <Parts r={m.result} />
                       {m.times && <p className="small muted">Each value is {m.property} × {m.times}</p>}
-                      <Trend ws={ws} name={m.name} title={m.title} days={days} fresh={fresh(m)} percent={m.percent} onPick={(day) => setBehind({ m, day })} />
+                      <Trend ws={ws} name={m.name} title={m.title} days={days} fresh={fresh(m)} percent={m.percent} format={m.format} onPick={(day) => setBehind({ m, day })} />
                       <div className="row wrap small"><button className="btn sm" onClick={() => setBehind({ m, day: null })}>From {m.result.objects_used} {m.result.objects_used === 1 ? "object" : "objects"}</button><TypeChip name={m.object_type} /></div>
                       {[...(m.result.parts ?? []), ...(m.result.over ? [m.result.over] : [])].filter(leftOut).map((p) => <p key={p.name} className="xs muted">Left out of {p.title}: {leftOut(p)}</p>)}
                       {leftOut(m.result) && <p className="xs muted">Left out: {leftOut(m.result)}</p>}
                       {m.result.warning && <p className="small" style={{ color: "var(--warn)" }}>{m.result.warning}.</p>}
-                      {m.result.groups && m.result.groups.length > 0 && <Bars groups={m.result.groups} hidden={m.result.groups_hidden ?? 0} percent={m.percent} />}
+                      {m.result.groups && m.result.groups.length > 0 && <Bars groups={m.result.groups} hidden={m.result.groups_hidden ?? 0} percent={m.percent} format={m.format} />}
                     </> : <p className="small" style={{ color: "var(--warn)" }}>{m.problem}.</p>}
                   </div>
                 </section>

@@ -287,10 +287,11 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
 
 
 def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict]]) -> list[str]:
-    """Up to six properties that most of these objects have."""
+    """Up to six properties that most of these objects have. Those that an editor put first come first."""
     full = {p["name"]: n for p in seen if p["name"] not in own and (n := sum(_has(v.get(p["name"])) for _, v in found))}
-    best = sorted(full, key=lambda n: -full[n])[:6]
-    return [n for n in full if n in best]
+    place = {p["name"]: {"first": 0, "last": 2}.get((p.get("format") or {}).get("place"), 1) for p in seen}
+    best = sorted(full, key=lambda n: (place[n], -full[n]))[:6]
+    return sorted((n for n in full if n in best), key=lambda n: place[n])
 
 
 def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None, typed: str | None = None) -> dict | None:

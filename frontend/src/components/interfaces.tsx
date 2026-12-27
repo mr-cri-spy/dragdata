@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { del, put, type NodeView } from "../api";
 import type { ObjectType } from "../pages/Ontology";
-import { show } from "../format";
+import { Value, useFormats } from "../values";
 import { waysFrom } from "../ways";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi, useToast } from "./ui";
 
@@ -17,7 +17,7 @@ type LinkTypes = Parameters<typeof waysFrom>[2];
 interface Definition { name: string; description: string; extends?: string[]; properties: Prop[]; links?: SharedLink[]; implementations: Covers[] }
 /** `properties` and `implementations` include what comes from other interfaces. `own` is what is written on this one. */
 export interface Interface extends Definition { id: string; version: number; extends: string[]; links: SharedLink[]; implementations: (Covers & { links: Record<string, OwnLink> })[]; own: { properties: Prop[]; links: SharedLink[]; implementations: Covers[] }; problem: string | null }
-const KINDS: [string, string][] = [["text", "Text"], ["decimal", "Number"], ["integer", "Whole number"], ["date", "Date"], ["datetime", "Date and time"], ["boolean", "Yes or no"], ["email", "Email"]];
+export const KINDS: [string, string][] = [["text", "Text"], ["decimal", "Number"], ["integer", "Whole number"], ["date", "Date"], ["datetime", "Date and time"], ["boolean", "Yes or no"], ["email", "Email"]];
 
 export function InterfacesPanel({ ws, items, types, links, canEdit, onChanged }: { ws: string; items: Interface[]; types: ObjectType[]; links: LinkTypes; canEdit: boolean; onChanged: () => void }) {
   const usable = types.filter((t) => t.status !== "rejected");
@@ -71,6 +71,7 @@ export function InterfacesPanel({ ws, items, types, links, canEdit, onChanged }:
 
 function Objects({ ws, it, onClose }: { ws: string; it: Interface; onClose: () => void }) {
   const state = useApi<{ total: number; items: (NodeView & { shared: Record<string, unknown> })[] }>(`/workspaces/${ws}/objects?type_id=${it.id}&size=100`, [ws, it.id]);
+  const formatOf = useFormats(ws);
   return (
     <Modal title={it.name} onClose={onClose} wide>
       <Async state={state}>{(d) => <>
@@ -78,7 +79,7 @@ function Objects({ ws, it, onClose }: { ws: string; it: Interface; onClose: () =
         <div className="table-wrap"><table className="data" data-testid="interface-objects">
           <thead><tr><th>Type</th>{it.properties.map((p) => <th key={p.name}>{p.name}</th>)}</tr></thead>
           <tbody>{d.items.map((o) => (
-            <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.type}</Link></td>{it.properties.map((p) => <td key={p.name}>{show(o.shared[p.name])}</td>)}</tr>
+            <tr key={o.id}><td><Link to={`/w/${ws}/objects/${o.id}`}>{o.type}</Link></td>{it.properties.map((p) => <td key={p.name}><Value v={o.shared[p.name]} f={formatOf(it.id, p.name)} /></td>)}</tr>
           ))}</tbody>
         </table></div>
       </>}</Async>

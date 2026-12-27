@@ -39,7 +39,7 @@ from . import formulas as F
 from . import graphops as G
 from . import impact as IM
 from . import interfaces as I
-from . import detailed_links, link_limits
+from . import detailed_links, formats, link_limits, shared_properties
 from . import linked as L
 from . import measures as M
 from . import semantic_export as SX
@@ -209,14 +209,17 @@ class DataGramMCP:
             ltypes = G._link_type_map(conn, self.ws)
             shapes = I.list_interfaces(conn, self.ws)
             held, detailed = link_limits.in_words(conn, self.ws), detailed_links.in_words(conn, self.ws)
-            made = F.listed(conn, self.ws)
+            made, shared = F.listed(conn, self.ws), shared_properties.described(conn, self.ws)
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active")
                 .group_by(T.objects.c.object_type_id)).all())
         return {"object_types": [{"id": t["id"], "name": t["name"], "key_property": t["key_property"],
                                   "title_property": t["title_property"], "status": t["status"],
                                   "objects": counts.get(t["id"], 0),
-                                  "properties": [{"name": p["name"], "type": p.get("type")} for p in t["properties"]],
+                                  "properties": [{"name": p["name"], "type": p.get("type"),
+                                                  **({"shared": True, "description": shared[t["id"], p["name"]]} if (t["id"], p["name"]) in shared else {}),
+                                                  **({"unit": said} if (said := formats.in_words(p.get("format") or {})) else {})}
+                                                 for p in t["properties"]],
                                   "calculated_properties": [{k: f[k] for k in ("name", "type", "formula", "description")}
                                                             for f in made.get(t["id"], []) if not f["problem"]],
                                   "linked_records": [{"name": x["use"], "type": x["type"], "link": x["link"]} for x in L.names(L.ends(types, ltypes.values(), t["id"]))]}

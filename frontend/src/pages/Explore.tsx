@@ -9,6 +9,7 @@ import { PageHead } from "../components/Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi, useToast } from "../components/ui";
 import { folded, num, saveCsv, show, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
+import { Value, formatted, useFormats, type Format } from "../values";
 import { OPS, leftOut, number, type Condition } from "./Measures";
 import type { ObjectType } from "./Ontology";
 
@@ -44,20 +45,22 @@ const said = (c: Condition) => {
 };
 
 const Swatch = ({ other }: { other?: boolean }) => <i aria-hidden className={`explore-swatch${other ? " other" : ""}`} />;
-const SumLine = ({ s }: { s: Sums }) => <dl className="explore-sums">{([["Total", s.sum], ["Average", s.avg], ["Smallest", s.min], ["Largest", s.max]] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v == null ? "none" : number(v)}</dd></div>)}</dl>;
+const SumLine = ({ s, f }: { s: Sums; f?: Format }) => <dl className="explore-sums">{([["Total", s.sum], ["Average", s.avg], ["Smallest", s.min], ["Largest", s.max]] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v == null ? "none" : <Value v={v} f={f && { ...f, colors: undefined }} plain={number} />}</dd></div>)}</dl>;
 
 /** With `others`, the size of the set compared with, each bar shows the share of its own set, so a small set can be compared with a large one. */
-function ChartCard({ c, total, others, onPick, onDrop }: { c: Chart; total: number; others?: number; onPick: (only: Condition[]) => void; onDrop: () => void }) {
+function ChartCard({ c, f, total, others, onPick, onDrop }: { c: Chart; f?: Format; total: number; others?: number; onPick: (only: Condition[]) => void; onDrop: () => void }) {
   const two = c.other !== undefined && others !== undefined;
   const share = (n: number, of: number) => (two ? n / Math.max(of, 1) : n);
   const top = Math.max(...c.bars.flatMap((b) => [share(b.count, total), two ? share(b.other ?? 0, others) : 0])) || 1;
   const track = (n: number, of: number, other?: boolean) => <span aria-hidden className={`track${other ? " other" : ""}`}><i style={{ width: `${(share(n, of) / top) * 100}%`, minWidth: n ? 2 : 0 }} /></span>;
-  const label = (b: Bar) => (b.to !== undefined ? `${number(b.label)} to ${number(b.to)}` : c.kind === "number" ? number(b.label) : show(b.label));
+  // A range of large amounts is written short, so that both ends fit next to the bar.
+  const amountOf = (v: unknown) => formatted(v, f && (Math.abs(Number(v)) >= 1000 && f.style !== "plain" ? { ...f, compact: true, decimals: undefined } : f)) ?? number(v);
+  const label = (b: Bar) => (b.to !== undefined ? `${amountOf(b.label)} to ${amountOf(b.to)}` : c.kind === "number" ? amountOf(b.label) : show(b.label));
   return (
     <section className="panel" aria-label={c.property} data-testid="chart">
       <div className="panel-head"><h3>{c.property}</h3><button className="btn sm ghost icon" aria-label={`Remove the chart of ${c.property}`} onClick={onDrop}><X size={13} /></button></div>
       <div className="panel-body stack tight">
-        {c.kind === "number" && (two ? <><div className="row"><Swatch /><SumLine s={c} /></div><div className="row"><Swatch other /><SumLine s={c.other!} /></div></> : <SumLine s={c} />)}
+        {c.kind === "number" && (two ? <><div className="row"><Swatch /><SumLine s={c} f={f} /></div><div className="row"><Swatch other /><SumLine s={c.other!} f={f} /></div></> : <SumLine s={c} f={f} />)}
         {c.warning && <p className="xs" style={{ color: "var(--warn)" }}>{c.warning}.</p>}
         <div>{c.bars.map((b) => (
           <button key={String(b.label)} type="button" className="explore-bar" disabled={b.count === 0} title={`Show only these ${b.count}`} aria-label={`${label(b)}: ${b.count}${two ? `, and ${b.other} of the others` : ""}. Show only these`} onClick={() => onPick(b.only.map((o) => ({ property: c.property, ...o })))}>
@@ -164,6 +167,7 @@ export function Explore() {
   const [listing, setListing] = useState(false);
   const kept = useApi<{ items: Kept[] }>(`/workspaces/${ws}/explorations`, [ws]);
   const items = kept.data?.items ?? [];
+  const formatOf = useFormats(ws);
   const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[] }>(`/workspaces/${ws}/ontology`, [ws]);
   const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
   const biggest = [...types].sort((a, b) => Number(a.name === EVIDENCE) - Number(b.name === EVIDENCE) || b.object_count - a.object_count)[0];
@@ -241,7 +245,7 @@ export function Explore() {
                 <span>{d.against.here + d.against.there === 0 ? "Both are the same now. Change the filters above to see a difference." : "Each bar is a share of its own set."}{leftOut(d.against) && ` Left out of the others: ${leftOut(d.against)}.`}</span></p>
             </div>}
             {d.total === 0 && !d.against ? <div className="panel"><Empty title="Nothing fits"><p>Remove a filter to see more.{leftOut(d) && ` Left out: ${leftOut(d)}.`}</p></Empty></div> : <>
-              <div className="tiles">{d.charts.map((c) => <ChartCard key={c.property} c={c} total={d.against ? d.against.both + d.against.here : d.total} others={d.against?.total} onPick={(cs) => !old && add(cs)} onDrop={() => go({ charts: d.charts.map((o) => o.property).filter((p) => p !== c.property), page: x.page })} />)}</div>
+              <div className="tiles">{d.charts.map((c) => <ChartCard key={c.property} c={c} f={formatOf(d.type.id, c.property)} total={d.against ? d.against.both + d.against.here : d.total} others={d.against?.total} onPick={(cs) => !old && add(cs)} onDrop={() => go({ charts: d.charts.map((o) => o.property).filter((p) => p !== c.property), page: x.page })} />)}</div>
               {d.charts.length < MAX_CHARTS && <select className="input" style={{ width: 200 }} aria-label="Add a chart" value="" onChange={(e) => go({ charts: [...d.charts.map((c) => c.property), e.target.value], page: x.page })}><option value="">Add a chart of…</option>{d.properties.filter((p) => !d.charts.some((c) => c.property === p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}
               <section className="panel" aria-label="Objects">
                 <div className="panel-head"><h2>{num(d.total)} {d.total === 1 ? "object" : "objects"}</h2>
@@ -250,7 +254,7 @@ export function Explore() {
                   <thead><tr><th>Name</th>{d.columns.map((c, i) => <th key={c} className={d.objects.some((o) => asNumber(d, i, o.values[i])) ? "num" : ""} aria-sort={x.sort === c ? (x.descending ? "descending" : "ascending") : undefined}><span className="explore-head">
                     <button type="button" className="btn sm ghost" title={`Order by ${c}`} onClick={() => go({ sort: c, descending: x.sort === c && !x.descending })}>{c}{x.sort === c && (x.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}</button>
                     <button type="button" className="btn sm ghost icon" aria-label={`Remove the column ${c}`} onClick={() => go({ columns: d.columns.filter((o) => o !== c), page: x.page })}><X size={11} /></button></span></th>)}</tr></thead>
-                  <tbody>{d.objects.map((o) => <tr key={o.id}><td style={{ fontWeight: 500, minWidth: 110 }}><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td>{o.values.map((v, i) => <Fragment key={d.columns[i]}><td className={asNumber(d, i, v) ? "num" : ""}>{asNumber(d, i, v) ? number(Number(v)) : show(v)}</td></Fragment>)}</tr>)}</tbody>
+                  <tbody>{d.objects.map((o) => <tr key={o.id}><td style={{ fontWeight: 500, minWidth: 110 }}><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td>{o.values.map((v, i) => <Fragment key={d.columns[i]}><td className={asNumber(d, i, v) ? "num" : ""}><Value v={v} f={formatOf(d.type.id, d.columns[i])} plain={(x) => (asNumber(d, i, x) ? number(Number(x)) : show(x))} /></td></Fragment>)}</tr>)}</tbody>
                 </table></div>
                 {(d.total > SIZE || leftOut(d) || d.columns_left_out > 0) && <div className="panel-body row wrap small">
                   {d.total > SIZE && <><button className="btn sm" disabled={!x.page} onClick={() => go({ page: (x.page ?? 0) - 1 })}>Previous</button><span>{num((x.page ?? 0) * SIZE + 1)} to {num(Math.min(d.total, ((x.page ?? 0) + 1) * SIZE))} of {num(d.total)}</span><button className="btn sm" disabled={((x.page ?? 0) + 1) * SIZE >= d.total} onClick={() => go({ page: (x.page ?? 0) + 1 })}>Next</button></>}

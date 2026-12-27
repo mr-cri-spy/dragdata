@@ -10,12 +10,13 @@ import { OriginsModal } from "../components/combine";
 import { OverTime, type Timeline } from "../components/timeline";
 import { num, show, stamp, when } from "../format";
 import { useSession } from "../state";
+import { Value, rank, type Format } from "../values";
 
 interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; combined: boolean; active: boolean; asserted_at: string }
 interface Conflict { property: string; values: { value: unknown; sources: { file_id: string; filename: string; location: unknown; assertion_id: string }[] }[] }
 export interface ObjectDetail {
   object: Omit<NodeView, "conflicts"> & { properties: Record<string, unknown>; hidden_properties: string[]; conflicts: Conflict[]; version: number; created_at: string; updated_at: string; merged_into: string | null; key_property: string | null; title_property: string | null };
-  type: { id: string; name: string; properties: { name: string; type: string }[] };
+  type: { id: string; name: string; properties: { name: string; type: string; format?: Format }[] };
   links: { id: string; direction: "in" | "out"; link_type: string; via: string | null; other: NodeView; evidence: unknown[] }[];
   detailed_links: DetailedOn[];
   property_sources: Record<string, PropSource[]>;
@@ -67,6 +68,7 @@ export function EntityPage() {
   const [action, setAction] = useState<ActionType | null>(null);
   const [choosing, setChoosing] = useState(false);
   const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited ? null : `/workspaces/${ws}/action-types`, [ws]);
+  const [more, setMore] = useState(false);
   const [linking, setLinking] = useState(false);
   const [linkName, setLinkName] = useState("related to");
   const [origin, setOrigin] = useState<{ id: string; title: string } | null>(null);
@@ -80,6 +82,9 @@ export function EntityPage() {
         const available = (actionTypes.data?.items ?? []).filter((a) => a.starts_from === "object" && a.applies_to.includes(o.type_id) && (a.required_role === "editor" || actionTypes.data?.role === "owner"));
         const conflicts = new Map((o.conflicts ?? []).map((c) => [c.property, c]));
         const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})])).filter((p) => !o.hidden_properties.includes(p));
+        const formats = new Map(d.type.properties.map((p) => [p.name, p.format])), place = (p: string) => rank(formats.get(p));
+        // One that sources disagree on is never tucked away.
+        const away = (p: string) => place(p) === 2 && !conflicts.has(p), last = propNames.filter(away), listed = propNames.filter((p) => !away(p)).sort((a, b) => place(a) - place(b));
         return (
           <>
             <PageHead
@@ -127,7 +132,7 @@ export function EntityPage() {
                 {o.hidden_properties.length > 0 && (
                   <p className="small muted" style={{ padding: "10px 14px 0" }}>Hidden from you: {o.hidden_properties.join(", ")}. A workspace owner can change this.</p>
                 )}
-                {propNames.length === 0 ? <Empty title="No properties" /> : propNames.map((p) => {
+                {propNames.length === 0 ? <Empty title="No properties" /> : [...listed, ...(more ? last : [])].map((p) => {
                   const srcs = d.property_sources[p] ?? [];
                   const active = srcs.filter((s) => s.active);
                   const conflict = conflicts.get(p);
@@ -139,7 +144,7 @@ export function EntityPage() {
                       </div>
                       <div className="stack tight">
                         <div className="row between wrap">
-                          <span className="prop-val">{show(o.properties?.[p])}</span>
+                          <span className="prop-val"><Value v={o.properties?.[p]} f={formats.get(p)} /></span>
                           <span className="row">
                             {srcs.length > 0 && (
                               <button className="btn sm ghost" onClick={() => setOpenSources(openSources === p ? null : p)} aria-expanded={openSources === p}>
@@ -183,6 +188,7 @@ export function EntityPage() {
                     </div>
                   );
                 })}
+                {last.length > 0 && <div className="prop-row"><button className="btn sm ghost" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Fewer" : `More (${last.length})`}</button></div>}
                 {d.calculated.map((c) => (
                   <div key={c.name} className="prop-row" data-testid="calculated-row">
                     <div className="prop-name">{c.name} <Badge>formula</Badge></div>

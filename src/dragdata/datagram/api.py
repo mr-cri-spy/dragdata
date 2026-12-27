@@ -28,7 +28,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits
+from . import detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits, shared_properties
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -44,7 +44,6 @@ from .row_limits import Rows
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
 from .visibility import HIDDEN, View, guard, no_title
-from .visibility import limit as limit_property
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
 
@@ -596,7 +595,7 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             try:
                 lid = labels.save(conn, ws, body.id, body.name.strip(), body.kinds,
-                                  [(p.object_type_id, p.property) for p in body.properties], body.people)
+                                  shared_properties.with_shared(conn, ws, body.id, [(p.object_type_id, p.property) for p in body.properties]), body.people)
             except LookupError as exc:
                 raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
@@ -1190,7 +1189,7 @@ def build_router(rt: Runtime) -> APIRouter:
             for v in conn.execute(sa.select(T.property_visibility).where(T.property_visibility.c.workspace_id == ws)):
                 limits.setdefault(v.object_type_id, {})[v.property] = v.visible_to
             labelled = labels.on_properties(conn, ws)
-            interfaces = list_interfaces(conn, ws)
+            interfaces, shared = list_interfaces(conn, ws), shared_properties.listed(conn, ws)
             calculated = formulas.listed(conn, ws)
             sizes, detailed = link_limits.summary(conn, ws), detailed_links.listed(conn, ws)
             by_id = {t["id"]: dict(t) for t in types}
@@ -1201,7 +1200,7 @@ def build_router(rt: Runtime) -> APIRouter:
                      "labels": labelled.get((t["id"], p["name"]), [])} for p in t["properties"]],
                                   "formulas": calculated.get(t["id"], []), "linked": linked.names(linked.ends(by_id, ltypes, t["id"]))}
                                  for t in types],
-                "interfaces": interfaces,
+                "interfaces": interfaces, "shared_properties": shared,
                 "formula_functions": [{"use": use, "what": what} for _, use, what in formulas.FUNCTIONS.values()]
                 + [{"use": use, "what": what} for use, what in linked.FUNCTIONS.values()],
                 "detailed_links": detailed,
@@ -1234,20 +1233,32 @@ def build_router(rt: Runtime) -> APIRouter:
         """Rename a property on the type and in everything that uses it."""
         return P.ask(engine, ws, user, "rename_property", body, tid, draft=draft)
 
+    @router.put("/workspaces/{ws}/ontology/types/{tid}/format")
+    def format_property(ws: str, tid: str, body: P.FM.PropertyFormat, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Choose how the values of a property are shown. The values themselves stay as they are."""
+        return P.ask(engine, ws, user, "format_property", body, tid, draft=draft)
+
+    @router.get("/workspaces/{ws}/ontology/formats")
+    def list_formats(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """How values are shown: object type or interface, then property, then its format."""
+        with DR.reading(engine, ws, user, draft) if draft else engine.connect() as conn:
+            role = ws_guard(conn, ws, user)
+            return {"formats": P.FM.listed(conn, ws, View.load(conn, ws, role, user["id"]))}
+
     @router.put("/workspaces/{ws}/ontology/types/{tid}/visibility")
     def set_visibility(ws: str, tid: str, body: VisibilityBody, user: dict = Depends(current_user)) -> dict:
         """Choose the lowest role that sees one property's values. Agents and webhooks count as viewers."""
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
             try:
-                limit_property(conn, ws, tid, body.property, body.visible_to)
+                also = shared_properties.hide(conn, ws, tid, body.property, body.visible_to)
             except LookupError as exc:
                 raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             changed(conn, ws)
-            audit(conn, ws, user, "ontology.visibility_set", tid, body.model_dump())
-        return {"ok": True}
+            audit(conn, ws, user, "ontology.visibility_set", tid, {**body.model_dump(), **({"also": also} if also else {})})
+        return {"ok": True, **({"also": also} if also else {})}
 
     @router.put("/workspaces/{ws}/ontology/links/{lid}/limit")
     def limit_link(ws: str, lid: str, body: P.LinkLimitBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -1272,6 +1283,16 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.delete("/workspaces/{ws}/ontology/detailed-links/{name}")
     def delete_detailed_link(ws: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         return P.ask(engine, ws, user, "delete_detailed_link", P.Named(name=name), draft=draft)
+
+    @router.put("/workspaces/{ws}/ontology/shared-properties")
+    def save_shared_property(ws: str, body: shared_properties.SharedProperty, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Give several types one property with one name and meaning, or change the one with this name."""
+        return P.ask(engine, ws, user, "save_shared_property", body, draft=draft)
+
+    @router.delete("/workspaces/{ws}/ontology/shared-properties/{name}")
+    def delete_shared_property(ws: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Each type keeps the property as one of its own."""
+        return P.ask(engine, ws, user, "delete_shared_property", P.Named(name=name), draft=draft)
 
     @router.patch("/workspaces/{ws}/ontology/mappings/{mid}")
     def patch_mapping(ws: str, mid: str, body: P.MappingPatch, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
