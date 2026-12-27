@@ -135,9 +135,9 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
             if tile.measure in saved:
                 g.edge(saved[tile.measure][0], b.id, "is shown on it")
     shapes = {i["id"]: {x["object_type_id"] for x in i["implementations"]} for i in impact.I.list_interfaces(conn, ws)}
-    formulas = impact.F.listed(conn, ws)
+    formulas, queries = impact.F.listed(conn, ws), impact.SQ.uses(conn, ws)
     for tid in types:
-        for u in impact._uses(conn, ws, tid, formulas):
+        for u in impact._uses(conn, ws, tid, formulas, queries):
             if not u["reads"]:
                 continue
             how = ", ".join(dict.fromkeys(x["how"] for x in u["reads"]))[:200]

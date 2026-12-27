@@ -76,8 +76,9 @@ def _joined(reads: list[dict]) -> list[dict]:
     return [{"property": p, "how": ", ".join(h)} for p, h in out.items()]
 
 
-def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] | None = None) -> Iterator[dict]:
-    """``every`` is what ``formulas.listed`` gives, for a caller that asks about many types. It does not get the saved queries."""
+def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] | None = None,
+          queries: list[dict] | None = None) -> Iterator[dict]:
+    """``every`` is what ``formulas.listed`` gives and ``queries`` what ``saved_sql.uses`` gives, for a caller that asks about many types."""
     names: dict[str, dict[str, str] | None] = {type_id: None}  # what a definition may be about -> its names for our properties
     shapes = I.list_interfaces(conn, ws)
     for i in shapes:
@@ -87,7 +88,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
                 yield {"kind": "interface", "name": i["name"], "title": i["name"],
                        "reads": [{"property": own, "how": f"as {shared}"} for shared, own in x["properties"].items()]}
 
-    queries = SQ.uses(conn, ws) if every is None else []
+    queries = SQ.uses(conn, ws) if queries is None else queries
     every = F.listed(conn, ws) if every is None else every
     formulas = every.get(type_id, [])
     behind = {f["name"]: f["reads"] for f in formulas}
@@ -120,6 +121,11 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
     titles: dict[str, str] = {}
     saved = {r.name: M.MeasureDefinition.model_validate(r.definition) for r in rows}
 
+    def _asked(ids: set[str | None]) -> list[dict]:
+        """What the saved queries with these ids read of this type."""
+        return [r for kept in queries if kept["id"] in ids for about, p in kept["reads"] if about not in links
+                for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])]
+
     def of(d: M.MeasureDefinition) -> list[dict]:
         pairs: list[tuple[str | None, str]] = []
         if d.property:
@@ -131,6 +137,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
             pairs.append((d.group_by, "groups by it"))
         pairs += [(c.property, "a condition") for c in d.conditions if c.property]
         got = reads(d.object_type_id, pairs or [(None, "counts these objects")])
+        got += _asked({c.query for c in d.conditions if c.query})
         if d.object_type_id not in names and _counts(shapes, d) & links.keys():
             got += [{"property": None, "how": "a condition on links"}]
         return got
@@ -168,9 +175,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs += [(c["property"], "a check") for c in ad["checks"] if c.get("property")]
         pairs += [(i["property"], "looks something up with it") for k in ad.get("lookups", ()) for i in k["inputs"] if i.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
-        asked = {k.get("query") for k in ad.get("lookups", ())}
-        got += [r for kept in queries if kept["id"] in asked for about, p in kept["reads"] if about not in links
-                for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])]
+        got += _asked({k.get("query") for k in ad.get("lookups", ())})
         inputs = {p["name"]: p.get("object_type_id") for p in ad["parameters"]}
         got += [r for k in ad.get("lookups", ()) if k.get("chosen") for r in reads(inputs[k["chosen"]], [(k["property"], "reads it from a chosen record")])]
         if any(p.get("object_type_id") in names for p in ad["parameters"]):

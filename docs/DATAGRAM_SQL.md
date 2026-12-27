@@ -39,6 +39,8 @@ is told if it was changed since they opened the page. Then:
 
 - a [dashboard](DATAGRAM_DASHBOARDS.md) shows its answer in a tile, where one input can take the record that someone chose;
 - the team opens it under **Saved** on the SQL page, fills in the inputs and runs it;
+- a [metric or a rule](DATAGRAM_METRICS_AND_RULES.md#objects-that-a-saved-query-lists) is about the objects that it lists, and an
+  [action](DATAGRAM_ACTIONS.md#values-that-a-saved-query-works-out) uses the value that it works out;
 - an AI agent finds it in what `datagram_sql` returns without a query, and runs it with `saved` and `inputs`. The text of the query comes with the answer;
 - another program runs it with `POST /api/dg/workspaces/{ws}/sql/saved/{id}/run` and `{"inputs": {"city": "Pune"}}`.
 
@@ -76,7 +78,6 @@ how many queries need a person, and lists them as no longer working. The same ha
 
 ## What it does not do
 
-- An [action](DATAGRAM_ACTIONS.md#values-that-a-saved-query-works-out) can use a saved query. A rule and a metric cannot yet.
 - Saving a query cannot be part of a [draft](DATAGRAM_DRAFTS.md), and earlier versions of it are not kept.
 - It reads the objects as they are now, not on a past day.
 - It loads what a query reads for each run, which suits thousands of objects and not millions.
