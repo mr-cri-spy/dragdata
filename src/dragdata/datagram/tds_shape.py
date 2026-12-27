@@ -15,15 +15,15 @@ from .tds_files import MAX_ROWS, PAN, TAN, _rows, open_file, unzip
 MAX_SHAPES = 150
 MAX_CELLS = 40
 _WORDS = frozenset("""
-    a above account address against aggregate all amount amounts an and annual any are as assessee assessment at balance bank bill book booked
-    booking books buyer by carried category certificate challan closing code collected collection collector column company corporate cr
+    a above account across add address against aggregate all amount amounts an and annual any are as assessee assessment asset at balance bank bill book booked
+    booking books but buyer by carried category certificate challan closing code collected collection collector column company corporate cr
     created creation credit credited creditor current data date dates day debit debited deducted deductee deduction deductor default
-    demand deposit deposited detail details dr due earlier excel file filed financial for form from gross gst head immovable in income
-    information inr interest invoice invoices is ledger legend limit lower made month name narration nature net no not note number of on
+    demand deposit deposited detail details digital dr due earlier excel file filed financial for form from gross gst head immovable in income
+    information inr interest invoice invoices is landlord ledger legend limit line lines lower made month name narration nature net no not note number of on
     opening or other paid part particulars party payment payments pan permanent person present previous processing property proviso
     purchase quarter rate received receipt receivable reference refund remark remarks report resident row rs rupees sale sales section seller serial
     short sl source sr st statement status sub sum summary supplier surcharge table tan tax taxable taxpayer tds tcs text the till to total
-    totals traces transaction transactions txn type under unique update updated valid value vch voucher vouchers was with year years
+    totals traces transaction transactions txn type under unique up update updated valid value vch virtual voucher vouchers was with year years
     i ii iii iv v vi vii viii ix x xi xii f u p o g h
 """.split())
 _MONTHS = frozenset("jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december".split())
