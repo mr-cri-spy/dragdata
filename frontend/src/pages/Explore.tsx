@@ -12,16 +12,16 @@ import { useOnEvents, useSession } from "../state";
 import { OPS, leftOut, number, type Condition } from "./Measures";
 import type { ObjectType } from "./Ontology";
 
-export interface Step { object_type_id: string; link?: string | null; conditions: Condition[] }
+export interface Step { object_type_id: string; link?: string | null; conditions: Condition[]; details?: Condition[]; back?: boolean }
 type Keep = "both" | "here" | "there" | "either";
 export interface Exploration { steps: Step[]; against?: Step[] | null; keep?: Keep | null; columns?: string[] | null; charts?: string[] | null; sort?: string | null; descending?: boolean; page?: number }
 interface Bar { label: unknown; to?: unknown; count: number; other?: number; only: { op: string; value: unknown }[] }
 interface Sums { sum?: unknown; avg?: unknown; min?: unknown; max?: unknown }
 interface Chart extends Sums { property: string; kind: "text" | "number" | "date"; bars: Bar[]; more: number; without: number; warning?: string; other?: Sums & { without: number } }
 interface Found {
-  type: { id: string; name: string }; total: number; left_out: Record<string, number>; steps: { type: string; total: number }[]; against: { total: number; both: number; here: number; there: number; left_out: Record<string, number> } | null;
+  type: { id: string; name: string }; total: number; left_out: Record<string, number>; steps: { type: string; total: number; through?: { name: string; type: string; properties: Found["properties"] } | null }[]; against: { total: number; both: number; here: number; there: number; left_out: Record<string, number> } | null;
   properties: { name: string; type: string | null; formula: boolean }[]; columns: string[]; columns_left_out: number; charts: Chart[];
-  links: { link: string; name: string; type_id: string; type: string; count: number | null }[]; objects: { id: string; title: string; type_id: string; values: unknown[] }[];
+  links: { link: string; name: string; type_id: string; type: string; count: number | null; through?: string; back?: boolean }[]; objects: { id: string; title: string; type_id: string; values: unknown[] }[];
 }
 
 /** The records that CashFlow keeps as evidence are the most numerous, and the least worth starting with. */
@@ -80,7 +80,7 @@ const numeric = (properties: Found["properties"], name: string) => ["integer", "
 /** An amount can be stored as text, "81066.00", so that no digit is lost. */
 const asNumber = (d: Found, i: number, v: unknown) => typeof v === "number" || (typeof v === "string" && numeric(d.properties, d.columns[i]) && /^-?\d{1,12}(\.\d+)?$/.test(v));
 
-function AddFilter({ properties, onAdd }: { properties: Found["properties"]; onAdd: (c: Condition) => void }) {
+function AddFilter({ properties, about, onAdd }: { properties: Found["properties"]; about?: string; onAdd: (c: Condition) => void }) {
   const [c, setC] = useState({ property: "", op: "eq", value: "" });
   const bare = c.op.startsWith("is_"), typed = c.value.trim();
   const isNumber = numeric(properties, c.property);
@@ -90,8 +90,8 @@ function AddFilter({ properties, onAdd }: { properties: Found["properties"]; onA
     setC({ ...c, value: "" });
   };
   return (
-    <form className="row wrap" onSubmit={add} aria-label="Add a filter">
-      <select className="input" style={{ width: 170 }} aria-label="Property" value={c.property} onChange={(e) => setC({ ...c, property: e.target.value })}><option value="">Filter by…</option>{properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>
+    <form className="row wrap" onSubmit={add} aria-label={about ? `Add a filter on the ${about}` : "Add a filter"}>
+      <select className="input" style={{ width: 170 }} aria-label="Property" value={c.property} onChange={(e) => setC({ ...c, property: e.target.value })}><option value="">{about ? `Filter by its ${about}…` : "Filter by…"}</option>{properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>
       {c.property && <>
         <select className="input" style={{ width: 130 }} aria-label="Comparison" value={c.op} onChange={(e) => setC({ ...c, op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         {!bare && <input className="input" style={{ width: 140 }} aria-label="Value" autoFocus value={c.value} onChange={(e) => setC({ ...c, value: e.target.value })} />}
@@ -104,7 +104,7 @@ function AddFilter({ properties, onAdd }: { properties: Found["properties"]; onA
 interface Kept { id: string; name: string; by: string | null; at: string; problem: string | null; explored: Exploration | null }
 
 /** The steps in words, for a list and for the comparison line. */
-const walked = (steps: Step[], nameOf: (id: string) => string) => steps.map((s) => nameOf(s.object_type_id) + (s.conditions.length ? ` where ${s.conditions.map(said).join(" and ")}` : "")).join(", then linked ");
+const walked = (steps: Step[], nameOf: (id: string) => string) => steps.map((s) => nameOf(s.object_type_id) + (s.details?.length ? ` with ${s.details.map(said).join(" and ")}` : "") + (s.conditions.length ? ` where ${s.conditions.map(said).join(" and ")}` : "")).join(", then linked ");
 
 function SavedOnes({ ws, items, canEdit, nameOf, onOpen, onChange, onClose }: { ws: string; items: Kept[]; canEdit: boolean; nameOf: (id: string) => string; onOpen: (x: Exploration) => void; onChange: () => void; onClose: () => void }) {
   const [going, setGoing] = useState<string | null>(null);  // the one whose delete waits for a second click
@@ -214,13 +214,16 @@ export function Explore() {
               {i === 0 ? <select className="input" style={{ width: 200 }} aria-label="Kind of object" value={s.object_type_id} onChange={(e) => move(start([{ object_type_id: e.target.value, conditions: [] }]))}>
                 {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 {!!onto.data?.interfaces.filter((f) => !f.problem).length && <optgroup label="Interfaces">{onto.data.interfaces.filter((f) => !f.problem).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</optgroup>}
-              </select> : <span className="row"><ArrowRight size={14} aria-hidden /> linked <TypeChip name={nameOf(s.object_type_id)} /></span>}
+              </select> : <span className="row"><ArrowRight size={14} aria-hidden /> {state.data?.steps[i]?.through && s.link?.startsWith("dl_") ? state.data.steps[i].through!.name : "linked"} <TypeChip name={nameOf(s.object_type_id)} /></span>}
+              {(s.details ?? []).map((c, j) => <button key={`d${j}`} type="button" className="btn sm" title="Remove this filter" aria-label={`Remove the filter ${said(c)}`} onClick={() => move({ steps: x.steps.map((o, k) => (k === i ? { ...o, details: o.details!.filter((_, n) => n !== j) } : o)) })}>{state.data?.steps[i]?.through?.type} {said(c)} <X size={12} /></button>)}
               {s.conditions.map((c, j) => <button key={j} type="button" className="btn sm" title="Remove this filter" aria-label={`Remove the filter ${said(c)}`} onClick={() => move({ steps: x.steps.map((o, k) => (k === i ? { ...o, conditions: o.conditions.filter((_, n) => n !== j) } : o)) })}>{said(c)} <X size={12} /></button>)}
               {state.data?.steps[i] && !state.loading && <span className="small muted">{num(state.data.steps[i].total)} {state.data.steps[i].total === 1 ? "object" : "objects"}</span>}
               {i < x.steps.length - 1 && <button type="button" className="btn sm ghost" onClick={() => move(start(x.steps.slice(0, i + 1)))}>Back to here</button>}
             </div>
           ))}
           {state.data?.type.id === last.object_type_id && last.conditions.length < MAX_CONDITIONS && <AddFilter key={last.object_type_id} properties={state.data.properties} onAdd={(c) => add([c])} />}
+          {last.link?.startsWith("dl_") && !old && state.data?.steps[x.steps.length - 1]?.through && (last.details ?? []).length < MAX_CONDITIONS && <AddFilter key={last.link} about={state.data.steps[x.steps.length - 1].through!.type} properties={state.data.steps[x.steps.length - 1].through!.properties}
+            onAdd={(c) => move({ steps: [...x.steps.slice(0, -1), { ...last, details: [...(last.details ?? []), c] }] })} />}
           {x.against && <div className="row wrap small" data-testid="against">
             <Swatch other /><span>{comparing ? "Compared with" : `Go to ${nameOf(x.against[x.against.length - 1].object_type_id)} to compare with`} {walked(x.against, nameOf)}</span>
             <button type="button" className="btn sm" onClick={() => move({ ...start(x.against!), against: x.steps })}><ArrowLeftRight size={12} /> Swap</button>
@@ -230,7 +233,7 @@ export function Explore() {
         <Async state={state}>{(d) => (
           <div className="stack loose" aria-busy={state.loading} style={old ? { opacity: 0.6 } : undefined}>
             {d.links.length > 0 && x.steps.length < MAX_STEPS && <div className="row wrap"><span className="small muted">Go to what is linked</span>
-              {d.links.map((l) => <button key={l.link} type="button" className="btn sm" disabled={l.count === 0} onClick={() => go(start([...x.steps, { object_type_id: l.type_id, link: l.link, conditions: [] }]))}>{l.type}{d.links.filter((o) => o.type_id === l.type_id).length > 1 && ` (${l.name})`}{l.count !== null && ` ${num(l.count)}`} <ArrowRight size={12} /></button>)}</div>}
+              {d.links.map((l) => <button key={`${l.link}${l.back}`} type="button" className="btn sm" title={l.through && `Through ${l.through}, whose values you can then filter by`} disabled={l.count === 0} onClick={() => go(start([...x.steps, { object_type_id: l.type_id, link: l.link, conditions: [], ...(l.back ? { back: true } : {}) }]))}>{l.type}{(l.through || d.links.filter((o) => o.type_id === l.type_id).length > 1) && ` (${l.name}${l.back && l.type_id === last.object_type_id ? ", the other way" : ""})`}{l.count !== null && ` ${num(l.count)}`} <ArrowRight size={12} /></button>)}</div>}
             {d.against && <div className="stack tight">
               <div className="row wrap" role="group" aria-label="Which objects to list">{([[null, "These", d.against.both + d.against.here], ["both", "In both", d.against.both], ["here", "Only in these", d.against.here], ["there", "Only in the others", d.against.there], ["either", "In either", d.against.both + d.against.here + d.against.there]] as const).map(([k, l, n]) =>
                 <button key={l} type="button" className={`btn sm${(x.keep ?? null) === k ? " primary" : ""}`} aria-pressed={(x.keep ?? null) === k} onClick={() => go({ keep: k })}>{l} {num(n)}</button>)}</div>

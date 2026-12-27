@@ -28,7 +28,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import formulas, impact, knowledge, labels, link_limits, linked, row_limits
+from . import detailed_links, formulas, impact, knowledge, labels, link_limits, linked, row_limits
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -1178,7 +1178,7 @@ def build_router(rt: Runtime) -> APIRouter:
             labelled = labels.on_properties(conn, ws)
             interfaces = list_interfaces(conn, ws)
             calculated = formulas.listed(conn, ws)
-            sizes = link_limits.summary(conn, ws)
+            sizes, detailed = link_limits.summary(conn, ws), detailed_links.listed(conn, ws)
             by_id = {t["id"]: dict(t) for t in types}
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
@@ -1190,6 +1190,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 "interfaces": interfaces,
                 "formula_functions": [{"use": use, "what": what} for _, use, what in formulas.FUNCTIONS.values()]
                 + [{"use": use, "what": what} for use, what in linked.FUNCTIONS.values()],
+                "detailed_links": detailed,
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
                 "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
@@ -1249,6 +1250,15 @@ def build_router(rt: Runtime) -> APIRouter:
             except LookupError as exc:
                 raise HTTPException(404, str(exc)) from exc
 
+    @router.put("/workspaces/{ws}/ontology/detailed-links")
+    def save_detailed_link(ws: str, body: detailed_links.DetailedLink, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Name the link between two types that the records in between make, or change the one with this name."""
+        return P.ask(engine, ws, user, "save_detailed_link", body, draft=draft)
+
+    @router.delete("/workspaces/{ws}/ontology/detailed-links/{name}")
+    def delete_detailed_link(ws: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(engine, ws, user, "delete_detailed_link", P.Named(name=name), draft=draft)
+
     @router.patch("/workspaces/{ws}/ontology/mappings/{mid}")
     def patch_mapping(ws: str, mid: str, body: P.MappingPatch, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         return P.ask(engine, ws, user, "update_mapping", body, mid, draft=draft)
@@ -1293,6 +1303,7 @@ def build_router(rt: Runtime) -> APIRouter:
             if d is None:
                 raise HTTPException(404, "Object not found")
             d["calculated"] = formulas.on_object(conn, ws, d, view, rows)
+            d["detailed_links"] = detailed_links.on_object(conn, ws, oid, d["object"]["type_id"], view, rows)
         return d
 
     @router.get("/workspaces/{ws}/objects/{oid}/timeline")

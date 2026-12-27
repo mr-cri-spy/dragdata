@@ -15,9 +15,10 @@ from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 from sqlalchemy.engine import Connection
 
+from . import detailed_links as DL
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
@@ -36,6 +37,19 @@ class Step(_Strict):
     object_type_id: str = Field(max_length=40)
     link: str | None = Field(default=None, max_length=40)  # the link type that leads here from the step before
     conditions: list[M.Condition] = Field(default_factory=list, max_length=20)
+    details: list[M.Condition] = Field(default_factory=list, max_length=20)  # on the records in between, for a link with details
+    back: bool = False  # against its direction, where both ends are of the same type
+
+    @model_validator(mode="after")
+    def _about_a_link(self) -> Step:
+        if (self.details or self.back) and not (self.link or "").startswith("dl_"):
+            raise ValueError("only a link with details has records in between")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _said(self, plain: Any) -> dict:
+        """Without what is not used, so that an older version can still read a saved one."""
+        return {k: v for k, v in plain(self).items() if v or k not in ("details", "back")}
 
 
 class Exploration(_Strict):
@@ -76,6 +90,26 @@ def _about(conn: Connection, ws: str, s: Step, view: View) -> tuple[M.MeasureDef
     return d, M._check_references(conn, ws, d, view)
 
 
+def between(conn: Connection, ws: str, s: Step, before: str | None = None) -> tuple[DL.Way, Step]:
+    """The link with details that leads to a step, and its records in between as a step of their own."""
+    found = [w for w in DL.ways(conn, ws) if w.id == s.link and w.to_type == s.object_type_id and before in (None, w.from_type)]
+    way = next((w for w in found if w.back == s.back), found[0] if found else None)
+    if way is None:
+        raise ActionError("A link with details that this uses is not there, or leads somewhere else")
+    return way, Step.model_construct(object_type_id=way.through, link=None, conditions=s.details, details=[], back=False)
+
+
+def _over(conn: Connection, ws: str, s: Step, before: str, found: set[str], view: View) -> tuple[set[str], dict]:
+    """Where a link with details leads from ``found``, and what is in between."""
+    way, mid = between(conn, ws, s, before)
+    d, about = _about(conn, ws, mid, view)
+    ids = M.Of._before(conn, ws, way.near, way.near_own, found, None)
+    if s.details:
+        ids = {o.id for o, _ in M._matching(conn, ws, d, about, Counter(), also=[], of=_Given(ids))}
+    return (M.Of._before(conn, ws, way.far, "target" if way.far_own == "source" else "source", ids, None),
+            {"name": way.name, "type": about.name, "properties": [{"name": p["name"], "type": p.get("type")} for p in _seen(about, view)]})
+
+
 def _walk(conn: Connection, ws: str, steps: list[Step], view: View, also: list[str] | None = None
           ) -> tuple[I.Target, list[tuple[Any, dict]], Counter, list[dict]]:
     """The objects of the last step with their values, those left out, and how many each step found."""
@@ -87,7 +121,11 @@ def _walk(conn: Connection, ws: str, steps: list[Step], view: View, also: list[s
         d, about = _about(conn, ws, s, view)
         if about.is_interface and len(steps) > 1:
             raise ActionError(f"{about.name} is an interface. Choose one object type to follow its links")
-        if s.link:
+        over = None
+        if s.link and s.link.startswith("dl_"):
+            ids, over = _over(conn, ws, s, steps[i - 1].object_type_id, {o.id for o, _ in found}, view)
+            given = _Given(ids)
+        elif s.link:
             before = steps[i - 1].object_type_id
             end = next((e for e in L.ends(types, links, before) if e.link_type_id == s.link and e.type_id == about.id), None)
             if end is None:
@@ -97,7 +135,7 @@ def _walk(conn: Connection, ws: str, steps: list[Step], view: View, also: list[s
         left_out: Counter = Counter()
         want = [p for p in also or [] if p in _known(about)] if last else []
         found = [*M._matching(conn, ws, d, about, left_out, also=want, of=given)]
-        trail.append({"type": about.name, "total": len(found)})
+        trail.append({"type": about.name, "total": len(found), **({"through": over} if over else {})})
     return about, found, left_out, trail
 
 
@@ -188,7 +226,15 @@ def _links(conn: Connection, ws: str, type_id: str, found: list[tuple[Any, dict]
     ids = {o.id for o, _ in found} if len(found) <= COUNT_LINKS_UP_TO else None
     return [{"link": e.link_type_id, "name": e.link, "type_id": e.type_id, "type": e.type_name,
              "count": None if ids is None else len(M.Of._before(conn, ws, e.link_type_id, "target" if e.own == "source" else "source", ids, None, known=True))}
-            for e in L.ends(G._type_map(conn, ws), list(G._link_type_map(conn, ws).values()), type_id)]
+            for e in L.ends(G._type_map(conn, ws), list(G._link_type_map(conn, ws).values()), type_id)] + _detailed(conn, ws, type_id, ids)
+
+
+def _detailed(conn: Connection, ws: str, type_id: str, ids: set[str] | None) -> list[dict]:
+    types = G._type_map(conn, ws)
+    return [{"link": w.id, "name": w.name, "type_id": w.to_type, "type": types[w.to_type]["name"], "through": types[w.through]["name"], "back": w.back,
+             "count": None if ids is None else len(M.Of._before(conn, ws, w.far, "target" if w.far_own == "source" else "source",
+                                                                M.Of._before(conn, ws, w.near, w.near_own, ids, None), None, known=True))}
+            for w in DL.ways(conn, ws, type_id)]
 
 
 # --------------------------------------------------------------------------- charts

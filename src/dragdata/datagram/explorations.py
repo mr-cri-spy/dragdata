@@ -35,8 +35,17 @@ class Saved(_Strict):
         return self
 
 
-def _steps(x: E.Exploration) -> list[E.Step]:
-    return [*x.steps, *(x.against or [])]
+def _steps(conn: Connection, ws: str, x: E.Exploration) -> list[E.Step]:
+    """Its steps, and what it asks of the records in between, as if that were a step too."""
+    out = []
+    for s in [*x.steps, *(x.against or [])]:
+        out.append(s)
+        if (s.link or "").startswith("dl_"):
+            try:
+                out.append(E.between(conn, ws, s)[1])
+            except ActionError:  # it was deleted; ``listed`` says so
+                pass
+    return out
 
 
 def _shown_names(x: E.Exploration) -> set[str]:
@@ -50,9 +59,11 @@ def listed(conn: Connection, ws: str, view: View, editor: bool = True) -> list[d
     for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(sa.func.lower(X.c.name), X.c.id)):
         x = E.Exploration.model_validate(r.definition)
         problem = False
-        for s in _steps(x):
+        for s in _steps(conn, ws, x):
             try:
                 about = E._about(conn, ws, s, view)[1]
+                if (s.link or "").startswith("dl_"):
+                    E.between(conn, ws, s)
             except ActionError:
                 problem = True
                 break
@@ -83,7 +94,7 @@ def _lock(conn: Connection, ws: str) -> None:
 
 def save(conn: Connection, ws: str, body: Saved, view: View, user: dict) -> str:
     x = body.explored
-    lock_types(conn, ws, {s.object_type_id for s in _steps(x)})  # first, as a rename does
+    lock_types(conn, ws, {s.object_type_id for s in _steps(conn, ws, x)})  # first, as a rename does
     _lock(conn, ws)
     E.run(conn, ws, x.model_copy(update={"page": 0, "size": 1}), view)  # refuses one that cannot be opened
     have = conn.execute(sa.select(X.c.id, X.c.name).where(X.c.workspace_id == ws)).all()
@@ -119,7 +130,7 @@ def renamed(conn: Connection, ws: str, type_id: str, old: str, new: str) -> list
     for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(X.c.name)).all():
         x = E.Exploration.model_validate(r.definition)
         before = x.model_dump(mode="json")
-        for s in _steps(x):
+        for s in _steps(conn, ws, x):
             if s.object_type_id == type_id:
                 for c in s.conditions:
                     c.property = new if c.property == old else c.property
@@ -137,8 +148,8 @@ def uses(conn: Connection, ws: str) -> list[dict]:
     out = []
     for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(sa.func.lower(X.c.name), X.c.id)):
         x = E.Exploration.model_validate(r.definition)
-        reads: list[tuple[str, str | None, str]] = [(s.object_type_id, None, "goes through these objects") for s in _steps(x)]
-        reads += [(s.object_type_id, c.property, "filters by it") for s in _steps(x) for c in s.conditions if c.property]
+        reads: list[tuple[str, str | None, str]] = [(s.object_type_id, None, "goes through these objects") for s in _steps(conn, ws, x)]
+        reads += [(s.object_type_id, c.property, "filters by it") for s in _steps(conn, ws, x) for c in s.conditions if c.property]
         reads += [(x.steps[-1].object_type_id, p, "shows it") for p in sorted(_shown_names(x))]
-        out.append({"id": r.id, "name": r.name, "reads": reads, "steps": _steps(x)})
+        out.append({"id": r.id, "name": r.name, "reads": reads, "steps": _steps(conn, ws, x)})
     return out

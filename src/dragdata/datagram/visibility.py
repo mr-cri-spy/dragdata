@@ -285,6 +285,8 @@ CLEARED = {
     ("DELETE", _WS + "/measures/{name}"),
     ("PUT", _WS + "/ontology/interfaces"),
     ("PUT", _WS + "/ontology/links/{lid}/limit"),
+    ("PUT", _WS + "/ontology/detailed-links"),
+    ("DELETE", _WS + "/ontology/detailed-links/{name}"),
     ("DELETE", _WS + "/ontology/interfaces/{name}"),
     # These apply the View.
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",

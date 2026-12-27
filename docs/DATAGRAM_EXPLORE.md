@@ -7,7 +7,8 @@ down, and go on to what is linked.
 1. Choose a kind of object, or an interface. DataGram shows how many there are, up to six charts, and a list.
 2. Click a bar to keep only those objects, or add a filter by hand. Every chart and the list follow.
 3. Go to what is linked. From "open invoices above 20,000" one click leads to the customers who have them. Up to four
-   kinds of object can follow each other, and each can have its own filters.
+   kinds of object can follow each other, and each can have its own filters. A
+   [link with details](DATAGRAM_DETAILED_LINKS.md) can also be filtered by those: products that were bought more than 20 at a time.
 4. Keep the result. **Save** keeps [the page for your team](#saving-a-page), or makes a metric or a rule, which dashboards,
    the ask box and agents can then use.
    **Run an action** [changes all of them](DATAGRAM_ACTIONS.md#one-action-on-many-objects), after showing what would change.

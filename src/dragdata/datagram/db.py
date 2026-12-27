@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 metadata = sa.MetaData()
 
 
@@ -595,6 +595,15 @@ link_limits = sa.Table(
     sa.Column("one_target", sa.Boolean, nullable=False),  # each source has at most one target
     sa.Column("one_source", sa.Boolean, nullable=False),
     _ts("created_at"))
+
+detailed_links = sa.Table(  # a link read through the records in between, see ``detailed_links``
+    "ontology_detailed_links", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("through", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("from_link", sa.String(40), sa.ForeignKey("ontology_link_types.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("to_link", sa.String(40), sa.ForeignKey("ontology_link_types.id", ondelete="CASCADE"), nullable=False),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_detailed_link"))
 
 notices = sa.Table(  # a note to one member, see ``notices``
     "notices", metadata, _id(), _ws(),

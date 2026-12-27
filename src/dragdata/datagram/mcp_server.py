@@ -39,7 +39,7 @@ from . import formulas as F
 from . import graphops as G
 from . import impact as IM
 from . import interfaces as I
-from . import link_limits
+from . import detailed_links, link_limits
 from . import linked as L
 from . import measures as M
 from . import semantic_export as SX
@@ -208,7 +208,7 @@ class DataGramMCP:
             types = G._type_map(conn, self.ws)
             ltypes = G._link_type_map(conn, self.ws)
             shapes = I.list_interfaces(conn, self.ws)
-            held = link_limits.in_words(conn, self.ws)
+            held, detailed = link_limits.in_words(conn, self.ws), detailed_links.in_words(conn, self.ws)
             made = F.listed(conn, self.ws)
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active")
@@ -229,6 +229,7 @@ class DataGramMCP:
                                 "link_rules": {n["name"]: rule for n in i["links"] if (rule := I.in_words(n, types, shapes))}}
                                for i in shapes if i["problem"] is None],
                 "interfaces_to_repair": [{"name": i["name"], "problem": i["problem"]} for i in shapes if i["problem"]],
+                "links_with_details": detailed,
                 "link_types": [{"name": lt["name"], "from": types.get(lt["source_type_id"], {}).get("name"),
                                 "to": types.get(lt["target_type_id"], {}).get("name"), "via": lt["via_property"],
                                 "why": lt["rationale"], "limit": held.get(lt["id"])} for lt in ltypes.values() if lt["status"] != "rejected"]}
@@ -258,6 +259,7 @@ class DataGramMCP:
             d = G.object_detail(conn, self.ws, a["object_id"], view)
             if d is not None:
                 d["calculated"] = F.on_object(conn, self.ws, d, view)
+                d["detailed_links"] = detailed_links.on_object(conn, self.ws, a["object_id"], d["object"]["type_id"], view, G.ALL_ROWS)
             if d is not None and on:
                 d["on"] = (V.timeline(conn, self.ws, a["object_id"], on, view, known and date.fromisoformat(known)) or {}).get("on")
         if d is None:

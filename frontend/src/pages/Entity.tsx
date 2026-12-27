@@ -5,6 +5,7 @@ import { post, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, SourceChip, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { DeleteNote, PickObject, RunAction, RunHistory, type ActionType } from "../components/actions";
+import { DetailedOnObject, type DetailedOn } from "../components/detailed";
 import { OriginsModal } from "../components/combine";
 import { OverTime, type Timeline } from "../components/timeline";
 import { num, show, stamp, when } from "../format";
@@ -16,6 +17,7 @@ export interface ObjectDetail {
   object: Omit<NodeView, "conflicts"> & { properties: Record<string, unknown>; hidden_properties: string[]; conflicts: Conflict[]; version: number; created_at: string; updated_at: string; merged_into: string | null; key_property: string | null; title_property: string | null };
   type: { id: string; name: string; properties: { name: string; type: string }[] };
   links: { id: string; direction: "in" | "out"; link_type: string; via: string | null; other: NodeView; evidence: unknown[] }[];
+  detailed_links: DetailedOn[];
   property_sources: Record<string, PropSource[]>;
   calculated: { name: string; value: unknown; type: string; formula: string; reads: string[]; linked: { type: string; records: number }[] }[];
   source_files: { id: string; filename: string; format: string; created_at: string; status: string; assertions: number }[];
@@ -192,6 +194,7 @@ export function EntityPage() {
             {origin && <OriginsModal ws={ws} record={origin} onClose={() => setOrigin(null)} />}
             {tab === "time" && <OverTime ws={ws} oid={oid} periods={periods} today={time.data?.today ?? ""} past={!limited} />}
             {tab === "links" && (
+              <div className="stack"><DetailedOnObject ws={ws} items={d.detailed_links} />
               <div className="panel">
                 {d.links.length === 0 ? <Empty title="No links" /> : (
                   <div className="table-wrap"><table className="data">
@@ -211,7 +214,7 @@ export function EntityPage() {
                     </tbody>
                   </table></div>
                 )}
-              </div>
+              </div></div>
             )}
             {tab === "sources" && (
               <div className="panel">
