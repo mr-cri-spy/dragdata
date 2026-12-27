@@ -270,14 +270,14 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
 
 def link_types(t: I.Target, d: MeasureDefinition) -> set[str]:
     """The link types whose links the conditions count, on any of the object types."""
-    return {t.way(tid, c.link_type_id).link_type_id for c in d.conditions if c.link_type_id for tid in t.type_ids}
+    return {w.link_type_id for c in d.conditions if c.link_type_id for tid in t.type_ids if (w := t.way(tid, c.link_type_id))}
 
 
 def _left(c: Condition, props: dict, degree: dict[tuple[str, str], Counter], o: sa.Row | State, t: I.Target):
     if c.property:
         return props.get(c.property)
-    lt, direction = t.way(o.object_type_id, c.link_type_id or "")
-    n = sum(degree[lt, way][o.id] for way in ("out", "in") if direction in (None, way))
+    own = t.way(o.object_type_id, c.link_type_id or "")
+    n = sum(degree[own.link_type_id, way][o.id] for way in ("out", "in") if own.direction in (None, way)) if own else 0
     return None if n == 0 and c.op in ("is_set", "is_empty") else n  # "is empty" means "has no such link"
 
 

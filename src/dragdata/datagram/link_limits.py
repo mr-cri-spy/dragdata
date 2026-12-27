@@ -47,6 +47,9 @@ def set_limit(conn: Connection, ws: str, link_type_id: str, one_target: bool, on
     new = {"one_target": one_target, "one_source": one_source}
     if limits(conn, ws).get(link_type_id, dict.fromkeys(SIDES, False)) == new:
         return
+    from . import interfaces as I  # it builds on this module
+    if why := I.limit_needed(conn, ws, link_type_id, new):
+        raise I.ActionError(why, 409)
     c = T.link_limits
     conn.execute(c.delete().where(c.c.link_type_id == link_type_id))
     if one_target or one_source:

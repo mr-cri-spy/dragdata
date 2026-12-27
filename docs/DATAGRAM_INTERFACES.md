@@ -48,8 +48,17 @@ a supplier. A metric or a rule can then count them, and an action can change the
 ```
 
 - `direction` is `out` when objects of that type are the link's source, and `in` when they are its target.
-- Every type must say which of its links is meant. If only some types have such a link, put it on an
-  interface that covers those types and extends this one.
+- A shared link can carry three rules. Each one is left out of the stored definition when it has its usual value:
+
+  | Rule | Usual value | Meaning |
+  |---|---|---|
+  | `to` | anything | The object type or interface that the link leads to. Each type's own link must lead there |
+  | `one` | `false` | Each object has at most one. Each type's own link must have that [limit](DATAGRAM_LINK_LIMITS.md), which then cannot be taken away |
+  | `required` | `true` | Every type must say which of its links is meant |
+
+- A type without an optional link counts as having none of them, and an action over that link leaves the type out.
+- An interface that extends two others with the same link keeps the stricter rules of both. If they lead to
+  different things, that is refused.
 - A condition or a linked change uses the shared name as its `link_type_id`.
 - A condition on a shared link counts one direction only. For a link between two people, `boss` and `team` can
   be the two directions of the same link type.
@@ -59,7 +68,7 @@ a supplier. A metric or a rule can then count them, and an action can change the
 - A link that a metric, a rule or an action uses cannot be taken off the interface.
 - If a link type is rejected, the interface reports the problem and stops answering.
 - The OWL export makes the shared link a property above each type's own link, or above its inverse.
-- Older versions of DataGram cannot read an interface that names a link. The others are stored as before.
+- Older versions of DataGram cannot read an interface that names a link, or a link with rules. The others are stored as before.
 
 ## The suggestion
 
@@ -115,5 +124,4 @@ then use the shared names, and each type's own property is read or changed.
 ## Limits
 
 - A shared link covers one link type of each object type, not several.
-- An interface cannot limit how many records a shared link may lead to. [Link limits](DATAGRAM_LINK_LIMITS.md) are set on each link type.
 - A customer and a supplier that are the same company stay two objects.
