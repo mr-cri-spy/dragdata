@@ -1,6 +1,6 @@
 """Changes to definitions: made at once, or first shown to an owner when the workspace asks for that.
 
-Metrics, formulas, interfaces, types, names, links with details, link limits and mappings are changed through ``ask``. An owner's change is
+Metrics, formulas, interfaces, shared properties, types, names, how values are shown, links with details, link limits and mappings are changed through ``ask``. An owner's change is
 made at once. With ``review_definitions`` on, an editor's change is tried, taken back, and kept as a review task. The
 owner can see what it would change (``effect``) and decides. It is then made as the editor asked for it (``approve``),
 unless the definition has changed since. A task can also hold several changes, one after the other (``drafts``).
@@ -21,11 +21,13 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
 from . import detailed_links as DL
+from . import formats as FM
 from . import formulas as FX
 from . import graphops as G
 from . import interfaces as I
 from . import link_limits
 from . import measures as M
+from . import shared_properties as SP
 from .actions import ActionError
 from .auth import ROLES, membership, require_role
 from .checked import Around
@@ -110,8 +112,23 @@ def _delete_interface(conn: Connection, ws: str, at: str, body: Any, by: By) -> 
     return {}
 
 
+def _save_shared(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    return SP.save(conn, ws, body, by.user)
+
+
+def _delete_shared(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    SP.delete(conn, ws, body.name, by.user)
+    return {}
+
+
 def _rename(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    SP.refuse_alone(conn, ws, at, body.property)
     return rename_property(conn, ws, at, body.property, body.to.strip(), by.user["email"])
+
+
+def _format(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    also = FM.save(conn, ws, at, body, by.user)
+    return {"also": also} if also else {}
 
 
 def _limit(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
@@ -158,6 +175,8 @@ def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> di
     t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == m["object_type_id"])).mappings().first()
     new = body.property_name if m["kind"] in ("property", "key") and body.property_name != m["property_name"] else None
     alone = only_feeder(conn, m)
+    if new and alone:  # else the property stays, and only the values of this file move
+        SP.refuse_alone(conn, ws, m["object_type_id"], m["property_name"])
     if new and t and alone and why_not(conn, t, m["property_name"], new) is None:
         # Nothing else feeds it, so this is a rename, and what uses the property follows.
         done = {**rename_property(conn, ws, t["id"], m["property_name"], new, by.user["email"]), "renamed": True}
@@ -210,6 +229,10 @@ def _interface_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None
                  if r.name.casefold() == body.name.casefold()), None)
 
 
+def _shared_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    return SP.now(conn, ws, body)
+
+
 def _type_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
     t = _row(conn, ws, T.object_types, at)
     return {k: t[k] for k in _said(body)} if t else None
@@ -218,6 +241,12 @@ def _type_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
 def _property_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
     t = _row(conn, ws, T.object_types, at)
     return {"name": body.property} if t and any(p["name"] == body.property for p in t["properties"]) else None
+
+
+def _format_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    """With the types that share the property, so that nobody approves it for a type they were not told about."""
+    fmt, same = FM.now(_row(conn, ws, T.object_types, at), body.property), SP.types_with(conn, ws, at, body.property)
+    return fmt if fmt is None or not same else {**fmt, "also": sorted(t for t in same if t != at)}
 
 
 def _limit_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
@@ -248,8 +277,11 @@ OPS = {
     "delete_formula": Op(Named, _delete_formula, _formula_now, "formula.deleted", "formula"),
     "save_interface": Op(I.InterfaceDefinition, _save_interface, _interface_now, "interface.saved", "interface"),
     "delete_interface": Op(Named, _delete_interface, _interface_now, "interface.deleted", "interface"),
+    "save_shared_property": Op(SP.SharedProperty, _save_shared, _shared_now, "shared_property.saved", "shared property"),
+    "delete_shared_property": Op(Named, _delete_shared, _shared_now, "shared_property.deleted", "shared property"),
     "update_type": Op(TypePatch, _update_type, _type_now, "ontology.type_updated", "object type"),
     "rename_property": Op(RenameBody, _rename, _property_now, "ontology.property_renamed", "property"),
+    "format_property": Op(FM.PropertyFormat, _format, _format_now, "ontology.property_formatted", "how to show"),
     "limit_link": Op(LinkLimitBody, _limit, _limit_now, "ontology.link_limited", "link"),
     "save_detailed_link": Op(DL.DetailedLink, _save_detailed, _detailed_now, "ontology.detailed_link_saved", "link with details"),
     "delete_detailed_link": Op(Named, _delete_detailed, _detailed_now, "ontology.detailed_link_deleted", "link with details"),
@@ -444,7 +476,7 @@ _OP = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "
        "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty"}
 _LABEL = {"object_type_id": "Counts", "aggregate": "Calculation", "group_by": "Split by", "over": "Divided by", "plus": "Plus", "minus": "Minus",
           "times": "Multiplied by",
-          "implementations": "Covers", "property_name": "Property", "through": "Details on", "from_link": "Starts with", "to_link": "Leads to"}
+          "implementations": "Covers", "used_by": "Used by", "property_name": "Property", "through": "Details on", "style": "Shown as", "compact": "Short, such as 1.2M", "place": "On the page", "colors": "Colours", "from_link": "Starts with", "to_link": "Leads to"}
 
 
 def _say(v: Any, names: dict[str, str]) -> str:
@@ -479,8 +511,11 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
     if op == "rename_property":
         return f"Rename {body.property} to {body.to.strip()}{of}", [["Property", body.property, body.to.strip()]]
     then: dict = {} if op.startswith("delete_") else (
-        M.stored(body) if op == "save_measure" else I._stored(body) if op == "save_interface" else _said(body))
-    called = names.get(at, "") if op in ("update_type", "limit_link") else (
+        M.stored(body) if op == "save_measure" else I._stored(body) if op == "save_interface" else SP.stored(body) if op == "save_shared_property"
+        else FM.said(FM.stored(body)) if op == "format_property" else _said(body))
+    if op == "format_property":
+        also, was = (was or {}).get("also", []), FM.said({k: v for k, v in (was or {}).items() if k != "also"})
+    called = names.get(at, "") if op in ("update_type", "limit_link") else body.property if op == "format_property" else (
         (_row(conn, ws, T.mappings, at) or {}).get("source_column", "") if op == "update_mapping" else then.get("title") or (was or {}).get("title") or body.name)
     verb = "Delete" if op.startswith("delete_") else "Add" if was is None and op.startswith("save_") else "Change"
     ends = [types[links[at][k]]["name"] for k in ("source_type_id", "target_type_id")] if op == "limit_link" and at in links else ["", ""]
@@ -488,4 +523,8 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
     rows = [[label.get(k, k.replace("_", " ").capitalize()), a, b] for k in {**(was or {}), **then}
             if k != "kind" and (k != "severity" or what == "rule")
             and (a := _say((was or {}).get(k), names)) != (b := _say(then.get(k), names)) and {a, b} != {"", "No"}]
+    if op == "format_property" and also:
+        rows.append(["Also on", "", ", ".join(names[t] for t in also if t in names)])
+    if op == "save_shared_property":  # a type that joins under another name
+        rows += [[f"Property of {names.get(u.object_type_id, 'a type')}", u.property, body.name] for u in body.used_by if u.property != body.name]
     return f"{verb} {what} {called}{of}", rows

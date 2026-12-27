@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 metadata = sa.MetaData()
 
 
@@ -604,6 +604,13 @@ detailed_links = sa.Table(  # a link read through the records in between, see ``
     sa.Column("to_link", sa.String(40), sa.ForeignKey("ontology_link_types.id", ondelete="CASCADE"), nullable=False),
     _ts("created_at"),
     sa.UniqueConstraint("workspace_id", "name", name="uq_detailed_link"))
+
+shared_properties = sa.Table(  # one property that several types have, see ``shared_properties``
+    "ontology_shared_properties", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),  # name, type, description and the ids of the types
+    _ts("created_at"), _ts("updated_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_shared_property"))
 
 notices = sa.Table(  # a note to one member, see ``notices``
     "notices", metadata, _id(), _ws(),

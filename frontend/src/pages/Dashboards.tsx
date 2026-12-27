@@ -10,13 +10,14 @@ import { Trend } from "../components/trend";
 import { Async, Badge, Empty, Field, Modal, Tabs, useAction, useApi } from "../components/ui";
 import { num, show } from "../format";
 import { useOnEvents, useSession } from "../state";
+import { Value as Shows, useFormats, type Format } from "../values";
 import { AnswerTable, type Answer } from "./Sql";
 import { Bars, amount, leftOut, number, type Measure, type Result } from "./Measures";
 import type { LinkType, ObjectType } from "./Ontology";
 
 type Kind = "number" | "chart" | "list" | "note" | "record" | "query";
 interface Tile { kind: Kind; title: string; width: 1 | 2 | 3; measure: string | null; trend: boolean; object_type_id: string | null; columns: string[]; sort: string | null; descending: boolean; rows: number; action: string | null; text: string; page?: number; follows?: string | null; link?: string | null; then?: string | null; opens?: number | null; query?: string | null; inputs?: Record<string, Value>; takes?: string | null }
-interface About { name: string; title: string; kind: "metric" | "rule"; percent: boolean; group_by: string | null; severity: "low" | "medium" | "high" }
+interface About { name: string; title: string; kind: "metric" | "rule"; percent: boolean; group_by: string | null; severity: "low" | "medium" | "high"; object_type_id: string; format?: Format }
 interface Shown extends Omit<Tile, "columns"> {
   columns: string[]; problem: string | null; about?: About | null; result?: Result; not_filtered_by?: string[]; asked?: string; answer?: Answer;
   columns_left_out?: number; waits_for?: string; total?: number; objects?: { id: string; title: string; type_id: string; values: unknown[] }[];
@@ -30,7 +31,9 @@ const BLANK: Tile = { kind: "number", title: "", width: 1, measure: null, trend:
 const stored = (t: Tile | Shown): Tile => ({ kind: t.kind, title: t.title, width: t.width, measure: t.measure, trend: t.trend, object_type_id: t.object_type_id, columns: t.columns, sort: t.sort, descending: t.descending, rows: t.rows, action: t.action, text: t.text, page: t.page ?? 0, follows: t.follows ?? null, link: t.link ?? null, then: t.then ?? null, opens: t.opens ?? null, query: t.query ?? null, inputs: t.inputs ?? {}, takes: t.takes ?? null });
 const said = (v: Scalar) => (v === null ? "no value" : show(v));
 
-function TileView({ ws, t, d, only, day, actions, onPick, onChoose, onAct }: { ws: string; t: Shown; d: Dashboard; only: Only[]; day: string; actions: ActionType[]; onPick: (o: Only) => void; onChoose: (type: string, id: string, opens: number | null) => void; onAct: (a: ActionType, oid: string) => void }) {
+function TileView({ ws, t, formatOf, d, only, day, actions, onPick, onChoose, onAct }: { ws: string; t: Shown; formatOf: ReturnType<typeof useFormats>; d: Dashboard; only: Only[]; day: string; actions: ActionType[]; onPick: (o: Only) => void; onChoose: (type: string, id: string, opens: number | null) => void; onAct: (a: ActionType, oid: string) => void }) {
+  const plain = (v: unknown) => (typeof v === "number" ? num(v) : show(v));
+  const f = (column: string) => formatOf(t.object_type_id ?? t.about?.object_type_id, column);
   const title = t.title || t.about?.title || (t.kind === "note" ? "" : t.kind === "record" ? t.objects?.[0]?.title ?? "Chosen record" : t.kind === "query" ? t.asked ?? "Saved query" : "Objects");
   const action = actions.find((a) => a.name === t.action);
   const unfiltered = t.not_filtered_by ?? [];
@@ -44,20 +47,20 @@ function TileView({ ws, t, d, only, day, actions, onPick, onChoose, onAct }: { w
         {t.kind === "note" && <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{t.text}</p>}
         {t.waits_for && <p className="small muted">Choose one from a list of {t.waits_for} to fill this in.</p>}
         {one && <>
-          <dl className="kv">{t.columns.map((c, i) => <Fragment key={c}><dt>{c}</dt><dd>{typeof one.values[i] === "number" ? num(one.values[i] as number) : show(one.values[i])}</dd></Fragment>)}</dl>
+          <dl className="kv">{t.columns.map((c, i) => <Fragment key={c}><dt>{c}</dt><dd><Shows v={one.values[i]} f={f(c)} plain={plain} /></dd></Fragment>)}</dl>
           <span className="row wrap">{action?.applies_to.includes(one.type_id) && <button className="btn sm primary" onClick={() => onAct(action, one.id)}>{action.title}</button>}<Link className="small" to={`/w/${ws}/objects/${one.id}`}>Everything about it</Link></span>
         </>}
         {t.kind === "record" && t.objects?.length === 0 && <p className="small muted">Nothing is known about it{day ? " on that day" : " yet"}.</p>}
         {t.result && t.kind === "number" && <>
-          <div style={{ fontSize: 28, fontWeight: 600 }}>{amount(t.result.value, t.about?.percent)}</div>
-          {t.trend && !t.follows && only.length === 0 && !day && t.measure && <Trend ws={ws} name={t.measure} title={title} days={90} fresh={String(t.result.value)} percent={t.about?.percent} onPick={() => undefined} />}
+          <div style={{ fontSize: 28, fontWeight: 600 }}><Shows v={t.result.value} f={t.about?.format} plain={(v) => amount(v, t.about?.percent)} /></div>
+          {t.trend && !t.follows && only.length === 0 && !day && t.measure && <Trend ws={ws} name={t.measure} title={title} days={90} fresh={String(t.result.value)} percent={t.about?.percent} format={t.about?.format} onPick={() => undefined} />}
           <p className="xs muted">From {num(t.result.objects_used)} {t.result.objects_used === 1 ? "object" : "objects"}{leftOut(t.result) && `. Left out: ${leftOut(t.result)}`}</p>
         </>}
         {t.answer && (t.answer.rows.length === 1 && t.answer.columns.length === 1 && typeof t.answer.rows[0][0] === "number" ? <div style={{ fontSize: 28, fontWeight: 600 }}>{number(t.answer.rows[0][0])}</div>
           : t.answer.rows.length === 0 ? <p className="small muted">Nothing here.</p> : <AnswerTable ws={ws} answer={t.answer} />)}
         {t.answer?.more && <p className="xs muted">Showing the first {num(t.answer.rows.length)}.</p>}
         {t.answer?.notes.map((n) => <p key={n} className="xs muted">{n}.</p>)}
-        {t.result && t.kind === "chart" && (t.result.groups?.length ? <Bars groups={t.result.groups} hidden={t.result.groups_hidden ?? 0} percent={t.about?.percent} onPick={(g) => t.about?.group_by && onPick({ property: t.about.group_by, value: g })} /> : <p className="small muted">Nothing to show.</p>)}
+        {t.result && t.kind === "chart" && (t.result.groups?.length ? <Bars groups={t.result.groups} hidden={t.result.groups_hidden ?? 0} percent={t.about?.percent} format={t.about?.format} onPick={(g) => t.about?.group_by && onPick({ property: t.about.group_by, value: g })} /> : <p className="small muted">Nothing to show.</p>)}
         {t.result?.warning && <p className="small" style={{ color: "var(--warn)" }}>{t.result.warning}.</p>}
         {t.kind === "list" && t.objects && (t.objects.length === 0 ? <p className="small muted">Nothing here.</p> : (
           <div className="table-wrap"><table className="data">
@@ -65,7 +68,7 @@ function TileView({ ws, t, d, only, day, actions, onPick, onChoose, onAct }: { w
             <tbody>{t.objects.map((o) => (
               <tr key={o.id} aria-current={d.chosen.some((x) => x.id === o.id) || undefined}>
                 <td style={{ fontWeight: 500 }}><Link to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link></td>
-                {o.values.map((v, i) => <td key={t.columns[i]} className={typeof v === "number" ? "num" : ""}>{typeof v === "number" ? num(v) : show(v)}</td>)}
+                {o.values.map((v, i) => <td key={t.columns[i]} className={typeof v === "number" ? "num" : ""}><Shows v={v} f={f(t.columns[i])} plain={plain} /></td>)}
                 {pickable && <td>{d.to_choose.includes(o.type_id) && <button className="btn sm" aria-pressed={d.chosen.some((x) => x.id === o.id)} aria-label={`Choose ${o.title}`} onClick={() => onChoose(o.type_id, o.id, t.opens ?? null)}>{d.chosen.some((x) => x.id === o.id) ? "Chosen" : "Choose"}</button>}</td>}
                 {action && <td>{action.applies_to.includes(o.type_id) && <button className="btn sm" onClick={() => onAct(action, o.id)}>{action.title}</button>}</td>}
               </tr>
@@ -261,6 +264,7 @@ export function Dashboards() {
   try { of = JSON.parse(q.get("of") ?? "{}") as Record<string, string>; } catch { /* the same */ }
   const page = Number(q.get("page")) || 0;
   const state = useApi<Dashboard>(id ? `/workspaces/${ws}/dashboards/${id}?only=${encodeURIComponent(JSON.stringify(only))}${day ? `&on=${day}` : ""}${page ? `&page=${page}` : ""}&of=${encodeURIComponent(JSON.stringify(of))}` : null, [ws, id, q.toString()]);
+  const formatOf = useFormats(ws, state.data);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [acting, setActing] = useState<{ a: ActionType; oid: string } | null>(null);
   const measures = useApi<{ items: Measure[] }>(canEdit ? `/workspaces/${ws}/measures` : null, [ws]);
@@ -316,7 +320,7 @@ export function Dashboards() {
                   {(only.length > 0 || day) && <button className="btn sm ghost" onClick={() => go([], "")}>Clear</button>}
                 </div>
                 {d.tiles.every((t) => (t.page ?? 0) !== d.page) ? <div className="panel"><Empty title="This page is empty"><p>Choose Edit to add a tile.</p></Empty></div> : (
-                  <div className="tiles">{d.tiles.map((t, i) => (t.page ?? 0) === d.page && <TileView key={i} ws={ws} t={t} d={d} only={only} day={day} actions={from.actions} onPick={pick} onChoose={(type, oid, opens) => go(only, day, opens ?? d.page, { ...of, [type]: oid })} onAct={(a, oid) => setActing({ a, oid })} />)}</div>
+                  <div className="tiles">{d.tiles.map((t, i) => (t.page ?? 0) === d.page && <TileView key={i} ws={ws} t={t} formatOf={formatOf} d={d} only={only} day={day} actions={from.actions} onPick={pick} onChoose={(type, oid, opens) => go(only, day, opens ?? d.page, { ...of, [type]: oid })} onAct={(a, oid) => setActing({ a, oid })} />)}</div>
                 )}
               </div>
             );

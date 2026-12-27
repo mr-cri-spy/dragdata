@@ -1,37 +1,43 @@
 import { DetailedLinksPanel, type DetailedLink } from "../components/detailed";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Check, Pencil, X } from "lucide-react";
+import { Check, Eye, Pencil, X } from "lucide-react";
 import { patch, put } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Modal, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
+import { FormatProperty } from "../components/format";
 import { RenameProperty } from "../components/rename";
 import { Formulas, type Formula, type FormulaFunction, type LinkedName } from "../components/formulas";
 import { ActionTypesPanel, RunHistory } from "../components/actions";
 import { DraftButton } from "../components/drafts";
 import { UsageModal } from "../components/impact";
+import { SharedPropertiesPanel, type SharedProperty } from "../components/shared";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { num, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
+import type { Format } from "../values";
 import { MappingTable, type Mapping } from "./Datasets";
 import { exploreLink } from "./Explore";
 
 type Role = "viewer" | "editor" | "owner";
+const STYLE = { number: "1,234.5", plain: "1234.5", currency: "money", percent: "percent", ratio: "percent", day: "day", weekday: "day in full", month: "month", ago: "how long ago" };
 const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and owners", owner: "Owners only" };
 
 export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
-  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[] }[]; version: number; object_count: number; formulas: Formula[]; linked: LinkedName[];
+  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[]; format?: Format }[]; version: number; object_count: number; formulas: Formula[]; linked: LinkedName[];
 }
 export interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
-interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; formula_functions: FormulaFunction[]; detailed_links: DetailedLink[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
+interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; shared_properties: SharedProperty[]; formula_functions: FormulaFunction[]; detailed_links: DetailedLink[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
 interface Action { id: string; name: string; required_role: string; allowed: boolean; audit_action: string; rollback: string; times_used: number }
 
-function TypeCard({ t, functions, ws, canEdit, isOwner, onChanged }: { t: ObjectType; functions: FormulaFunction[]; ws: string; canEdit: boolean; isOwner: boolean; onChanged: () => void }) {
+function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t: ObjectType; shared: SharedProperty[]; functions: FormulaFunction[]; ws: string; canEdit: boolean; isOwner: boolean; onChanged: () => void }) {
   const { run, busy } = useAction();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(t.name);
   const [property, setProperty] = useState<string | null>(null);
+  const [showing, setShowing] = useState<ObjectType["properties"][number] | null>(null);
+  const sharedAs = (name: string) => shared.find((s) => s.name === name && s.used_by.includes(t.id));
   const [asking, setAsking] = useState<"usage" | "reject" | null>(null);
   const save = (body: Record<string, unknown>, ok: string) => run(() => patch(`/workspaces/${ws}/ontology/types/${t.id}`, body), ok).then(onChanged);
   return (
@@ -75,11 +81,12 @@ function TypeCard({ t, functions, ws, canEdit, isOwner, onChanged }: { t: Object
               {t.properties.map((p) => (
                 <tr key={p.name}>
                   <td>
-                    <span className="nowrap">{p.name}{canEdit && !["system", "domain_pack", "cashflow_domain_pack"].includes(t.origin) && <button className="btn sm ghost icon" aria-label={`Rename ${p.name}`} title="Rename" onClick={() => setProperty(p.name)}><Pencil size={12} /></button>}</span>
+                    <span className="nowrap">{p.name}{canEdit && !sharedAs(p.name) && !["system", "domain_pack", "cashflow_domain_pack"].includes(t.origin) && <button className="btn sm ghost icon" aria-label={`Rename ${p.name}`} title="Rename" onClick={() => setProperty(p.name)}><Pencil size={12} /></button>}{canEdit && <button className="btn sm ghost icon" aria-label={`How ${p.name} is shown`} title="How it is shown" onClick={() => setShowing(p)}><Eye size={12} /></button>}</span>
                     {!!p.semantic?.length && <> <Badge tone="prov">{([] as string[]).concat(p.semantic).map((x) => x.replace("holds:", "")).join(", ")}</Badge></>}
+                    {sharedAs(p.name) && <span title={sharedAs(p.name)?.description || "Changed under Shared properties, for every type that has it"}> <Badge tone="info">shared</Badge></span>}
                     {!!p.was?.length && <div className="xs muted">was {p.was[p.was.length - 1].name}</div>}
                   </td>
-                  <td className="mono xs muted">{p.type}</td>
+                  <td className="mono xs muted">{p.type}{p.format?.style && <div>{p.format.currency ?? (p.format.unit || STYLE[p.format.style])}</div>}{p.format?.colors && <div>coloured</div>}</td>
                   <td className="mono xs muted truncate" style={{ maxWidth: 180 }}>{(p.sources ?? []).join(", ") || "–"}</td>
                   <td>
                     {isOwner && ![t.key_property, t.title_property, "name"].includes(p.name) ? (
@@ -108,6 +115,7 @@ function TypeCard({ t, functions, ws, canEdit, isOwner, onChanged }: { t: Object
           </div>
         )}
         {property && <RenameProperty type={t} property={property} onClose={() => setProperty(null)} onRenamed={onChanged} />}
+        {showing && <FormatProperty type={t} property={showing} shared={!!sharedAs(showing.name)} onClose={() => setShowing(null)} onSaved={onChanged} />}
         {asking && <UsageModal type={t} onClose={() => setAsking(null)} onReject={asking === "reject" ? () => save({ status: "rejected" }, `${t.name} rejected`) : undefined} />}
       </div>
     </section>
@@ -166,7 +174,7 @@ function LinkLimit({ ws, link, source, target, canEdit, onChanged }: { ws: strin
   );
 }
 
-type OTab = "types" | "interfaces" | "links" | "mappings" | "versions" | "actions";
+type OTab = "types" | "interfaces" | "shared" | "links" | "mappings" | "versions" | "actions";
 export function Ontology() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
@@ -189,6 +197,7 @@ export function Ontology() {
               <Tabs label="Ontology sections" value={tab} onChange={setTab} tabs={[
                 { id: "types", label: `Object types (${d.object_types.length})` },
                 { id: "interfaces", label: `Interfaces (${d.interfaces.length})` },
+                { id: "shared", label: `Shared properties (${d.shared_properties.length})` },
                 { id: "links", label: `Link types (${d.link_types.length})` },
                 { id: "mappings", label: `Mappings (${d.mappings.length})` },
                 { id: "versions", label: "Version history" },
@@ -196,10 +205,11 @@ export function Ontology() {
               ]} />
               {tab === "types" && (d.object_types.length === 0 ? <div className="panel"><Empty title="No object types yet"><p>Upload files and DataGram will propose types from their columns.</p></Empty></div> : (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: 16 }}>
-                  {d.object_types.map((t) => <TypeCard key={t.id} t={t} functions={d.formula_functions} ws={ws} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
+                  {d.object_types.map((t) => <TypeCard key={t.id} t={t} shared={d.shared_properties} functions={d.formula_functions} ws={ws} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
                 </div>
               ))}
               {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} links={d.link_types} canEdit={canEdit} onChanged={state.reload} />}
+              {tab === "shared" && <SharedPropertiesPanel ws={ws} items={d.shared_properties} types={d.object_types} canEdit={canEdit} onChanged={state.reload} />}
               {tab === "links" && (
                 <div className="stack"><div className="panel">
                   {d.link_types.length === 0 ? <Empty title="No link types yet" /> : (

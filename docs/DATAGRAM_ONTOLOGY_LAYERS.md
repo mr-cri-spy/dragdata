@@ -235,7 +235,8 @@ erDiagram
 | Ontology versioning | `ontology_changes` (one numbered row for each change, with actor) plus a `version` on each type | yes; change log only, no named checkpoints or restore |
 | Action type | — | **no**. Edits are fixed endpoints: patch type, patch mapping, resolve review, merge, undo |
 | Function | — | **no** in Core; the tax pack has 4 in its Foundry spec |
-| Interface / shared property | `ontology_interfaces` | yes ([details](DATAGRAM_INTERFACES.md)); no inheritance between interfaces |
+| Interface | `ontology_interfaces` | yes ([details](DATAGRAM_INTERFACES.md)) |
+| Shared property | `ontology_shared_properties` | yes ([details](DATAGRAM_SHARED_PROPERTIES.md)) |
 | Rules / metrics | — | **no** in Core; the tax pack has executable rule versions and calculations |
 
 ### 3.2 How the ontology is discovered (`discovery.plan_table`)

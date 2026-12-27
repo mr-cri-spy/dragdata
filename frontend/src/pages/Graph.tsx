@@ -5,8 +5,9 @@ import { Download, Expand, GitBranch, LocateFixed, Maximize2, Route, Table2 } fr
 import { API, get, qs, type EdgeView, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Badge, ErrorBox, Loading, TypeChip, useApi, useToast } from "../components/ui";
-import { num, show, typeColor } from "../format";
+import { num, typeColor } from "../format";
 import { useOnEvents } from "../state";
+import { Value, rank, type Format } from "../values";
 
 interface PathStep {
   from: string; to: string; link: string; evidence_count: number;
@@ -18,7 +19,7 @@ export function conflictCount(c: unknown): number {
   return Array.isArray(c) ? c.length : Number(c) || 0;
 }
 
-interface ObjectSummary { object: Omit<NodeView, "conflicts"> & { conflicts: unknown; properties: Record<string, unknown> }; links: { id: string }[]; source_files: { filename: string }[] }
+interface ObjectSummary { object: Omit<NodeView, "conflicts"> & { conflicts: unknown; properties: Record<string, unknown> }; type: { properties: { name: string; format?: Format }[] }; links: { id: string }[]; source_files: { filename: string }[] }
 
 const LAYOUTS: Record<string, cytoscape.LayoutOptions> = {
   Force: { name: "cose", animate: false, nodeRepulsion: () => 9000, idealEdgeLength: () => 70, padding: 30 } as cytoscape.LayoutOptions,
@@ -312,6 +313,7 @@ function Inspector({ ws, selected, pathStart, pathInfo, onExpand, onPathStart, o
 }) {
   const nodeId = selected?.kind === "node" ? selected.id : null;
   const detail = useApi<ObjectSummary>(nodeId ? `/workspaces/${ws}/objects/${nodeId}` : null, [nodeId]);
+  const formatOf = (property: string) => detail.data?.type.properties.find((p) => p.name === property)?.format;
   return (
     <>
       <div className="panel-head"><h2>Inspector</h2></div>
@@ -343,8 +345,8 @@ function Inspector({ ws, selected, pathStart, pathInfo, onExpand, onPathStart, o
               </div>
             </div>
             <dl className="kv">
-              {Object.entries(detail.data.object.properties ?? {}).slice(0, 12).map(([k, v]) => (
-                <div key={k} style={{ display: "contents" }}><dt>{k}</dt><dd>{show(v)}</dd></div>
+              {Object.entries(detail.data.object.properties ?? {}).sort(([a], [b]) => rank(formatOf(a)) - rank(formatOf(b))).slice(0, 12).map(([k, v]) => (
+                <div key={k} style={{ display: "contents" }}><dt>{k}</dt><dd><Value v={v} f={formatOf(k)} /></dd></div>
               ))}
             </dl>
             <div className="row wrap">

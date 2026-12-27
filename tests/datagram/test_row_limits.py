@@ -180,10 +180,12 @@ def test_a_number_covers_only_their_objects(s):
     _measure(s, "orders", object_type_id=s.order)
     s.call("PUT", "measures", {"kind": "rule", "name": "big", "title": "Big limits", "object_type_id": s.type_id,
                                "conditions": [{"property": "creditLimit", "op": "gt", "value": 5}]})
+    s.call("PUT", f"ontology/types/{s.type_id}/format", {"property": "creditLimit", "style": "currency", "currency": "INR"})
     s.see([s.pune], measures=["customers", "by_city", "limits", "limit_each", "big", "orders"])
     raw = s.member_client.get(f"/api/dg/workspaces/{s.ws}/measures")
     assert not any(x in raw.text for x in SECRETS) and "Delhi" not in raw.text
     got = {m["name"]: m for m in raw.json()["items"]}
+    assert {n for n, m in got.items() if m.get("format")} == {"limits"}
     mine = sum(s.props(k)["creditLimit"] for k in ("C1", "C2"))
     assert set(got) == {"customers", "by_city", "limits", "limit_each", "big", "orders"}
     assert got["customers"]["result"]["value"] == 2 and got["orders"]["result"]["value"] == 0

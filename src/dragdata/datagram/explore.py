@@ -19,6 +19,7 @@ from pydantic import Field, model_serializer, model_validator
 from sqlalchemy.engine import Connection
 
 from . import detailed_links as DL
+from . import formats
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
@@ -185,7 +186,7 @@ def run(conn: Connection, ws: str, x: Exploration, view: View) -> dict:
     typed = {p["name"]: p.get("type") for p in seen}
     charts = [c for n in x.charts if n in names and (c := _chart(n, here, there, typed[n]))] if x.charts is not None else _pick(seen, own, here, there)
     charts = [{**c, "warning": w} if c["kind"] == "number" and (w := _mixed(about, c["property"], either, view)) else c for c in charts]
-    columns = [n for n in x.columns if n in names] if x.columns is not None else _columns(seen, own, found)
+    columns = [n for n in x.columns if n in names] if x.columns is not None else _columns(seen, own, found, formats.listed(conn, ws, view).get(about.id, {}))
     page = _sorted(found, x, names)[x.page * x.size:(x.page + 1) * x.size]
     return {"type": {"id": about.id, "name": about.name}, "total": len(found), "left_out": dict(left_out), "steps": trail, "against": compared,
             "properties": [{"name": p["name"], "type": p.get("type"), "formula": p["name"] in formulas} for p in seen],
@@ -286,11 +287,12 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
     return [c for c in out if c][:6]
 
 
-def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict]]) -> list[str]:
-    """Up to six properties that most of these objects have."""
+def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict]], shown: dict[str, dict]) -> list[str]:
+    """Up to six properties that most of these objects have. Those that an editor put first come first."""
     full = {p["name"]: n for p in seen if p["name"] not in own and (n := sum(_has(v.get(p["name"])) for _, v in found))}
-    best = sorted(full, key=lambda n: -full[n])[:6]
-    return [n for n in full if n in best]
+    place = {p["name"]: {"first": 0, "last": 2}.get(shown.get(p["name"], {}).get("place"), 1) for p in seen}
+    best = sorted(full, key=lambda n: (place[n], -full[n]))[:6]
+    return sorted((n for n in full if n in best), key=lambda n: place[n])
 
 
 def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None, typed: str | None = None) -> dict | None:

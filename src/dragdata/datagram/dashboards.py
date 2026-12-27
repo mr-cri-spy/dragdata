@@ -19,6 +19,7 @@ from sqlalchemy.engine import Connection
 
 from . import actions as AX
 from . import db as T
+from . import formats
 from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
@@ -360,7 +361,8 @@ def _work(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], 
     if day:
         past = M._History(conn, ws, d, view, M._formula(conn, ws, d, view, only=only, of=of if record else None), also=[*t.columns, *([t.sort] if t.sort else [])])
     out: dict = {"not_filtered_by": not_used, "about": None if t.object_type_id else {
-        "name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "group_by": d.group_by, "severity": d.severity}}
+        "name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "group_by": d.group_by, "severity": d.severity,
+        "object_type_id": d.object_type_id, **({"format": fmt} if (fmt := formats.of_measure(d, formats.listed(conn, ws, view))) else {})}}
     if t.kind not in ("list", "record"):
         return {**out, "result": past.on(day) if past and day else M.current(conn, ws, d, view, only=only, of=of if record else None)}
     if past and day:

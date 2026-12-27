@@ -28,6 +28,7 @@ from . import graphops as G
 from . import interfaces as I
 from . import measures as M
 from . import saved_sql as SQ
+from . import shared_properties as SP
 from .combine import read_by
 from .extract import detect_format, extract
 from .pipeline import _profiles, earlier_file, plan_tables, remove_file, write_extraction
@@ -88,6 +89,13 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
                 yield {"kind": "interface", "name": i["name"], "title": i["name"],
                        "reads": [{"property": own, "how": f"as {shared}"} for shared, own in x["properties"].items()]}
 
+    named = G._type_map(conn, ws)
+    for s in SP.listed(conn, ws):
+        if type_id in s["used_by"]:
+            others = " and ".join(named[t]["name"] for t in s["used_by"] if t != type_id and t in named)
+            yield {"kind": "shared property", "name": s["name"], "title": s["name"],
+                   "reads": [{"property": s["name"], "how": f"shared with {others}" if others else "shared"}]}
+
     queries = SQ.uses(conn, ws) if queries is None else queries
     every = F.listed(conn, ws) if every is None else every
     formulas = every.get(type_id, [])
@@ -96,7 +104,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         yield {"kind": "formula", "name": f["name"], "title": f["name"], "reads": [{"property": p, "how": "works with it"} for p in f["reads"]]}
 
     far: dict[tuple[str, str], list[str | None]] = {}  # formulas of other types that read ours over a link -> our properties
-    types = G._type_map(conn, ws)
+    types = named
     for tid, theirs in every.items():
         for f in theirs:
             for x in f["linked"]:

@@ -30,6 +30,7 @@ from sqlalchemy.engine import Connection
 from .. import __version__
 from . import db as T
 from .detailed_links import listed as detailed
+from .shared_properties import listed as shared_properties
 from .interfaces import list_interfaces
 from .link_limits import limits
 
@@ -84,6 +85,7 @@ def _load(conn: Connection, ws: str) -> dict:
         sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
         .order_by(T.ontology_changes.c.version)).mappings()]
     return {"workspace": dict(wsrow), "types": types,
+            "shared": [x for x in shared_properties(conn, ws) if not x["problem"]],
             "interfaces": [i for i in list_interfaces(conn, ws) if i["problem"] is None], "links": links, "limits": limits(conn, ws), "detailed": [x for x in detailed(conn, ws) if not x["problem"]], "counts": counts,
             "datasets": datasets, "mappings": mappings, "changes": changes}
 
@@ -93,8 +95,7 @@ def _type_iri(ns: Namespace, t: dict) -> URIRef:
 
 
 def _prop_iri(ns: Namespace, t: dict, prop: str) -> URIRef:
-    # Scoped by type: 'name' on Customer and 'name' on Product are different properties until
-    # DataGram has shared properties.
+    # Scoped by type: 'name' on Customer and 'name' on Product are different properties. A shared property sits above both.
     return ns[f"{_local(t['name'])}.{_local(prop)}"]
 
 
@@ -175,6 +176,18 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             g.add((c, DG.keyProperty, _prop_iri(ns, t, t["key_property"])))
         if t.get("title_property"):
             g.add((c, DG.titleProperty, _prop_iri(ns, t, t["title_property"])))
+
+    for x in d["shared"]:
+        above_them = ns[f"shared/{_local(x['name'])}"]  # with a slash, so it is never a property of a type called shared
+        g.add((above_them, RDF.type, OWL.DatatypeProperty))
+        g.add((above_them, RDFS.label, Literal(x["name"])))
+        if x["description"]:
+            g.add((above_them, RDFS.comment, Literal(x["description"])))
+        kinds = {XSD_FOR_KIND.get(p.get("type", ""), XSD.string) for tid in x["used_by"] for p in types[tid]["properties"] if p["name"] == x["name"]}
+        if len(kinds) == 1:  # a range that some of the values are not in would make them wrong to a reasoner
+            g.add((above_them, RDFS.range, kinds.pop()))
+        for tid in x["used_by"]:
+            g.add((_prop_iri(ns, types[tid], x["name"]), RDFS.subPropertyOf, above_them))
 
     # An interface is a class above its types, and each of its properties sits above theirs.
     by_id = {lt["id"]: lt for lt in d["links"]}

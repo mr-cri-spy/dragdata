@@ -72,6 +72,10 @@ class View:
     def hides(self, type_id: str | None, prop: str | None) -> bool:
         return prop in self.hidden.get(type_id or "", ())
 
+    def described(self, type_id: str | None, properties: list[dict]) -> list[dict]:
+        """How properties are defined. A colour can name a value, so what is hidden comes without how it is shown."""
+        return [{k: v for k, v in p.items() if k != "format"} if self.hides(type_id, p["name"]) else p for p in properties]
+
     def props(self, type_id: str, values: dict | None) -> dict:
         gone = self.hidden.get(type_id)
         return {k: v for k, v in (values or {}).items() if k not in gone} if gone else values or {}
@@ -131,9 +135,11 @@ class View:
         return not touched & gone
 
     def allows_task(self, conn: Connection, task: Any) -> bool:
-        if not self or task.get("kind") == "definition":  # definitions are open to every member, and hold no values of theirs
+        if not self:
             return True
         p = task["payload"] or {}
+        if task.get("kind") == "definition":  # open to every member, but how a value is coloured can name the value
+            return not any(s["op"] == "format_property" and self.hides(s["at"], s["body"]["property"]) for s in p.get("steps") or [p])
         o = T.objects.c
         type_id = conn.execute(sa.select(o.object_type_id).where(o.id == p.get("object_id"))).scalar()
         definition = conn.execute(sa.select(T.action_types.c.definition).where(
@@ -285,15 +291,18 @@ CLEARED = {
     ("DELETE", _WS + "/measures/{name}"),
     ("PUT", _WS + "/ontology/interfaces"),
     ("PUT", _WS + "/ontology/links/{lid}/limit"),
+    ("PUT", _WS + "/ontology/types/{tid}/format"),
     ("PUT", _WS + "/ontology/detailed-links"),
     ("DELETE", _WS + "/ontology/detailed-links/{name}"),
     ("DELETE", _WS + "/ontology/interfaces/{name}"),
+    ("PUT", _WS + "/ontology/shared-properties"),
+    ("DELETE", _WS + "/ontology/shared-properties/{name}"),
     # These apply the View.
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
                                  "/datasets/{did}/export.csv", "/records/{rid}/origins",
                                  "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/reviews", "/reviews/{rid}/effect", "/search", "/audit",
                                  "/action-runs", "/notices", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
-                                 "/measures/{name}/history", "/dashboards", "/dashboards/{board}", "/explorations", "/drafts", "/drafts/{rid}", "/sql/tables", "/sql/saved")),
+                                 "/measures/{name}/history", "/dashboards", "/dashboards/{board}", "/ontology/formats", "/explorations", "/drafts", "/drafts/{rid}", "/sql/tables", "/sql/saved")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
                                   "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run",
                                   "/explore/actions/{name}/plan", "/explore/actions/{name}/runs", "/action-runs/undo",
