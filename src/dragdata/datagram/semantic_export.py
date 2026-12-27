@@ -24,10 +24,12 @@ from datetime import UTC, date, datetime
 
 import sqlalchemy as sa
 from rdflib import OWL, RDF, RDFS, XSD, BNode, Graph, Literal, Namespace, URIRef
+from rdflib.collection import Collection
 from sqlalchemy.engine import Connection
 
 from .. import __version__
 from . import db as T
+from .detailed_links import listed as detailed
 from .interfaces import list_interfaces
 from .link_limits import limits
 
@@ -82,7 +84,7 @@ def _load(conn: Connection, ws: str) -> dict:
         sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
         .order_by(T.ontology_changes.c.version)).mappings()]
     return {"workspace": dict(wsrow), "types": types,
-            "interfaces": [i for i in list_interfaces(conn, ws) if i["problem"] is None], "links": links, "limits": limits(conn, ws), "counts": counts,
+            "interfaces": [i for i in list_interfaces(conn, ws) if i["problem"] is None], "links": links, "limits": limits(conn, ws), "detailed": [x for x in detailed(conn, ws) if not x["problem"]], "counts": counts,
             "datasets": datasets, "mappings": mappings, "changes": changes}
 
 
@@ -213,8 +215,10 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
                 far = next((f"interface.{_local(x['name'])}" for x in d["interfaces"] if x["id"] == n["to"]), None)
                 if to or far:
                     g.add((shared_link, RDFS.range, _type_iri(ns, to) if to else ns[far or ""]))
-            if n.get("one"):
-                g.add((shared_link, RDF.type, OWL.FunctionalProperty))
+            # Notes, not axioms: a reasoner would take two links over the limit as proof that both records are the same one.
+            # The limit itself is checked by the shape of each type's own link, below.
+            g.add((shared_link, DG.atMostOne, Literal(bool(n.get("one")))))
+            g.add((shared_link, DG.everyTypeHasIt, Literal(n.get("required", True))))
             for x in i["implementations"]:
                 if (own := x["links"].get(n["name"])) is None:
                     continue
@@ -253,6 +257,23 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             g.add((back, SH.path, path))
             g.add((path, SH.inversePath, p))
             g.add((back, SH.maxCount, Literal(1)))
+
+    # A link with details is the way over the records in between, which OWL can say.
+    for x in d["detailed"]:
+        p, chain = ns[f"link.{_local(x['name'])}"], []
+        for lid, along in ((x["from_link"], False), (x["to_link"], True)):
+            step: URIRef | BNode = _link_iri(ns, by_id[lid], types)
+            if (by_id[lid]["source_type_id"] == x["through"]) != along:
+                step, forward = BNode(), step
+                g.add((step, OWL.inverseOf, forward))
+            chain.append(step)
+        g.add((p, RDF.type, OWL.ObjectProperty))
+        g.add((p, RDFS.label, Literal(x["name"])))
+        g.add((p, RDFS.domain, _type_iri(ns, types[x["from_type"]])))
+        g.add((p, RDFS.range, _type_iri(ns, types[x["to_type"]])))
+        g.add((p, DG.detailsOn, _type_iri(ns, types[x["through"]])))
+        Collection(g, head := BNode(), chain)
+        g.add((p, OWL.propertyChainAxiom, head))
 
     # Mappings keep the bridge from physical columns to the model, with the written rationale.
     for m in d["mappings"]:

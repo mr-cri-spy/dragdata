@@ -1,6 +1,6 @@
 """Changes to definitions: made at once, or first shown to an owner when the workspace asks for that.
 
-Metrics, formulas, interfaces, types, names, link limits and mappings are changed through ``ask``. An owner's change is
+Metrics, formulas, interfaces, types, names, links with details, link limits and mappings are changed through ``ask``. An owner's change is
 made at once. With ``review_definitions`` on, an editor's change is tried, taken back, and kept as a review task. The
 owner can see what it would change (``effect``) and decides. It is then made as the editor asked for it (``approve``),
 unless the definition has changed since. A task can also hold several changes, one after the other (``drafts``).
@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
+from . import detailed_links as DL
 from . import formulas as FX
 from . import graphops as G
 from . import interfaces as I
@@ -115,6 +116,15 @@ def _rename(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
 
 def _limit(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
     link_limits.set_limit(conn, ws, at, body.one_target, body.one_source, by.user)
+    return {}
+
+
+def _save_detailed(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    return {"id": DL.save(conn, ws, body, by.user)}
+
+
+def _delete_detailed(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    DL.delete(conn, ws, body.name, by.user)
     return {}
 
 
@@ -214,6 +224,10 @@ def _limit_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
     return link_limits.limits(conn, ws).get(at, dict.fromkeys(link_limits.SIDES, False))
 
 
+def _detailed_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    return DL.now(conn, ws, body.name)
+
+
 def _mapping_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
     m = _row(conn, ws, T.mappings, at)
     return {k: m[k] for k in _said(body)} if m else None
@@ -237,6 +251,8 @@ OPS = {
     "update_type": Op(TypePatch, _update_type, _type_now, "ontology.type_updated", "object type"),
     "rename_property": Op(RenameBody, _rename, _property_now, "ontology.property_renamed", "property"),
     "limit_link": Op(LinkLimitBody, _limit, _limit_now, "ontology.link_limited", "link"),
+    "save_detailed_link": Op(DL.DetailedLink, _save_detailed, _detailed_now, "ontology.detailed_link_saved", "link with details"),
+    "delete_detailed_link": Op(Named, _delete_detailed, _detailed_now, "ontology.detailed_link_deleted", "link with details"),
     "update_mapping": Op(MappingPatch, _update_mapping, _mapping_now, "ontology.mapping_updated", "column"),
 }
 
@@ -428,7 +444,7 @@ _OP = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "
        "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty"}
 _LABEL = {"object_type_id": "Counts", "aggregate": "Calculation", "group_by": "Split by", "over": "Divided by", "plus": "Plus", "minus": "Minus",
           "times": "Multiplied by",
-          "implementations": "Covers", "property_name": "Property"}
+          "implementations": "Covers", "property_name": "Property", "through": "Details on", "from_link": "Starts with", "to_link": "Leads to"}
 
 
 def _say(v: Any, names: dict[str, str]) -> str:

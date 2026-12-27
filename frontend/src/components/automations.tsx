@@ -94,7 +94,7 @@ export function AutomationsPanel({ ws, rules, interfaces }: { ws: string; rules:
           ))}</tbody>
         </table></div>
       )}</Async>
-      {defining && <Define ws={ws} rules={rules} actions={actions.data?.items ?? []} interfaces={interfaces} onDone={() => { state.reload(); setTimeout(state.reload, 2500); }} onClose={() => setDefining(false)} />}
+      {defining && <Define ws={ws} rules={rules} actions={(actions.data?.items ?? []).filter((a) => a.starts_from === "object")} interfaces={interfaces} onDone={() => { state.reload(); setTimeout(state.reload, 2500); }} onClose={() => setDefining(false)} />}
     </div>
   );
 }

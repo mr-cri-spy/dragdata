@@ -163,22 +163,27 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
             a.workspace_id == ws, a.status == "active").order_by(a.title)):
         ad = act.definition
         pairs = [(e["property"], "changes it") for e in ad["edits"] if e["op"] == "set_property"]
+        pairs += [(None, "deletes one") for e in ad["edits"] if e["op"] == "delete_object"]
         pairs += [(c["property"], "a check") for c in ad["checks"] if c.get("property")]
         pairs += [(i["property"], "looks something up with it") for k in ad.get("lookups", ()) for i in k["inputs"] if i.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
-        asked = {k["query"] for k in ad.get("lookups", ())}
+        asked = {k.get("query") for k in ad.get("lookups", ())}
         got += [r for kept in queries if kept["id"] in asked for about, p in kept["reads"] if about not in links
                 for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])]
+        inputs = {p["name"]: p.get("object_type_id") for p in ad["parameters"]}
+        got += [r for k in ad.get("lookups", ()) if k.get("chosen") for r in reads(inputs[k["chosen"]], [(k["property"], "reads it from a chosen record")])]
         if any(p.get("object_type_id") in names for p in ad["parameters"]):
             got.append({"property": None, "how": "asks for one as an input"})
         edits = ad["edits"]
-        if ad["object_type_id"].startswith("if_") and any(e["op"] == "set_linked" for e in edits):
+        if ad["object_type_id"].startswith("if_") and any(e["op"] in ("set_linked", "remove_link", "create_object") for e in edits):
             edits = _on_each_type(conn, ws, ad)
         for e in edits:
             if e["op"] == "set_linked" and e["object_type_id"] == type_id:
                 got.append({"property": e["property"], "how": "changes it on linked records"})
                 if e.get("only_if"):
                     got.append({"property": e["only_if"]["property"], "how": "a condition"})
+            if e["op"] == "remove_link" and e["object_type_id"] == type_id:
+                got.append({"property": None, "how": "removes links to it"})
             if (e.get("then") or {}).get("from_type_id") == type_id:
                 got.append({"property": None, "how": "goes through its links to reach other records"})
             if e["op"] == "create_object" and e["object_type_id"] == type_id:

@@ -3,12 +3,13 @@ import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { del, patch, post, put } from "../api";
 import { num, stamp } from "../format";
 import { FIELDS, RECORD_TYPES, suggestMappings, type RecordType } from "../pages/CashFlowImportWizard";
+import { ChecksBadge, ChecksEditor, type ChecksOf } from "./checks";
 import { ReadingEditor, type Reading } from "./reading";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
 type Every = "hour" | "day" | "week" | null;
 export interface Run { id: string; status: "loaded" | "unchanged" | "held" | "failed"; message: string; rows: number | null; started_at: string }
-export interface Source { id: string; name: string; config: { kind: "postgres" | "web"; host?: string; schema?: string; table?: string; url?: string }; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; runs: Run[] }
+export interface Source { id: string; name: string; config: { kind: "postgres" | "web"; host?: string; schema?: string; table?: string; url?: string }; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; checks: ChecksOf | null; runs: Run[] }
 export interface Feed { record_type: RecordType; mapping: Record<string, string> }
 interface Seen { tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
 const EVERY: [string, string][] = [["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
@@ -19,6 +20,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
   const state = useApi<{ items: Source[] }>(`/workspaces/${ws}/sources`, [ws]);
   const [adding, setAdding] = useState(false);
   const [feeding, setFeeding] = useState<Source | null>(null);
+  const [checking, setChecking] = useState<Source | null>(null);
   const [reading, setReading] = useState<Source | null>(null);
   const { run, busy } = useAction();
   const pull = (s: Source, accept: boolean) => run(() => post(`/workspaces/${ws}/sources/${s.id}/pull`, { accept_changes: accept }), "Pull started. Refresh in a few seconds to see the result.").then(state.reload);
@@ -36,7 +38,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
               const last = s.runs[0];
               return (
                 <tr key={s.id}>
-                  <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}{s.reading && <div className="xs muted">{[s.reading.steps.length > 0 && `${s.reading.steps.length} cleaning ${s.reading.steps.length === 1 ? "step" : "steps"}`, s.reading.key && "Reads only what changed"].filter(Boolean).join(". ")}</div>}</td>
+                  <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}{s.reading && <div className="xs muted">{[s.reading.steps.length > 0 && `${s.reading.steps.length} cleaning ${s.reading.steps.length === 1 ? "step" : "steps"}`, s.reading.key && "Reads only what changed"].filter(Boolean).join(". ")}</div>}<ChecksBadge of={s.checks} /></td>
                   <td className="mono xs">{s.config.kind === "postgres" ? `${s.config.host} ${s.config.schema}.${s.config.table}` : new URL(s.config.url ?? "https://x").hostname}</td>
                   <td><select className="input" aria-label={`Schedule of ${s.name}`} value={s.every ?? ""} disabled={busy} onChange={(e) => run(() => patch(`/workspaces/${ws}/sources/${s.id}`, { every: e.target.value || null }), "Schedule saved").then(state.reload)}>{EVERY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                     {s.stopped && <div className="xs" style={{ color: "var(--bad)" }}>Stopped after 5 failures in a row</div>}</td>
@@ -46,6 +48,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
                     <button className="btn sm" disabled={busy} onClick={() => pull(s, false)}><RefreshCw size={13} /> Pull now</button>
                     {s.runs.some((r) => r.rows) && <button className="btn sm" disabled={busy} onClick={() => setFeeding(s)}>CashFlow</button>}
                     <button className="btn sm" disabled={busy} onClick={() => setReading(s)}>Cleaning</button>
+                    {s.runs.some((r) => r.rows) && <button className="btn sm" disabled={busy} onClick={() => setChecking(s)}>Checks</button>}
                     <button className="btn sm ghost icon" aria-label={`Delete ${s.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/sources/${s.id}`), "Source deleted. What it loaded stays.").then(state.reload)}><Trash2 size={13} /></button>
                   </span></td>
                 </tr>
@@ -54,6 +57,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
           </table></div>
         ); }}
       </Async>
+      {checking && <ChecksEditor ws={ws} source={checking} onClose={() => setChecking(null)} onSaved={() => { setChecking(null); state.reload(); }} />}
       {reading && <ReadingEditor ws={ws} source={reading} onClose={() => setReading(null)} onSaved={() => { setReading(null); state.reload(); }} />}
       {feeding && <CashFlowFeed ws={ws} source={feeding} onClose={() => setFeeding(null)} onSaved={() => { setFeeding(null); state.reload(); }} />}
       {adding && <Add ws={ws} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); state.reload(); }} />}

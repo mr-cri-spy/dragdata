@@ -278,17 +278,21 @@ class GraphWriter:
                     existing[(r.link_type_id, r.source_id, r.target_id)] = r
             inserts: list[dict] = []
             updates: list[dict] = []
+            # A link to an object that a person deleted waits, and comes with it if the deletion is undone.
+            gone = set(self.conn.execute(sa.select(T.objects.c.id).where(
+                T.objects.c.workspace_id == self.ws, T.objects.c.status == "deleted")).scalars())
             for (lt, src, tgt), row in self.link_rows.items():
+                state = "dormant" if src in gone or tgt in gone else "active"
                 old = existing.get((lt, src, tgt))
                 if old is not None:
                     seen = {json.dumps(e, sort_keys=True) for e in old.evidence}
                     merged = old.evidence + [e for e in row["evidence"] if json.dumps(e, sort_keys=True) not in seen]
                     if len(merged) != len(old.evidence) or old.status == "removed":
                         updates.append({"id": old.id, "evidence": jsonable(merged[:200]), "updated_at": T.now(),
-                                        "status": "active" if old.status == "removed" else old.status})
+                                        "status": state if old.status == "removed" else old.status})
                     continue
                 inserts.append({"id": f"lnk_{_h(lt, src, tgt)}", "workspace_id": self.ws, "link_type_id": lt, "source_id": src,
-                                "target_id": tgt, "status": "active", "evidence": jsonable(row["evidence"]),
+                                "target_id": tgt, "status": state, "evidence": jsonable(row["evidence"]),
                                 "job_id": self.job_id, "created_at": T.now(), "updated_at": T.now()})
             bulk.insert(self.conn, T.links, inserts)
             if updates:
@@ -672,7 +676,8 @@ def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
     """Stop a file from supporting the graph: it was replaced, deleted or is being read again.
 
     Its values become inactive history. A link that only this file supported is removed, and one that a
-    person, a document or another file also supports stays. Returns the objects to recompute; pass them as
+    person, a document or another file also supports stays. One that a person removed ("cut") stays removed,
+    also when the next version of the file states it again. Returns the objects to recompute; pass them as
     ``withdrawn`` so that those with no source left are retired.
     """
     touched = sorted(set(conn.execute(sa.select(T.assertions.c.object_id).where(
@@ -685,7 +690,7 @@ def withdraw_file(conn: Connection, ws: str, file_id: str) -> set[str]:
                 T.links.c.source_id.in_(touched[i:i + 500]), T.links.c.status != "removed")):
             kept = [e for e in lk.evidence if e.get("file_id") != file_id]
             if len(kept) != len(lk.evidence):
-                changed.append({"id": lk.id, "evidence": kept, "status": lk.status if kept else "removed",
+                changed.append({"id": lk.id, "evidence": kept, "status": lk.status if kept or lk.status == "cut" else "removed",
                                 "updated_at": T.now()})
     if changed:
         link_history.changing_ids(conn, [c["id"] for c in changed])
@@ -708,11 +713,13 @@ def remove_file(conn: Connection, ws: str, file_id: str, reason: str) -> set[str
     return touched
 
 
-def _retire(conn: Connection, ws: str, ids: set[str]) -> None:
-    """Hide objects that no source holds any more. Their history stays, and a new source brings them back."""
+def retire(conn: Connection, ws: str, ids: set[str], status: str = "retired") -> None:
+    """Hide objects that no source holds any more. Their history stays, and a new source brings them back.
+
+    With the status "deleted" a person hid them, and only undoing that brings them back."""
     chunks = [sorted(ids)[i:i + 500] for i in range(0, len(ids), 500)]
     for c in chunks:
-        conn.execute(T.objects.update().where(T.objects.c.id.in_(c)).values(status="retired", updated_at=T.now()))
+        conn.execute(T.objects.update().where(T.objects.c.id.in_(c)).values(status=status, updated_at=T.now()))
         # "dormant" links return with the object, unlike removed ones.
         theirs = (T.links.c.status == "active", sa.or_(T.links.c.source_id.in_(c), T.links.c.target_id.in_(c)))
         link_history.changing(conn, *theirs)
@@ -722,10 +729,11 @@ def _retire(conn: Connection, ws: str, ids: set[str]) -> None:
             T.review_tasks.c.status == "open")).all() if ids else []:
         if ids & set((task.payload or {}).get("object_ids") or []):
             conn.execute(T.review_tasks.update().where(T.review_tasks.c.id == task.id).values(
-                status="superseded", resolved_at=T.now(), resolution={"reason": "no source holds one of these objects any more"}))
+                status="superseded", resolved_at=T.now(), resolution={"reason": "no source holds one of these objects any more"
+                                                                    if status == "retired" else "one of these objects was deleted"}))
 
 
-def _revive(conn: Connection, ids: set[str]) -> None:
+def revive(conn: Connection, ids: set[str]) -> None:
     chunks = [sorted(ids)[i:i + 500] for i in range(0, len(ids), 500)]
     for c in chunks:
         conn.execute(T.objects.update().where(T.objects.c.id.in_(c)).values(status="active", updated_at=T.now()))
@@ -744,10 +752,11 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     The most recent assertion wins as the displayed value. When active sources disagree, the
     object keeps a visible conflict and a review task is opened; nothing is discarded. An object in
     ``withdrawn`` with no active assertion left is retired, and a retired one that has some is active again.
+    One that a person deleted stays as it is.
     """
     stats = {"objects_updated": 0, "conflicts": 0, "objects_retired": 0}
-    retire: set[str] = set()
-    revive: set[str] = set()
+    leave: set[str] = set()
+    back: set[str] = set()
     ids = sorted(object_ids)
     type_props = {t: (key, title) for t, key, title in conn.execute(sa.select(
         T.object_types.c.id, T.object_types.c.key_property, T.object_types.c.title_property)
@@ -784,13 +793,13 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             by_obj[r["object_id"]].append(r)
         for oid in chunk:
             obj = objs.get(oid)
-            if obj is None:
+            if obj is None or obj.status == "deleted":  # worked out again when the deletion is undone
                 continue
             if by_obj.get(oid):
                 if obj.status == "retired":
-                    revive.add(oid)
+                    back.add(oid)
             elif obj.status == "active" and withdrawn and oid in withdrawn:
-                retire.add(oid)
+                leave.add(oid)
             props: dict = {}
             values: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
             files = set()
@@ -852,14 +861,14 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             bulk.update(conn, T.objects, updates)
             bulk.insert(conn, T.object_versions, versions)
             updates, versions = [], []
-    if retire:
-        _retire(conn, ws, retire)
-    if revive:
-        _revive(conn, revive)
+    if leave:
+        retire(conn, ws, leave)
+    if back:
+        revive(conn, back)
     if dated:
         for i in range(0, len(ids), 300):
             V.settle_links(conn, ids[i:i + 300])
-    stats["objects_retired"] = len(retire)
+    stats["objects_retired"] = len(leave)
     return stats
 
 

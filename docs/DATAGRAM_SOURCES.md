@@ -73,6 +73,7 @@ A pull is **held**, and the earlier data stays in use, when:
 - the source returns no rows
 - a column from the last pull is missing
 - fewer than half the rows of the last pull come back
+- one of your own [checks](DATAGRAM_CHECKS.md) is broken
 
 An owner can then choose "Load it anyway", which covers that one pull. An empty result can never be
 loaded. After five failures in a row the schedule stops until an owner starts it again.

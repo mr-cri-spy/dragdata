@@ -28,7 +28,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import formulas, impact, knowledge, labels, link_limits, linked, row_limits
+from . import detailed_links, formulas, impact, knowledge, labels, link_limits, linked, row_limits
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -477,6 +477,8 @@ def build_router(rt: Runtime) -> APIRouter:
             conn.execute(T.source_runs.delete().where(T.source_runs.c.workspace_id == ws))
             conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.workspace_id == ws))
             conn.execute(T.source_readings.delete().where(T.source_readings.c.workspace_id == ws))
+            conn.execute(T.source_checks.delete().where(T.source_checks.c.workspace_id == ws))
+            conn.execute(T.notices.delete().where(T.notices.c.workspace_id == ws))
             conn.execute(T.data_sources.delete().where(T.data_sources.c.workspace_id == ws))  # and their passwords
             conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(deleted_at=T.now()))
             audit(conn, ws, user, "workspace.deleted", ws, {"files": len(keys)})
@@ -1178,7 +1180,7 @@ def build_router(rt: Runtime) -> APIRouter:
             labelled = labels.on_properties(conn, ws)
             interfaces = list_interfaces(conn, ws)
             calculated = formulas.listed(conn, ws)
-            sizes = link_limits.summary(conn, ws)
+            sizes, detailed = link_limits.summary(conn, ws), detailed_links.listed(conn, ws)
             by_id = {t["id"]: dict(t) for t in types}
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
                                     .order_by(T.ontology_changes.c.version.desc()).limit(200)).mappings().all()
@@ -1190,6 +1192,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 "interfaces": interfaces,
                 "formula_functions": [{"use": use, "what": what} for _, use, what in formulas.FUNCTIONS.values()]
                 + [{"use": use, "what": what} for use, what in linked.FUNCTIONS.values()],
+                "detailed_links": detailed,
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
                 "mappings": [dict(m) for m in maps], "versions": [dict(v) for v in versions]}
@@ -1249,6 +1252,15 @@ def build_router(rt: Runtime) -> APIRouter:
             except LookupError as exc:
                 raise HTTPException(404, str(exc)) from exc
 
+    @router.put("/workspaces/{ws}/ontology/detailed-links")
+    def save_detailed_link(ws: str, body: detailed_links.DetailedLink, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Name the link between two types that the records in between make, or change the one with this name."""
+        return P.ask(engine, ws, user, "save_detailed_link", body, draft=draft)
+
+    @router.delete("/workspaces/{ws}/ontology/detailed-links/{name}")
+    def delete_detailed_link(ws: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(engine, ws, user, "delete_detailed_link", P.Named(name=name), draft=draft)
+
     @router.patch("/workspaces/{ws}/ontology/mappings/{mid}")
     def patch_mapping(ws: str, mid: str, body: P.MappingPatch, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         return P.ask(engine, ws, user, "update_mapping", body, mid, draft=draft)
@@ -1293,6 +1305,7 @@ def build_router(rt: Runtime) -> APIRouter:
             if d is None:
                 raise HTTPException(404, "Object not found")
             d["calculated"] = formulas.on_object(conn, ws, d, view, rows)
+            d["detailed_links"] = detailed_links.on_object(conn, ws, oid, d["object"]["type_id"], view, rows)
         return d
 
     @router.get("/workspaces/{ws}/objects/{oid}/timeline")
@@ -1348,6 +1361,30 @@ def build_router(rt: Runtime) -> APIRouter:
             run_id = AX.record_edit(conn, ws, body.source_id, effect, user)
             audit(conn, ws, user, "action.create_link", lid, {"name": body.name})
         return {"id": lid, "run_id": run_id}
+
+    @router.post("/workspaces/{ws}/links/{lid}/remove")
+    def remove_link(ws: str, lid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            try:
+                effect = AX.remove_link(conn, ws, lid)
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            run_id = AX.record_edit(conn, ws, effect["source_id"], effect, user)
+            audit(conn, ws, user, "action.remove_link", lid, {"name": effect["name"]})
+        return {"ok": True, "run_id": run_id}
+
+    @router.post("/workspaces/{ws}/objects/{oid}/delete")
+    def delete_object(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user, "editor")
+            try:
+                effect = AX.delete_object(conn, ws, oid, user["email"])
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            run_id = AX.record_edit(conn, ws, oid, effect, user)
+            audit(conn, ws, user, "action.delete_object", oid, {"type": effect["type"]})
+        return {"ok": True, "run_id": run_id}
 
     @router.post("/workspaces/{ws}/objects/{oid}/merge")
     def merge(ws: str, oid: str, body: MergeBody, user: dict = Depends(current_user)) -> dict:
@@ -1457,6 +1494,8 @@ def build_router(rt: Runtime) -> APIRouter:
                     objs = conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(ids))).all()
                     item["objects"] = [{**G.node_view(o, types), "properties": view.props(o.object_type_id, o.properties)}
                                        for o in objs]
+                if r["kind"] == "action_run":
+                    item["names"] = AX.chosen(conn, ws, [r["payload"].get("parameters")])[0]
                 items.append(item)
         return {"items": items}
 
@@ -1568,6 +1607,8 @@ def build_router(rt: Runtime) -> APIRouter:
             ("resolve_conflict", "Choose a value for a conflict", "editor", "review.approve", "Other values stay as inactive history"),
             ("update_property", "Update a permitted property", "editor", "action.update_property", "Adds a manual assertion; source evidence is kept; Undo in the action history"),
             ("create_link", "Create a relationship", "editor", "action.create_link", "Typed manual link with the actor recorded; Undo in the action history"),
+            ("remove_link", "Remove a relationship", "editor", "action.remove_link", "Stays removed when a file states it again; Undo in the action history"),
+            ("delete_object", "Delete an object", "editor", "action.delete_object", "Hidden with its links; files do not bring it back; Undo in the action history"),
             ("correct_mapping", "Correct a field mapping", "editor", "ontology.mapping_updated", "Renames the property on that dataset's evidence"),
             ("reprocess_file", "Reprocess a file", "editor", "file.reprocess", "Deterministic identities: no duplicates are created"),
             ("export_dataset", "Export a dataset", "viewer", "dataset.exported", "CSV with formula-injection protection"),

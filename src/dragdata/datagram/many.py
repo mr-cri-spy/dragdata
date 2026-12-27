@@ -16,7 +16,8 @@ from sqlalchemy.engine import Connection
 from . import actions as AX
 from . import db as T
 from . import explore as E
-from .actions import ActionDefinition, ActionError, SetEdit, _Strict
+from . import notices as NT
+from .actions import ActionDefinition, ActionError, DeleteEdit, SetEdit, _Strict
 from .auth import ROLES
 from .pipeline import jsonable
 from .visibility import HIDDEN, View
@@ -65,7 +66,7 @@ def _plan(conn: Connection, ws: str, name: str, m: Many, view: View, user: dict,
     d = ActionDefinition.model_validate(row.definition)
     if ROLES[role] < ROLES[d.required_role]:
         raise ActionError(f"This action needs the {d.required_role} role", 403)
-    if not all(isinstance(e, SetEdit) for e in d.edits):
+    if not all(isinstance(e, SetEdit | DeleteEdit) for e in d.edits):
         raise ActionError("This action also links, creates or changes other records, so it runs on one object at a time")
     if d.lookups:
         raise ActionError("This action looks something up with a saved query, so it runs on one object at a time")
@@ -80,14 +81,15 @@ def _plan(conn: Connection, ws: str, name: str, m: Many, view: View, user: dict,
     params = AX._clean_parameters(conn, ws, d, m.parameters)
     sets = [(e, jsonable(_value(e, params, user["email"]))) for e in d.edits
             if isinstance(e, SetEdit) and (not e.parameter or e.parameter in params)]
-    if not sets:
+    deletes = any(isinstance(e, DeleteEdit) for e in d.edits)
+    if not sets and not deletes:
         raise ActionError("Nothing to change: the inputs are blank")
     will, skipped = [], []
     for o, _ in found:
         now = o.properties or {}
         try:
             AX._run_checks(d, o, params)
-            if all(now.get(e.property) == v for e, v in sets):
+            if not deletes and all(now.get(e.property) == v for e, v in sets):
                 raise ActionError("It already has these values")
         except ActionError as exc:
             skipped.append({"id": o.id, "title": o.title, "why": str(exc)})
@@ -95,7 +97,7 @@ def _plan(conn: Connection, ws: str, name: str, m: Many, view: View, user: dict,
         will.append({"id": o.id, "title": o.title, "now": [jsonable(now.get(e.property)) for e, _ in sets]})
     # Only what would change: an object that is left out, for whatever reason, is not agreed to either way.
     said = json.dumps([row.id, row.version, params, sorted((w["id"], w["now"]) for w in will)], sort_keys=True, default=str)
-    return d, params, {"total": len(found), "sets": [{"property": e.property, "value": v} for e, v in sets], "will": will,
+    return d, params, {"total": len(found), "sets": [{"property": e.property, "value": v} for e, v in sets], "deletes": deletes, "will": will,
                        "skipped": skipped, "requires_approval": d.requires_approval, "shown": hashlib.sha256(said.encode()).hexdigest()}
 
 
@@ -126,6 +128,7 @@ def run(conn: Connection, ws: str, name: str, m: RunMany, view: View, user: dict
             fingerprint=f"action:{task}", created_at=T.now(), payload=jsonable({
                 "runs": runs, "action": d.name, "title": d.title, "object_id": ids[0], "object_ids": ids, "parameters": params,
                 "edits": AX._shown_edits(d), "submitted_by": user["email"], "via": "app", "note": m.note, "reads": AX._reads(d)})))
+        NT.waiting(conn, ws, d, f"{d.title}: {len(ids)} objects", runs[0], ids[0], user["email"], user["id"])
     return {"objects": len(ids), "waiting": bool(task), "repeated": False}
 
 

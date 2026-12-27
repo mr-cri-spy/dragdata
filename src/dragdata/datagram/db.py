@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 24
 metadata = sa.MetaData()
 
 
@@ -596,6 +596,29 @@ link_limits = sa.Table(
     sa.Column("one_source", sa.Boolean, nullable=False),
     _ts("created_at"))
 
+detailed_links = sa.Table(  # a link read through the records in between, see ``detailed_links``
+    "ontology_detailed_links", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("through", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("from_link", sa.String(40), sa.ForeignKey("ontology_link_types.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("to_link", sa.String(40), sa.ForeignKey("ontology_link_types.id", ondelete="CASCADE"), nullable=False),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_detailed_link"))
+
+notices = sa.Table(  # a note to one member, see ``notices``
+    "notices", metadata, _id(), _ws(),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("about", sa.String(200), nullable=False),  # the same subject again only raises the count
+    sa.Column("title", sa.String(400), nullable=False),
+    sa.Column("text", sa.Text, nullable=False),
+    # What it is about: a run of an action, or a source whose pull needs a look.
+    sa.Column("run_id", sa.String(40), sa.ForeignKey("action_runs.id", ondelete="CASCADE")),
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE")),
+    sa.Column("object_id", sa.String(40)),
+    sa.Column("count", sa.Integer, nullable=False, default=1),
+    _ts("created_at"), _ts("read_at", True),
+    sa.Index("ix_notice_reader", "workspace_id", "user_id", "read_at"))
+
 webhook_deliveries = sa.Table(
     "webhook_deliveries", metadata, _id(), _ws(),
     sa.Column("webhook_id", sa.String(40), sa.ForeignKey("webhooks.id", ondelete="CASCADE"), nullable=False, index=True),
@@ -660,6 +683,17 @@ source_runs = sa.Table(
     sa.Column("columns", sa.JSON, nullable=False, default=list),
     sa.Column("file_id", sa.String(40)),
     _ts("started_at"), _ts("finished_at"))
+
+# What must be true of the rows before they replace the earlier ones (source_checks.py), and what the last pull gave.
+source_checks = sa.Table(
+    "source_checks", metadata,
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("version", sa.String(40), nullable=False),  # new when an owner changes them
+    sa.Column("checks", sa.JSON, nullable=False),
+    sa.Column("kinds", sa.JSON, nullable=False),  # column -> how its cells are read, settled when they were saved
+    sa.Column("results", sa.JSON),  # one for each check, in the same order
+    _ts("checked_at", True))
 
 # How the rows of a source are read: its cleaning steps, and where the last pull stopped when only changes are read.
 source_readings = sa.Table(

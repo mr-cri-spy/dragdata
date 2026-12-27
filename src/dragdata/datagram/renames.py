@@ -216,6 +216,9 @@ def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str, me
             d["checks"] = [fix(c, "property") for c in d["checks"]]
             if "lookups" in d:
                 d["lookups"] = [{**k, "inputs": [fix(i, "property") for i in k["inputs"]]} for k in d["lookups"]]
+        asks = {p["name"] for p in d["parameters"] if p.get("object_type_id") == type_id}
+        if "lookups" in d:
+            d["lookups"] = [fix(k, "property") if k.get("chosen") in asks else k for k in d["lookups"]]
         d["edits"] = [
             {**(fix(e, "property") or {}), "only_if": fix(e.get("only_if"), "property")}
             if e["op"] == "set_linked" and e["object_type_id"] == type_id else

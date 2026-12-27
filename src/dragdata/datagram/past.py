@@ -112,7 +112,7 @@ class Past:
                 states[-1] = (states[-1][0], now)
         else:
             states.append((T.aware(o.created_at), now))
-        return _Life(o.object_type_id, T.aware(o.created_at), T.aware(o.updated_at) if o.status == "retired" else None, merged, states,
+        return _Life(o.object_type_id, T.aware(o.created_at), T.aware(o.updated_at) if o.status in ("retired", "deleted") else None, merged, states,
                      self.described.get(o.id))
 
     def _then(self, now: State, props: dict) -> State:
@@ -160,7 +160,7 @@ class Past:
         for lk in self.links:
             if only and lk.link_type_id != only:
                 continue
-            if T.aware(lk.created_at) > at or (lk.status in ("removed", "dormant", "ended") and T.aware(lk.updated_at) <= at):
+            if T.aware(lk.created_at) > at or (lk.status in ("removed", "cut", "dormant", "ended") and T.aware(lk.updated_at) <= at):
                 continue
             s, t, live = moved.get(lk.id, (lk.source_id, lk.target_id, lk.status != "merged"))
             if live and self._at(self.lives.get(s), at) and self._at(self.lives.get(t), at):

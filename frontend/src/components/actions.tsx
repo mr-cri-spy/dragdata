@@ -11,18 +11,20 @@ import type { SavedQuery } from "./savedsql";
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object";
 export interface Parameter { name: string; label: string; type: ParamType; required: boolean; choices: string[]; object_type_id: string | null }
 interface CheckDef { property?: string | null; parameter?: string | null; lookup?: string | null; op: string; value?: unknown; message: string }
-interface Edit { op: "set_property" | "add_link" | "set_linked" | "create_object"; key?: string | null; values?: { property: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null }[]; link_type_id?: string; object_type_id?: string; only_if?: { property: string; op: string; value?: unknown } | null; property?: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string }
+interface Edit { op: "set_property" | "add_link" | "remove_link" | "set_linked" | "create_object" | "delete_object"; key?: string | null; values?: { property: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null }[]; link_type_id?: string; object_type_id?: string; only_if?: { property: string; op: string; value?: unknown } | null; property?: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string }
 export interface ActionType {
   id: string; name: string; title: string; description: string; object_type_id: string; object_type: string | null; version: number;
   applies_to: string[]; applies_to_names: string[]; left_out: string[]; problem: string | null;
   also_changes: { type: string | null; property: string; link: string | null; then: { type: string | null; link: string | null } | null }[]; creates: { type: string | null; link: string | null; properties: string[] }[];
-  lookups?: { name: string; label: string; query: string; type: string }[];
+  starts_from: "object" | "nothing"; deletes: boolean; unlinks: { link: string; type: string | null; parameter: string }[];
+  lookups?: { name: string; label: string; query?: string; chosen?: string; property?: string; type: string }[];
+  notify?: { to?: "submitted_by" | "editors" | "owners" | null; members?: string[]; message: string }[];
   parameters: Parameter[]; checks: CheckDef[]; edits: Edit[]; required_role: "editor" | "owner"; requires_approval: boolean;
 }
 export interface ActionRun {
   id: string; action_name: string; object_id: string; object_title: string | null; parameters: Record<string, unknown>; status: "waiting" | "applied" | "rejected" | "undone" | "withdrawn";
   submitted_by: string; via: "app" | "agent" | "rule"; note: string; created_at: string; decided_at: string | null;
-  effects: { op: string; object_id?: string; title?: string; type?: string }[]; together: string | null;
+  effects: { op: string; object_id?: string; title?: string; type?: string }[]; together: string | null; names: Record<string, string>;
 }
 interface LinkInfo { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
 interface TypeInfo { id: string; name: string; status: string; key_property: string | null; properties: { name: string }[] }
@@ -66,20 +68,23 @@ export function ValueInput({ p, value, set }: { p: Parameter; value: unknown; se
   ) : <input className="input" type={p.type === "date" ? "date" : "text"} inputMode={p.type === "number" ? "decimal" : undefined} value={text} onChange={(e) => set(e.target.value)} />;
 }
 
-/** The form a person fills in to run an action, built from its parameters. */
-export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oid: string; action: ActionType; onDone: () => void; onClose: () => void }) {
+const TYPE = "_type";  // the input that says which type of an interface a new record is
+
+/** The form a person fills in to run an action, built from its parameters. Without `oid` for one that starts from nothing. */
+export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oid?: string; action: ActionType; onDone: () => void; onClose: () => void }) {
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
   const [key] = useState(() => `web-${crypto.randomUUID()}`);
   const { run, busy } = useAction();
   const set = (name: string, v: unknown) => setValues((prev) => ({ ...prev, [name]: v === "" ? undefined : v }));
-  const missing = action.parameters.filter((p) => p.required && (values[p.name] === undefined));
+  const which = action.starts_from === "nothing" && action.object_type_id.startsWith("if_");
+  const missing = [...(which && !values[TYPE] ? [TYPE] : []), ...action.parameters.filter((p) => p.required && (values[p.name] === undefined))];
   // The run is tied to the linked records shown here: it waits for the list, and the server refuses it if the list changed.
   const others = action.also_changes.length > 0;
   const given = action.parameters.filter((p) => !p.required && values[p.name] !== undefined).map((p) => `&given=${p.name}`).join("");
   const plan = useApi<LinkedPlan>(others ? `/workspaces/${ws}/action-types/${action.name}/linked${qs({ object_id: oid })}${given}` : null);
-  // The same for a value that a saved query works out: it is shown first, and the server refuses it if it changed.
+  // The same for a value that is looked up: it is shown first, and the server refuses it if it changed.
   const looks = !!action.lookups?.length;
   const [asked, setAsked] = useState<string>();
   const wanted = JSON.stringify({ object_id: oid, parameters: values });
@@ -96,13 +101,14 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
       <button className="btn primary" disabled={busy || missing.length > 0 || waiting} onClick={submit}>{action.requires_approval ? "Send for approval" : "Run"}</button>
     </>}>
       {action.description && <p className="small muted">{action.description}</p>}
+      {which && <Field label="Which type?"><select className="input" value={String(values[TYPE] ?? "")} onChange={(e) => set(TYPE, e.target.value)}><option value="">Choose…</option>{action.applies_to_names.map((n) => <option key={n}>{n}</option>)}</select></Field>}
       {action.parameters.map((p) => {
         const label = (p.label || human(p.name)) + (p.required ? "" : " (optional)");
         const value = values[p.name];
         if (p.type === "object") return (
           <div className="field" key={p.name}><span>{label}</span>
             {picked[p.name] ? <span className="row">{picked[p.name]}<button type="button" className="btn sm" onClick={() => { set(p.name, undefined); setPicked({ ...picked, [p.name]: "" }); }}>Change</button></span>
-              : <PickObject ws={ws} typeId={p.object_type_id ?? undefined} exclude={oid} label={`Find ${label.toLowerCase()}`} onPick={(n) => { set(p.name, n.id); setPicked({ ...picked, [p.name]: n.title }); }} />}
+              : <PickObject ws={ws} typeId={p.object_type_id ?? undefined} exclude={oid ?? ""} label={`Find ${label.toLowerCase()}`} onPick={(n) => { set(p.name, n.id); setPicked({ ...picked, [p.name]: n.title }); }} />}
           </div>
         );
         return <Field key={p.name} label={label}><ValueInput p={p} value={value} set={(v) => set(p.name, v)} /></Field>;
@@ -114,12 +120,16 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
             {found.data.refused && <p className="small" style={{ color: "var(--bad)" }}>{found.data.refused}</p>}</>}
       </div>}
       {others && <AlsoChanges state={plan} />}
-      {action.creates.map((c, i) => <p key={i} className="small" data-testid="creates"><b>Creates a new {c.type}</b>, linked to this one.</p>)}
+      {action.creates.map((c, i) => <p key={i} className="small" data-testid="creates"><b>Creates a new {which ? String(values[TYPE] ?? "record") : c.type}</b>{oid && ", linked to this one"}.</p>)}
+      {action.unlinks.map((u, i) => <p key={i} className="small"><b>Removes the link</b> “{u.link}” to the one you choose. It stays removed when a file states it again.</p>)}
+      {action.deletes && <DeleteNote />}
       <Field label="Note for the record (optional)"><input className="input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       {action.requires_approval && <p className="small muted">Nothing changes until someone approves this in the review queue.</p>}
     </Modal>
   );
 }
+
+export const DeleteNote = () => <p className="small" data-testid="deletes"><b>Deletes this record.</b> It and its links are hidden everywhere, and loading a file does not bring it back. You can undo this from its history or under Recent changes on the Ontology page.</p>;
 
 interface WorkedOut { items: { name: string; label: string; value: unknown; written: boolean }[]; refused: string | null }
 interface LinkedPlan { items: { property: string; type: string; records: { id: string; title: string }[] }[] }
@@ -139,7 +149,7 @@ function AlsoChanges({ state }: { state: Loaded<LinkedPlan> }) {
 }
 
 const RUN_TONE = { waiting: "warn", applied: "ok", rejected: "bad", undone: "", withdrawn: "" } as const;
-const RUN_NAME: Record<string, string> = { set_property: "Edited a property", add_link: "Added a link", merge_objects: "Merged objects" };
+const RUN_NAME: Record<string, string> = { set_property: "Edited a property", add_link: "Added a link", merge_objects: "Merged objects", remove_link: "Removed a link", delete_object: "Deleted" };
 
 export function RunHistory({ ws, oid, canEdit, onChanged, tick }: { ws: string; oid?: string; canEdit: boolean; onChanged?: () => void; tick?: unknown }) {
   const state = useApi<{ items: ActionRun[] }>(`/workspaces/${ws}/action-runs${qs({ object_id: oid })}`, [ws, oid, tick]);
@@ -155,9 +165,9 @@ export function RunHistory({ ws, oid, canEdit, onChanged, tick }: { ws: string; 
             {d.items.map((r) => (
               <tr key={r.id}>
                 <td>{RUN_NAME[r.action_name] ?? human(r.action_name)}{oid && r.object_id !== oid && <div className="xs muted">run on <Link to={`/w/${ws}/objects/${r.object_id}`}>{r.object_title ?? r.object_id}</Link></div>}
-                  {r.status === "applied" && r.effects.filter((e) => e.op === "create_object" && e.object_id !== oid).map((e) => <div key={e.object_id} className="xs muted">created <Link to={`/w/${ws}/objects/${e.object_id}`}>{e.title}</Link></div>)}</td>
-                {!oid && <td><Link to={`/w/${ws}/objects/${r.object_id}`}>{r.object_title ?? r.object_id}</Link></td>}
-                <td className="small">{Object.entries(r.parameters).map(([k, v]) => `${human(k)}: ${show(v)}`).join(", ") || "–"}</td>
+                  {r.status === "applied" && r.effects.filter((e) => e.op === "create_object" && e.object_id !== oid && e.object_id !== r.object_id).map((e) => <div key={e.object_id} className="xs muted">created <Link to={`/w/${ws}/objects/${e.object_id}`}>{e.title}</Link></div>)}</td>
+                {!oid && <td>{r.object_id ? <Link to={`/w/${ws}/objects/${r.object_id}`}>{r.object_title ?? r.object_id}</Link> : <span className="muted">a new record</span>}</td>}
+                <td className="small">{Object.entries(r.parameters).map(([k, v]) => `${k === TYPE ? "Type" : human(k)}: ${r.names[String(v)] ?? show(v)}`).join(", ") || "–"}</td>
                 <td className="small">{r.submitted_by}{r.via === "agent" && <> <Badge tone="info">AI agent</Badge></>}{r.via === "rule" && <> <Badge>automatic</Badge></>}</td>
                 <td><Badge tone={RUN_TONE[r.status]}>{r.status}</Badge></td>
                 <td className="nowrap xs muted">{stamp(r.created_at)}</td>
@@ -174,7 +184,7 @@ export function RunHistory({ ws, oid, canEdit, onChanged, tick }: { ws: string; 
 
 /** What a waiting request would do, in words, with Approve and Reject. */
 export function ApproveCard({ r, ws, canEdit, onDone }: {
-  r: { id: string; kind: string; status: string; payload: Record<string, unknown>; objects?: (NodeView & { properties: Record<string, unknown> })[] };
+  r: { id: string; kind: string; status: string; payload: Record<string, unknown>; names?: Record<string, string>; objects?: (NodeView & { properties: Record<string, unknown> })[] };
   ws: string; canEdit: boolean; onDone: () => void;
 }) {
   const { run, busy } = useAction();
@@ -185,6 +195,7 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
   const now = (name?: string) => show(name ? obj?.properties?.[name] : undefined);
   const row = (k: string, prop: string, next: string) => <tr key={k}><td>{human(prop)}</td><td className="muted">{now(prop)}</td><td style={{ fontWeight: 500 }}>{next}</td></tr>;
   const link = (id: string | undefined, text: string) => id ? <Link to={`/w/${ws}/objects/${id}`}>{text}</Link> : text;
+  const chosen = (e: Edit) => { const id = String(p.parameters?.[e.parameter!]); return link(id, r.names?.[id] ?? "a record that is gone"); };
   const after = (e: Pick<Edit, "parameter" | "lookup" | "special" | "value">) => e.lookup ? show(p.worked_out?.[e.lookup]) : e.parameter ? show(p.parameters?.[e.parameter]) : e.special === "today" ? "Date of approval" : e.special === "submitted_by" ? String(p.submitted_by) : show(e.value);
   const given = (e: Pick<Edit, "parameter" | "lookup">) => e.lookup ? p.worked_out?.[e.lookup] != null : !e.parameter || p.parameters?.[e.parameter] !== undefined;
   const sets = (p.edits ?? []).filter((e) => e.op === "set_property" && given(e));
@@ -192,13 +203,15 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
   const rows = p.change === "set_property" ? [row("p", p.property ?? "", show(p.value))]
     : sets.map((e, i) => row(String(i), e.property ?? "", after(e)));
   const links = (p.edits ?? []).filter((e) => e.op === "add_link" && e.parameter && p.parameters?.[e.parameter]);
+  const cuts = (p.edits ?? []).filter((e) => e.op === "remove_link" && e.parameter && p.parameters?.[e.parameter]);
+  const deletes = (p.edits ?? []).some((e) => e.op === "delete_object");
   const made = (p.edits ?? []).filter((e) => e.op === "create_object");
   const decide = (decision: "approve" | "reject", ok: string) => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision }), ok).then((x) => { if (x) onDone(); });
   return (
     <div className="stack" data-testid="approve-card">
       <p className="small">
         <Badge tone={r.kind === "agent_proposal" || p.via === "agent" ? "info" : ""}>{r.kind === "agent_proposal" || p.via === "agent" ? "AI agent" : p.via === "rule" ? "Automatic" : "Person"}</Badge>{" "}
-        {p.proposed_by ?? p.submitted_by} {advice ? "suggests a change you would make yourself" : "asks to change"}{obj && <> {link(obj.id, obj.title)}</>}{p.runs && ` ${p.runs.length} objects. All of them are changed or none is`}.
+        {p.proposed_by ?? p.submitted_by} {advice ? "suggests a change you would make yourself" : !p.object_id && !p.runs && made.length ? "asks for a new record" : deletes ? "asks to delete" : "asks to change"}{obj && <> {link(obj.id, obj.title)}</>}{p.runs && ` ${p.runs.length} objects. All of them are ${deletes ? "deleted" : "changed"} or none is`}.
       </p>
       {(p.rationale || p.note) && <p className="small muted">Reason: {p.rationale || p.note}</p>}
       {all && <div className="table-wrap" style={{ maxHeight: 300, overflow: "auto" }} data-testid="many-changes"><table className="data"><thead><tr><th>Name</th>{sets.map((e) => <th key={e.property}>{human(e.property ?? "")}</th>)}</tr></thead>
@@ -218,10 +231,12 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
           </tbody></table>
         </div>
       ))}
-      {p.worked_out && <p className="small muted" data-testid="worked-out">Worked out by a saved query: {Object.entries(p.worked_out).map(([k, v]) => `${human(p.labels?.[k] ?? k)} ${v === null ? "nothing found" : show(v)}`).join(", ")}. It is worked out again on approval, and refused if it is no longer the same.</p>}
+      {p.worked_out && <p className="small muted" data-testid="worked-out">Looked up: {Object.entries(p.worked_out).map(([k, v]) => `${human(p.labels?.[k] ?? k)} ${v === null ? "nothing found" : show(v)}`).join(", ")}. It is looked up again on approval, and refused if it is no longer the same.</p>}
       {p.change === "merge_objects" && <p className="small">Merge {link(p.related_object_id, "this object")} into {obj?.title}. The evidence and links move across.</p>}
       {p.change === "add_link" && <p className="small">Link {obj?.title} to {link(p.related_object_id, "this object")} as “{p.link_name ?? "related to"}”.</p>}
-      {links.map((e, i) => <p key={i} className="small">Link {obj?.title} to {link(String(p.parameters?.[e.parameter!]), "this object")} as “{e.name}”.</p>)}
+      {cuts.map((e, i) => <p key={i} className="small">Remove the link between {obj?.title} and {chosen(e)}. It stays removed when a file states it again.</p>)}
+      {deletes && <p className="small"><b>Deletes {p.runs ? "each of them" : obj?.title ?? "it"}</b>, with the links. Loading a file does not bring it back, but an undo does.</p>}
+      {links.map((e, i) => <p key={i} className="small">Link {obj?.title ?? "it"} to {chosen(e)} as “{e.name}”.</p>)}
       {canEdit && r.status === "open" && (
         <div className="row">
           <button className="btn primary" disabled={busy} onClick={() => decide("approve", advice ? "Marked as accepted" : "Approved and applied. You can undo it from the object's history.")}><Check size={14} /> {advice ? "Accept suggestion" : "Approve and apply"}</button>
@@ -237,17 +252,22 @@ const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more
 const propName = (s: string, known: string[]) => (known.includes(s) || /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(s) ? s : slug(s));
 const slug = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 50);
 type Home = "object" | "new" | "key";  // on the object, on the record it creates, or as the number of that record
-interface InputRow { target: string; type: ParamType; required: boolean; choices: string; on: Home }
+interface InputRow { target: string; type: ParamType | "unlink" | "record"; link?: string; of?: string; required: boolean; choices: string; on: Home }
 interface FixedRow { on: Home; property: string; source: string; value: string }
 interface LinkedRow { link: string; then: string; property: string; source: string; value: string; when: string; op: string; than: string }
-/** A value that a saved query works out. `from` says for each input of the query where it comes from, and `fixed` holds typed values. */
-interface LookRow { id: string; label: string; query: string; type: "number" | "text" | "date"; from: Record<string, string>; fixed: Record<string, string> }
+/** Who is told once the action is applied: a role, or `member` for one person. */
+interface NoteRow { to: "submitted_by" | "editors" | "owners" | "member"; member: string; message: string }
+const TELLS = { submitted_by: "Who asked for it", editors: "Owners and editors", owners: "Owners", member: "One member" } as const;
+/** A value that a saved query works out, or with `query` "chosen:input" the `property` of the record chosen there. `from` says for each input of the query where it comes from, and `fixed` holds typed values. */
+interface LookRow { id: string; label: string; query: string; property: string; type: "number" | "text" | "date"; from: Record<string, string>; fixed: Record<string, string> }
 interface CheckRow { subject: string; op: string; value: string; message: string }
 
 function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onDone: () => void; onClose: () => void }) {
   const [title, setTitle] = useState("");
   const [typeId, setTypeId] = useState(types[0]?.id ?? "");
   const [inputs, setInputs] = useState<InputRow[]>([{ target: "", type: "text", required: true, choices: "", on: "object" }]);
+  const [alone, setAlone] = useState(false);  // starts from nothing: it creates one of the chosen type
+  const [deletes, setDeletes] = useState(false);
   const [made, setMade] = useState("");  // the type of record to create: an id, "new", or none
   const [newType, setNewType] = useState("");
   const [madeLink, setMadeLink] = useState("");
@@ -255,6 +275,8 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const [checks, setChecks] = useState<CheckRow[]>([]);
   const [linked, setLinked] = useState<LinkedRow[]>([]);
   const [looks, setLooks] = useState<LookRow[]>([]);
+  const [notes, setNotes] = useState<NoteRow[]>([]);
+  const members = useApi<{ items: { id: string; email: string; name: string }[] }>(`/workspaces/${ws}/members`, [ws]);
   const queries = useApi<{ items: SavedQuery[] }>(`/workspaces/${ws}/sql/saved`, [ws]);
   const usable = (queries.data?.items ?? []).filter((q) => !q.problem);
   const [approval, setApproval] = useState(true);
@@ -285,7 +307,11 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     // Rows meant for a record that is no longer created go back to the object.
     if (!id) { setInputs(inputs.map((r) => ({ ...r, on: "object" }))); setFixed(fixed.map((r) => ({ ...r, on: "object" }))); }
   };
-  const home = (on: Home, set: (h: Home) => void, withKey: boolean) => !made ? null : (
+  const home = (on: Home, set: (h: Home) => void, withKey: boolean) => alone ? !withKey ? null : (
+    <select className="input" style={{ width: 190 }} aria-label="Where it is saved" value={on === "key" ? "key" : "object"} onChange={(e) => set(e.target.value as Home)}>
+      <option value="object">As this property</option><option value="key">As its number or key</option>
+    </select>
+  ) : !made ? null : (
     <select className="input" style={{ width: 190 }} aria-label="Where it is saved" value={on} onChange={(e) => set(e.target.value as Home)}>
       <option value="object">On the {type?.name ?? "object"}</option><option value="new">On the {madeName}</option>
       {withKey && <option value="key">As the {madeName}'s number</option>}
@@ -298,9 +324,13 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     setLooks(looks.filter((k) => k.id !== id)); setChecks(checks.filter((c) => c.subject !== `look:${id}`));
     setFixed(fixed.filter((f) => f.source !== `look:${id}`)); setLinked(linked.filter((l) => l.source !== `look:${id}`));
   };
-  const looksReady = looks.every((k) => slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
+  // The inputs that hold a record of a known type, whose properties can then be read.
+  const ofType = (r: InputRow) => r.type === "unlink" ? ways.find((w) => w.value === (r.link || ways[0]?.value))?.other.id : r.type === "object" || r.type === "record" ? r.of : undefined;
+  const holders = inputs.filter((r) => slug(r.target) && ofType(r));
+  const held = (query: string) => types.find((t) => t.id === ofType(holders.find((r) => query === `chosen:${slug(r.target)}`) ?? { type: "text" } as InputRow));
+  const looksReady = looks.every((k) => slug(k.label) && k.query.startsWith("chosen:") ? !!held(k.query)?.properties.some((p) => p.name === k.property) : slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
   const lookOptions = looks.filter((k) => k.label.trim()).map((k) => <option key={k.id} value={`look:${k.id}`}>{k.label.trim()}</option>);
-  const lookBody = (k: LookRow) => ({ name: slug(k.label), label: k.label.trim(), query: k.query, type: k.type,
+  const lookBody = (k: LookRow) => k.query.startsWith("chosen:") ? { name: slug(k.label), label: k.label.trim(), chosen: k.query.slice(7), property: k.property, type: k.type } : ({ name: slug(k.label), label: k.label.trim(), query: k.query, type: k.type,
     inputs: (usable.find((q) => q.id === k.query)?.inputs ?? []).filter((i) => k.from[i.name]).map((i) => {
       const from = k.from[i.name], v = k.fixed[i.name];
       return { name: i.name, ...(from === "value" ? { value: i.type === "number" ? Number(v) : i.type === "yesno" ? v === "yes" : v }
@@ -311,37 +341,49 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     const from = (r: FixedRow) => (r.source === "value" ? { value: r.value } : r.source.startsWith("look:") ? { lookup: lookName(r.source.slice(5)) } : { special: r.source });
     const theirs = (makes?.properties ?? []).map((p) => p.name);
     const [linkId, direction] = madeLink.split(":");
+    const linksIt = (r: InputRow) => r.type === "object" || r.type === "unlink" || r.type === "record";
+    const key = given.filter((r) => r.on === "key" && !linksIt(r)).map((r) => slug(r.target))[0] ?? null;
     const body = {
-      name: slug(title), title, object_type_id: typeId, requires_approval: approval, required_role: ownerOnly ? "owner" : "editor",
-      parameters: given.map((r) => ({ name: slug(r.target), label: r.target, type: r.type, required: r.required, choices: r.type === "choice" ? r.choices.split(",").map((c) => c.trim()).filter(Boolean) : [] })),
+      name: slug(title), title, object_type_id: typeId, ...(alone ? { starts_from: "nothing" } : {}), requires_approval: approval, required_role: ownerOnly ? "owner" : "editor",
+      parameters: given.map((r) => ({ name: slug(r.target), label: r.target, type: r.type === "unlink" || r.type === "record" ? "object" : r.type, required: r.required, ...(ofType(r) ? { object_type_id: ofType(r) } : {}), choices: r.type === "choice" ? r.choices.split(",").map((c) => c.trim()).filter(Boolean) : [] })),
       ...(looks.length ? { lookups: looks.map(lookBody) } : {}),
+      ...(notes.length ? { notify: notes.map((n) => ({ ...(n.to === "member" ? { members: [n.member] } : { to: n.to }), message: n.message.trim() })) } : {}),
       edits: [
-        ...given.filter((r) => r.on === "object" || r.type === "object").map((r) => r.type === "object" ? { op: "add_link", name: r.target, parameter: slug(r.target) } : { op: "set_property", property: propName(r.target.trim(), props), parameter: slug(r.target) }),
-        ...fixed.filter((r) => r.property && r.on === "object").map((r) => ({ op: "set_property", property: propName(r.property.trim(), props), ...from(r) })),
+        ...(alone ? [{ op: "create_object", object_type_id: typeId, key, values: [
+          ...given.filter((r) => r.on !== "key" && !linksIt(r)).map((r) => ({ property: propName(r.target.trim(), props), parameter: slug(r.target) })),
+          ...fixed.filter((r) => r.property).map((r) => ({ property: propName(r.property.trim(), props), ...from(r) }))] }] : []),
+        ...given.filter((r) => r.type === "object" || r.type === "unlink" || (r.on === "object" && !alone)).map((r) => r.type === "object" ? { op: "add_link", name: r.target, parameter: slug(r.target) }
+          : r.type === "unlink" ? { op: "remove_link", link_type_id: (r.link || ways[0]?.value || "").split(":")[0], direction: (r.link || ways[0]?.value || "").split(":")[1], parameter: slug(r.target) } : { op: "set_property", property: propName(r.target.trim(), props), parameter: slug(r.target) }),
+        ...fixed.filter((r) => r.property && r.on === "object" && !alone).map((r) => ({ op: "set_property", property: propName(r.property.trim(), props), ...from(r) })),
         ...(made && type ? [{ op: "create_object", ...(makes ? { object_type_id: makes.id } : { new_type: newType.trim() }), ...(madeLink ? { link_type_id: linkId, direction } : {}),
-          key: given.filter((r) => r.on === "key" && r.type !== "object").map((r) => slug(r.target))[0] ?? null,
-          values: [...given.filter((r) => r.on === "new" && r.type !== "object").map((r) => ({ property: propName(r.target.trim(), theirs), parameter: slug(r.target) })),
+          key, values: [...given.filter((r) => r.on === "new" && !linksIt(r)).map((r) => ({ property: propName(r.target.trim(), theirs), parameter: slug(r.target) })),
             ...fixed.filter((r) => r.property && r.on === "new").map((r) => ({ property: propName(r.property.trim(), theirs), ...from(r) }))] }] : []),
         ...linked.filter((r) => r.link && r.property).map((r) => ({ op: "set_linked", link_type_id: r.link.split(":")[0], direction: r.link.split(":")[1], property: r.property,
           ...(r.then ? { then: { link_type_id: r.then.split(":")[0], direction: r.then.split(":")[1] } } : {}),
           ...(r.source === "value" ? { value: r.value } : r.source.startsWith("input:") ? { parameter: r.source.slice(6) } : r.source.startsWith("look:") ? { lookup: lookName(r.source.slice(5)) } : { special: r.source }),
           ...(r.when ? { only_if: { property: r.when, op: r.op, ...(r.op.startsWith("is_") ? {} : { value: r.than }) } } : {}) })),
+        ...(deletes ? [{ op: "delete_object" }] : []),
       ],
-      checks: checks.filter((r) => r.subject).map((r) => ({ ...(r.subject.startsWith("look:") ? { lookup: lookName(r.subject.slice(5)) } : { property: r.subject }), op: r.op, ...(r.op.startsWith("is_") ? {} : { value: r.value }), message: r.message || `${human(r.subject.startsWith("look:") ? looks.find((k) => k.id === r.subject.slice(5))?.label ?? "" : r.subject)} ${OPS.find((o) => o[0] === r.op)?.[1]} ${r.op.startsWith("is_") ? "" : r.value}`.trim() + " is required" })),
+      checks: checks.filter((r) => r.subject).map((r) => ({ ...(r.subject.startsWith("look:") ? { lookup: lookName(r.subject.slice(5)) } : r.subject.startsWith("input:") ? { parameter: r.subject.slice(6) } : { property: r.subject }), op: r.op, ...(r.op.startsWith("is_") ? {} : { value: r.value }), message: r.message || `${human(r.subject.startsWith("look:") ? looks.find((k) => k.id === r.subject.slice(5))?.label ?? "" : r.subject.replace("input:", ""))} ${OPS.find((o) => o[0] === r.op)?.[1]} ${r.op.startsWith("is_") ? "" : r.value}`.trim() + " is required" })),
     };
     run(() => put(`/workspaces/${ws}/action-types`, body), "Action saved").then((r) => { if (r) { onDone(); onClose(); } });
   };
   return (
-    <Modal title="New action" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || slug(title).length < 2 || !typeId || (made === "new" && newType.trim().length < 3) || !looksReady} onClick={save}>Save action</button></>}>
+    <Modal title="New action" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || slug(title).length < 2 || !typeId || (made === "new" && newType.trim().length < 3) || !looksReady || notes.some((n) => n.message.trim().length < 3 || (n.to === "member" && !n.member)) || inputs.some((r) => r.type === "record" && !r.of)} onClick={save}>Save action</button></>}>
       <Field label="What does it do?"><input className="input" placeholder="Raise the credit limit" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
-      <Field label="Which objects does it change?"><select className="input" value={typeId} onChange={(e) => { setTypeId(e.target.value); setChecks([]); setLinked([]); setLooks([]); setFixed(fixed.filter((f) => !f.source.startsWith("look:"))); chooseMade(""); }}>
+      <Field label="What does it start from?"><select className="input" value={alone ? "nothing" : "object"} onChange={(e) => {
+        const on = e.target.value === "nothing"; setAlone(on); setDeletes(false); setChecks([]); setLinked([]); setLooks([]); chooseMade("");
+        setFixed(fixed.filter((f) => !f.source.startsWith("look:")).map((r) => ({ ...r, on: "object" }))); setInputs(inputs.filter((r) => !on || r.type !== "unlink").map((r) => ({ ...r, on: "object" })));
+      }}><option value="object">A record that is there</option><option value="nothing">Nothing: it creates a new record</option></select></Field>
+      <Field label={alone ? "Which type of record does it create?" : "Which objects does it change?"}><select className="input" value={typeId} onChange={(e) => { setTypeId(e.target.value); setChecks([]); setLinked([]); setLooks([]); setFixed(fixed.filter((f) => !f.source.startsWith("look:"))); chooseMade(""); }}>
         {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         {interfaces.length > 0 && <optgroup label="Several types at once">{interfaces.map((i) => <option key={i.id} value={i.id} disabled={!!i.problem}>{i.name}</option>)}</optgroup>}
       </select></Field>
-      {shape && <p className="small muted">Works on {shape.implementations.map((x) => types.find((t) => t.id === x.object_type_id)?.name).filter(Boolean).join(", ")}. Use the shared names: {props.join(", ")}. Each type's own property is changed.</p>}
+      {shape && <p className="small muted">Works on {shape.implementations.map((x) => types.find((t) => t.id === x.object_type_id)?.name).filter(Boolean).join(", ")}. Use the shared names: {props.join(", ")}. {alone ? "The person chooses the type." : "Each type's own property is changed."}</p>}
       <datalist id="action-props">{props.map((p) => <option key={p} value={p} />)}</datalist>
       <datalist id="new-props">{makes?.properties.filter((p) => p.name !== makes.key_property).map((p) => <option key={p.name} value={p.name} />)}</datalist>
-      {type && <div className="field stack tight"><span>Create a record too?</span>
+      {!alone && <label className="check"><input type="checkbox" checked={deletes} onChange={(e) => { setDeletes(e.target.checked); if (e.target.checked) { chooseMade(""); setInputs(inputs.filter((r) => r.type !== "object" && r.type !== "unlink").map((r) => ({ ...r, on: "object" }))); } }} /> Delete the record at the end. Its history stays, and it can be undone</label>}
+      {type && !alone && !deletes && <div className="field stack tight"><span>Create a record too?</span>
         <div className="row wrap">
           <select className="input" style={{ width: 230 }} aria-label="Record to create" value={made} onChange={(e) => chooseMade(e.target.value)}>
             <option value="">No</option><option value="new">Yes, a new kind of record…</option>
@@ -355,26 +397,31 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       <div className="field stack tight"><span>Values the person fills in</span>
         {inputs.map((r, i) => (
           <div key={i} className="row wrap">
-            <input className="input" style={{ width: 170 }} list={r.on === "new" ? "new-props" : "action-props"} placeholder={r.type === "object" ? "Link name" : r.on === "key" ? "Number" : "Property"} aria-label="Property to fill in" value={r.target} onChange={(e) => patchRow(inputs, setInputs, i, { target: e.target.value })} />
-            <select className="input" style={{ width: 120 }} aria-label="Kind of value" value={r.type} onChange={(e) => patchRow(inputs, setInputs, i, { type: e.target.value as ParamType, on: r.on === "key" ? "new" : r.on })}>
-              <option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="boolean">Yes or no</option><option value="choice">Choice</option><option value="object">Linked object</option>
+            <input className="input" style={{ width: 170 }} list={r.on === "new" ? "new-props" : "action-props"} placeholder={r.type === "object" ? "Link name" : r.type === "unlink" || r.type === "record" ? "Name of this input" : r.on === "key" ? "Number" : "Property"} aria-label="Property to fill in" value={r.target} onChange={(e) => patchRow(inputs, setInputs, i, { target: e.target.value })} />
+            <select className="input" style={{ width: 145 }} aria-label="Kind of value" value={r.type} onChange={(e) => patchRow(inputs, setInputs, i, { type: e.target.value as InputRow["type"], on: r.on === "key" ? "new" : r.on })}>
+              <option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="boolean">Yes or no</option><option value="choice">Choice</option>{!deletes && <option value="object">Link to add</option>}<option value="record">Record to read</option>{!deletes && !alone && ways.length > 0 && <option value="unlink">Link to remove</option>}
             </select>
+            {r.type === "unlink" && <select className="input" style={{ width: 230 }} aria-label="Which link to remove" value={r.link || ways[0]?.value} onChange={(e) => patchRow(inputs, setInputs, i, { link: e.target.value })}>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>}
+            {(r.type === "object" || r.type === "record") && <select className="input" style={{ width: 170 }} aria-label="Which type of record" value={r.of ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { of: e.target.value })}><option value="">{r.type === "object" ? "Any type" : "Which type…"}</option>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>}
             {r.type === "choice" && <input className="input" style={{ width: 180 }} placeholder="Low, Medium, High" aria-label="Choices, separated by commas" value={r.choices} onChange={(e) => patchRow(inputs, setInputs, i, { choices: e.target.value })} />}
-            {r.type !== "object" && home(r.on, (on) => patchRow(inputs, setInputs, i, { on }), r.type === "text" || r.type === "number")}
+            {!["object", "unlink", "record"].includes(r.type) && home(r.on, (on) => patchRow(inputs, setInputs, i, { on }), r.type === "text" || r.type === "number")}
             <label className="check"><input type="checkbox" checked={r.required} onChange={(e) => patchRow(inputs, setInputs, i, { required: e.target.checked })} /> Required</label>
             {remove(inputs, setInputs, i)}
           </div>
         ))}
         <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setInputs([...inputs, { target: "", type: "text", required: true, choices: "", on: made ? "new" : "object" }])}><Plus size={13} /> Add a value</button>
       </div>
-      {(usable.length > 0 || looks.length > 0) && <div className="field stack tight" data-testid="lookups"><span>Values worked out by a saved query</span>
+      {((!alone && usable.length > 0) || holders.length > 0 || looks.length > 0) && <div className="field stack tight" data-testid="lookups"><span>Values looked up</span>
         {looks.map((k, i) => {
-          const q = usable.find((x) => x.id === k.query); const set = (change: Partial<LookRow>) => patchRow(looks, setLooks, i, change);
+          const q = usable.find((x) => x.id === k.query), of = held(k.query); const set = (change: Partial<LookRow>) => patchRow(looks, setLooks, i, change);
           return (
             <div key={k.id} className="stack tight">
               <div className="row wrap">
                 <input className="input" style={{ width: 170 }} placeholder="Owes in total" maxLength={50} aria-label="What it is called" value={k.label} onChange={(e) => set({ label: e.target.value })} />
-                <select className="input" style={{ width: 220 }} aria-label="Which saved query" value={k.query} onChange={(e) => set({ query: e.target.value, from: {}, fixed: {} })}><option value="">Saved query…</option>{usable.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
+                <select className="input" style={{ width: 220 }} aria-label="Where it is looked up" value={k.query} onChange={(e) => set({ query: e.target.value, property: "", from: {}, fixed: {} })}><option value="">Look it up in…</option>
+                  {holders.length > 0 && <optgroup label="A chosen record">{holders.map((r) => <option key={r.target} value={`chosen:${slug(r.target)}`}>The {r.target} chosen</option>)}</optgroup>}
+                  {!alone && usable.length > 0 && <optgroup label="A saved query">{usable.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</optgroup>}</select>
+                {of && <select className="input" style={{ width: 170 }} aria-label="Property to read" value={k.property} onChange={(e) => set({ property: e.target.value })}><option value="">Its property…</option>{of.properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>}
                 <select className="input" style={{ width: 120 }} aria-label="Kind of answer" value={k.type} onChange={(e) => set({ type: e.target.value as LookRow["type"] })}><option value="number">Number</option><option value="text">Text</option><option value="date">Date</option></select>
                 <button type="button" className="btn sm ghost icon" aria-label="Remove this row" onClick={() => dropLook(k.id)}><Trash2 size={13} /></button>
               </div>
@@ -395,8 +442,8 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
             </div>
           );
         })}
-        {looks.length > 0 && <span className="small muted">Use it below, as an automatic value or in a check. The query has to give one value.</span>}
-        {looks.length < 3 && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setLooks([...looks, { id: crypto.randomUUID(), label: "", query: "", type: "number", from: {}, fixed: {} }])}><Plus size={13} /> Work out a value</button>}
+        {looks.length > 0 && <span className="small muted">Use it below, as an automatic value or in a check. A saved query has to give one value.</span>}
+        {looks.length < 3 && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setLooks([...looks, { id: crypto.randomUUID(), label: "", query: "", property: "", type: "number", from: {}, fixed: {} }])}><Plus size={13} /> Look up a value</button>}
       </div>}
       <div className="field stack tight"><span>Values set automatically</span>
         {fixed.map((r, i) => (
@@ -410,7 +457,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
         ))}
         <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setFixed([...fixed, { on: made ? "new" : "object", property: "", source: "value", value: "" }])}><Plus size={13} /> Add an automatic value</button>
       </div>
-      {ways.length > 0 && <div className="field stack tight"><span>Also change linked records</span>
+      {!alone && ways.length > 0 && <div className="field stack tight"><span>Also change linked records</span>
         {linked.map((r, i) => {
           const { near, far } = reached(r); const set = (change: Partial<LinkedRow>) => patchRow(linked, setLinked, i, change);
           return (
@@ -418,7 +465,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
               <select className="input" style={{ width: 230 }} aria-label="Which linked records" value={r.link} onChange={(e) => set({ link: e.target.value, then: "", property: "", when: "" })}><option value="">Every linked…</option>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>
               {near && !shape && <select className="input" style={{ width: 230 }} aria-label="Go one link further" value={r.then} onChange={(e) => set({ then: e.target.value, property: "", when: "" })}><option value="">Change the {near.name}</option>{waysFrom(near, types, links).map((w) => <option key={w.value} value={w.value}>Go on to its {w.label}</option>)}</select>}
               <select className="input" style={{ width: 150 }} aria-label="Property to change on them" value={r.property} onChange={(e) => set({ property: e.target.value })}><option value="">Property…</option>{far?.properties.filter((p) => p.name !== far.key_property).map((p) => <option key={p.name}>{p.name}</option>)}</select>
-              <select className="input" style={{ width: 160 }} aria-label="Where their value comes from" value={r.source} onChange={(e) => set({ source: e.target.value })}><option value="value">This value</option>{inputs.filter((x) => x.target.trim() && x.type !== "object").map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}{lookOptions}<option value="today">Date it is applied</option><option value="submitted_by">Who asked for it</option></select>
+              <select className="input" style={{ width: 160 }} aria-label="Where their value comes from" value={r.source} onChange={(e) => set({ source: e.target.value })}><option value="value">This value</option>{inputs.filter((x) => x.target.trim() && !["object", "unlink", "record"].includes(x.type)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}{lookOptions}<option value="today">Date it is applied</option><option value="submitted_by">Who asked for it</option></select>
               {r.source === "value" && <input className="input" style={{ width: 120 }} aria-label="Value for them" value={r.value} onChange={(e) => set({ value: e.target.value })} />}
               <span className="small muted">only where</span>
               <select className="input" style={{ width: 150 }} aria-label="Only where this property" value={r.when} onChange={(e) => set({ when: e.target.value })}><option value="">Always</option>{far?.properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>
@@ -433,7 +480,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       <div className="field stack tight"><span>Only allow it when</span>
         {checks.map((r, i) => (
           <div key={i} className="row wrap">
-            <select className="input" style={{ width: 150 }} aria-label="Property to check" value={r.subject} onChange={(e) => patchRow(checks, setChecks, i, { subject: e.target.value })}><option value="">Property…</option>{readable.map((p) => <option key={p}>{p}</option>)}{lookOptions}</select>
+            <select className="input" style={{ width: 150 }} aria-label="Property to check" value={r.subject} onChange={(e) => patchRow(checks, setChecks, i, { subject: e.target.value })}><option value="">{alone ? "Value…" : "Property…"}</option>{!alone && readable.map((p) => <option key={p}>{p}</option>)}{inputs.filter((x) => x.target.trim() && !["object", "unlink", "record"].includes(x.type)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}{lookOptions}</select>
             <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => patchRow(checks, setChecks, i, { op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
             {!r.op.startsWith("is_") && <input className="input" style={{ width: 110 }} aria-label="Value to compare with" value={r.value} onChange={(e) => patchRow(checks, setChecks, i, { value: e.target.value })} />}
             <input className="input" style={{ width: 220 }} placeholder="Message when it is not allowed" aria-label="Message when it is not allowed" value={r.message} onChange={(e) => patchRow(checks, setChecks, i, { message: e.target.value })} />
@@ -441,6 +488,18 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
           </div>
         ))}
         <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setChecks([...checks, { subject: "", op: "eq", value: "", message: "" }])}><Plus size={13} /> Add a check</button>
+      </div>
+      <div className="field stack tight" data-testid="notify"><span>Tell people in the app once it is applied</span>
+        {notes.map((n, i) => (
+          <div key={i} className="row wrap">
+            <select className="input" style={{ width: 170 }} aria-label="Who to tell" value={n.to} onChange={(e) => patchRow(notes, setNotes, i, { to: e.target.value as NoteRow["to"] })}>{Object.entries(TELLS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+            {n.to === "member" && <select className="input" style={{ width: 200 }} aria-label="Which member" value={n.member} onChange={(e) => patchRow(notes, setNotes, i, { member: e.target.value })}><option value="">Which member…</option>{members.data?.items.map((m) => <option key={m.id} value={m.email}>{m.name || m.email}</option>)}</select>}
+            <input className="input" style={{ width: 340 }} maxLength={500} placeholder="{by} changed {record}" aria-label="What to tell them" value={n.message} onChange={(e) => patchRow(notes, setNotes, i, { message: e.target.value })} />
+            {remove(notes, setNotes, i)}
+          </div>
+        ))}
+        {notes.length > 0 && <span className="small muted">These are filled in: {["record", "by", ...inputs.map((r) => slug(r.target)), ...looks.map((k) => slug(k.label))].filter(Boolean).map((x) => `{${x}}`).join(", ")}. No email is sent.</span>}
+        {notes.length < 5 && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setNotes([...notes, { to: "owners", member: "", message: "" }])}><Plus size={13} /> Tell someone</button>}
       </div>
       <label className="check"><input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} /> Someone must approve each request (AI agents always need approval)</label>
       <label className="check"><input type="checkbox" checked={ownerOnly} onChange={(e) => setOwnerOnly(e.target.checked)} /> Only owners can use it</label>
@@ -451,6 +510,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
 export function ActionTypesPanel({ ws, types, links, interfaces, onChanged }: { ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onChanged: () => void }) {
   const state = useApi<{ role: string; items: ActionType[] }>(`/workspaces/${ws}/action-types`, [ws]);
   const [defining, setDefining] = useState(false);
+  const [running, setRunning] = useState<ActionType | null>(null);
   const { run, busy } = useAction();
   const owner = state.data?.role === "owner";
   const done = () => { state.reload(); onChanged(); };
@@ -467,19 +527,23 @@ export function ActionTypesPanel({ ws, types, links, interfaces, onChanged }: { 
                 <td><TypeChip name={a.object_type} />
                   {a.object_type_id !== a.applies_to[0] && a.applies_to.length > 0 && <div className="xs muted">{a.applies_to_names.join(", ")}</div>}
                   {a.also_changes.map((x, i) => <div key={i} className="xs muted">and {human(x.property).toLowerCase()} of each {x.type} linked to {x.then ? `its ${x.then.type}` : "it"}</div>)}
-                  {a.creates.map((x, i) => <div key={i} className="xs muted">and creates a linked {x.type}</div>)}
+                  {a.creates.map((x, i) => <div key={i} className="xs muted">{a.starts_from === "nothing" ? "creates a new one" : `and creates a linked ${x.type}`}</div>)}
+                  {a.unlinks.map((x, i) => <div key={i} className="xs muted">and removes its link “{x.link}” to a chosen {x.type ?? "record"}</div>)}
+                  {a.deletes && <div className="xs muted">and deletes it</div>}
                   {a.left_out.map((x) => <div key={x} className="xs muted">Not used where: {x}</div>)}
                   {a.problem && <div className="xs" style={{ color: "var(--warn)" }}>{a.problem}</div>}</td>
-                <td className="small">{a.parameters.map((p) => p.label || human(p.name)).join(", ") || "–"}{!!a.lookups?.length && <div className="xs muted">works out {a.lookups.map((k) => k.label || human(k.name)).join(", ")}</div>}</td>
+                <td className="small">{a.parameters.map((p) => p.label || human(p.name)).join(", ") || "–"}{!!a.lookups?.length && <div className="xs muted">looks up {a.lookups.map((k) => k.label || human(k.name)).join(", ")}</div>}</td>
                 <td className="small">{a.checks.map((c) => c.message).join("; ") || "–"}</td>
-                <td>{a.requires_approval ? <Badge tone="info">needs approval</Badge> : <Badge>people run it directly</Badge>}</td>
+                <td>{a.requires_approval ? <Badge tone="info">needs approval</Badge> : <Badge>people run it directly</Badge>}{!!a.notify?.length && <div className="xs muted">then tells {a.notify.flatMap((n) => [...(n.to ? [TELLS[n.to].toLowerCase()] : []), ...(n.members ?? [])]).join(", ")}</div>}</td>
                 <td className="num">{a.version}</td>
-                <td>{owner && <button className="btn sm" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/action-types/${a.id}`), "Action retired. Its history stays.").then((r) => { if (r) done(); })}>Retire</button>}</td>
+                <td className="nowrap">{a.starts_from === "nothing" && !a.problem && (owner || (state.data?.role === "editor" && a.required_role === "editor")) && <button className="btn sm primary" style={{ marginRight: 6 }} onClick={() => setRunning(a)}>Run</button>}
+                  {owner && <button className="btn sm" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/action-types/${a.id}`), "Action retired. Its history stays.").then((r) => { if (r) done(); })}>Retire</button>}</td>
               </tr>
             ))}</tbody>
           </table></div>
         )}
       </Async>
+      {running && <RunAction ws={ws} action={running} onDone={done} onClose={() => setRunning(null)} />}
       {defining && <DefineAction ws={ws} types={types} links={links} interfaces={interfaces} onDone={done} onClose={() => setDefining(false)} />}
     </div>
   );

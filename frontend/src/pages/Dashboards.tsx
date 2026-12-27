@@ -273,7 +273,7 @@ export function Dashboards() {
     queries: (queries.data?.items ?? []).filter((s) => !s.problem),
     measures: measures.data?.items ?? [],
     types: [...(onto.data?.object_types ?? []).filter((t) => t.status !== "rejected").map((t) => ({ id: t.id, name: t.name, count: t.object_count, shared: false, properties: [...t.properties, ...t.formulas.filter((f) => !f.problem)], formulas: t.formulas.filter((f) => !f.problem).map((f) => f.name), leads: leadsOf(onto.data?.object_types ?? [], onto.data?.link_types ?? [], t.id) })), ...(onto.data?.interfaces ?? []).filter((i) => !i.problem).map((i) => ({ id: i.id, name: i.name, count: 0, shared: true, properties: i.properties, formulas: [], leads: [] }))],
-    actions: (actions.data?.items ?? []).filter((a) => !a.problem && (a.required_role === "editor" || actions.data?.role === "owner")),
+    actions: (actions.data?.items ?? []).filter((a) => !a.problem && a.starts_from === "object" && (a.required_role === "editor" || actions.data?.role === "owner")),
   };
   const go = (o: Only[], on = day, to = page, who = of) => setQ({ ...(o.length ? { only: JSON.stringify(o) } : {}), ...(on ? { on } : {}), ...(to ? { page: String(to) } : {}), ...(Object.keys(who).length ? { of: JSON.stringify(who) } : {}) });
   const forget = (type: string) => go(only, day, page, Object.fromEntries(Object.entries(of).filter(([k]) => k !== type)));

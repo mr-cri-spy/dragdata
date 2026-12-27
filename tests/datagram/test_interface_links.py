@@ -9,7 +9,7 @@ from rdflib import OWL, RDF, RDFS
 
 from dragdata.datagram import db as T
 from dragdata.datagram import impact
-from dragdata.datagram.semantic_export import ontology_rdf, workspace_ns
+from dragdata.datagram.semantic_export import DG, ontology_rdf, workspace_ns
 
 from .test_actions import Client, _mcp
 from .test_interfaces import CUSTOMERS, SUPPLIERS
@@ -148,7 +148,7 @@ def test_a_shared_link_can_be_left_out_by_a_type_when_not_required(w):
     assert set(party["links"]["documents"]) == {"Customer"} and party["link_rules"] == {"documents": "not every type has it"}
     with w.dg.rt.engine.connect() as conn:
         assert len(list(ontology_rdf(conn, w.ws).subjects(RDFS.subPropertyOf, workspace_ns(w.ws)["interface.Party.documents.link"]))) == 1
-    assert "does not say which link" in _rule(w, 422, own=only)["detail"]
+    assert "does not say which link" in _rule(w, 422, own=only, required=True)["detail"]
     assert "No object type has the link 'documents'" in _rule(w, 422, own={}, required=False)["detail"]
 
 
@@ -166,7 +166,8 @@ def test_a_shared_link_can_say_where_it_leads(w):
     with w.dg.rt.engine.connect() as conn:
         g, ns = ontology_rdf(conn, w.ws), workspace_ns(w.ws)
     assert (ns["interface.Party.documents.link"], RDFS.range, ns["interface.Document"]) in g
-    _rule(w)
+    assert "does not mention them" in _rule(w, 409)["detail"]  # a page from before the rules cannot erase them
+    _rule(w, to=None)
     w.call("DELETE", "ontology/interfaces/Document")
 
 
@@ -179,9 +180,32 @@ def test_a_shared_link_can_say_at_most_one(w):
     assert _shape(w)["links"] == [{"name": "documents", "one": True}]
     assert "Party says that each object has only one" in _limit(w, "Supplier", False, 409)["detail"]
     with w.dg.rt.engine.connect() as conn:
-        assert (workspace_ns(w.ws)["interface.Party.documents.link"], RDF.type, OWL.FunctionalProperty) in ontology_rdf(conn, w.ws)
-    _rule(w)
+        g, link = ontology_rdf(conn, w.ws), workspace_ns(w.ws)["interface.Party.documents.link"]
+    # A reasoner would take two links as proof that both records are one, so this is a note and not an axiom.
+    assert (link, RDF.type, OWL.FunctionalProperty) not in g
+    assert g.value(link, DG.atMostOne).toPython() is True and g.value(link, DG.everyTypeHasIt).toPython() is True
+    with w.dg.rt.engine.begin() as conn:  # another problem does not let the limit go
+        i = T.interfaces
+        d = conn.execute(sa.select(i.c.definition).where(i.c.id == w.party)).scalar_one()
+        conn.execute(i.update().where(i.c.id == w.party).values(definition={**d, "implementations": [
+            {**x, "properties": {**x["properties"], "phone": "gone"}} for x in d["implementations"]]}))
+    assert "has no property gone" in _shape(w)["problem"]
+    assert "Party says that each object has only one" in _limit(w, "Supplier", False, 409)["detail"]
+    _rule(w, one=False)
     _limit(w, "Supplier", False)
+
+
+def test_an_optional_link_that_no_type_has_counts_as_none(w):
+    """Partner covers suppliers only, and gets the link from Buyer, which covers customers only."""
+    buyer = w.call("PUT", "ontology/interfaces", {
+        "name": "Buyer", "properties": [{"name": "name"}], "links": [{"name": "orders", "required": False}],
+        "implementations": [{"object_type_id": w.types["Customer"], "properties": {"name": w.maps[w.types["Customer"]]["name"]},
+                             "links": {"orders": w.links["Customer"]}}]})["id"]
+    s = w.types["Supplier"]
+    child = w.call("PUT", "ontology/interfaces", {"name": "Partner", "properties": [], "extends": [buyer],
+                                                  "implementations": [{"object_type_id": s, "properties": {"name": w.maps[s]["name"]}}]})["id"]
+    _metric(w, name="quiet", object_type_id=child, conditions=[{"link_type_id": "orders", "op": "eq", "value": 0}])
+    assert w.ids["S1"] in {o["id"] for o in w.get("measures/quiet")["result"]["objects"]}
 
 
 def test_an_interface_that_extends_two_keeps_the_stricter_rule(w):

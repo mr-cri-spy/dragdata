@@ -10,9 +10,11 @@ checks and history.
 |---|---|
 | Object type | The kind of object the action changes, or an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party` to cover several |
 | Parameters | The inputs: text, number, date, yes/no, choice, or another object |
-| Lookups | Up to three values that a [saved query](#values-that-a-saved-query-works-out) works out when the action runs |
+| Lookups | Up to three values found when the action runs: what a [saved query](#values-that-a-saved-query-works-out) works out, or a property of a [chosen record](#values-from-a-chosen-record) |
 | Checks | Conditions on a property, an input or a lookup, each with the message to show when it fails |
-| Edits | Set a property (from an input, a lookup, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, or [create a record](#creating-a-record) |
+| Edits | Set a property (from an input, a lookup, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, [create a record](#creating-a-record), or [remove a link or delete the record](#removing-a-link-or-deleting-a-record) |
+| Starts from | A record that is there, or [nothing](#creating-a-record-on-its-own) when the action creates one on its own |
+| Notes | Who is [told in the app](#telling-people) once it is applied, and what |
 | Role | Who may run and approve it: editors, or owners only |
 | Approval | Whether a person's request waits for someone else. A request from an agent or from a [rule](DATAGRAM_AUTOMATIONS.md) always waits |
 
@@ -38,7 +40,7 @@ late. An owner can let a [saved SQL query](DATAGRAM_SQL.md#inputs-and-saved-quer
 then refuse the action, and an edit can write the value. This is what a function behind an action does in Foundry, with SQL
 for the function.
 
-On the Ontology page, under **Actions**, choose **Work out a value** in a new action. Pick the query and say what fills in
+On the Ontology page, under **Actions**, choose **Look up a value** in a new action. Pick the query and say what fills in
 each of its inputs: the object's own `_id`, one of its properties, something the person fills in, today's date or a fixed
 value. The query has to give one value.
 
@@ -53,6 +55,46 @@ value. The query has to give one value.
 - An empty answer counts as blank: a check on it fails, except "is empty" and "is not", and nothing is written.
 - It has two seconds to read the objects and two for the query. Such an action runs on one object at a time, and a rule
   cannot ask for it yet.
+
+## Values from a chosen record
+
+A new order often takes its price from the product that the person picks. A lookup can read one property of a chosen record:
+
+```json
+"parameters": [{"name": "product", "type": "object", "object_type_id": "ot_product"}],
+"lookups": [{"name": "price", "chosen": "product", "property": "price", "type": "number"}]
+```
+
+- The input must be for one type, or one interface, so that the property is known.
+- It works like a value from a saved query: shown first, read again when the action runs and on approval, and refused if a
+  value to be written changed in between. It can also be used in a check.
+- Unlike a saved query, it also works in an action that [starts from nothing](#creating-a-record-on-its-own).
+- If the property is hidden from the person, so is the action.
+- On the Ontology page, add an input of the kind **Record to read**, or say which type a link goes to. Then choose
+  **Look up a value**.
+
+## Telling people
+
+The bell at the top of every page lists what the app tells you:
+
+- **To approve**: someone asks for a change that you may approve. One note stands for all waiting requests of an action,
+  says how many there are, and goes away once none waits.
+- **Approved** or **Rejected**: what became of your own request.
+- **A note from an action**, which its owner defines:
+
+  ```json
+  "notify": [{"to": "owners", "message": "{by} raised the limit of {record} to {limit}"},
+             {"members": ["asha@example.com"], "message": "{record} has a new limit"}]
+  ```
+
+  `to` is `submitted_by`, `owners` or `editors` (owners too). `members` names people by email address, and they must be
+  members of the workspace. A message can name the inputs and lookups of the action, `{record}` and `{by}`. An action holds up to five.
+
+A note is saved with the change, so there is never one without the other. It is written once the action is applied, not when
+it is asked for. Whoever makes a change is not told about it as an owner or editor. One action on many objects gives one note.
+
+Someone who may not see the change does not see its note either, and that is asked each time they look. Limited members get
+none. Notes are in the app only: **no email or phone message is sent**, and a note cannot go to whoever a property names.
 
 ## Changing linked records
 
@@ -117,13 +159,56 @@ an invoice typed in by hand:
 - Undo hides the record and its link. It is refused once anything else has changed the record, linked
   to it or merged it. After an undo, the same number can be used again.
 - Requests from an agent or a rule wait for a person, who sees the new record before it exists.
-- An action on an interface cannot do this. Nor can it create the CashFlow, tax and document types,
-  which DataGram fills in itself.
+- An action on an interface cannot create a linked record. It can create one [on its own](#creating-a-record-on-its-own).
+- No action can create the CashFlow, tax and document types, which DataGram fills in itself.
 - A person who cannot see one of the properties it fills in cannot run it or see its history.
 
-Before going back to a version of DataGram without linked edits or created records, undo or keep a copy of the runs that
-used them and retire those actions. An older version can neither run them nor check who may see their
-linked values.
+## Creating a record on its own
+
+"Add a customer" has no record to start from. Such an action has `"starts_from": "nothing"`, creates one record of its
+own type, and is run from the Ontology page, the API or MCP without an `object_id`:
+
+```json
+{"name": "add_customer", "title": "Add a customer", "object_type_id": "ot_customer", "starts_from": "nothing",
+ "parameters": [{"name": "number", "type": "text"}, {"name": "name", "type": "text"}],
+ "edits": [{"op": "create_object", "object_type_id": "ot_customer", "key": "number",
+            "values": [{"property": "name", "parameter": "name"}]}]}
+```
+
+- It can also link the new record to records the person chooses, with `add_link`.
+- Its checks can only be about what the person fills in. It cannot use a saved query, because there is no record to ask about,
+  but it can read a property of a [chosen record](#values-from-a-chosen-record).
+- On an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party`, the person also chooses the type, in
+  an input called `_type`. The shared names are saved under each type's own property.
+- A rule cannot ask for one, because a rule always finds a record first.
+- Numbers, approval, conflicts and undo work as in [Creating a record](#creating-a-record).
+
+## Removing a link or deleting a record
+
+An editor can do both by hand on a record's page: the cross on the **Links** tab, and **Delete**. An owner can also make
+them part of an action:
+
+```json
+{"op": "remove_link", "link_type_id": "lt_...", "parameter": "invoice"}
+{"op": "delete_object"}
+```
+
+- **A file does not undo a person's decision.** A removed link stays removed when a file states it again, and a deleted
+  record stays deleted when a file with its number is loaded.
+- A deleted record disappears from lists, search, metrics, questions, exports and the graph, with its links. Its page
+  still opens by its address, and shows its history. "As of" an earlier day still shows it.
+- Undo brings it back with what the files say **by then**. If no file or person holds anything about it any more, it stays hidden.
+- The number of a deleted record cannot be given to a new one. Undo the deletion instead.
+- `remove_link` is refused if the two records are not linked that way, both when asked and when approved. Its undo is
+  refused if the same link was added again since, or if the link's limit is already used up.
+- An action that deletes can first set properties, such as why. It cannot also link or create.
+- The CashFlow, tax and document records, and the links CashFlow works out, cannot be deleted or removed this way.
+- An agent can only ask. A person approves.
+
+Before going back to a version of DataGram without linked edits, created records, removed links, deleted records, notes or
+values from a chosen record, undo or
+keep a copy of the runs that used them and retire those actions. An older version can neither run them nor check who may
+see their linked values, and may show a deleted record or a removed link again when a file states it.
 
 One-off edits, manual links and approved agent proposals are stored in the same history and are
 undone the same way.
@@ -142,8 +227,8 @@ invoices of one customer on hold.
   stops the whole request, with its name.
 - Each object has its own run, in its own history, and can be undone by itself. **Undo all of them** undoes the rest
   together. If one was changed again since, nothing is undone.
-- Only actions that fill in properties can do this. One that links, creates or changes other records runs on one object
-  at a time, and so does one with a value from a saved query, or on objects of several types at once.
+- Only actions that fill in properties or delete can do this. One that links, creates or changes other records runs on one object
+  at a time, and so does one with a looked up value, or on objects of several types at once.
 - On a 4-core container with PostgreSQL 16, 193 objects took about five seconds. Free hosting is slower.
 
 ## API
@@ -156,10 +241,14 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `PUT /action-types` | owner | Create one, or a new version of the one with the same `name` |
 | `DELETE /action-types/{id}` | owner | Retire one. Its history stays |
 | `GET /action-types/{name}/linked?object_id=&given=` | viewer | The linked records it would change now. `given` names each optional input that is filled in |
-| `POST /action-types/{name}/worked-out` | viewer | What its saved queries work out for `{object_id, parameters}`, and why it would be refused, if so. Changes nothing |
-| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup |
+| `POST /action-types/{name}/worked-out` | viewer | What its lookups find for `{object_id, parameters}`, and why it would be refused, if so. Changes nothing |
+| `POST /objects/{id}/delete` | editor | Delete a record. The answer holds the `run_id` to undo |
+| `POST /links/{id}/remove` | editor | Remove a link, in the same way |
+| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup. An action that starts from nothing takes no `object_id` |
 | `POST /reviews/{id}/resolve` | editor | Approve or reject a waiting run |
 | `GET /action-runs?object_id=` | viewer | History |
+| `GET /notices` | viewer | Your own latest 50 notes, and how many are unread |
+| `POST /notices/read` | viewer | Mark yours as read: `{"ids": [...]}`, or `null` for all |
 | `POST /action-runs/{id}/undo` | editor | Undo an applied run |
 | `POST /explore/actions/{name}/plan` | editor | What it would do to every object of `explored`, given as for `/explore`, with `parameters`. Changes nothing |
 | `POST /explore/actions/{name}/runs` | editor | The same body with `shown` from the plan and `together`, a name of your choice. Sending it again changes nothing twice |
@@ -224,7 +313,9 @@ A change to a linked record also carries its own `object`, with the id, type, ke
 
 ## Limits today
 
-- An action changes one object, its links and the records one or two links away, or fills in properties on up to 200 objects at once. It can create records linked to that object. It cannot merge objects.
+- An action changes one object, its links and the records one or two links away, or fills in properties on, or deletes, up to 200 objects at once. It can create records linked to that object, or one record on its own. It cannot merge objects.
+- Notes to people stay in the app. There is no email, and a note cannot go to the person that a property names.
+- An action either creates a record or changes one that is there. It cannot do whichever fits.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this
   history and send no webhook.

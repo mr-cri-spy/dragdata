@@ -1,3 +1,4 @@
+import { DetailedLinksPanel, type DetailedLink } from "../components/detailed";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Check, Pencil, X } from "lucide-react";
@@ -23,7 +24,7 @@ export interface ObjectType {
   status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[] }[]; version: number; object_count: number; formulas: Formula[]; linked: LinkedName[];
 }
 export interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
-interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; formula_functions: FormulaFunction[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
+interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; formula_functions: FormulaFunction[]; detailed_links: DetailedLink[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
 interface Action { id: string; name: string; required_role: string; allowed: boolean; audit_action: string; rollback: string; times_used: number }
 
 function TypeCard({ t, functions, ws, canEdit, isOwner, onChanged }: { t: ObjectType; functions: FormulaFunction[]; ws: string; canEdit: boolean; isOwner: boolean; onChanged: () => void }) {
@@ -200,7 +201,7 @@ export function Ontology() {
               ))}
               {tab === "interfaces" && <InterfacesPanel ws={ws} items={d.interfaces} types={d.object_types} links={d.link_types} canEdit={canEdit} onChanged={state.reload} />}
               {tab === "links" && (
-                <div className="panel">
+                <div className="stack"><div className="panel">
                   {d.link_types.length === 0 ? <Empty title="No link types yet" /> : (
                     <div className="table-wrap"><table className="data">
                       <thead><tr><th>Link</th><th>From</th><th>To</th><th>Via</th><th className="num">Links</th><th>How many</th><th>Why</th><th>Status</th></tr></thead>
@@ -221,6 +222,7 @@ export function Ontology() {
                     </table></div>
                   )}
                 </div>
+                <DetailedLinksPanel ws={ws} items={d.detailed_links} types={d.object_types} links={d.link_types} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} /></div>
               )}
               {tab === "mappings" && <div className="panel"><MappingTable mappings={d.mappings} ws={ws} onChanged={state.reload} showDataset /></div>}
               {tab === "versions" && (
@@ -249,7 +251,7 @@ export function Ontology() {
               {tab === "actions" && (
                 <div className="stack">
                 <ActionTypesPanel ws={ws} links={d.link_types} interfaces={d.interfaces} types={d.object_types.filter((t) => t.status !== "rejected")} onChanged={state.reload} />
-                <div className="panel"><div className="panel-head"><h2>Recent changes</h2></div><RunHistory ws={ws} canEdit={canEdit} /></div>
+                <div className="panel"><div className="panel-head"><h2>Recent changes</h2></div><RunHistory ws={ws} canEdit={canEdit} tick={d} /></div>
                 <div className="panel">
                   <Async state={actions}>
                     {(a) => (

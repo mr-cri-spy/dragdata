@@ -68,7 +68,11 @@ a supplier. A metric or a rule can then count them, and an action can change the
 - A link that a metric, a rule or an action uses cannot be taken off the interface.
 - If a link type is rejected, the interface reports the problem and stops answering.
 - The OWL export makes the shared link a property above each type's own link, or above its inverse.
-- Older versions of DataGram cannot read an interface that names a link, or a link with rules. The others are stored as before.
+- The export also says whether a shared link is limited to one, and whether every type needs it. The limit is checked by
+  the SHACL shape of each type's own link.
+- An older version of DataGram that does not know shared links cannot read an interface that names one. A version that knows
+  them but not their rules reads the interface and ignores the rules, so nothing enforces them there. The others are stored as before.
+- A request that names a link with rules has to mention those rules, so that an old page cannot erase them.
 
 ## The suggestion
 
@@ -118,6 +122,8 @@ then use the shared names, and each type's own property is read or changed.
 - A type that does not say which property is meant is left out, and the Ontology page says why. So
   is a type where the shared name is its identity key.
 - It cannot add a new property. Add the property to the interface first.
+- It can delete a record, remove a shared link, and [create a record on its own](DATAGRAM_ACTIONS.md#creating-a-record-on-its-own)
+  of the type the person chooses. It cannot create a record linked to another.
 - If a person may not see one of the properties on a type, they can neither run the action on that
   type nor see its requests and history there.
 
