@@ -24,10 +24,11 @@ async function start(): Promise<(q: Ask) => string> {
   Object.assign(self, { fetch: undefined, XMLHttpRequest: undefined, WebSocket: undefined, EventSource: undefined });
   return ({ name, args, data }) => {
     const bytes = data && py.toPy(new Uint8Array(data));
-    const copy = bytes?.tobytes;  // a proxy of its own, which would keep the file in memory
+    const copy = bytes?.tobytes, file = copy?.();  // proxies of their own, which would keep the file in memory
     try {
-      return call(check, name, JSON.stringify(args), copy?.());
+      return call(check, name, JSON.stringify(args), file);
     } finally {
+      file?.destroy();
       copy?.destroy();
       bytes?.destroy();
     }
