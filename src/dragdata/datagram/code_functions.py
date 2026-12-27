@@ -75,7 +75,7 @@ def own(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, str]]:
     """The functions of a workspace as ``formulas.FUNCTIONS`` lists its own. All that is worked out with one such list
     shares one limit of steps, and so does all that ``one_answer`` holds."""
     meter, all_of_them = _ANSWER.get() or P.Meter(), _ready(_current(conn, ws))
-    return {f.name: (_called(f, meter, all_of_them), f.use, f.about or _BY_AN_OWNER) for f in all_of_them.values()}
+    return {f.name: (_called(f, meter, all_of_them), f.use, f.about or _BY_AN_OWNER) for f in all_of_them.values() if not f.on_records}
 
 
 def own_for_rows(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, str]]:
@@ -95,7 +95,7 @@ def offered_for_rows(conn: Connection, ws: str) -> list[dict]:
     lists = {P.list_of(k) for k in P.KINDS.values()}
     fs = ready(conn, ws)
     return [{"use": f.use, "what": f.about or _BY_AN_OWNER} for f in fs.values()
-            if not _dated(f, fs) and not lists & {f.gives, *(k for _, k, _ in f.inputs)}]
+            if not f.on_records and not _dated(f, fs) and not lists & {f.gives, *(k for _, k, _ in f.inputs)}]
 
 
 def _dated(f: P.Function, others: dict[str, P.Function]) -> bool:
@@ -157,14 +157,15 @@ def listed(conn: Connection, ws: str) -> list[dict]:
         item = {"name": r.name, "version": r.version, "code": r.code, "examples": r.examples, "by": r.created_by, "at": r.created_at,
                 "used_by": _of(uses, r.name), "earlier": [v for v in kept[r.name][1:] if not v["deleted"]][:KEPT], "problem": None}
         try:
-            out.append({**item, **_described(P.read(r.code, others))})
+            f = P.read(r.code, others)
+            out.append({**item, **_described(f), "problem": _strange(conn, ws, f)})
         except P.CodeError as exc:
             out.append({**item, "use": r.name, "about": "", "inputs": [], "gives": None, "problem": str(exc)})
     return out
 
 
 def _described(f: P.Function) -> dict:
-    return {"use": f.use, "about": f.about, "gives": f.gives, "inputs": [
+    return {"use": f.use, "about": f.about, "gives": f.gives, "on_records": f.on_records, "inputs": [
         {"name": n, "kind": k, "blank": b or n in f.gaps} for n, k, b in f.inputs]}
 
 
@@ -202,11 +203,22 @@ def _same(a: Any, b: Any) -> bool:
 
 def attempt(conn: Connection, ws: str, body: TryBody | CodeBody) -> dict:
     """What the function gives for each example, and whether that is what was said. No object is read, and nothing is saved."""
-    return _attempt(body.code, body.examples, _ready(_current(conn, ws)))
+    others = _ready(_current(conn, ws))
+    if problem := _strange(conn, ws, P.read(body.code, others)):
+        raise ActionError(problem)
+    return _attempt(body.code, body.examples, others)
+
+
+def _strange(conn: Connection, ws: str, f: P.Function) -> str | None:
+    """A type or property that a function on records names and that is not there."""
+    from .by_function import names_problem  # it builds on this module
+    return names_problem(conn, ws, f)
 
 
 def _attempt(code: str, examples: list[Example], others: dict[str, P.Function]) -> dict:
     f = P.read(code, others)
+    if f.on_records and examples:
+        raise ActionError(f"{f.name} works on records, and an example holds none. The form of its action shows what it would change")
     out = []
     for n, e in enumerate(examples, 1):
         if len(e.given) != len(f.inputs):
@@ -247,7 +259,7 @@ def _uses(conn: Connection, ws: str) -> list[tuple[str, set[str]]]:
     out = [(f"{r.type}.{r.name}", calls(r.formula)) for r in conn.execute(sa.select(t.name.label("type"), c.name, c.formula).join(
         T.object_types, t.id == c.object_type_id).where(c.workspace_id == ws).order_by(t.name, c.name))]
     for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active").order_by(a.title)):
-        out.append((r.title, _called_in(r.definition.get("lookups", ())) | {(e.get("each") or {}).get("function") for e in r.definition["edits"]}))
+        out.append((r.title, _called_in(r.definition.get("lookups", ())) | {(e.get("each") or e).get("function") for e in r.definition["edits"]}))
     out += [(who, names) for who, names, _ in _tables(conn, ws)]
     for r in _current(conn, ws):
         try:
@@ -328,7 +340,9 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
     f = P.read(body.code, others)
     if f.name in FUNCTIONS or f.name in L.FUNCTIONS or f.name in RESERVED:
         raise ActionError(f"Formulas already have a function {f.name}. Give yours another name", 409)
-    if not body.examples:
+    if problem := _strange(conn, ws, f):
+        raise ActionError(problem)
+    if not body.examples and not f.on_records:
         raise ActionError("Give at least one example of what it must give. It is tried again each time someone changes the function")
     if wrong := _wrong(body.code, body.examples, others):
         raise ActionError(wrong)

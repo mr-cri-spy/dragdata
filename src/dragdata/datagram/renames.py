@@ -240,6 +240,7 @@ def _definitions(conn: Connection, ws: str, type_id: str, old: str, new: str, me
         if "lookups" in d:
             d["lookups"] = [fix(k, "property") if k.get("chosen") in asks else k for k in d["lookups"]]
         d["edits"] = [_in_each(e, old, new, "property") if own else e for e in d["edits"]]
+        d["edits"] = [{**e, "inputs": [fix(i, "property") for i in e["inputs"]]} if own and e["op"] == "by_function" else e for e in d["edits"]]
         d["edits"] = [
             _in_each({**(fix(e, "property") or {}), "only_if": fix(e.get("only_if"), "property")}, old, new, "linked")
             if e["op"] == "set_linked" and e["object_type_id"] == type_id else

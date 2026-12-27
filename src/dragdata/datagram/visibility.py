@@ -145,7 +145,7 @@ class View:
                      if e.get("property") and not e.get("object_type_id")}
             names |= {p for p, _ in C.reads(definition)}
             names |= {i["property"] for k in definition.get("lookups") or [] for i in k["inputs"] if i.get("property")}
-            names |= {i["property"] for e in definition.get("edits") or [] for i in (e.get("each") or {}).get("inputs") or [] if i.get("property")}
+            names |= {i["property"] for e in definition.get("edits") or [] for i in (e.get("each") or e).get("inputs") or [] if i.get("property")}
             if definition.get("object_type_id") != type_id:
                 own = (about.maps.get(type_id or "") if about else None) or {}
                 if names - own.keys():
