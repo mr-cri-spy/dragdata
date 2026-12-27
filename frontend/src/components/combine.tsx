@@ -5,6 +5,7 @@ import { del, patch, post, put } from "../api";
 import { num, show, stamp } from "../format";
 import { useOnEvents } from "../state";
 import { after, EMPTY, OPS, ready, rows, said, StepFields, toDraft, toStep, type Draft, type Note, type Step } from "./reading";
+import { ChecksBadge, ChecksEditor, type ChecksOf } from "./checks";
 import { CashFlowFeed, TONE, type Feed, type Run } from "./sources";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
@@ -16,7 +17,7 @@ interface Append { op: "append"; table: Ref }
 interface Group { op: "group"; by: string[]; totals: Total[] }
 interface Config { kind: "tables"; table: Ref; steps: (Step | Join | Append | Group)[] }
 interface Table extends Ref { name: string; rows: number; columns: { name: string; kind: string }[] }
-interface Made { id: string; name: string; config: Config; every: string | null; stopped: boolean; cashflow: Feed | null; runs: Run[] }
+interface Made { id: string; name: string; config: Config; every: string | null; stopped: boolean; cashflow: Feed | null; checks: ChecksOf | null; runs: Run[] }
 interface Seen {
   before: number; after: number; hidden: string[]; columns: { name: string; kind: string }[]; rows: string[][];
   steps: (Note & { rows: number; matched?: number; unmatched?: number; several?: number; added?: number; groups?: number })[];
@@ -38,6 +39,7 @@ export function CombinedPanel({ ws }: { ws: string }) {
   useOnEvents(() => { state.reload(); tables.reload(); }, 1500);
   const [editing, setEditing] = useState<Made | "new" | null>(null);
   const [feeding, setFeeding] = useState<Made | null>(null);
+  const [checking, setChecking] = useState<Made | null>(null);
   const { run, busy } = useAction();
   const again = (s: Made, accept: boolean) => run(() => post(`/workspaces/${ws}/sources/${s.id}/pull`, { accept_changes: accept }), "Started. The result shows here in a few seconds.").then(state.reload);
   return (
@@ -55,7 +57,7 @@ export function CombinedPanel({ ws }: { ws: string }) {
               const from = [s.config.table, ...s.config.steps.flatMap((x) => ("table" in x ? [x.table] : []))].map(label);
               return (
                 <tr key={s.id}>
-                  <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}</td>
+                  <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}<ChecksBadge of={s.checks} /></td>
                   <td className="small">{[...new Set(from)].join(", ")}<div className="xs muted">{s.config.steps.length} {s.config.steps.length === 1 ? "step" : "steps"}</div></td>
                   <td><select className="input" aria-label={`When ${s.name} is made again`} value={s.every ?? ""} disabled={busy} onChange={(e) => run(() => patch(`/workspaces/${ws}/sources/${s.id}`, { every: e.target.value || null }), "Saved").then(state.reload)}>{EVERY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                     {s.stopped && <div className="xs" style={{ color: "var(--bad)" }}>Stopped after 5 failures in a row</div>}</td>
@@ -65,6 +67,7 @@ export function CombinedPanel({ ws }: { ws: string }) {
                     <button className="btn sm" disabled={busy || !tables.data} onClick={() => setEditing(s)}>Edit</button>
                     <button className="btn sm" disabled={busy} onClick={() => again(s, false)}><RefreshCw size={13} /> Make now</button>
                     {s.runs.some((r) => r.rows) && <button className="btn sm" disabled={busy} onClick={() => setFeeding(s)}>CashFlow</button>}
+                    {s.runs.some((r) => r.rows) && <button className="btn sm" disabled={busy} onClick={() => setChecking(s)}>Checks</button>}
                     <button className="btn sm ghost icon" aria-label={`Delete ${s.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/sources/${s.id}`), "Deleted. The rows it made stay until you delete its file.").then(state.reload)}><Trash2 size={13} /></button>
                   </span></td>
                 </tr>
@@ -75,6 +78,7 @@ export function CombinedPanel({ ws }: { ws: string }) {
       </Async>
       {editing && tables.data && <Editor ws={ws} made={editing === "new" ? null : editing} tables={tables.data.tables} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); state.reload(); }} />}
       {feeding && <CashFlowFeed ws={ws} source={feeding} onClose={() => setFeeding(null)} onSaved={() => { setFeeding(null); state.reload(); }} />}
+      {checking && <ChecksEditor ws={ws} source={checking} onClose={() => setChecking(null)} onSaved={() => { setChecking(null); state.reload(); }} />}
     </div>
   );
 }

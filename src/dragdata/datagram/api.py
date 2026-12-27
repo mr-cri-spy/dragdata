@@ -477,6 +477,8 @@ def build_router(rt: Runtime) -> APIRouter:
             conn.execute(T.source_runs.delete().where(T.source_runs.c.workspace_id == ws))
             conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.workspace_id == ws))
             conn.execute(T.source_readings.delete().where(T.source_readings.c.workspace_id == ws))
+            conn.execute(T.source_checks.delete().where(T.source_checks.c.workspace_id == ws))
+            conn.execute(T.notices.delete().where(T.notices.c.workspace_id == ws))
             conn.execute(T.data_sources.delete().where(T.data_sources.c.workspace_id == ws))  # and their passwords
             conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(deleted_at=T.now()))
             audit(conn, ws, user, "workspace.deleted", ws, {"files": len(keys)})

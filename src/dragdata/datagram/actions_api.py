@@ -28,6 +28,7 @@ from . import measures as M
 from . import notices as NT
 from . import proposals as P
 from . import source_reading as R
+from . import source_checks as K
 from . import sources as S
 from . import saved_sql as SQ
 from . import sql as Q
@@ -711,6 +712,46 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "source.reading_saved", sid, {"name": name, "reading": body.model_dump(mode="json")})
         return {"ok": True}
 
+    # ---------------------------------------------------------------- what must be true of the rows (owners only)
+    def looked_at(ws: str, sid: str, body: K.Checks, user: dict) -> tuple[list[dict], dict]:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_source(conn, ws, sid)
+            _, t, _ = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+        try:
+            return K.look(body, t)
+        except R.CleaningError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.get("/workspaces/{ws}/sources/{sid}/checks")
+    def checks(ws: str, sid: str, user: dict = Depends(current_user)) -> dict:
+        """The columns there are, the checks, and some that the rows of the last good pull suggest."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            own_source(conn, ws, sid)
+            _, t, _ = S.last_pull(conn, rt.store, rt.settings, ws, sid)
+            saved = K.of(conn, sid)
+        columns, rows, _ = K.cells(t)
+        kinds = K.kinds_of(columns, rows)
+        return {"columns": [{"name": n, "kind": kinds[n].kind} for n in columns], "rows": len(rows), "checks": saved.checks if saved else [],
+                "suggested": K.suggest(columns, rows, kinds)}
+
+    @router.post("/workspaces/{ws}/sources/{sid}/checks/preview")
+    def preview_checks(ws: str, sid: str, body: K.Checks, user: dict = Depends(current_user)) -> dict:
+        """What these checks say of the rows of the last good pull. Changes nothing."""
+        return {"results": looked_at(ws, sid, body, user)[0]}
+
+    @router.put("/workspaces/{ws}/sources/{sid}/checks")
+    def save_checks(ws: str, sid: str, body: K.Checks, user: dict = Depends(current_user)) -> dict:
+        """Check every pull like this from now on. What is loaded already stays."""
+        results, kinds = looked_at(ws, sid, body, user)
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid)
+            K.save(conn, ws, sid, body, kinds)
+            audit(conn, ws, user, "source.checks_saved", sid, {"name": name, "checks": body.model_dump(mode="json")["checks"]})
+        return {"results": results}
+
     # ---------------------------------------------------------------- tables made from other tables (owners only)
     @router.get("/workspaces/{ws}/combined")
     def combined(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -822,6 +863,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             conn.execute(T.source_runs.delete().where(T.source_runs.c.source_id == sid))
             conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.source_id == sid))
             conn.execute(T.source_readings.delete().where(T.source_readings.c.source_id == sid))
+            conn.execute(T.source_checks.delete().where(T.source_checks.c.source_id == sid))
+            conn.execute(T.notices.delete().where(T.notices.c.source_id == sid))
             conn.execute(T.data_sources.delete().where(T.data_sources.c.id == sid))
             audit(conn, ws, user, "source.deleted", sid, {"name": name})
         return {"ok": True}

@@ -1,4 +1,5 @@
-"""Notes to people in the app: something waits for them, their request was decided, or an action tells them something.
+"""Notes to people in the app: something waits for them, their request was decided, an action tells them something, or a
+pull needs a look.
 
 A note is kept with the change that caused it, in the same transaction. Whether its reader may see it is asked each time
 they look, not when it is written, so hiding a property or taking a member out also hides the notes that would tell.
@@ -44,7 +45,8 @@ def not_members(conn: Connection, ws: str, emails: set[str]) -> set[str]:
     return emails - {email.casefold() for email, _ in _members(conn, ws).values()}
 
 
-def _add(conn: Connection, ws: str, to: set[str], about: str, title: str, text: str, run_id: str, object_id: str | None) -> None:
+def _add(conn: Connection, ws: str, to: set[str], about: str, title: str, text: str, run_id: str | None, object_id: str | None,
+         source_id: str | None = None) -> None:
     """One unread note for each person and subject. The same thing again raises its count instead of filling the list."""
     if not to:
         return
@@ -55,7 +57,7 @@ def _add(conn: Connection, ws: str, to: set[str], about: str, title: str, text: 
                                                    run_id=run_id, object_id=object_id))
     if new := sorted(to - seen):
         conn.execute(N.insert(), [{"id": T.new_id("nt"), "workspace_id": ws, "user_id": uid, "about": about, "title": title[:400],
-                                   "text": text[:LONGEST], "run_id": run_id, "object_id": object_id, "count": 1,
+                                   "text": text[:LONGEST], "run_id": run_id, "object_id": object_id, "source_id": source_id, "count": 1,
                                    "created_at": T.now(), "read_at": None} for uid in new])
 
 
@@ -102,6 +104,13 @@ def decided(conn: Connection, ws: str, run: Any, title: str, approved: bool, by:
          f"{by} {'approved' if approved else 'rejected'} your request.", run["id"], run["object_id"])
 
 
+def pulled(conn: Connection, ws: str, source_id: str, name: str, status: str, message: str) -> None:
+    """Tell the owners that a pull was held or failed, or that a check found something."""
+    title = {"held": f"{name} was held", "failed": f"{name} could not be read"}.get(status, f"{name}: a check found something")
+    _add(conn, ws, {uid for uid, (_, role) in _members(conn, ws).items() if role == "owner"}, f"source:{source_id}", title,
+         message + (". The earlier data is still in use." if status == "held" else ""), None, None, source_id)
+
+
 def listed(conn: Connection, ws: str, view: View, user_id: str) -> dict:
     """The latest notes of one member that they may see, and how many of those are unread.
 
@@ -109,13 +118,22 @@ def listed(conn: Connection, ws: str, view: View, user_id: str) -> dict:
     from . import actions as AX  # it builds on this module
     rows = conn.execute(sa.select(N).where(N.c.workspace_id == ws, N.c.user_id == user_id).order_by(
         N.c.read_at.is_not(None), N.c.created_at.desc(), N.c.id).limit(LISTED)).mappings().all()
-    runs = {r["id"]: r for r in AX.seen_runs(conn, ws, view, T.action_runs.c.id.in_({n["run_id"] for n in rows}))} if rows else {}
+    runs = {r["id"]: r for r in AX.seen_runs(conn, ws, view, T.action_runs.c.id.in_({n["run_id"] for n in rows if n["run_id"]}))} if rows else {}
     r = T.action_runs.c
     left = {f"{WAITS}{x.action_name}": x.n for x in conn.execute(sa.select(
         r.action_name, sa.func.count(sa.distinct(r.review_task_id)).label("n")).where(
         r.workspace_id == ws, r.status == "waiting").group_by(r.action_name))}
+    # Only owners see sources, so a note about one is gone for a person who is no longer an owner.
+    s = T.data_sources.c
+    owner = _members(conn, ws).get(user_id, ("", ""))[1] == "owner"
+    places = {x.id: "datasets" if x.config["kind"] == "tables" else "integrations" for x in conn.execute(
+        sa.select(s.id, s.config).where(s.workspace_id == ws))} if owner and any(n["source_id"] for n in rows) else {}
     items = []
     for n in rows:
+        if n["source_id"] in places:
+            items.append({**{k: n[k] for k in ("id", "title", "text", "object_id", "created_at", "count")}, "read": n["read_at"] is not None,
+                          "waits": False, "status": "", "place": places[n["source_id"]]})
+            continue
         waits = n["about"].startswith(WAITS)
         if n["run_id"] in runs and (not waits or n["about"] in left):
             items.append({**{k: n[k] for k in ("id", "title", "text", "object_id", "created_at")}, "read": n["read_at"] is not None,

@@ -6,6 +6,7 @@
   is no place to type SQL.
 * **A bad pull does not replace good data.** An empty result, a missing column, or less than half the rows of
   the last pull is held until an owner says to load it.
+* **Checked before it replaces anything,** where an owner said what must be true: see ``source_checks``.
 * **Cleaned on the way in, and only what changed is read,** if an owner says so: see ``source_reading``.
 * **Public internet only**, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
   every redirect. Passwords and tokens are stored encrypted and never returned.
@@ -379,6 +380,8 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
              reader: Callable[[Postgres | WebFile, str, Settings], tuple[bytes, str]] | None = None) -> str | None:
     """Run the next due pull. Returns the source id, or None when nothing is due."""
     from . import combine as X
+    from . import notices as NT
+    from . import source_checks as K
     from . import source_reading as R
     s, r = T.data_sources, T.source_runs
     now = T.now()
@@ -392,6 +395,9 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             return None
         last = conn.execute(sa.select(r).where(r.c.source_id == row["id"], r.c.status == "loaded")
                             .order_by(r.c.started_at.desc()).limit(1)).mappings().first()
+        before = conn.execute(sa.select(r.c.status).where(r.c.source_id == row["id"]).order_by(r.c.started_at.desc()).limit(1)).scalar()
+        checks = K.of(conn, row["id"])
+    results: list[dict] = []
     out: dict = {"status": "failed", "message": "", "rows": None, "columns": [], "file_id": None}
     key = None
     feed: F.Feed | None = None
@@ -411,6 +417,11 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
         if old and got.promised is not None and t.rows:  # what new steps take away is wanted, what the source lost is not
             old, columns, count = {"columns": got.promised, "rows": old["rows"]}, got.columns or t.columns, got.source_rows or count
         why = None if row["accept_changes"] and t.rows else _suspicious(old, columns, count)
+        results = K.of_pull(checks, t) if checks and t.rows else []
+        stops, warns = K.told(results, "stop"), K.told(results, "warn")
+        if stops and row["accept_changes"]:
+            stops, warns = "", ". ".join(filter(None, [f"Loaded although a check failed: {stops}", warns]))
+        why = why or stops or None
         with engine.begin() as conn:
             feed = F.of(conn, row["id"])
             if feed and got.made and (closed := X.closed_to_cashflow(feed.mapping, got.made.hidden)):
@@ -429,7 +440,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                 R.still(conn, row, got)
                 state, message = _register(conn, settings, row, fid, name, fmt, key, body, got.made)
                 R.remember(conn, settings, row, got, fid if state == "loaded" else "")
-            message = ". ".join(m for m in (message, got.message) if m)
+            message = ". ".join(m for m in (message, got.message, warns) if m)
             out |= {"status": state, "message": message, "file_id": fid if state == "loaded" else None}
             if state == "loaded":
                 key = None
@@ -474,6 +485,9 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                 failures=failures, every=every if failures else s.c.every)).rowcount:
             conn.execute(r.insert().values(id=T.new_id("run"), workspace_id=row["workspace_id"], source_id=row["id"],
                                            started_at=now, finished_at=T.now(), **jsonable(out)))
+            new = K.remember(conn, checks, results) if results else set()
+            if out["status"] in ("held", "failed") and out["status"] != before or any(results[i]["then"] == "warn" for i in new):
+                NT.pulled(conn, row["workspace_id"], row["id"], row["name"], out["status"], out["message"])
             gone = conn.execute(sa.select(r.c.id).where(r.c.source_id == row["id"], r.c.status != "loaded")
                                .order_by(r.c.started_at.desc()).offset(KEEP_RUNS)).scalars().all()
             if gone:
@@ -552,6 +566,7 @@ def overview(conn: Connection, ws: str) -> list[dict]:
     d = T.source_readings
     readings = {x.source_id: x for x in conn.execute(sa.select(d.c.source_id, d.c.reading, d.c.whole_at).where(d.c.workspace_id == ws))
                 if x.reading["steps"] or x.reading["key"]}
+    checks = {x.source_id: x for x in conn.execute(sa.select(T.source_checks).where(T.source_checks.c.workspace_id == ws))}
     out = []
     for x in rows:
         reading = readings.get(x["id"])
@@ -561,6 +576,7 @@ def overview(conn: Connection, ws: str) -> list[dict]:
         out.append({"id": x["id"], "name": x["name"], "config": config, "every": x["every"], "next_run_at": x["next_run_at"],
                     "cashflow": {"record_type": feed.record_type, "mapping": feed.mapping} if feed else None,
                     "reading": {**reading.reading, "read_whole_at": reading.whole_at} if reading else None,
+                    "checks": {"count": len(c.checks), "broken": sum(not y["ok"] for y in c.results or []), "checked_at": c.checked_at} if (c := checks.get(x["id"])) else None,
                     "stopped": x["failures"] >= STOP_AFTER_FAILURES,
                     "runs": [{k: v for k, v in dict(u).items() if k not in ("workspace_id", "source_id")} for u in runs]})
     return json.loads(json.dumps(jsonable(out)))
