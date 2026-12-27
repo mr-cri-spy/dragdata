@@ -123,7 +123,7 @@ class View:
         touched |= {e.get("property") for part in ("effects", "edits") for e in run.get(part) or []
                     if not e.get("object_type_id")}
         if definition:
-            names = {e["property"] for part in ("checks", "edits") for e in definition.get(part) or []
+            names = {e["property"] for part in ("checks", "edits", "notify") for e in definition.get(part) or []
                      if e.get("property") and not e.get("object_type_id")}
             names |= {i["property"] for k in definition.get("lookups") or [] for i in k["inputs"] if i.get("property")}
             if definition.get("object_type_id") != type_id:
@@ -281,7 +281,7 @@ def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
 _WS = "/api/dg/workspaces/{ws}"
 CLEARED = {
     # Nothing here returns a property value.
-    *(("GET", _WS + p) for p in ("", "/members", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
+    *(("GET", _WS + p) for p in ("", "/members", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
                                  "/graph/stats", "/actions", "/ontology",
                                  "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/{lid}/over")),
@@ -289,6 +289,7 @@ CLEARED = {
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/links/{lid}/remove", "/objects/{oid}/delete", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/notices/read", "/domain-packs/{pack}/import")),
     ("DELETE", _WS + "/measures/{name}"),
+    ("PUT", _WS + "/notices/email"),
     ("PUT", _WS + "/ontology/interfaces"),
     ("PUT", _WS + "/ontology/links/{lid}/limit"),
     ("PUT", _WS + "/ontology/types/{tid}/format"),
@@ -304,7 +305,7 @@ CLEARED = {
                                  "/action-runs", "/notices", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history", "/dashboards", "/dashboards/{board}", "/ontology/formats", "/explorations", "/drafts", "/drafts/{rid}", "/sql/tables", "/sql/saved")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
-                                  "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run",
+                                  "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-types/{name}/fits", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run",
                                   "/explore/actions/{name}/plan", "/explore/actions/{name}/runs", "/action-runs/undo",
                                   "/drafts", "/drafts/{rid}/finish", "/drafts/{rid}/take-back")),
     ("DELETE", _WS + "/drafts/{rid}"),

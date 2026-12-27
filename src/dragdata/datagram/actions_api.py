@@ -15,6 +15,7 @@ from . import automations as AU
 from . import cashflow_feed as F
 from . import checked as CQ
 from . import combine as X
+from . import creation as CR
 from . import dashboards as DB
 from . import db as T
 from . import drafts as DR
@@ -26,6 +27,7 @@ from . import interfaces as I
 from . import lookups as LU
 from . import many as MA
 from . import measures as M
+from . import note_emails as NE
 from . import notices as NT
 from . import proposals as P
 from . import source_reading as R
@@ -50,6 +52,7 @@ class RunBody(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)
     linked: list[list[Annotated[str, Field(max_length=40)]]] | None = Field(default=None, max_length=20)  # as shown
     worked_out: dict[str, Any] | None = Field(default=None, max_length=3)  # as shown
+    fits: list[Annotated[str, Field(max_length=40)] | None] | None = Field(default=None, max_length=20)  # as shown
 
 
 class LookBeforeBody(BaseModel):
@@ -59,6 +62,10 @@ class LookBeforeBody(BaseModel):
 
 class ReadBody(BaseModel):
     ids: list[str] | None = Field(default=None, max_length=200)  # none: all of them
+
+
+class EmailBody(BaseModel):
+    on: bool
 
 
 class WebhookBody(BaseModel):
@@ -166,7 +173,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             role = require_role(conn, ws, user, "editor")
             run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user,
                             role=role, view=View.load(conn, ws, role, user["id"]), note=body.note, idempotency_key=body.idempotency_key,
-                            expected=body.linked, worked_out=body.worked_out)
+                            expected=body.linked, worked_out=body.worked_out, fits=body.fits)
             if not run["repeated"]:
                 audit(conn, ws, user, f"action_run.{run['status']}", run["id"], {"action": name, "object_id": body.object_id})
         return jsonable(run)
@@ -185,6 +192,13 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return jsonable(LU.shown(conn, ws, name, body.object_id, body.parameters, view))
+
+    @router.post("/workspaces/{ws}/action-types/{name}/fits")
+    def fits(ws: str, name: str, body: LookBeforeBody, user: dict = Depends(current_user)) -> dict:
+        """Which records the action would change because they are there already, and not create. Changes nothing."""
+        with change() as conn:
+            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
+            return jsonable(CR.shown(conn, ws, name, body.object_id, body.parameters, view))
 
     @router.get("/workspaces/{ws}/action-runs")
     def runs(ws: str, object_id: str | None = Query(default=None, max_length=40),
@@ -216,6 +230,22 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with change() as conn:
             require_role(conn, ws, user, "viewer")
             return {"read": NT.read(conn, ws, user["id"], body.ids)}
+
+    @router.get("/workspaces/{ws}/notices/email")
+    def note_email(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "viewer")
+            return NE.wanted(conn, rt.settings, ws, user)
+
+    @router.put("/workspaces/{ws}/notices/email")
+    def want_note_email(ws: str, body: EmailBody, user: dict = Depends(current_user)) -> dict:
+        """Ask for an email when notes wait for you, or stop it."""
+        with change() as conn:
+            require_role(conn, ws, user, "viewer")
+            if body.on and not rt.settings.emails:
+                raise HTTPException(409, "This DataGram does not send email")
+            NE.want(conn, ws, user["id"], body.on)
+            return NE.wanted(conn, rt.settings, ws, user)
 
     # ---------------------------------------------------------------- metrics and rules
     @router.get("/workspaces/{ws}/measures")

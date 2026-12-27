@@ -4,6 +4,9 @@ A new record belongs to the object the action was run on and is linked to it, or
 starts from nothing. It holds only what the
 person or agent filled in, with the same kind of evidence as an edit made by hand, so a file loaded later
 that has the same identity adds to it. Undoing the run hides it again, unless something else has used it since.
+
+An action can also change the record that has the number already, and create one only if there is none. Whoever runs or
+approves it is told which of the two it is, and nothing happens if that is no longer so.
 """
 from __future__ import annotations
 
@@ -16,7 +19,8 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import graphops as G
 from . import knowledge, link_history, link_limits
-from .actions import ActionDefinition, ActionError, CreateEdit, LinkedError, add_properties, connect
+from .actions import (ActionDefinition, ActionError, AlreadyLinked, CreateEdit, LinkedError, about_to_run, add_properties,
+                      connect, set_property)
 from .discovery import property_name
 from .pipeline import ensure_link_type, ensure_object_type, jsonable, object_id_for, recompute_objects, type_id_for
 from .profiling import normalize_key, singular, tokens
@@ -24,7 +28,9 @@ from .renames import FIXED
 
 if TYPE_CHECKING:
     from .interfaces import Target
+    from .visibility import View
 
+MOVED = "A record with this number was added or went away since."
 _LETTERS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # none that look alike
 
 
@@ -97,14 +103,17 @@ def lock_types(conn: Connection, d: ActionDefinition) -> None:
         conn.execute(sa.select(ot.id).where(ot.id.in_(ids)).order_by(ot.id).with_for_update(key_share=True)).all()
 
 
-def _same(conn: Connection, ws: str, t: dict, key: str) -> sa.Row | None:
-    """The stored record with this identity. One that is hidden can be created again; any other cannot."""
+def _same(conn: Connection, ws: str, t: dict, key: str, change: bool = False) -> sa.Row | None:
+    """The stored record with this identity. One that is hidden can be created again, and with ``change`` one that is
+    there can be changed; any other is refused."""
     o = T.objects.c
     row = conn.execute(sa.select(T.objects).where(
         o.workspace_id == ws, o.object_type_id == t["id"], o.key_value == key).with_for_update()).first()
     if row is not None and row.status == "deleted":
         raise ActionError(f"{t['name']} {key} was deleted. Undo that instead of creating it again", 409)
-    if row is not None and row.status != "retired":
+    if row is not None and change and row.status == "merged":
+        raise ActionError(f"{t['name']} {key} was merged into another record. Use the number of that one", 409)
+    if row is not None and row.status != "retired" and not (change and row.status == "active"):
         raise ActionError(f"{t['name']} {key} already exists", 409)
     return row
 
@@ -116,24 +125,90 @@ def _given_key(t: dict, given: Any) -> str:
     return key
 
 
-def check(conn: Connection, ws: str, d: ActionDefinition, params: dict, about_id: str | None) -> None:
-    """Refuse a record that already exists, or one link too many, while the person or agent can still correct it."""
+def may_change(d: ActionDefinition) -> bool:
+    return any(isinstance(e, CreateEdit) and e.if_exists for e in d.edits)
+
+
+def check(conn: Connection, ws: str, d: ActionDefinition, params: dict, about_id: str | None) -> list[sa.Row | None]:
+    """Refuse a record that already exists, or one link too many, while the person or agent can still correct it.
+
+    Returns the record that each such edit changes instead, or None where it creates one."""
     types = G._type_map(conn, ws)
+    out: list[sa.Row | None] = []
     for e in d.edits:
         if not isinstance(e, CreateEdit):
             continue
-        ends = (about_id, None) if e.direction == "out" else (None, about_id)
-        if about_id and (why := link_limits.problem(conn, ws, e.link_type_id or "", *ends)):
-            raise LinkedError(why, 409)  # the limit or the other link can go, so a rule tries again
+        there = None
         if e.key and e.key in params:
             t = types[e.object_type_id or ""]
-            _same(conn, ws, t, _given_key(t, params[e.key]))
+            there = _same(conn, ws, t, _given_key(t, params[e.key]), bool(e.if_exists))
+        there = there if there is not None and there.status == "active" else None
+        out.append(there)
+        other = there.id if there else None
+        if about_id and other == about_id:
+            raise ActionError(f"{there.title} is the record this is run on, and it cannot be linked to itself", 409)
+        ends = (about_id, other) if e.direction == "out" else (other, about_id)
+        if there and _linked(conn, e.link_type_id, *ends):
+            continue
+        if about_id and (why := link_limits.problem(conn, ws, e.link_type_id or "", *ends)):
+            raise LinkedError(why, 409)  # the limit or the other link can go, so a rule tries again
+    return out
+
+
+def _linked(conn: Connection, link_type_id: str | None, source_id: str | None, target_id: str | None) -> bool:
+    lk = T.links.c
+    return conn.execute(sa.select(lk.id).where(lk.link_type_id == link_type_id, lk.source_id == source_id,
+                                               lk.target_id == target_id, lk.status == "active")).first() is not None
+
+
+def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, view: View) -> dict:
+    """Which records the action would change and not create, with what they hold now in the properties it fills in, for
+    the person about to run it. And why it would be refused, if so."""
+    d, obj, params = about_to_run(conn, ws, name, object_id, parameters, view)
+    types = G._type_map(conn, ws)
+    try:
+        there = check(conn, ws, d, params, obj.id)
+    except ActionError as exc:
+        return {"items": [], "refused": str(exc)}
+    made = [e for e in d.edits if isinstance(e, CreateEdit)]
+    return {"refused": None, "items": [{
+        "type": types[e.object_type_id or ""]["name"],
+        "record": {"id": r.id, "title": r.title, "now": [
+            {"property": v.property, "value": (r.properties or {}).get(v.property)} for v in e.values
+            if not v.source or v.source in params or v.lookup]} if r else None} for e, r in zip(made, there, strict=True)]}
 
 
 def names(conn: Connection, ws: str, d: ActionDefinition) -> list[str]:
     """The type of each record it creates, for the person who approves."""
     types = G._type_map(conn, ws)
     return [types[e.object_type_id or ""]["name"] for e in d.edits if isinstance(e, CreateEdit)]
+
+
+def create_or_change(conn: Connection, ws: str, e: CreateEdit, about_id: str | None, given: Any, values: dict[str, Any],
+                     actor: str, note: str) -> tuple[str, list[dict]]:
+    """The id of the record and what was done: one is created, or the one that is there gets the values that differ."""
+    if e.if_exists and given is not None:
+        t = G._type_map(conn, ws)[e.object_type_id or ""]
+        old = _same(conn, ws, t, _given_key(t, given), True)
+        if old is not None and old.status == "active":
+            return old.id, _change(conn, ws, e, old, about_id, values, actor, note)
+    made = create(conn, ws, e, about_id, given, values, actor, note)
+    return made["object_id"], [made]
+
+
+def _change(conn: Connection, ws: str, e: CreateEdit, old: sa.Row, about_id: str | None, values: dict[str, Any],
+            actor: str, note: str) -> list[dict]:
+    done = [{**set_property(conn, ws, old.id, p, v, actor, note), "object_type_id": old.object_type_id}
+            for p, v in values.items() if (old.properties or {}).get(p) != jsonable(v)]
+    if about_id:
+        source, target = (about_id, old.id) if e.direction == "out" else (old.id, about_id)
+        try:
+            link = connect(conn, ws, e.link_type_id or "", source, target, actor)
+        except AlreadyLinked:
+            return done
+        name = G._link_type_map(conn, ws)[e.link_type_id or ""]["name"]
+        done.append({"op": "add_link", "link_id": link, "source_id": source, "target_id": target, "name": name})
+    return done
 
 
 def create(conn: Connection, ws: str, e: CreateEdit, about_id: str | None, given: Any, values: dict[str, Any], actor: str,

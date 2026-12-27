@@ -26,7 +26,7 @@ rows on, DataGram suggests checks that those rows pass. The first four can allow
 - **Load the rows, and say so:** the result of the pull says which check is broken.
 
 Owners get a note under the bell when a pull is held, fails, or breaks a check that only warns. The same trouble is said once,
-not every hour. Nothing is sent by email.
+not every hour. Whoever asked for it also gets [an email that something waits](DATAGRAM_ACTIONS.md#telling-people).
 
 ## Files that people upload
 

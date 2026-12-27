@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import urllib.parse
 from dataclasses import dataclass, field
@@ -66,6 +67,18 @@ class Settings:
     oidc_groups_claim: str = "groups"
     oidc_trust_email: bool = False
     oidc_only: bool = False
+    # Emails that say notes are waiting. See note_emails.py.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = field(repr=False, default="")
+    smtp_security: str = "starttls"  # or "tls", or "none" for a mail server on this computer
+    email_from: str = ""
+
+    @property
+    def emails(self) -> bool:
+        """Where anyone can sign up, nobody has shown that an address is theirs, so nothing is sent to it."""
+        return bool(self.smtp_host) and not self.signup_open
 
     @property
     def signup_open(self) -> bool:
@@ -102,6 +115,24 @@ def _directory(address: str) -> dict:
             "oidc_scopes": os.environ.get("DATAGRAM_OIDC_SCOPES", "").strip() or "openid email profile",
             "oidc_groups_claim": os.environ.get("DATAGRAM_OIDC_GROUPS_CLAIM", "").strip() or "groups",
             "oidc_trust_email": _bool("DATAGRAM_OIDC_TRUST_EMAIL"), "oidc_only": _bool("DATAGRAM_OIDC_ONLY")}
+
+
+def _mail(address: str) -> dict:
+    """The mail server's settings. Without a server, no email is sent."""
+    host = os.environ.get("DATAGRAM_SMTP_HOST", "").strip()
+    if not host:
+        return {}
+    sender = os.environ.get("DATAGRAM_EMAIL_FROM", "").strip()
+    if missing := ([] if sender else ["DATAGRAM_EMAIL_FROM"]) + ([] if address else ["DATAGRAM_PUBLIC_URL"]):
+        raise ValueError(f"Sending email also needs {', '.join(missing)}")
+    if not re.fullmatch(r"[^\s@<>,;\"]+@[^\s@<>,;\"]+", sender):
+        raise ValueError("DATAGRAM_EMAIL_FROM must be one plain address, such as datagram@example.com")
+    port = _int("DATAGRAM_SMTP_PORT", 587)
+    security = os.environ.get("DATAGRAM_SMTP_SECURITY", "").strip().lower() or ("tls" if port == 465 else "starttls")
+    if security not in ("starttls", "tls") and not (security == "none" and host in ("localhost", "127.0.0.1")):
+        raise ValueError("DATAGRAM_SMTP_SECURITY must be starttls or tls. none works only for a mail server on this computer")
+    return {"smtp_host": host, "smtp_port": port, "smtp_security": security, "email_from": sender,
+            "smtp_user": os.environ.get("DATAGRAM_SMTP_USER", "").strip(), "smtp_password": os.environ.get("DATAGRAM_SMTP_PASSWORD", "")}
 
 
 def load_settings() -> Settings:
@@ -147,4 +178,5 @@ def load_settings() -> Settings:
         ai_base_url=os.environ.get("DATAGRAM_AI_BASE_URL", "").strip(),
         public_url=address,
         **_directory(address),
+        **_mail(address),
     )

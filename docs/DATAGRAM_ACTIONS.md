@@ -88,13 +88,24 @@ The bell at the top of every page lists what the app tells you:
   ```
 
   `to` is `submitted_by`, `owners` or `editors` (owners too). `members` names people by email address, and they must be
-  members of the workspace. A message can name the inputs and lookups of the action, `{record}` and `{by}`. An action holds up to five.
+  members of the workspace. `property` names a property of the record that holds a member's email address, such as
+  `"property": "assignedTo"`. It is read after the change, so an action that hands a record to someone can tell that person.
+  A value that is no member's address tells nobody. A message can name the inputs and lookups of the action, `{record}` and `{by}`. An action holds up to five.
 
 A note is saved with the change, so there is never one without the other. It is written once the action is applied, not when
 it is asked for. Whoever makes a change is not told about it as an owner or editor. One action on many objects gives one note.
 
 Someone who may not see the change does not see its note either, and that is asked each time they look. Limited members get
-none. Notes are in the app only: **no email or phone message is sent**, and a note cannot go to whoever a property names.
+none.
+
+**An email when notes wait.** Each member can tick "Email me when something waits here" under the bell, for one workspace at
+a time. It starts off. The email says how many notes wait and links to them. It never says what they say, because a mailbox
+does not ask who may see a value. The next one comes after 15 minutes at the earliest. What was read by then, or may not be
+seen, is not counted. A failed email is tried again four times, and the bell says so.
+
+It needs a mail server, which whoever runs DataGram [sets once](DATAGRAM_DEPLOYMENT_GUIDE.md#email). Without one the choice is
+not shown. It is also off where anyone can sign up, because there nobody has shown that an address is theirs. There are no
+phone messages, and a note goes to members only, never to an outside address.
 
 ## Changing linked records
 
@@ -153,7 +164,8 @@ an invoice typed in by hand:
 - `link_type_id` picks a stored link. Without it, DataGram makes one, named by `link_name` if given.
 - `key` names the input that identifies the record, such as the invoice number. If there is none, or
   it is left blank, DataGram gives a number such as `FU-Y9M33SY2`.
-- A number that is already in use is refused, both when asked and when approved. Nothing is overwritten.
+- A number that is already in use is refused, both when asked and when approved. Nothing is overwritten, unless the action
+  says to [change the record that is there](#creating-or-changing-whichever-fits).
 - Every value keeps who entered it and why. A file loaded later with the same number adds to the
   record, and a different value is shown as a conflict.
 - Undo hides the record and its link. It is refused once anything else has changed the record, linked
@@ -183,6 +195,27 @@ own type, and is run from the Ontology page, the API or MCP without an `object_i
 - A rule cannot ask for one, because a rule always finds a record first.
 - Numbers, approval, conflicts and undo work as in [Creating a record](#creating-a-record).
 
+## Creating or changing, whichever fits
+
+"Record this month's rent for flat 12" should work whether or not somebody did so before. With `"if_exists": "change"`, an
+action that creates a record changes the one that has the number already, and creates one only if there is none:
+
+```json
+{"op": "create_object", "object_type_id": "ot_invoice", "link_type_id": "lt_...", "key": "number", "if_exists": "change",
+ "values": [{"property": "amount", "parameter": "amount"}]}
+```
+
+- It needs a `key`. If that input is optional and left blank, a new record is created with a number from DataGram.
+- Only the values that differ are changed, and an input that is left blank changes nothing. The record is linked to the
+  object if it is not yet. If nothing is left to do, it says so.
+- The person sees which of the two it is before running it, with the values the record holds now. If a record with the
+  number is added or goes away between looking and running, or before the approval, nothing happens and it is asked again.
+- A program that runs it without looking first can leave out `fits`, and gets whichever is right at that moment.
+- The number of a deleted record is refused, and so is that of one that was merged into another.
+- Undo puts back what this run did: the earlier values if it changed the record, and hides the record if it created it.
+- It works in an action on an object, and in one that starts from nothing, also on an interface.
+- In Foundry the person picks the record to change, or none for a new one. Here the number decides.
+
 ## Removing a link or deleting a record
 
 An editor can do both by hand on a record's page: the cross on the **Links** tab, and **Delete**. An owner can also make
@@ -205,7 +238,7 @@ them part of an action:
 - The CashFlow, tax and document records, and the links CashFlow works out, cannot be deleted or removed this way.
 - An agent can only ask. A person approves.
 
-Before going back to a version of DataGram without linked edits, created records, removed links, deleted records, notes or
+Before going back to a version of DataGram without linked edits, created records, records that are created or changed, removed links, deleted records, notes or
 values from a chosen record, undo or
 keep a copy of the runs that used them and retire those actions. An older version can neither run them nor check who may
 see their linked values, and may show a deleted record or a removed link again when a file states it.
@@ -242,9 +275,10 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `DELETE /action-types/{id}` | owner | Retire one. Its history stays |
 | `GET /action-types/{name}/linked?object_id=&given=` | viewer | The linked records it would change now. `given` names each optional input that is filled in |
 | `POST /action-types/{name}/worked-out` | viewer | What its lookups find for `{object_id, parameters}`, and why it would be refused, if so. Changes nothing |
+| `POST /action-types/{name}/fits` | viewer | For the same body, the records it would [change and not create](#creating-or-changing-whichever-fits), or why it would be refused. Changes nothing |
 | `POST /objects/{id}/delete` | editor | Delete a record. The answer holds the `run_id` to undo |
 | `POST /links/{id}/remove` | editor | Remove a link, in the same way |
-| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup. An action that starts from nothing takes no `object_id` |
+| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out, fits}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup. `fits` is optional as well: for each record to create, the id of the one that was shown as there already, or `null`. An action that starts from nothing takes no `object_id` |
 | `POST /reviews/{id}/resolve` | editor | Approve or reject a waiting run |
 | `GET /action-runs?object_id=` | viewer | History |
 | `GET /notices` | viewer | Your own latest 50 notes, and how many are unread |
@@ -313,9 +347,8 @@ A change to a linked record also carries its own `object`, with the id, type, ke
 
 ## Limits today
 
-- An action changes one object, its links and the records one or two links away, or fills in properties on, or deletes, up to 200 objects at once. It can create records linked to that object, or one record on its own. It cannot merge objects.
-- Notes to people stay in the app. There is no email, and a note cannot go to the person that a property names.
-- An action either creates a record or changes one that is there. It cannot do whichever fits.
+- An action changes one object, its links and the records one or two links away, or fills in properties on, or deletes, up to 200 objects at once. It can create records linked to that object, or one record on its own, or change the one that has the number already. It cannot merge objects.
+- Notes go to members only, in the app. An email says that something waits, not what, and needs a mail server. There are no phone messages.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this
   history and send no webhook.

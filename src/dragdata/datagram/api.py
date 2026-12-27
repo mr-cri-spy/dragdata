@@ -479,6 +479,7 @@ def build_router(rt: Runtime) -> APIRouter:
             conn.execute(T.source_checks.delete().where(T.source_checks.c.workspace_id == ws))
             conn.execute(T.file_checks.delete().where(T.file_checks.c.workspace_id == ws))
             conn.execute(T.notices.delete().where(T.notices.c.workspace_id == ws))
+            conn.execute(T.note_emails.delete().where(T.note_emails.c.workspace_id == ws))
             conn.execute(T.data_sources.delete().where(T.data_sources.c.workspace_id == ws))  # and their passwords
             conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(deleted_at=T.now()))
             audit(conn, ws, user, "workspace.deleted", ws, {"files": len(keys)})
@@ -1522,7 +1523,7 @@ def build_router(rt: Runtime) -> APIRouter:
             for r in rows:
                 item = dict(r)
                 ids = r["payload"].get("object_ids") or ([r["payload"]["object_id"]] if r["payload"].get("object_id") else [])
-                ids = [*ids, *(x for part in r["payload"].get("linked") or [] for x in part)]
+                ids = [*ids, *(x for part in r["payload"].get("linked") or [] for x in part), *filter(None, r["payload"].get("fits") or [])]
                 if ids:
                     objs = conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(ids))).all()
                     item["objects"] = [{**G.node_view(o, types), "properties": view.props(o.object_type_id, o.properties)}

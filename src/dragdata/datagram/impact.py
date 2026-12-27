@@ -183,6 +183,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs = [(e["property"], "changes it") for e in ad["edits"] if e["op"] == "set_property"]
         pairs += [(None, "deletes one") for e in ad["edits"] if e["op"] == "delete_object"]
         pairs += [(c["property"], "a check") for c in ad["checks"] if c.get("property")]
+        pairs += [(n["property"], "tells the person it names") for n in ad.get("notify", ()) if n.get("property")]
         pairs += [(i["property"], "looks something up with it") for k in ad.get("lookups", ()) for i in k["inputs"] if i.get("property")]
         got = reads(ad["object_type_id"], pairs or [(None, "applies to these objects")])
         got += _asked({k.get("query") for k in ad.get("lookups", ())})
@@ -203,8 +204,8 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
             if (e.get("then") or {}).get("from_type_id") == type_id:
                 got.append({"property": None, "how": "goes through its links to reach other records"})
             if e["op"] == "create_object" and e["object_type_id"] == type_id:
-                got += [{"property": None, "how": "creates one"},
-                        *({"property": v["property"], "how": "fills it in on a new one"} for v in e["values"])]
+                got += [{"property": None, "how": "creates one, or changes it if it is there" if e.get("if_exists") else "creates one"},
+                        *({"property": v["property"], "how": "fills it in on a new one, or changes it" if e.get("if_exists") else "fills it in on a new one"} for v in e["values"])]
         by_action[act.id], titles[act.id] = got, act.title
         yield {"kind": "action", "name": act.name, "title": act.title, "reads": got}
 

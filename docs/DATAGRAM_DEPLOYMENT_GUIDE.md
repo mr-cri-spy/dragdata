@@ -43,6 +43,7 @@ durable long-term storage. Nothing is stored on the Render filesystem.
 | `DATAGRAM_SECRETS_KEY` | random, at least 32 bytes (encrypts owners' Anthropic keys; do not rotate without re-entering keys) |
 | `DATAGRAM_PUBLIC_URL` | the address people open, such as `https://datagram.example.com`. Turns on sign-in for AI apps. On Render it can be left out, because Render provides the address; set it when you use your own domain |
 | `DATAGRAM_OIDC_ISSUER` and others | optional: [sign-in with a company account](DATAGRAM_COMPANY_SIGN_IN.md) |
+| `DATAGRAM_SMTP_HOST` and others | optional: [emails that say notes wait](#email) |
 | `DATAGRAM_BOOTSTRAP_EMAIL` / `_PASSWORD` / `_NAME` | first administrator (created once) |
 | `DATAGRAM_COOKIE_SECURE` | `true` |
 | `DATAGRAM_ALLOW_SIGNUP` | `false` |
@@ -53,6 +54,24 @@ durable long-term storage. Nothing is stored on the Render filesystem.
 Optional limits: `DATAGRAM_MAX_FILE_BYTES` (25 MB), `DATAGRAM_MAX_FILES_PER_REQUEST` (100),
 `DATAGRAM_WORKSPACE_QUOTA_BYTES` (250 MB), `DATAGRAM_MAX_ROWS_PER_FILE` (50,000).
 100,000 rows were tested. They need about 480 MB of memory while loading, so raise the limit only on a host with 1 GB.
+
+### Email
+
+Members can ask for an [email when notes wait for them](DATAGRAM_ACTIONS.md#telling-people). For that, set:
+
+| Variable | Value |
+|---|---|
+| `DATAGRAM_SMTP_HOST` | the mail server of your mail service. Without it no email is sent |
+| `DATAGRAM_EMAIL_FROM` | one plain address that the service lets you send from |
+| `DATAGRAM_SMTP_USER` / `DATAGRAM_SMTP_PASSWORD` | the sign-in the service gave you |
+| `DATAGRAM_SMTP_PORT` | default `587` |
+| `DATAGRAM_SMTP_SECURITY` | `starttls` (default) or `tls` (default on port 465) |
+
+It also needs `DATAGRAM_PUBLIC_URL` for the link. The connection is always encrypted, except to a mail server on the same
+computer (`none`). The worker sends the emails, so a separate worker needs these settings too.
+
+A free web service on Render [cannot use ports 25, 465 and 587](https://render.com/articles/can-i-send-email-over-smtp-from-render).
+There, pick a mail service that also listens on another port, such as 2525. We have not tried one yet.
 
 ### Object storage CORS
 

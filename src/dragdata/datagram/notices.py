@@ -3,7 +3,7 @@ pull needs a look.
 
 A note is kept with the change that caused it, in the same transaction. Whether its reader may see it is asked each time
 they look, not when it is written, so hiding a property or taking a member out also hides the notes that would tell.
-Nothing is sent by email. That needs a mail service, and a webhook can already tell another system.
+``note_emails`` can also send an email that says how many wait.
 """
 from __future__ import annotations
 
@@ -80,7 +80,9 @@ def applied(conn: Connection, ws: str, d: ActionDefinition, run: Any, given: dic
     if not d.notify:
         return
     members = _members(conn, ws)
-    record = conn.execute(sa.select(T.objects.c.title).where(T.objects.c.id == run["object_id"])).scalar() or ""
+    # As it is after the action, which may be the one that says whose record this is.
+    row = conn.execute(sa.select(T.objects.c.title, T.objects.c.properties).where(T.objects.c.id == run["object_id"])).first()
+    record, now = (row.title, row.properties or {}) if row else ("", {})
     from . import actions as AX  # it builds on this module
     key = run["idempotency_key"] or ""
     one = key.split(":")[1] if key.startswith(AX.MANY_KEY) else run["id"]  # one note for an action on many objects
@@ -89,6 +91,9 @@ def applied(conn: Connection, ws: str, d: ActionDefinition, run: Any, given: dic
             email.casefold() in n.members or uid != by_id and (role == "owner" and n.to in ("owners", "editors") or role == "editor" and n.to == "editors"))}
         if n.to == "submitted_by" and run["submitted_by_id"] in members:
             to.add(run["submitted_by_id"])
+        if n.property:  # a value that is not the address of a member tells nobody
+            named = str(now.get(n.property) or "").strip().casefold()
+            to |= {uid for uid, (email, _) in members.items() if email.casefold() == named and uid != by_id}
         _add(conn, ws, to, f"action:{one}:{i}", d.title, _message(conn, ws, n.message, given, record, by), run["id"], run["object_id"])
 
 

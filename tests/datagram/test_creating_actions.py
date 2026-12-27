@@ -211,6 +211,111 @@ def test_types_that_datagram_fills_in_itself_are_refused(w):
     assert r.status_code == 422 and "fills in Invoice itself" in r.text
 
 
+def _either(w, **over):
+    """The same as ``_invoice``, but an invoice that has the number already is changed."""
+    return _invoice(w, parameters=[{"name": "number"}, {"name": "amount", "type": "number", "required": False}], edits=[
+        {"op": "create_object", "object_type_id": w.inv, "link_type_id": w.link, "key": "number", "if_exists": "change",
+         "values": [{"property": "amount", "parameter": "amount"}, {"property": "status", "value": "open"}]}], **over)
+
+
+def _fits(w, number, key="C1", **more):
+    return w.call("POST", "action-types/bill/fits", {"object_id": w.ids[key], "parameters": {"number": number, **more}})
+
+
+def test_a_record_that_is_there_is_changed_and_any_other_is_created(w):
+    _either(w)
+    seen = _fits(w, " i2", amount=250)["items"][0]
+    assert seen["type"] == "Invoice" and seen["record"]["id"] == w.ids["I2"]
+    assert seen["record"]["now"] == [{"property": "amount", "value": 200}, {"property": "status", "value": "paid"}]
+    assert _fits(w, "I9")["items"] == [{"type": "Invoice", "record": None}]
+    run = _bill(w, " i2", amount=250)  # of C2, and now of C1 too
+    assert [e["op"] for e in run["effects"]] == ["set_property", "set_property", "add_link"] and len(_all(w, "Invoice")) == 2
+    props = w.get(f"objects/{w.ids['I2']}")["object"]["properties"]
+    assert (props["amount"], props["status"]) == (250, "open")
+    assert w.ids["I2"] in {n["id"] for n in w.get(f"graph/neighbors/{w.ids['C1']}")["nodes"]}
+    assert run["id"] in {r["id"] for r in w.get(f"action-runs?object_id={w.ids['I2']}")["items"]}
+    assert "already, with these values" in _bill(w, "I2", 409, amount=250)["detail"]
+    # Only what differs is changed, and a blank input changes nothing.
+    assert [e["op"] for e in _bill(w, "I2", amount=260)["effects"]] == ["set_property"]
+    assert _run(w, "bill", number="I1", status=409)["detail"].startswith("Nothing to change")
+    made = _bill(w)
+    assert _made(made) and len(_all(w, "Invoice")) == 3
+
+
+def test_undo_puts_back_the_record_that_was_changed(w):
+    _either(w)
+    run = _bill(w, "I2", amount=250)
+    w.call("POST", f"action-runs/{run['id']}/undo")
+    props = w.get(f"objects/{w.ids['I2']}")["object"]["properties"]
+    assert (props["amount"], props["status"]) == (200, "paid") and len(_all(w, "Invoice")) == 2
+    assert w.ids["I2"] not in {n["id"] for n in w.get(f"graph/neighbors/{w.ids['C1']}")["nodes"]}
+
+
+def test_nothing_happens_when_the_record_shown_is_not_the_one_any_more(w):
+    _either(w, requires_approval=True)
+    body = {"object_id": w.ids["C1"], "parameters": {"number": "I7", "amount": 5}}
+    assert "went away since" in w.call("POST", "action-types/bill/runs", {**body, "fits": [w.ids["I1"]]}, 409)["detail"]
+    w.call("POST", "action-types/bill/runs", {**body, "fits": [None]})
+    task = next(t for t in w.get("reviews")["items"] if t["kind"] == "action_run")
+    assert task["payload"]["fits"] == [None]
+    w.dg.upload(w.ws, [("more.csv", b"invoice_id,customer_id,amount,status\nI7,C1,700,open\n")])
+    assert "went away since" in w.call("POST", f"reviews/{task['id']}/resolve", {"decision": "approve"}, 409)["detail"]
+    w.call("POST", f"reviews/{task['id']}/resolve", {"decision": "reject"})
+    _bill(w, "I7", amount=750)
+    task = next(t for t in w.get("reviews")["items"] if t["kind"] == "action_run")
+    there = next(o for o in task["objects"] if o["id"] == task["payload"]["fits"][0])
+    assert there["properties"]["amount"] == 700
+    w.call("POST", f"reviews/{task['id']}/resolve", {"decision": "approve"})
+    assert w.get(f"objects/{there['id']}")["object"]["properties"]["amount"] == 750
+
+
+def test_a_deleted_or_merged_record_is_not_changed(w):
+    _either(w)
+    w.call("POST", f"objects/{w.ids['I2']}/delete", {})
+    assert "was deleted" in _fits(w, "I2")["refused"] and "was deleted" in _bill(w, "I2", 409)["detail"]
+    oid = _made(_bill(w, "I8"))
+    w.call("POST", f"objects/{w.ids['I1']}/merge", {"other_id": oid})
+    assert "merged into another" in _bill(w, "I8", 409)["detail"]
+
+
+def test_an_action_from_nothing_changes_the_record_that_is_there(w):
+    w.call("PUT", "action-types", {
+        "name": "keep", "title": "Keep an invoice", "object_type_id": w.inv, "starts_from": "nothing", "requires_approval": False,
+        "parameters": [{"name": "number"}, {"name": "amount", "type": "number"}, {"name": "of", "type": "object"}],
+        "edits": [{"op": "add_link", "parameter": "of", "name": "sold to"},
+                  {"op": "create_object", "object_type_id": w.inv, "key": "number", "if_exists": "change",
+                   "values": [{"property": "amount", "parameter": "amount"}]}]})
+
+    def keep(amount, number="I1", of="C3"):
+        return w.call("POST", "action-types/keep/runs", {"parameters": {"number": number, "amount": amount, "of": w.ids[of]}})
+    run = keep(120)
+    assert run["object_id"] == w.ids["I1"] and [e["op"] for e in run["effects"]] == ["set_property", "add_link"]
+    assert [e["op"] for e in keep(130)["effects"]] == ["set_property"]  # linked already
+    assert keep(9, "I9")["effects"][0]["op"] == "create_object"
+    assert "changed" in _mcp(w)("datagram_actions")[0]["actions"][0]["creates"][0]
+
+
+def test_who_cannot_see_what_it_changes_cannot_look_or_run(w):
+    _either(w)
+    editor = w.member("ed@example.com", "editor")
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "amount", "visible_to": "owner"})
+    w.call("POST", "action-types/bill/fits", {"object_id": w.ids["C1"], "parameters": {"number": "I2"}}, 403, editor)
+    _bill(w, "I2", 403, editor)
+
+
+def test_a_limit_on_the_link_counts_only_when_a_link_is_added(w):
+    _either(w)
+    lt = next(x for x in w.get("ontology")["link_types"] if x["id"] == w.link)
+    w.call("PUT", f"ontology/links/{w.link}/limit", {"one_target" if lt["source_type_id"] == w.inv else "one_source": True})
+    assert _fits(w, "I2")["refused"] and _bill(w, "I2", 409)  # of C2 already
+    _bill(w, "I1", amount=150)  # of C1 already, so no link is needed
+    assert w.get(f"objects/{w.ids['I1']}")["object"]["properties"]["amount"] == 150
+
+
+def test_changing_what_is_there_needs_a_number(w):
+    assert "holds its key" in str(_follow_up(w, 422, {"if_exists": "change"}))
+
+
 def test_two_people_cannot_create_the_same_record_at_once(w):
     if w.dg.rt.engine.dialect.name != "postgresql":
         pytest.skip("needs PostgreSQL")
