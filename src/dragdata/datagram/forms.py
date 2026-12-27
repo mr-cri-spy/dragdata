@@ -129,7 +129,7 @@ def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameter
     d, obj = _opened(conn, ws, name, object_id, view)
     props = obj.properties or {}
     starts = {p.name: _start(p, props, who) for p in d.parameters}
-    return {"asked": list(_asked(d, props, parameters, who)), "start": {k: v for k, v in starts.items() if v is not None}}
+    return {"asked": list(_asked(d, props, parameters, who)), "start": {k: AX.exact(v) for k, v in starts.items() if v is not None}}
 
 
 def choices(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, parameter: str, q: str,

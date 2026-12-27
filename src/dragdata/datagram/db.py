@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 metadata = sa.MetaData()
 
 
@@ -533,6 +533,18 @@ calculated_properties = sa.Table(
     sa.Column("created_by", sa.String(40)),
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("object_type_id", "name", name="uq_calculated_property"))
+
+# Functions written in code. One row for each version, and the highest one counts. See code_functions.py.
+code_functions = sa.Table(
+    "code_functions", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("version", sa.Integer, nullable=False),
+    sa.Column("code", sa.Text, nullable=False),
+    sa.Column("examples", sa.JSON, nullable=False),
+    sa.Column("deleted", sa.Boolean, nullable=False),
+    sa.Column("created_by", sa.String(320)),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", "version", name="uq_code_function_version"))
 
 dashboards = sa.Table(
     "dashboards", metadata, _id(), _ws(),

@@ -1,5 +1,6 @@
-"""One value that is found while an action runs: what a saved query works out, such as what a customer still owes, or
-a property of a record that the person chose, such as the price of a product.
+"""One value that is found while an action runs: what a saved query works out, such as what a customer still owes, a
+property of a record that the person chose, such as the price of a product, or what a formula makes of values that are
+there, such as that price times the quantity filled in. One can use what those above it found.
 
 A check can then refuse the action, or an edit can write the value. It is the same idea as a function behind an action
 in Foundry, with SQL for the function. Both are always read as a viewer who holds no security label: what is found is
@@ -13,10 +14,12 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy.engine import Connection
 
 from . import actions as AX
+from . import code_functions as CF
 from . import db as T
+from . import formulas as F
 from . import saved_sql as SQ
 from . import sql as Q
-from .actions import ActionDefinition, ActionError, Lookup, Scalar
+from .actions import ActionDefinition, ActionError, Lookup, LookupInput, Scalar
 from .visibility import View
 
 if TYPE_CHECKING:
@@ -40,7 +43,15 @@ def _called(k: Lookup) -> str:
 def check(conn: Connection, ws: str, d: ActionDefinition, about: Target) -> None:
     """Refuse a definition whose lookups could never work, while the owner can still correct it."""
     view, known = View.load(conn, ws), {p["name"] for p in about.properties}
+    CF.hold(conn, ws, [k.formula for k in d.lookups if k.formula])
+    own = CF.own(conn, ws)
     for k in d.lookups:
+        for i in k.inputs:
+            if i.property and i.property not in known:
+                raise ActionError(f"A lookup reads {i.property!r}, which is not a property of {about.name}")
+        if k.formula:
+            _check_formula(d, k, about, view, own)
+            continue
         if k.chosen:
             _check_chosen(conn, ws, d, k, view)
             continue
@@ -51,8 +62,6 @@ def check(conn: Connection, ws: str, d: ActionDefinition, about: Target) -> None
         if missing := next((n for n, i in asks.items() if i.default is None and n not in {x.name for x in k.inputs}), None):
             raise ActionError(f"Say what fills in {missing} of the saved query {s['name']}")
         for i in k.inputs:
-            if i.property and i.property not in known:
-                raise ActionError(f"A lookup reads {i.property!r}, which is not a property of {about.name}")
             if i.value is not None:
                 SQ.values([asks[i.name]], {i.name: i.value})
         with Q.Sandbox(Q.tables(conn, ws, view)) as box:
@@ -68,6 +77,51 @@ def _check_chosen(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, vie
         raise ActionError(f"{prop!r} is not a property of {other.name if other else 'that type'}")
     if other.hides(view, prop):
         raise ActionError(f"{prop} of {other.name} is hidden from some members, so an action cannot copy or check it")
+
+
+_KINDS = {"number": F.NUMBER, "date": F.DATE, "boolean": F.YESNO}  # an input or a lookup, as a formula sees it
+
+
+def _kinds(d: ActionDefinition, k: Lookup, properties: dict[str, str]) -> dict[str, str]:
+    """What kind of value each name in the formula of ``k`` stands for. ``properties`` holds the kinds of the object's own."""
+    asked: dict[str, str] = {x.name: str(x.type) for x in (*d.parameters, *d.lookups)}
+
+    def kind(i: LookupInput) -> str:
+        if i.property:
+            return properties.get(i.property, F.TEXT)
+        if i.value is not None:
+            return F.YESNO if isinstance(i.value, bool) else F.NUMBER if isinstance(i.value, int | float) else F.TEXT
+        return F.DATE if i.special == "today" else F.TEXT if i.special else _KINDS.get(asked[i.parameter or i.lookup or ""], F.TEXT)
+    return {i.name: kind(i) for i in k.inputs}
+
+
+def _properties(about: Target) -> dict[str, str]:
+    return {p["name"]: F.kind_of(p) for p in about.properties}
+
+
+def _check_formula(d: ActionDefinition, k: Lookup, about: Target, view: View, own: F.Own) -> None:
+    if hidden := next((i.property for i in k.inputs if i.property and about.hides(view, i.property)), None):
+        raise ActionError(f"{hidden} is hidden from some members, so an action cannot work something out with it")
+    if thing := next((i.name for i in k.inputs if i.parameter and next(p.type for p in d.parameters if p.name == i.parameter) == "object"), None):
+        raise ActionError(f"{thing} is a record. Look up one of its properties first, and use that in the formula")
+    try:
+        gives, _ = F.expression(k.formula or "", _kinds(d, k, _properties(about)), own)
+    except ActionError as exc:
+        raise ActionError(f"The formula of {_called(k)}: {exc}") from exc
+    if gives != _KINDS.get(k.type, F.TEXT):
+        raise ActionError(f"The formula of {_called(k)} gives a {gives}, and it is said to be a {k.type}"
+                          + (". Use if(..., \"yes\", \"no\") for a text" if gives == F.YESNO else ""))
+    if idle := {i.name for i in k.inputs} - F.names_in(k.formula or ""):
+        raise ActionError(f"The formula of {_called(k)} does not use {min(idle)!r}")
+
+
+def _of_formula(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, params: dict, view: View, own: F.Own) -> tuple[Any, list[tuple[str, str]]]:
+    """What the formula gives, and the [type, property] pairs behind it. Without a value for a name it needs it is blank."""
+    from . import interfaces as I  # it builds on ``actions``
+    read = [(obj.object_type_id, i.property) for i in k.inputs if i.property]
+    about = I.target(conn, ws, obj.object_type_id) if read else None
+    _, work = F.expression(k.formula or "", _kinds(d, k, _properties(about) if about else {}), own)
+    return work(_given(k, {}, obj, params, view) or {}, T.now().date()), read
 
 
 def _of_chosen(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, params: dict, view: View) -> tuple[Any, list[tuple[str, str]]]:
@@ -92,13 +146,13 @@ def _of_chosen(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, params
 
 
 def _given(k: Lookup, asks: dict[str, SQ.Input], obj: Any, params: dict, view: View) -> dict[str, Scalar] | None:
-    """The inputs of the query, or None when one that it needs is blank."""
+    """The inputs of the query or formula, or None when one that a query needs is blank. ``params`` also holds what was found so far."""
     out: dict[str, Scalar] = {}
     for i in k.inputs:
         if i.property and view.hides(obj.object_type_id, i.property):
             raise ActionError(f"{_called(k)} is looked up with a property that is hidden from some members", 409)
         v = (obj.id if i.special == "object_id" else T.now().date().isoformat() if i.special else
-             (obj.properties or {}).get(i.property) if i.property else params.get(i.parameter) if i.parameter else i.value)
+             (obj.properties or {}).get(i.property) if i.property else params.get(i.parameter or i.lookup or "") if i.parameter or i.lookup else i.value)
         if v in (None, ""):
             continue
         if not isinstance(v, str | bool | int | float):
@@ -128,18 +182,19 @@ def _typed(k: Lookup, v: Any) -> Any:
 def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: dict) -> tuple[dict[str, Any], list[list[str]]]:
     """What each lookup finds for this object, without the blank ones, and every [type, property] that was read for it."""
     view = View.load(conn, ws)
+    own = CF.own(conn, ws) if any(k.formula for k in d.lookups) else {}
     out: dict[str, Any] = {}
     behind: set[tuple[str, str]] = set()
     for k in d.lookups:
-        if k.chosen:
-            v, read = _of_chosen(conn, ws, d, k, params, view)
+        if k.chosen or k.formula:
+            v, read = _of_chosen(conn, ws, d, k, params, view) if k.chosen else _of_formula(conn, ws, d, k, obj, {**params, **out}, view, own)
             behind.update(read)
             if v not in (None, ""):
                 out[k.name] = _typed(k, v)
             continue
         s = _query(conn, ws, k, view)
         asks = {i["name"]: SQ.Input(**i) for i in s["inputs"]}
-        given = _given(k, asks, obj, params, view)
+        given = _given(k, asks, obj, {**params, **out}, view)
         if given is None:
             continue
         try:
@@ -165,5 +220,5 @@ def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameter
     except ActionError as exc:
         refused = str(exc)
     written = d.set_from_lookups()
-    return {"items": [{"name": k.name, "label": _called(k), "value": found.get(k.name), "written": k.name in written}
+    return {"items": [{"name": k.name, "label": _called(k), "value": AX.exact(found.get(k.name)), "written": k.name in written}
                       for k in d.lookups], "refused": refused}

@@ -27,7 +27,8 @@ objects shows while you type, with how many of them have no value.
 | Names | as on the type. A name with a space, or one of the words above, goes in brackets: `[net pay]` |
 
 Functions: `if`, `first`, `is_empty`, `round`, `abs`, `min`, `max`, `today`, `days_between`, `year`, `month`, `concat`,
-`lower`, `upper` and `contains`. The form explains each one.
+`lower`, `upper` and `contains`. The form explains each one. An owner can add others by writing
+[functions in code](DATAGRAM_CODE_FUNCTIONS.md).
 
 A formula can use other formulas of the same type, but not in a circle.
 
@@ -39,6 +40,7 @@ A formula can use other formulas of the same type, but not in a circle.
 | `total(Invoice, amount)` | their amounts, added up |
 | `total(Invoice, amount - first(paid, 0), due < today())` | the same for a value worked out on each, and only where the last part is yes |
 | `average`, `smallest`, `largest` | written the same way. The last two also take dates |
+| `my_function(list(Invoice, amount))` | the value of each, handed to a [function in code](DATAGRAM_CODE_FUNCTIONS.md#a-list-from-linked-records) |
 
 The first word says which records: the name of the linked type, or the name of the link when several links lead to that
 type. The form has a button for each. What follows is about each linked record, and can use the formulas of its type.
@@ -72,7 +74,8 @@ itself cannot be used. [Combined tables](DATAGRAM_COMBINED_TABLES.md) do both.
 - The page of an object, and MCP (`datagram_get_object`, `datagram_ontology`).
 - "What uses this" lists it, and [renaming a property](DATAGRAM_RENAMES.md) changes the formula too.
 
-Not in: interfaces, search, exports, the checks of an action, and limits on what a member sees.
+Not in: interfaces, search, exports, the checks of an action (an action can have
+[its own formula](DATAGRAM_ACTIONS.md#values-from-a-formula) and check that), and limits on what a member sees.
 
 If a later file brings a column with the same name, the formula stops and says so. The formulas and metrics that use
 it stop too, instead of quietly using the column. Rename the new property to start them again. An object type can have 30 formulas.

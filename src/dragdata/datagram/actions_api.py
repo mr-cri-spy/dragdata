@@ -23,6 +23,7 @@ from . import explorations as KE
 from . import explore as E
 from . import file_checks as FC
 from . import forms as FO
+from . import code_functions as CF
 from . import formulas as FX
 from . import interfaces as I
 from . import lookups as LU
@@ -52,7 +53,7 @@ class RunBody(BaseModel):
     note: str = Field(default="", max_length=500)
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=120)
     linked: list[list[Annotated[str, Field(max_length=40)]]] | None = Field(default=None, max_length=20)  # as shown
-    worked_out: dict[str, Any] | None = Field(default=None, max_length=3)  # as shown
+    worked_out: dict[str, Any] | None = Field(default=None, max_length=AX.MAX_LOOKUPS)  # as shown
     fits: list[Annotated[str, Field(max_length=40)] | None] | None = Field(default=None, max_length=20)  # as shown
 
 
@@ -451,6 +452,39 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with reading(ws, user, None) as conn:
             question = SQ.question(conn, ws, View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"]), qid, body.inputs)
         return answered(question)
+
+    @router.get("/workspaces/{ws}/functions")
+    def code_functions(ws: str, user: dict = Depends(current_user)) -> dict:
+        """The functions written in code, with their examples and earlier versions. They hold no value of any object."""
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "viewer")
+            return {"items": jsonable(CF.listed(conn, ws))}
+
+    @router.post("/workspaces/{ws}/functions/try")
+    def try_function(ws: str, body: CF.TryBody, user: dict = Depends(current_user)) -> dict:
+        """What the code gives for its examples. No object is read, and nothing is saved."""
+        with rt.engine.connect() as conn:
+            require_role(conn, ws, user, "owner")
+            try:
+                return CF.attempt(conn, ws, body)
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.put("/workspaces/{ws}/functions")
+    def save_function(ws: str, body: CF.CodeBody, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            saved = CF.save(conn, ws, body, user)
+            audit(conn, ws, user, "function.saved", saved["name"], {"version": saved["version"]})
+        return saved
+
+    @router.delete("/workspaces/{ws}/functions/{name}")
+    def delete_function(ws: str, name: str, version: int, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            CF.delete(conn, ws, name, version, user)
+            audit(conn, ws, user, "function.deleted", name, {})
+        return {"ok": True}
 
     @router.get("/workspaces/{ws}/explorations")
     def explorations(ws: str, user: dict = Depends(current_user)) -> dict:

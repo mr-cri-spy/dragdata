@@ -35,6 +35,7 @@ from sqlalchemy.engine import Engine
 from .. import __version__
 from . import db as T
 from . import actions as AX
+from . import code_functions as CF
 from . import formulas as F
 from . import graphops as G
 from . import impact as IM
@@ -209,6 +210,7 @@ class DataGramMCP:
             ltypes = G._link_type_map(conn, self.ws)
             shapes = I.list_interfaces(conn, self.ws)
             held, detailed = link_limits.in_words(conn, self.ws), detailed_links.in_words(conn, self.ws)
+            written = [{"use": use, "what": what} for _, use, what in CF.own(conn, self.ws).values()]
             made, shared = F.listed(conn, self.ws), shared_properties.described(conn, self.ws)
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active")
@@ -233,6 +235,7 @@ class DataGramMCP:
                                for i in shapes if i["problem"] is None],
                 "interfaces_to_repair": [{"name": i["name"], "problem": i["problem"]} for i in shapes if i["problem"]],
                 "links_with_details": detailed,
+                "functions_in_code": written,
                 "link_types": [{"name": lt["name"], "from": types.get(lt["source_type_id"], {}).get("name"),
                                 "to": types.get(lt["target_type_id"], {}).get("name"), "via": lt["via_property"],
                                 "why": lt["rationale"], "limit": held.get(lt["id"])} for lt in ltypes.values() if lt["status"] != "rejected"]}

@@ -1,0 +1,951 @@
+"""A small part of Python for the functions that a workspace writes in code.
+
+The text is read with Python's own parser and then run by the interpreter below. It is never given to ``exec`` or
+``eval``. What is not listed here does not exist for it: no import, no file, no network, no name of this program and no
+attribute besides the few that are named. A function can call another one of the workspace. Every step is counted, and texts and lists have a longest length, so that a
+function ends whatever it was asked to do.
+
+Numbers are exact decimals, also those written as 0.1. ``round`` rounds a half away from zero, as the formulas do.
+"""
+from __future__ import annotations
+
+import ast
+import operator
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal, DecimalException, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
+from functools import lru_cache
+from typing import Any
+
+from .actions import ActionError
+
+NUMBER, TEXT, DATE, YESNO = "number", "text", "date", "yes or no"
+KINDS = {"number": NUMBER, "text": TEXT, "date": DATE, "yesno": YESNO}  # how an input is written -> what it is
+MAX_CODE, MAX_INPUTS, MAX_TEXT, MAX_LIST, MAX_DEPTH = 4_000, 10, 4_000, 1_000, 40
+MAX_NAME = 80
+FAR = 5  # functions that call each other, one inside the other
+STEPS = 20_000  # for one call
+STEPS_TOGETHER = 20_000_000  # for everything that is worked out in one go
+BIGGEST = Decimal(10) ** 25
+SMALLEST = -60  # with more zeros than this behind the point a number is 0: written out it could fill the memory
+
+
+class CodeError(ActionError):
+    """What is wrong with a function, or with what it did. ``line`` is where."""
+
+    def __init__(self, text: str, line: int | None = None):
+        super().__init__(f"Line {line}: {text}" if line else text)
+        self.line = line
+
+
+class TooMuch(ActionError):
+    """All calls together took too long. This stops the page: leaving values out would give a wrong total."""
+
+
+class Meter:
+    """Counts the steps of all calls that are worked out in one go."""
+
+    def __init__(self, left: int = STEPS_TOGETHER):
+        self.left = left
+
+
+@dataclass
+class _Run:
+    names: dict[str, Any]
+    today: date
+    left: int = STEPS
+    others: Mapping[str, Function] = field(default_factory=dict)  # the functions it can call
+
+    def spend(self, n: int) -> None:
+        self.left -= n
+        if self.left < 0:
+            raise CodeError(f"The function takes more than {STEPS:,} steps. Is there a loop that does not end?")
+
+
+Work = Callable[[_Run], Any]
+
+
+@dataclass(frozen=True)
+class Function:
+    name: str
+    about: str  # its docstring
+    inputs: tuple[tuple[str, str, bool], ...]  # name, kind, and whether it also takes a blank
+    gives: str
+    body: Callable[[_Run], Any]
+    gaps: frozenset[str] = frozenset()  # the inputs that are lists in which a value can be blank
+    calls: tuple[tuple[str, int, int], ...] = ()  # the other functions in code that it calls, with how many values and on which line
+
+    @property
+    def use(self) -> str:
+        return f"{self.name}({', '.join(n for n, _, _ in self.inputs)})"
+
+    def call(self, values: list[Any], today: date, meter: Meter | None = None, others: Mapping[str, Function] | None = None) -> Any:
+        """The answer, or None when a value it needs is blank. Raises ``CodeError`` when the code cannot go on.
+        ``others`` are the functions that it was read with."""
+        run = _Run({}, today, others=others or {})
+        try:
+            return self.work(run, values)
+        except RecursionError as exc:
+            raise CodeError("There are too many parts inside each other") from exc
+        finally:
+            if meter:
+                meter.left -= STEPS - run.left + 20
+                if meter.left < 0:
+                    raise TooMuch("The functions in code take too long on this many records", 409)
+
+    def work(self, run: _Run, values: list[Any]) -> Any:
+        """The same as a part of ``run``, which goes on with the steps that this leaves."""
+        if any(v is None and not blank or isinstance(v, list | tuple) and None in v and n not in self.gaps
+               for v, (n, _, blank) in zip(values, self.inputs)):
+            return None
+        values = [_number(v) if isinstance(v, Decimal) else [_number(x) if isinstance(x, Decimal) else x for x in v]
+                  if isinstance(v, list | tuple) and len(v) <= MAX_LIST else v for v in values]
+        for v in values:
+            if isinstance(v, list | tuple) and len(v) > MAX_LIST:
+                raise CodeError(f"A list can have {MAX_LIST:,} values, and there are {len(v):,}")
+            if any(isinstance(x, str) and len(x) > MAX_TEXT for x in (v if isinstance(v, list | tuple) else (v,))):
+                raise CodeError(f"A text can have {MAX_TEXT:,} characters here")
+        # A list is copied, so that the code can add to its own without changing it for the next one.
+        mine = _Run({n: list(v) if isinstance(v, list | tuple) else v for (n, _, _), v in zip(self.inputs, values)}, run.today, run.left, run.others)
+        try:
+            mine.spend(sum(len(v) for v in values if isinstance(v, list | tuple)))
+            out = self.body(mine)
+        finally:
+            run.left = mine.left
+        if out is not None and _kind(out) != self.gives:
+            raise CodeError(f"It gave {_a(out)}, and it is said to give a {self.gives}")
+        return out
+
+
+# --------------------------------------------------------------------------- values
+def list_of(kind: str) -> str:
+    """What an input is that takes a list."""
+    return f"list of {kind}"
+
+
+def _kind(v: Any) -> str:
+    return (YESNO if isinstance(v, bool) else NUMBER if isinstance(v, Decimal) else TEXT if isinstance(v, str) else DATE if isinstance(v, date)
+            else "nothing" if v is None else "list" if isinstance(v, list | tuple) else "table of values")
+
+
+def _a(v: Any) -> str:
+    return _kind(v) if v is None else f"a {_kind(v)}"
+
+
+def _want(v: Any, kind: str, what: str) -> Any:
+    if _kind(v) != kind:
+        raise CodeError(f"{what} needs a {kind}, and got {_a(v)}")
+    return v
+
+
+def _number(n: Decimal) -> Decimal:
+    if not n.is_finite() or abs(n) >= BIGGEST:
+        raise CodeError("The number is too big")
+    return n if n.adjusted() >= SMALLEST else Decimal(0)
+
+
+def _whole(v: Any, what: str) -> int:
+    n = _want(v, NUMBER, what)
+    if n != n.to_integral_value():
+        raise CodeError(f"{what} needs a whole number, and got {n}")
+    return int(n)
+
+
+def _text(v: str) -> str:
+    if len(v) > MAX_TEXT:
+        raise CodeError(f"A text can have {MAX_TEXT:,} characters")
+    return v
+
+
+def _list(v: list) -> list:
+    if len(v) > MAX_LIST:
+        raise CodeError(f"A list can have {MAX_LIST:,} values")
+    return v
+
+
+def _say(v: Any) -> str:
+    """A value as text, the way a person writes it."""
+    kind = _kind(v)
+    if kind == NUMBER:
+        return format(v.normalize() + 0, "f")
+    if kind in (TEXT, DATE, YESNO):
+        return v if kind == TEXT else v.isoformat() if kind == DATE else "yes" if v else "no"
+    raise CodeError(f"{_a(v)} cannot be made a text".capitalize())
+
+
+def _days(d: date, n: Decimal, what: str) -> date:
+    try:
+        return d + timedelta(days=_whole(n, what))
+    except OverflowError as exc:
+        raise CodeError("There is no such day") from exc
+
+
+def _divide(x: Decimal, y: Decimal) -> tuple[Decimal, Decimal]:
+    """Whole times and rest, rounded down as Python does, also below zero."""
+    if not y:
+        raise CodeError("It divides by zero")
+    times = x // y
+    rest = x - times * y
+    return (times - 1, rest + y) if rest and (rest < 0) != (y < 0) else (times + 0, rest + 0)
+
+
+def _calc(op: str, x: Any, y: Any) -> Any:
+    a, b = _kind(x), _kind(y)
+    if a == b == NUMBER:
+        if op == "/" and not y:
+            raise CodeError("It divides by zero")
+        if op == "**":
+            n = _whole(y, "**")
+            if not 0 <= n <= 100:
+                raise CodeError("The power has to be from 0 to 100")
+            return _number(x ** n if n else Decimal(1))
+        return _number(x + y if op == "+" else x - y if op == "-" else x * y if op == "*" else x / y if op == "/" else _divide(x, y)[op == "%"])
+    if a == DATE and b == NUMBER and op in "+-":
+        return _days(x, y if op == "+" else -y, op)
+    if a == b == DATE and op == "-":
+        return Decimal((x - y).days)
+    if a == b == TEXT and op == "+":
+        return _text(x + y)
+    if a == b == "list" and op == "+":
+        return _list([*x, *y])
+    raise CodeError(f"{op} does not work on {_a(x)} and {_a(y)}")
+
+
+def _equal(x: Any, y: Any) -> bool:
+    if "list" in (_kind(x), _kind(y)) or "table of values" in (_kind(x), _kind(y)):
+        raise CodeError("Two lists or tables cannot be compared")
+    return _kind(x) == _kind(y) and x == y
+
+
+def _in(run: _Run, x: Any, y: Any) -> bool:
+    if isinstance(y, str):
+        return _want(x, TEXT, "in") in y
+    if isinstance(y, dict):
+        return _key(x) in y
+    if isinstance(y, list | tuple):
+        run.spend(len(y))
+        return any(_equal(x, v) for v in y)
+    raise CodeError(f"in does not work on {_a(y)}")
+
+
+def _order(x: Any, y: Any) -> None:
+    if _kind(x) != _kind(y) or _kind(x) not in (NUMBER, DATE, TEXT):
+        raise CodeError(f"{_a(x)} and {_a(y)} have no order".capitalize())
+
+
+def _key(v: Any) -> Any:
+    if _kind(v) not in (NUMBER, TEXT, DATE):
+        raise CodeError(f"{_a(v)} cannot be a key".capitalize())
+    return v
+
+
+# --------------------------------------------------------------------------- what can be called
+def _many(run: _Run, args: tuple, what: str) -> list:
+    values = list(args[0]) if len(args) == 1 and isinstance(args[0], list | tuple | dict) else list(args)
+    run.spend(len(values))
+    return values
+
+
+def _extreme(how: Callable, what: str) -> Callable:
+    def work(run: _Run, *args: Any) -> Any:
+        values = _many(run, args, what)
+        if not values:
+            raise CodeError(f"{what} needs at least one value")
+        for v in values:
+            _order(values[0], v)
+        return how(values)
+    return work
+
+
+def _sum(run: _Run, values: Any) -> Decimal:
+    if not isinstance(values, list | tuple):
+        raise CodeError("sum needs a list")
+    run.spend(len(values))
+    return _number(sum((_want(v, NUMBER, "sum") for v in values), Decimal(0)))
+
+
+def _range(run: _Run, *args: Any) -> list:
+    if not 1 <= len(args) <= 3:
+        raise CodeError("range takes one to three numbers")
+    numbers = [_whole(a, "range") for a in args]
+    if len(numbers) == 3 and not numbers[2]:
+        raise CodeError("The step of range cannot be zero")
+    out = range(*numbers)
+    if len(out[:MAX_LIST + 1]) > MAX_LIST:  # its own length can be too long to ask for
+        raise CodeError(f"range can give {MAX_LIST:,} numbers")
+    run.spend(len(out))
+    return [Decimal(n) for n in out]
+
+
+def _round(run: _Run, n: Any, places: Any = Decimal(0)) -> Decimal:
+    p = _whole(places, "round")
+    if not 0 <= p <= 10:
+        raise CodeError("round keeps 0 to 10 decimals")
+    return _want(n, NUMBER, "round").quantize(Decimal(1).scaleb(-p), ROUND_HALF_UP) + 0
+
+
+def _to_number(run: _Run, v: Any) -> Decimal | None:
+    from .actions import _number as read
+    if _kind(v) == NUMBER:
+        return v
+    n = read(_want(v, TEXT, "number"))
+    return None if n is None else _number(n)
+
+
+def _to_date(run: _Run, *args: Any) -> date | None:
+    try:
+        if len(args) == 3:
+            return date(*(_whole(a, "date") for a in args))
+        if len(args) == 1:
+            return date.fromisoformat(_want(args[0], TEXT, "date")[:10])
+    except (ValueError, OverflowError):
+        return None
+    raise CodeError("date takes a text such as \"2026-12-31\", or a year, a month and a day")
+
+
+def _sorted(run: _Run, values: Any) -> list:
+    """Also of rows, such as those of zip: by the first value of each, and by the next one where those are the same."""
+    out = _many(run, (values,), "sorted")
+    if out and isinstance(out[0], list | tuple):
+        if any(not isinstance(v, list | tuple) or len(v) != len(out[0]) for v in out):
+            raise CodeError("sorted needs rows with the same number of values")
+        run.spend(len(out) * len(out[0]))
+        for v in out:
+            for x, y in zip(out[0], v):
+                _order(x, y)
+    else:
+        for v in out:
+            _order(out[0], v)
+    run.spend(len(out) * 4)
+    return sorted(out)
+
+
+def _zip(run: _Run, *lists: Any) -> list:
+    if any(not isinstance(v, list | tuple) for v in lists):
+        raise CodeError("zip needs lists")
+    if len({len(v) for v in lists}) != 1:
+        raise CodeError("zip needs lists that are as long as each other")
+    run.spend(len(lists) * len(lists[0]))
+    return [list(row) for row in zip(*lists)]
+
+
+def _len(run: _Run, v: Any) -> Decimal:
+    if not isinstance(v, str | list | tuple | dict):
+        raise CodeError(f"len does not work on {_a(v)}")
+    return Decimal(len(v))
+
+
+def _other(run: _Run, name: str, values: list[Any]) -> Any:
+    """Another function in code, called by the one that runs."""
+    f = run.others[name]
+    for v, (n, kind, _) in zip(values, f.inputs):
+        if v is None:
+            continue
+        if isinstance(v, list | tuple) and kind.startswith(list_of("")):
+            run.spend(len(v))
+            wrong = next((x for x in v if x is not None and list_of(_kind(x)) != kind), None)
+            if wrong is not None:
+                raise CodeError(f"{n} of {name} is a {kind}, and got {_a(wrong)} in it")
+        elif _kind(v) != kind:
+            raise CodeError(f"{n} of {name} is a {kind}, and got {_a(v)}")
+    try:
+        return f.work(run, values)
+    except CodeError as exc:
+        raise CodeError(f"{name} stopped. {exc}") from exc
+
+
+def _to_whole(how: str) -> Callable:
+    return lambda run, n: _number(_want(n, NUMBER, "floor or ceil").to_integral_value(how)) + 0
+
+
+FUNCTIONS: dict[str, tuple[Callable, int, int]] = {  # how it works, and how many values it takes
+    "len": (_len, 1, 1), "min": (_extreme(min, "min"), 1, 20), "max": (_extreme(max, "max"), 1, 20), "sum": (_sum, 1, 1),
+    "abs": (lambda run, n: abs(_want(n, NUMBER, "abs")), 1, 1), "round": (_round, 1, 2), "range": (_range, 1, 3), "sorted": (_sorted, 1, 1), "zip": (_zip, 2, 10),
+    "floor": (_to_whole(ROUND_FLOOR), 1, 1), "ceil": (_to_whole(ROUND_CEILING), 1, 1),
+    "str": (lambda run, v: _say(v), 1, 1), "number": (_to_number, 1, 1), "date": (_to_date, 1, 3), "today": (lambda run: run.today, 0, 0)}
+
+
+def _split(run: _Run, s: str, by: Any = None) -> list:
+    if by == "":
+        raise CodeError("split needs a text to split at")
+    return _list(s.split() if by is None else s.split(_want(by, TEXT, "split")))
+
+
+def _replace(run: _Run, s: str, old: Any, new: Any) -> str:
+    if not _want(old, TEXT, "replace"):
+        raise CodeError("replace needs a text to look for")
+    if len(s) + s.count(old) * (len(_want(new, TEXT, "replace")) - len(old)) > MAX_TEXT:
+        raise CodeError(f"A text can have {MAX_TEXT:,} characters")
+    return s.replace(old, new)
+
+
+def _join(run: _Run, s: str, values: Any) -> str:
+    if not isinstance(values, list | tuple):
+        raise CodeError("join needs a list")
+    run.spend(len(values))
+    if sum(len(_want(v, TEXT, "join")) + len(s) for v in values) > MAX_TEXT + len(s):
+        raise CodeError(f"A text can have {MAX_TEXT:,} characters")
+    return s.join(values)
+
+
+def _append(run: _Run, values: Any, v: Any) -> None:
+    values.append(v)
+    _list(values)
+
+
+def _get(run: _Run, values: dict, key: Any, other: Any = None) -> Any:
+    return values.get(_key(key), other)
+
+
+METHODS: dict[str, tuple[type, Callable, int, int]] = {
+    "lower": (str, lambda run, s: _text(s.lower()), 0, 0), "upper": (str, lambda run, s: _text(s.upper()), 0, 0),
+    "strip": (str, lambda run, s: s.strip(), 0, 0), "split": (str, _split, 0, 1), "replace": (str, _replace, 2, 2), "join": (str, _join, 1, 1),
+    "startswith": (str, lambda run, s, t: s.startswith(_want(t, TEXT, "startswith")), 1, 1),
+    "endswith": (str, lambda run, s, t: s.endswith(_want(t, TEXT, "endswith")), 1, 1),
+    "isdigit": (str, lambda run, s: s.isdigit(), 0, 0), "append": (list, _append, 1, 1), "get": (dict, _get, 1, 2),
+    "weekday": (date, lambda run, d: Decimal(d.weekday()), 0, 0)}
+OF_A_DATE = ("year", "month", "day")
+KNOWN = {*FUNCTIONS, *KINDS, "list"}  # a function or an input with such a name would hide what it means
+
+
+# --------------------------------------------------------------------------- reading the code
+_OPS: dict[type, str] = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "//", ast.Mod: "%", ast.Pow: "**"}
+_BREAK, _CONTINUE = object(), object()
+
+
+class _Return(tuple):
+    """The value of a ``return``, which can be nothing."""
+
+
+def _weight(*nodes: ast.AST | None) -> int:
+    return sum(1 for n in nodes if n for _ in ast.walk(n))
+
+
+class _Reader:
+    """Turns the parsed text into functions that call each other. Everything it does not know, it refuses."""
+
+    def __init__(self, text: str):
+        self.text, self.depth, self.loops = text, 0, 0
+        self.names: set[str] = set()
+        self.calls: list[tuple[str, int, int]] = []
+
+    def no(self, node: ast.AST, why: str) -> CodeError:
+        return CodeError(why, getattr(node, "lineno", None))
+
+    def at(self, node: ast.AST, work: Work) -> Work:
+        """``work``, which says on which line it went wrong."""
+        line = getattr(node, "lineno", None)
+
+        def run(r: _Run) -> Any:
+            try:
+                return work(r)
+            except CodeError as exc:
+                if exc.line is None:
+                    raise CodeError(str(exc), line) from exc
+                raise
+            except (DecimalException, OverflowError) as exc:
+                raise CodeError("The number is too big", line) from exc
+        return run
+
+    # ----------------------------------------------------------------- lines
+    def block(self, nodes: list[ast.stmt]) -> Work:
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise self.no(nodes[0], "There are too many parts inside each other")
+        lines = [self.line(n) for n in nodes]
+        self.depth -= 1
+
+        def run(r: _Run) -> Any:
+            for work in lines:
+                if (out := work(r)) is not None:
+                    return out
+            return None
+        return run
+
+    def line(self, n: ast.stmt) -> Work:
+        make = getattr(self, "line_" + type(n).__name__, None)
+        if make is None:
+            raise self.no(n, f"{_word(n)} cannot be used in a function")
+        return self.at(n, make(n))
+
+    def line_Pass(self, n: ast.Pass) -> Work:
+        return lambda r: None
+
+    def line_Expr(self, n: ast.Expr) -> Work:
+        if isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+            return lambda r: None
+        if not (isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute) and n.value.func.attr == "append"):
+            raise self.no(n, "This line does nothing with what it works out")
+        work, w = self.value(n.value), _weight(n)
+
+        def run(r: _Run) -> None:
+            r.spend(w)
+            work(r)
+        return run
+
+    def line_Return(self, n: ast.Return) -> Work:
+        work, w = self.value(n.value) if n.value else (lambda r: None), _weight(n)
+
+        def run(r: _Run) -> _Return:
+            r.spend(w)
+            return _Return((work(r),))
+        return run
+
+    def line_Assign(self, n: ast.Assign) -> Work:
+        if len(n.targets) != 1:
+            raise self.no(n, "Give one name at a time a value")
+        work, w = self.value(n.value), _weight(n)
+        put = self.target(n.targets[0])
+
+        def run(r: _Run) -> None:
+            r.spend(w)
+            put(r, work(r))
+        return run
+
+    def line_AugAssign(self, n: ast.AugAssign) -> Work:
+        if not isinstance(n.target, ast.Name) or type(n.op) not in _OPS:
+            raise self.no(n, "This way to change a value cannot be used here")
+        name, op, w = n.target.id, _OPS[type(n.op)], _weight(n)
+        if name not in self.names:
+            raise self.no(n, f"{name} has no value yet")
+        work = self.value(n.value)
+
+        def run(r: _Run) -> None:
+            r.spend(w)
+            r.names[name] = _calc(op, _read(r, name), work(r))
+        return run
+
+    def line_If(self, n: ast.If) -> Work:
+        test, yes, no, w = self.value(n.test), self.block(n.body), self.block(n.orelse) if n.orelse else None, _weight(n.test)
+
+        def run(r: _Run) -> Any:
+            r.spend(w)
+            return yes(r) if test(r) else no(r) if no else None
+        return run
+
+    def line_For(self, n: ast.For) -> Work:
+        if n.orelse:
+            raise self.no(n, "else cannot follow a loop here")
+        over, w = self.value(n.iter), _weight(n.iter, n.target)
+        put = self.target(n.target)
+        body = self.looped(n.body)
+
+        def run(r: _Run) -> Any:
+            r.spend(w)
+            for v in _each(over(r)):
+                r.spend(w)
+                put(r, v)
+                if (out := body(r)) is _BREAK:
+                    break
+                if out is not None and out is not _CONTINUE:
+                    return out
+            return None
+        return run
+
+    def line_While(self, n: ast.While) -> Work:
+        if n.orelse:
+            raise self.no(n, "else cannot follow a loop here")
+        test, body, w = self.value(n.test), self.looped(n.body), _weight(n.test) + 1
+
+        def run(r: _Run) -> Any:
+            while True:
+                r.spend(w)
+                if not test(r):
+                    return None
+                if (out := body(r)) is _BREAK:
+                    return None
+                if out is not None and out is not _CONTINUE:
+                    return out
+        return run
+
+    def looped(self, nodes: list[ast.stmt]) -> Work:
+        self.loops += 1
+        out = self.block(nodes)
+        self.loops -= 1
+        return out
+
+    def line_Break(self, n: ast.stmt) -> Work:
+        if not self.loops:
+            raise self.no(n, "break and continue belong in a loop")
+        out = _BREAK if isinstance(n, ast.Break) else _CONTINUE
+        return lambda r: out
+
+    line_Continue = line_Break
+
+    def target(self, n: ast.expr) -> Callable[[_Run, Any], None]:
+        if isinstance(n, ast.Name):
+            name = self.new_name(n, n.id)
+
+            def put(r: _Run, v: Any) -> None:
+                r.names[name] = v
+            return put
+        if isinstance(n, ast.Tuple) and all(isinstance(e, ast.Name) for e in n.elts):
+            names = [self.new_name(e, e.id) for e in n.elts if isinstance(e, ast.Name)]
+
+            def spread(r: _Run, v: Any) -> None:
+                if not isinstance(v, list | tuple) or len(v) != len(names):
+                    raise CodeError(f"{len(names)} names need {len(names)} values")
+                r.names.update(zip(names, v))
+            return spread
+        if isinstance(n, ast.Subscript) and not isinstance(n.slice, ast.Slice):
+            holder, index = self.value(n.value), self.value(n.slice)
+
+            def set_item(r: _Run, v: Any) -> None:
+                into, at = holder(r), index(r)
+                if isinstance(into, dict):
+                    into[_key(at)] = v
+                    if len(into) > MAX_LIST:
+                        raise CodeError(f"A table can have {MAX_LIST:,} values")
+                elif isinstance(into, list):
+                    into[_place(into, at)] = v
+                else:
+                    raise CodeError(f"{_a(into)} cannot be changed in part".capitalize())
+            return set_item
+        raise self.no(n, "A value can only be given to a name")
+
+    def new_name(self, n: ast.AST, name: str) -> str:
+        if name.startswith("_") or name in KNOWN:
+            raise self.no(n, f"{name} cannot be used as a name here")
+        self.names.add(name)
+        return name
+
+    # ----------------------------------------------------------------- values
+    def value(self, n: ast.expr) -> Work:
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise self.no(n, "There are too many parts inside each other")
+        make = getattr(self, "value_" + type(n).__name__, None)
+        if make is None:
+            raise self.no(n, f"{_word(n)} cannot be used in a function")
+        out = make(n)
+        self.depth -= 1
+        return out
+
+    def value_Constant(self, n: ast.Constant) -> Work:
+        v: Any = n.value
+        if isinstance(v, int | float) and not isinstance(v, bool):  # as it is written, so that 0.1 is a tenth
+            try:
+                v = _number(Decimal((ast.get_source_segment(self.text, n) or "").replace("_", "")))
+            except (DecimalException, CodeError) as exc:
+                raise self.no(n, "This number cannot be used") from exc
+        elif not (v is None or isinstance(v, bool | str)) or (isinstance(v, str) and len(v) > MAX_TEXT):
+            raise self.no(n, "This value cannot be used")
+        return lambda r: v
+
+    def value_Name(self, n: ast.Name) -> Work:
+        name = n.id
+        if name not in self.names:
+            raise self.no(n, f"{name} is a function: write {name}(...)" if name in FUNCTIONS else f"{name} has no value")
+        return lambda r: _read(r, name)
+
+    def value_BinOp(self, n: ast.BinOp) -> Work:
+        if type(n.op) not in _OPS:
+            raise self.no(n, "This sign cannot be used in a function")
+        a, b, op = self.value(n.left), self.value(n.right), _OPS[type(n.op)]
+        return lambda r: _calc(op, a(r), b(r))
+
+    def value_UnaryOp(self, n: ast.UnaryOp) -> Work:
+        a = self.value(n.operand)
+        if isinstance(n.op, ast.Not):
+            return lambda r: not a(r)
+        if isinstance(n.op, ast.USub):
+            return lambda r: -_want(a(r), NUMBER, "-")
+        raise self.no(n, "This sign cannot be used in a function")
+
+    def value_BoolOp(self, n: ast.BoolOp) -> Work:
+        parts, stops = [self.value(v) for v in n.values], isinstance(n.op, ast.Or)
+
+        def run(r: _Run) -> Any:
+            v = None
+            for p in parts:
+                v = p(r)
+                if bool(v) == stops:
+                    return v
+            return v
+        return run
+
+    def value_Compare(self, n: ast.Compare) -> Work:
+        parts = [self.value(v) for v in (n.left, *n.comparators)]
+        tests = [self.test(n, op, other) for op, other in zip(n.ops, n.comparators)]
+
+        def run(r: _Run) -> bool:
+            x = parts[0](r)
+            for test, p in zip(tests, parts[1:]):
+                y = p(r)
+                if not test(r, x, y):
+                    return False
+                x = y
+            return True
+        return run
+
+    def test(self, n: ast.Compare, op: ast.cmpop, other: ast.expr) -> Callable[[_Run, Any, Any], bool]:
+        if isinstance(op, ast.Is | ast.IsNot):
+            if not (isinstance(other, ast.Constant) and other.value is None):
+                raise self.no(n, "is and is not are only for None. Use == here")
+            blank = isinstance(op, ast.Is)
+            return lambda r, x, y: (x is None) == blank
+        if isinstance(op, ast.Eq):
+            return lambda r, x, y: _equal(x, y)
+        if isinstance(op, ast.NotEq):
+            return lambda r, x, y: not _equal(x, y)
+        if isinstance(op, ast.In):
+            return _in
+        if isinstance(op, ast.NotIn):
+            return lambda r, x, y: not _in(r, x, y)
+        how = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}[type(op)]
+
+        def ordered(r: _Run, x: Any, y: Any) -> bool:
+            _order(x, y)
+            return how(x, y)
+        return ordered
+
+    def value_IfExp(self, n: ast.IfExp) -> Work:
+        test, yes, no = self.value(n.test), self.value(n.body), self.value(n.orelse)
+        return lambda r: yes(r) if test(r) else no(r)
+
+    def value_List(self, n: ast.List | ast.Tuple) -> Work:
+        parts = [self.value(e) for e in n.elts]
+        return lambda r: _list([p(r) for p in parts])
+
+    value_Tuple = value_List
+
+    def value_Dict(self, n: ast.Dict) -> Work:
+        if None in n.keys:
+            raise self.no(n, "** cannot be used here")
+        pairs = [(self.value(k), self.value(v)) for k, v in zip(n.keys, n.values) if k]
+        return lambda r: {_key(k(r)): v(r) for k, v in pairs}
+
+    def value_ListComp(self, n: ast.ListComp | ast.GeneratorExp) -> Work:
+        if len(n.generators) != 1 or n.generators[0].is_async:
+            raise self.no(n, "Use one for in it")
+        g = n.generators[0]
+        over, before = self.value(g.iter), set(self.names)
+        put = self.target(g.target)
+        tests, each, w = [self.value(t) for t in g.ifs], self.value(n.elt), _weight(n.elt, g.target, *g.ifs)
+        mine = self.names - before
+        self.names = before
+
+        def run(r: _Run) -> list:
+            out: list = []
+            kept = dict(r.names)
+            for v in _each(over(r)):
+                r.spend(w)
+                put(r, v)
+                if all(t(r) for t in tests):
+                    out.append(each(r))
+            r.names = {k: v for k, v in r.names.items() if k not in mine} | kept  # its names are its own
+            return _list(out)
+        return run
+
+    value_GeneratorExp = value_ListComp
+
+    def value_Subscript(self, n: ast.Subscript) -> Work:
+        holder = self.value(n.value)
+        if isinstance(n.slice, ast.Slice):
+            if n.slice.step:
+                raise self.no(n, "Write a part as [from:to]")
+            ends = [self.value(e) if e else None for e in (n.slice.lower, n.slice.upper)]
+
+            def part(r: _Run) -> Any:
+                v = holder(r)
+                if not isinstance(v, str | list | tuple):
+                    raise CodeError(f"{_a(v)} has no parts".capitalize())
+                a, b = (None if e is None else _whole(e(r), "[from:to]") for e in ends)
+                return v[a:b]
+            return part
+        index = self.value(n.slice)
+
+        def item(r: _Run) -> Any:
+            v, at = holder(r), index(r)
+            if isinstance(v, dict):
+                if _key(at) not in v:
+                    raise CodeError(f"There is no {_say(at)!r} in it. Use .get(...) for one that can be missing")
+                return v[at]
+            if not isinstance(v, str | list | tuple):
+                raise CodeError(f"{_a(v)} has no parts".capitalize())
+            return v[_place(v, at)]
+        return item
+
+    def value_Attribute(self, n: ast.Attribute) -> Work:
+        of, name = self.value(n.value), n.attr
+        if name not in OF_A_DATE:
+            raise self.no(n, f".{name} has to be followed by brackets" if name in METHODS else f".{name} cannot be used in a function")
+        return lambda r: Decimal(getattr(_want(of(r), DATE, "." + name), name))
+
+    def value_Call(self, n: ast.Call) -> Work:
+        if n.keywords or any(isinstance(a, ast.Starred) for a in n.args):
+            raise self.no(n, "Give the values one after the other, without names or a star")
+        args = [self.value(a) for a in n.args]
+        if isinstance(n.func, ast.Attribute):
+            if n.func.attr not in METHODS:
+                raise self.no(n, f".{n.func.attr}() cannot be used in a function. You can use {', '.join(METHODS)}")
+            of, name = self.value(n.func.value), n.func.attr
+            kind, work, least, most = METHODS[name]
+            self.counted(n, name, least, most)
+
+            def method(r: _Run) -> Any:
+                v = of(r)
+                if not isinstance(v, kind):
+                    raise CodeError(f"{_a(v)} has no .{name}()".capitalize())
+                return work(r, v, *(a(r) for a in args))
+            return method
+        if not isinstance(n.func, ast.Name):
+            raise self.no(n, f"This {_NOT_CALLED}")
+        if (name := n.func.id) not in FUNCTIONS:  # ``read`` looks whether there is such a function
+            self.calls.append((name, len(args), n.lineno))
+            return lambda r: _other(r, name, [a(r) for a in args])
+        do, least, most = FUNCTIONS[n.func.id]
+        self.counted(n, n.func.id, least, most)
+        return lambda r: do(r, *(a(r) for a in args))
+
+    def counted(self, n: ast.Call, name: str, least: int, most: int) -> None:
+        if not least <= len(n.args) <= most:
+            raise self.no(n, f"{name} takes {least if least == most else f'{least} to {most}'} value{'' if least == most == 1 else 's'}, not {len(n.args)}")
+
+    def value_JoinedStr(self, n: ast.JoinedStr) -> Work:
+        parts: list[Work] = []
+        for p in n.values:
+            if isinstance(p, ast.Constant):
+                parts.append(_always(str(p.value)))
+                continue
+            if not isinstance(p, ast.FormattedValue) or p.conversion != -1:
+                raise self.no(n, "This cannot be used in a text")
+            spec = "".join(str(s.value) for s in p.format_spec.values if isinstance(s, ast.Constant)) if isinstance(p.format_spec, ast.JoinedStr) else ""
+            if p.format_spec and spec not in _SPECS:
+                raise self.no(n, "Write a number in a text as {x}, {x:.2f} or {x:,.2f}, with 0 to 4 decimals")
+            parts.append(_formatted(self.value(p.value), spec))
+        return lambda r: _text("".join(p(r) for p in parts))
+
+
+_NOT_CALLED = f"cannot be called in a function. You can use {', '.join(FUNCTIONS)}, and the functions in code by their name"
+_SPECS = {f"{comma}.{n}f" for comma in ("", ",") for n in range(5)}
+
+
+def _always(v: Any) -> Work:
+    return lambda r: v
+
+
+def _formatted(work: Work, spec: str) -> Work:
+    if not spec:
+        return lambda r: _say(work(r))
+    places = Decimal(1).scaleb(-int(spec[-2]))
+    return lambda r: format(_want(work(r), NUMBER, "{...:" + spec + "}").quantize(places, ROUND_HALF_UP) + 0, spec)
+
+
+def _read(r: _Run, name: str) -> Any:
+    try:
+        return r.names[name]
+    except KeyError:
+        raise CodeError(f"{name} has no value here") from None
+
+
+def _each(v: Any) -> Any:
+    if isinstance(v, str | list | tuple | dict):
+        return list(v)  # as it is now, so that a loop over a list that it adds to ends
+    raise CodeError(f"{_a(v)} cannot be gone through one by one".capitalize())
+
+
+def _place(v: Any, at: Any) -> int:
+    n = _whole(at, "[...]")
+    if not -len(v) <= n < len(v):
+        raise CodeError(f"There is no place {n}: it has {len(v)}")
+    return n
+
+
+def _word(n: ast.AST) -> str:
+    said = {"Import": "import", "ImportFrom": "import", "Lambda": "lambda", "With": "with", "Try": "try", "Raise": "raise", "FunctionDef": "A function inside a function",
+            "ClassDef": "class", "Global": "global", "Nonlocal": "nonlocal", "Delete": "del", "Await": "await", "Yield": "yield", "YieldFrom": "yield",
+            "Assert": "assert", "Match": "match", "NamedExpr": ":=", "Set": "A set", "SetComp": "A set", "DictComp": "A table made with for", "Starred": "*"}
+    return said.get(type(n).__name__, type(n).__name__)
+
+
+def _said_kind(n: ast.expr | None) -> tuple[str, bool] | None:
+    """``number`` or ``number | None``."""
+    blank = False
+    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.BitOr) and isinstance(n.right, ast.Constant) and n.right.value is None:
+        n, blank = n.left, True
+    return (KINDS[n.id], blank) if isinstance(n, ast.Name) and n.id in KINDS else None
+
+
+def _said_list(n: ast.expr | None) -> tuple[str, bool] | None:
+    """``list[number]`` or ``list[number | None]``."""
+    return _said_kind(n.slice) if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == "list" else None
+
+
+def read(text: str, others: Mapping[str, Function] | None = None) -> Function:
+    """The function that ``text`` holds, or a ``CodeError`` that says what is wrong and where. It can call ``others``."""
+    f, others = parsed(text), others or {}
+    for name, count, line in f.calls:
+        if name == f.name:
+            raise CodeError("A function cannot call itself", line)
+        if (o := others.get(name)) is None:
+            raise CodeError(f"{name} {_NOT_CALLED}", line)
+        if count != len(o.inputs):
+            raise CodeError(f"{o.use} takes {len(o.inputs)} value{'' if len(o.inputs) == 1 else 's'}, not {count}", line)
+        if f.name in behind(o, others):
+            raise CodeError(f"{name} calls {f.name}, so the two would go on calling each other", line)
+        if (far := _far(o, others)) >= FAR:
+            raise CodeError(f"With {name} it is {far + 1} functions deep, and {FAR} is the most", line)
+    return f
+
+
+def behind(f: Function, others: Mapping[str, Function]) -> set[str]:
+    """Every function that ``f`` calls, also through another."""
+    found, new = set[str](), {f.name}
+    while new := {name for n in new for name, _, _ in (f if n == f.name else others[n]).calls if name in others} - found:
+        found |= new
+    return found
+
+
+def _far(f: Function, others: Mapping[str, Function], known: dict[str, int] | None = None) -> int:
+    """How many functions deep it goes, itself included."""
+    known = {} if known is None else known
+    if f.name not in known:
+        known[f.name] = 1 + max((_far(others[n], others, known) for n, _, _ in f.calls if n in others), default=0)
+    return known[f.name]
+
+
+@lru_cache(maxsize=256)
+def parsed(text: str) -> Function:
+    """The same without a look at the functions that it calls."""
+    if len(text) > MAX_CODE:
+        raise CodeError(f"A function can have {MAX_CODE:,} characters")
+    try:
+        nodes = ast.parse(text).body
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+        raise CodeError(f"This is not Python: {getattr(exc, 'msg', None) or 'it cannot be read'}", getattr(exc, "lineno", None)) from exc
+    if len(nodes) != 1 or not isinstance(nodes[0], ast.FunctionDef):
+        raise CodeError("Write one function, and nothing before or after it, as in: def fee(amount: number) -> number:")
+    f, reader = nodes[0], _Reader(text)
+    if f.decorator_list or f.args.vararg or f.args.kwarg or f.args.kwonlyargs or f.args.posonlyargs or f.args.defaults or getattr(f, "type_params", None):
+        raise CodeError("A function here has plain inputs: no star, no value to start with and nothing above it", f.lineno)
+    if f.name.startswith("_") or f.name in KNOWN or f.name != f.name.lower() or not f.name.isascii():
+        raise CodeError(f"{f.name} cannot be the name. Use small letters, and not the name of something that is there already", f.lineno)
+    if len(f.name) > MAX_NAME:
+        raise CodeError(f"The name can have {MAX_NAME} letters", f.lineno)
+    if not 1 <= len(f.args.args) <= MAX_INPUTS:
+        raise CodeError(f"A function has 1 to {MAX_INPUTS} inputs", f.lineno)
+    inputs, gaps = [], set()
+    for a in f.args.args:
+        many = _said_list(a.annotation)
+        if (kind := many or _said_kind(a.annotation)) is None:
+            raise CodeError(f"Say what {a.arg} is: number, text, date or yesno, as in {a.arg}: number, or {a.arg}: list[number]. "
+                            "Add | None if it can be blank", a.lineno)
+        inputs.append((reader.new_name(a, a.arg), list_of(kind[0]) if many else kind[0], not many and kind[1]))
+        if many and kind[1]:
+            gaps.add(a.arg)
+    gives = _said_kind(f.returns)
+    if gives is None:
+        raise CodeError("Say what it gives: -> number, -> text, -> date or -> yesno", f.lineno)
+    if not any(isinstance(n, ast.Return) and n.value for n in ast.walk(f)):
+        raise CodeError("It never gives a value. Use return", f.lineno)
+    try:
+        body = reader.block(f.body)
+    except RecursionError as exc:
+        raise CodeError("There are too many parts inside each other") from exc
+
+    def work(r: _Run) -> Any:
+        out = body(r)
+        return out[0] if out is not None else None
+    return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), gives[0], work, frozenset(gaps), tuple(reader.calls))

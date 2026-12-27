@@ -273,7 +273,7 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
 // ----------------------------------------------------------------- definitions
 const propName = (s: string, known: string[]) => (known.includes(s) || /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(s) ? s : slug(s));
 const slug = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 50);
-type Home = "object" | "new" | "key";  // on the object, on the record it creates, or as the number of that record
+type Home = "object" | "new" | "key" | "used";  // on the object, on the record it creates, as the number of that record, or nowhere: only used below
 interface InputRow { target: string; type: ParamType | "unlink" | "record"; link?: string; of?: string; required: boolean; choices: string; on: Home;
   more?: boolean; start?: string; starts?: string; when?: Cond; fit?: Cond }  // what it starts with, when it is asked for, and which records fit
 interface FixedRow { on: Home; property: string; source: string; value: string }
@@ -281,8 +281,11 @@ interface LinkedRow { link: string; then: string; property: string; source: stri
 /** Who is told once the action is applied: a role, or `member` for one person. */
 interface NoteRow { to: "submitted_by" | "editors" | "owners" | "member" | "property"; member: string; property: string; message: string }
 const TELLS = { submitted_by: "Who asked for it", editors: "Owners and editors", owners: "Owners", member: "One member", property: "Whoever the record names" } as const;
-/** A value that a saved query works out, or with `query` "chosen:input" the `property` of the record chosen there. `from` says for each input of the query where it comes from, and `fixed` holds typed values. */
-interface LookRow { id: string; label: string; query: string; property: string; type: "number" | "text" | "date"; from: Record<string, string>; fixed: Record<string, string> }
+/** A value that a saved query works out, or with `query` "formula" the `formula`, or with "chosen:input" the `property` of the record chosen there. `from` says for each input of the query where it comes from, and `fixed` holds typed values. */
+interface LookRow { id: string; label: string; query: string; property: string; type: "number" | "text" | "date"; from: Record<string, string>; fixed: Record<string, string>; formula?: string }
+/** The names that a formula uses, outside its texts and without its functions. */
+const namesIn = (formula: string) => new Set([...formula.replace(/"[^"]*"|'[^']*'/g, " ").matchAll(/\[([^\]]+)\]|([A-Za-z_]\w*)(?!\w*\s*\()/g)].map((m) => m[1]?.trim() ?? m[2]));
+const written = (name: string) => /^[A-Za-z_]\w*$/.test(name) && !/^(and|or|not|yes|no|true|false|empty)$/i.test(name) ? name : `[${name}]`;
 interface CheckRow { any: Cond[]; message: string }  // it passes when one of them holds
 
 function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onDone: () => void; onClose: () => void }) {
@@ -328,10 +331,11 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const makes = types.find((t) => t.id === made);
   const madeName = makes?.name ?? (newType.trim() || "new record");
   const madeLinks = makes ? ways.filter((w) => w.other.id === makes.id) : [];
+  const reset = (r: InputRow): InputRow => (r.on === "used" ? r : { ...r, on: "object" });  // what is only used stays so
   const chooseMade = (id: string) => {
     setMade(id); setMadeLink(ways.find((w) => w.other.id === id)?.value ?? "");
     // Rows meant for a record that is no longer created go back to the object.
-    if (!id) { setInputs(inputs.map((r) => ({ ...r, on: "object" }))); setFixed(fixed.map((r) => ({ ...r, on: "object" }))); }
+    if (!id) { setInputs(inputs.map(reset)); setFixed(fixed.map((r) => ({ ...r, on: "object" }))); }
   };
   const home = (on: Home, set: (h: Home) => void, withKey: boolean) => alone ? !withKey ? null : (
     <select className="input" style={{ width: 190 }} aria-label="Where it is saved" value={on === "key" ? "key" : "object"} onChange={(e) => set(e.target.value as Home)}>
@@ -354,7 +358,14 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const ofType = (r: InputRow) => r.type === "unlink" ? ways.find((w) => w.value === (r.link || ways[0]?.value))?.other.id : r.type === "object" || r.type === "record" ? r.of : undefined;
   const holders = inputs.filter((r) => slug(r.target) && ofType(r));
   const held = (query: string) => types.find((t) => t.id === ofType(holders.find((r) => query === `chosen:${slug(r.target)}`) ?? { type: "text" } as InputRow));
-  const looksReady = looks.every((k) => slug(k.label) && k.query.startsWith("chosen:") ? !!held(k.query)?.properties.some((p) => p.name === k.property) : slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
+  // What the formula of row `i` can use, by name. An input is often called like the property it fills in: that one is then "new amount".
+  const usableIn = (i: number): { name: string; from: Record<string, string> }[] => {
+    const theirs = own.map((p) => ({ name: p, from: { property: p } }));
+    const taken = new Set(own.map((p) => p.toLowerCase()));
+    const free = (n: string) => { let name = n; while (taken.has(name.toLowerCase())) name = `new ${name}`; taken.add(name.toLowerCase()); return name; };
+    return [...above().map((x) => ({ name: free(x.label.trim()), from: { parameter: x.name } })), ...looks.slice(0, i).filter((k) => slug(k.label)).map((k) => ({ name: free(k.label.trim()), from: { lookup: slug(k.label) } })), ...theirs];
+  };
+  const looksReady = looks.every((k) => k.query === "formula" ? !!slug(k.label) && !!k.formula?.trim() : slug(k.label) && k.query.startsWith("chosen:") ? !!held(k.query)?.properties.some((p) => p.name === k.property) : slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
   // The inputs above row `i` that a condition can read, or all of them.
   const above = (i = inputs.length): Readable[] => inputs.slice(0, i).filter((x) => slug(x.target) && !["object", "unlink", "record"].includes(x.type)).map((x) => ({ name: slug(x.target), label: x.target,
     ...(x.type === "boolean" ? { choices: [["true", "Yes"], ["false", "No"]] as [string, string][] } : x.type === "choice" ? { choices: x.choices.split(",").map((c) => c.trim()).filter(Boolean).map((c) => [c, c] as [string, string]) } : {}) }));
@@ -368,7 +379,8 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     };
   };
   const lookOptions = looks.filter((k) => k.label.trim()).map((k) => <option key={k.id} value={`look:${k.id}`}>{k.label.trim()}</option>);
-  const lookBody = (k: LookRow) => k.query.startsWith("chosen:") ? { name: slug(k.label), label: k.label.trim(), chosen: k.query.slice(7), property: k.property, type: k.type } : ({ name: slug(k.label), label: k.label.trim(), query: k.query, type: k.type,
+  const lookBody = (k: LookRow, i: number) => k.query === "formula" ? { name: slug(k.label), label: k.label.trim(), type: k.type, formula: k.formula!.trim(),
+    inputs: [...usableIn(i).filter((x) => namesIn(k.formula!).has(x.name)).map((x) => ({ name: x.name, ...x.from }))] } : k.query.startsWith("chosen:") ? { name: slug(k.label), label: k.label.trim(), chosen: k.query.slice(7), property: k.property, type: k.type } : ({ name: slug(k.label), label: k.label.trim(), query: k.query, type: k.type,
     inputs: (usable.find((q) => q.id === k.query)?.inputs ?? []).filter((i) => k.from[i.name]).map((i) => {
       const from = k.from[i.name], v = k.fixed[i.name];
       return { name: i.name, ...(from === "value" ? { value: i.type === "number" ? Number(v) : i.type === "yesno" ? v === "yes" : v }
@@ -389,9 +401,9 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       ...(notes.length ? { notify: notes.map((n) => ({ ...(n.to === "member" ? { members: [n.member] } : n.to === "property" ? { property: n.property } : { to: n.to }), message: n.message.trim() })) } : {}),
       edits: [
         ...(alone ? [{ op: "create_object", object_type_id: typeId, key, ...change, values: [
-          ...given.filter((r) => r.on !== "key" && !linksIt(r)).map((r) => ({ property: propName(r.target.trim(), props), parameter: slug(r.target) })),
+          ...given.filter((r) => r.on !== "key" && r.on !== "used" && !linksIt(r)).map((r) => ({ property: propName(r.target.trim(), props), parameter: slug(r.target) })),
           ...fixed.filter((r) => r.property).map((r) => ({ property: propName(r.property.trim(), props), ...from(r) }))] }] : []),
-        ...given.filter((r) => r.type === "object" || r.type === "unlink" || (r.on === "object" && !alone)).map((r) => r.type === "object" ? { op: "add_link", name: r.target, parameter: slug(r.target) }
+        ...given.filter((r) => r.type === "object" || r.type === "unlink" || (r.on === "object" && r.type !== "record" && !alone)).map((r) => r.type === "object" ? { op: "add_link", name: r.target, parameter: slug(r.target) }
           : r.type === "unlink" ? { op: "remove_link", link_type_id: (r.link || ways[0]?.value || "").split(":")[0], direction: (r.link || ways[0]?.value || "").split(":")[1], parameter: slug(r.target) } : { op: "set_property", property: propName(r.target.trim(), props), parameter: slug(r.target) }),
         ...fixed.filter((r) => r.property && r.on === "object" && !alone).map((r) => ({ op: "set_property", property: propName(r.property.trim(), props), ...from(r) })),
         ...(made && type ? [{ op: "create_object", ...(makes ? { object_type_id: makes.id } : { new_type: newType.trim() }), ...(madeLink ? { link_type_id: linkId, direction } : {}),
@@ -415,7 +427,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       <Field label="What does it do?"><input className="input" placeholder="Raise the credit limit" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
       <Field label="What does it start from?"><select className="input" value={alone ? "nothing" : "object"} onChange={(e) => {
         const on = e.target.value === "nothing"; setAlone(on); setDeletes(false); setChecks([]); setLinked([]); setLooks([]); chooseMade("");
-        setFixed(fixed.filter((f) => !f.source.startsWith("look:")).map((r) => ({ ...r, on: "object" }))); setInputs(inputs.filter((r) => !on || r.type !== "unlink").map((r) => ({ ...r, on: "object" })));
+        setFixed(fixed.filter((f) => !f.source.startsWith("look:")).map((r) => ({ ...r, on: "object" }))); setInputs(inputs.filter((r) => !on || r.type !== "unlink").map(reset));
       }}><option value="object">A record that is there</option><option value="nothing">Nothing: it creates a new record</option></select></Field>
       <Field label={alone ? "Which type of record does it create?" : "Which objects does it change?"}><select className="input" value={typeId} onChange={(e) => { setTypeId(e.target.value); setChecks([]); setLinked([]); setLooks([]); setFixed(fixed.filter((f) => !f.source.startsWith("look:"))); chooseMade(""); }}>
         {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -424,7 +436,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       {shape && <p className="small muted">Works on {shape.implementations.map((x) => types.find((t) => t.id === x.object_type_id)?.name).filter(Boolean).join(", ")}. Use the shared names: {props.join(", ")}. {alone ? "The person chooses the type." : "Each type's own property is changed."}</p>}
       <datalist id="action-props">{props.map((p) => <option key={p} value={p} />)}</datalist>
       <datalist id="new-props">{makes?.properties.filter((p) => p.name !== makes.key_property).map((p) => <option key={p.name} value={p.name} />)}</datalist>
-      {!alone && <label className="check"><input type="checkbox" checked={deletes} onChange={(e) => { setDeletes(e.target.checked); if (e.target.checked) { chooseMade(""); setInputs(inputs.filter((r) => r.type !== "object" && r.type !== "unlink").map((r) => ({ ...r, on: "object" }))); } }} /> Delete the record at the end. Its history stays, and it can be undone</label>}
+      {!alone && <label className="check"><input type="checkbox" checked={deletes} onChange={(e) => { setDeletes(e.target.checked); if (e.target.checked) { chooseMade(""); setInputs(inputs.filter((r) => r.type !== "object" && r.type !== "unlink").map(reset)); } }} /> Delete the record at the end. Its history stays, and it can be undone</label>}
       {type && !alone && !deletes && <div className="field stack tight"><span>Create a record too?</span>
         <div className="row wrap">
           <select className="input" style={{ width: 230 }} aria-label="Record to create" value={made} onChange={(e) => chooseMade(e.target.value)}>
@@ -446,11 +458,12 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
             {r.type === "unlink" && <select className="input" style={{ width: 230 }} aria-label="Which link to remove" value={r.link || ways[0]?.value} onChange={(e) => patchRow(inputs, setInputs, i, { link: e.target.value })}>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>}
             {(r.type === "object" || r.type === "record") && <select className="input" style={{ width: 170 }} aria-label="Which type of record" value={r.of ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { of: e.target.value })}><option value="">{r.type === "object" ? "Any type" : "Which type…"}</option>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>}
             {r.type === "choice" && <input className="input" style={{ width: 180 }} placeholder="Low, Medium, High" aria-label="Choices, separated by commas" value={r.choices} onChange={(e) => patchRow(inputs, setInputs, i, { choices: e.target.value })} />}
-            {!["object", "unlink", "record"].includes(r.type) && home(r.on, (on) => patchRow(inputs, setInputs, i, { on }), r.type === "text" || r.type === "number")}
+            {!["object", "unlink", "record"].includes(r.type) && r.on !== "used" && home(r.on, (on) => patchRow(inputs, setInputs, i, { on }), r.type === "text" || r.type === "number")}
             <label className="check"><input type="checkbox" checked={r.required} onChange={(e) => patchRow(inputs, setInputs, i, { required: e.target.checked })} /> Required</label>
             <button type="button" className="btn sm ghost" aria-expanded={!!r.more} onClick={() => patchRow(inputs, setInputs, i, { more: !r.more })}>{r.more ? "Less" : "More…"}</button>
             {remove(inputs, setInputs, i)}
             {r.more && <div className="stack tight" style={{ flexBasis: "100%", paddingLeft: 16 }} data-testid="input-more">
+              {!["object", "unlink", "record"].includes(r.type) && <label className="check"><input type="checkbox" checked={r.on === "used"} onChange={(e) => patchRow(inputs, setInputs, i, { on: e.target.checked ? "used" : "object" })} /> Only used below, in a formula or a check. It is not saved</label>}
               {!["object", "unlink", "record"].includes(r.type) && <div className="row wrap"><span className="small" style={{ width: 110 }}>Starts with</span>
                 <select className="input" style={{ width: 200 }} aria-label="What it starts with" value={r.start ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { start: e.target.value, starts: "" })}>
                   <option value="">Nothing</option><option value="value">This value</option>{(r.type === "date" || r.type === "text") && <option value="today">Today's date</option>}{r.type === "text" && <option value="submitted_by">The email of who asks</option>}{own.map((p) => <option key={p} value={`prop:${p}`}>The record's {p}</option>)}
@@ -467,20 +480,25 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
         <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setInputs([...inputs, { target: "", type: "text", required: true, choices: "", on: made ? "new" : "object" }])}><Plus size={13} /> Add a value</button>
         {inputs.some((r) => r.on === "key") && <label className="check"><input type="checkbox" checked={either} onChange={(e) => setEither(e.target.checked)} /> If a record has this number already, change that one. Without this, it is refused</label>}
       </div>
-      {((!alone && usable.length > 0) || holders.length > 0 || looks.length > 0) && <div className="field stack tight" data-testid="lookups"><span>Values looked up</span>
+      <div className="field stack tight" data-testid="lookups"><span>Values looked up or worked out</span>
         {looks.map((k, i) => {
           const q = usable.find((x) => x.id === k.query), of = held(k.query); const set = (change: Partial<LookRow>) => patchRow(looks, setLooks, i, change);
           return (
             <div key={k.id} className="stack tight">
               <div className="row wrap">
                 <input className="input" style={{ width: 170 }} placeholder="Owes in total" maxLength={50} aria-label="What it is called" value={k.label} onChange={(e) => set({ label: e.target.value })} />
-                <select className="input" style={{ width: 220 }} aria-label="Where it is looked up" value={k.query} onChange={(e) => set({ query: e.target.value, property: "", from: {}, fixed: {} })}><option value="">Look it up in…</option>
+                <select className="input" style={{ width: 220 }} aria-label="Where it is looked up" value={k.query} onChange={(e) => set({ query: e.target.value, property: "", from: {}, fixed: {} })}><option value="">Where it comes from…</option><option value="formula">A formula</option>
                   {holders.length > 0 && <optgroup label="A chosen record">{holders.map((r) => <option key={r.target} value={`chosen:${slug(r.target)}`}>The {r.target} chosen</option>)}</optgroup>}
                   {!alone && usable.length > 0 && <optgroup label="A saved query">{usable.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</optgroup>}</select>
                 {of && <select className="input" style={{ width: 170 }} aria-label="Property to read" value={k.property} onChange={(e) => set({ property: e.target.value })}><option value="">Its property…</option>{of.properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>}
                 <select className="input" style={{ width: 120 }} aria-label="Kind of answer" value={k.type} onChange={(e) => set({ type: e.target.value as LookRow["type"] })}><option value="number">Number</option><option value="text">Text</option><option value="date">Date</option></select>
                 <button type="button" className="btn sm ghost icon" aria-label="Remove this row" onClick={() => dropLook(k.id)}><Trash2 size={13} /></button>
               </div>
+              {k.query === "formula" && <div className="stack tight" style={{ paddingLeft: 16 }}>
+                <input className="input mono" placeholder="amount * (1 - discount / 100)" maxLength={1000} aria-label="Formula" value={k.formula ?? ""} onChange={(e) => set({ formula: e.target.value })} />
+                <div className="row wrap"><span className="small muted">Put in:</span>{usableIn(i).map((x) => <button key={x.name} type="button" className="btn sm ghost" onClick={() => set({ formula: `${k.formula ?? ""}${k.formula && !/[\s(]$/.test(k.formula) ? " " : ""}${written(x.name)}` })}>{x.name}</button>)}</div>
+                <span className="small muted">With + - * / and functions such as round(a, 2), if(a &gt; 5, b, c), first(a, 0), min, max and today(). If a value it needs is missing, the answer is empty.</span>
+              </div>}
               {q?.inputs.map((n) => (
                 <div key={n.name} className="row wrap" style={{ paddingLeft: 16 }}>
                   <span className="small mono" style={{ width: 154 }}>:{n.name}</span>
@@ -499,8 +517,8 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
           );
         })}
         {looks.length > 0 && <span className="small muted">Use it below, as an automatic value or in a check. A saved query has to give one value.</span>}
-        {looks.length < 3 && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setLooks([...looks, { id: crypto.randomUUID(), label: "", query: "", property: "", type: "number", from: {}, fixed: {} }])}><Plus size={13} /> Look up a value</button>}
-      </div>}
+        {looks.length < 5 && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setLooks([...looks, { id: crypto.randomUUID(), label: "", query: "", property: "", type: "number", from: {}, fixed: {} }])}><Plus size={13} /> Look up or work out a value</button>}
+      </div>
       <div className="field stack tight"><span>Values set automatically</span>
         {fixed.map((r, i) => (
           <div key={i} className="row wrap">
@@ -594,7 +612,7 @@ export function ActionTypesPanel({ ws, types, links, interfaces, onChanged }: { 
                   {a.deletes && <div className="xs muted">and deletes it</div>}
                   {a.left_out.map((x) => <div key={x} className="xs muted">Not used where: {x}</div>)}
                   {a.problem && <div className="xs" style={{ color: "var(--warn)" }}>{a.problem}</div>}</td>
-                <td className="small">{a.parameters.map((p) => (p.label || human(p.name)) + (p.asked_if?.length ? " (only when needed)" : "")).join(", ") || "–"}{!!a.lookups?.length && <div className="xs muted">looks up {a.lookups.map((k) => k.label || human(k.name)).join(", ")}</div>}</td>
+                <td className="small">{a.parameters.map((p) => (p.label || human(p.name)) + (p.asked_if?.length ? " (only when needed)" : "")).join(", ") || "–"}{!!a.lookups?.length && <div className="xs muted">works out {a.lookups.map((k) => k.label || human(k.name)).join(", ")}</div>}</td>
                 <td className="small">{a.checks.map((c) => c.message).join("; ") || "–"}</td>
                 <td>{a.requires_approval ? <Badge tone="info">needs approval</Badge> : <Badge>people run it directly</Badge>}{!!a.notify?.length && <div className="xs muted">then tells {a.notify.flatMap((n) => [...(n.to ? [TELLS[n.to].toLowerCase()] : []), ...(n.members ?? []), ...(n.property ? [`whoever ${n.property} names`] : [])]).join(", ")}</div>}</td>
                 <td className="num">{a.version}</td>

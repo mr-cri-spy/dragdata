@@ -28,7 +28,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits, shared_properties
+from . import code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits, shared_properties
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -1191,7 +1191,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 limits.setdefault(v.object_type_id, {})[v.property] = v.visible_to
             labelled = labels.on_properties(conn, ws)
             interfaces, shared = list_interfaces(conn, ws), shared_properties.listed(conn, ws)
-            calculated = formulas.listed(conn, ws)
+            calculated, written = formulas.listed(conn, ws), code_functions.own(conn, ws)
             sizes, detailed = link_limits.summary(conn, ws), detailed_links.listed(conn, ws)
             by_id = {t["id"]: dict(t) for t in types}
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
@@ -1202,7 +1202,7 @@ def build_router(rt: Runtime) -> APIRouter:
                                   "formulas": calculated.get(t["id"], []), "linked": linked.names(linked.ends(by_id, ltypes, t["id"]))}
                                  for t in types],
                 "interfaces": interfaces, "shared_properties": shared,
-                "formula_functions": [{"use": use, "what": what} for _, use, what in formulas.FUNCTIONS.values()]
+                "formula_functions": [{"use": use, "what": what} for _, use, what in {**formulas.FUNCTIONS, **written}.values()]
                 + [{"use": use, "what": what} for use, what in linked.FUNCTIONS.values()],
                 "detailed_links": detailed,
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
@@ -1338,7 +1338,10 @@ def build_router(rt: Runtime) -> APIRouter:
             d = G.object_detail(conn, ws, oid, view, rows)
             if d is None:
                 raise HTTPException(404, "Object not found")
-            d["calculated"] = formulas.on_object(conn, ws, d, view, rows)
+            try:
+                d["calculated"] = formulas.on_object(conn, ws, d, view, rows)
+            except AX.ActionError as exc:  # code over very many linked records
+                raise HTTPException(exc.status, str(exc)) from exc
             d["detailed_links"] = detailed_links.on_object(conn, ws, oid, d["object"]["type_id"], view, rows)
         return d
 
