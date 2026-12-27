@@ -221,7 +221,7 @@ def test_what_cannot_be_done(w, code, why):
     ("def f(c: Nobody) -> changes:\n    delete(c)", "Line 1: There is no type of record called Nobody"),
     ("def f(c: Customer) -> changes:\n    change(c, town='x')", "Line 2: No type of record has a property town"),
     ("def f(c: Customer) -> changes:\n    x = c.town\n    delete(c)", "Line 2: No type of record has a property town"),
-    ("def f(c: Customer) -> number:\n    return c.x", "has to give changes"),
+    ("def f(c: Customer) -> number:\n    return c.x", "No type of record has a property x"),
     ("def f(c: Customer) -> changes:\n    create(Booking, booking_id='x')", "Booking has no property booking_id. It has bookingId"),
     ("def f(c: Customer) -> changes:\n    create(Booking, price=1)", "Line 2: Booking has no property price"),
     ("def f(c: Customer) -> changes:\n    create(Booking, *c)", "A star cannot be used"),
@@ -286,6 +286,55 @@ def test_who_can_ask_for_it(w):
                                "conditions": [{"property": "city", "op": "is_set"}]})
     assert "A function decides what this action changes" in w.call(
         "POST", "automations", {"rule": "pune", "action": "receive", "parameters": {"received": 1}}, 422)["detail"]
+
+
+# --------------------------------------------------------------------------- one value for a lookup
+OWES = '''def owes(customer: Customer, state: text | None) -> number:
+    """What is still open, in one state or in all of them."""
+    total = 0
+    for i in customer.linked(Invoice):
+        if state is None or i.state == state:
+            total += i.amount - i.paid
+    return total
+'''
+
+
+def _save_owes(w, status=200, inputs=None, **over):
+    return w.call("PUT", "action-types", {
+        "name": "receive", "title": "Limit", "object_type_id": w.type_id, "requires_approval": False,
+        "parameters": [{"name": "received", "type": "number"}],
+        "lookups": [{"name": "open", "label": "Still open", "function": "owes", "inputs": inputs or INPUTS[:1], **over}],
+        "checks": [{"lookup": "open", "op": "gte", "value": 100, "message": "Nearly nothing is open"}],
+        "edits": [{"op": "set_property", "property": "open_total", "lookup": "open"}]}, status)
+
+
+def test_a_lookup_takes_its_value_from_a_function(w):
+    _code(w, OWES)
+    _save_owes(w)
+    assert _look(w)["items"] == [{"name": "open", "label": "Still open", "value": 600, "written": True}]
+    _edit(w, "I2", "paid", 200)
+    _run(w, status=409, worked_out={"open": 600})
+    _run(w, worked_out={"open": 400})
+    assert w.props("C1")["open_total"] == 400
+    [f] = w.get("functions")["items"]
+    assert (f["gives"], f["on_records"], f["used_by"]) == ("number", True, ["Limit"])
+    assert "Limit" in w.call("DELETE", "functions/owes?version=1", None, 409)["detail"]
+    _edit(w, "I1", "paid", 90)
+    _edit(w, "I3", "paid", 299)
+    assert _look(w)["refused"] == "Nearly nothing is open"
+
+
+def test_what_a_lookup_refuses_from_a_function(w):
+    _code(w, OWES)
+    assert "gives a number, and Still open is said to be a text" in _save_owes(w, 422, type="text")["detail"]
+    assert "Say what fills in customer" in _save_owes(w, 422, [{"name": "state", "value": "open"}])["detail"]
+    assert "is a Customer record, and would get a number" in _save_owes(w, 422, [{"name": "customer", "parameter": "received"}])["detail"]
+    _code(w)
+    assert "gives changes" in _save_owes(w, 422, INPUTS, function="settle")["detail"]
+    _save_owes(w, inputs=[*INPUTS[:1], {"name": "state", "value": "held"}])
+    assert _look(w)["refused"] == "Nearly nothing is open" and _look(w, key="C2")["items"][0]["value"] == 400
+    w.call("PUT", f"ontology/types/{w.types['Invoice']['id']}/visibility", {"property": "paid", "visible_to": "owner"})
+    assert "paid of Invoice is hidden from some members" in _run(w, status=409, key="C2")["detail"]
 
 
 def test_a_hidden_property_stays_hidden(w):

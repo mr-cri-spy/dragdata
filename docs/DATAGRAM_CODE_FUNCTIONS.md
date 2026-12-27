@@ -108,6 +108,19 @@ runs. What comes out is a list, which a person sees before the action is run or 
   it. The form of the action shows what it does with real records.
 - If it cannot go on, the action is refused with the line where it stopped, and nothing changes.
 
+## One value from other records
+
+A function that works on records can also give a number, a text or a date, and then only reads:
+
+```python
+def owes(customer: Customer) -> number:
+    """What is still open."""
+    return sum([i.amount - i.paid for i in customer.linked(Invoice)])
+```
+
+An action uses it as a [value that is looked up](DATAGRAM_ACTIONS.md#values-from-a-function), to refuse the action or to
+write it. A formula, a metric and a table cannot call it. It has the limits and no examples, as above.
+
 ## A function that calls another
 
 A function can call the other ones of the workspace by their name, as in `amount * rate(days)`, so that a table of rates
@@ -181,8 +194,8 @@ that the formula hands it and nothing else (one that works on records asks DataG
 
 ## What it cannot do
 
-Read records and give a value: only a function that gives changes can read them, so for one value from other records use a
-[saved query](DATAGRAM_SQL.md). Call a web service, use a library, or merge records. Foundry's functions can do these. Changes to
+Read records outside an action: a formula hands it values, and for a metric or a dashboard there are
+[saved queries](DATAGRAM_SQL.md). Call a web service, use a library, or merge records. Foundry's functions can do these. Changes to
 a function do not go through a [draft](DATAGRAM_DRAFTS.md).
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

@@ -1,4 +1,5 @@
 """Actions whose changes are all worked out by a function in code: which records to change, create, link or delete.
+A lookup of an action can also take its one value from such a function, which then only reads.
 
 The function reads records through a :class:`World`, which only notes what it wants to change. What comes out is a plan,
 a plain list that is shown before anything happens, approved, worked out again when it is applied, and refused if it is
@@ -332,28 +333,47 @@ def _own(e: CodeEdit) -> Lookup:
 def check(conn: Connection, ws: str, d: ActionDefinition) -> None:
     """Refuse a function that could never run in this action, while the owner can still correct it."""
     CF.hold_all(conn, ws)
-    [e] = [e for e in d.edits if isinstance(e, CodeEdit)]
-    f = CF.ready(conn, ws).get(e.function)
-    if f is None:
-        raise ActionError(f"There is no function {e.function!r}")
-    if f.gives != P.CHANGES:
-        raise ActionError(f"{f.use} gives a {f.gives}. To decide what an action changes it has to give changes, as in -> changes")
+    ready = CF.ready(conn, ws)
+    for e in [e for e in d.edits if isinstance(e, CodeEdit)]:
+        f = _named(conn, ws, ready, e.function)
+        if f.gives != P.CHANGES:
+            raise ActionError(f"{f.use} gives a {f.gives}. To decide what an action changes it has to give changes, as in -> changes")
+        _fill(conn, ws, d, _own(e), f)
+    for k in d.lookups:
+        if k.function:
+            f = _named(conn, ws, ready, k.function)
+            if f.gives != LU._KINDS.get(k.type, F.TEXT):
+                raise ActionError(f"{f.use} gives {'' if f.gives == P.CHANGES else 'a '}{f.gives}, and {LU._called(k)} is said to be a {k.type}")
+            _fill(conn, ws, d, k, f)
+
+
+def _named(conn: Connection, ws: str, ready: dict[str, P.Function], name: str) -> P.Function:
+    if (f := ready.get(name)) is None:
+        raise ActionError(f"There is no function {name!r}")
     if problem := names_problem(conn, ws, f):
         raise ActionError(f"{f.name}: {problem}")
-    types, given = G._type_map(conn, ws), {i.name: i for i in e.inputs}
-    if odd := given.keys() ^ {n for n, _, _ in f.inputs}:
-        raise ActionError(f"Say what fills in {min(odd)} of {f.use}" if min(odd) not in given else f"{f.use} has no input {min(odd)}")
+    return f
+
+
+def _fill(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, f: P.Function) -> None:
+    """Refuse inputs that are missing, or that hold something else than the function asks for."""
+    types, given = G._type_map(conn, ws), {i.name: i for i in k.inputs}
+    if odd := given.keys() - {n for n, _, _ in f.inputs}:
+        raise ActionError(f"{f.use} has no input {min(odd)}")
+    if left := next((n for n, _, blank in f.inputs if n not in given and not blank), None):
+        raise ActionError(f"Say what fills in {left} of {f.use}")
     mine = {p["name"]: F.kind_of(p) for p in types[d.object_type_id]["properties"]}
-    if gone := next((i.property for i in e.inputs if i.property and i.property not in mine), None):
+    if gone := next((i.property for i in k.inputs if i.property and i.property not in mine), None):
         raise ActionError(f"The function reads {gone!r}, which is not a property of the object")
-    if hidden := next((i.property for i in e.inputs if i.property and View.load(conn, ws).hides(d.object_type_id, i.property)), None):
+    if hidden := next((i.property for i in k.inputs if i.property and View.load(conn, ws).hides(d.object_type_id, i.property)), None):
         raise ActionError(f"{hidden} is hidden from some members, so an action cannot work something out with it", 409)
     records = {p.name: p.object_type_id for p in d.parameters if p.type == "object"}
-    kinds = LU._kinds(d, _own(e), mine)
+    kinds = LU._kinds(d, k, mine)
     for name, kind, _ in f.inputs:
-        i = given[name]
-        about = d.object_type_id if i.special == "object_id" else records.get(i.parameter or "", "")
+        if (i := given.get(name)) is None:
+            continue
         if i.special == "object_id" or i.parameter in records:
+            about = d.object_type_id if i.special == "object_id" else records[i.parameter or ""] or ""
             if about not in types:
                 raise ActionError(f"Say which type of record {i.parameter} is, so that {f.name} can work with it")
             got = P.record_of(types[about]["name"])
@@ -395,36 +415,48 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, given: di
 
 
 def _run(conn: Connection, ws: str, d: ActionDefinition, e: CodeEdit, obj: Any, given: dict) -> tuple[World, list[dict]]:
-    ready = CF.ready(conn, ws)
-    f = ready.get(e.function)
-    if f is None or f.gives != P.CHANGES or {i.name for i in e.inputs} != {n for n, _, _ in f.inputs}:
-        raise ActionError(f"The function {e.function} is gone, no longer works or has other inputs than when this action was made", 409)
-    world = World(conn, ws)
-    own = {i.name: i for i in e.inputs}
-    mine = {p["name"]: F.kind_of(p) for p in world.types[obj.object_type_id]["properties"]}
-    kinds, plain = LU._kinds(d, _own(e), mine), LU._given(_own(e), {}, obj, given, world.view) or {}
-    world.behind |= {(obj.object_type_id, i.property) for i in e.inputs if i.property}
-    values = []
-    for name, kind, blank in f.inputs:
-        v = plain.get(name)
-        if v is not None:
-            v = world.record(str(v)) if kind.endswith(" record") else F._typed(kinds[name], v)
-        if v is None and not blank:
-            raise ActionError(f"{f.name} needs {name}, and there is no value for it", 409)
-        if isinstance(v, Record) and P.record_of(world.types[v.type_id]["name"]).casefold() != kind.casefold():
-            raise ActionError(f"{name} of {f.name} is a {kind}, and {v.title} is not", 409)
-        if own[name].special != "object_id" and v is not None and not isinstance(v, Record) and P._kind(v) != kind:
-            raise ActionError(f"{name} of {f.name} is a {kind}, and got a {P._kind(v)}", 409)
-        values.append(v)
-    try:
-        f.call_on(world, values, T.now().date(), ready)
-    except CodeError as exc:
-        raise ActionError(f"{f.name} could not work it out: {exc}", 409) from exc
+    world = _work(conn, ws, d, _own(e), e.function, P.CHANGES, obj, given)[0]
     if not world.cut:  # a link that is removed can make room for another one, which shows when they are made
         for lt, *ends in world.joined:
             if why := link_limits.problem(conn, ws, lt, *(None if i in world.made else i for i in ends)):
                 raise LinkedError(why, 409)
     return world, world.plan()
+
+
+def value(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, given: dict) -> tuple[Any, list[tuple[str, str]]]:
+    """The one value that a function works out for a lookup, and the [type, property] pairs behind it."""
+    world, v = _work(conn, ws, d, k, k.function or "", LU._KINDS.get(k.type, F.TEXT), obj, given)
+    return CF.plain(v), sorted(world.behind)
+
+
+def _work(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, name: str, gives: str, obj: Any, given: dict) -> tuple[World, Any]:
+    """Run the function with its inputs filled in. Nothing is written: what it wants to change is in the world."""
+    ready, own = CF.ready(conn, ws), {i.name: i for i in k.inputs}
+    f = ready.get(name)
+    if f is None or f.gives != gives or own.keys() - {n for n, _, _ in f.inputs} or any(n not in own and not blank for n, _, blank in f.inputs):
+        raise ActionError(f"The function {name} is gone, no longer works or has other inputs than when this action was made", 409)
+    world = World(conn, ws)
+    mine = {p["name"]: F.kind_of(p) for p in world.types[obj.object_type_id]["properties"]}
+    kinds, plain = LU._kinds(d, k, mine), LU._given(k, {}, obj, given, world.view) or {}
+    world.behind |= {(obj.object_type_id, i.property) for i in k.inputs if i.property}
+    values: list[Any] = []
+    for name, kind, blank in f.inputs:
+        v = plain.get(name)
+        if v is not None:
+            v = world.record(str(v)) if kind.endswith(" record") else F._typed(kinds[name], v)
+        if v is None and not blank:
+            if gives != P.CHANGES:
+                return world, None  # as with a formula
+            raise ActionError(f"{f.name} needs {name}, and there is no value for it", 409)
+        if isinstance(v, Record) and P.record_of(world.types[v.type_id]["name"]).casefold() != kind.casefold():
+            raise ActionError(f"{name} of {f.name} is a {kind}, and {v.title} is not", 409)
+        if v is not None and own[name].special != "object_id" and not isinstance(v, Record) and P._kind(v) != kind:
+            raise ActionError(f"{name} of {f.name} is a {kind}, and got a {P._kind(v)}", 409)
+        values.append(v)
+    try:
+        return world, f.call_on(world, values, T.now().date(), ready)
+    except CodeError as exc:
+        raise ActionError(f"{f.name} could not work it out: {exc}", 409) from exc
 
 
 def digest(plan: list[dict]) -> str:

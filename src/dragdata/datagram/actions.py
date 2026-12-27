@@ -353,6 +353,7 @@ class Lookup(_Strict):
     chosen: Name | None = None  # the input that holds the record, instead of a query
     property: PropName | None = None  # of that record
     formula: str | None = Field(default=None, min_length=1, max_length=1000)  # over ``inputs``, by their names
+    function: Name | None = None  # in code, which can read records
     type: Literal["number", "text", "date"] = "number"
     inputs: list[LookupInput] = Field(default_factory=list, max_length=10)
 
@@ -360,10 +361,10 @@ class Lookup(_Strict):
     def _once(self) -> Lookup:
         if len({i.name for i in self.inputs}) != len(self.inputs):
             raise ValueError("an input can be filled in once")
-        if sum(x is not None for x in (self.query, self.chosen, self.formula)) != 1 or (self.chosen is None) != (self.property is None):
-            raise ValueError("a lookup takes a saved query, a formula, or the property of a chosen record")
+        if sum(x is not None for x in (self.query, self.chosen, self.formula, self.function)) != 1 or (self.chosen is None) != (self.property is None):
+            raise ValueError("a lookup takes a saved query, a formula, a function, or the property of a chosen record")
         if self.chosen and self.inputs:
-            raise ValueError("only a saved query or a formula has inputs")
+            raise ValueError("only a saved query, a formula or a function has inputs")
         return self
 
 
@@ -642,7 +643,7 @@ def _stored(d: ActionDefinition) -> dict:
         if n["property"] is None:
             del n["property"]
     for k in out.get("lookups", ()):
-        for name in ("query", "chosen", "property", "formula"):
+        for name in ("query", "chosen", "property", "formula", "function"):
             if k[name] is None:
                 del k[name]
         for i in k["inputs"]:
@@ -711,7 +712,7 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
         from . import shares  # it builds on this module
         for one in own.values() if about.is_interface else [d]:
             shares.check(conn, ws, one)
-    if any(isinstance(e, CodeEdit) for e in d.edits):
+    if any(isinstance(e, CodeEdit) for e in d.edits) or any(k.function for k in d.lookups):
         if about.is_interface:
             raise ActionError(f"{about.name} covers several types, and a function works on one. Make the action for one type")
         from . import by_function  # it builds on this module

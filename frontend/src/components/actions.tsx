@@ -317,7 +317,7 @@ interface InputRow { target: string; type: ParamType | "unlink" | "record"; link
 interface FixedRow { on: Home; property: string; source: string; value: string }
 /** `source` can be "fn:name" for a function that gives a list. Then `gets` says what fills in each of its inputs, `values` holds typed ones, and `order` is the property the records are sorted by. */
 interface LinkedRow { link: string; then: string; property: string; source: string; value: string; when: string; op: string; than: string; gets?: Record<string, string>; values?: Record<string, string>; order?: string }
-interface CodeInfo { name: string; use: string; about: string; gives: string | null; inputs: { name: string; kind: string; blank: boolean }[] }
+interface CodeInfo { on_records?: boolean; name: string; use: string; about: string; gives: string | null; inputs: { name: string; kind: string; blank: boolean }[] }
 /** Who is told once the action is applied: a role, or `member` for one person. */
 interface NoteRow { to: "submitted_by" | "editors" | "owners" | "member" | "property"; member: string; property: string; message: string }
 const TELLS = { submitted_by: "Who asked for it", editors: "Owners and editors", owners: "Owners", member: "One member", property: "Whoever the record names" } as const;
@@ -351,6 +351,8 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const code = useApi<{ items: CodeInfo[] }>(`/workspaces/${ws}/functions`, [ws]);
   const sharing = (code.data?.items ?? []).filter((f) => f.gives?.startsWith("list of "));  // those that can fill in linked records
   const sharer = (r: LinkedRow) => sharing.find((f) => r.source === `fn:${f.name}`);
+  const finders = (code.data?.items ?? []).filter((f) => f.on_records && ["number", "text", "date"].includes(f.gives ?? ""));  // those that read records and give one value
+  const finder = (k: LookRow) => finders.find((f) => k.query === `fn:${f.name}`);
   const deciders = (code.data?.items ?? []).filter((f) => f.gives === "changes");
   const decides = deciders.find((f) => f.name === decider);
   const usable = (queries.data?.items ?? []).filter((q) => !q.problem);
@@ -413,14 +415,14 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     const free = (n: string) => { let name = n; while (taken.has(name.toLowerCase())) name = `new ${name}`; taken.add(name.toLowerCase()); return name; };
     return [...above().map((x) => ({ name: free(x.label.trim()), from: { parameter: x.name } })), ...looks.slice(0, i).filter((k) => slug(k.label)).map((k) => ({ name: free(k.label.trim()), from: { lookup: slug(k.label) } })), ...theirs];
   };
-  const looksReady = looks.every((k) => k.query === "formula" ? !!slug(k.label) && !!k.formula?.trim() : slug(k.label) && k.query.startsWith("chosen:") ? !!held(k.query)?.properties.some((p) => p.name === k.property) : slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
+  const looksReady = looks.every((k) => k.query.startsWith("fn:") ? !!slug(k.label) && !!finder(k)?.inputs.every((i) => (i.blank && !k.from[i.name]) || (k.from[i.name] && (k.from[i.name] !== "value" || !!k.fixed[i.name]))) : k.query === "formula" ? !!slug(k.label) && !!k.formula?.trim() : slug(k.label) && k.query.startsWith("chosen:") ? !!held(k.query)?.properties.some((p) => p.name === k.property) : slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
   const sharesReady = linked.every((r) => !r.source.startsWith("fn:") || !!sharer(r)?.inputs.every((i) => r.gets?.[i.name] && (r.gets[i.name] !== "value" || !!r.values?.[i.name])));
   const decidesReady = !decider || !!decides?.inputs.every((i) => (i.blank && !gets[i.name]) || (gets[i.name] && (gets[i.name] !== "value" || !!typed[i.name])));
   const filled = (inputs: CodeInfo["inputs"], gets: Record<string, string> = {}, values: Record<string, string> = {}) => inputs.map((i) => {
     const from = gets[i.name] ?? "", v = values[i.name] ?? "";
-    return from === "object_id" ? { name: i.name, special: "object_id" } : { name: i.name, ...(from.startsWith("theirs:") ? { linked: from.slice(7) } : from.startsWith("input:") ? { parameter: from.slice(6) } : from.startsWith("prop:") ? { property: from.slice(5) }
+    return !from ? null : from === "object_id" ? { name: i.name, special: "object_id" } : { name: i.name, ...(from.startsWith("theirs:") ? { linked: from.slice(7) } : from.startsWith("input:") ? { parameter: from.slice(6) } : from.startsWith("prop:") ? { property: from.slice(5) }
       : from.startsWith("look:") ? { lookup: lookName(from.slice(5)) } : from === "today" ? { special: "today" } : { value: i.kind === "number" ? Number(v) : i.kind === "yes or no" ? v === "yes" : v }) };
-  });
+  }).filter((x) => x !== null);
   const eachBody = (r: LinkedRow, f: CodeInfo) => ({ function: f.name, ...(r.order ? { sort_by: r.order } : {}), inputs: filled(f.inputs, r.gets, r.values) });
   // The inputs above row `i` that a condition can read, or all of them.
   const above = (i = inputs.length): Readable[] => inputs.slice(0, i).filter((x) => slug(x.target) && !["object", "unlink", "record"].includes(x.type)).map((x) => ({ name: slug(x.target), label: x.target,
@@ -435,13 +437,32 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     };
   };
   const lookOptions = looks.filter((k) => k.label.trim()).map((k) => <option key={k.id} value={`look:${k.id}`}>{k.label.trim()}</option>);
-  const lookBody = (k: LookRow, i: number) => k.query === "formula" ? { name: slug(k.label), label: k.label.trim(), type: k.type, formula: k.formula!.trim(),
+  const lookBody = (k: LookRow, i: number) => finder(k) ? { name: slug(k.label), label: k.label.trim(), type: finder(k)!.gives, function: finder(k)!.name, inputs: filled(finder(k)!.inputs, k.from, k.fixed) } : k.query === "formula" ? { name: slug(k.label), label: k.label.trim(), type: k.type, formula: k.formula!.trim(),
     inputs: [...usableIn(i).filter((x) => namesIn(k.formula!).has(x.name)).map((x) => ({ name: x.name, ...x.from }))] } : k.query.startsWith("chosen:") ? { name: slug(k.label), label: k.label.trim(), chosen: k.query.slice(7), property: k.property, type: k.type } : ({ name: slug(k.label), label: k.label.trim(), query: k.query, type: k.type,
     inputs: (usable.find((q) => q.id === k.query)?.inputs ?? []).filter((i) => k.from[i.name]).map((i) => {
       const from = k.from[i.name], v = k.fixed[i.name];
       return { name: i.name, ...(from === "value" ? { value: i.type === "number" ? Number(v) : i.type === "yesno" ? v === "yes" : v }
         : from.startsWith("input:") ? { parameter: from.slice(6) } : from.startsWith("prop:") ? { property: from.slice(5) } : { special: from }) };
     }) });
+  // What fills in each input of a function that works on records.
+  const fill = (inputsOf: CodeInfo["inputs"], from: Record<string, string>, setFrom: (x: Record<string, string>) => void, fixedBy: Record<string, string>, setFixed: (x: Record<string, string>) => void, options = lookOptions) =>
+            inputsOf.map((n) => {
+          const record = n.kind.endsWith(" record"), wanted = n.kind.toLowerCase();
+          return (
+            <div key={n.name} className="row wrap">
+              <span className="small" style={{ width: 190 }}><span className="mono">{n.name}</span> <span className="muted">{n.kind}{n.blank ? " or blank" : ""}</span></span>
+              <select className="input" style={{ width: 250 }} aria-label={`What fills in ${n.name}`} value={from[n.name] ?? ""} onChange={(e) => setFrom({ ...from, [n.name]: e.target.value })}>
+                <option value="">Filled in with…</option>
+                {record ? <>{`${type?.name} record`.toLowerCase() === wanted && <option value="object_id">The {type?.name} it is run on</option>}
+                  {inputs.filter((x) => x.target.trim() && x.type === "record" && `${types.find((t) => t.id === x.of)?.name} record`.toLowerCase() === wanted).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} chosen</option>)}</>
+                  : <>{inputs.filter((x) => x.target.trim() && x.type !== "record").map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}
+                    {readable.map((p) => <option key={p} value={`prop:${p}`}>Its {p}</option>)}{options}{(n.kind === "date" || n.kind === "text") && <option value="today">Today's date</option>}<option value="value">This value</option></>}
+              </select>
+              {from[n.name] === "value" && (n.kind === "yes or no" ? <select className="input" style={{ width: 120 }} aria-label={`Value for ${n.name}`} value={fixedBy[n.name] ?? ""} onChange={(e) => setFixed({ ...fixedBy, [n.name]: e.target.value })}><option value="">Choose…</option><option value="yes">Yes</option><option value="no">No</option></select>
+                : <input className="input" style={{ width: 140 }} type={n.kind === "date" ? "date" : n.kind === "number" ? "number" : "text"} step="any" aria-label={`Value for ${n.name}`} value={fixedBy[n.name] ?? ""} onChange={(e) => setFixed({ ...fixedBy, [n.name]: e.target.value })} />)}
+            </div>
+          );
+        });
   const save = () => {
     const given = inputs.filter((r) => r.target.trim());
     const from = (r: FixedRow) => (r.source === "value" ? { value: r.value } : r.source.startsWith("look:") ? { lookup: lookName(r.source.slice(5)) } : { special: r.source });
@@ -553,11 +574,13 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
                 <input className="input" style={{ width: 170 }} placeholder="Owes in total" maxLength={50} aria-label="What it is called" value={k.label} onChange={(e) => set({ label: e.target.value })} />
                 <select className="input" style={{ width: 220 }} aria-label="Where it is looked up" value={k.query} onChange={(e) => set({ query: e.target.value, property: "", from: {}, fixed: {} })}><option value="">Where it comes from…</option><option value="formula">A formula</option>
                   {holders.length > 0 && <optgroup label="A chosen record">{holders.map((r) => <option key={r.target} value={`chosen:${slug(r.target)}`}>The {r.target} chosen</option>)}</optgroup>}
+                  {type && !alone && finders.length > 0 && <optgroup label="A function in code">{finders.map((f) => <option key={f.name} value={`fn:${f.name}`}>{f.use}</option>)}</optgroup>}
                   {!alone && usable.length > 0 && <optgroup label="A saved query">{usable.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</optgroup>}</select>
                 {of && <select className="input" style={{ width: 170 }} aria-label="Property to read" value={k.property} onChange={(e) => set({ property: e.target.value })}><option value="">Its property…</option>{of.properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>}
-                <select className="input" style={{ width: 120 }} aria-label="Kind of answer" value={k.type} onChange={(e) => set({ type: e.target.value as LookRow["type"] })}><option value="number">Number</option><option value="text">Text</option><option value="date">Date</option></select>
+                {!finder(k) && <select className="input" style={{ width: 120 }} aria-label="Kind of answer" value={k.type} onChange={(e) => set({ type: e.target.value as LookRow["type"] })}><option value="number">Number</option><option value="text">Text</option><option value="date">Date</option></select>}
                 <button type="button" className="btn sm ghost icon" aria-label="Remove this row" onClick={() => dropLook(k.id)}><Trash2 size={13} /></button>
               </div>
+              {finder(k) && <div className="stack tight" style={{ paddingLeft: 16 }} data-testid="found-by">{fill(finder(k)!.inputs, k.from, (from) => set({ from }), k.fixed, (fixed) => set({ fixed }), [])}</div>}
               {k.query === "formula" && <div className="stack tight" style={{ paddingLeft: 16 }}>
                 <input className="input mono" placeholder="amount * (1 - discount / 100)" maxLength={1000} aria-label="Formula" value={k.formula ?? ""} onChange={(e) => set({ formula: e.target.value })} />
                 <div className="row wrap"><span className="small muted">Put in:</span>{usableIn(i).map((x) => <button key={x.name} type="button" className="btn sm ghost" onClick={() => set({ formula: `${k.formula ?? ""}${k.formula && !/[\s(]$/.test(k.formula) ? " " : ""}${written(x.name)}` })}>{x.name}</button>)}</div>
@@ -584,23 +607,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
         {looks.length < 5 && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setLooks([...looks, { id: crypto.randomUUID(), label: "", query: "", property: "", type: "number", from: {}, fixed: {} }])}><Plus size={13} /> Look up or work out a value</button>}
       </div>
       {decides && <div className="field stack tight" data-testid="decides-from"><span>What {decides.name} works with</span>
-        {decides.inputs.map((n) => {
-          const record = n.kind.endsWith(" record"), wanted = n.kind.toLowerCase();
-          return (
-            <div key={n.name} className="row wrap">
-              <span className="small" style={{ width: 190 }}><span className="mono">{n.name}</span> <span className="muted">{n.kind}{n.blank ? " or blank" : ""}</span></span>
-              <select className="input" style={{ width: 250 }} aria-label={`What fills in ${n.name}`} value={gets[n.name] ?? ""} onChange={(e) => setGets({ ...gets, [n.name]: e.target.value })}>
-                <option value="">Filled in with…</option>
-                {record ? <>{`${type?.name} record`.toLowerCase() === wanted && <option value="object_id">The {type?.name} it is run on</option>}
-                  {inputs.filter((x) => x.target.trim() && x.type === "record" && `${types.find((t) => t.id === x.of)?.name} record`.toLowerCase() === wanted).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} chosen</option>)}</>
-                  : <>{inputs.filter((x) => x.target.trim() && x.type !== "record").map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}
-                    {readable.map((p) => <option key={p} value={`prop:${p}`}>Its {p}</option>)}{lookOptions}{(n.kind === "date" || n.kind === "text") && <option value="today">Today's date</option>}<option value="value">This value</option></>}
-              </select>
-              {gets[n.name] === "value" && (n.kind === "yes or no" ? <select className="input" style={{ width: 120 }} aria-label={`Value for ${n.name}`} value={typed[n.name] ?? ""} onChange={(e) => setTyped({ ...typed, [n.name]: e.target.value })}><option value="">Choose…</option><option value="yes">Yes</option><option value="no">No</option></select>
-                : <input className="input" style={{ width: 140 }} type={n.kind === "date" ? "date" : n.kind === "number" ? "number" : "text"} step="any" aria-label={`Value for ${n.name}`} value={typed[n.name] ?? ""} onChange={(e) => setTyped({ ...typed, [n.name]: e.target.value })} />)}
-            </div>
-          );
-        })}
+        {fill(decides.inputs, gets, setGets, typed, setTyped)}
         <span className="small muted">A record that the person chooses is a value above, of the kind “Record to read”.</span>
       </div>}
       {!decides && <div className="field stack tight"><span>Values set automatically</span>

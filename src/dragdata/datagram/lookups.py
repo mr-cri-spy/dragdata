@@ -49,6 +49,8 @@ def check(conn: Connection, ws: str, d: ActionDefinition, about: Target) -> None
         for i in k.inputs:
             if i.property and i.property not in known:
                 raise ActionError(f"A lookup reads {i.property!r}, which is not a property of {about.name}")
+        if k.function:
+            continue  # ``by_function`` looks at it
         if k.formula:
             _check_formula(d, k, about, view, own)
             continue
@@ -186,6 +188,13 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: d
     out: dict[str, Any] = {}
     behind: set[tuple[str, str]] = set()
     for k in d.lookups:
+        if k.function:
+            from . import by_function  # it builds on this module
+            v, read = by_function.value(conn, ws, d, k, obj, {**params, **out})
+            behind.update(read)
+            if v not in (None, ""):
+                out[k.name] = _typed(k, v)
+            continue
         if k.chosen or k.formula:
             v, read = _of_chosen(conn, ws, d, k, params, view) if k.chosen else _of_formula(conn, ws, d, k, obj, {**params, **out}, view, own)
             behind.update(read)

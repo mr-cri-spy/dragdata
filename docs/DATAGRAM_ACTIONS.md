@@ -129,6 +129,18 @@ An order line is worth its price times its quantity. A lookup can work that out 
 - On the Ontology page, choose **Look up or work out a value**, then **A formula**. The names it can use are listed below it.
   An input that only the formula needs, such as a discount, is marked **Only used below** under **More…**, and is not saved.
 
+## Values from a function
+
+A [function in code that reads records](DATAGRAM_CODE_FUNCTIONS.md#one-value-from-other-records) can give the value too:
+
+```json
+{"name": "open", "label": "Still open", "function": "owes", "type": "number",
+ "inputs": [{"name": "customer", "special": "object_id"}]}
+```
+
+An input for a record is the object itself, or an input that holds a chosen record. What it gives is shown first and worked
+out again, as with a saved query. If an input that it needs is blank, so is the value. It works on one type, not on an interface.
+
 ## Telling people
 
 The bell at the top of every page lists what the app tells you:

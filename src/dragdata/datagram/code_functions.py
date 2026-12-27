@@ -259,7 +259,8 @@ def _uses(conn: Connection, ws: str) -> list[tuple[str, set[str]]]:
     out = [(f"{r.type}.{r.name}", calls(r.formula)) for r in conn.execute(sa.select(t.name.label("type"), c.name, c.formula).join(
         T.object_types, t.id == c.object_type_id).where(c.workspace_id == ws).order_by(t.name, c.name))]
     for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active").order_by(a.title)):
-        out.append((r.title, _called_in(r.definition.get("lookups", ())) | {(e.get("each") or e).get("function") for e in r.definition["edits"]}))
+        out.append((r.title, _called_in(r.definition.get("lookups", ())) | {(e.get("each") or e).get("function") for e in r.definition["edits"]}
+                 | {k.get("function") for k in r.definition.get("lookups", ())}))
     out += [(who, names) for who, names, _ in _tables(conn, ws)]
     for r in _current(conn, ws):
         try:

@@ -1166,7 +1166,5 @@ def parsed(text: str) -> Function:
     def work(r: _Run) -> Any:
         out = body(r)
         return out[0] if out is not None else None
-    if reader.on_records and not changes:
-        raise CodeError("A function that works on records has to give changes, as in -> changes. For one value from other records use a saved query", f.lineno)
     return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), list_of(gives[0]) if gives_many else gives[0], work, frozenset(gaps),
                     bool(gives_many and gives[1]), tuple(reader.calls), reader.dated, reader.on_records, tuple(reader.types))
