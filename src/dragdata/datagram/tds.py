@@ -25,7 +25,7 @@ from typing import Any
 
 from .cashflow import amount, analyse_records, rupees
 from .cashflow_bank import looks_like_tds
-from .tds_files import year_of
+from .tds_files import Read, year_of
 
 DAYS_TO_SHOW = 10  # until a report that was filed on its last day stands in the statement
 ASK = ("missing", "not_final")
@@ -57,6 +57,14 @@ def key_of(name: str) -> str:
     words = re.sub(r"[^\w\s]", " ", re.sub(r"(?<=\w)\.(?=\w\b)", "", text)).split()
     kept = [w for w in words if w not in _LEGAL]
     return " ".join(kept or words)
+
+
+def told(name: str, got: Read) -> dict[str, Any]:
+    """What a file says, for a person to look at before it is used."""
+    return {"filename": name, "owner": got.owner, "years": got.years, "made_on": got.made_on, "lines": len(got.lines),
+            "customers": len({line.get("tan") or key_of(line["customer"]) for line in got.lines}),
+            "tds": round(sum(line["tds"] for line in got.lines), 2), "unread": got.unread[:5], "unread_count": len(got.unread),
+            "notes": got.notes}
 
 
 # --------------------------------------------------------------------------- the calendar
@@ -98,7 +106,7 @@ def kept_back(records: list[dict[str, Any]], books: list[dict[str, Any]], today:
     for i in out:
         if i["invoice"].casefold() not in invoices:
             loose[(key_of(i["customer"]), _whole(i["tds"]))].append(date.fromisoformat(i["date"]))
-    for case in analyse_records(records, today):
+    for case in analyse_records(records, today) if records else ():
         if case["kind"] != "short_payment":
             continue
         ref = case["reference"].strip().casefold()

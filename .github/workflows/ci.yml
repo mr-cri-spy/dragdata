@@ -232,6 +232,24 @@ jobs:
             sleep 1
           done
           python scripts/ui_acceptance.py --base http://127.0.0.1:8790/ --shots /tmp/ui-acceptance
+      - name: Build the web app
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Free TDS check in the browser, with the internet off
+        env:
+          DATAGRAM_ENABLED: "true"
+          DATAGRAM_SESSION_SECRET: made-up-secret-for-this-job-only-0000000000
+          DATABASE_URL: sqlite:////tmp/tds-check.sqlite3
+          DATAGRAM_STORAGE: local
+          DATAGRAM_LOCAL_STORAGE_DIR: /tmp/tds-check-files
+          DRAGDATA_RATE_LIMIT_PER_MINUTE: "600"
+        run: |
+          uvicorn dragdata.api:app --host 127.0.0.1 --port 8791 &
+          for attempt in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8791/health && break
+            sleep 1
+          done
+          python scripts/tds_check_acceptance.py --base http://127.0.0.1:8791 --shots /tmp/ui-acceptance
       - name: Upload UI screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
