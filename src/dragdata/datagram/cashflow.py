@@ -6,15 +6,18 @@ records, carries source-document evidence, and exposes the scoring factors used 
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .cashflow_bank import as_receipts, looks_like_tds, not_in_bank
-from .cashflow_settings import Checks
 from .profiling import parse_date, parse_number
+
+if TYPE_CHECKING:
+    from .cashflow_settings import Checks
 
 
 def rupees(n: float, places: int = 0) -> str:
@@ -52,7 +55,7 @@ def amount(value: Any) -> Decimal | None:
             found = Decimal(text)  # 4.85E+5, as a spreadsheet may write it
         except InvalidOperation:
             return None
-    return found if found is not None and found.is_finite() else None
+    return found if found is not None and math.isfinite(float(found)) else None  # 1e400 is a Decimal, but not a float
 
 
 def _number(value: Any) -> float:
@@ -95,7 +98,9 @@ def analyse_records(records: list[dict[str, Any]], as_of: date | None = None,
                     checks: Checks | None = None) -> list[dict[str, Any]]:
     """Return explainable cash-flow cases from normalised source records."""
     as_of = as_of or date.today()
-    checks = checks or Checks()
+    if checks is None:
+        from .cashflow_settings import Checks  # not at the top: the check in the browser has no pydantic
+        checks = Checks()
     missing = not_in_bank(records, checks.receipt_not_in_bank.wait_days) if checks.receipt_not_in_bank.enabled else []
     absent = {str(r.get("external_id")) for group in missing for r in group}
     records, _ = as_receipts(records)

@@ -168,6 +168,8 @@ export function Tabs<K extends string>({ tabs, value, onChange, label }: {
 }
 
 // ------------------------------------------------------------------ modal
+const dialogs: object[] = [];  // the open ones, the top one last
+
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   // Callers pass a new function on every render. Depending on it would move the focus on every keystroke.
@@ -177,9 +179,12 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
     const prev = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>("input, select, textarea, button:not([data-close])") ?? ref.current;
     first?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    const me = {};
+    dialogs.push(me);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && dialogs[dialogs.length - 1] === me && close.current();
     window.addEventListener("keydown", onKey);
     return () => {
+      dialogs.splice(dialogs.indexOf(me), 1);
       window.removeEventListener("keydown", onKey);
       prev?.focus();
     };

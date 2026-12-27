@@ -5,7 +5,8 @@ import { del, put, type NodeView } from "../api";
 import { num, show } from "../format";
 import { EntityPage } from "../pages/Entity";
 import { useSession } from "../state";
-import { Mark, PageHead, useTheme } from "./Shell";
+import { Mark } from "./Mark";
+import { PageHead, useTheme } from "./Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 
 export interface Sees { object_type_id: string; property: string | null; values: string[] }

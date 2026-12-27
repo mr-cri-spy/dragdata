@@ -30,7 +30,7 @@ parquet = ["pyarrow>=17"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-dragdata = ["static/*.html", "static/app/*", "static/app/assets/*", "mappings/2025/*.json", "foundry/*.json", "ontology/*.ttl", "schemas/*.json", "mappings/*.json", "irs_tables/*.csv", "irs_tables/*.json"]
+dragdata = ["static/*.html", "static/app/*", "static/app/assets/*", "static/app/assets/*/*", "mappings/2025/*.json", "foundry/*.json", "ontology/*.ttl", "schemas/*.json", "mappings/*.json", "irs_tables/*.csv", "irs_tables/*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

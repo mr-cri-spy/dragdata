@@ -21,7 +21,7 @@ from . import tds
 from .auth import require_csrf, require_role, user_from_request
 from .extract import ExtractionError
 from .runtime import Runtime
-from .tds_files import Read, read_books, read_statement, unzip
+from .tds_files import Read, open_file, read_books, read_statement
 from .tds_paper import workbook
 from .tds_summary import kept, last, report, summary
 from .visibility import guard as visibility_guard
@@ -30,9 +30,6 @@ from .visibility import sees_cashflow
 Kind = Literal["statement", "books"]
 MAX_FOLLOW_UPS = 500
 PATIENCE = 5.0  # seconds that one look at the list may work out clients. The page asks again for the rest
-
-
-_PAN = re.compile(r"[A-Z]{5}\d{4}[A-Z]", re.I)  # also inside a longer word: a name hidden too often does no harm
 
 
 _EMAIL = re.compile(r"[^@\s,;<>\"?&%]+@[^@\s,;<>\"?&%]+\.[^@\s,;<>\"?&%.]+")
@@ -125,8 +122,6 @@ def build_tds_router(rt: Runtime) -> APIRouter:
                                                     detail=detail, created_at=T.now()))
 
     async def read(request: Request, kind: Kind, filename: str) -> tuple[str, Read]:
-        # The tax site puts the PAN in the name of the file. It is not kept, here or in the lines.
-        name = _PAN.sub("PAN", PurePath(filename.replace("\\", "/")).name)
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > rt.settings.max_file_bytes:
             raise HTTPException(413, "The file is larger than this workspace allows")
@@ -136,20 +131,10 @@ def build_tds_router(rt: Runtime) -> APIRouter:
         if len(content) > rt.settings.max_file_bytes:
             raise HTTPException(413, "The file is larger than this workspace allows")
         password = unquote(request.headers.get("x-file-password", ""))[:200]  # not in the address, which is logged
-
-        def parse() -> tuple[str, Read]:
-            called, data = name, content
-            if called.lower().endswith(".zip"):
-                called, data = unzip(called, data, password)
-                called = _PAN.sub("PAN", called)[:300]
-            return called, (read_statement if kind == "statement" else read_books)(called, data)
         try:
-            name, got = await run_in_threadpool(parse)
+            return await run_in_threadpool(open_file, kind, filename, content, password)
         except ExtractionError as exc:
             raise HTTPException({"RESOURCE_LIMIT": 413, "PASSWORD": 423}.get(exc.code, 422), exc.message) from exc
-        if not got.years and not got.unread:
-            raise HTTPException(422, "The file has no line with TDS, and does not say which tax year it is for")
-        return name, got
 
     @router.get("/workspaces/{ws}/cashflow/tds")
     def of_company(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -168,10 +153,7 @@ def build_tds_router(rt: Runtime) -> APIRouter:
             return said(name, got, _old(conn, ws, kind, got.years))
 
     def said(name: str, got: Read, old: list[Any]) -> dict[str, Any]:
-        return {"filename": name, "owner": got.owner, "years": got.years, "made_on": got.made_on, "lines": len(got.lines),
-                "customers": len({line.get("tan") or tds.key_of(line["customer"]) for line in got.lines}),
-                "tds": round(sum(line["tds"] for line in got.lines), 2), "unread": got.unread[:5], "unread_count": len(got.unread),
-                "notes": got.notes, "replaces": [{"id": o.id, "year": o.year, "source_file": o.source_file, "lines": len(o.lines)} for o in old]}
+        return {**tds.told(name, got), "replaces": [{"id": o.id, "year": o.year, "source_file": o.source_file, "lines": len(o.lines)} for o in old]}
 
     @router.post("/tds/files/preview")
     async def preview_of_any(request: Request, kind: Kind = "statement", filename: str = Query(min_length=1, max_length=300),

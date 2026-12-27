@@ -172,6 +172,21 @@ def day_month_order(values) -> str | None:
     return "unknown" if seen else None
 
 
+def read_dates(values, order: str | None = None) -> dict[str, str | None]:
+    """Each value as a day. What one value shows about the order of day and month holds for the whole column."""
+    texts = {str(v).strip() for v in values if not is_null(v)}
+    found = day_month_order(texts)
+    month_first = (order if found == "unknown" else found) == "month"
+    return {t: _read_day(t, month_first) for t in texts}
+
+
+def _read_day(text: str, month_first: bool) -> str | None:
+    try:
+        return dt.datetime.fromisoformat(text).date().isoformat()  # with a time or a time zone, as databases write it
+    except ValueError:
+        return (parse_date(text, month_first) or "")[:10] or None
+
+
 def id_concept(column: str) -> str | None:
     """'Customer_ID' -> 'customer'; 'ID' -> None. Used for key and foreign-key discovery."""
     toks = tokens(column)
