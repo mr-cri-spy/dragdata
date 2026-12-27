@@ -22,6 +22,7 @@ from . import actions as AX
 from . import dashboards as DB
 from . import db as T
 from . import explorations as X
+from . import file_checks as FC
 from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
@@ -315,6 +316,12 @@ def with_file(engine: Engine, ws: str, name: str, data: bytes, user_id: str, max
     extraction = extract(fmt, data, name, max_rows)
     out |= {"replaces": {"filename": replaced.filename, "created_at": replaced.created_at} if replaced else None,
             "warnings": [*extraction.warnings, *([extraction.needs_review] if extraction.needs_review else [])]}
+    with engine.connect() as conn:
+        judged = FC.judge(conn, ws, name, extraction)
+    if stops := FC.told(judged, "stop"):
+        out["held"] = stops
+    if warns := FC.told(judged, "warn"):
+        out["warnings"].append(f"A check found something: {warns}")
     columns = sum(len(t.columns) for t in extraction.tables)
     if columns > MAX_COLUMNS:  # each one is profiled, even in a file with no rows
         return {**out, "note": f"This file has {columns:,} columns, too many to try out here"}

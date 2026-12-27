@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { ArrowDown, ArrowUp, Columns3, Combine, Download, ExternalLink, Network } from "lucide-react";
+import { ArrowDown, ArrowUp, CircleCheck, Columns3, Combine, Download, ExternalLink, Network } from "lucide-react";
 import { API, patch, qs } from "../api";
+import { ChecksBadge, ChecksEditor, type ChecksOf } from "../components/checks";
 import { CombinedPanel, OriginsModal } from "../components/combine";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi, useToast } from "../components/ui";
@@ -23,7 +24,7 @@ export interface Mapping {
   evidence: unknown; status: string; object_type?: string | null; dataset?: string; dataset_id?: string;
 }
 interface DatasetDetailData {
-  dataset: DatasetRow & { profile: Record<string, Profile>; source_part?: string; combined: boolean };
+  dataset: DatasetRow & { profile: Record<string, Profile>; source_part?: string; combined: boolean; checks?: ChecksOf | null };
   mappings: Mapping[];
   schema_versions: { version: number; columns: { name: string; type: string; hidden?: boolean }[]; created_at: string; file_id?: string }[];
   file: { id: string; filename: string; sha256: string; created_at: string } | null;
@@ -329,6 +330,7 @@ export function DatasetDetail() {
   const { ws = "", did = "" } = useParams();
   const state = useApi<DatasetDetailData>(`/workspaces/${ws}/datasets/${did}`, [ws, did]);
   const [tab, setTab] = useState<DTab>("rows");
+  const [checking, setChecking] = useState(false);
   const d = state.data;
   const quality = useMemo(() => d?.dataset.quality ?? [], [d]);
   return (
@@ -336,8 +338,12 @@ export function DatasetDetail() {
       <PageHead
         title={d?.dataset.name ?? "Dataset"}
         sub={d ? <span className="row wrap"><span>{num(d.dataset.row_count)} rows, {d.dataset.columns.length} columns, schema version {d.dataset.schema_version}.</span>{d.dataset.object_type && <>Rows become <TypeChip name={d.dataset.object_type} /></>}</span> : undefined}
-        actions={d?.dataset.object_type_id ? <Link className="btn" to={`/w/${ws}/graph?types=${d.dataset.object_type_id}`}><Network /> Show in graph</Link> : undefined}
+        actions={d ? <>
+          {d.dataset.checks !== undefined && <><ChecksBadge of={d.dataset.checks} /><button className="btn" onClick={() => setChecking(true)}><CircleCheck /> Checks</button></>}
+          {d.dataset.object_type_id && <Link className="btn" to={`/w/${ws}/graph?types=${d.dataset.object_type_id}`}><Network /> Show in graph</Link>}
+        </> : undefined}
       />
+      {checking && d && <ChecksEditor ws={ws} of="datasets" source={{ id: did, name: d.dataset.name }} onClose={() => setChecking(false)} onSaved={() => { setChecking(false); state.reload(); }} />}
       <Async state={state}>
         {(d) => (
           <>

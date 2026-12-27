@@ -27,6 +27,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from . import db as T
 from .config import Settings
+from .pipeline import TERMINAL
 
 log = logging.getLogger(__name__)
 
@@ -138,9 +139,8 @@ def workspace_summary(conn, ws: str) -> dict:
         "files": count(T.files, T.files.c.deleted_at.is_(None)),
         "failed_files": count(T.files, T.files.c.deleted_at.is_(None), T.files.c.status == "FAILED"),
         "files_needing_review": count(T.files, T.files.c.deleted_at.is_(None),
-                                      T.files.c.status.in_(["NEEDS_REVIEW", "PARTIALLY_COMPLETED"])),
-        "processing": count(T.jobs, T.jobs.c.state.notin_(["COMPLETED", "FAILED", "CANCELLED", "NEEDS_REVIEW",
-                                                          "PARTIALLY_COMPLETED"])),
+                                      T.files.c.status.in_(["NEEDS_REVIEW", "PARTIALLY_COMPLETED", "HELD"])),
+        "processing": count(T.jobs, T.jobs.c.state.notin_(sorted(TERMINAL))),
         "datasets": count(T.datasets),
         "object_types": [{"name": t.name, "objects": per_type.get(t.id, 0),
                           "properties": sorted((t.properties or {}).keys())[:12] if isinstance(t.properties, dict)
@@ -175,7 +175,7 @@ def guide_tips(summary: dict | None, page: str = "") -> list[dict]:
                              "most can be fixed and retried.", "action": {"label": "See failures", "to": "uploads"}})
     if summary["files_needing_review"]:
         tips.append({"text": f"{summary['files_needing_review']} file(s) need a look, for example a scanned PDF "
-                             "without a text layer or a few malformed lines.", "action": {"label": "Open Uploads", "to": "uploads"}})
+                             "without a text layer, a few malformed lines, or a file that a check held.", "action": {"label": "Open Uploads", "to": "uploads"}})
     if summary["open_duplicate_reviews"]:
         tips.append({"text": f"I found {summary['open_duplicate_reviews']} possible duplicate(s). I never merge "
                              "these on my own: approve or reject them, and every merge can be undone.",

@@ -17,7 +17,7 @@ industry knowledge on top. The IRS tax model is the first pack.
                                         heartbeat ─ recover expired leases ─ max 3 attempts
                                         EXTRACTING → PROFILING → SCHEMA_DISCOVERY → MAPPING
                                         → ENTITY_RESOLUTION → GRAPH_UPDATING → VALIDATING
-                                        → COMPLETED | NEEDS_REVIEW | PARTIALLY_COMPLETED | FAILED
+                                        → COMPLETED | NEEDS_REVIEW | PARTIALLY_COMPLETED | HELD | FAILED
  graph, search, ask, lineage ◀──────  graphops / ai (deterministic) ◀─────────────────────── Postgres
  Pip companion ◀────────────────────  assistant: guide mode, or Claude (opt-in, server-side key)
 ```

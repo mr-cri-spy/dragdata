@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 metadata = sa.MetaData()
 
 
@@ -693,6 +693,17 @@ source_checks = sa.Table(
     sa.Column("checks", sa.JSON, nullable=False),
     sa.Column("kinds", sa.JSON, nullable=False),  # column -> how its cells are read, settled when they were saved
     sa.Column("results", sa.JSON),  # one for each check, in the same order
+    _ts("checked_at", True))
+
+# The same for files that people upload (file_checks.py), by the name of the file.
+file_checks = sa.Table(
+    "file_checks", metadata, _id(), _ws(),
+    sa.Column("files", sa.String(300), nullable=False),  # a file name, in which * stands for anything
+    sa.Column("part", sa.String(200)),  # the sheet or table; null: the only one
+    sa.Column("version", sa.String(40), nullable=False),
+    sa.Column("checks", sa.JSON, nullable=False),
+    sa.Column("kinds", sa.JSON, nullable=False),
+    sa.Column("results", sa.JSON),
     _ts("checked_at", True))
 
 # How the rows of a source are read: its cleaning steps, and where the last pull stopped when only changes are read.

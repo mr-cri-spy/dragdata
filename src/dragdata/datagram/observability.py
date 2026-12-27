@@ -130,7 +130,7 @@ def ops_metrics(engine: Engine, worker: dict | None = None) -> dict:
         "jobs_by_state": [{"state": k, "count": v} for k, v in sorted(jobs_by_state.items())],
         "jobs": {
             "queued": jobs_by_state.get("QUEUED", 0),
-            "in_progress": sum(v for k, v in jobs_by_state.items() if k not in done | {"FAILED", "CANCELLED",
+            "in_progress": sum(v for k, v in jobs_by_state.items() if k not in done | {"FAILED", "CANCELLED", "HELD",
                                                                                        "NEEDS_REVIEW", "QUEUED"}),
             "completed_1h": in_last(1, done), "completed_24h": in_last(24, done),
             "failed_1h": in_last(1, {"FAILED"}), "failed_24h": in_last(24, {"FAILED"}),

@@ -1,10 +1,11 @@
 # Checks on the rows that come in
 
-An owner can say what must be true of the rows of a [scheduled pull](DATAGRAM_SOURCES.md) or a
-[combined table](DATAGRAM_COMBINED_TABLES.md). New rows are checked before they replace the earlier ones. This is what Foundry
+An owner can say what must be true of the rows of a [scheduled pull](DATAGRAM_SOURCES.md), a
+[combined table](DATAGRAM_COMBINED_TABLES.md) or an [uploaded file](#files-that-people-upload). New rows are checked before they replace the earlier ones. This is what Foundry
 calls [data expectations](https://www.palantir.com/docs/foundry/maintaining-pipelines/define-data-expectations/).
 
-Press **Checks** next to a source under Integrations, or next to a combined table under Datasets:
+Press **Checks** next to a source under Integrations, next to a combined table under Datasets, or on the page of a dataset that
+came from an uploaded file:
 
 | Check | Broken when |
 |---|---|
@@ -27,6 +28,22 @@ rows on, DataGram suggests checks that those rows pass. The first four can allow
 Owners get a note under the bell when a pull is held, fails, or breaks a check that only warns. The same trouble is said once,
 not every hour. Nothing is sent by email.
 
+## Files that people upload
+
+Checks on a dataset are for the next versions of its file, which have the same name. If the name changes each month, write `*`
+for the part that does: `invoices*.csv` covers `invoices jan.csv` and `invoices feb.csv`. In a workbook with several sheets,
+each sheet has its own checks.
+
+- **A file that breaks a check that stops is held.** Nothing in it is loaded, and the version before it stays in use. The
+  Uploads page says why, and the owners and the person who uploaded it get a note.
+- **Upload a corrected file**, and it replaces the version in use, not the held one. Or change the checks and press "Check
+  again". An owner can press "Load it anyway" for that one file. Neither works once a newer version is there.
+- **"Preview a file"** says beforehand if a check would hold it.
+- **A file that is in use already is never held.** If you reprocess it, the result says which check is broken.
+
+Everyone in the workspace can see why a file was held, so that text names columns and counts, and not your limits or lists.
+Checks are deleted with the last loaded file that they are for.
+
 ## Good to know
 
 - Checks run on every row that would be loaded, after the [cleaning steps](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in), also when only the changed rows were read.
@@ -38,9 +55,11 @@ not every hour. Nothing is sent by email.
 
 ## Limits
 
-- Files uploaded by hand are not checked. The page Data quality lists what looks odd in them.
+- The first file of a name cannot be checked before it is loaded, unless a name with `*` covers it already.
+- A table inside a PDF or Word file can be checked, but which table is which goes by its order there.
 - A check reads one table. "Every customer on an invoice is a known customer" needs a combined table that joins the two.
 - `today()` cannot be used in a rule. Use the check on the newest date.
-- A source has at most 20 checks, and needs one good pull before the first can be made.
+- A source or file has at most 20 checks, and needs one good load before the first can be made.
 
-API, for owners: `GET` and `PUT /api/dg/workspaces/{ws}/sources/{id}/checks` with `checks`, and `POST .../checks/preview`.
+API, for owners: `GET` and `PUT /api/dg/workspaces/{ws}/sources/{id}/checks` with `checks`, and `POST .../checks/preview`. For uploaded files the same three are under
+`/datasets/{id}/checks`, with `files` for the name, and `POST .../files/{id}/load-anyway` loads a held file.

@@ -97,7 +97,7 @@ function Timeline({ events }: { events: JobEvent[] }) {
   return (
     <ul className="events">
       {events.map((e) => (
-        <li key={e.id} className={["COMPLETED", "PARTIALLY_COMPLETED"].includes(e.state) ? "done" : e.state === "FAILED" ? "fail" : ""}>
+        <li key={e.id} className={["COMPLETED", "PARTIALLY_COMPLETED"].includes(e.state) ? "done" : ["FAILED", "HELD"].includes(e.state) ? "fail" : ""}>
           <time>{clock(e.created_at)}</time>
           <span className="xs mono faint" style={{ marginRight: 6 }}>{e.state}</span>
           {e.message}
@@ -146,8 +146,11 @@ function FileLine({ f, local, events, canEdit, isOwner, onChanged }: {
               else act("cancel", "Cancellation requested");
             }}><Square size={12} /> Cancel</button>
           )}
-          {["FAILED", "CANCELLED"].includes(f.status) && canEdit && f.sha256 && (
-            <button className="btn sm" disabled={busy} onClick={() => act("retry", "Queued again")}><RotateCcw size={12} /> Retry</button>
+          {["FAILED", "CANCELLED", "HELD"].includes(f.status) && canEdit && f.sha256 && (
+            <button className="btn sm" disabled={busy} onClick={() => act("retry", "Queued again")}><RotateCcw size={12} /> {f.status === "HELD" ? "Check again" : "Retry"}</button>
+          )}
+          {f.status === "HELD" && isOwner && (
+            <button className="btn sm" disabled={busy} onClick={() => act("load-anyway", "Queued. The checks stay for the next version")}>Load it anyway</button>
           )}
           {["COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW"].includes(f.status) && canEdit && (
             <button className="btn sm" disabled={busy} onClick={() => act("reprocess", "Reprocessing")}><RotateCcw size={12} /> Reprocess</button>
@@ -173,7 +176,7 @@ function FileLine({ f, local, events, canEdit, isOwner, onChanged }: {
             <PipelineRail state={f.status} reached={reached} />
           )}
           <div className="row between wrap" style={{ marginTop: 4 }}>
-            <span className="small muted">{f.error ? <span style={{ color: "var(--bad)" }}>{f.error}</span> : last?.message ?? "Waiting for the worker"}</span>
+            <span className="small muted">{f.error ? <span style={{ color: f.status === "HELD" ? "var(--warn)" : "var(--bad)" }}>{f.error}</span> : last?.message ?? "Waiting for the worker"}</span>
             {summary && typeof summary === "object" && (
               <span className="row wrap xs muted">
                 {summary.rows != null && <span>{String(summary.rows)} rows</span>}

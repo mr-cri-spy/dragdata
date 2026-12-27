@@ -20,6 +20,7 @@ from . import db as T
 from . import drafts as DR
 from . import explorations as KE
 from . import explore as E
+from . import file_checks as FC
 from . import formulas as FX
 from . import interfaces as I
 from . import lookups as LU
@@ -34,7 +35,9 @@ from . import saved_sql as SQ
 from . import sql as Q
 from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
+from .extract import ExtractionError
 from .pipeline import jsonable
+from .storage import StorageError
 from .row_limits import Rows
 from .runtime import Runtime
 from .visibility import HIDDEN, View, guard
@@ -117,7 +120,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                 yield conn
         except AX.ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
-        except (W.WebhookError, S.SourceError, F.FeedError) as exc:
+        except (W.WebhookError, S.SourceError, F.FeedError, FC.NotForFile) as exc:
             raise HTTPException(422, str(exc)) from exc
         except sa.exc.IntegrityError as exc:
             raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
@@ -750,6 +753,50 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             name = own_source(conn, ws, sid)
             K.save(conn, ws, sid, body, kinds)
             audit(conn, ws, user, "source.checks_saved", sid, {"name": name, "checks": body.model_dump(mode="json")["checks"]})
+        return {"results": results}
+
+    # ---------------------------------------------------------------- the same for uploaded files (owners only)
+    def uploaded(ws: str, did: str, user: dict) -> tuple[str, str | None, Any]:
+        """The file that holds this table, which part of it that is, and its rows, read again from storage."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            f = FC.file_of(conn, ws, did)
+        try:
+            return FC.read(rt.store, rt.settings, f)
+        except (ExtractionError, StorageError, FileNotFoundError) as exc:
+            raise HTTPException(422, "The stored file could not be read") from exc
+
+    def judged(body: K.Checks, t: Any) -> tuple[list[dict], dict]:
+        try:
+            return K.look(body, t)
+        except R.CleaningError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.get("/workspaces/{ws}/datasets/{did}/checks")
+    def file_checks(ws: str, did: str, user: dict = Depends(current_user)) -> dict:
+        """The checks for the next version of this file, and some that the rows there are now suggest."""
+        name, part, t = uploaded(ws, did, user)
+        with change() as conn:
+            saved = FC.set_of(conn, ws, name, part)
+        columns, rows, _ = K.cells(t)
+        kinds = K.kinds_of(columns, rows)
+        return {"columns": [{"name": n, "kind": kinds[n].kind} for n in columns], "rows": len(rows), "checks": saved.checks if saved else [],
+                "suggested": K.suggest(columns, rows, kinds), "files": saved.files if saved else name, "filename": name}
+
+    @router.post("/workspaces/{ws}/datasets/{did}/checks/preview")
+    def preview_file_checks(ws: str, did: str, body: FC.FileChecks, user: dict = Depends(current_user)) -> dict:
+        """What these checks say of the rows there are now. Changes nothing."""
+        return {"results": judged(body, uploaded(ws, did, user)[2])[0]}
+
+    @router.put("/workspaces/{ws}/datasets/{did}/checks")
+    def save_file_checks(ws: str, did: str, body: FC.FileChecks, user: dict = Depends(current_user)) -> dict:
+        """Check every later file of this name like this. What is loaded already stays."""
+        name, part, t = uploaded(ws, did, user)
+        results, kinds = judged(body, t)
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            files = FC.save(conn, ws, name, part, body, kinds)
+            audit(conn, ws, user, "file.checks_saved", did, {"files": files, "part": part, "checks": body.model_dump(mode="json")["checks"]})
         return {"results": results}
 
     # ---------------------------------------------------------------- tables made from other tables (owners only)

@@ -33,7 +33,8 @@ from .profiling import normalize_key, normalize_value, pascal, profile_column, q
 from .storage import ObjectStore
 from .visibility import View
 
-TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "NEEDS_REVIEW", "PARTIALLY_COMPLETED"}
+LOADED = ("COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW")
+TERMINAL = {*LOADED, "FAILED", "CANCELLED", "HELD"}  # held: a check stopped it (file_checks.py)
 ACTIVE_STATES = ("QUEUED", "EXTRACTING", "PROFILING", "SCHEMA_DISCOVERY", "MAPPING",
                  "ENTITY_RESOLUTION", "GRAPH_UPDATING", "VALIDATING")
 STAGES = ["CREATED", "UPLOADED", "STORED", "QUEUED", *ACTIVE_STATES[1:], "COMPLETED"]
@@ -666,9 +667,8 @@ def earlier_file(conn: Connection, ws: str, name: str, sha256: str) -> tuple[sa.
     f = T.files.c
     here = sa.select(f.id, f.filename, f.created_at).where(f.workspace_id == ws, f.deleted_at.is_(None))
     same = conn.execute(here.where(f.sha256 == sha256, f.status.notin_(
-        ["FAILED", "CANCELLED", "CREATED", "UPLOADED", "DUPLICATE", "SUPERSEDED"]))).first()  # going back to an earlier version is a change
-    replaced = conn.execute(here.where(f.filename == name, f.duplicate_of.is_(None), f.status.in_(
-        ["COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW"])).order_by(f.created_at.desc())).first()
+        ["FAILED", "CANCELLED", "HELD", "CREATED", "UPLOADED", "DUPLICATE", "SUPERSEDED"]))).first()  # going back to an earlier version is a change
+    replaced = conn.execute(here.where(f.filename == name, f.duplicate_of.is_(None), f.status.in_(LOADED)).order_by(f.created_at.desc())).first()
     return same, replaced
 
 
@@ -1122,6 +1122,10 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
              {"tables": [{"name": t.name, "rows": len(t.rows), "columns": len(t.columns)} for t in extraction.tables],
               "text_blocks": len(extraction.blocks), "warnings": extraction.warnings, "metadata": extraction.metadata})
         _check_cancel(engine, job_id)
+        held, broken = _checked(engine, job, file_row, extraction)
+        if held:
+            emit(engine, ws, job_id, fid, "HELD", held)
+            return "HELD"
 
         emit(engine, ws, job_id, fid, "PROFILING", "Profiling columns and data quality")
         profiles = [_profiles(t) for t in extraction.tables]
@@ -1164,7 +1168,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
             conn.execute(T.files.update().where(T.files.c.id == fid).values(
                 extraction_version=EXTRACTION_VERSION, summary=jsonable(stats), error=extraction.needs_review))
             changed(conn, ws, file_row.filename)  # with the job, so that a stop right after it loses no run
-        emit(engine, ws, job_id, fid, final, _summary(file_row.filename, stats), stats)
+        emit(engine, ws, job_id, fid, final, ". ".join(filter(None, [_summary(file_row.filename, stats), broken])), stats)
         return final
     except Cancelled:
         _finish_failed(engine, ws, job_id, fid, "CANCELLED", "Cancelled by user", retry=False)
@@ -1176,6 +1180,33 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
         _finish_failed(engine, ws, job_id, fid, "FAILED", "STORAGE_MISSING: the uploaded object was not found",
                        retry=False)
         return "FAILED"
+
+
+def _checked(engine: Engine, job: Any, file_row: Any, extraction: Extraction) -> tuple[str, str]:
+    """Why this file is held, if a check stops it, and what else the checks found."""
+    from . import file_checks as FC
+    from . import notices as NT
+    ws, fid = job.workspace_id, file_row.id
+    with engine.begin() as conn:
+        judged = FC.judge(conn, ws, file_row.filename, extraction)
+        if not judged:
+            return "", ""
+        FC.remember(conn, judged)
+        stops, warns = FC.told(judged, "stop"), FC.told(judged, "warn")
+        loaded = conn.execute(sa.select(T.datasets.c.id).where(T.datasets.c.file_id == fid).limit(1)).first() is not None
+        if stops and not loaded and job.kind != FC.ANYWAY:
+            f = T.files.c
+            earlier = conn.execute(sa.select(f.id).where(f.id == file_row.supersedes, f.deleted_at.is_(None), f.status.in_(LOADED))).first()
+            held = f"Held: {stops}. " + ("The earlier version is still in use" if earlier else "Nothing was loaded")
+            conn.execute(T.jobs.update().where(T.jobs.c.id == job.id).values(
+                state="HELD", finished_at=T.now(), lease_owner=None, lease_expires_at=None))
+            conn.execute(T.files.update().where(f.id == fid).values(status="HELD", error=held))
+            NT.file_checked(conn, ws, file_row, held, held=True)
+            return held, ""
+        said = ". ".join(filter(None, [f"A check that stops was broken: {stops}" if stops else "", f"A check found something: {warns}" if warns else ""]))
+        if said:
+            NT.file_checked(conn, ws, file_row, said, held=False)
+    return "", said
 
 
 def _summary(name: str, s: dict) -> str:

@@ -28,7 +28,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import detailed_links, formulas, impact, knowledge, labels, link_limits, linked, row_limits
+from . import detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -39,7 +39,7 @@ from .extract import FORMATS, ExtractionError, detect_format
 from .flow import flow
 from .interfaces import list_interfaces
 from .interfaces import target as interface_target
-from .pipeline import ACTIVE_STATES, TERMINAL, earlier_file, emit, jsonable, recompute_objects, remove_file
+from .pipeline import ACTIVE_STATES, LOADED, TERMINAL, earlier_file, emit, jsonable, recompute_objects, remove_file
 from .row_limits import Rows
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
@@ -478,6 +478,7 @@ def build_router(rt: Runtime) -> APIRouter:
             conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.workspace_id == ws))
             conn.execute(T.source_readings.delete().where(T.source_readings.c.workspace_id == ws))
             conn.execute(T.source_checks.delete().where(T.source_checks.c.workspace_id == ws))
+            conn.execute(T.file_checks.delete().where(T.file_checks.c.workspace_id == ws))
             conn.execute(T.notices.delete().where(T.notices.c.workspace_id == ws))
             conn.execute(T.data_sources.delete().where(T.data_sources.c.workspace_id == ws))  # and their passwords
             conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(deleted_at=T.now()))
@@ -812,13 +813,13 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(404, "File not found")
         return f
 
-    def _queue(conn, ws: str, fid: str) -> str:
+    def _queue(conn, ws: str, fid: str, kind: str = "ingest") -> str:
         active = conn.execute(sa.select(T.jobs.c.id).where(T.jobs.c.file_id == fid,
                                                            T.jobs.c.state.in_(ACTIVE_STATES))).scalar()
         if active:
             raise HTTPException(409, "This file is already being processed")
         jid = T.new_id("job")
-        conn.execute(T.jobs.insert().values(id=jid, workspace_id=ws, file_id=fid, kind="ingest", state="QUEUED",
+        conn.execute(T.jobs.insert().values(id=jid, workspace_id=ws, file_id=fid, kind=kind, state="QUEUED",
                                             attempts=0, max_attempts=3, cancel_requested=False, stats={},
                                             created_at=T.now()))
         return jid
@@ -895,25 +896,39 @@ def build_router(rt: Runtime) -> APIRouter:
 
     @router.post("/workspaces/{ws}/files/{fid}/retry")
     def retry(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
-        return _requeue(ws, fid, user, ("FAILED", "CANCELLED"), "file.retry")
+        return _requeue(ws, fid, user, ("FAILED", "CANCELLED", "HELD"), "file.retry")
+
+    @router.post("/workspaces/{ws}/files/{fid}/load-anyway")
+    def load_anyway(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
+        """Load a file that a check held. The checks stay, and the next version is held again if it breaks them."""
+        return _requeue(ws, fid, user, ("HELD",), "file.load_anyway", "owner", file_checks.ANYWAY)
 
     @router.post("/workspaces/{ws}/files/{fid}/reprocess")
     def reprocess(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
         return _requeue(ws, fid, user, ("COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW", "FAILED", "CANCELLED"),
                         "file.reprocess")
 
-    def _requeue(ws, fid, user, allowed, action) -> dict:
+    def _requeue(ws, fid, user, allowed, action, role="editor", kind="ingest") -> dict:
+        doing = action.split(".")[1].replace("_", " ")
         with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
+            ws_guard(conn, ws, user, role)
             f = _file(conn, ws, fid)
             if f.status not in allowed:
-                raise HTTPException(409, f"Cannot {action.split('.')[1]} a file that is {f.status}")
+                raise HTTPException(409, f"Cannot {doing} a file that is {f.status}")
             if not f.sha256:
                 raise HTTPException(409, "The upload never completed; upload the file again")
-            jid = _queue(conn, ws, fid)
-            conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED", error=None))
+            values = {}
+            if f.status == "HELD":  # it was not loaded then, and what it replaces may be another version by now
+                x = T.files.c
+                if conn.execute(sa.select(x.id).where(x.workspace_id == ws, x.filename == f.filename, x.deleted_at.is_(None), x.id != fid,
+                                                      x.created_at > f.created_at, x.status.in_([*LOADED, *ACTIVE_STATES, "STORED"])).limit(1)).first():
+                    raise HTTPException(409, "A newer version of this file was uploaded since. To go back to this one, upload it again")
+                replaced = earlier_file(conn, ws, f.filename, f.sha256)[1]
+                values = {"supersedes": replaced.id} if replaced else {}
+            jid = _queue(conn, ws, fid, kind)
+            conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED", error=None, **values))
             conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED",
-                                                      created_at=T.now(), message=f"{f.filename}: queued ({action.split('.')[1]})",
+                                                      created_at=T.now(), message=f"{f.filename}: queued ({doing})",
                                                       detail={}))
             audit(conn, ws, user, action, fid)
         if rt.worker:
@@ -926,6 +941,7 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             f = _file(conn, ws, fid)
             touched = remove_file(conn, ws, fid, f"file {f.filename} deleted")
+            file_checks.forget_unused(conn, ws)
             changed(conn, ws, f.filename)
             audit(conn, ws, user, "file.deleted", fid, {"objects_affected": len(touched)})
         store.delete(f.storage_key)
@@ -1097,7 +1113,8 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/datasets/{did}")
     def get_dataset(ws: str, did: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
+            role = ws_guard(conn, ws, user)
+            view = View.load(conn, ws, role, user["id"])
             d = _dataset(conn, ws, did)
             maps = conn.execute(sa.select(T.mappings, T.object_types.c.name.label("object_type")).select_from(
                 T.mappings.outerjoin(T.object_types, T.object_types.c.id == T.mappings.c.object_type_id))
@@ -1107,7 +1124,8 @@ def build_router(rt: Runtime) -> APIRouter:
             f = conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.sha256, T.files.c.created_at)
                              .where(T.files.c.id == d["file_id"])).mappings().first()
             combined = conn.execute(sa.select(T.made_files.c.file_id).where(T.made_files.c.file_id == d["file_id"])).first() is not None
-        return {"dataset": {**d, "combined": combined, "columns": view.columns_of(did, d["columns"]),
+            checks = {"checks": file_checks.brief_of(conn, ws, did)} if role == "owner" and file_checks.may_have(conn, ws, did) else {}
+        return {"dataset": {**d, **checks, "combined": combined, "columns": view.columns_of(did, d["columns"]),
                             "profile": view.row(did, d["profile"])}, "mappings": [dict(m) for m in maps],
                 "schema_versions": [{**v, "columns": view.columns_of(did, v["columns"])} for v in versions],
                 "file": dict(f) if f else None}

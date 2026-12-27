@@ -79,7 +79,7 @@ def flow(conn: Connection, ws: str, role: str) -> dict:
         x = members[-1]
         title = x.filename if len(members) == 1 else f"{len(members)} files such as {x.filename}"
         g.node(x.id, "file", title, at=x.created_at, rows=sum(rows.get(y.id) or 0 for y in members),
-               problem="Needs a look" if any(y.status in ("NEEDS_REVIEW", "FAILED") for y in members) else None, link=f"file:{x.id}")
+               problem="Needs a look" if any(y.status in ("NEEDS_REVIEW", "FAILED", "HELD") for y in members) else None, link=f"file:{x.id}")
         for y in members:
             at[y.filename].append(x.id)
         for tid in {t for y in members for t in fills[y.id]}:
