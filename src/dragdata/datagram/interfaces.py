@@ -15,6 +15,7 @@ object has at most one, and whether every type must have it.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -292,6 +293,9 @@ def save(conn: Connection, ws: str, d: InterfaceDefinition, user: dict) -> str:
         raise ActionError(f"{d.name} extends another interface, and this request does not say so. Reload the page and try again", 409)
     if old and old.definition.get("links") and "links" not in d.model_fields_set:
         raise ActionError(f"{d.name} names shared links, and this request does not say so. Reload the page and try again", 409)
+    ruled = {x["name"]: x for x in (old.definition.get("links", []) if old else [])}
+    if quiet := next((x.name for x in d.links if set(_USUAL) & set(ruled.get(x.name, {})) - x.model_fields_set), None):
+        raise ActionError(f"The link {quiet} of {d.name} has rules, and this request does not mention them. Reload the page and try again", 409)
     iid = old.id if old else T.new_id("if")
     definition = _stored(d)
     now = {k: r.definition for k, r in rows.items()}
@@ -351,12 +355,17 @@ def _link(name: str) -> str:
 
 
 def limit_needed(conn: Connection, ws: str, link_type_id: str, new: dict[str, bool]) -> str | None:
-    """Why the limits of a link type cannot become ``new``: an interface that works now says there is at most one."""
-    types, links, rows = G._type_map(conn, ws), _link_map(conn, ws), _rows(conn, ws)
-    shapes = _resolve({k: r.definition for k, r in rows.items()})
-    then = {**links, link_type_id: {**links[link_type_id], **new}}
-    return next((f"{s['name']} says that each object has only one such link. Change the interface first"
-                 for s in shapes.values() if not _problem(s, types, links, shapes) and _problem(s, types, then, shapes)), None)
+    """Why the limits of a link type cannot become ``new``: an interface says there is at most one.
+
+    Also one that has another problem now, as it would then have two."""
+    held = link_limits.limits(conn, ws).get(link_type_id, {})
+    for s in _resolve({k: r.definition for k, r in _rows(conn, ws).items()}).values():
+        single = {x["name"] for x in s["links"] if x.get("one")}
+        for name, own in ((n, o) for i in s["implementations"] for n, o in i["links"].items()):
+            side = "one_target" if own["direction"] == "out" else "one_source"
+            if name in single and own["link_type_id"] == link_type_id and held.get(side) and not new[side]:
+                return f"{s['name']} says that each object has only one such link. Change the interface first"
+    return None
 
 
 def delete(conn: Connection, ws: str, name: str, user: dict) -> None:
@@ -397,7 +406,8 @@ def _users(conn: Connection, ws: str, iid: str) -> list[tuple[str, set[str | Non
             found.append((r.title, {_link(x["link_type_id"]) if x.get("op") in ("set_linked", "remove_link") else x.get("property")
                                     for x in (*d["checks"], *d["edits"], *(v for e in d["edits"] for v in e.get("values", ())), *(i for k in d.get("lookups", ()) for i in k["inputs"]))}))
         elif any(p.get("object_type_id") == iid for p in d["parameters"]):
-            found.append((r.title, set()))
+            asks = {p["name"] for p in d["parameters"] if p.get("object_type_id") == iid}
+            found.append((r.title, {k["property"] for k in d.get("lookups", ()) if k.get("chosen") in asks}))
     return found
 
 
@@ -425,9 +435,10 @@ class Target:
     calculated: Calculated | None = None  # the formulas of an object type, where a definition may use them
 
     def __init__(self, ident: str, name: str, properties: list[dict], maps: dict[str, dict[str, str] | None],
-                 problem: str | None = None, links: dict[str, dict[str, Way]] | None = None):
+                 problem: str | None = None, links: dict[str, dict[str, Way]] | None = None, link_names: Collection[str] = ()):
         self.id, self.name, self.properties, self.maps, self.problem = ident, name, properties, maps, problem
         self.links = links or {}  # of an interface: object type -> shared link -> the type's own
+        self.link_names = set(link_names)  # also one that no type has, which counts as zero links
 
     @property
     def type_ids(self) -> list[str]:
@@ -451,10 +462,6 @@ class Target:
         """The (type, stored property) pairs of linked records that ``prop`` is worked out from."""
         return self.calculated.pairs(prop) if self.calculated else set()
 
-    @property
-    def link_names(self) -> set[str]:
-        return {name for own in self.links.values() for name in own}
-
     def way(self, type_id: str, link: str) -> Way | None:
         """The link type that ``link``, an id or on an interface a shared name, stands for on one type.
 
@@ -470,7 +477,8 @@ class Target:
 def _of_interface(row: dict) -> Target:
     return Target(row["id"], row["name"], row["properties"],
                   {i["object_type_id"]: i["properties"] for i in row["implementations"]}, row["problem"],
-                  {i["object_type_id"]: {k: Way(**v) for k, v in i["links"].items()} for i in row["implementations"]})
+                  {i["object_type_id"]: {k: Way(**v) for k, v in i["links"].items()} for i in row["implementations"]},
+                  {x["name"] for x in row["links"]})
 
 
 def target(conn: Connection, ws: str, ident: str) -> Target | None:

@@ -25,6 +25,7 @@ from . import interfaces as I
 from . import lookups as LU
 from . import many as MA
 from . import measures as M
+from . import notices as NT
 from . import proposals as P
 from . import source_reading as R
 from . import sources as S
@@ -48,8 +49,12 @@ class RunBody(BaseModel):
 
 
 class LookBeforeBody(BaseModel):
-    object_id: str = Field(max_length=40)
+    object_id: str | None = Field(default=None, max_length=40)  # none for an action that starts from nothing
     parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
+
+
+class ReadBody(BaseModel):
+    ids: list[str] | None = Field(default=None, max_length=200)  # none: all of them
 
 
 class WebhookBody(BaseModel):
@@ -194,6 +199,19 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(403, HIDDEN)  # and the undo is rolled back
             audit(conn, ws, user, "action_run.undone", rid, {"action": run["action_name"]})
         return jsonable(run)
+
+    # ---------------------------------------------------------------- notes to people
+    @router.get("/workspaces/{ws}/notices")
+    def notices(ws: str, user: dict = Depends(current_user)) -> dict:
+        with rt.engine.connect() as conn:
+            return NT.listed(conn, ws, View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"]), user["id"])
+
+    @router.post("/workspaces/{ws}/notices/read")
+    def read_notices(ws: str, body: ReadBody, user: dict = Depends(current_user)) -> dict:
+        """Mark some of your notes as read, or all of them."""
+        with change() as conn:
+            require_role(conn, ws, user, "viewer")
+            return {"read": NT.read(conn, ws, user["id"], body.ids)}
 
     # ---------------------------------------------------------------- metrics and rules
     @router.get("/workspaces/{ws}/measures")

@@ -213,8 +213,10 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
                 far = next((f"interface.{_local(x['name'])}" for x in d["interfaces"] if x["id"] == n["to"]), None)
                 if to or far:
                     g.add((shared_link, RDFS.range, _type_iri(ns, to) if to else ns[far or ""]))
-            if n.get("one"):
-                g.add((shared_link, RDF.type, OWL.FunctionalProperty))
+            # Notes, not axioms: a reasoner would take two links over the limit as proof that both records are the same one.
+            # The limit itself is checked by the shape of each type's own link, below.
+            g.add((shared_link, DG.atMostOne, Literal(bool(n.get("one")))))
+            g.add((shared_link, DG.everyTypeHasIt, Literal(n.get("required", True))))
             for x in i["implementations"]:
                 if (own := x["links"].get(n["name"])) is None:
                     continue

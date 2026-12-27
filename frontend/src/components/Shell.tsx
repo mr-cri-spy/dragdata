@@ -7,6 +7,7 @@ import {
 import { get } from "../api";
 import { useEvents, useOnEvents, useSession, LAST_WS_KEY } from "../state";
 import { DraftBanner } from "./drafts";
+import { Bell } from "./notices";
 import { Mark } from "./Mark";
 import { Pip } from "./Pip";
 
@@ -149,6 +150,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </form>
           <span className="grow" />
           <StreamIndicator />
+          {ws && <Bell key={ws} ws={ws} />}
           <button className="btn icon ghost" onClick={toggleTheme} aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}>
             {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
           </button>

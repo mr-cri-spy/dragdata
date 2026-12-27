@@ -30,6 +30,7 @@ from . import db as T
 from . import graphops as G
 from . import knowledge, link_history, link_limits
 from . import valid_time as V
+from . import notices as NT
 from . import webhooks as W
 from .auth import ROLES
 from .pipeline import _record_ontology_change, ensure_link_type, jsonable, recompute_objects, retire, revive
@@ -343,10 +344,13 @@ class LookupInput(_Strict):
 
 
 class Lookup(_Strict):
-    """One value that a saved query works out when the action runs, for checks and edits. See ``lookups``."""
+    """One value that is found when the action runs, for checks and edits: what a saved query works out, or a property
+    of a record that the person chose. See ``lookups``."""
     name: Name
     label: str = Field(default="", max_length=120)
-    query: str = Field(max_length=40)  # the id of the saved query
+    query: str | None = Field(default=None, max_length=40)  # the id of the saved query
+    chosen: Name | None = None  # the input that holds the record, instead of a query
+    property: PropName | None = None  # of that record
     type: Literal["number", "text", "date"] = "number"
     inputs: list[LookupInput] = Field(default_factory=list, max_length=10)
 
@@ -354,6 +358,10 @@ class Lookup(_Strict):
     def _once(self) -> Lookup:
         if len({i.name for i in self.inputs}) != len(self.inputs):
             raise ValueError("an input of a saved query can be filled in once")
+        if (self.query is None) == (self.chosen is None) or (self.chosen is None) != (self.property is None):
+            raise ValueError("a lookup takes a saved query, or the property of a chosen record")
+        if self.chosen and self.inputs:
+            raise ValueError("only a saved query has inputs")
         return self
 
 
@@ -462,6 +470,21 @@ class CreateEdit(_Strict):
         return self
 
 
+class Notify(_Strict):
+    """Tell people in the app once the action is applied. ``message`` can name inputs and lookups in braces, and
+    ``{record}`` and ``{by}``."""
+    to: Literal["submitted_by", "editors", "owners"] | None = None  # editors: and owners
+    members: list[Annotated[str, Field(min_length=3, max_length=320)]] = Field(default_factory=list, max_length=20)
+    message: str = Field(min_length=3, max_length=500)
+
+    @model_validator(mode="after")
+    def _someone(self) -> Notify:
+        if not self.to and not self.members:
+            raise ValueError("say who to tell")
+        self.members = sorted({m.strip().casefold() for m in self.members})
+        return self
+
+
 class ActionDefinition(_Strict):
     name: Name
     title: str = Field(min_length=3, max_length=120)
@@ -473,6 +496,7 @@ class ActionDefinition(_Strict):
     checks: list[Check] = Field(default_factory=list, max_length=20)
     edits: list[Annotated[SetEdit | LinkedEdit | LinkEdit | UnlinkEdit | CreateEdit | DeleteEdit, Field(discriminator="op")]] = Field(
         min_length=1, max_length=20)
+    notify: list[Notify] = Field(default_factory=list, max_length=5)
     required_role: Literal["editor", "owner"] = "editor"
     requires_approval: bool = True
 
@@ -489,6 +513,9 @@ class ActionDefinition(_Strict):
         if len(found) != len(self.lookups) or found & params.keys():
             raise ValueError("each lookup needs a name of its own")
         wanted = {c.lookup for c in self.checks} | self.set_from_lookups()
+        wanted |= {s for n in self.notify for s in NT.SLOT.findall(n.message)} & found
+        if slots := NT.unknown_slots(self):
+            raise ValueError(f"a message names {{{min(slots)}}}, which is not an input of this action")
         if unknown := wanted - found - {None}:
             raise ValueError(f"unknown lookup {min(filter(None, unknown))!r}")
         if unused := found - wanted:
@@ -496,13 +523,16 @@ class ActionDefinition(_Strict):
         for i in (i for k in self.lookups for i in k.inputs if i.parameter):
             if i.parameter not in params:
                 raise ValueError(f"a lookup reads unknown parameter {i.parameter!r}")
+        for k in self.lookups:
+            if k.chosen and (k.chosen not in params or not params[k.chosen].object_type_id):
+                raise ValueError(f"{k.chosen!r} must be an input for an object of one type, to read a property of it")
         for u in uses:
             if u.parameter and u.parameter not in params:
                 raise ValueError(f"edit reads unknown parameter {u.parameter!r}")
             if isinstance(u, LinkEdit | UnlinkEdit) and params[u.parameter].type != "object":
                 raise ValueError(f"{u.op} needs an object parameter")
             if isinstance(u, _Sets) and u.parameter and params[u.parameter].type == "object":
-                raise ValueError("an object parameter can only be used by add_link and remove_link")
+                raise ValueError("an object parameter can only be used by add_link and remove_link. To save one of its properties, use a lookup")
         for e in self.edits:
             if isinstance(e, CreateEdit) and e.key and (e.key not in params or params[e.key].type not in ("text", "number")):
                 raise ValueError("the key of a new record must be a text or number parameter")
@@ -523,13 +553,14 @@ class ActionDefinition(_Strict):
             raise ValueError("an action that starts from nothing creates one record, and can link it to others")
         if made[0].object_type_id != self.object_type_id or made[0].link_type_id or made[0].link_name:
             raise ValueError("the record it creates has the object_type_id of the action, and no link of its own")
-        if any(c.property for c in self.checks) or self.lookups:
-            raise ValueError("an action that starts from nothing has no object to check or look up")
+        if any(c.property for c in self.checks) or any(k.query for k in self.lookups):
+            raise ValueError("an action that starts from nothing has no object to check or to ask a saved query about")
 
     def set_from_lookups(self) -> set[str]:
-        """The lookups whose value is written somewhere, and not only checked."""
-        return {v.lookup for e in self.edits for v in (e.values if isinstance(e, CreateEdit) else [e])
-                if isinstance(v, _Sets) and v.lookup}
+        """The lookups whose value is written somewhere or told to people, and not only checked."""
+        written = {v.lookup for e in self.edits for v in (e.values if isinstance(e, CreateEdit) else [e])
+                   if isinstance(v, _Sets) and v.lookup}
+        return written | {s for n in self.notify for s in NT.SLOT.findall(n.message)} & {k.name for k in self.lookups}
 
 
 def _steps(e: LinkedEdit) -> list[LinkedEdit | Step]:
@@ -540,8 +571,13 @@ def _steps(e: LinkedEdit) -> list[LinkedEdit | Step]:
 def _stored(d: ActionDefinition) -> dict:
     """``d`` as it is saved. ``then`` and lookups are left out where not used, so an older version can still read those."""
     out = d.model_dump(mode="json")
-    if not out["lookups"]:
-        del out["lookups"]
+    for name in ("lookups", "notify"):
+        if not out[name]:
+            del out[name]
+    for k in out.get("lookups", ()):
+        for name in ("query", "chosen", "property"):
+            if k[name] is None:
+                del k[name]
     if out["starts_from"] == "object":
         del out["starts_from"]
     for e in (*out["checks"], *out["edits"], *(v for e in out["edits"] for v in e.get("values", ()))):
@@ -579,6 +615,8 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     if d.lookups:
         from . import lookups  # it builds on this module
         lookups.check(conn, ws, d, about)
+    if strangers := NT.not_members(conn, ws, {m for n in d.notify for m in n.members}):
+        raise ActionError(f"{min(strangers)} is not a member of this workspace, so an action cannot tell them")
     if about.is_interface:
         for e in d.edits:
             if isinstance(e, SetEdit) and e.property not in known:
@@ -1103,7 +1141,7 @@ def _lookups(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict,
     found, reads = lookups.work_out(conn, ws, d, obj, params)
     written = {k: found.get(k) for k in sorted(d.set_from_lookups())}
     if seen is not None and jsonable(written) != seen:
-        raise ActionError("What the saved query works out is not the same any more. Look at the new value and send it again", 409)
+        raise ActionError("What was worked out for this action is not the same any more. Look at the new value and send it again", 409)
     return {**params, **found}, written, reads
 
 
@@ -1254,6 +1292,9 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
     conn.execute(T.action_runs.insert().values(**values))
     if not waits:
         W.run_changed(conn, ws, rid, "action.applied")
+        NT.applied(conn, ws, d, values, given, submitted_by, user["id"] if user else None)
+    elif not task:
+        NT.waiting(conn, ws, d, f"{d.title}: {obj.title}", rid, obj.id, submitted_by, user["id"] if user else None)
     return run_view(values)
 
 
@@ -1272,6 +1313,7 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
     if not approve:
         conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(
             status="rejected", decided_by=user["id"], decided_at=T.now()))
+        NT.decided(conn, ws, run, task["title"], False, user["email"], user["id"])
         return {"applied": False, "run_id": run["id"]}
     row = conn.execute(sa.select(T.action_types).where(T.action_types.c.id == run["action_type_id"])).one()
     if row.version != run["action_version"] or row.status != "active":
@@ -1309,9 +1351,11 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
             raise ActionError("It no longer matches the rule that asked for it, so it cannot be approved", 409)
         note = ""  # an object's history has no record of what the rule read, so the reason stays on the request
     effects = _apply(conn, ws, d, obj, given, run["submitted_by"], user["email"], note, linked, reads)
-    conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(
-        status="applied", effects=jsonable(effects), object_id=obj.id or _created(effects), decided_by=user["id"], decided_at=T.now()))
+    made = {"status": "applied", "effects": jsonable(effects), "object_id": obj.id or _created(effects)}
+    conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(**made, decided_by=user["id"], decided_at=T.now()))
     W.run_changed(conn, ws, run["id"], "action.applied")
+    NT.decided(conn, ws, {**run, **made}, task["title"], True, user["email"], user["id"])
+    NT.applied(conn, ws, d, {**run, **made}, given, run["submitted_by"], user["id"])
     return {"applied": True, "run_id": run["id"]}
 
 
@@ -1351,16 +1395,22 @@ def chosen(conn: Connection, ws: str, given: list[dict | None]) -> list[dict[str
     return [{i: titles[i] for i in some if i in titles} for some in ids]
 
 
-def list_runs(conn: Connection, ws: str, view: View, object_id: str | None = None, limit: int = 100) -> list[dict]:
+def list_runs(conn: Connection, ws: str, view: View, object_id: str | None = None) -> list[dict]:
+    if not object_id:
+        return seen_runs(conn, ws, view)
+    # the runs on it, and those on another record that changed it too
+    return seen_runs(conn, ws, view, sa.or_(T.action_runs.c.object_id == object_id, sa.cast(
+        T.action_runs.c.effects, sa.Text).contains(f'"object_id": "{object_id}"', autoescape=True)))
+
+
+def seen_runs(conn: Connection, ws: str, view: View, *where: Any, limit: int = 100) -> list[dict]:
+    """The latest runs that the reader may see."""
     q = sa.select(T.action_runs, T.objects.c.title.label("object_title"), T.objects.c.object_type_id,
                   T.action_types.c.definition, T.review_tasks.c.payload).select_from(
         T.action_runs.outerjoin(T.objects, T.objects.c.id == T.action_runs.c.object_id)
         .outerjoin(T.action_types, T.action_types.c.id == T.action_runs.c.action_type_id)
         .outerjoin(T.review_tasks, T.review_tasks.c.id == T.action_runs.c.review_task_id)).where(
-        T.action_runs.c.workspace_id == ws)
-    if object_id:  # the runs on it, and those on another record that changed it too
-        q = q.where(sa.or_(T.action_runs.c.object_id == object_id, sa.cast(T.action_runs.c.effects, sa.Text).contains(
-            f'"object_id": "{object_id}"', autoescape=True)))
+        T.action_runs.c.workspace_id == ws, *where)
     from . import interfaces as I
     abouts: dict[str, Target | None] = {}
     out = []

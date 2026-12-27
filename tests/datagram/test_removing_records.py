@@ -324,3 +324,11 @@ def test_the_request_and_the_history_name_the_chosen_record(w):
     task = next(t for t in w.get("reviews")["items"] if t["kind"] == "action_run")
     named = {w.ids["I1"]: w.obj("I1")["object"]["title"]}
     assert task["names"] == named == w.get("action-runs")["items"][0]["names"]
+
+
+def test_an_editor_who_cannot_see_a_property_can_still_do_both(w):
+    editor = w.member("e@example.com", "editor")
+    w.call("PUT", f"ontology/types/{w.type_id}/visibility", {"property": "creditLimit", "visible_to": "owner"})
+    link = next(x["id"] for x in w.obj("C1")["links"])
+    assert "5000" not in str(w.call("POST", f"links/{link}/remove", client=editor))
+    assert "5000" not in str(w.call("POST", f"objects/{w.ids['C1']}/delete", client=editor))

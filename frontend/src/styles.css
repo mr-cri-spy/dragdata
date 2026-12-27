@@ -174,6 +174,12 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
 .search-box svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 15px; color: var(--text-3); }
 .search-box input { padding-left: 32px; width: 100%; }
 .menu-btn { display: none; }
+.bell { position: relative; }
+.bell-count { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--bad); color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; }
+.bell-list { position: absolute; right: 0; top: calc(100% + 8px); width: min(380px, calc(100vw - 24px)); max-height: 70vh; overflow: auto; box-shadow: 0 12px 32px rgba(5, 10, 20, 0.18); }
+.bell-item { display: flex; flex-direction: column; gap: 2px; padding: 10px 16px; border-top: 1px solid var(--line); color: var(--text); overflow-wrap: anywhere; }
+.bell-item:hover { text-decoration: none; background: var(--surface-2, var(--line)); }
+.bell-item.unread { border-left: 3px solid var(--accent, var(--warn)); }
 .draft-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); padding: 8px 24px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--warn) 12%, var(--surface)); }
 .draft-bar .grow { min-width: 220px; }
 .content { padding: 24px; max-width: 1480px; width: 100%; }
@@ -189,6 +195,8 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
   .hide-sm { display: none; }
   .pip { z-index: 45; }
   .topbar { padding: 8px 12px; }
+  .bell { position: static; }
+  .bell-list { left: 12px; right: 12px; width: auto; }
   .content { padding: 16px 12px; }
   .scrim { position: fixed; inset: 0; background: rgba(5, 10, 20, 0.45); z-index: 40; }
 }

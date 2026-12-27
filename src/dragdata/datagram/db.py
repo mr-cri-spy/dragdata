@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 metadata = sa.MetaData()
 
 
@@ -595,6 +595,18 @@ link_limits = sa.Table(
     sa.Column("one_target", sa.Boolean, nullable=False),  # each source has at most one target
     sa.Column("one_source", sa.Boolean, nullable=False),
     _ts("created_at"))
+
+notices = sa.Table(  # a note to one member, see ``notices``
+    "notices", metadata, _id(), _ws(),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("about", sa.String(200), nullable=False),  # the same subject again only raises the count
+    sa.Column("title", sa.String(400), nullable=False),
+    sa.Column("text", sa.Text, nullable=False),
+    sa.Column("run_id", sa.String(40), sa.ForeignKey("action_runs.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("object_id", sa.String(40)),
+    sa.Column("count", sa.Integer, nullable=False, default=1),
+    _ts("created_at"), _ts("read_at", True),
+    sa.Index("ix_notice_reader", "workspace_id", "user_id", "read_at"))
 
 webhook_deliveries = sa.Table(
     "webhook_deliveries", metadata, _id(), _ws(),

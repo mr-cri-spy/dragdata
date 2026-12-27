@@ -142,7 +142,7 @@ def _lock(conn: Connection, ws: str) -> None:
 def _only_an_owner(conn: Connection, ws: str, qid: str, owner: bool) -> None:
     """An action does what an owner decided, so an editor cannot change that by changing a query it uses."""
     a = T.action_types.c
-    if not owner and any(qid == k["query"] for d in conn.execute(sa.select(a.definition).where(
+    if not owner and any(qid == k.get("query") for d in conn.execute(sa.select(a.definition).where(
             a.workspace_id == ws, a.status == "active")).scalars() for k in d.get("lookups", ())):
         raise ActionError("An action uses this query, so only an owner can change or delete it", 403)
 

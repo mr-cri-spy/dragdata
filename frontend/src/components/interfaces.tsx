@@ -5,7 +5,7 @@ import { del, put, type NodeView } from "../api";
 import type { ObjectType } from "../pages/Ontology";
 import { show } from "../format";
 import { waysFrom } from "../ways";
-import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
+import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi, useToast } from "./ui";
 
 interface Prop { name: string; type: string; required: boolean; source?: string }
 interface OwnLink { link_type_id: string; direction: "out" | "in" }
@@ -117,6 +117,10 @@ function Edit({ ws, types, links, others, start, isNew, onClose, onSaved }: { ws
       ?? t.properties.find((x) => x.name.toLowerCase() === name.toLowerCase())?.name ?? "";
   };
   const extend = (o: Interface, on: boolean) => {
+    // The rules of the other interface take the place of the ones written here, so none may be lost without a word.
+    const looser = on && shared.find((l) => o.links.some((x) => x.name.toLowerCase() === l.name.toLowerCase()
+      && ((l.one && !x.one) || (l.to && l.to !== x.to) || (l.required !== false && x.required === false))));
+    if (looser) { toast(`${o.name} also has the link ${looser.name}, with looser rules. Set the stricter rules on ${o.name}, or loosen them here first`); return; }
     setAbove(on ? [...above, o.id] : above.filter((x) => x !== o.id));
     if (!on) return;
     const theirs = props.map((p) => o.properties.find((x) => x.name.toLowerCase() === p.name.toLowerCase()));
@@ -147,6 +151,7 @@ function Edit({ ws, types, links, others, start, isNew, onClose, onSaved }: { ws
   const rule = (i: number, c: Rules) => setShared(shared.map((x, j) => (j === i ? { ...x, ...c } : x)));
   const nameOf = (id: string) => [...others, ...types].find((x) => x.id === id)?.name ?? "Removed type";
   const { run, busy } = useAction();
+  const toast = useToast();
   const chosen = types.filter((t) => picked[t.id]);
   const toggle = (id: string, on: boolean) => {
     const next = { ...picked };
