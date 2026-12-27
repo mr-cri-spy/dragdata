@@ -505,7 +505,7 @@ def sample(today: date) -> tuple[list[dict[str, Any]], bytes, bytes]:
                  "^Sr. No.^Section^Transaction Date^Status of Booking^Date of Booking^Remarks^Amount Paid / Credited(Rs.)^Tax Deducted(Rs.)^TDS Deposited(Rs.)"]
         text += [f"^{k}^{'194A' if 'BANK' in name else '194J'}^{day:%d-%b-%Y}^{status}^{min(report_due(day), made):%d-%b-%Y}^-^{paid}.00^{tds}.00^{tds}.00^"
                  for k, (day, paid, tds, status) in enumerate(lines, start=1)] + [""]
-    paid_in_all, tds_in_all = (sum(x[k] for *_, lines in given for x in lines) for k in (1, 2))
+    paid_in_all, tds_in_all = (sum(x[1] for *_, lines in given for x in lines), sum(x[2] for *_, lines in given for x in lines))
     text += [f"^Gross Total Across Deductor(s)^^^^^^{paid_in_all}.00^{tds_in_all}.00^{tds_in_all}.00^", "",
              "^PART-II - Details of Tax Deducted at Source for 15G / 15H^",
              "Sr. No.^Name of Deductor^TAN of Deductor^^^^^Total Amount Paid / Credited(Rs.)^Total Tax Deducted(Rs.)^Total TDS Deposited(Rs.)", "^No Transactions Present^"]
