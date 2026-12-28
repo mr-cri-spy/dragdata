@@ -14,7 +14,6 @@ from decimal import Decimal
 from typing import Any
 
 from . import places
-from .conditions import number, plain
 
 _OF = "list of "
 _BETWEEN = ("\n", ";", "|", ",")  # the first of these that a text has is what stands between its values
@@ -72,6 +71,7 @@ def read(v: Any, kind: str, chosen: bool = False) -> list | None:
 
 def _exact(given: Any, kept: float) -> Any:
     """The number as it was given if a float has fewer digits, as with a property that holds one number."""
+    from .conditions import number, plain  # not needed by the free check in the browser, which has no pydantic
     n = number(given) if isinstance(given, int) or isinstance(given, str) and "," not in given else None
     return kept if n is None or Decimal(repr(kept)) == n else plain(n)
 
