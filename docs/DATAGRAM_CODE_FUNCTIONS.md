@@ -66,6 +66,61 @@ value, so it can only hand such a list on to another function. An action can wri
 oldest invoices. That is how a function decides on changes. It still changes nothing itself: the action does, after a
 person has seen every value, and one undo takes all of it back.
 
+## A function that decides everything an action changes
+
+With `-> changes` a function works on records. It reads them, follows their links, searches for others, and says which to
+change, create, link or delete:
+
+```python
+def settle(customer: Customer, received: number) -> changes:
+    """Pays the oldest open invoices first and books what each one gets."""
+    for invoice in sorted(customer.linked(Invoice), key=lambda i: i.due):
+        part = min(received, invoice.amount - invoice.paid)
+        if part > 0:
+            change(invoice, paid=invoice.paid + part)
+            booked = create(Booking, amount=part)
+            link(booked, invoice)
+            received -= part
+```
+
+An [action](DATAGRAM_ACTIONS.md#changes-that-a-function-decides) calls it, and only an action can. Nothing changes while it
+runs. What comes out is a list, which a person sees before the action is run or approved, and which one undo takes back.
+
+| | |
+|---|---|
+| An input that is a record | `customer: Customer`, `order: "Sales order"`, or `Customer \| None` if it can be blank |
+| A property | `customer.city`, `customer["Credit limit"]` |
+| Linked records | `customer.linked(Invoice)`, by the type or by the name of the link |
+| A search | `find(Invoice, state="open", paid=0)`. Every value has to be the same, a text with its capitals. The key is compared as on loading |
+| Changes | `change(invoice, paid=100)`, `create(Booking, amount=100)`, `link(booking, invoice)`, `unlink(booking, invoice)`, `delete(booking)` |
+| Names with a space | `change(customer, {"Credit limit": 100})` |
+
+- `link(a, b, "guaranteed by")` names the link where two types have several. Between two records of one type it goes from the
+  first to the second. A function cannot make a new kind of record, property or link.
+- A record that it has changed shows the new value from then on. A search and the linked records are those from before the
+  run: they do not have what the function has just created or linked.
+- `sorted(rows, key=lambda r: r.due, reverse=True)` puts records without a value last, whichever way it goes.
+- A new record gets the number that it is given in its key property, or one from DataGram. The key of a record that is there
+  cannot be changed, and a property cannot be made blank.
+- **It reads as a viewer.** A property that is hidden from any member cannot be used, as what comes out is written where others
+  see it.
+- Such a function has no examples, because an example cannot hold a record. On saving, DataGram checks the code and the names in
+  it. The form of the action shows what it does with real records.
+- If it cannot go on, the action is refused with the line where it stopped, and nothing changes.
+
+## One value from other records
+
+A function that works on records can also give a number, a text or a date, and then only reads:
+
+```python
+def owes(customer: Customer) -> number:
+    """What is still open."""
+    return sum([i.amount - i.paid for i in customer.linked(Invoice)])
+```
+
+An action uses it as a [value that is looked up](DATAGRAM_ACTIONS.md#values-from-a-function), to refuse the action or to
+write it. A formula, a metric and a table cannot call it. It has the limits and no examples, as above.
+
 ## A function that calls another
 
 A function can call the other ones of the workspace by their name, as in `amount * rate(days)`, so that a table of rates
@@ -73,6 +128,8 @@ is written once. Not itself, not in a circle, and at most five deep. They share 
 
 When the inner one changes, the examples of every function that calls it are tried again first. If one of them would come
 out different, the change is not saved, and the message says which. While another function calls it, it cannot be deleted.
+
+One that works on records can call the others. No function can call it.
 
 ## In the steps and checks of a table
 
@@ -92,7 +149,7 @@ and a rule among the [checks](DATAGRAM_CHECKS.md) call a function too, as in `ba
 
 ## Saving one
 
-- **Examples come first.** A function is saved with at least one example of what goes in and what has to come out, and
+- **Examples come first.** A function that works only with the values it is handed is saved with at least one example of what goes in and what has to come out, and
   is not saved while one of them comes out different. The examples stay with it, so whoever changes it later has to
   get them right too, or change them in the open. An example can name the day that `today()` stands for.
 - **Every version is kept**, with who saved it and when, also after it is deleted. The last 20 are shown, and the code
@@ -125,20 +182,20 @@ says on which line it stopped.
 
 The code is never given to Python to run. DataGram reads it and works through it itself, step by step, and knows only what
 is listed above. There is no import, file, network, or way to reach the program around it. A function gets the values
-that the formula hands it and nothing else, so what is hidden from someone stays hidden in the answer too.
+that the formula hands it and nothing else (one that works on records asks DataGram for each of them), so what is hidden from someone stays hidden in the answer too.
 
 | Limit | |
 |---|---|
 | One call | 20,000 steps, texts of 4,000 characters, lists of 1,000 values; a number with more than 59 zeros behind the point is 0 |
 | All calls for one answer | 20 million steps, for all parts of a metric and all days of its chart together. After that the page says so, instead of leaving values out of a total |
+| One run on records | 200,000 steps, 200 changes (records and links together), 2,000 records read, 400 searches and links followed, 20,000 records in one search and 100,000 in all of them |
 | One function | 4,000 characters, a name of 80 letters, 10 inputs, 20 examples |
 | One workspace | 50 functions |
 
 ## What it cannot do
 
-Read or search objects by itself, get more of a linked record than the lists it is handed, create, link or delete records, change
-anything other than through an action as above, call a web service, or use a library.
-Foundry's functions can do these. Changes to a function
-do not go through a [draft](DATAGRAM_DRAFTS.md).
+Read records outside an action: a formula hands it values, and for a metric or a dashboard there are
+[saved queries](DATAGRAM_SQL.md). Call a web service, use a library, or merge records. Foundry's functions can do these. Changes to
+a function do not go through a [draft](DATAGRAM_DRAFTS.md).
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

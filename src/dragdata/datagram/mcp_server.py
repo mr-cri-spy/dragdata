@@ -405,6 +405,7 @@ class DataGramMCP:
                              "needs_object": d["starts_from"] == "object",
                              "input_schema": AX.parameter_schema(d),
                              "checks": [c["message"] for c in d["checks"]],
+                             **({"a_function_decides": d["by_function"]["about"] or d["by_function"]["name"]} if d["by_function"] else {}),
                              "looks_up": [k["label"] or k["name"] for k in d.get("lookups", ())],
                              "also_changes": [f"{x['property']} of each {x['type']} linked by {x['then']['link'] if x['then'] else x['link']}"
                                               + (f" to every {x['then']['type']} that is linked by {x['link']}" if x["then"] else "")

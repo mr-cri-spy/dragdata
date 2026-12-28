@@ -8,6 +8,7 @@ shown to people and written on objects, so it may not come from something that i
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
@@ -49,6 +50,8 @@ def check(conn: Connection, ws: str, d: ActionDefinition, about: Target) -> None
         for i in k.inputs:
             if i.property and i.property not in known:
                 raise ActionError(f"A lookup reads {i.property!r}, which is not a property of {about.name}")
+        if k.function:
+            continue  # ``by_function`` looks at it
         if k.formula:
             _check_formula(d, k, about, view, own)
             continue
@@ -82,14 +85,17 @@ def _check_chosen(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, vie
 _KINDS = {"number": F.NUMBER, "date": F.DATE, "boolean": F.YESNO}  # an input or a lookup, as a formula sees it
 
 
-def _kinds(d: ActionDefinition, k: Lookup, properties: dict[str, str]) -> dict[str, str]:
-    """What kind of value each name in the formula of ``k`` stands for. ``properties`` holds the kinds of the object's own."""
+def _kinds(d: ActionDefinition, k: Lookup, properties: dict[str, str], wants: Mapping[str, str] | None = None) -> dict[str, str]:
+    """What kind of value each name in the formula of ``k`` stands for. ``properties`` holds the kinds of the object's own, and
+    ``wants`` those that a function asks for: a fixed value is stored as text, also where it is a day."""
     asked: dict[str, str] = {x.name: str(x.type) for x in (*d.parameters, *d.lookups)}
 
     def kind(i: LookupInput) -> str:
         if i.property:
             return properties.get(i.property, F.TEXT)
         if i.value is not None:
+            if wants and wants.get(i.name) == F.DATE and isinstance(i.value, str) and F._typed(F.DATE, i.value) is not None:
+                return F.DATE
             return F.YESNO if isinstance(i.value, bool) else F.NUMBER if isinstance(i.value, int | float) else F.TEXT
         return F.DATE if i.special == "today" else F.TEXT if i.special else _KINDS.get(asked[i.parameter or i.lookup or ""], F.TEXT)
     return {i.name: kind(i) for i in k.inputs}
@@ -179,13 +185,21 @@ def _typed(k: Lookup, v: Any) -> Any:
     return str(v)
 
 
-def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: dict) -> tuple[dict[str, Any], list[list[str]]]:
-    """What each lookup finds for this object, without the blank ones, and every [type, property] that was read for it."""
+def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: dict, lock: bool = True) -> tuple[dict[str, Any], list[list[str]]]:
+    """What each lookup finds for this object, without the blank ones, and every [type, property] that was read for it.
+    ``lock``: as for ``by_function.work_out``, and only for functions."""
     view = View.load(conn, ws)
     own = CF.own(conn, ws) if any(k.formula for k in d.lookups) else {}
     out: dict[str, Any] = {}
     behind: set[tuple[str, str]] = set()
     for k in d.lookups:
+        if k.function:
+            from . import by_function  # it builds on this module
+            v, read = by_function.value(conn, ws, d, k, obj, {**params, **out}, lock)
+            behind.update(read)
+            if v not in (None, ""):
+                out[k.name] = _typed(k, v)
+            continue
         if k.chosen or k.formula:
             v, read = _of_chosen(conn, ws, d, k, params, view) if k.chosen else _of_formula(conn, ws, d, k, obj, {**params, **out}, view, own)
             behind.update(read)
@@ -213,14 +227,17 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, params: d
 def shown(conn: Connection, ws: str, name: str, object_id: str | None, parameters: dict, view: View, who: dict) -> dict:
     """The values for the person about to run the action, and why it would be refused, if so."""
     d, obj, params = AX.about_to_run(conn, ws, name, object_id, parameters, view, who)
-    found, _ = work_out(conn, ws, d, obj, params)
-    refused, shares = None, {}
+    found, _ = work_out(conn, ws, d, obj, params, lock=False)
+    refused, shares, plan = None, {}, []
     try:
         AX._run_checks(d, obj, {**params, **found}, who)
         shares = AX._shares(conn, ws, d, obj, {**params, **found}, AX._linked(conn, ws, d, obj.id, params, lock=False)) if obj.id else {}
+        from . import by_function as BF  # it builds on this module
+        plan, _ = BF.work_out(conn, ws, d, obj, {**params, **found}, None, lock=False)
     except ActionError as exc:
         refused = str(exc)
     written = d.set_from_lookups()
     return {"items": [{"name": k.name, "label": _called(k), "value": AX.exact(found.get(k.name)), "written": k.name in written}
                       for k in d.lookups], "refused": refused,
-            **({"shares": {k: {i: AX.exact(v) for i, v in part.items()} for k, part in shares.items()}} if shares else {})}
+            **({"shares": {k: {i: AX.exact(v) for i, v in part.items()} for k, part in shares.items()}} if shares else {}),
+            **({"changes": BF.shown(plan), "code": BF.digest(plan)} if plan else {})}

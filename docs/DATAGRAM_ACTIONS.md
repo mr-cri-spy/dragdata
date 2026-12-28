@@ -129,6 +129,18 @@ An order line is worth its price times its quantity. A lookup can work that out 
 - On the Ontology page, choose **Look up or work out a value**, then **A formula**. The names it can use are listed below it.
   An input that only the formula needs, such as a discount, is marked **Only used below** under **More…**, and is not saved.
 
+## Values from a function
+
+A [function in code that reads records](DATAGRAM_CODE_FUNCTIONS.md#one-value-from-other-records) can give the value too:
+
+```json
+{"name": "open", "label": "Still open", "function": "owes", "type": "number",
+ "inputs": [{"name": "customer", "special": "object_id"}]}
+```
+
+An input for a record is the object itself, or an input that holds a chosen record. What it gives is shown first and worked
+out again, as with a saved query. If an input that it needs is blank, so is the value. It works on one type, not on an interface.
+
 ## Telling people
 
 The bell at the top of every page lists what the app tells you:
@@ -240,6 +252,25 @@ def spread(received: number, open: list[number]) -> list[number | None]:
   history, undo and repeated requests, even if the action was redefined since.
 - If two people change the same records at the same moment, one may be told to try again.
 
+### Changes that a function decides
+
+A [function in code](DATAGRAM_CODE_FUNCTIONS.md#a-function-that-decides-everything-an-action-changes) can decide everything that
+an action does: which records to change, create, link or delete.
+
+```json
+{"op": "by_function", "function": "settle",
+ "inputs": [{"name": "customer", "special": "object_id"}, {"name": "received", "parameter": "received"}]}
+```
+
+- It is the only edit of its action. The action still has its inputs, looked up values, checks, role, approval and notes.
+- An input for a record is the object itself (`object_id`), or an input of the kind `object` with an `object_type_id`.
+- **The whole list is shown first**, to the person who runs it and to the approver. When it is applied, every record that the
+  function read is locked and the function runs again. If the list is no longer the same, nothing is done.
+- All of it happens or nothing does, it is one run in the history, and one undo takes it back.
+- A person who cannot see a property that the function read or set cannot run the action or see that run.
+- It works on one type and not on an interface, needs a record to start from, and runs on one object at a time. A rule cannot
+  ask for it. An agent can, and a person approves.
+
 ## Creating a record
 
 An action can also create a record that is linked to its object, such as a follow-up on a customer or
@@ -330,7 +361,7 @@ them part of an action:
 - An agent can only ask. A person approves.
 
 Before going back to a version of DataGram without linked edits, created records, records that are created or changed, removed links, deleted records, notes,
-values from a chosen record or a formula, a form that adapts or a check with an alternative, undo or
+values from a chosen record, a formula or a function, changes that a function decides, a form that adapts or a check with an alternative, undo or
 keep a copy of the runs that used them and retire those actions. An older version can neither run them nor check who may
 see their linked values, and may show a deleted record or a removed link again when a file states it.
 
@@ -365,13 +396,13 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `PUT /action-types` | owner | Create one, or a new version of the one with the same `name` |
 | `DELETE /action-types/{id}` | owner | Retire one. Its history stays |
 | `GET /action-types/{name}/linked?object_id=&given=` | viewer | The linked records it would change now. `given` names each optional input that is filled in |
-| `POST /action-types/{name}/worked-out` | viewer | What its lookups find for `{object_id, parameters}`, and why it would be refused, if so. Changes nothing |
+| `POST /action-types/{name}/worked-out` | viewer | What its lookups find for `{object_id, parameters}`, and why it would be refused, if so. Also the `changes` that a function decides, with their `code`. Changes nothing |
 | `POST /action-types/{name}/fits` | viewer | For the same body, the records it would [change and not create](#creating-or-changing-whichever-fits), or why it would be refused. Changes nothing |
 | `POST /action-types/{name}/form` | viewer | For the same body, which inputs are `asked` for, and what each has at the `start`. Without an `object_id`, what depends on the record is blank. Changes nothing |
 | `POST /action-types/{name}/choices` | viewer | The records that can be chosen for one input: the same body with `parameter` and a search text `q`. `more` says that there may be others. Changes nothing |
 | `POST /objects/{id}/delete` | editor | Delete a record. The answer holds the `run_id` to undo |
 | `POST /links/{id}/remove` | editor | Remove a link, in the same way |
-| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out, fits}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup. `fits` is optional as well: for each record to create, the id of the one that was shown as there already, or `null`. An action that starts from nothing takes no `object_id` |
+| `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out, fits}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup, and for a function that decides the changes their `code` as `code:`. `fits` is optional as well: for each record to create, the id of the one that was shown as there already, or `null`. An action that starts from nothing takes no `object_id` |
 | `POST /reviews/{id}/resolve` | editor | Approve or reject a waiting run |
 | `GET /action-runs?object_id=` | viewer | History |
 | `GET /notices` | viewer | Your own latest 50 notes, and how many are unread |
@@ -455,7 +486,7 @@ A change to a linked record also carries its own `object`, with the id, type, ke
 
 - An action changes one object, its links and the records one or two links away, or fills in properties on, or deletes, up to 200 objects at once. It can create records linked to that object, or one record on its own, or change the one that has the number already. It cannot merge objects.
 - An input holds one value: no lists and no attached files. Inputs cannot be grouped into sections, and a condition cannot match a pattern in a text.
-- An action cannot run code. What it works out comes from a saved query or a formula. One with either cannot run on many objects at once, and a rule cannot ask for it.
+- What an action works out comes from a saved query, a formula or a function in a small part of Python, without libraries. One with any of these cannot run on many objects at once, and a rule cannot ask for it.
 - Notes go to members only, in the app. An email says that something waits, not what, and needs a mail server. There are no phone messages.
 - Webhooks tell another system about a change. They do not read its answer back into the graph.
 - Merges made from a duplicate review or the Merge button have their own undo. They are not in this

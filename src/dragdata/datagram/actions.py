@@ -353,6 +353,7 @@ class Lookup(_Strict):
     chosen: Name | None = None  # the input that holds the record, instead of a query
     property: PropName | None = None  # of that record
     formula: str | None = Field(default=None, min_length=1, max_length=1000)  # over ``inputs``, by their names
+    function: Name | None = None  # in code, which can read records
     type: Literal["number", "text", "date"] = "number"
     inputs: list[LookupInput] = Field(default_factory=list, max_length=10)
 
@@ -360,10 +361,10 @@ class Lookup(_Strict):
     def _once(self) -> Lookup:
         if len({i.name for i in self.inputs}) != len(self.inputs):
             raise ValueError("an input can be filled in once")
-        if sum(x is not None for x in (self.query, self.chosen, self.formula)) != 1 or (self.chosen is None) != (self.property is None):
-            raise ValueError("a lookup takes a saved query, a formula, or the property of a chosen record")
+        if sum(x is not None for x in (self.query, self.chosen, self.formula, self.function)) != 1 or (self.chosen is None) != (self.property is None):
+            raise ValueError("a lookup takes a saved query, a formula, a function, or the property of a chosen record")
         if self.chosen and self.inputs:
-            raise ValueError("only a saved query or a formula has inputs")
+            raise ValueError("only a saved query, a formula or a function has inputs")
         return self
 
 
@@ -493,6 +494,20 @@ class CreateEdit(_Strict):
         return self
 
 
+class CodeEdit(_Strict):
+    """Everything that a function in code says: records to change, create, link or delete. It is the only edit of its
+    action. An input for a record takes the object itself, as ``object_id``, or one that the person chose."""
+    op: Literal["by_function"]
+    function: Name
+    inputs: list[LookupInput] = Field(default_factory=list, max_length=10)  # an input that takes a blank can be left out
+
+    @model_validator(mode="after")
+    def _once(self) -> CodeEdit:
+        if len({i.name for i in self.inputs}) != len(self.inputs):
+            raise ValueError("an input can be filled in once")
+        return self
+
+
 class Notify(_Strict):
     """Tell people in the app once the action is applied. ``message`` can name inputs and lookups in braces, and
     ``{record}`` and ``{by}``."""
@@ -518,7 +533,7 @@ class ActionDefinition(_Strict):
     parameters: list[Parameter] = Field(default_factory=list, max_length=20)
     lookups: list[Lookup] = Field(default_factory=list, max_length=MAX_LOOKUPS)
     checks: list[Check] = Field(default_factory=list, max_length=20)
-    edits: list[Annotated[SetEdit | LinkedEdit | LinkEdit | UnlinkEdit | CreateEdit | DeleteEdit, Field(discriminator="op")]] = Field(
+    edits: list[Annotated[SetEdit | LinkedEdit | LinkEdit | UnlinkEdit | CreateEdit | DeleteEdit | CodeEdit, Field(discriminator="op")]] = Field(
         min_length=1, max_length=20)
     notify: list[Notify] = Field(default_factory=list, max_length=5)
     required_role: Literal["editor", "owner"] = "editor"
@@ -533,12 +548,13 @@ class ActionDefinition(_Strict):
             if unknown := {c.parameter, c.with_parameter} - params.keys() - {None}:
                 raise ValueError(f"check reads unknown parameter {min(filter(None, unknown))!r}")
         self._form()
-        uses = [v for e in self.edits if not isinstance(e, DeleteEdit) for v in (e.values if isinstance(e, CreateEdit) else [e])]
+        uses = [v for e in self.edits if not isinstance(e, DeleteEdit | CodeEdit) for v in (e.values if isinstance(e, CreateEdit) else [e])]
         found = {k.name for k in self.lookups}
         if len(found) != len(self.lookups) or found & params.keys():
             raise ValueError("each lookup needs a name of its own")
         wanted = {x.lookup for c in self.checks for x in (c, *c.either)} | self.set_from_lookups()
-        handed = [i for e in self.edits if isinstance(e, LinkedEdit) and e.each for i in e.each.inputs]
+        handed: list[LookupInput] = [i for e in self.edits if isinstance(e, LinkedEdit) and e.each for i in e.each.inputs]
+        handed += [i for e in self.edits if isinstance(e, CodeEdit) for i in e.inputs]
         wanted |= {i.lookup for i in handed}
         wanted |= {s for n in self.notify for s in NT.SLOT.findall(n.message)} & found
         if slots := NT.unknown_slots(self):
@@ -574,6 +590,8 @@ class ActionDefinition(_Strict):
         ops = [e.op for e in self.edits]
         if "delete_object" in ops and (ops.count("delete_object") > 1 or {"add_link", "remove_link", "create_object"} & set(ops)):
             raise ValueError("an action that deletes its object can set properties first, but not link it or create records for it")
+        if "by_function" in ops and len(ops) > 1:
+            raise ValueError("a function that decides what changes is the only edit of its action")
         if self.starts_from == "nothing":
             self._from_nothing(ops)
         return self
@@ -625,7 +643,7 @@ def _stored(d: ActionDefinition) -> dict:
         if n["property"] is None:
             del n["property"]
     for k in out.get("lookups", ()):
-        for name in ("query", "chosen", "property", "formula"):
+        for name in ("query", "chosen", "property", "formula", "function"):
             if k[name] is None:
                 del k[name]
         for i in k["inputs"]:
@@ -646,6 +664,8 @@ def _stored(d: ActionDefinition) -> dict:
                 del e[name]
         if e.get("each"):
             e["each"] = {**_bare(e["each"]), "inputs": _bare(e["each"]["inputs"])}
+        if e.get("op") == "by_function":
+            e["inputs"] = _bare(e["inputs"])
     return out
 
 
@@ -692,6 +712,11 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
         from . import shares  # it builds on this module
         for one in own.values() if about.is_interface else [d]:
             shares.check(conn, ws, one)
+    if any(isinstance(e, CodeEdit) for e in d.edits) or any(k.function for k in d.lookups):
+        if about.is_interface:
+            raise ActionError(f"{about.name} covers several types, and a function works on one. Make the action for one type")
+        from . import by_function  # it builds on this module
+        by_function.check(conn, ws, d)
     if strangers := NT.not_members(conn, ws, {m for n in d.notify for m in n.members}):
         raise ActionError(f"{min(strangers)} is not a member of this workspace, so an action cannot tell them")
     if about.is_interface:
@@ -930,6 +955,7 @@ def _reads(conn: Connection, ws: str, d: ActionDefinition) -> list[list[str]]:
     from . import interfaces as I  # it builds on this module
     pairs = {(d.object_type_id, x.property) for x in (*d.edits, *(i for k in d.lookups for i in k.inputs))
              if isinstance(x, SetEdit | LookupInput) and x.property}
+    pairs |= {(d.object_type_id, i.property) for e in d.edits if isinstance(e, CodeEdit) for i in e.inputs if i.property}
     said = d.model_dump(exclude_none=True)
     pairs |= {(d.object_type_id, p) for p, _ in C.reads(said)}
     for ident, p in C.reads_chosen(said):
@@ -953,7 +979,7 @@ def list_action_types(conn: Connection, ws: str, view: View, object_type_id: str
     """Every action this reader may see, with ``applies_to``: the types it works on, and ``left_out``: why others
     are not among them. A definition holds values, so one that uses a hidden property is left out."""
     types, links = G._type_map(conn, ws), G._link_type_map(conn, ws)
-    out = []
+    out, code = [], None
     for r in conn.execute(sa.select(T.action_types).where(
             T.action_types.c.workspace_id == ws, T.action_types.c.status == "active").order_by(T.action_types.c.title)):
         ident, problem, left = r.definition["object_type_id"], None, {}
@@ -974,7 +1000,12 @@ def list_action_types(conn: Connection, ws: str, view: View, object_type_id: str
         alone = r.definition.get("starts_from") == "nothing"
         if object_type_id and (alone or object_type_id not in on):
             continue
-        out.append({**r.definition, "starts_from": "nothing" if alone else "object", "id": r.id, "version": r.version, "object_type": name, "applies_to": on,
+        decides = next((e["function"] for e in r.definition["edits"] if e["op"] == "by_function"), None)
+        if decides and code is None:
+            from . import code_functions  # it builds on this module
+            code = code_functions.ready(conn, ws)
+        out.append({**r.definition, "by_function": {"name": decides, "about": code[decides].about if code and decides in code else ""} if decides else None,
+                    "starts_from": "nothing" if alone else "object", "id": r.id, "version": r.version, "object_type": name, "applies_to": on,
                     "applies_to_names": [types[t]["name"] for t in on if t in types],
                     "left_out": list(left.values()), "problem": problem,
                     "also_changes": _also_changes(
@@ -1249,7 +1280,7 @@ def _lookups(conn: Connection, ws: str, d: ActionDefinition, obj, params: dict,
     """The inputs with what the lookups found, the found values that are written, and the properties behind them.
 
     With ``seen``, the values that a person was shown, anything else is refused: nobody agrees to a value they did not see."""
-    seen = seen and {k: v for k, v in seen.items() if not k.startswith(SHARE)}
+    seen = seen and {k: v for k, v in seen.items() if ":" not in k}  # the rest is not from a lookup
     if not d.lookups:
         return params, {}, []
     from . import lookups  # it builds on this module
@@ -1276,15 +1307,16 @@ def _shares(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, li
 
 
 def _one_at_a_time(conn: Connection, action_type_id: str, d: ActionDefinition) -> None:
-    """Runs of an action with a lookup wait for each other. Otherwise two at once could both pass a check on a total
+    """Runs of an action with a lookup, or of one that a function decides, wait for each other. Otherwise two at once could both pass a check on a total
     that each of them changes. Before any object is locked."""
-    if d.lookups:
+    if d.lookups or any(isinstance(e, CodeEdit) for e in d.edits):
         a = T.action_types.c
         conn.execute(sa.select(a.id).where(a.id == action_type_id).with_for_update(key_share=True)).all()
 
 
 def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, submitted_by: str, actor: str,
-           note: str, linked: list[list], reads: list[list[str]], shares: dict[str, dict]) -> list[dict]:
+           note: str, linked: list[list], reads: list[list[str]], shares: dict[str, dict],
+           plan: list[dict]) -> list[dict]:
     effects = []
     left = iter(enumerate(linked))
 
@@ -1300,6 +1332,10 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, sub
     for e in sorted(d.edits, key=lambda e: 0 if isinstance(e, CreateEdit) and about is None else 2 if isinstance(e, DeleteEdit) else 1):
         if isinstance(e, DeleteEdit):
             effects.append(delete_object(conn, ws, about, actor))
+            continue
+        if isinstance(e, CodeEdit):
+            from . import by_function  # it builds on this module
+            effects += by_function.apply(conn, ws, plan, actor, f"{d.title}: {obj.title}. {note}".strip()[:500])
             continue
         if isinstance(e, UnlinkEdit):
             if e.parameter in given:
@@ -1413,14 +1449,17 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
     if expected is not None and _ids(linked) != expected:
         raise ActionError("The linked records are not the ones you were shown. Check the new list and send it again", 409)
     shares = _shares(conn, ws, d, obj, given, linked, worked_out)
-    written = {**written, **shares}
+    from . import by_function  # it builds on this module
+    plan, behind = by_function.work_out(conn, ws, d, obj, given, worked_out)
+    reads = [*reads, *behind]
+    written = {**written, **shares, **({by_function.CODE: by_function.digest(plan)} if plan else {})}
     there = [r and r.id for r in creation.check(conn, ws, d, params, obj.id)]
     if fits is not None and fits != there:
         raise ActionError(creation.MOVED + " Look again and send it again", 409)
     _check_removals(conn, ws, d, obj.id, params)
     waits = user is None or d.requires_approval
     rid = T.new_id("run")
-    effects = [] if waits else _apply(conn, ws, d, obj, given, submitted_by, submitted_by, note, linked, reads, shares)
+    effects = [] if waits else _apply(conn, ws, d, obj, given, submitted_by, submitted_by, note, linked, reads, shares, plan)
     task_id = task if waits else None
     if waits and not task:
         task_id = T.new_id("rv")
@@ -1429,6 +1468,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
             fingerprint=f"action:{rid}", created_at=T.now(), payload=jsonable({
                 "run_id": rid, "action": d.name, "title": d.title, "object_id": obj.id, "parameters": asked,
                 "edits": _shown_edits(d), "submitted_by": submitted_by, "linked": _ids(linked), "creates": creation.names(conn, ws, d),
+                **({"changes": plan} if plan else {}),
                 **({"fits": there} if creation.may_change(d) else {}),
                 "via": via, "note": note, **({"worked_out": written, "labels": {k.name: k.label or k.name for k in d.lookups}} if written else {}),
                 **(rule or {}), "reads": [*(rule or {}).get("reads", []), *_reads(conn, ws, d), *reads]})))
@@ -1502,13 +1542,16 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
     shares = _shares(conn, ws, d, obj, given, linked, task["payload"].get("worked_out", {}))
     if creation.may_change(d) and [r and r.id for r in creation.check(conn, ws, d, params, obj.id)] != task["payload"].get("fits"):
         raise ActionError(creation.MOVED + " Reject it and submit it again", 409)
+    from . import by_function  # it builds on this module
+    plan, behind = by_function.work_out(conn, ws, d, obj, given, task["payload"].get("worked_out", {}))
+    reads = [*reads, *behind]
     note = run["note"]
     if run["via"] == "rule":
         from .automations import still_matches  # it builds on this module
         if not still_matches(conn, ws, task["payload"], obj.id):
             raise ActionError("It no longer matches the rule that asked for it, so it cannot be approved", 409)
         note = ""  # an object's history has no record of what the rule read, so the reason stays on the request
-    effects = _apply(conn, ws, d, obj, given, run["submitted_by"], user["email"], note, linked, reads, shares)
+    effects = _apply(conn, ws, d, obj, given, run["submitted_by"], user["email"], note, linked, reads, shares, plan)
     made = {"status": "applied", "effects": jsonable(effects), "object_id": obj.id or _about(effects)}
     conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(**made, decided_by=user["id"], decided_at=T.now()))
     W.run_changed(conn, ws, run["id"], "action.applied")
