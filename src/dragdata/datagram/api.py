@@ -1237,7 +1237,7 @@ def build_router(rt: Runtime) -> APIRouter:
         """Say which properties belong together, so that their values never come from sources that disagree."""
         return P.ask(engine, ws, user, "save_property_group", body, tid, draft=draft)
 
-    @router.delete("/workspaces/{ws}/ontology/types/{tid}/property-groups/{name}")
+    @router.delete("/workspaces/{ws}/ontology/types/{tid}/property-groups/{name:path}")
     def ungroup_properties(ws: str, tid: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         return P.ask(engine, ws, user, "delete_property_group", P.Named(name=name), tid, draft=draft)
 
@@ -1483,22 +1483,13 @@ def build_router(rt: Runtime) -> APIRouter:
         return bytes(buf)
 
     def _clear_away(ws: str) -> None:
-        """Delete the files that were uploaded for an action and that no action took. One that cannot be deleted now is
-        still off the list, so it is in nobody's way."""
-        with engine.begin() as conn:
-            keys = attached.left_over(conn, ws)
-        for key in keys:
-            try:
-                store.delete(key)
-            except (StorageError, OSError):
-                log.warning("a file that no action took could not be deleted")
+        attached.clear_away(engine, store, ws)
 
     @router.post("/workspaces/{ws}/action-files")
     async def upload_for_action(ws: str, request: Request, filename: str = Query(max_length=300), user: dict = Depends(current_user)) -> dict:
         """Upload a file for an input of an action. The value that this returns is what the action is given. Only the person
         who uploaded it can use it, once, and without an action it is deleted after a day."""
         def allowed(conn, size: int) -> None:
-            ws_guard(conn, ws, user, "editor")
             try:
                 attached.room(conn, ws, size, settings.workspace_quota_bytes)
             except attached.AttachError as exc:
@@ -1506,8 +1497,10 @@ def build_router(rt: Runtime) -> APIRouter:
 
         def before() -> None:
             with engine.connect() as conn:
+                ws_guard(conn, ws, user, "editor")
+            _clear_away(ws)  # first, as it can be what makes room
+            with engine.connect() as conn:
                 allowed(conn, 0)
-            _clear_away(ws)
         await run_in_threadpool(before)
         name, body = attached.clean_name(filename), await _file_in(request)
 
@@ -1515,6 +1508,7 @@ def build_router(rt: Runtime) -> APIRouter:
             aid = T.new_id("at")
             key = f"ws/{ws}/attached/{aid}/{_safe_name(name)}"
             with engine.begin() as conn:  # on the list before it is stored, so that nothing is stored that no list knows
+                ws_guard(conn, ws, user, "editor")
                 allowed(conn, len(body))
                 attached.keep(conn, ws, aid, "", "", name, body, key, user["email"])
                 audit(conn, ws, user, "action.file_uploaded", aid, {"size": len(body)})
@@ -1815,12 +1809,14 @@ def build_router(rt: Runtime) -> APIRouter:
                 chosen = values[body.value_index]
                 keep = {s["assertion_id"] for s in chosen["sources"]}
                 oid, prop = r["payload"]["object_id"], r["payload"]["property"]
+                obj = conn.execute(sa.select(T.objects).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).one()
+                beside = P.TG.before_a_choice(conn, ws, obj, prop, chosen["value"])
                 knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop,
                                T.assertions.c.id.notin_(keep))
                 conn.execute(T.assertions.insert().values(
                     id=T.new_id("as"), workspace_id=ws, object_id=oid, original_object_id=oid, property=prop,
                     value=jsonable(chosen["value"]), record_id=None, file_id=None, source_column=None,
-                    transform="review_decision", location={"review_task": rid, "actor": user["email"]}, active=True,
+                    transform="review_decision", location={"review_task": rid, "actor": user["email"], **beside}, active=True,
                     created_at=T.now()))
                 recompute_objects(conn, ws, {oid}, None, f"conflict resolved by {user['email']}")
                 result["chosen"] = chosen["value"]

@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeftRight, GitBranch, GitMerge, Link2, MessageCircleQuestion, Network, Pencil, Trash2, Undo2, X, Zap } from "lucide-react";
 import { post, type NodeView } from "../api";
@@ -78,6 +78,8 @@ export function EntityPage() {
   const [more, setMore] = useState(false);
   const [linking, setLinking] = useState(false);
   const [linkName, setLinkName] = useState("related to");
+  // What was opened for one record is not for the next: the page stays when the record changes.
+  useEffect(() => { setEditing(undefined); setChanging(null); setAction(null); setChoosing(false); setMerging(false); setDeleting(false); setLinking(false); }, [oid]);
   const [origin, setOrigin] = useState<{ id: string; title: string } | null>(null);
   const [openSources, setOpenSources] = useState<string | null>(null);
   const { run, busy } = useAction();

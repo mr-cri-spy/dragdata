@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator
+from decimal import Decimal
 from typing import Any
 
 from . import places
+from .conditions import number, plain
 
 _OF = "list of "
 _BETWEEN = ("\n", ";", "|", ",")  # the first of these that a text has is what stands between its values
@@ -50,17 +52,28 @@ def _say(v: Any) -> str:
     return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
 
 
-def read(v: Any, kind: str) -> list | None:
-    """What a cell or a person gives, as the values of a ``list of`` property. None if there are none."""
+def read(v: Any, kind: str, chosen: bool = False) -> list | None:
+    """What a cell or a person gives, as the values of a ``list of`` property. None if there are none. With ``chosen`` they
+    are values already: "None" is then a word, not how a file says that there is nothing, and a number keeps all its digits."""
     from .profiling import normalize_value  # it builds on this module
     if isinstance(v, str):
         v = _split(v)
     found: dict[str, Any] = {}
     for x in each(v):
-        x = normalize_value(_say(x) if isinstance(x, (list, dict)) else x, element(kind) or "text")
+        if chosen and isinstance(x, str) and element(kind) == "text":
+            x = " ".join(x.split())
+        else:
+            kept = normalize_value(_say(x) if isinstance(x, (list, dict)) else x, element(kind) or "text")
+            x = _exact(x, kept) if chosen and isinstance(kept, float) else kept
         if x not in (None, ""):
-            found.setdefault(str(x).casefold(), x if isinstance(x, (str, float)) else str(x))
+            found.setdefault(str(x).casefold(), x if isinstance(x, (str, float)) or element(kind) == "decimal" else str(x))
     return [*found.values()] or None
+
+
+def _exact(given: Any, kept: float) -> Any:
+    """The number as it was given if a float has fewer digits, as with a property that holds one number."""
+    n = number(given) if isinstance(given, int) or isinstance(given, str) and "," not in given else None
+    return kept if n is None or Decimal(repr(kept)) == n else plain(n)
 
 
 def _split(s: str) -> list:
@@ -75,4 +88,4 @@ def _split(s: str) -> list:
 
 def as_kept(v: Any, kind: str | None) -> Any:
     """A value for a property of this kind, as it is stored."""
-    return read(v, kind) if kind and element(kind) else places.read(v) if kind == places.KIND else v
+    return read(v, kind, isinstance(v, list)) if kind and element(kind) else places.read(v) if kind == places.KIND else v

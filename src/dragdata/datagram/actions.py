@@ -94,12 +94,14 @@ def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, act
     if isinstance(value, list) and not lists.element(kind):  # its kind can have been changed since an action was saved
         raise ActionError(f"{prop} holds one value, and got a list", 409)
     value = lists.as_kept(value, kind)
+    from . import together  # it builds on this module
+    beside = together.before_an_edit(conn, ws, obj, prop)
     replaced = knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop)
     aid = T.new_id("as")
     conn.execute(T.assertions.insert().values(
         id=aid, workspace_id=ws, object_id=oid, original_object_id=oid, property=prop, value=jsonable(value),
         record_id=None, file_id=None, source_column=None, transform="manual_edit",
-        location={"actor": actor, "note": note}, active=True, created_at=T.now()))
+        location={"actor": actor, "note": note, **beside}, active=True, created_at=T.now()))
     recompute_objects(conn, ws, {oid}, None, f"edited by {actor}")
     return {"op": "set_property", "object_id": oid, "property": prop, "value": jsonable(value),
             "previous": jsonable((obj.properties or {}).get(prop)), "assertion_id": aid, "replaced": replaced}
@@ -1158,6 +1160,8 @@ def clean(p: Parameter, v: Any) -> Any:
         return _clean(p, v)
     found: dict[str, Any] = {}
     for x in lists.each(v):
+        if p.type == "text" and isinstance(x, str):
+            x = " ".join(x.split())  # as a list keeps it, so that the checks see what is written down
         if x not in (None, ""):
             x = _clean(p, x)
             found.setdefault(str(x).casefold(), x)
@@ -1355,6 +1359,8 @@ def about_to_run(conn: Connection, ws: str, name: str, object_id: str | None, pa
 
 def exact(v: Any) -> Any:
     """A whole number that a browser cannot hold, as text, so that the page sends back the same digits."""
+    if isinstance(v, list):
+        return [exact(x) for x in v]
     return str(v) if isinstance(v, int) and abs(v) > 2 ** 53 - 1 else v
 
 

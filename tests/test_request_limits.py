@@ -129,13 +129,13 @@ def test_a_larger_cap_for_one_part_of_the_path():
 def test_datagram_file_routes_take_whole_files():
     """The app itself, since the DataGram tests run without this middleware."""
     code = ("from fastapi.testclient import TestClient; from dragdata.api import app; c = TestClient(app); h = {'x-datagram-client': 'web'}\n"
-            "for p in ('uploads/preview', 'cashflow/files/preview', 'cashflow/tally/preview', 'cashflow/tds/files', 'cashflow/tds/files/preview', 'objects/o1/attachments', 'objects/o1/properties', 'cashflow/tds/asked'):\n"
+            "for p in ('uploads/preview', 'cashflow/files/preview', 'cashflow/tally/preview', 'cashflow/tds/files', 'cashflow/tds/files/preview', 'objects/o1/attachments', 'action-files', 'objects/o1/properties', 'cashflow/tds/asked'):\n"
             "    print(c.post(f'/api/dg/workspaces/ws_1/{p}?kind=books&filename=a.csv', content=b'x' * 100_000, headers=h).status_code)")
     with tempfile.TemporaryDirectory() as home:
         env = {**os.environ, "DATAGRAM_ENABLED": "true", "DATABASE_URL": f"sqlite:///{home}/dg.db", "DATAGRAM_LOCAL_STORAGE_DIR": home,
                "DATAGRAM_SESSION_SECRET": "x"}
         out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
-    assert out.stdout.split() == ["401"] * 6 + ["413"] * 2, out.stderr[-2000:]
+    assert out.stdout.split() == ["401"] * 7 + ["413"] * 2, out.stderr[-2000:]
 
 
 def test_middleware_rejects_a_non_positive_cap():

@@ -8,14 +8,18 @@ may see that record and that property. A value written in any other way than by 
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from datetime import timedelta
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
+from .storage import ObjectStore, StorageError
+
+log = logging.getLogger("dragdata.datagram")
 
 KIND = "file"
 MAX_BYTES = 10 * 1024 * 1024  # it passes through the memory of the service
@@ -117,18 +121,33 @@ def held(conn: Connection, ws: str, run_id: str, aid: str) -> dict | None:
     return dict(row) if row else None
 
 
-def left_over(conn: Connection, ws: str) -> list[str]:
-    """Take the files off the list that no run holds: at once if the run was refused, else a day after the upload. Returns
-    where they are stored, for the caller to delete."""
-    nobody = sa.and_(F.workspace_id == ws, F.object_id == "", F.deleted_at.is_(None),
-                     sa.or_(F.uploaded_by.is_(None), F.created_at < T.now() - WAITS))
-    rows = conn.execute(sa.select(F.id, F.storage_key).where(nobody).with_for_update(skip_locked=True)).all()
-    if rows:
-        conn.execute(T.attached_files.update().where(F.id.in_([r.id for r in rows])).values(deleted_at=T.now()))
-    return [r.storage_key for r in rows]
+def clear_away(engine: Engine, store: ObjectStore, ws: str | None = None) -> None:
+    """Delete the files that no run holds: at once if the run was refused, else a day after the upload. One that cannot be
+    deleted now stays on the list, and counts for the storage, until it can."""
+    nobody = sa.and_(F.object_id == "", F.deleted_at.is_(None), sa.or_(F.uploaded_by.is_(None), F.created_at < T.now() - WAITS),
+                     *([F.workspace_id == ws] if ws else []))
+    with engine.connect() as conn:
+        ids = list(conn.execute(sa.select(F.id).where(nobody).order_by(sa.func.random()).limit(100)).scalars())
+    failed = 0
+    for aid in ids:
+        with engine.begin() as conn:  # one at a time, and held, so that no run takes it meanwhile
+            key = conn.execute(sa.select(F.storage_key).where(nobody, F.id == aid).with_for_update(skip_locked=True)).scalar()
+            if key is None:
+                continue
+            try:
+                store.delete(key)
+            except (StorageError, OSError):
+                log.warning("a file that no action took could not be deleted yet")
+                failed += 1
+                if failed == 3:  # the storage does not answer, and somebody may be waiting for this
+                    return
+                continue
+            conn.execute(T.attached_files.update().where(F.id == aid).values(deleted_at=T.now()))
 
 
 def room(conn: Connection, ws: str, size: int, quota: int) -> None:
+    if size:  # one upload at a time, or two could each find the last bit of room
+        conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == ws).with_for_update(key_share=True))
     if stored(conn, ws) + size > quota:
         raise AttachError("The workspace's storage is full. Delete old files to go on", 409)
 

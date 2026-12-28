@@ -34,7 +34,8 @@ app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes_from_env(),
                    path_limits={"/api/dg/local-store/": _DG.max_file_bytes, "/api/dg/tds/files/preview": _DG.max_file_bytes, **{
                        f"/api/dg/workspaces/*/{route}": _DG.max_file_bytes for route in (
                            "uploads/preview", "cashflow/files/preview", "cashflow/tally/preview", "cashflow/tds/files")},
-                       "/api/dg/workspaces/*/objects/*/attachments": min(_DG.max_file_bytes, _ATTACHED)}
+                       "/api/dg/workspaces/*/objects/*/attachments": min(_DG.max_file_bytes, _ATTACHED),
+                       "/api/dg/workspaces/*/action-files": min(_DG.max_file_bytes, _ATTACHED)}
                    if _DG.enabled else None)
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 

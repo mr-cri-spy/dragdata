@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -148,7 +149,8 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
         _record_ontology_change(conn, ws, {"op": "rename_type", "type": row["name"], "to": type_name})
     if key_property and not row["key_property"]:
         values["key_property"] = key_property
-    if title_property and not row["title_property"] and not View.load(conn, ws).hides(tid, title_property):
+    if title_property and not row["title_property"] and not View.load(conn, ws).hides(tid, title_property) and not any(
+            p["name"] == title_property and p.get("type") == "file" for p in row["properties"]):
         values["title_property"] = title_property
     if added:
         values["version"] = row["version"] + 1
@@ -789,6 +791,23 @@ def revive(conn: Connection, ids: set[str]) -> None:
         conn.execute(T.links.update().where(*theirs).values(status="active", updated_at=T.now()))
 
 
+def what_counts(conn: Connection, ws: str, said: sa.Select, ids: Sequence[str], identity: dict[str, set[str]],
+                dated: bool | None = None) -> tuple[list, set[str]]:
+    """The values that count for these records now, the one to show last, and the ids of those that came with a merge."""
+    rows = conn.execute(said.where(T.assertions.c.object_id.in_(ids), T.assertions.c.active.is_(True))
+                        .order_by(T.assertions.c.created_at, T.assertions.c.id)).mappings().all()
+    # Values that arrived through a person's merge decision are history for the survivor: its own
+    # sources keep the displayed value, and identity aliases (key, title) are not raised as conflicts.
+    merged_in: set[str] = set()
+    for undo in conn.execute(sa.select(T.merges.c.undo).where(T.merges.c.survivor_id.in_(ids),
+                                                              T.merges.c.undone_at.is_(None))).scalars():
+        merged_in.update((undo or {}).get("assertions", []))
+    rows = sorted(rows, key=lambda r: r["id"] not in merged_in)
+    if V.in_use(conn, ws) if dated is None else dated:
+        rows = V.true_rows(conn, rows, identity, V.today())
+    return rows, merged_in
+
+
 def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: str | None, reason: str,
                       withdrawn: set[str] | None = None) -> dict:
     """Derive each object's current properties from its active assertions.
@@ -823,18 +842,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     for i in range(0, len(ids), 300):
         chunk = ids[i:i + 300]
         objs = {r.id: r for r in conn.execute(sa.select(T.objects).where(T.objects.c.id.in_(chunk)))}
-        rows = conn.execute(said.where(T.assertions.c.object_id.in_(chunk), T.assertions.c.active.is_(True))
-                            .order_by(T.assertions.c.created_at, T.assertions.c.id)).mappings().all()
-        # Values that arrived through a person's merge decision are history for the survivor: its own
-        # sources keep the displayed value, and identity aliases (key, title) are not raised as conflicts.
-        merged_in: set[str] = set()
-        for undo in conn.execute(sa.select(T.merges.c.undo).where(T.merges.c.survivor_id.in_(chunk),
-                                                                  T.merges.c.undone_at.is_(None))).scalars():
-            merged_in.update((undo or {}).get("assertions", []))
-        rows = sorted(rows, key=lambda r: r["id"] not in merged_in)
-        if dated:
-            rows = V.true_rows(conn, rows, {o.id: {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
-                                            for o in objs.values()}, V.today())
+        rows, merged_in = what_counts(conn, ws, said, chunk, {o.id: {"name", *(p for p in type_props.get(o.object_type_id, ()) if p)}
+                                                              for o in objs.values()}, dated)
         by_obj: dict[str, list] = defaultdict(list)
         for r in rows:
             by_obj[r["object_id"]].append(r)

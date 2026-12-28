@@ -201,6 +201,8 @@ def test_a_file_never_identifies_or_names_a_record(w):
                  {"key": "code", "title": "scan", "properties": [{"name": "scan", "type": "file"}]}):
         w.call("PUT", "ontology/types", {"name": "Paper", **body}, 422)
     w.call("PUT", f"ontology/types/{w.t}/properties", {"name": "deal_id", "type": "file"}, 422)
+    w.call("PUT", f"ontology/types/{w.t}/properties", {"name": "name", "type": "file"}, 422)
+    w.call("PATCH", f"ontology/types/{w.t}", {"title_property": "contract"}, 422)
 
 
 def test_a_file_with_data_says_so_when_it_fills_one(w):

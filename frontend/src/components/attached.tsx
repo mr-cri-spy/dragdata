@@ -1,5 +1,5 @@
 /** Files attached to a record. The server keeps them and never reads them; a property holds the name with a number. */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Download, Trash2 } from "lucide-react";
 import { del, get, post, postFile, qs } from "../api";
 import { bytes, stamp } from "../format";
@@ -27,11 +27,14 @@ export function WaitingFile({ ws, run: id, name, id: aid }: { ws: string; run: s
   return <button className="btn sm" disabled={busy} title="Download" onClick={() => run(() => get<{ url: string }>(`/workspaces/${ws}/action-runs/${id}/files/${aid}`).then((r) => { window.location.assign(r.url); return true; }))}><Download size={13} /> <span className="file-name">{name}</span></button>;
 }
 
-/** An input for a file. It is uploaded at once, and `set` gets the value that the action takes. */
-export function UploadFile({ ws, value, set }: { ws: string; value: unknown; set: (v: unknown) => void }) {
+/** An input for a file. It is uploaded at once, and `set` gets the value that the action takes. `hold` says that an upload is under way, so that the action does not run without its file. */
+export function UploadFile({ ws, value, set, hold }: { ws: string; value: unknown; set: (v: unknown) => void; hold: (on: boolean) => void }) {
   const { run, busy } = useAction();
   const now = fileOf(value);
-  const send = (f?: File) => { set(undefined); if (f) run(() => postFile<{ value: string }>(`/workspaces/${ws}/action-files${qs({ filename: f.name })}`, f)).then((r) => { if (r) set(r.value); }); };
+  const release = useRef(hold);
+  useEffect(() => { release.current = hold; });
+  useEffect(() => () => release.current(false), []);  // the input can go while its file is on the way
+  const send = (f?: File) => { set(undefined); if (!f) return; hold(true); run(() => postFile<{ value: string }>(`/workspaces/${ws}/action-files${qs({ filename: f.name })}`, f)).then((r) => { if (r) set(r.value); hold(false); }); };
   return <><input type="file" className="input" disabled={busy} data-testid="action-file" onChange={(e) => send(e.target.files?.[0])} />
     <span className="small muted" aria-live="polite">{busy ? "Uploading…" : now ? `${now.name} is ready` : "It is kept as it is, and DataGram does not read it"}</span></>;
 }

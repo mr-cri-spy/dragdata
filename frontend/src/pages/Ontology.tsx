@@ -130,7 +130,7 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
         )}
         {property && <RenameProperty type={t} property={property} onClose={() => setProperty(null)} onRenamed={onChanged} />}
         {describing && <PropertyForm type={t} property={describing === "new" ? undefined : describing} onClose={() => setDescribing(null)} onSaved={() => { setDescribing(null); onChanged(); }} />}
-        {grouping !== null && <GroupForm type={t} name={grouping || undefined} onClose={() => setGrouping(null)} onSaved={() => { setGrouping(null); onChanged(); }} />}
+        {grouping !== null && <GroupForm type={t} name={grouping || undefined} onClose={() => setGrouping(null)} onSaved={() => { setGrouping(null); onChanged(); }} onRefused={onChanged} />}
         {showing && <FormatProperty type={t} property={showing} shared={!!sharedAs(showing.name)} onClose={() => setShowing(null)} onSaved={onChanged} />}
         {asking && <UsageModal type={t} onClose={() => setAsking(null)} onReject={asking === "reject" ? () => save({ status: "rejected" }, `${t.name} rejected`) : undefined} />}
       </div>

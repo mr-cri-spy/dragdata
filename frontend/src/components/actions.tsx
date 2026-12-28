@@ -113,6 +113,7 @@ const TYPE = "_type";  // the input that says which type of an interface a new r
 export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oid?: string; action: ActionType; onDone: () => void; onClose: () => void }) {
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [picked, setPicked] = useState<Record<string, string>>({});
+  const [uploading, setUploading] = useState<Record<string, boolean>>({});
   const [note, setNote] = useState("");
   const [key] = useState(() => `web-${crypto.randomUUID()}`);
   const { run, busy } = useAction();
@@ -145,7 +146,7 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
   return (
     <Modal title={action.title} onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || missing.length > 0 || waiting} onClick={submit}>{action.requires_approval ? "Send for approval" : "Run"}</button>
+      <button className="btn primary" disabled={busy || missing.length > 0 || waiting || Object.values(uploading).some(Boolean)} onClick={submit}>{action.requires_approval ? "Send for approval" : "Run"}</button>
     </>}>
       {action.description && <p className="small muted">{action.description}</p>}
       {which && <Field label="Which type?"><select className="input" value={String(values[TYPE] ?? "")} onChange={(e) => set(TYPE, e.target.value)}><option value="">Choose…</option>{action.applies_to_names.map((n) => <option key={n}>{n}</option>)}</select></Field>}
@@ -155,7 +156,7 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
         const value = sent[p.name], ids = several(value).map(String);
         const pick = (n: NodeView) => { set(p.name, p.several ? [...ids.filter((x) => x !== n.id), n.id] : n.id); setPicked({ ...picked, [n.id]: n.title }); };
         const drop = (id: string) => set(p.name, p.several && ids.length > 1 ? ids.filter((x) => x !== id) : undefined);
-        if (p.type === "file") return <Field key={p.name} label={label}><UploadFile ws={ws} value={value} set={(v) => set(p.name, v)} /></Field>;
+        if (p.type === "file") return <Field key={p.name} label={label}><UploadFile ws={ws} value={value} set={(v) => set(p.name, v)} hold={(on) => setUploading((prev) => ({ ...prev, [p.name]: on }))} /></Field>;
         if (p.type === "object") return (
           <div className="field" key={p.name}><span>{label}</span>
             {ids.map((id) => <span key={id} className="row" data-testid="picked">{picked[id]}<button type="button" className="btn sm" aria-label={p.several ? `Remove ${picked[id]}` : undefined} onClick={() => drop(id)}>{p.several ? "Remove" : "Change"}</button></span>)}
@@ -565,7 +566,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
         // The record it starts from goes where the function asks for one of its type.
         const first = f?.inputs.find((i) => i.kind.toLowerCase() === `${type.name} record`.toLowerCase());
         setGets(first ? { [first.name]: "object_id" } : {});
-        if (f) { setDeletes(false); chooseMade(""); setFixed([]); setLinked([]); setInputs(inputs.filter((r) => r.type !== "object" && r.type !== "unlink").map(reset)); }
+        if (f) { setDeletes(false); chooseMade(""); setFixed([]); setLinked([]); setInputs(inputs.filter((r) => r.type !== "object" && r.type !== "unlink" && r.type !== "file").map(reset)); }
       }}><option value="">This form</option><optgroup label="A function in code">{deciders.map((f) => <option key={f.name} value={f.name}>{f.use}</option>)}</optgroup></select></Field>}
       {decides && <p className="small muted">{decides.about} It can change, create, link and delete records of any type. Whoever runs the action sees all of it first.</p>}
       {!alone && !decides && <label className="check"><input type="checkbox" checked={deletes} onChange={(e) => { setDeletes(e.target.checked); if (e.target.checked) { chooseMade(""); setInputs(inputs.filter((r) => r.type !== "object" && r.type !== "unlink").map(reset)); } }} /> Delete the record at the end. Its history stays, and it can be undone</label>}
@@ -584,7 +585,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
         {inputs.map((r, i) => (
           <div key={i} className="row wrap">
             <input className="input" style={{ width: 170 }} list={r.on === "new" ? "new-props" : "action-props"} placeholder={r.type === "object" ? "Link name" : r.type === "unlink" || r.type === "record" ? "Name of this input" : r.on === "key" ? "Number" : "Property"} aria-label="Property to fill in" value={r.target} onChange={(e) => patchRow(inputs, setInputs, i, { target: e.target.value })} />
-            <select className="input" style={{ width: 145 }} aria-label="Kind of value" value={r.type} onChange={(e) => patchRow(inputs, setInputs, i, { type: e.target.value as InputRow["type"], several: false, on: r.on === "key" ? "new" : r.on === "used" && e.target.value === "file" ? "object" : r.on })}>
+            <select className="input" style={{ width: 145 }} aria-label="Kind of value" value={r.type} onChange={(e) => patchRow(inputs, setInputs, i, { type: e.target.value as InputRow["type"], several: false, start: "", starts: "", on: r.on === "key" ? "new" : r.on === "used" && e.target.value === "file" ? "object" : r.on })}>
               <option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="boolean">Yes or no</option><option value="choice">Choice</option>{!decides && <option value="file">A file</option>}{!deletes && !decides && <option value="object">Link to add</option>}<option value="record">Record to read</option>{!deletes && !decides && !alone && ways.length > 0 && <option value="unlink">Link to remove</option>}
             </select>
             {r.type === "unlink" && <select className="input" style={{ width: 230 }} aria-label="Which link to remove" value={r.link || ways[0]?.value} onChange={(e) => patchRow(inputs, setInputs, i, { link: e.target.value })}>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>}

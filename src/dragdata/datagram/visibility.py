@@ -374,7 +374,7 @@ def guard(engine: Engine):
         route = request.scope.get("route")
         if not ws:
             return
-        path = (request.method, getattr(route, "path", ""))
+        path = (request.method, getattr(route, "path_format", ""))  # "{name}", also where a name can have a slash
         user = user_from_request(engine, request)
         with engine.connect() as conn:
             role = membership(conn, ws, user)

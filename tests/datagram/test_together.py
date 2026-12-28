@@ -135,3 +135,53 @@ def test_what_was_true_on_a_day_is_one_address_too(w):
         return {k: v["value"] for k, v in w.get(f"objects/{oid}/timeline?on={day}")["on"]["values"].items() if k in ADDRESS["properties"]}
     assert on("2021-01-01") == {"street": "Hill 1", "city": "Leh"} and on("2023-01-01") == {"city": "Agra"}
     assert _at(w, "s2") == [None, "Agra", None]
+
+
+def test_what_was_left_out_does_not_come_back_with_an_edit(w):
+    w.group()
+    w.up("moves.csv", "shop_id,city\nS1,Mumbai\n")
+    oid, _ = _one(w, "s1")
+    assert _at(w, "s1") == [None, "Mumbai", None]
+    first = w.call("POST", f"objects/{oid}/properties", {"property": "city", "value": "Delhi"})["run_id"]
+    assert _at(w, "s1") == [None, "Delhi", None], "the person saw no street"
+    second = w.call("POST", f"objects/{oid}/properties", {"property": "city", "value": None})["run_id"]
+    assert _at(w, "s1") == [None, None, None]
+    w.call("POST", f"action-runs/{second}/undo")
+    w.call("POST", f"objects/{oid}/properties", {"property": "street", "value": "Ring 1"})
+    assert _at(w, "s1") == ["Ring 1", "Delhi", None]
+    assert {k: v["value"] for k, v in w.get(f"objects/{oid}/timeline?on=2040-01-01")["on"]["values"].items() if k in ADDRESS["properties"]} == {"street": "Ring 1", "city": "Delhi"}
+    w.up("again.csv", "shop_id,city,pin\nS1,Delhi,110001\n")
+    assert _at(w, "s1") == ["Ring 1", "Delhi", 110001], "a later file adds to it"
+    assert first
+
+
+@pytest.mark.parametrize(("city", "then"), [("Mumbai", [None, "Mumbai", 400001]), ("Pune", ["MG Road 1", "Pune", 411001])])
+def test_whoever_says_which_city_is_right_gets_the_rest_of_that_address(w, city, then):
+    w.group()
+    w.up("moves.csv", "shop_id,city,pin\nS1,Mumbai,400001\n")
+    task = next(r for r in w.get("reviews")["items"] if r["kind"] == "conflict" and r["payload"]["property"] == "city")
+    i = next(i for i, v in enumerate(task["payload"]["values"]) if v["value"] == city)
+    w.call("POST", f"reviews/{task['id']}/resolve", {"decision": "approve", "value_index": i})
+    assert _at(w, "s1") == then
+
+
+def test_two_columns_that_fill_in_one_property_are_left_out_together():
+    rows = [_row(0, "street", "A", "r1"), _row(1, "street", "B", "r1"), _row(2, "city", "Pune", "r1")]
+    assert together.left_out(rows, ADDRESS["properties"]) == set()
+    assert together.left_out([*rows, _row(3, "city", "Goa", "r2")], ADDRESS["properties"]) == {0, 1, 2}
+
+
+def test_a_group_that_someone_changed_meanwhile(w):
+    w.group({**ADDRESS, "was": []})
+    assert "meanwhile" in w.group({"name": "Address", "properties": ["street", "city"], "was": []}, ok=409)["detail"], "a new one of the same name"
+    w.group({**ADDRESS, "properties": ["street", "city", "pin", "phone"], "was": ADDRESS["properties"]})
+    w.group({"name": "Address", "properties": ["street", "city"], "was": ADDRESS["properties"]}, ok=409)
+    assert together.of(_type(w)["properties"]) == {"Address": ["street", "city", "pin", "phone"]}
+
+
+def test_a_group_with_a_slash_in_its_name_can_be_taken_apart(w):
+    w.group({**ADDRESS, "name": "Street / City"})
+    hide(w, "Shop", "phone", "owner")
+    editor = w.member("e@example.com", "editor")
+    w.call("DELETE", f"ontology/types/{w.t}/property-groups/Street%20%2F%20City", client=editor)
+    assert together.of(_type(w)["properties"]) == {}

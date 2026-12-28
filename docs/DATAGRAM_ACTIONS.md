@@ -76,7 +76,8 @@ An input of the kind **A file** takes a file, such as a signed contract, for a p
 - The file is uploaded as soon as it is chosen, and stays apart until the action is applied. Only the person who uploaded it
   can use it, and once. If the action is refused by a check, the same file can be sent again.
 - While the request waits, whoever can see it in the review queue can open the file. Approval puts it on the record. Rejection
-  deletes it, and a file that no action took is deleted when someone uploads to the workspace a day later or more.
+  deletes it, and a file that no action took is deleted a day after the upload. If the
+  storage does not answer then, the file goes on counting for the workspace's storage, and DataGram tries again every hour.
 - Undo takes the file off the record. It stays in the record's earlier files, as with any attached file.
 - Agents and rules cannot give a file. An action that asks for one runs on one object at a time.
 
@@ -87,7 +88,8 @@ of who asks is owner". A condition can compare with a value, with another input 
 property of the record. Next to a blank there is nothing to compare with, so it does not hold.
 
 Each alternative can hold up to six conditions that must all be true: "the discount is at most 10, **or** the role of who asks
-is owner **and** a reason is filled in". Any mix of "and" and "or" can be written this way, so there are no brackets within
+is owner **and** a reason is filled in". For an input that takes several values, each of them has to pass the whole check:
+"Pune **or** Goa" lets a list with both through, and none with Delhi in it. Any mix of "and" and "or" can be written this way, so there are no brackets within
 brackets.
 
 "Looks like" compares a text with [a shape](#what-a-text-looks-like).

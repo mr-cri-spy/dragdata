@@ -23,6 +23,7 @@ from datetime import timedelta
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
+from . import attached
 from . import automations as AU
 from . import db as T
 from .cashflow_feed import check_day
@@ -184,7 +185,7 @@ class Worker:
             log.error("automatic request error: %s", traceback.format_exc(limit=5))
             return None
 
-    def _beside(self, what: str, step: Callable[[], str | None]) -> None:
+    def _beside(self, what: str, step: Callable[[], str | None], wait: float = 5) -> None:
         """Repeat a step that talks to other systems on its own thread, so a slow one never holds up ingestion."""
         def loop() -> None:
             while not self._stop.is_set():
@@ -194,7 +195,7 @@ class Worker:
                     log.error("%s loop error: %s", what, traceback.format_exc(limit=5))
                     did = None
                 if not did:
-                    self._stop.wait(max(self.poll, 5))
+                    self._stop.wait(max(self.poll, wait))
         threading.Thread(target=loop, name=f"datagram-{what}", daemon=True).start()
 
     def _run(self) -> None:
@@ -202,6 +203,7 @@ class Worker:
         if settings is not None:
             self._beside("webhooks", lambda: deliver_one(self.engine, settings))
             self._beside("sources", lambda: pull_one(self.engine, self.store, settings))
+            self._beside("left-over files", lambda: attached.clear_away(self.engine, self.store), 3600)
             if settings.emails:
                 self._beside("emails", lambda: mail_one(self.engine, settings))
         while not self._stop.is_set():

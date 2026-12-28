@@ -91,7 +91,7 @@ function AddFilter({ properties, about, onAdd }: { properties: Found["properties
   const isNumber = numeric(properties, c.property);
   const add = (e: FormEvent) => {
     e.preventDefault();
-    onAdd({ property: c.property, op: c.op, ...(bare ? {} : { value: isNumber && /^-?\d{1,15}(\.\d+)?$/.test(typed) ? Number(typed) : typed }) });
+    onAdd({ property: c.property, op: c.op, ...(bare ? {} : { value: isNumber && !c.op.endsWith("like") && /^-?\d{1,15}(\.\d+)?$/.test(typed) ? Number(typed) : typed }) });
     setC({ ...c, value: "" });
   };
   return (

@@ -109,7 +109,8 @@ owner can hide only the street. The group adds three things.
   Mumbai and no street, and its page says what was left out. A source that says nothing else about the city than what is known
   adds to it instead. That the files disagree is still a conflict to review.
 - **One edit.** The page of a record shows the group together, and changes several of its values as one edit, undone as one.
-  What a person changes says nothing against the other values, which they saw.
+  What a person changes says nothing against the other values, which they saw. What was left out stays out: whoever changes
+  Mumbai to Delhi does not get the street in Pune back. The same holds for whoever says in the review queue which city is right.
 - **One meaning.** Agents are told the group of each property, and the OWL export has it as a SHACL property group.
 
 What was true [on an earlier day](DATAGRAM_VALID_TIME.md) follows the same rule. The property that identifies a record and the one it is called by cannot
@@ -139,7 +140,7 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 | `DELETE /types/{id}` | Deletes one that never had a record |
 | `PUT /types/{id}/properties` | Adds a property, or changes the one with this name |
 | `DELETE /types/{id}/properties/{name}` | Deletes one that never had a value |
-| `PUT /types/{id}/property-groups` | Makes a group, or changes the one with this name: `name` and `properties`, in order |
+| `PUT /types/{id}/property-groups` | Makes a group, or changes the one with this name: `name` and `properties`, in order. With `was`, what the group had when it was opened (`[]` for a new one), it is refused if someone changed it meanwhile |
 | `DELETE /types/{id}/property-groups/{name}` | Takes a group apart |
 | `PUT /links` | Adds a link: `name`, `source_type_id`, `target_type_id`, `description` and `column` |
 | `DELETE /links/{id}` | Deletes one that never joined two records |

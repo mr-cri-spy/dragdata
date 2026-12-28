@@ -19,6 +19,7 @@ from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection, Engine
 
+from . import attached
 from . import db as T
 from . import detailed_links as DL
 from . import formats as FM
@@ -156,6 +157,8 @@ def _update_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
         raise ActionError("Unknown property")
     if "title_property" in values and View.load(conn, ws).hides(at, values["title_property"]):
         raise ActionError("Some people cannot see that property, so it cannot be the title")
+    if any(p["name"] == values.get("title_property") and p.get("type") == attached.KIND for p in t["properties"]):
+        raise ActionError(f"{values['title_property']} holds a file, and a record is not called by one")
     if values:
         if values.get("name", t["name"]) != t["name"]:
             FX.type_renamed(conn, ws, at, values["name"])

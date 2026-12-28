@@ -17,18 +17,20 @@ export function groupsOf(properties: Grouped[]): Map<string, string[]> {
   return new Map([...found].map(([name, ps]) => [name, ps.sort((a, b) => a.group!.at - b.group!.at).map((p) => p.name)]));
 }
 
-export function GroupForm({ type, name: old, onClose, onSaved }: { type: ObjectType; name?: string; onClose: () => void; onSaved: () => void }) {
+/** `onRefused` reads the type again: the group can have changed since this was opened. */
+export function GroupForm({ type, name: old, onClose, onSaved, onRefused }: { type: ObjectType; name?: string; onClose: () => void; onSaved: () => void; onRefused: () => void }) {
   const { ws = "" } = useParams();
   const [name, setName] = useState(old ?? ""), [chosen, setChosen] = useState<string[]>(old ? groupsOf(type.properties).get(old) ?? [] : []);
+  const [was] = useState(chosen);  // so that nobody's change is lost that was saved while this is open
   const { run, busy } = useAction();
   const free = type.properties.filter((p) => !chosen.includes(p.name) && (!p.group || p.group.name === old) && ![type.key_property, type.title_property, "name"].includes(p.name));
   const at = `/workspaces/${ws}/ontology/types/${type.id}/property-groups`;
-  const same = [...groupsOf(type.properties).keys()].find((g) => g !== old && g.toLowerCase() === name.trim().toLowerCase());
+  const same = [...groupsOf(type.properties).keys()].find((g) => g !== old && g.toLowerCase() === name.trim().replace(/\s+/g, " ").toLowerCase());
   return (
     <Modal title={old ? `The group ${old}` : `Properties of ${type.name} that belong together`} onClose={onClose} footer={<>
       {old && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => run(() => del(`${at}/${encodeURIComponent(old)}`), `${old} is no longer a group`).then((r) => { if (r) onSaved(); })}>Take apart</button>}
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || !name.trim() || !!same || chosen.length < 2} onClick={() => run(() => put(at, { name, properties: chosen }), "Group saved").then((r) => { if (r) onSaved(); })}>Save</button>
+      <button className="btn primary" disabled={busy || !name.trim() || !!same || chosen.length < 2} onClick={() => run(() => put(at, { name, properties: chosen, was }), "Group saved").then((r) => (r ? onSaved() : onRefused()))}>Save</button>
     </>}>
       {!old && <Field label="Name"><input className="input" maxLength={80} placeholder="Address" value={name} onChange={(e) => setName(e.target.value)} /></Field>}
       {same && <p className="small" style={{ color: "var(--warn)" }}>There is already a group {same}</p>}
@@ -46,7 +48,7 @@ export function GroupForm({ type, name: old, onClose, onSaved }: { type: ObjectT
 
 /** Changes several properties of a record as one edit. Only what differs is sent. */
 export function EditTogether({ ws, oid, name, properties, values, onDone, onClose }: { ws: string; oid: string; name: string; properties: { name: string; type: string }[]; values: Record<string, unknown>; onDone: () => void; onClose: () => void }) {
-  const text = (v: unknown) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join("; ") : typeof v === "object" ? show(v) : String(v));
+  const text = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "object" ? show(v) : String(v));
   const [now, setNow] = useState<Record<string, string>>(() => Object.fromEntries(properties.map((p) => [p.name, text(values[p.name])])));
   const [note, setNote] = useState("");
   const { run, busy } = useAction();

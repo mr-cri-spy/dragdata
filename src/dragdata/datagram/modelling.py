@@ -135,6 +135,8 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
     old = next((p for p in t["properties"] if p["name"] == d.name), None)
     if d.type not in get_args(Kind) and d.type != (old or {}).get("type"):
         raise ActionError(f"{d.type} is no kind that can be chosen. You can use {', '.join(get_args(Kind))}")
+    if d.type == FILE and d.name == "name":
+        raise ActionError("“name” is what a record is called, and a record is not called by a file")
     if old is None:
         _name_free(conn, t, d.name)
         if sum(bool(p.get("declared")) for p in t["properties"]) >= MAX_PROPERTIES:
@@ -146,6 +148,8 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
             raise ActionError(f"{d.name} is a shared property. Change it under Shared properties", 409)
         if (element(d.type) or d.type == FILE) and d.name == t["key_property"]:
             raise ActionError(f"{d.name} identifies each {t['name']}, so it holds one value")
+        if d.type == FILE and d.name == t["title_property"]:
+            raise ActionError(f"A {t['name']} is called by its {d.name}, and a record is not called by a file")
         if d.type != old.get("type"):
             _unfilled(conn, ws, t, d.name, "so its kind stays as it is")
             _unused(conn, ws, t, d.name, "so its kind stays as it is", user)

@@ -247,3 +247,55 @@ def test_a_file_that_was_deleted_meanwhile(w):
     assert "not there any more" in said["detail"] and w.props("D1").get("contract") is None
     with w.dg.rt.engine.connect() as conn:
         assert conn.execute(sa.select(T.action_runs.c.status).where(T.action_runs.c.id == run["id"])).scalar() == "waiting"
+
+
+def test_a_list_passes_a_check_with_alternatives_value_by_value(w):
+    _save(w, [TAGS], [_set("tags")], checks=[{"parameter": "tags", "op": "eq", "value": "Pune", "either": [
+        {"parameter": "tags", "op": "eq", "value": "Goa"}], "message": "Pune or Goa"}])
+    _run(w, tags=["Pune", "Goa"])
+    assert "Pune or Goa" in _run(w, 409, tags=["Pune", "Delhi"])["detail"]
+
+
+def test_a_check_sees_a_list_as_it_is_kept(w):
+    _save(w, [TAGS], [_set("tags")], checks=[{"parameter": "tags", "op": "ne", "value": "not this", "message": "Not that one"}])
+    _run(w, 409, tags=[" not   this "])
+    _run(w, tags=["a  b", "A b", "None"])
+    assert w.props("D1")["tags"] == ["a b", "None"], "a word that a person gives is not how a file says that there is nothing"
+    _save(w, [{**TAGS, "type": "choice", "choices": ["None", "Some"]}], [_set("tags")])
+    _run(w, key="D2", tags=["None"])
+    assert w.props("D2")["tags"] == ["None"]
+
+
+def test_a_number_in_a_list_keeps_its_digits(w):
+    big = 2 ** 53 + 1
+    _save(w, [{"name": "ids", "type": "number", "several": True, "start": {"value": str(big)}}], [_set("ids")])
+    form = w.call("POST", "action-types/close/form", {"object_id": w.ids["D1"], "parameters": {}})
+    assert form["start"]["ids"] == [str(big)], "a browser cannot hold it as a number"
+    _run(w, ids=[*form["start"]["ids"], 5, "0.12345678901234567891", 2.5])
+    assert w.props("D1")["ids"] == [big, 5, "0.12345678901234567891", 2.5]
+
+
+def test_a_file_goes_after_a_day_without_another_upload(w, monkeypatch):
+    old, f, store = _upload(w, "old.pdf"), T.attached_files, w.dg.rt.store
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(f.update().where(f.c.id == attached.number(old)).values(created_at=T.now() - timedelta(days=2)))
+
+    def used():
+        with w.dg.rt.engine.connect() as conn:
+            return attached.used(conn, w.ws)
+    with monkeypatch.context() as m:
+        m.setattr(store, "delete", lambda key: (_ for _ in ()).throw(OSError("no answer")))
+        attached.clear_away(w.dg.rt.engine, store)
+    assert used() == len(PDF) and _kept(w) == ["old.pdf"], "it is tried again, and counts until then"
+    attached.clear_away(w.dg.rt.engine, store)
+    assert used() == 0 and _kept(w) == []
+
+
+def test_an_old_file_makes_room_for_a_new_one(w, monkeypatch):
+    old, f = _upload(w, "old.pdf", b"x" * 5000), T.attached_files
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(f.update().where(f.c.id == attached.number(old)).values(created_at=T.now() - timedelta(days=2)))
+        rest = attached.stored(conn, w.ws) - 5000
+    monkeypatch.setattr(attached, "room", lambda conn, ws, size, quota, was=attached.room: was(conn, ws, size, rest + 100))
+    _upload(w)
+    assert _kept(w) == ["contract.pdf"]

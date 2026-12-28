@@ -24,7 +24,8 @@ def w(dg):
     ("INV-2041", "INV-*", True), ("inv-", "INV-*", True), ("XINV-1", "INV-*", False), ("a-b-c.pdf", "*-*.pdf", True), ("a.pdf.txt", "*.pdf", False),
     ("Tax-7", "Tax-9", True), ("Toy-7", "Tax-9", False), ("9*", r"\9\*", True), ("5x", r"\9\*", False), ("é9", "A9", True), ("a²", "A9", False),
     (560001, "999999", True), (560001, 999999, True), ("a b", "A?A", True), ("", "*", False), (None, "*", False), (True, "*", False), ("abab", "*ab", True),
-    ("abcabd", "*abd", True), ("ab", "*a", False), ("a\\", "a\\", True)])
+    ("abcabd", "*abd", True), ("ab", "*a", False), ("a\\", "a\\", True),
+    ("9", r"\?", False), ("?", r"\?", True), ("x", "X", True), ("-", "X", False)])
 def test_what_a_text_looks_like(text, shape, fits):
     assert shapes.like(text, shape) is fits
     assert compare(text, "like", shape) is fits and compare(text, "not_like", shape) is not fits
@@ -38,7 +39,9 @@ def test_no_shape_keeps_the_server_busy():
     began = time.monotonic()
     assert not shapes.like("a" * shapes.LONGEST, "*a" * 99 + "b")
     assert not shapes.like("a" * (shapes.LONGEST + 1), "*"), "too long to look at"
-    assert time.monotonic() - began < 5
+    for _ in range(50):  # each of the signs before the b fits everywhere, so a search would start again at every one
+        assert not shapes.like("a" * 2000, "*" + "a" * 197 + "b")
+    assert time.monotonic() - began < 2
 
 
 @pytest.mark.parametrize("bad", ["", "  ", None, True, "A" * 201, ["A"]])

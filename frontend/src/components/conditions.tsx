@@ -39,7 +39,8 @@ export function ConditionFields({ c, set, own, subjects, inputs, looks, who, fir
   inputs: Readable[]; looks?: ReactNode; who?: boolean;
   first: string; about: string;  // the first option, and what the fields are called for a screen reader
 }) {
-  const choices = c.subject === "who:role" ? ROLES : inputs.find((x) => `input:${x.name}` === c.subject)?.choices;
+  // A shape such as A9 is written, also for an input whose value is one of a few.
+  const choices = c.op.endsWith("like") ? undefined : c.subject === "who:role" ? ROLES : inputs.find((x) => `input:${x.name}` === c.subject)?.choices;
   return (
     <>
       <select className="input" style={{ width: 160 }} aria-label={about} value={c.subject} onChange={(e) => set({ subject: e.target.value, value: "", beside: "" })}>
@@ -49,7 +50,7 @@ export function ConditionFields({ c, set, own, subjects, inputs, looks, who, fir
         {looks}
         {who && <><option value="who:role">The role of who asks</option><option value="who:email">The email of who asks</option></>}
       </select>
-      {c.subject && <select className="input" style={{ width: 130 }} aria-label={`${about}: comparison`} value={c.op} onChange={(e) => set({ op: e.target.value, ...(PLACEHOLDER[e.target.value] ? { beside: "" } : {}) })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}
+      {c.subject && <select className="input" style={{ width: 130 }} aria-label={`${about}: comparison`} value={c.op} onChange={(e) => set({ op: e.target.value, ...(PLACEHOLDER[e.target.value] ? { beside: "" } : {}), ...(e.target.value.endsWith("like") !== c.op.endsWith("like") ? { value: "" } : {}) })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}
       {c.subject && !blank(c.op) && !PLACEHOLDER[c.op] && (inputs.length > 0 || own.length > 0) && c.subject !== "who:role" && <select className="input" style={{ width: 150 }} aria-label={`${about}: compared with`} value={c.beside} onChange={(e) => set({ beside: e.target.value })}>
         <option value="">This value</option>
         {inputs.filter((x) => `input:${x.name}` !== c.subject).map((x) => <option key={x.name} value={`input:${x.name}`}>The {x.label} filled in</option>)}

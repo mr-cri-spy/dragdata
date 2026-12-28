@@ -5,6 +5,7 @@ can keep a server busy for hours on a short text. A shape is read once from left
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 SAY = "AAAAA9999A, where A is a letter and 9 a digit"
@@ -32,36 +33,34 @@ def check(value: Any) -> None:
         raise ValueError(f"write what it looks like in at most {MAX} signs, as in {SAY}")
 
 
-def _fits(sign: str, itself: bool, wanted: str) -> bool:
-    if itself:
-        return sign.casefold() == wanted
-    if wanted == "A":
-        return sign.isalpha()
-    if wanted == "9":
-        return sign.isascii() and sign.isdigit()
-    return wanted == "?" or sign.isalpha() or sign.isascii() and sign.isdigit()
-
-
 def like(v: Any, shape: Any) -> bool:
     """Whether the whole of ``v`` looks like it. Capitals and spaces around it make no difference, as elsewhere."""
     if v is None or isinstance(v, bool) or shape is None:
         return False
-    text, parts = str(v).strip(), _parts(str(shape).strip())
+    text, (signs, stars, end) = str(v).strip(), _read(str(shape).strip())
     if not text or len(text) > LONGEST:
         return False
-    at = i = 0
-    star = -1  # the last "*", and how far the text was read when it came
-    taken = 0
-    while i < len(text):
-        if at < len(parts) and parts[at] == (False, _ANY):
-            star, taken = at, i
-            at += 1
-        elif at < len(parts) and _fits(text[i], *parts[at]):
-            at += 1
-            i += 1
-        elif star >= 0:  # let the last "*" take one sign more. An earlier one never has to: what follows it was found already
-            taken += 1
-            at, i = star + 1, taken
-        else:
+    # Bit i of ``at`` says that the text so far can be the first i signs of the shape. Every sign of the text is looked at
+    # once, for all of them together, so no shape makes this slow.
+    at, fits = 1, {}
+    for c in text:
+        if c not in fits:
+            fits[c] = signs.get((True, c.casefold()), 0) | signs[False, "?"] | (signs[False, "A"] | signs[False, "X"] if c.isalpha() else 0) | (
+                signs[False, "9"] | signs[False, "X"] if c.isascii() and c.isdigit() else 0)
+        at = (at & fits[c]) << 1 | at & stars
+        if not at:
             return False
-    return all(p == (False, _ANY) for p in parts[at:])
+    return bool(at & end)
+
+
+@lru_cache(maxsize=256)
+def _read(shape: str) -> tuple[dict[tuple[bool, str], int], int, int]:
+    """For each sign of a shape the places where it stands, as bits, the places with a "*", and the bit of the end."""
+    signs, stars, i = {(False, x): 0 for x in "A9X?"}, 0, 0
+    for itself, sign in _parts(shape):
+        if not itself and sign == _ANY:
+            stars |= 1 << i
+        else:
+            signs[itself, sign] = signs.get((itself, sign), 0) | 1 << i
+            i += 1
+    return signs, stars, 1 << i
