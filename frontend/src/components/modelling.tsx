@@ -1,0 +1,119 @@
+/** Object types, properties and links that a person writes down. Files that come later follow them. */
+import { useState } from "react";
+import { useParams } from "react-router-dom";
+import { Plus, Trash2 } from "lucide-react";
+import { del, put } from "../api";
+import type { LinkType, ObjectType } from "../pages/Ontology";
+import { KINDS } from "./interfaces";
+import { Field, Modal, useAction } from "./ui";
+
+const NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+/** "What we paid" becomes whatWePaid, as DataGram names the columns of a file. */
+const asName = (s: string) => s.trim().split(/[^A-Za-z0-9_]+/).filter(Boolean).map((w, i) => i ? w[0].toUpperCase() + w.slice(1) : w[0].toLowerCase() + w.slice(1)).join("");
+/** Types that DataGram fills in itself. */
+export const FIXED = ["system", "domain_pack", "cashflow_domain_pack"];
+interface Row { name: string; type: string; description: string }
+const BLANK: Row = { name: "", type: "text", description: "" };
+
+export function NewType({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const { ws = "" } = useParams();
+  const [name, setName] = useState(""), [description, setDescription] = useState("");
+  const [rows, setRows] = useState<Row[]>([{ ...BLANK }, { ...BLANK }]);
+  const [key, setKey] = useState(0), [title, setTitle] = useState<number | null>(1);
+  const { run, busy } = useAction();
+  const change = (i: number, x: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...x } : r)));
+  const named = rows.map((r) => ({ ...r, name: asName(r.name) }));
+  const filled = named.filter((r) => r.name);
+  const twice = filled.find((r, i) => filled.findIndex((x) => x.name.toLowerCase() === r.name.toLowerCase()) !== i);
+  const wrong = filled.find((r) => !NAME.test(r.name));
+  const problem = twice ? `${twice.name} is there twice` : wrong ? `${wrong.name} has to start with a letter` : !named[key]?.name ? "Say which property identifies a record" : null;
+  const save = () => run(() => put(`/workspaces/${ws}/ontology/types`, {
+    name, description, key: named[key].name, title: title !== null && named[title]?.name ? named[title].name : null, properties: filled,
+  }), "Object type added").then((r) => { if (r) onSaved(); });
+  const drop = (i: number) => { setRows(rows.filter((_, j) => j !== i)); setKey(key === i ? 0 : key > i ? key - 1 : key); setTitle(title === null || title === i ? null : title > i ? title - 1 : title); };
+  return (
+    <Modal title="New object type" onClose={onClose} footer={<>
+      <button className="btn" onClick={onClose}>Cancel</button>
+      <button className="btn primary" disabled={busy || !name.trim() || !!problem} onClick={save}>Add</button>
+    </>}>
+      <Field label="What one of them is called (such as Asset)"><input className="input" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></Field>
+      <Field label="What it is (optional)"><input className="input" maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+      <div className="table-wrap"><table className="data" data-testid="new-type-properties">
+        <thead><tr><th>Property</th><th>Kind</th><th title="Two records with the same value are one record">Key</th><th title="What a record is called on every page">Title</th><th /></tr></thead>
+        <tbody>{rows.map((r, i) => (
+          <tr key={i}>
+            <td><input className="input" aria-label={`Property ${i + 1}`} maxLength={80} placeholder={i === 0 ? "tag" : i === 1 ? "label" : ""} value={r.name} onChange={(e) => change(i, { name: e.target.value })} /></td>
+            <td><select className="input" aria-label={`Kind of property ${i + 1}`} value={r.type} onChange={(e) => change(i, { type: e.target.value })}>{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></td>
+            <td><input type="radio" name="key" aria-label={`Property ${i + 1} identifies it`} checked={key === i} onChange={() => setKey(i)} /></td>
+            <td><input type="radio" name="title" aria-label={`Property ${i + 1} is its title`} checked={title === i} onChange={() => setTitle(i)} /></td>
+            <td>{rows.length > 1 && <button className="btn sm ghost icon" aria-label={`Leave out property ${i + 1}`} onClick={() => drop(i)}><Trash2 size={13} /></button>}</td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+      <div><button className="btn sm" disabled={rows.length >= 100} onClick={() => setRows([...rows, { ...BLANK }])}><Plus size={13} /> Property</button></div>
+      {name.trim() && problem && <p className="small" style={{ color: "var(--warn)" }}>{problem}</p>}
+      <p className="xs muted">Two records with the same value in the property that identifies them are one record. A file that comes later follows what you write here: its columns fill in the properties of the same name, and values are read as the kind you chose. An action can add records without a file.</p>
+    </Modal>
+  );
+}
+
+/** Adds a property to a type, or changes what one means and, while it has no values, its kind. */
+export function PropertyForm({ type, property, onClose, onSaved }: { type: ObjectType; property?: ObjectType["properties"][number]; onClose: () => void; onSaved: () => void }) {
+  const { ws = "" } = useParams();
+  const [f, setF] = useState<Row>(property ? { name: property.name, type: property.type, description: property.description ?? "" } : BLANK);
+  const { run, busy } = useAction();
+  const name = property ? property.name : asName(f.name);
+  const at = `/workspaces/${ws}/ontology/types/${type.id}/properties`;
+  // A kind that only files give, such as a web address, can stay but not be chosen. Its words are all that can change then.
+  const other = !KINDS.some(([k]) => k === f.type);
+  const deletable = property?.declared && ![type.key_property, type.title_property].includes(property.name);
+  return (
+    <Modal title={property ? property.name : `New property of ${type.name}`} onClose={onClose} footer={<>
+      {deletable && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => run(() => del(`${at}/${name}`), `${name} deleted`).then((r) => { if (r) onSaved(); })}><Trash2 size={13} /> Delete</button>}
+      <button className="btn" onClick={onClose}>Cancel</button>
+      <button className="btn primary" disabled={busy || other || !NAME.test(name)} onClick={() => run(() => put(at, { name, type: f.type, description: f.description }), property ? "Property saved" : `${name} added`).then((r) => { if (r) onSaved(); })}>{property ? "Save" : "Add"}</button>
+    </>}>
+      {!property && <Field label="Name"><input className="input" maxLength={80} placeholder="Warranty until" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>}
+      {!property && f.name && name !== f.name && <p className="xs muted">It will be called {name || "…"}</p>}
+      <Field label="Kind of value"><select className="input" value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}>{other && <option value={f.type}>{f.type}</option>}{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+      <Field label="What it means (optional)"><input className="input" maxLength={1000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
+      <p className="xs muted">{property ? other ? "Files decided this kind. Choose one from the list to describe the property." : "The kind can change only while no record has a value." : "A later file with a column of this name fills it in, and so can an action."}</p>
+    </Modal>
+  );
+}
+
+export function NewLink({ types, onClose, onSaved }: { types: ObjectType[]; onClose: () => void; onSaved: () => void }) {
+  const { ws = "" } = useParams();
+  const live = types.filter((t) => t.status !== "rejected");
+  const [f, setF] = useState({ source_type_id: live[0]?.id ?? "", target_type_id: live[1]?.id ?? live[0]?.id ?? "", name: "", description: "", column: "" });
+  const { run, busy } = useAction();
+  const called = (id: string) => live.find((t) => t.id === id)?.name ?? "";
+  const fed = !FIXED.includes(live.find((t) => t.id === f.source_type_id)?.origin ?? "");
+  return (
+    <Modal title="New link" onClose={onClose} footer={<>
+      <button className="btn" onClick={onClose}>Cancel</button>
+      <button className="btn primary" disabled={busy || !f.name.trim() || !f.source_type_id || !f.target_type_id} onClick={() => run(() => put(`/workspaces/${ws}/ontology/links`, { ...f, column: fed && f.column.trim() ? f.column.trim() : null }), "Link added").then((r) => { if (r) onSaved(); })}>Add</button>
+    </>}>
+      <Field label="From"><select className="input" value={f.source_type_id} onChange={(e) => setF({ ...f, source_type_id: e.target.value })}>{live.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+      <Field label="What the link says (such as held by)"><input className="input" maxLength={100} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+      <Field label="To"><select className="input" value={f.target_type_id} onChange={(e) => setF({ ...f, target_type_id: e.target.value })}>{live.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+      {fed && <Field label={`Column that says so in a file about ${called(f.source_type_id)} (optional)`}><input className="input" maxLength={100} placeholder="owner" value={f.column} onChange={(e) => setF({ ...f, column: e.target.value })} /></Field>}
+      <Field label="Why it is there (optional)"><input className="input" maxLength={1000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
+      <p className="xs muted">{fed ? `The column has to hold what identifies each ${called(f.target_type_id)}. ` : ""}People and actions can also link two records themselves. Files that are here already are read this way once you reprocess them.</p>
+    </Modal>
+  );
+}
+
+/** Deletes a link type that never joined two records. */
+export function DeleteLink({ link, onDeleted }: { link: LinkType; onDeleted: () => void }) {
+  const { ws = "" } = useParams();
+  const { run, busy } = useAction();
+  return <button className="btn sm ghost icon" aria-label={`Delete the link ${link.name}`} title="Delete" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/ontology/links/${link.id}`), `${link.name} deleted`).then((r) => { if (r) onDeleted(); })}><Trash2 size={13} /></button>;
+}
+
+/** Deletes a type that never had a record. */
+export function DeleteType({ type, onDeleted }: { type: ObjectType; onDeleted: () => void }) {
+  const { ws = "" } = useParams();
+  const { run, busy } = useAction();
+  return <button className="btn sm ghost" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/ontology/types/${type.id}`), `${type.name} deleted`).then((r) => { if (r) onDeleted(); })}><Trash2 size={13} /> Delete</button>;
+}

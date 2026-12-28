@@ -1,0 +1,67 @@
+# Object types, properties and links by hand
+
+DataGram proposes an ontology from the files it reads. An editor can also write one down first, or add to it: an
+Asset is identified by its tag, has a price, and is held by an Employee. There is no file needed for that, and a file that
+comes later follows what was written.
+
+## Writing it down
+
+On the Ontology page:
+
+- **New object type**: what one of them is called, its properties with their kinds, which one identifies a record
+  (Key) and which one a record is called by (Title). "Assets" becomes Asset, as with a file of that name.
+- **Property** on the card of a type, also of one that came from a file. The small *i* next to a property changes what it
+  means, and its kind while no record has a value for it.
+- **New link** under Link types: from, to, and what it says, such as *held by*. If a file about the first type
+  has a column that says so, name it. Two links between the same types can each have their own column, and a link can
+  lead back to the same type, such as an employee and their manager.
+
+The kinds are text, number, whole number, date, date and time, yes or no, and email.
+
+Records then come from a file, or from an [action](DATAGRAM_ACTIONS.md#creating-a-record-on-its-own) that creates
+one. All of this can be part of a [draft](DATAGRAM_DRAFTS.md), so that a whole model is seen before it is made, and
+waits for an owner where a workspace asks for [reviewed changes](DATAGRAM_REVIEWED_CHANGES.md).
+
+## How a file follows it
+
+What a person wrote counts more than what the file looks like:
+
+| Written down | What a file about that type does |
+|---|---|
+| The key | A column of that name identifies the rows, if its values are complete and different. If there is none, the column that DataGram takes for the key fills it in: `asset_id` becomes the tag. The same goes for `asset_id` in a file about repairs |
+| A property and its kind | A column of the same name fills it in. Its values are read as that kind, so a room number written down as text stays `007`. A column such as `vat_number` is then a property, and not a link to a type Vat |
+| A link and its column | The column joins the two records. What it holds has to be what identifies the other one |
+
+A value that does not fit its kind is kept as it is in the file, and the table says how many there are and in which row the
+first one is. Every mapping gives its reason, as always.
+
+Files that are here already keep how they were read. **Reprocess** on the Uploads page reads one again.
+
+## Deleting
+
+A property, a type or a link can be deleted as long as it never held anything: no record has or had a value or a link, no
+file in use has a column for it, and no metric, rule, action, formula, interface, function, dashboard, exploration or saved query uses
+it. DataGram says which of these stands in the way. Nothing here deletes a value. A type with records can be rejected instead.
+
+Who may see a property is kept when an editor deletes it, and only an owner can delete a type that has such a limit.
+Otherwise, deleting and adding it again would show what an owner had hidden.
+
+## API
+
+All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
+
+| Call | Does |
+|---|---|
+| `PUT /types` | Adds a type: `name`, `description`, `key`, `title` and `properties`, each with `name`, `type` and `description` |
+| `DELETE /types/{id}` | Deletes one that never had a record |
+| `PUT /types/{id}/properties` | Adds a property, or changes the one with this name |
+| `DELETE /types/{id}/properties/{name}` | Deletes one that never had a value |
+| `PUT /links` | Adds a link: `name`, `source_type_id`, `target_type_id`, `description` and `column` |
+| `DELETE /links/{id}` | Deletes one that never joined two records |
+
+## Limits
+
+- The key of a type cannot be changed to another property afterwards. It can be renamed.
+- A key has one property.
+- A person can add 200 properties to one type.
+- The code is in `src/dragdata/datagram/modelling.py`, and the tests in `tests/datagram/test_modelling.py`.

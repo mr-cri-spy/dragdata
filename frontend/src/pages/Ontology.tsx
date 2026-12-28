@@ -1,7 +1,7 @@
 import { DetailedLinksPanel, type DetailedLink } from "../components/detailed";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Check, Eye, Pencil, X } from "lucide-react";
+import { Check, Eye, Info, Pencil, Plus, X } from "lucide-react";
 import { patch, put } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Modal, StatusPill, Tabs, TypeChip, useAction, useApi } from "../components/ui";
@@ -13,6 +13,7 @@ import { ActionTypesPanel, RunHistory } from "../components/actions";
 import { DraftButton } from "../components/drafts";
 import { UsageModal } from "../components/impact";
 import { SharedPropertiesPanel, type SharedProperty } from "../components/shared";
+import { DeleteLink, DeleteType, FIXED, NewLink, NewType, PropertyForm } from "../components/modelling";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { num, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
@@ -26,7 +27,7 @@ const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and ow
 
 export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
-  status: string; origin: string; properties: { name: string; type: string; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[]; format?: Format }[]; version: number; object_count: number; formulas: Formula[]; linked: LinkedName[];
+  status: string; origin: string; properties: { name: string; type: string; description?: string; declared?: boolean; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[]; format?: Format }[]; version: number; object_count: number; formulas: Formula[]; linked: LinkedName[];
 }
 export interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
 interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; shared_properties: SharedProperty[]; formula_functions: FormulaFunction[]; detailed_links: DetailedLink[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
@@ -38,6 +39,8 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
   const [name, setName] = useState(t.name);
   const [property, setProperty] = useState<string | null>(null);
   const [showing, setShowing] = useState<ObjectType["properties"][number] | null>(null);
+  const [describing, setDescribing] = useState<ObjectType["properties"][number] | "new" | null>(null);
+  const own = canEdit && t.status !== "rejected" && !FIXED.includes(t.origin);
   const sharedAs = (name: string) => shared.find((s) => s.name === name && s.used_by.includes(t.id));
   const [asking, setAsking] = useState<"usage" | "reject" | null>(null);
   const save = (body: Record<string, unknown>, ok: string) => run(() => patch(`/workspaces/${ws}/ontology/types/${t.id}`, body), ok).then(onChanged);
@@ -82,7 +85,8 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
               {t.properties.map((p) => (
                 <tr key={p.name}>
                   <td>
-                    <span className="nowrap">{p.name}{canEdit && !sharedAs(p.name) && !["system", "domain_pack", "cashflow_domain_pack"].includes(t.origin) && <button className="btn sm ghost icon" aria-label={`Rename ${p.name}`} title="Rename" onClick={() => setProperty(p.name)}><Pencil size={12} /></button>}{canEdit && <button className="btn sm ghost icon" aria-label={`How ${p.name} is shown`} title="How it is shown" onClick={() => setShowing(p)}><Eye size={12} /></button>}</span>
+                    <span className="nowrap">{p.name}{canEdit && !sharedAs(p.name) && !FIXED.includes(t.origin) && <button className="btn sm ghost icon" aria-label={`Rename ${p.name}`} title="Rename" onClick={() => setProperty(p.name)}><Pencil size={12} /></button>}{canEdit && <button className="btn sm ghost icon" aria-label={`How ${p.name} is shown`} title="How it is shown" onClick={() => setShowing(p)}><Eye size={12} /></button>}{own && !sharedAs(p.name) && <button className="btn sm ghost icon" aria-label={`What ${p.name} is`} title="Kind and meaning" onClick={() => setDescribing(p)}><Info size={12} /></button>}</span>
+                    {p.description && <div className="xs muted">{p.description}</div>}
                     {!!p.semantic?.length && <> <Badge tone="prov">{([] as string[]).concat(p.semantic).map((x) => x.replace("holds:", "")).join(", ")}</Badge></>}
                     {sharedAs(p.name) && <span title={sharedAs(p.name)?.description || "Changed under Shared properties, for every type that has it"}> <Badge tone="info">shared</Badge></span>}
                     {!!p.was?.length && <div className="xs muted">was {p.was[p.was.length - 1].name}</div>}
@@ -103,6 +107,8 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
             </tbody>
           </table>
         </div>
+        {own && <div><button className="btn sm ghost" onClick={() => setDescribing("new")}><Plus size={13} /> Property</button></div>}
+        {t.object_count === 0 && t.origin === "by hand" && <p className="xs muted">No records yet. Upload a file about it, or make an action that adds one.</p>}
         {t.properties.some((p) => p.visible_to !== "viewer" || p.labels.length > 0) && (
           <p className="xs muted">Agents, AI services and webhooks never receive a limited property. Text inside uploaded documents is not covered.</p>
         )}
@@ -113,9 +119,11 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
             {canEdit && t.status !== "approved" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "approved" }, `${t.name} approved`)}><Check size={13} /> Approve</button>}
             {canEdit && t.status !== "rejected" && <button className="btn sm" disabled={busy} onClick={() => setAsking("reject")}><X size={13} /> Reject</button>}
             {canEdit && <button className="btn sm ghost" onClick={() => { setName(t.name); setRenaming(true); }}><Pencil size={13} /> Rename</button>}
+            {own && t.object_count === 0 && t.origin === "by hand" && <DeleteType type={t} onDeleted={onChanged} />}
           </div>
         )}
         {property && <RenameProperty type={t} property={property} onClose={() => setProperty(null)} onRenamed={onChanged} />}
+        {describing && <PropertyForm type={t} property={describing === "new" ? undefined : describing} onClose={() => setDescribing(null)} onSaved={() => { setDescribing(null); onChanged(); }} />}
         {showing && <FormatProperty type={t} property={showing} shared={!!sharedAs(showing.name)} onClose={() => setShowing(null)} onSaved={onChanged} />}
         {asking && <UsageModal type={t} onClose={() => setAsking(null)} onReject={asking === "reject" ? () => save({ status: "rejected" }, `${t.name} rejected`) : undefined} />}
       </div>
@@ -185,10 +193,12 @@ export function Ontology() {
   const actions = useApi<{ role: string; items: Action[] }>(`/workspaces/${ws}/actions`, [ws]);
   useOnEvents(state.reload, 1500);
   const [tab, setTab] = useState<OTab>("types");
+  const [adding, setAdding] = useState<"type" | "link" | null>(null);
+  const added = () => { setAdding(null); state.reload(); };
 
   return (
     <>
-      <PageHead title="Ontology" sub="Object types, link types and field mappings that DataGram proposed from your data. Approve, correct or reject them; every change is versioned."
+      <PageHead title="Ontology" sub="Object types, link types and field mappings that DataGram proposed from your data or that you wrote down. Approve, correct or reject them; every change is versioned."
         actions={canEdit && <DraftButton ws={ws} />} />
       <Async state={state}>
         {(d) => {
@@ -205,7 +215,11 @@ export function Ontology() {
                 { id: "versions", label: "Version history" },
                 { id: "actions", label: "Actions" },
               ]} />
-              {tab === "types" && (d.object_types.length === 0 ? <div className="panel"><Empty title="No object types yet"><p>Upload files and DataGram will propose types from their columns.</p></Empty></div> : (
+              {adding === "type" && <NewType onClose={() => setAdding(null)} onSaved={added} />}
+              {adding === "link" && <NewLink types={d.object_types} onClose={() => setAdding(null)} onSaved={added} />}
+              {canEdit && tab === "types" && <div className="row" style={{ justifyContent: "flex-end", marginBottom: 12 }}><button className="btn primary" onClick={() => setAdding("type")}><Plus size={14} /> New object type</button></div>}
+              {canEdit && tab === "links" && d.object_types.length > 0 && <div className="row" style={{ justifyContent: "flex-end", marginBottom: 12 }}><button className="btn primary" onClick={() => setAdding("link")}><Plus size={14} /> New link</button></div>}
+              {tab === "types" && (d.object_types.length === 0 ? <div className="panel"><Empty title="No object types yet"><p>Upload files and DataGram will propose types from their columns. Or write the first one down yourself.</p></Empty></div> : (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: 16 }}>
                   {d.object_types.map((t) => <TypeCard key={t.id} t={t} shared={d.shared_properties} functions={d.formula_functions} ws={ws} canEdit={canEdit} isOwner={role === "owner"} onChanged={state.reload} />)}
                 </div>
@@ -223,11 +237,11 @@ export function Ontology() {
                             <td style={{ fontWeight: 500 }}>{l.name}</td>
                             <td><TypeChip name={names.get(l.source_type_id)} /></td>
                             <td><TypeChip name={names.get(l.target_type_id)} /></td>
-                            <td className="mono xs">{l.via_property ?? "–"}</td>
+                            <td className="mono xs">{l.via_property?.startsWith("manual:") ? "by hand" : l.via_property?.replace("column:", "") ?? "–"}</td>
                             <td className="num">{num(l.link_count)}</td>
                             <td><LinkLimit ws={ws} link={l} source={names.get(l.source_type_id) ?? "record"} target={names.get(l.target_type_id) ?? "record"} canEdit={canEdit} onChanged={state.reload} /></td>
                             <td className="small" style={{ maxWidth: 380 }}>{l.rationale ?? "–"}</td>
-                            <td><StatusPill state={l.status} /></td>
+                            <td><span className="row nowrap"><StatusPill state={l.status} />{canEdit && l.link_count === 0 && /^(manual|column):/.test(l.via_property ?? "") && <DeleteLink link={l} onDeleted={state.reload} />}</span></td>
                           </tr>
                         ))}
                       </tbody>

@@ -315,6 +315,8 @@ CLEARED = {
     ("DELETE", _WS + "/functions/{name}"),
     ("PUT", _WS + "/ontology/interfaces"),
     ("PUT", _WS + "/ontology/links/{lid}/limit"),
+    *(("PUT", _WS + "/ontology" + p) for p in ("/types", "/types/{tid}/properties", "/links")),
+    *(("DELETE", _WS + "/ontology" + p) for p in ("/types/{tid}", "/types/{tid}/properties/{name}", "/links/{lid}")),
     ("PUT", _WS + "/ontology/types/{tid}/format"),
     ("PUT", _WS + "/ontology/detailed-links"),
     ("DELETE", _WS + "/ontology/detailed-links/{name}"),

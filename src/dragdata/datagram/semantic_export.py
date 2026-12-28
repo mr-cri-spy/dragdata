@@ -159,6 +159,8 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             g.add((piri, RDF.type, OWL.DatatypeProperty))
             g.add((piri, RDFS.label, Literal(p["name"])))
             g.add((piri, RDFS.domain, c))
+            if p.get("description"):
+                g.add((piri, RDFS.comment, Literal(p["description"])))
             dtype = XSD_FOR_KIND.get(p.get("type", ""), XSD.string)
             g.add((piri, RDFS.range, dtype))
             for col in p.get("sources", []):

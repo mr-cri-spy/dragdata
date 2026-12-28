@@ -387,32 +387,32 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                  dataset_id: str, replaces: str | None = None) -> set[str]:
     """``replaces`` is the older version of this file. Returns the objects that it no longer says something about."""
     conn, ws = w.conn, w.ws
-    kinds = {c: p["type"] for c, p in kind_profiles.items()}
+    kinds = {c: p["type"] for c, p in kind_profiles.items()} | plan.kinds
     props = []
     for m in plan.mappings:
         if m.kind in ("key", "property"):
             props.append({"name": m.property_name, "type": kinds.get(m.column, "text"), "sources": [m.column],
                           "semantic": kind_profiles[m.column].get("semantic", [])})
     type_id = ensure_object_type(
-        conn, ws, plan.concept, key_property=property_name(plan.key_column) if plan.key_column else None,
+        conn, ws, plan.concept, key_property=next((m.property_name for m in plan.mappings if m.kind == "key"), None),
         title_property=property_name(plan.title_column) if plan.title_column else None, properties=props,
         origin="discovered", description=f"Discovered from {table.name}")
     _better_kinds(conn, ws, type_id, props)
     _note_content(conn, type_id, props)
     conn.execute(T.datasets.update().where(T.datasets.c.id == dataset_id).values(object_type_id=type_id))
 
-    link_targets: dict[str, tuple[str, str]] = {}
+    link_targets: dict[str, tuple[str, str]] = {}  # by column, as two can lead to the same type
     for m in plan.mappings:
         if m.kind == "link":
-            tprops = [{"name": property_name(m.column), "type": "text", "sources": [m.column],
+            tprops = [{"name": m.property_name, "type": "text", "sources": [m.column],
                        "semantic": [k for k in kind_profiles[m.column].get("semantic", []) if k.startswith("holds:")]}]
-            tgt = ensure_object_type(conn, ws, m.concept, key_property=property_name(m.column), title_property=None,
+            tgt = ensure_object_type(conn, ws, m.concept, key_property=m.property_name, title_property=None,
                                      properties=tprops, origin="referenced",
                                      description=f"Referenced by {m.column} in {table.name}")
             _note_content(conn, tgt, tprops)
-            lt = ensure_link_type(conn, ws, type_id, tgt, m.column, f"{pascal(plan.concept)} → {pascal(m.concept)}",
-                                  m.rationale)
-            link_targets[m.concept] = (tgt, lt)
+            lt = plan.links.get(m.column) or ensure_link_type(conn, ws, type_id, tgt, m.column, f"{pascal(plan.concept)} → {pascal(m.concept)}",
+                                                              m.rationale)
+            link_targets[m.column] = (tgt, lt)
         elif m.kind == "linked_property":
             told = [{"name": m.property_name, "type": kinds.get(m.column, "text"), "sources": [m.column],
                      "semantic": kind_profiles[m.column].get("semantic", [])}]
@@ -426,7 +426,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     mapped = set()
     for m in plan.mappings:
         m.property_name = named.get(type_id_for(ws, m.concept), {}).get(m.property_name, m.property_name)
-        link_type_id = link_targets.get(m.concept, (None, None))[1] if m.kind == "link" else None
+        link_type_id = link_targets.get(m.column, (None, None))[1] if m.kind == "link" else None
         mapped.add((m.column, m.kind, type_id_for(ws, m.concept), m.property_name, link_type_id, m.transform))
         conn.execute(T.mappings.insert().values(
             id=T.new_id("map"), workspace_id=ws, dataset_id=dataset_id, source_column=m.column, kind=m.kind,
@@ -507,9 +507,9 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                 tkey = normalize_key(row.get(m.column))
                 if not tkey:
                     continue
-                tgt_type, lt = link_targets[m.concept]
+                tgt_type, lt = link_targets[m.column]
                 tid = w.object(tgt_type, tkey, str(row.get(m.column)).strip(), stub=True)
-                linked_objects[m.concept] = tid
+                linked_objects.setdefault(m.concept, tid)
                 _assert(w, tid, m.property_name, normalize_value(row.get(m.column), "text"), rec_id, m.column,
                         "normalize_key", location)
                 if oid:
@@ -1031,13 +1031,18 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
                 file_id: str | None = None) -> list[TablePlan]:
     """How each table maps to the ontology, knowing the types that exist and those of the tables before it."""
     from .combine import not_for_keys, plan_made
-    concepts = _existing_concepts(conn, ws)
+    from .modelling import Said, plan_own
+    concepts, said = _existing_concepts(conn, ws), Said(conn, ws)
     plain = not_for_keys(conn, ws, file_id) if file_id else None  # None too if it was not made from other tables
     plans = []
     for t, prof in zip(extraction.tables, profiles):
         repeats = _repeats_before(conn, ws, t)
         plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats) if plain is None \
             else plan_made(t, prof, concepts, repeats, plain)
+        if said:  # what a person wrote down counts more than what the table looks like
+            if plain is None and (key := said.key_column(t, prof)):
+                plan = plan_own(t, prof, concepts, key)
+            said.follow(plan, prof, plain or set())
         concepts.add(plan.concept)
         concepts.update(plan.link_concepts())
         plans.append(plan)
@@ -1048,6 +1053,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
                      profiles: list[dict[str, dict]], plans: list[TablePlan]) -> GraphWriter:
     """Put what was read from a file into the graph. The load job keeps the result, and a preview takes it back."""
     from .combine import settle
+    from .modelling import misfits
     fid = file_row.id
     # Reprocessing replaces this file's own evidence; identities are deterministic. An older version
     # of the same file steps back first, so that only what the new one still says stays in the graph.
@@ -1085,6 +1091,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
                         for n in t.notes]
         if not plan.key_column:
             quality += _read_with_a_key(conn, ws, t.name, prof, fid)
+        quality += misfits(plan, t.rows, lambda v, c, kind, p=prof: normalize_value(v, kind, p[c].get("day_month") == "month", p[c].get("mark")))
         prev = old_by_part.get(t.part or t.name)
         ds_name = t.name if not file_row.dataset_name else (
             file_row.dataset_name if len(extraction.tables) == 1 else f"{file_row.dataset_name} / {t.part or t.name}")

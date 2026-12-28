@@ -46,6 +46,8 @@ class TablePlan:
     rationale: str
     linked_titles: dict[str, str] = field(default_factory=dict)  # concept -> column for its title
     period: tuple[str, str | None] | None = None  # the columns with a row's first and last day
+    links: dict[str, str] = field(default_factory=dict)  # column -> the link type that a person named it for
+    kinds: dict[str, str] = field(default_factory=dict)  # column -> the kind that a person said its values are
 
     def link_concepts(self) -> list[str]:
         return sorted({m.concept for m in self.mappings if m.kind == "link"})
@@ -96,9 +98,11 @@ def is_own_key(column: str, table_name: str) -> bool:
 
 def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
                existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None,
-               repeats: set[str] | None = None, plain: set[str] | None = None, whole: bool = False) -> TablePlan:
+               repeats: set[str] | None = None, plain: set[str] | None = None, whole: bool = False,
+               own_key: str | None = None) -> TablePlan:
     """``repeats`` names the columns that repeat in an earlier table with the same columns, and ``plain`` those that can
-    only be a property, because some people may not see them. ``whole`` takes the whole name of the table for its type."""
+    only be a property, because some people may not see them. ``whole`` takes the whole name of the table for its type.
+    ``own_key`` is the column that a person chose to identify the records of this table."""
     plain = plain or set()
     tconcept = table_concept(table_name, whole)
     id_cols = [c for c in columns if is_id_like(c) and c not in plain]
@@ -113,9 +117,9 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
     chance = next((c for c in columns if c in by_chance and (c in complete_unique or c == columns[0])
                    and profiles[c]["uniqueness"] == 1.0), None)
     complete_unique = [c for c in complete_unique if c not in by_chance]
-    key = None
-    why = ""
-    for c in complete_unique:
+    key = own_key
+    why = f"'{own_key}' was chosen by hand as what identifies each {pascal(tconcept)}" if own_key else ""
+    for c in complete_unique if own_key is None else ():
         if concept_of(c) == tconcept:
             key, why = c, f"'{c}' is a complete, unique identifier whose name matches the table ({tconcept})"
             break
@@ -129,7 +133,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         key = complete_unique[0]
         why = f"'{key}' is the first complete, unique identifier column"
     dated = date_columns(columns, profiles)
-    history = _history_key(id_cols, complete_unique, tconcept, existing_concepts, key, dated[0], rows) if dated and rows else None
+    history = _history_key(id_cols, complete_unique, tconcept, existing_concepts, key, dated[0], rows) if dated and rows and not own_key else None
     if dated and history:
         key = history
         why = f"'{key}' repeats, once for each '{dated[0]}': the rows are the history of one object"
@@ -138,7 +142,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         p = profiles[first]
         if p["count"] and p["null_rate"] == 0 and p["uniqueness"] == 1.0 and p["type"] in ("integer", "text", "mixed"):
             key, why = first, f"no identifier-named column; '{first}' is complete and unique"
-    concept = concept_of(key) if key else tconcept
+    concept = concept_of(key) if key and not own_key else tconcept
     if not key:
         why = "no complete, unique identifier: each row becomes its own object identified by its content"
         if chance:

@@ -1209,6 +1209,45 @@ def build_router(rt: Runtime) -> APIRouter:
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
                 "mappings": [dict(m) for m in maps], "versions": [{**v, "change": P.FM.history(v["change"] or {}, types, view)} for v in versions]}
 
+    @router.put("/workspaces/{ws}/ontology/types")
+    def add_type(ws: str, body: P.MD.NewType, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Write down an object type before there is a file about it."""
+        return P.ask(engine, ws, user, "save_type", body, draft=draft)
+
+    @router.delete("/workspaces/{ws}/ontology/types/{tid}")
+    def delete_type(ws: str, tid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Take away a type that never had a record and that nothing uses."""
+        return P.ask(engine, ws, user, "delete_type", P.Named(name=_called(ws, user, T.object_types, tid, draft)), tid, draft=draft)
+
+    @router.put("/workspaces/{ws}/ontology/types/{tid}/properties")
+    def save_property(ws: str, tid: str, body: P.MD.NewProperty, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Add a property to a type, or change what it means."""
+        return P.ask(engine, ws, user, "save_property", body, tid, draft=draft)
+
+    @router.delete("/workspaces/{ws}/ontology/types/{tid}/properties/{name}")
+    def delete_property(ws: str, tid: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Take a property off a type that never had a value for it."""
+        return P.ask(engine, ws, user, "delete_property", P.Named(name=name), tid, draft=draft)
+
+    @router.put("/workspaces/{ws}/ontology/links")
+    def add_link_type(ws: str, body: P.MD.NewLink, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Write down that records of two types can be linked, and which column of a file says so."""
+        return P.ask(engine, ws, user, "save_link", body, draft=draft)
+
+    @router.delete("/workspaces/{ws}/ontology/links/{lid}")
+    def delete_link_type(ws: str, lid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Take away a link that never joined two records."""
+        return P.ask(engine, ws, user, "delete_link", P.Named(name=_called(ws, user, T.link_types, lid, draft)), lid, draft=draft)
+
+    def _called(ws: str, user: dict, table: sa.Table, rid: str, draft: str | None) -> str:
+        """The name of a type or link, which the review task and the audit log then show."""
+        with DR.reading(engine, ws, user, draft) if draft else engine.connect() as conn:
+            ws_guard(conn, ws, user, "editor")
+            name = conn.execute(sa.select(table.c.name).where(table.c.workspace_id == ws, table.c.id == rid)).scalar()
+        if name is None:
+            raise HTTPException(404, "Not found")
+        return name
+
     @router.patch("/workspaces/{ws}/ontology/types/{tid}")
     def patch_type(ws: str, tid: str, body: P.TypePatch, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         return P.ask(engine, ws, user, "update_type", body, tid, draft=draft)
