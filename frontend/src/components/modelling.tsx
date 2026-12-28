@@ -7,7 +7,7 @@ import type { LinkType, ObjectType } from "../pages/Ontology";
 import { KINDS as ONE } from "./interfaces";
 import { Field, Modal, useAction } from "./ui";
 
-const KINDS: [string, string][] = [...ONE, ["place", "Place on a map"], ["list of text", "List of texts"], ["list of decimal", "List of numbers"], ["list of date", "List of dates"]];
+const KINDS: [string, string][] = [...ONE, ["place", "Place on a map"], ["file", "Attached file"], ["list of text", "List of texts"], ["list of decimal", "List of numbers"], ["list of date", "List of dates"]];
 const NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 /** "What we paid" becomes whatWePaid, as DataGram names the columns of a file. */
 const asName = (s: string) => s.trim().split(/[^A-Za-z0-9_]+/).filter(Boolean).map((w, i) => i ? w[0].toUpperCase() + w.slice(1) : w[0].toLowerCase() + w.slice(1)).join("");

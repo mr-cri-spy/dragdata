@@ -28,7 +28,7 @@ from sqlalchemy.engine import Connection
 from . import conditions as C
 from . import db as T
 from . import graphops as G
-from . import knowledge, link_history, link_limits, lists
+from . import attached, knowledge, link_history, link_limits, lists
 from . import valid_time as V
 from . import notices as NT
 from . import webhooks as W
@@ -84,10 +84,14 @@ def _check_property(conn: Connection, type_id: str, prop: str | None) -> str | N
     return kinds[prop]
 
 
-def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, actor: str, note: str = "") -> dict:
+def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, actor: str, note: str = "",
+                 attaching: bool = False) -> dict:
     """Assert a value by hand. Other values stay as inactive history."""
     obj = _object(conn, ws, oid)
-    value = lists.as_kept(value, _check_property(conn, obj.object_type_id, prop))
+    kind = _check_property(conn, obj.object_type_id, prop)
+    if kind == attached.KIND and not attaching and (why := attached.problem(conn, oid, prop, value)):
+        raise ActionError(why)
+    value = lists.as_kept(value, kind)
     replaced = knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop)
     aid = T.new_id("as")
     conn.execute(T.assertions.insert().values(

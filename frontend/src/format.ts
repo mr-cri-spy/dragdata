@@ -57,7 +57,7 @@ export function show(v: unknown): string {
     return v.some((x) => signs.test(String(x))) || /^\s*\[/.test(String(v[0])) ? JSON.stringify(v) : v.join("; ") || "–";
   }
   if (typeof v === "object") return JSON.stringify(v);
-  return String(v);
+  return String(v).replace(/(.) \[at_[0-9a-f]{20}\]$/s, "$1"); // the number of an attached file, see attached.tsx
 }
 
 /** Hands the person a CSV file. The mark at its start tells Excel that it is UTF-8. */

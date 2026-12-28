@@ -77,6 +77,27 @@ the same text. What is no place stays as it was written, and the file's page say
 The map is an outline of the coasts that comes with DataGram ([Natural Earth](https://www.naturalearthdata.com/), public
 domain), so no map service learns what you look at. It has no streets, names or borders.
 
+## Properties that hold a file
+
+A property of the kind **Attached file** holds a document or a photo, such as a signed contract. On the page of a
+record, the pencil next to the property attaches a file, takes it off, and lists the earlier ones.
+
+- The file is kept as it is, in the same private storage as the files with data, and counts towards the same
+  limit. It is never read: nothing in it becomes a record, and the assistant does not answer from it.
+- The property holds the name of the file and a number: `contract.pdf [at_5f0c…]`. Filters, search, exports and
+  functions see that text. The number opens nothing by itself. A file is handed out only through the record that
+  it was attached to, or one that this record was merged into, to someone who sees the record and the property.
+  The link works for two minutes, and each one is in the audit log.
+- Only attaching writes a number. An edit, an action or an agent can clear the property or put back a file that
+  the record had, and nothing else. If a file with data fills the property, its text is shown and there is
+  nothing to download.
+- Attaching is an edit like any other, so it can be undone and the earlier file comes back. For that, an earlier
+  file stays until an editor deletes it for good. Its name then stays in the history.
+- A member who sees only some records can download what those records hold now, and no earlier file.
+- If a security label covers a kind of content, such as email addresses, only owners can download attached files,
+  because nobody knows what an unread file holds.
+- A file never identifies a record and is never what a record is called.
+
 ## Properties that belong together
 
 A street, a city and a PIN code are three properties of one address. On the Ontology page, **Group** on a type gives such
@@ -123,6 +144,15 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 | `PUT /links` | Adds a link: `name`, `source_type_id`, `target_type_id`, `description` and `column` |
 | `DELETE /links/{id}` | Deletes one that never joined two records |
 
+Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attachments`:
+
+| Call | Does |
+|---|---|
+| `POST ?property=…&filename=…&note=…` | Attaches the file in the body of the request, for editors |
+| `GET` | Lists the files that the record has and had |
+| `GET /{number}` | Gives a link that works for two minutes |
+| `DELETE /{number}` | Deletes one for good that the record no longer has, for editors |
+
 ## Limits
 
 - The key of a type cannot be changed to another property afterwards. It can be renamed.
@@ -130,7 +160,9 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 - A person can add 200 properties to one type.
 - A group is not a value of its own: a record has one address, not a list of them (that is a type of its own, with a link), and a
   function takes the street and the city, not the address.
-- There is no kind for an attached file, and none for a line or an area on a map.
+- There is no kind for a line or an area on a map.
+- An attached file has up to 10 MB, is not checked for viruses, and has no preview. A property holds one, and an action
+  cannot take one as an input. A file is not deleted with its record, as a deletion can be undone.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.
 - The code is in `modelling.py`, `lists.py`, `places.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_places.py` and `test_together.py`.

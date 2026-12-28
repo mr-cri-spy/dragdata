@@ -17,7 +17,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
-from . import conditions, row_limits
+from . import attached, conditions, row_limits
 from . import db as T
 from .visibility import current_names
 from .visibility import renamed as rename_limit
@@ -132,6 +132,7 @@ def _objects(conn: Connection, ws: str, type_id: str, old: str, new: str, now: d
         # Locked first: an edit under way finishes, and its evidence is then renamed too.
         rows = conn.execute(sa.select(o).where(o.c.id.in_(part)).order_by(o.c.id).with_for_update()).all()
         conn.execute(a.update().where(a.c.object_id.in_(part), a.c.property == old).values(property=new))
+        attached.renamed(conn, part, old, new)
         updates, versions = [], []
         for r in rows:
             if old not in (r.properties or {}):

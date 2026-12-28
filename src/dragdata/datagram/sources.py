@@ -39,6 +39,7 @@ from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.engine import Connection, Engine
 
+from . import attached
 from . import cashflow_feed as F
 from . import db as T
 from .config import Settings
@@ -529,10 +530,7 @@ def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fm
         if made:  # the same rows, perhaps made from newer records
             keep(conn, ws, src["id"], before.id, made)
         return "unchanged", "Nothing has changed since the last pull" if made is None else "The result is the same as last time"
-    used = conn.execute(sa.select(sa.func.coalesce(sa.func.sum(f.c.size_bytes), 0)).where(
-        f.c.workspace_id == ws, f.c.deleted_at.is_(None), f.c.duplicate_of.is_(None),
-        f.c.status.notin_(["FAILED", "CANCELLED", "CREATED"]))).scalar()
-    if used + len(body) > settings.workspace_quota_bytes:
+    if attached.stored(conn, ws) + len(body) > settings.workspace_quota_bytes:
         raise SourceError("The workspace's storage is full. Delete old files to go on")
     now, jid = T.now(), T.new_id("job")
     conn.execute(f.insert().values(

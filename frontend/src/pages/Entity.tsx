@@ -13,6 +13,7 @@ import { num, show, stamp, when } from "../format";
 import { useSession } from "../state";
 import { Value, rank, type Format } from "../values";
 import { SeriesLine, isSeries } from "../components/series";
+import { AttachedFile, EditFile, fileOf } from "../components/attached";
 import { EditTogether, groupsOf, type InGroup } from "../components/together";
 
 interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; combined: boolean; active: boolean; asserted_at: string }
@@ -89,6 +90,7 @@ export function EntityPage() {
         const askable = (written.data?.items ?? []).filter((f) => canAsk(f) && f.inputs.some((i) => i.object_type_id === o.type_id));
         const conflicts = new Map((o.conflicts ?? []).map((c) => [c.property, c]));
         const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})])).filter((p) => !o.hidden_properties.includes(p));
+        const kinds = new Map(d.type.properties.map((p) => [p.name, p.type]));
         const formats = new Map(d.type.properties.map((p) => [p.name, p.format])), place = (p: string) => rank(formats.get(p));
         // One that sources disagree on is never tucked away.
         const away = (p: string) => place(p) === 2 && !conflicts.has(p);
@@ -164,7 +166,7 @@ export function EntityPage() {
                       </div>
                       <div className="stack tight">
                         <div className="row between wrap">
-                          <span className="prop-val"><Value v={o.properties?.[p]} f={formats.get(p)} /></span>
+                          <span className="prop-val">{kinds.get(p) === "file" && fileOf(o.properties?.[p]) ? <AttachedFile ws={ws} oid={oid} {...fileOf(o.properties[p])!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}</span>
                           <span className="row">
                             {srcs.length > 0 && (
                               <button className="btn sm ghost" onClick={() => setOpenSources(openSources === p ? null : p)} aria-expanded={openSources === p}>
@@ -313,8 +315,9 @@ export function EntityPage() {
               </Modal>
             )}
             {action && <RunAction ws={ws} oid={oid} action={action} onDone={state.reload} onClose={() => setAction(null)} />}
-            {editing !== undefined && <EditProperty ws={ws} oid={oid} props={propNames} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
-            {changing && groups.has(changing) && <EditTogether ws={ws} oid={oid} name={changing} properties={d.type.properties.filter((p) => groups.get(changing)!.includes(p.name)).sort((a, b) => a.group!.at - b.group!.at)} values={o.properties ?? {}} onDone={state.reload} onClose={() => setChanging(null)} />}
+            {editing && kinds.get(editing) === "file" && <EditFile ws={ws} oid={oid} property={editing} value={o.properties?.[editing]} onDone={state.reload} onClose={() => setEditing(undefined)} />}
+            {editing !== undefined && kinds.get(editing ?? "") !== "file" && <EditProperty ws={ws} oid={oid} props={propNames.filter((p) => kinds.get(p) !== "file")} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
+            {changing && groups.has(changing) && <EditTogether ws={ws} oid={oid} name={changing} properties={d.type.properties.filter((p) => p.type !== "file" && groups.get(changing)!.includes(p.name)).sort((a, b) => a.group!.at - b.group!.at)} values={o.properties ?? {}} onDone={state.reload} onClose={() => setChanging(null)} />}
             {merging && (
               <Modal title={`Merge another ${o.type} into this one`} onClose={() => setMerging(false)}>
                 <p className="small muted">The other object's evidence and links move here. You can undo the merge from the history tab.</p>
