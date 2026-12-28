@@ -85,11 +85,11 @@ def unchanged(conn: Connection, old_id: str, table: Table, plan: TablePlan, prof
 def _against_each_other(table: Table, plan: TablePlan, keys: list[str | None]) -> set[int]:
     """Rows of the new version that say different things about one linked object, such as two names for a customer."""
     links = [(m.concept, m.column, m.property_name) for m in plan.mappings if m.kind == "link"]
-    about: dict[str, list[tuple[str, str]]] = {c: [] for c, _, _ in links}
+    about: dict[str | None, list[tuple[str, str]]] = {c: [] for _, c, _ in links}  # by the column that links
     for m in plan.mappings:
-        if m.kind == "linked_property" and m.concept in about:
-            about[m.concept].append((m.column, m.property_name))
-    itself = [(m.column, m.property_name) for m in plan.mappings if m.kind in ("key", "property")] if plan.concept in about else []
+        if m.kind == "linked_property" and m.through in about:
+            about[m.through].append((m.column, m.property_name))
+    itself = [(m.column, m.property_name) for m in plan.mappings if m.kind in ("key", "property")] if plan.concept in {c for c, _, _ in links} else []
     said: dict[tuple, Any] = {}
     by: dict[tuple, list[int]] = defaultdict(list)
     bad: set[tuple] = set()
@@ -97,9 +97,7 @@ def _against_each_other(table: Table, plan: TablePlan, keys: list[str | None]) -
         linked: dict[str, list[tuple[str, str, str, Any]]] = {}
         for concept, column, name in links:
             if key := normalize_key(row.get(column)):
-                linked[concept] = [(concept, key, name, row.get(column))]
-        for concept, says in linked.items():
-            says += [(concept, says[0][1], name, row.get(column)) for column, name in about[concept]]
+                linked[column] = [(concept, key, name, row.get(column)), *((concept, key, p, row.get(c)) for c, p in about[column])]
         if itself and (own := keys[i]):
             linked[""] = [(plan.concept, own, name, row.get(column)) for column, name in itself]
         for says in linked.values():

@@ -228,6 +228,7 @@ class DataGramMCP:
                                   "title_property": t["title_property"], "status": t["status"],
                                   "objects": counts.get(t["id"], 0),
                                   "properties": [{"name": p["name"], "type": p.get("type"),
+                                                  **({"description": p["description"]} if p.get("description") else {}),
                                                   **({"shared": True, "description": shared[t["id"], p["name"]]} if (t["id"], p["name"]) in shared else {}),
                                                   **({"unit": said} if (said := formats.in_words(p.get("format") or {})) else {})}
                                                  for p in view.described(t["id"], t["properties"])],

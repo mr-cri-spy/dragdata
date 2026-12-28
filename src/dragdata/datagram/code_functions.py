@@ -282,6 +282,40 @@ def _uses(conn: Connection, ws: str) -> list[tuple[str, set[str]]]:
     return out
 
 
+def _filled(conn: Connection, ws: str, name: str) -> list[tuple[str, set[str]]]:
+    """What asks the function by the names of its inputs, and not by their order as a formula does, with those it fills in."""
+    a, d, m = T.action_types.c, T.dashboards.c, T.measures.c
+    out: list[tuple[str, set[str]]] = []
+    for r in conn.execute(sa.select(a.title, a.definition).where(a.workspace_id == ws, a.status == "active").order_by(a.title)):
+        asks = [*r.definition.get("lookups", ()), *(e.get("each") or e for e in r.definition["edits"])]
+        out += [(r.title, {i["name"] for i in x.get("inputs", ())}) for x in asks if x.get("function") == name]
+    for r in conn.execute(sa.select(d.name, d.definition).where(d.workspace_id == ws).order_by(d.name)):
+        out += [(f"{r.name} (dashboard)", {*t.get("inputs", ()), *([t["takes"]] if t.get("takes") else [])})
+                for t in r.definition["tiles"] if t.get("function") == name]
+    for r in conn.execute(sa.select(m.title, m.definition).where(m.workspace_id == ws).order_by(m.title)):
+        out += [(r.title, {*c.get("inputs", ())}) for c in r.definition.get("conditions", ()) if c.get("function") == name]
+    return out
+
+
+def _unfilled(conn: Connection, ws: str, before: str, f: P.Function) -> tuple[str, str] | None:
+    """Who could no longer ask the function after this change, and why. ``users`` looks after the kinds in their order."""
+    try:
+        was = {n: (kind, blank) for n, kind, blank in P.parsed(before).inputs}
+    except P.CodeError:
+        return None
+    now = {n: (kind, blank) for n, kind, blank in f.inputs}
+    for who, names in _filled(conn, ws, f.name):
+        for n in sorted(names & was.keys()):
+            if n not in now:
+                return who, f"{n} would be gone"
+            if now[n][0] != was[n][0]:
+                return who, f"{n} would be a {now[n][0]}"
+        for n, (_, blank) in now.items():
+            if n not in names and not blank and was.get(n, ("", True))[1]:
+                return who, f"{n} is left out there and would need a value"
+    return None
+
+
 def _called_in(items: Iterable[dict]) -> set[str]:
     return set().union(*(calls(x.get("formula") or "") for x in items))
 
@@ -370,6 +404,8 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
     if old and _shape(old.code) not in (None, _shape(body.code)) and (used := users(conn, ws, f.name)):
         raise ActionError(f"{used[0]} uses {f.name}, so its inputs and what it gives have to stay of the same kind. "
                           "Make another function for a different one", 409)
+    if old and (lost := _unfilled(conn, ws, old.code, f)):
+        raise ActionError(f"{lost[0]} fills in the inputs of {f.name} by their names, and {lost[1]}. Keep that input as it is, or change {lost[0]} first", 409)
     if old and f.on_records and f.name in others and not others[f.name].on_records and (used := users(conn, ws, f.name)):
         raise ActionError(f"{used[0]} uses {f.name}, so it cannot begin to read or change records. Make another function for that", 409)
     others[f.name] = f

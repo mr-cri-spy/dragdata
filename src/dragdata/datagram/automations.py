@@ -223,9 +223,14 @@ def check_one(engine: Engine) -> str | None:
 
 def _check(engine: Engine, a, lease: _Lease) -> dict:
     ws = a["workspace_id"]
-    with engine.begin() as conn:
+    # What a request says it was read from has to be what decided the match, also when someone changes a record or a
+    # function meanwhile: a person who may not see a property would otherwise see the request.
+    with T.one_moment(engine) as conn:
         d, action, _, types, about = _load(conn, ws, a["measure_id"], a["action_type_id"], None)
         found = _matching(conn, ws, d, about, types)
+        view = View.load(conn, ws)
+        origin = {"rule_id": a["measure_id"], "reads": _reads(conn, ws, d, about)}
+    with engine.begin() as conn:
         seen = {r.object_id: r for r in conn.execute(sa.select(H).where(H.c.automation_id == a["id"]))}
         gone = [r for oid, r in seen.items() if oid not in found]
         withdrawn = _withdraw(conn, [r.run_id for r in gone if r.run_id])
@@ -234,8 +239,6 @@ def _check(engine: Engine, a, lease: _Lease) -> dict:
         room = MAX_WAITING - conn.execute(sa.select(sa.func.count()).select_from(
             H.join(T.action_runs, T.action_runs.c.id == H.c.run_id)).where(
             H.c.automation_id == a["id"], T.action_runs.c.status == "waiting")).scalar_one()
-        view = View.load(conn, ws)
-        origin = {"rule_id": a["measure_id"], "reads": _reads(conn, ws, d, about)}
     # Only now, so that requests which no longer match are withdrawn even while an input cannot be used, such as a
     # record that does not fit any more.
     with engine.begin() as conn:

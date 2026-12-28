@@ -25,6 +25,7 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
+from . import lists, places, series
 from .actions import ActionError, _number, _plain, _Strict
 from .pipeline import _record_ontology_change
 from .row_limits import Rows
@@ -33,7 +34,7 @@ from .visibility import View
 NUMBER, TEXT, DATE, YESNO, EMPTY = "number", "text", "date", "yes or no", "empty"
 # What a property type is called here, and what the kinds are called as property types.
 _KIND = {"integer": NUMBER, "decimal": NUMBER, "date": DATE, "datetime": DATE, "boolean": YESNO}
-_TYPE = {NUMBER: "decimal", DATE: "date", YESNO: "boolean", TEXT: "text"}
+_TYPE = {NUMBER: "decimal", DATE: "date", YESNO: "boolean", TEXT: "text", series.KIND: series.TYPE}
 RESERVED = {"and", "or", "not", "yes", "no", "true", "false", "empty"}  # a property with such a name goes in [brackets]
 MAX_LENGTH, MAX_DEPTH, MAX_PER_TYPE = 1000, 40, 30
 BIGGEST = Decimal(10) ** 25
@@ -137,9 +138,14 @@ def _simple(name: str, out: str, f: Callable, *kinds: str) -> Callable[[list[Exp
     return make
 
 
+_WHOLE = "Values over time cannot be used inside a formula. latest(...), average(...) and the others give one value of them"
+
+
 def _concat(args: list[Expr]) -> Expr:
     if not args:
         raise FormulaError("concat takes at least one value")
+    if any(a.kind == series.KIND for a in args):
+        raise FormulaError(_WHOLE)
     return Expr(TEXT, lambda env: "".join("" if (v := a.run(env)) is None else say(v) for a in args)[:1000] or None)
 
 
@@ -150,6 +156,11 @@ def _nth(parts: list[str], n: Decimal) -> str | None:
 def _is_empty(args: list[Expr]) -> Expr:
     _need("is_empty", args, "")
     return Expr(YESNO, lambda env: args[0].run(env) is None)
+
+
+def _distance(a: str, b: str) -> Decimal | None:
+    p, q = places.point(a), places.point(b)
+    return Decimal(str(round(places.km(p, q), 3))) if p and q else None
 
 
 def _today(args: list[Expr]) -> Expr:
@@ -166,6 +177,7 @@ FUNCTIONS: dict[str, tuple[Callable[[list[Expr]], Expr], str, str]] = {
     "min": (_pick("min", min), "min(a, b)", "The smallest number or the earliest date"),
     "max": (_pick("max", max), "max(a, b)", "The biggest number or the latest date"),
     "today": (_today, "today()", "The current day"),
+    "distance": (_simple("distance", NUMBER, _distance, TEXT, TEXT), "distance(place, place)", "Kilometres between two places, such as 19.076, 72.8777"),
     "days_between": (_simple("days_between", NUMBER, lambda a, b: Decimal((b - a).days), DATE, DATE),
                      "days_between(start, end)", "Days from the first date to the second"),
     "year": (_simple("year", NUMBER, lambda d: Decimal(d.year), DATE), "year(date)", "The year of a date"),
@@ -330,6 +342,8 @@ class _Parser:
             if value not in self.kinds:
                 near = next((k for k in self.kinds if k.casefold() == value.casefold()), None)
                 raise FormulaError(f"There is no property {value!r}" + (f". Did you mean {near}?" if near else ""))
+            if self.kinds[value] == series.KIND:
+                raise FormulaError(_WHOLE)
             self.inputs.add(value)
             return Expr(self.kinds[value], lambda env: env[0](value))
         if value == "(":
@@ -341,6 +355,8 @@ class _Parser:
     def call(self, name: str) -> Expr:
         if name.lower() == "list":
             raise FormulaError("list(...) can only be handed to a function in code, as in late_fees(list(Invoice, amount))")
+        if name.lower() in series.TIMED and name.lower() in self.functions:  # one from before these words meant something
+            raise FormulaError(f"{name.lower()} is about linked records now, and a function in code here has the same name. Give that function another name")
         if name.lower() in L.FUNCTIONS:
             return self.over_linked(name.lower())
         found = self.functions.get(name.lower())
@@ -376,25 +392,33 @@ class _Parser:
         way = self.ways(word)
         kinds, inputs, args = self.kinds, self.inputs, list[Expr]()
         self.kinds, self.inputs, self.within = way.calculated.all_kinds, set(), way
+        timed, at = how in series.TIMED, None  # type: bool, Expr | str | None
+        if timed and self.take(","):
+            first = self.at
+            when = self.either()
+            if when.kind != DATE:
+                raise FormulaError(f"{how} needs a date first, as in {L.FUNCTIONS[how][0]}, and got a {when.kind}")
+            alone = self.tokens[first][1] if self.at == first + 1 else ""
+            at = alone if alone in way.calculated.kinds and alone not in way.calculated.ready else when
         while self.take(","):
             args.append(self.either())
         self.close()
         names, self.kinds, self.inputs, self.within = self.inputs, kinds, inputs, None
         only = args.pop() if len(args) == (1 if how == "count" else 2) else None
         value = args.pop() if args and how != "count" else None
-        if args or (value is None and how != "count"):
+        if args or (value is None and how != "count") or timed and at is None:
             raise FormulaError(f"Write it as {L.FUNCTIONS[how][0]}")
         if only:
             _need(f"The condition of {how}", [only], YESNO)
-        if value and how in ("total", "average"):
+        if value and how in ("total", "average", "series"):
             _need(how, [value], NUMBER)
         elif value and value.kind == EMPTY:
             raise FormulaError(f"{how} needs a value of each record")
-        elif value and how != "list" and value.kind not in (NUMBER, DATE):
+        elif value and how not in ("list", "latest", "earliest") and value.kind not in (NUMBER, DATE):
             raise FormulaError(f"{how} needs a number or a date, not a {value.kind}")
         key = "\0" + repr((how, way.link_type_id, way.own, self.tokens[start:self.at]))  # the same words give the same value
-        self.linked.append(L.Linked(key, how, way, value, only, frozenset(names)))
-        return Expr(CF.P.list_of(value.kind) if how == "list" and value else value.kind if value else NUMBER, lambda env: env[0](key))
+        self.linked.append(L.Linked(key, how, way, value, only, frozenset(names), at))
+        return Expr(series.KIND if how == "series" else CF.P.list_of(value.kind) if how == "list" and value else value.kind if value else NUMBER, lambda env: env[0](key))
 
     def not_linked(self, name: str, way: L.Way) -> str:
         if name in way.calculated.problems:
@@ -426,6 +450,8 @@ def say(v: Any) -> str:
 # --------------------------------------------------------------------------- one object type
 def _typed(kind: str, v: Any) -> Any:
     """A stored value as the formula uses it, or None if it is not of the kind its property says."""
+    if isinstance(v, list) and kind == TEXT and not any(isinstance(x, (list, dict)) for x in v):
+        return lists.text(v) or None
     if v in (None, "") or isinstance(v, (list, dict)):
         return None
     if kind == NUMBER:
@@ -464,7 +490,8 @@ class Calculated:
 
     @property
     def properties(self) -> list[dict]:
-        return [{"name": n, "type": _TYPE[e.kind], "calculated": True} for n, e in self.ready.items()]
+        """Those that hold one value. Values over time are for the page of a record, not to filter, sort or add up by."""
+        return [{"name": n, "type": _TYPE[e.kind], "calculated": True} for n, e in self.ready.items() if e.kind != series.KIND]
 
     def behind(self, prop: str) -> set[str]:
         """The stored properties that ``prop`` tells something about."""

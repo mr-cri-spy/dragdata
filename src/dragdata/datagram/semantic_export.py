@@ -29,10 +29,12 @@ from sqlalchemy.engine import Connection
 
 from .. import __version__
 from . import db as T
+from . import places
 from .detailed_links import listed as detailed
 from .shared_properties import listed as shared_properties
 from .interfaces import list_interfaces
 from .link_limits import limits
+from .lists import each, element
 
 DG = Namespace("https://dragdata.mashnu.ai/ontology/datagram#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
@@ -45,7 +47,8 @@ MAX_INSTANCES = 5000
 
 # Profiled column kinds -> XSD datatypes. Anything not listed is a string.
 XSD_FOR_KIND = {"integer": XSD.integer, "decimal": XSD.decimal, "boolean": XSD.boolean,
-                "date": XSD.date, "datetime": XSD.dateTime, "url": XSD.anyURI}
+                "date": XSD.date, "datetime": XSD.dateTime, "url": XSD.anyURI,
+                "place": URIRef("http://www.opengis.net/ont/geosparql#wktLiteral")}
 # DataGram type status -> OKF lifecycle status. Rejected types are not exported at all.
 OKF_STATUS = {"approved": "stable", "auto_approved": "draft", "proposed": "draft"}
 
@@ -111,6 +114,9 @@ def _literal(value, kind: str | None) -> Literal:
     if dtype is None:
         return Literal(value if isinstance(value, str) else json.dumps(value, default=str))
     try:
+        if kind == places.KIND:  # GeoSPARQL puts the longitude first
+            at = places.point(value)
+            return Literal(f"POINT({at[1]} {at[0]})", datatype=dtype) if at else Literal(value)
         if dtype == XSD.integer:
             return Literal(int(value), datatype=XSD.integer)
         if dtype == XSD.decimal:
@@ -159,15 +165,19 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             g.add((piri, RDF.type, OWL.DatatypeProperty))
             g.add((piri, RDFS.label, Literal(p["name"])))
             g.add((piri, RDFS.domain, c))
-            dtype = XSD_FOR_KIND.get(p.get("type", ""), XSD.string)
+            if p.get("description"):
+                g.add((piri, RDFS.comment, Literal(p["description"])))
+            kind = element(p.get("type")) or p.get("type", "")
+            dtype = XSD_FOR_KIND.get(kind, XSD.string)
             g.add((piri, RDFS.range, dtype))
             for col in p.get("sources", []):
                 g.add((piri, DG.sourceColumn, Literal(col)))
             ps = BNode()
             g.add((shape, SH.property, ps))
             g.add((ps, SH.path, piri))
-            g.add((ps, SH.maxCount, Literal(1)))
-            if p.get("type") not in (None, "", "text", "mixed", "empty", "email"):
+            if not element(p.get("type")):
+                g.add((ps, SH.maxCount, Literal(1)))
+            if kind not in (None, "", "text", "mixed", "empty", "email"):
                 g.add((ps, SH.datatype, dtype))
             if p["name"] == t.get("key_property"):
                 g.add((piri, DG.isKey, Literal(True)))
@@ -338,7 +348,8 @@ def _add_instances(conn: Connection, ws: str, g: Graph, ns: Namespace, types: di
         for k, v in props.items():
             if v is None or k not in kinds:
                 continue
-            g.add((s, _prop_iri(ns, t, k), _literal(v, kinds[k])))
+            for one in each(v) if element(kinds[k]) else (v,):
+                g.add((s, _prop_iri(ns, t, k), _literal(one, element(kinds[k]) or kinds[k])))
         for fid in sorted(srcs.get(r["id"], ())):
             f = ns[f"file/{fid}"]
             g.add((s, PROV.wasDerivedFrom, f))

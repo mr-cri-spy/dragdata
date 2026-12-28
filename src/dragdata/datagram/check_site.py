@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # What tds_check.py needs of this package. Nothing else may be imported by it: see test_tds_check.py.
 MODULES = ("../__init__", "__init__", "cashflow", "cashflow_bank", "content", "profiling", "extract/__init__", "extract/tabular",
-           "tds", "tds_check", "tds_files", "tds_paper", "tds_shape")
+           "lists", "places", "tds", "tds_check", "tds_files", "tds_paper", "tds_shape")
 PACKAGES = ("openpyxl", "et_xmlfile")  # to read and write Excel. Both are only Python (MIT)
 
 _COMMON = ("default-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "object-src 'none'")

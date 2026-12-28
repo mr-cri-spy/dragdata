@@ -5,9 +5,10 @@ import { del, draftOf, post, put } from "../api";
 import type { ActionType } from "../components/actions";
 import type { Interface } from "../components/interfaces";
 import { MAX_MANY, RunOnMany, runsOnMany } from "../components/many";
+import { PlaceMap } from "../components/placemap";
 import { PageHead } from "../components/Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi, useToast } from "../components/ui";
-import { folded, num, saveCsv, show, stamp } from "../format";
+import { PLACEHOLDER, folded, num, saveCsv, show, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { Value, formatted, useFormats, type Format } from "../values";
 import { OPS, leftOut, number, type Condition } from "./Measures";
@@ -18,7 +19,7 @@ type Keep = "both" | "here" | "there" | "either";
 export interface Exploration { steps: Step[]; against?: Step[] | null; keep?: Keep | null; columns?: string[] | null; charts?: string[] | null; sort?: string | null; descending?: boolean; page?: number }
 interface Bar { label: unknown; to?: unknown; count: number; other?: number; only: { op: string; value: unknown }[] }
 interface Sums { sum?: unknown; avg?: unknown; min?: unknown; max?: unknown }
-interface Chart extends Sums { property: string; kind: "text" | "number" | "date"; bars: Bar[]; more: number; without: number; warning?: string; other?: Sums & { without: number } }
+interface Chart extends Sums { property: string; kind: "text" | "number" | "date" | "place"; bars: Bar[]; more: number; without: number; warning?: string; other?: Sums & { without: number } }
 interface Found {
   type: { id: string; name: string }; total: number; left_out: Record<string, number>; steps: { type: string; total: number; through?: { name: string; type: string; properties: Found["properties"] } | null }[]; against: { total: number; both: number; here: number; there: number; left_out: Record<string, number> } | null;
   properties: { name: string; type: string | null; formula: boolean }[]; columns: string[]; columns_left_out: number; charts: Chart[];
@@ -56,21 +57,22 @@ function ChartCard({ c, f, total, others, onPick, onDrop }: { c: Chart; f?: Form
   // A range of large amounts is written short, so that both ends fit next to the bar.
   const amountOf = (v: unknown) => formatted(v, f && (Math.abs(Number(v)) >= 1000 && f.style !== "plain" ? { ...f, compact: true, decimals: undefined } : f)) ?? number(v);
   const label = (b: Bar) => (b.to !== undefined ? `${amountOf(b.label)} to ${amountOf(b.to)}` : c.kind === "number" ? amountOf(b.label) : show(b.label));
+  const pick = (b: Bar) => onPick(b.only.map((o) => ({ property: c.property, ...o })));
   return (
     <section className="panel" aria-label={c.property} data-testid="chart">
       <div className="panel-head"><h3>{c.property}</h3><button className="btn sm ghost icon" aria-label={`Remove the chart of ${c.property}`} onClick={onDrop}><X size={13} /></button></div>
       <div className="panel-body stack tight">
         {c.kind === "number" && (two ? <><div className="row"><Swatch /><SumLine s={c} f={f} /></div><div className="row"><Swatch other /><SumLine s={c.other!} f={f} /></div></> : <SumLine s={c} f={f} />)}
         {c.warning && <p className="xs" style={{ color: "var(--warn)" }}>{c.warning}.</p>}
-        <div>{c.bars.map((b) => (
-          <button key={String(b.label)} type="button" className="explore-bar" disabled={b.count === 0} title={`Show only these ${b.count}`} aria-label={`${label(b)}: ${b.count}${two ? `, and ${b.other} of the others` : ""}. Show only these`} onClick={() => onPick(b.only.map((o) => ({ property: c.property, ...o })))}>
+        {c.kind === "place" ? <PlaceMap marks={c.bars.map((b) => ({ at: String(b.label), count: b.count, other: two ? b.other : undefined, pick: () => pick(b) }))} onView={(value) => onPick([{ property: c.property, op: "inside", value }])} /> : <div>{c.bars.map((b) => (
+          <button key={String(b.label)} type="button" className="explore-bar" disabled={b.count === 0} title={`Show only these ${b.count}`} aria-label={`${label(b)}: ${b.count}${two ? `, and ${b.other} of the others` : ""}. Show only these`} onClick={() => pick(b)}>
             <span className="truncate">{label(b)}</span>
             {two ? <span className="explore-two">{track(b.count, total)}{track(b.other ?? 0, others, true)}</span> : track(b.count, total)}
             <span className="n">{two ? <span className="explore-two"><span>{num(b.count)}</span><span>{num(b.other ?? 0)}</span></span> : num(b.count)}</span>
           </button>
-        ))}</div>
+        ))}</div>}
         {(c.more > 0 || c.without > 0 || (two && c.other!.without > 0)) && <p className="xs muted row wrap">
-          {c.more > 0 && <span>{num(c.more)} more {c.kind === "date" ? "years" : "values"}</span>}
+          {c.more > 0 && <span>{c.kind === "place" ? `${num(c.more)} not written as a place` : `${num(c.more)} more ${c.kind === "date" ? "years" : "values"}`}</span>}
           {c.without > 0 && <button type="button" className="btn sm ghost" onClick={() => onPick([{ property: c.property, op: "is_empty" }])}>{c.without === total ? "All" : num(c.without)} without a value</button>}
           {two && c.other!.without > 0 && <span>{num(c.other!.without)} of the others without a value</span>}
         </p>}
@@ -97,7 +99,7 @@ function AddFilter({ properties, about, onAdd }: { properties: Found["properties
       <select className="input" style={{ width: 170 }} aria-label="Property" value={c.property} onChange={(e) => setC({ ...c, property: e.target.value })}><option value="">{about ? `Filter by its ${about}…` : "Filter by…"}</option>{properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>
       {c.property && <>
         <select className="input" style={{ width: 130 }} aria-label="Comparison" value={c.op} onChange={(e) => setC({ ...c, op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-        {!bare && <input className="input" style={{ width: 140 }} aria-label="Value" autoFocus value={c.value} onChange={(e) => setC({ ...c, value: e.target.value })} />}
+        {!bare && <input className="input" style={{ width: PLACEHOLDER[c.op] ? 210 : 140 }} placeholder={PLACEHOLDER[c.op]} aria-label="Value" autoFocus value={c.value} onChange={(e) => setC({ ...c, value: e.target.value })} />}
         <button className="btn sm" disabled={!bare && !c.value.trim()}><Plus size={13} /> Add</button>
       </>}
     </form>

@@ -27,6 +27,7 @@ from . import graphops as G
 from . import interfaces as I
 from . import link_limits
 from . import measures as M
+from . import modelling as MD
 from . import shared_properties as SP
 from .actions import ActionError
 from .auth import ROLES, membership, require_role
@@ -167,6 +168,33 @@ def _update_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
     return {}
 
 
+def _save_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    return MD.add_type(conn, ws, body, by.user)
+
+
+def _delete_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    MD.delete_type(conn, ws, at, by.user)
+    return {}
+
+
+def _save_property(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    return MD.save_property(conn, ws, at, body, by.user)
+
+
+def _delete_property(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    MD.delete_property(conn, ws, at, body.name, by.user)
+    return {}
+
+
+def _save_link(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    return MD.add_link(conn, ws, body, by.user)
+
+
+def _delete_link(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    MD.delete_link(conn, ws, at, by.user)
+    return {}
+
+
 def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
     m = _row(conn, ws, T.mappings, at)
     if m is None:
@@ -285,6 +313,12 @@ OPS = {
     "limit_link": Op(LinkLimitBody, _limit, _limit_now, "ontology.link_limited", "link"),
     "save_detailed_link": Op(DL.DetailedLink, _save_detailed, _detailed_now, "ontology.detailed_link_saved", "link with details"),
     "delete_detailed_link": Op(Named, _delete_detailed, _detailed_now, "ontology.detailed_link_deleted", "link with details"),
+    "save_type": Op(MD.NewType, _save_type, MD.type_now, "ontology.type_added", "object type"),
+    "delete_type": Op(Named, _delete_type, MD.type_now, "ontology.type_deleted", "object type"),
+    "save_property": Op(MD.AnyProperty, _save_property, MD.property_now, "ontology.property_saved", "property"),
+    "delete_property": Op(Named, _delete_property, MD.property_now, "ontology.property_deleted", "property"),
+    "save_link": Op(MD.NewLink, _save_link, MD.link_now, "ontology.link_added", "link"),
+    "delete_link": Op(Named, _delete_link, MD.link_now, "ontology.link_deleted", "link"),
     "update_mapping": Op(MappingPatch, _update_mapping, _mapping_now, "ontology.mapping_updated", "column"),
 }
 
@@ -382,6 +416,9 @@ class StepError(ActionError):
         self.step = step
 
 
+_HELD = {"save_type", "delete_type", "save_property", "delete_property", "save_link", "delete_link"}
+
+
 def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None) -> list[dict]:
     """Every change of the task in its order, as the person who asked may make it. Returns what each one did."""
     user, role = asker(conn, ws, task)
@@ -389,6 +426,8 @@ def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None)
     for s in steps(task):
         op, at, body = s["op"], s["at"], OPS[s["op"]].body.model_validate(s["body"])
         try:
+            if op in _HELD:  # first, so that nobody changes it between this look and the end
+                MD.hold(conn, ws, at)
             if jsonable(OPS[op].now(conn, ws, at, body)) != s["was"]:
                 raise ActionError("This definition has changed since. Reject this and ask for the change again" if s is task["payload"]
                                   else "this definition has changed since", 409)
@@ -473,10 +512,12 @@ def _examples(conn: Connection, ws: str, at: str, formula: dict | None, user: di
 
 # --------------------------------------------------------------------------- in words
 _OP = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "lt": "is less than", "lte": "is at most",
-       "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty"}
+       "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty",
+       "near": "is within", "inside": "is inside"}
 _LABEL = {"object_type_id": "Counts", "aggregate": "Calculation", "group_by": "Split by", "over": "Divided by", "plus": "Plus", "minus": "Minus",
           "times": "Multiplied by",
-          "implementations": "Covers", "used_by": "Used by", "property_name": "Property", "through": "Details on", "style": "Shown as", "compact": "Short, such as 1.2M", "place": "On the page", "colors": "Colours", "from_link": "Starts with", "to_link": "Leads to"}
+          "implementations": "Covers", "used_by": "Used by", "property_name": "Property", "through": "Details on", "style": "Shown as", "compact": "Short, such as 1.2M", "place": "On the page", "colors": "Colours", "from_link": "Starts with", "to_link": "Leads to",
+          "source_type_id": "From", "target_type_id": "To", "column": "Filled in by the column", "key": "Identified by", "title": "Called by", "type": "Kind"}
 
 
 def _say(v: Any, names: dict[str, str]) -> str:
@@ -507,7 +548,7 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
     types, links = G._type_map(conn, ws), G._link_type_map(conn, ws)
     names = {k: x["name"] for k, x in (types | links).items()} | {i["id"]: i["name"] for i in I.list_interfaces(conn, ws)}
     names |= {r.id: r.name for r in conn.execute(sa.select(T.saved_queries.c.id, T.saved_queries.c.name).where(T.saved_queries.c.workspace_id == ws))}
-    of = f" of {names[at]}" if at in types and op != "update_type" else ""
+    of = f" of {names[at]}" if at in types and op not in ("update_type", "delete_type") else ""
     what = OPS[op].what.format(kind=getattr(body, "kind", None) or (was or {}).get("kind", "metric"))
     if op == "rename_property":
         return f"Rename {body.property} to {body.to.strip()}{of}", [["Property", body.property, body.to.strip()]]
@@ -516,7 +557,7 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
         else FM.said(FM.stored(body)) if op == "format_property" else _said(body))
     if op == "format_property":
         also, was = (was or {}).get("also", []), FM.said({k: v for k, v in (was or {}).items() if k != "also"})
-    called = names.get(at, "") if op in ("update_type", "limit_link") else body.property if op == "format_property" else (
+    called = names.get(at, "") if op in ("update_type", "limit_link") else MD.called(body.name) if op == "save_type" else body.property if op == "format_property" else (
         (_row(conn, ws, T.mappings, at) or {}).get("source_column", "") if op == "update_mapping" else then.get("title") or (was or {}).get("title") or body.name)
     verb = "Delete" if op.startswith("delete_") else "Add" if was is None and op.startswith("save_") else "Change"
     ends = [types[links[at][k]]["name"] for k in ("source_type_id", "target_type_id")] if op == "limit_link" and at in links else ["", ""]

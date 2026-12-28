@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from .lists import element
 
 CLOSED = "You see part of this workspace, and this page is not available for that. Ask a workspace owner"
 MAX_VALUES = 200
@@ -100,6 +101,8 @@ def check(conn: Connection, ws: str, sees: list[dict]) -> None:
             raise ValueError(f"Choose the property of {kind.name} that has these values")
         if s["property"] is not None and s["property"] not in {p["name"] for p in kind.properties}:
             raise ValueError(f"{kind.name} has no property {s['property']}")
+        if s["property"] is not None and any(p["name"] == s["property"] and element(p.get("type")) for p in kind.properties):
+            raise ValueError(f"{s['property']} of {kind.name} holds a list, so it cannot decide what somebody sees")
         if s["property"] is not None and not s["values"]:
             raise ValueError(f"Choose at least one value of {s['property']}")
     if len({s["object_type_id"] for s in sees}) < len(sees):

@@ -244,8 +244,9 @@ def current_names(properties: list[dict]) -> dict[str, str]:
 
 def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -> None:
     """Set the lowest role that sees ``prop``. Raises ``ValueError`` where hiding it would not work."""
+    # Held, so that a file that is being loaded is there before this or sees it.
     t = conn.execute(sa.select(T.object_types).where(T.object_types.c.workspace_id == ws,
-                                                     T.object_types.c.id == type_id)).mappings().first()
+                                                     T.object_types.c.id == type_id).with_for_update()).mappings().first()
     if t is None or prop not in {p["name"] for p in t["properties"]}:
         raise LookupError("Property not found")
     if visible_to != "viewer" and prop in (t["key_property"], t["title_property"], "name"):
@@ -253,6 +254,8 @@ def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -
     v = T.property_visibility
     # History keeps the names it had before, so the limit covers those too.
     names = [prop, *(k for k, now in current_names(t["properties"]).items() if now == prop)]
+    if visible_to != "viewer":
+        labels.not_shown_by_a_link(conn, ws, type_id, set(names))
     conn.execute(v.delete().where(v.c.object_type_id == type_id, v.c.property.in_(names)))
     if visible_to == "viewer":
         return
@@ -315,6 +318,8 @@ CLEARED = {
     ("DELETE", _WS + "/functions/{name}"),
     ("PUT", _WS + "/ontology/interfaces"),
     ("PUT", _WS + "/ontology/links/{lid}/limit"),
+    *(("PUT", _WS + "/ontology" + p) for p in ("/types", "/types/{tid}/properties", "/links")),
+    *(("DELETE", _WS + "/ontology" + p) for p in ("/types/{tid}", "/types/{tid}/properties/{name}", "/links/{lid}")),
     ("PUT", _WS + "/ontology/types/{tid}/format"),
     ("PUT", _WS + "/ontology/detailed-links"),
     ("DELETE", _WS + "/ontology/detailed-links/{name}"),

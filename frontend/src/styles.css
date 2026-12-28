@@ -595,6 +595,8 @@ ol.path-steps > li::before { content: ""; position: absolute; left: -20px; top: 
 .trend-area svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .trend-line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line-strong); pointer-events: none; }
 .trend-dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+.series { min-width: min(320px, 100%); }
+.series .trend-area { height: 84px; cursor: crosshair; }
 .trend summary { cursor: pointer; color: var(--text-2, inherit); }
 
 /* ------------------------------------------------------------------ dashboards */
@@ -643,3 +645,13 @@ fieldset.choices legend { padding: 0 0 6px; }
 .explore-sums dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .explore-head { display: inline-flex; align-items: center; white-space: nowrap; }
 table.data th.num { text-align: right; }
+
+/* Places on a map */
+.placemap { display: flex; flex-direction: column; gap: var(--s2); }
+.placemap > svg { width: 100%; display: block; border: 1px solid var(--line); border-radius: 6px; background: color-mix(in srgb, var(--accent) 7%, var(--surface)); cursor: grab; touch-action: none; user-select: none; }
+.placemap .land { fill: color-mix(in srgb, var(--text) 9%, var(--surface)); stroke: var(--line-strong); stroke-width: 1; }
+.placemap circle { fill: var(--accent); fill-opacity: 0.55; stroke: var(--accent); stroke-width: 1.5; cursor: pointer; }
+.placemap circle.other { fill: none; stroke: var(--line-strong); cursor: default; }
+.placemap circle:focus-visible { outline: none; stroke: var(--text); stroke-width: 3; }
+.placemap .scale { fill: var(--text); font-size: 11px; pointer-events: none; }
+.placemap .scale path { fill: none; stroke: var(--text); }

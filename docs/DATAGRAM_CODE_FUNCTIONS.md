@@ -139,7 +139,8 @@ def late(customer: Customer, day: date | None) -> list[Invoice]:
   link to each. That is every record that it reached, also one that did not count in the end.
 - **It reads as the person who asks.** If a property is hidden from them, the function stops and says so, instead of giving an
   answer without it. A member who is shown [only some records](DATAGRAM_ROW_LIMITS.md) cannot ask.
-- `-> list[Invoice]` gives records of one type, and `-> Invoice | None` one or none. Only a question and a dashboard can use such an answer.
+- `-> list[Invoice]` gives records of one type, and `-> Invoice | None` one or none. A question and a dashboard can use such
+  an answer, and a [metric or rule](DATAGRAM_METRICS_AND_RULES.md) can use a list.
 - Asking changes nothing. A function with `-> changes` cannot be asked: its action shows what it would do.
 - Agents use the tool `datagram_function`, and read as a viewer. Other programs send
   `POST /api/dg/workspaces/{id}/functions/late/ask` with `{"inputs": {"customer": "<object id>", "day": "2026-06-01"}}`.

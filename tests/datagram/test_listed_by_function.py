@@ -163,3 +163,35 @@ def test_a_function_that_only_counts_the_records_is_told_as_a_use(w):
     _rule(w, function="busy", inputs={"least": 1})
     used = {(u["kind"], u["title"]): u["reads"] for u in w.get(f"ontology/types/{w.types['Booking']['id']}/usage")["used_by"]}
     assert [(r["property"], r["how"]) for r in used["rule", "Who owes most"]] == [(None, "a function in code reads these objects")]
+
+
+def test_a_request_names_what_decided_its_match(w, monkeypatch):
+    """Someone changes the invoice between finding it and noting what was read for that. ``paid`` is read of I4 alone."""
+    _code(w, "def open_ones(names: text) -> list[Invoice]:\n    p = names.split()\n"
+             "    return [i for i in find(Invoice) if i[p[0]] > i[p[1] if i.state == \"held\" else p[0]]]\n")
+    _rule(w, about="Invoice", function="open_ones", inputs={"names": "amount paid"})
+    w.call("PUT", "action-types", {"name": "mark", "title": "Mark", "object_type_id": w.types["Invoice"]["id"], "requires_approval": True, "parameters": [], "checks": [],
+                                   "edits": [{"op": "set_property", "property": "flag", "value": "yes"}]})
+    w.call("POST", "automations", {"rule": "big_few", "action": "mark", "parameters": {}})
+    matching = AU._matching
+
+    def and_then_an_edit(*args):
+        out = matching(*args)
+        _edit(w, "I4", "state", "open")
+        return out
+    monkeypatch.setattr(AU, "_matching", and_then_an_edit)
+    assert AU.check_one(w.dg.rt.engine)
+    [task] = [t for t in w.get("reviews")["items"] if t["kind"] == "action_run"]
+    assert [w.types["Invoice"]["id"], "paid"] in task["payload"]["reads"]
+
+
+def test_an_input_that_is_filled_in_by_name_keeps_its_name(w):
+    _code(w, FEW)
+    _code(w, FEW.replace("share", "part"), replaces=1)  # nobody asks for it yet
+    _code(w, FEW, replaces=2)
+    _rule(w)
+    said = _code(w, FEW.replace("share", "part"), 409, replaces=3)["detail"]
+    assert "Who owes most fills in the inputs of few by their names, and share would be gone" in said
+    assert "state is left out there and would need a value" in _code(w, FEW.replace("text | None", "text"), 409, replaces=3)["detail"]
+    _code(w, FEW.replace("state", "place"), replaces=3)  # one that nobody fills in
+    assert _ids(_now(w)) == ["C1"]

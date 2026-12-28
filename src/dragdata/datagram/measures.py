@@ -27,6 +27,7 @@ from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
+from . import lists, places
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _rounded, _Strict, compare
 from .past import Past, State, TooMuchHistory, end_of
 from .pipeline import _record_ontology_change
@@ -53,7 +54,7 @@ class Condition(_Strict):
     query: str | None = Field(default=None, min_length=1, max_length=40)  # the id of a saved query that lists objects by their ``_id``
     function: str | None = Field(default=None, min_length=1, max_length=80)  # a function in code that gives a list of records
     inputs: dict[str, Scalar] = Field(default_factory=dict, max_length=10)  # values for either, for a query instead of its own first ones
-    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty"]
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty", "near", "inside"]
     value: Scalar | list[Scalar] | None = None
     days_from_today: int | None = Field(default=None, ge=-36500, le=36500)
 
@@ -75,6 +76,9 @@ class Condition(_Strict):
             raise ValueError(f"{self.op} needs either value or days_from_today")
         if (self.op in ("in", "not_in")) != isinstance(self.value, list):
             raise ValueError("in and not_in take a list, other comparisons take one value")
+        if self.op in ("near", "inside") and (self.link_type_id or self.days_from_today is not None):
+            raise ValueError("only a property can be a place")
+        places.check(self.op, self.value)
         return self
 
     @model_serializer(mode="wrap")
@@ -327,7 +331,7 @@ def _aggregate(kind: str, values: list) -> int | float | str | None:
     if kind == "count":
         return len(values)
     if kind == "count_distinct":
-        return len({str(v).strip().casefold() for v in values})
+        return len({str(v).strip().casefold() for v in lists.flat(values)})
     if not values:
         return None
     if kind == "sum":
@@ -450,7 +454,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     t = _check_references(conn, ws, d, view or EVERYTHING)
     left_out: Counter = Counter()
     groups: dict[str | None, list] = defaultdict(list)
-    values, currencies, nodes = [], set(), []
+    values, currencies, nodes, several = [], set(), [], False
     currency = next((p["name"] for p in t.properties
                      if CURRENCY.fullmatch(p["name"])), None)
     for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen, of=of):
@@ -472,8 +476,10 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
         if currency and props.get(currency):
             currencies.add(str(props[currency]).strip().upper())
         if d.group_by:
-            g = props.get(d.group_by)
-            groups[None if g in (None, "") else str(g)].append(v)
+            mine = {None if g in (None, "") else str(g) for g in lists.each(props.get(d.group_by))}
+            several = several or len(mine) > 1
+            for g in mine:
+                groups[g].append(v)
         if len(nodes) < sample:
             nodes.append({**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None})
     out: dict = {"value": _aggregate(d.aggregate, values), "objects_used": len(values), "left_out": dict(left_out),
@@ -484,6 +490,8 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     if len(currencies) > 1 and d.aggregate in OF_AMOUNTS and d.group_by != currency:
         out["warning"] = out["_warning"] = f"This mixes amounts in {_money(out)}" + (
             f". Group by {currency}, or filter to one" if out["_named"] else "")
+    if several and not out["warning"]:
+        out["warning"] = out["_warning"] = "Some objects are in more than one group, so the groups together are more than the whole"
     if d.group_by:
         _show_groups(out, [{"group": g, "value": _aggregate(d.aggregate, v), "objects": len(v)} for g, v in groups.items()])
     if sample:
@@ -860,5 +868,6 @@ def _order(v: Any) -> tuple:
     """Numbers before texts. Empty for an object without a value."""
     if v in (None, ""):
         return ()
+    v = lists.text(v)
     n = _number(v)
     return (0, n, "") if n is not None else (1, 0, str(v).casefold())

@@ -23,6 +23,7 @@ from . import formats
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
+from . import lists, places
 from . import measures as M
 from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _Strict
 from .measures import _known, _order
@@ -220,6 +221,7 @@ def export(conn: Connection, ws: str, x: Exploration, view: View) -> tuple[str, 
 
 def _cell(v: Any) -> Any:
     """A text that a spreadsheet would run as a formula is kept a text."""
+    v = lists.text(v)
     return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
 
 
@@ -247,6 +249,8 @@ def _has(v: Any) -> bool:
 
 def _kind(values: list[Any], typed: str | None = None) -> str:
     """``typed`` is the type of the property. An amount can be stored as text, "81066.00", so that no digit is lost."""
+    if typed == places.KIND and any(map(places.point, values)) or places.all_places(values):
+        return "place"
     if any(isinstance(v, str) and not _exact(v) for v in values):
         typed = None
     plain = (int, float, Decimal, str) if typed in NUMERIC else (int, float, Decimal)
@@ -276,9 +280,9 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
     out = []
     found = [*{o.id: (o, v) for o, v in [*here, *(there or [])]}.values()]
     for p in seen:
-        values = [v[p["name"]] for _, v in found if _has(v.get(p["name"]))]
+        values = [*lists.flat(v[p["name"]] for _, v in found if _has(v.get(p["name"])))]
         different = len({str(v).casefold() for v in values})
-        kind = _kind(values, p.get("type"))
+        kind = "text" if lists.element(p.get("type")) else _kind(values, p.get("type"))
         if p["name"] in own or different < 2 or (kind == "text" and different > max(MAX_BARS, len(values) // 2)):
             continue
         if kind == "text" and (different == len(values) or any(str(v).startswith(("{", "[")) for v in values)):
@@ -296,22 +300,28 @@ def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict
 
 
 def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None, typed: str | None = None) -> dict | None:
-    """With ``there``, the same bars are counted for both sets."""
-    ours, theirs = ([v[name] for _, v in found if _has(v.get(name))] for found in (here, there or []))
+    """With ``there``, the same bars are counted for both sets. An object with a list is in the bar of each of its values."""
+    ours, theirs = ([x for _, v in found if _has(v.get(name)) for x in _once(v[name])] for found in (here, there or []))
+    without, others = (sum(not _has(v.get(name)) for _, v in found) for found in (here, there or []))
     values = [*ours, *theirs]
     if not values:
         return None
-    kind = _kind(values, typed)
+    kind = "text" if lists.element(typed) else _kind(values, typed)
     with localcontext(WIDE):
-        bars, more = {"number": _numbers, "date": _dates, "text": _texts}[kind](values)
+        bars, more = {"number": _numbers, "date": _dates, "place": lambda v: (places.marks(v), sum(not places.point(x) for x in v)), "text": _texts}[kind](values)
         if there is not None:
             bars = [{**b, "count": n, "other": m} for b, n, m in zip(bars, _count(kind, bars, ours), _count(kind, bars, theirs), strict=True)]
-        out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": len(here) - len(ours)}
+        out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": without}
         if kind == "number":
             out |= _sums(ours)
         if there is not None:
-            out["other"] = {"without": len(there) - len(theirs), **(_sums(theirs) if kind == "number" else {})}
+            out["other"] = {"without": others, **(_sums(theirs) if kind == "number" else {})}
     return out
+
+
+def _once(v: Any) -> list:
+    """The values of one object, each bar once: a list can hold "1" and "1.0", which a filter takes as equal."""
+    return [*{_key(x): x for x in reversed(v)}.values()][::-1] if isinstance(v, list) else [v]
 
 
 def _sums(values: list[Any]) -> dict:
@@ -332,6 +342,8 @@ def _count(kind: str, bars: list[dict], values: list[Any]) -> list[int]:
         size = len(bars[0]["label"])
         of = Counter(v[:size] for v in values)
         return [of[b["label"]] for b in bars]
+    if kind == "place":
+        return [sum(M.compare(v, o["op"], o["value"]) for v in values for o in b["only"]) for b in bars]
     same = Counter(_key(v) for v in values)
     return [same[_key(b["label"])] for b in bars]
 

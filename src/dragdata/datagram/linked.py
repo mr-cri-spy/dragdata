@@ -19,6 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import series
 
 if TYPE_CHECKING:
     from .formulas import Calculated, Expr
@@ -32,6 +33,9 @@ FUNCTIONS = {
     "smallest": ("smallest(Linked, value, condition)", "The smallest number or earliest date among linked records"),
     "list": ("list(Linked, value, condition)", "A value of each linked record as a list, for a function in code. The condition can be left out"),
     "largest": ("largest(Linked, value, condition)", "The biggest number or latest date among linked records"),
+    "latest": ("latest(Linked, date, value, condition)", "The value of the linked record with the latest date or time, such as the last reading"),
+    "earliest": ("earliest(Linked, date, value, condition)", "The same for the earliest date or time"),
+    "series": ("series(Linked, date, value, condition)", "The numbers of linked records over time, as a line on the page of the record"),
 }
 PLAIN = re.compile(r"[A-Za-z_]\w*")
 
@@ -60,6 +64,7 @@ class Linked:
     value: Expr | None
     only: Expr | None
     names: frozenset[str]  # the properties and formulas of the linked type that it reads
+    at: Expr | str | None = None  # when, for a value over time: a stored property, which can hold a time of day, or a date worked out
 
     @property
     def none(self) -> Decimal | tuple | None:
@@ -166,6 +171,9 @@ def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], tod
                 if counts is False:
                     continue
                 value = None if counts is None else Decimal(1) if s.value is None else _run(s.value, get, today)
+                if s.at is not None:  # one that may not count at all has no place in time, so it is told or makes the end unknown
+                    at = (props or {}).get(s.at) if isinstance(s.at, str) else _run(s.at, get, today)
+                    value = (None if counts is None else series.moment(at), value)
                 if s.how == "list" and counts:  # a blank in a list is seen by the function that gets it
                     value = (value,)
                 for owner in owners[oid]:
@@ -194,6 +202,8 @@ def _run(e: Expr, get: Callable[[str], Any], today: date) -> Any:
 
 def _together(how: str, values: list) -> Any:
     from .formulas import sized  # it builds on this module
+    if how in series.TIMED:
+        return series.line(values) if how == "series" else series.at_end(how, values)
     if any(v is None for v in values):
         return None
     if how == "list":

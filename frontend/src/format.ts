@@ -1,3 +1,6 @@
+/** How the two comparisons for places want their value. */
+export const PLACEHOLDER: Record<string, string> = { near: "5 km of 19.076, 72.8777", inside: "18.9, 72.7 to 19.3, 73.1" };
+
 export function bytes(n: number | null | undefined): string {
   if (n == null) return "–";
   if (n < 1024) return `${n} B`;
@@ -48,6 +51,11 @@ export function stamp(ts: string | null | undefined): string {
 
 export function show(v: unknown): string {
   if (v === null || v === undefined || v === "") return "–";
+  if (Array.isArray(v) && v.every((x) => typeof x !== "object")) {
+    // As the server writes a list as one text: a value with such a sign itself, as in "Pune, India", is not two values.
+    const signs = v.length > 1 ? /[\n;]/ : /[\n;|,]|^\s*\[/;
+    return v.some((x) => signs.test(String(x))) || /^\s*\[/.test(String(v[0])) ? JSON.stringify(v) : v.join("; ") || "–";
+  }
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 }

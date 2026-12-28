@@ -146,12 +146,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     @contextmanager
     def one_moment() -> Iterator[sa.Connection]:
-        """For several questions about the same moment, whatever others change meanwhile."""
-        how = {"isolation_level": "REPEATABLE READ"} if rt.engine.dialect.name == "postgresql" else {}
         try:
-            with rt.engine.connect().execution_options(**how) as conn:
-                if not how:
-                    conn.exec_driver_sql("BEGIN")  # else each SELECT is a transaction of its own on SQLite
+            with T.one_moment(rt.engine) as conn:
                 yield conn
         except AX.ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
