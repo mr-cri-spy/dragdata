@@ -25,6 +25,7 @@ from .areas import KIND as AREA
 from .areas import shape
 from .auth import membership
 from .attached import KIND as FILE
+from .attached import MANY
 from .discovery import ColumnMapping, TablePlan, _title_column, plan_table, property_name
 from .extract import Table
 from .interfaces import _one_at_a_time
@@ -38,12 +39,12 @@ from .visibility import View
 
 ORIGIN = "by hand"
 COLUMN = "column:"  # how a link says which column of a file fills it in
-NO_NAME = {FILE: "a file", AREA: "an area"}  # what neither identifies a record nor names it
+NO_NAME = {FILE: "a file", MANY: "files", AREA: "an area"}  # what neither identifies a record nor names it
 MAX_PROPERTIES = 200  # that a person can add to one type
 _NAME = r"^[A-Za-z][A-Za-z0-9_]{0,79}$"
 
 
-Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "place", "area", "file", "list of text", "list of decimal", "list of date"]
+Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "place", "area", "file", "list of text", "list of decimal", "list of date", "list of place", "list of file"]
 
 
 class NewProperty(_Strict):

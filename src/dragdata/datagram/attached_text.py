@@ -149,11 +149,11 @@ def find(conn: Connection, ws: str, q: str, view: View, role: str, user_id: str,
         for a in conn.execute(sa.select(A.value, A.property, A.original_object_id, o.id, o.title, o.object_type_id, o.properties)
                               .join(T.objects, o.id == A.object_id)
                               .where(A.workspace_id == ws, A.active, o.status == "active", A.original_object_id.in_({f["object_id"] for f in part.values()}))):
-            aid = attached.number(a.value)
-            f = part.get(aid or "")
-            if f and (f["object_id"], f["property"]) == (a.original_object_id, a.property) and not view.hides(a.object_type_id, a.property) \
-                    and attached.number((a.properties or {}).get(a.property)) == aid:
-                holder[f["id"]] = {"object_id": a.id, "title": a.title, "property": a.property, "filename": f["filename"]}
+            for aid in attached.numbers(a.value):
+                f = part.get(aid)
+                if f and (f["object_id"], f["property"]) == (a.original_object_id, a.property) and not view.hides(a.object_type_id, a.property) \
+                        and aid in attached.numbers((a.properties or {}).get(a.property)):
+                    holder[f["id"]] = {"object_id": a.id, "title": a.title, "property": a.property, "filename": f["filename"]}
     if not holder:
         return []
     found = conn.execute(sa.select(P.attached_id, P.place, P.location, P.text).where(says, P.attached_id.in_(holder))

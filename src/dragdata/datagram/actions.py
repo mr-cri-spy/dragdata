@@ -89,8 +89,13 @@ def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, act
     """Assert a value by hand. Other values stay as inactive history."""
     obj = _object(conn, ws, oid)
     kind = _check_property(conn, obj.object_type_id, prop)
-    if kind == attached.KIND and not attaching and (why := attached.problem(conn, oid, prop, value)):
+    if attached.holds(kind) and not attaching and (why := attached.problem(conn, oid, prop, value)):
         raise ActionError(why, 409 if isinstance(value, attached.Held) else 422)
+    if kind == attached.MANY and (attaching or isinstance(value, attached.Held)):  # one more, beside those that are there
+        try:
+            value = attached.among(value, (obj.properties or {}).get(prop))
+        except attached.AttachError as exc:
+            raise ActionError(str(exc), exc.status) from exc
     if isinstance(value, list) and not lists.element(kind):  # its kind can have been changed since an action was saved
         raise ActionError(f"{prop} holds one value, and got a list", 409)
     value = lists.as_kept(value, kind)
@@ -732,8 +737,8 @@ def _suits(e: _Sets, inputs: Mapping[str, Parameter | Lookup], kind: str | None,
     x = inputs.get(e.source or "")
     if isinstance(x, Parameter) and x.several and not lists.element(kind):
         raise ActionError(f"{x.label or x.name} takes several values, and {e.property} of {name} holds one. Choose a list as its kind under Ontology first")
-    if (isinstance(x, Parameter) and x.type == "file") != (kind == attached.KIND):
-        raise ActionError(f"{e.property} of {name} holds a file, so an input for a file has to fill it in" if kind == attached.KIND else
+    if (isinstance(x, Parameter) and x.type == "file") != attached.holds(kind):
+        raise ActionError(f"{e.property} of {name} holds a file, so an input for a file has to fill it in" if attached.holds(kind) else
                           f"{e.property} of {name} does not hold a file. Choose that kind for it under Ontology first")
 
 

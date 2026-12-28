@@ -8,7 +8,7 @@ import { KINDS as ONE } from "./interfaces";
 import { FieldsEditor, GROUPS, fieldsOf, isGroups, lacks } from "./groups";
 import { Field, Modal, useAction } from "./ui";
 
-const KINDS: [string, string][] = [...ONE, ["place", "Place on a map"], ["area", "Area or line on a map"], ["file", "Attached file"], ["list of text", "List of texts"], ["list of decimal", "List of numbers"], ["list of date", "List of dates"], [GROUPS, "List of groups of fields"]];
+const KINDS: [string, string][] = [...ONE, ["place", "Place on a map"], ["area", "Area or line on a map"], ["file", "Attached file"], ["list of file", "Several attached files"], ["list of text", "List of texts"], ["list of decimal", "List of numbers"], ["list of date", "List of dates"], ["list of place", "List of places on a map"], [GROUPS, "List of groups of fields"]];
 const inMenu = (kind: string) => (isGroups(kind) ? GROUPS : kind);
 const NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 /** "What we paid" becomes whatWePaid, as DataGram names the columns of a file. */

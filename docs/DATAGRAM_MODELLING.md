@@ -96,6 +96,8 @@ the same text. What is no place stays as it was written, and the file's page say
 - **Two columns.** With a latitude and a longitude in columns of their own, the [formula](DATAGRAM_FORMULAS.md) `concat(lat, ", ", lon)`
   gives a place that works the same way. `distance(site, "19.076, 72.8777")` gives kilometres.
 - **OWL export.** A GeoSPARQL point.
+- **Several places.** The kind **List of places on a map** holds the stops of a route or the branches of a shop, with `;` or a new line between
+  them. A condition is true when it is for one of them, and the map counts the record at each.
 
 The map is an outline of the coasts that comes with DataGram ([Natural Earth](https://www.naturalearthdata.com/), public
 domain), so no map service learns what you look at. It has no streets, names or borders.
@@ -131,6 +133,8 @@ record, the pencil next to the property attaches a file, takes it off, and lists
   and leads to the record. Only the file that the record holds now is found, and only by someone who may download it. All
   words must be in one passage, such as a paragraph. The first million characters are read. A scan or a photo has no words
   to find, and the pencil next to the property says so.
+- **Several files.** The kind **Several attached files** holds up to 50, such as the photos of a visit. A new one goes beside those that are
+  there, also from an action, and each can be taken off by itself. All below is true for each of them.
 - The property holds the name of the file and a number: `contract.pdf [at_5f0c…]`. Filters, search, exports and
   functions see that text. The number opens nothing by itself. A file is handed out only through the record that
   it was attached to, or one that this record was merged into, to someone who sees the record and the property.
@@ -209,9 +213,9 @@ Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attac
 - A person can add 200 properties to one type.
 - Properties that belong together are not a value of their own: a function takes the street and the city, not the address. For several
   addresses, use a list of groups. A field of such a group holds one value, and no place, file or list.
-- An area or a line has up to 1,000 corners, and up to 200 in a condition. A property holds one. Nothing is drawn by hand on the map, DataGram does
+- An area or a line has up to 1,000 corners, and up to 200 in a condition. A property holds one, which can have several parts. Nothing is drawn by hand on the map, DataGram does
   not check that a border does not cross itself, and "is within" is exact enough for some hundred kilometres. An area never identifies or names a record.
-- An attached file has up to 10 MB, is not checked for viruses, and only a picture is shown in place: no PDF, video or sound. A property holds one. A file is not deleted with its record, as a deletion can be undone.
+- An attached file has up to 10 MB, is not checked for viruses, and only a picture is shown in place: no PDF, video or sound. A file is not deleted with its record, as a deletion can be undone.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.
 - The code is in `modelling.py`, `lists.py`, `places.py`, `areas.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_groups_of_fields.py`, `test_places.py`, `test_areas.py` and `test_together.py`.

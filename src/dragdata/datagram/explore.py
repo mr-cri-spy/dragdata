@@ -249,7 +249,7 @@ def _has(v: Any) -> bool:
 
 def _kind(values: list[Any], typed: str | None = None) -> str:
     """``typed`` is the type of the property. An amount can be stored as text, "81066.00", so that no digit is lost."""
-    if typed == places.KIND and any(map(places.point, values)) or places.all_places(values):
+    if (lists.element(typed) or typed) == places.KIND and any(map(places.point, values)) or places.all_places(values):
         return "place"
     if typed == areas.KIND and any(map(areas.shape, values)):
         return "area"
@@ -259,6 +259,12 @@ def _kind(values: list[Any], typed: str | None = None) -> str:
     if values and all(isinstance(v, plain) and _number(v) is not None for v in values):  # else a filter takes them as text
         return "number"
     return "date" if values and all(isinstance(v, str) and _is_day(v) for v in values) else "text"
+
+
+def _kind_of(values: list[Any], typed: str | None) -> str:
+    """The same for the values of all lists together. They are words, or places on a map."""
+    one = lists.element(typed)
+    return _kind(values, typed) if one in (None, places.KIND) else "text"
 
 
 def _exact(v: str) -> bool:
@@ -284,7 +290,7 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
     for p in seen:
         values = [*lists.flat(v[p["name"]] for _, v in found if _has(v.get(p["name"])))]
         different = len({str(v).casefold() for v in values})
-        kind = "text" if lists.element(p.get("type")) else _kind(values, p.get("type"))
+        kind = _kind_of(values, p.get("type"))
         if lists.fields(p.get("type")) or p["name"] in own or different < 2 or (kind == "text" and different > max(MAX_BARS, len(values) // 2)):
             continue
         if kind == "text" and (different == len(values) or any(str(v).startswith(("{", "[")) for v in values)):
@@ -310,7 +316,7 @@ def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]
     values = [*ours, *theirs]
     if not values:
         return None
-    kind = "text" if lists.element(typed) else _kind(values, typed)
+    kind = _kind_of(values, typed)
     with localcontext(WIDE):
         bars, more = {"number": _numbers, "date": _dates, "place": lambda v: (places.marks(v), sum(not places.point(x) for x in v)), "area": areas.marks, "text": _texts}[kind](values)
         if there is not None:

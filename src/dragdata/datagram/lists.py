@@ -87,7 +87,7 @@ def read(v: Any, kind: str, chosen: bool = False) -> list | None:
     are values already: "None" is then a word, not how a file says that there is nothing, and a number keeps all its digits."""
     one, held = element(kind) or "text", fields(kind)
     if isinstance(v, str):
-        v = _split(v, held)
+        v = [v] if one == "file" or one == places.KIND and places.point(v) else _split(v, held or one == places.KIND)
     found: dict[str, Any] = {}
     for x in each(v):
         x = _group(x, held, chosen) if held else _one(x, one, chosen)
@@ -149,7 +149,8 @@ def _exact(given: Any, kept: float) -> Any:
 
 
 def _split(s: str, groups: Any = None) -> list:
-    """With ``groups``, a comma or | is between the fields of one, and only a new line or ; between two of them."""
+    """With ``groups``, a comma or | is between the fields of one, and only a new line or ; between two of them. So it is with
+    places, where a comma is between two numbers."""
     if groups and s.lstrip().startswith("{"):
         try:
             return [json.loads(s)]

@@ -157,7 +157,7 @@ def _update_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
         raise ActionError("Unknown property")
     if "title_property" in values and View.load(conn, ws).hides(at, values["title_property"]):
         raise ActionError("Some people cannot see that property, so it cannot be the title")
-    if any(p["name"] == values.get("title_property") and p.get("type") in (attached.KIND, areas.KIND) for p in t["properties"]):
+    if any(p["name"] == values.get("title_property") and (attached.holds(p.get("type")) or p.get("type") == areas.KIND) for p in t["properties"]):
         raise ActionError(f"{values['title_property']} holds a file or an area, and a record is not called by one")
     if values:
         if values.get("name", t["name"]) != t["name"]:

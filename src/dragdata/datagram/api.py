@@ -188,8 +188,8 @@ class UploadInit(BaseModel):
 
 class PropertyEdit(BaseModel):
     property: str = Field(min_length=1, max_length=120)
-    # or the groups of a list of them, such as the contacts of a customer
-    value: str | float | int | bool | None | Annotated[list[dict[str, str | float | int | bool | None]], Field(max_length=500)]
+    # or the values of a list, or its groups, such as the contacts of a customer
+    value: str | float | int | bool | None | Annotated[list[dict[str, str | float | int | bool | None]], Field(max_length=500)] | Annotated[list[str], Field(max_length=500)]
     note: str = Field(default="", max_length=500)
 
 
@@ -1582,7 +1582,7 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(404, "Object not found")
         # A limited member sees what the record says now, and none of its history.
         return view, rows, [a for a in attached.of(conn, ws, oid) if not view.hides(o.object_type_id, a["property"]) and (
-            not rows.limited or attached.number((o.properties or {}).get(a["property"])) == a["id"])]
+            not rows.limited or a["id"] in attached.numbers((o.properties or {}).get(a["property"])))]
 
     def _one_attached(found: list[dict], aid: str) -> dict:
         a = next((a for a in found if a["id"] == aid), None)
@@ -1681,7 +1681,7 @@ def build_router(rt: Runtime) -> APIRouter:
             if view.hides(o.object_type_id, property):
                 raise HTTPException(403, HIDDEN)
             t = conn.execute(sa.select(T.object_types.c.properties).where(T.object_types.c.id == o.object_type_id)).scalar() or []
-            if not any(p["name"] == property and p.get("type") == attached.KIND for p in t):
+            if not any(p["name"] == property and attached.holds(p.get("type")) for p in t):
                 raise HTTPException(422, f"{property} does not hold a file. Choose that kind for it under Ontology first")
             try:
                 attached.room(conn, ws, size, settings.workspace_quota_bytes)

@@ -15,6 +15,10 @@ export function fileOf(v: unknown): { name: string; id: string } | null {
   return m && { name: m[1], id: m[2] };
 }
 
+/** Whether a property of this kind holds files, one or several. */
+export const holdsFiles = (kind?: string | null) => kind === "file" || kind === "list of file";
+export const filesOf = (v: unknown) => (Array.isArray(v) ? v : [v]).map(fileOf).filter((f) => f !== null);
+
 const open = (ws: string, oid: string, id: string) => get<{ url: string }>(`/workspaces/${ws}/objects/${oid}/attachments/${id}`).then((r) => { window.location.assign(r.url); return true; });
 
 export function AttachedFile({ ws, oid, name, id }: { ws: string; oid: string; name: string; id: string }) {
@@ -51,25 +55,29 @@ export function UploadFile({ ws, value, set, hold }: { ws: string; value: unknow
     <span className="small muted" aria-live="polite">{busy ? "Uploading…" : now ? `${now.name} is ready` : "It is kept as it is"}</span></>;
 }
 
-/** Attach another file, take the one there off, and open or delete the ones it had. */
-export function EditFile({ ws, oid, property, value, onDone, onClose }: { ws: string; oid: string; property: string; value: unknown; onDone: () => void; onClose: () => void }) {
+/** Attach another file, take one off, and open or delete the ones it had. With `several`, a new one goes beside those that are there. */
+export function EditFile({ ws, oid, property, value, several, onDone, onClose }: { ws: string; oid: string; property: string; value: unknown; several?: boolean; onDone: () => void; onClose: () => void }) {
   const at = `/workspaces/${ws}/objects/${oid}`;
   const kept = useApi<{ items: Kept[]; max_bytes: number }>(`${at}/attachments`, [ws, oid]);
-  const [file, setFile] = useState<File | null>(null), [note, setNote] = useState(""), [sure, setSure] = useState<string | null>(null);
+  const [files, setFiles] = useState<File[]>([]), [note, setNote] = useState(""), [sure, setSure] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const { run, busy } = useAction();
-  const has = value !== null && value !== undefined && value !== "", now = fileOf(value);
-  const big = !!file && !!kept.data && file.size > kept.data.max_bytes;
+  const values = (Array.isArray(value) ? value : [value]).filter((v) => v !== null && v !== undefined && v !== "") as unknown[], has = values.length > 0;
+  const big = !!kept.data && files.some((f) => f.size > kept.data!.max_bytes);
   const done = (r: unknown) => { if (r) { onDone(); onClose(); } };
+  // One after the other, as each is added to those before it. When one is refused, the ones before it are there, so the page shows them.
+  const attach = async () => { for (const f of files) try { await postFile(`${at}/attachments${qs({ property, filename: f.name, note })}`, f); } catch (e) { onDone(); setFiles((all) => all.slice(all.indexOf(f))); throw e; } return true; };
+  const off = (i: number) => run(() => post(`${at}/properties`, { property, value: several && values.length > 1 ? values.filter((_, n) => n !== i) : null, note }), "Taken off the record").then(done);
   return (
-    <Modal title={`The file in ${property}`} onClose={onClose} footer={<>
-      {has && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => run(() => post(`${at}/properties`, { property, value: null, note }), "Taken off the record").then(done)}>Take off</button>}
+    <Modal title={`The ${several ? "files" : "file"} in ${property}`} onClose={onClose} footer={<>
+      {has && !several && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => off(0)}>Take off</button>}
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || !file || big} onClick={() => run(() => postFile(`${at}/attachments${qs({ property, filename: file!.name, note })}`, file!), "File attached").then(done)}>{busy ? "Working…" : "Attach"}</button>
+      <button className="btn primary" disabled={busy || files.length === 0 || big} onClick={() => run(attach, files.length > 1 ? "Files attached" : "File attached").then(done)}>{busy ? "Working…" : "Attach"}</button>
     </>}>
-      {has && <p className="small">Now: {now?.name ?? String(value)} <span className="muted" data-testid="words">{now && WORDS[kept.data?.items.find((i) => i.id === now.id)?.words ?? ""]}</span></p>}
-      <Field label={has ? "Another file" : "File"}><input ref={input} type="file" className="input" data-testid="attach-input" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field>
-      {big && <p className="small" style={{ color: "var(--warn)" }}>This file is too large. An attached file can have up to {bytes(kept.data!.max_bytes)}.</p>}
+      {values.map((v, i) => { const now = fileOf(v); return <div key={now?.id ?? i} className="row between small" data-testid="file-now"><span>{several ? "" : "Now: "}{now?.name ?? String(v)} <span className="muted" data-testid="words">{now && WORDS[kept.data?.items.find((k) => k.id === now.id)?.words ?? ""]}</span></span>
+        {several && <button className="btn sm" disabled={busy} aria-label={`Take off ${now?.name ?? String(v)}`} onClick={() => off(i)}>Take off</button>}</div>; })}
+      <Field label={several ? "More files" : has ? "Another file" : "File"}><input ref={input} type="file" multiple={several} className="input" data-testid="attach-input" onChange={(e) => setFiles([...(e.target.files ?? [])])} /></Field>
+      {big && <p className="small" style={{ color: "var(--warn)" }}>{files.length > 1 ? "One of these files" : "This file"} is too large. An attached file can have up to {bytes(kept.data!.max_bytes)}.</p>}
       <Field label="Reason (recorded in the audit log)"><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       <Async state={kept}>{(k) => {
         const mine = k.items.filter((i) => i.property === property && !i.current);

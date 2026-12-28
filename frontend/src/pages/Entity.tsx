@@ -15,7 +15,7 @@ import { useSession } from "../state";
 import { Value, rank, type Format } from "../values";
 import { GroupsInput, GroupsTable, asRows, isGroups, type Filled } from "../components/groups";
 import { SeriesLine, isSeries } from "../components/series";
-import { AttachedHere, EditFile, fileOf } from "../components/attached";
+import { AttachedHere, EditFile, filesOf, holdsFiles } from "../components/attached";
 import { EditTogether, groupsOf, type InGroup } from "../components/together";
 
 interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; combined: boolean; active: boolean; asserted_at: string }
@@ -176,7 +176,7 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
                       </div>
                       <div className="stack tight">
                         <div className="row between wrap">
-                          <span className="prop-val">{kinds.get(p) === "file" && fileOf(o.properties?.[p]) ? <AttachedHere ws={ws} oid={oid} {...fileOf(o.properties[p])!} /> : isGroups(kinds.get(p)) ? <GroupsTable value={o.properties?.[p]} kind={kinds.get(p)!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}
+                          <span className="prop-val">{holdsFiles(kinds.get(p)) && filesOf(o.properties?.[p]).length > 0 ? <span className="attached-all">{filesOf(o.properties[p]).map((f) => <AttachedHere key={f.id} ws={ws} oid={oid} {...f} />)}</span> : isGroups(kinds.get(p)) ? <GroupsTable value={o.properties?.[p]} kind={kinds.get(p)!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}
                             {kinds.get(p) === "area" && shapeOf(String(o.properties?.[p] ?? "")) && <span className="area-here"><PlaceMap marks={[{ at: String(o.properties[p]), count: 1 }]} /></span>}</span>
                           <span className="row">
                             {srcs.length > 0 && (
@@ -326,9 +326,9 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
               </Modal>
             )}
             {action && <RunAction ws={ws} oid={oid} action={action} onDone={state.reload} onClose={() => setAction(null)} />}
-            {editing && kinds.get(editing) === "file" && <EditFile ws={ws} oid={oid} property={editing} value={o.properties?.[editing]} onDone={state.reload} onClose={() => setEditing(undefined)} />}
-            {editing !== undefined && kinds.get(editing ?? "") !== "file" && <EditProperty ws={ws} oid={oid} kinds={kinds} now={o.properties ?? {}} props={propNames.filter((p) => kinds.get(p) !== "file")} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
-            {changing && groups.has(changing) && <EditTogether ws={ws} oid={oid} name={changing} properties={d.type.properties.filter((p) => p.type !== "file" && groups.get(changing)!.includes(p.name)).sort((a, b) => a.group!.at - b.group!.at)} values={o.properties ?? {}} onDone={state.reload} onClose={() => setChanging(null)} />}
+            {editing && holdsFiles(kinds.get(editing)) && <EditFile ws={ws} oid={oid} several={kinds.get(editing) !== "file"} property={editing} value={o.properties?.[editing]} onDone={state.reload} onClose={() => setEditing(undefined)} />}
+            {editing !== undefined && !holdsFiles(kinds.get(editing ?? "")) && <EditProperty ws={ws} oid={oid} kinds={kinds} now={o.properties ?? {}} props={propNames.filter((p) => !holdsFiles(kinds.get(p)))} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
+            {changing && groups.has(changing) && <EditTogether ws={ws} oid={oid} name={changing} properties={d.type.properties.filter((p) => !holdsFiles(p.type) && groups.get(changing)!.includes(p.name)).sort((a, b) => a.group!.at - b.group!.at)} values={o.properties ?? {}} onDone={state.reload} onClose={() => setChanging(null)} />}
             {merging && (
               <Modal title={`Merge another ${o.type} into this one`} onClose={() => setMerging(false)}>
                 <p className="small muted">The other object's evidence and links move here. You can undo the merge from the history tab.</p>

@@ -665,3 +665,5 @@ table.data th.num { text-align: right; }
 .placemap .scale path { fill: none; stroke: var(--text); }
 .attached-picture { display: block; max-width: 100%; max-height: 320px; border: 1px solid var(--line); border-radius: 6px; object-fit: contain; }
 .area-here { display: block; width: min(420px, 70vw); margin-top: var(--s2); }
+.attached-all { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; }
+.attached-all:has(> :nth-child(2)) .attached-picture { max-width: 220px; max-height: 160px; }
