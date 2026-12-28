@@ -42,7 +42,7 @@ def resolve(conn: Connection, ws: str, about: Target, d: ActionDefinition, e: Cr
     if about.is_interface:
         raise ActionError(f"{about.name} covers several types, which have different links. "
                           "To create records too, make the action for one type")
-    kinds = {p.name: p.type for p in d.parameters}
+    kinds = {p.name: p.type if not p.several else "list" for p in d.parameters}
     type_id = e.object_type_id
     if e.new_type:
         concept = singular(" ".join(tokens(e.new_type)))
@@ -231,8 +231,10 @@ def create(conn: Connection, ws: str, e: CreateEdit, about_id: str | None, given
             conn.execute(T.object_described.insert().values(id=T.new_id("od"), object_id=oid, since=now))
     kinds = {p["name"]: p.get("type") for p in t["properties"]}
     for p, v in values.items():
-        if kinds.get(p) == attached.KIND and (why := attached.problem(conn, None, p, v)):
-            raise ActionError(why)
+        if kinds.get(p) == attached.KIND and (why := attached.problem(conn, oid, p, v)):
+            raise ActionError(why, 409 if isinstance(v, attached.Held) else 422)
+        if isinstance(v, list) and not lists.element(kinds.get(p)):
+            raise ActionError(f"{p} holds one value, and got a list", 409)
     facts = {t["key_property"]: given, **{p: lists.as_kept(v, kinds.get(p)) for p, v in values.items()}}
     rows = [{"id": T.new_id("as"), "workspace_id": ws, "object_id": oid, "original_object_id": oid, "property": p,
              "value": jsonable(v), "record_id": None, "file_id": None, "source_column": None, "transform": "manual_edit",

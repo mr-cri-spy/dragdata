@@ -23,6 +23,11 @@ def element(kind: str | None) -> str | None:
     return kind[len(_OF):] if kind and kind.startswith(_OF) else None
 
 
+def of(kind: str) -> str:
+    """The kind of a property that holds several values of this kind."""
+    return _OF + kind
+
+
 def each(v: Any) -> list:
     """The values of a property, whether it holds one or a list."""
     return v if isinstance(v, list) else [v]

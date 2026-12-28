@@ -1472,6 +1472,74 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(410, f"{a['filename']} was deleted for good")
         return a
 
+    async def _file_in(request: Request) -> bytes:
+        most, buf = min(settings.max_file_bytes, attached.MAX_BYTES), bytearray()
+        async for chunk in request.stream():
+            buf += chunk
+            if len(buf) > most:
+                raise HTTPException(413, f"An attached file can have up to {most // (1024 * 1024)} MB")
+        if not buf:
+            raise HTTPException(422, "The file is empty")
+        return bytes(buf)
+
+    def _clear_away(ws: str) -> None:
+        """Delete the files that were uploaded for an action and that no action took. One that cannot be deleted now is
+        still off the list, so it is in nobody's way."""
+        with engine.begin() as conn:
+            keys = attached.left_over(conn, ws)
+        for key in keys:
+            try:
+                store.delete(key)
+            except (StorageError, OSError):
+                log.warning("a file that no action took could not be deleted")
+
+    @router.post("/workspaces/{ws}/action-files")
+    async def upload_for_action(ws: str, request: Request, filename: str = Query(max_length=300), user: dict = Depends(current_user)) -> dict:
+        """Upload a file for an input of an action. The value that this returns is what the action is given. Only the person
+        who uploaded it can use it, once, and without an action it is deleted after a day."""
+        def allowed(conn, size: int) -> None:
+            ws_guard(conn, ws, user, "editor")
+            try:
+                attached.room(conn, ws, size, settings.workspace_quota_bytes)
+            except attached.AttachError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        def before() -> None:
+            with engine.connect() as conn:
+                allowed(conn, 0)
+            _clear_away(ws)
+        await run_in_threadpool(before)
+        name, body = attached.clean_name(filename), await _file_in(request)
+
+        def save() -> dict:
+            aid = T.new_id("at")
+            key = f"ws/{ws}/attached/{aid}/{_safe_name(name)}"
+            with engine.begin() as conn:  # on the list before it is stored, so that nothing is stored that no list knows
+                allowed(conn, len(body))
+                attached.keep(conn, ws, aid, "", "", name, body, key, user["email"])
+                audit(conn, ws, user, "action.file_uploaded", aid, {"size": len(body)})
+                try:
+                    store.write(key, body, "application/octet-stream")
+                except StorageError as exc:
+                    raise HTTPException(502, "The file could not be stored. Try again") from exc
+            return {"value": attached.value(name, aid), "filename": name, "size_bytes": len(body)}
+        return await run_in_threadpool(save)
+
+    @router.get("/workspaces/{ws}/action-runs/{rid}/files/{aid}")
+    def waiting_file(ws: str, rid: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """A link to a file that waits for approval with an action, for whoever decides. It works for two minutes."""
+        with engine.begin() as conn:
+            role = ws_guard(conn, ws, user)
+            seen = AX.seen_runs(conn, ws, View.load(conn, ws, role, user["id"]), T.action_runs.c.id == rid)
+            a = attached.held(conn, ws, rid, aid) if seen else None
+            if a is None:
+                raise HTTPException(404, "No such file waits here. Once an action is applied, its file is on the record")
+            if role != "owner" and labels.finds_content(conn, ws):
+                raise HTTPException(403, HIDDEN)
+            audit(conn, ws, user, "object.file_downloaded", rid, {"property": a["property"], "attachment": aid})
+        signed = store.presign_get(a["storage_key"], _safe_name(a["filename"]), 120)
+        return {"url": signed.url, "expires_in": signed.expires_in}
+
     @router.get("/workspaces/{ws}/objects/{oid}/attachments")
     def list_attached(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
         """The files that the record has, and those it had."""
@@ -1484,8 +1552,6 @@ def build_router(rt: Runtime) -> APIRouter:
     async def attach_file(ws: str, oid: str, request: Request, filename: str = Query(max_length=300), property: str = Query(max_length=120),
                           note: str = Query(default="", max_length=1000), user: dict = Depends(current_user)) -> dict:
         """Attach the file in the request body to a property of a record. It is kept as it is and never read."""
-        most = min(settings.max_file_bytes, attached.MAX_BYTES)
-
         def allowed(conn, size: int) -> None:
             view = View.load(conn, ws, ws_guard(conn, ws, user, "editor"), user["id"])
             o = conn.execute(sa.select(T.objects.c.object_type_id, T.objects.c.status).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).first()
@@ -1506,16 +1572,10 @@ def build_router(rt: Runtime) -> APIRouter:
                 allowed(conn, 0)
         await run_in_threadpool(before)
         name = attached.clean_name(filename)
-        buf = bytearray()
-        async for chunk in request.stream():
-            buf += chunk
-            if len(buf) > most:
-                raise HTTPException(413, f"An attached file can have up to {most // (1024 * 1024)} MB")
-        if not buf:
-            raise HTTPException(422, "The file is empty")
+        body = await _file_in(request)
 
         def save() -> dict:
-            aid, body = T.new_id("at"), bytes(buf)
+            aid = T.new_id("at")
             key = f"ws/{ws}/attached/{aid}/{_safe_name(name)}"
             with engine.connect() as conn:  # again, now that its size is known, and before anything is stored
                 allowed(conn, len(body))
@@ -1783,6 +1843,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 status="approved" if body.decision == "approve" else "rejected", resolution=jsonable(result),
                 resolved_by=user["id"], resolved_at=T.now()))
             audit(conn, ws, user, f"review.{body.decision}", rid, {"kind": r["kind"]})
+        if body.decision != "approve" and r["kind"] == "action_run":
+            _clear_away(ws)
         return {"ok": True, **jsonable(result)}
 
     # ---------------------------------------------------------------- search & ask

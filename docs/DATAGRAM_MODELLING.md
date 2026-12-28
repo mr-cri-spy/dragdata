@@ -88,7 +88,7 @@ record, the pencil next to the property attaches a file, takes it off, and lists
   functions see that text. The number opens nothing by itself. A file is handed out only through the record that
   it was attached to, or one that this record was merged into, to someone who sees the record and the property.
   The link works for two minutes, and each one is in the audit log.
-- Only attaching writes a number. An edit, an action or an agent can clear the property or put back a file that
+- Only attaching writes a number, on the page of the record or with [an input for a file](DATAGRAM_ACTIONS.md#several-values-and-files) of an action. Any other edit can clear the property or put back a file that
   the record had, and nothing else. If a file with data fills the property, its text is shown and there is
   nothing to download.
 - Attaching is an edit like any other, so it can be undone and the earlier file comes back. For that, an earlier
@@ -161,8 +161,7 @@ Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attac
 - A group is not a value of its own: a record has one address, not a list of them (that is a type of its own, with a link), and a
   function takes the street and the city, not the address.
 - There is no kind for a line or an area on a map.
-- An attached file has up to 10 MB, is not checked for viruses, and has no preview. A property holds one, and an action
-  cannot take one as an input. A file is not deleted with its record, as a deletion can be undone.
+- An attached file has up to 10 MB, is not checked for viruses, and has no preview. A property holds one. A file is not deleted with its record, as a deletion can be undone.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.
 - The code is in `modelling.py`, `lists.py`, `places.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_places.py` and `test_together.py`.

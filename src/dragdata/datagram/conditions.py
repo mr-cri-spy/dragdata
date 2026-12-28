@@ -135,6 +135,14 @@ class Condition(_Beside):
             return bool(who.get(self.person)) and self.holds_for(who[self.person], props, given)
         return self.holds_for(props.get(self.property) if self.property else given.get(self.parameter or self.lookup or ""), props, given)
 
+    def _for_each(self, props: dict, given: dict, who: dict) -> bool:
+        """The same, but for an input that takes several values every one of them has to meet it: a check that one good
+        value could satisfy would let any other through."""
+        v = given.get(self.parameter or "")
+        if not isinstance(v, list):
+            return self.holds(props, given, who)
+        return all(self.holds(props, {**given, self.parameter: x}, who) for x in v)
+
 
 class Check(Condition):
     """Passes when it holds, or one of ``either`` does; otherwise ``message`` is shown."""
@@ -142,7 +150,7 @@ class Check(Condition):
     either: list[Condition] = Field(default_factory=list, max_length=5)
 
     def passes(self, props: dict, given: dict, who: dict) -> bool:
-        return any(c.holds(props, given, who) for c in (self, *self.either))
+        return any(c._for_each(props, given, who) for c in (self, *self.either))
 
 
 class Fit(_Beside):

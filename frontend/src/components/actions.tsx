@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Check, Plus, Trash2, Undo2, X } from "lucide-react";
 import { del, get, post, put, qs, type NodeView } from "../api";
@@ -9,9 +9,10 @@ import type { Interface } from "./interfaces";
 import type { SavedQuery } from "./savedsql";
 import { condBody, condReady, ConditionFields, condWords, NONE, OPS, right, type Cond, type Condition, type Readable } from "./conditions";
 import { PickFitting, useForm } from "./forms";
+import { fileOf, UploadFile, WaitingFile } from "./attached";
 
-type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object";
-export interface Parameter { name: string; label: string; type: ParamType; required: boolean; choices: string[]; object_type_id: string | null;
+type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object" | "file";
+export interface Parameter { name: string; label: string; type: ParamType; several?: boolean; required: boolean; choices: string[]; object_type_id: string | null;
   start?: { value?: unknown; property?: string; special?: "today" | "submitted_by" }; asked_if?: Condition[]; only?: Condition[] }
 interface CheckDef extends Condition { message: string; either?: Condition[] }
 interface Edit { op: "set_property" | "add_link" | "remove_link" | "set_linked" | "create_object" | "delete_object" | "by_function"; key?: string | null; if_exists?: "change" | null; values?: { property: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null }[]; link_type_id?: string; object_type_id?: string; only_if?: { property: string; op: string; value?: unknown } | null; property?: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string; each?: { function: string } | null }
@@ -61,8 +62,20 @@ export function PickObject({ ws, typeId, exclude, onPick, label }: { ws: string;
 
 export const human = (s: string) => { const t = s.replace(/([a-z])([A-Z])/g, (_, a: string, b: string) => `${a} ${b.toLowerCase()}`).replace(/_/g, " "); return t.charAt(0).toUpperCase() + t.slice(1); };
 
-/** One input of an action, other than a linked object. */
+const several = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null || v === "" ? [] : [v]);
+
+/** An input that takes a list. It is undefined while nothing is in it, so a required one still counts as missing. */
+function SeveralValues({ p, value, set }: { p: Parameter; value: unknown; set: (v: unknown) => void }) {
+  const has = several(value).map(String);
+  const put = (next: string[]) => set(next.some((x) => x.trim()) ? next : undefined);
+  if (p.type === "choice") return <div className="row wrap">{p.choices.map((c) => <label key={c} className="check"><input type="checkbox" checked={has.includes(c)} onChange={(e) => put(p.choices.filter((x) => (x === c ? e.target.checked : has.includes(x))))} /> {c}</label>)}</div>;
+  if (p.type === "date") return <div className="row wrap">{[...has, ""].map((d, i) => <input key={i} className="input" style={{ width: 160 }} type="date" aria-label={i < has.length ? `Date ${i + 1}` : "Another date"} value={d} onChange={(e) => put(e.target.value ? [...has.slice(0, i), e.target.value, ...has.slice(i + 1)] : has.filter((_, j) => j !== i))} />)}</div>;
+  return <><textarea className="input" rows={3} value={has.join("\n")} onChange={(e) => put(e.target.value.split("\n"))} /><span className="small muted">One on each line</span></>;
+}
+
+/** One input of an action, other than a linked object or a file. */
 export function ValueInput({ p, value, set }: { p: Parameter; value: unknown; set: (v: unknown) => void }) {
+  if (p.several) return <SeveralValues p={p} value={value} set={set} />;
   const text = value === undefined ? "" : String(value);
   return p.type === "choice" || p.type === "boolean" ? (
     <select className="input" value={text} onChange={(e) => set(p.type === "boolean" && e.target.value ? e.target.value === "true" : e.target.value)}>
@@ -70,6 +83,12 @@ export function ValueInput({ p, value, set }: { p: Parameter; value: unknown; se
       {p.type === "boolean" ? <><option value="true">Yes</option><option value="false">No</option></> : p.choices.map((c) => <option key={c}>{c}</option>)}
     </select>
   ) : <input className="input" type={p.type === "date" ? "date" : "text"} inputMode={p.type === "number" ? "decimal" : undefined} value={text} onChange={(e) => set(e.target.value)} />;
+}
+
+/** The same with its label. Several boxes belong to a group, as one label can only be about one of them. */
+export function InputField({ label, ...x }: { label: string; p: Parameter; value: unknown; set: (v: unknown) => void }) {
+  const boxes = x.p.several && (x.p.type === "choice" || x.p.type === "date");
+  return boxes ? <div className="field" role="group" aria-label={label}><span>{label}</span><ValueInput {...x} /></div> : <Field label={label}><ValueInput {...x} /></Field>;
 }
 
 const TYPE = "_type";  // the input that says which type of an interface a new record is
@@ -117,15 +136,19 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
       {form.error && <p className="small" style={{ color: "var(--bad)" }}>{form.error}</p>}
       {form.asked.map((p) => {
         const label = (p.label || human(p.name)) + (p.required ? "" : " (optional)");
-        const value = sent[p.name], pick = (n: NodeView) => { set(p.name, n.id); setPicked({ ...picked, [p.name]: n.title }); };
+        const value = sent[p.name], ids = several(value).map(String);
+        const pick = (n: NodeView) => { set(p.name, p.several ? [...ids.filter((x) => x !== n.id), n.id] : n.id); setPicked({ ...picked, [n.id]: n.title }); };
+        const drop = (id: string) => set(p.name, p.several && ids.length > 1 ? ids.filter((x) => x !== id) : undefined);
+        if (p.type === "file") return <Field key={p.name} label={label}><UploadFile ws={ws} value={value} set={(v) => set(p.name, v)} /></Field>;
         if (p.type === "object") return (
           <div className="field" key={p.name}><span>{label}</span>
-            {picked[p.name] ? <span className="row">{picked[p.name]}<button type="button" className="btn sm" onClick={() => { set(p.name, undefined); setPicked({ ...picked, [p.name]: "" }); }}>Change</button></span>
+            {ids.map((id) => <span key={id} className="row" data-testid="picked">{picked[id]}<button type="button" className="btn sm" aria-label={p.several ? `Remove ${picked[id]}` : undefined} onClick={() => drop(id)}>{p.several ? "Remove" : "Change"}</button></span>)}
+            {!p.several && ids.length > 0 ? null
               : p.only?.length ? <PickFitting ws={ws} oid={oid} action={action.name} p={p} parameters={form.deciding} label={`Find ${label.toLowerCase()}`} onPick={pick} />
               : <PickObject ws={ws} typeId={p.object_type_id ?? undefined} exclude={oid ?? ""} label={`Find ${label.toLowerCase()}`} onPick={pick} />}
           </div>
         );
-        return <Field key={p.name} label={label}><ValueInput p={p} value={value} set={(v) => set(p.name, v)} /></Field>;
+        return <InputField key={p.name} label={label} p={p} value={value} set={(v) => set(p.name, v)} />;
       })}
       {looks && missing.length === 0 && <div className="stack tight" data-testid="worked-out" aria-live="polite">
         {found.error && !found.loading && asked === wanted ? <p className="small" style={{ color: "var(--bad)" }}>{found.error}</p>
@@ -220,7 +243,7 @@ export function RunHistory({ ws, oid, canEdit, onChanged, tick }: { ws: string; 
                 <td>{RUN_NAME[r.action_name] ?? human(r.action_name)}{oid && r.object_id !== oid && <div className="xs muted">run on <Link to={`/w/${ws}/objects/${r.object_id}`}>{r.object_title ?? r.object_id}</Link></div>}
                   {r.status === "applied" && r.effects.filter((e) => e.op === "create_object" && e.object_id !== oid && e.object_id !== r.object_id).map((e) => <div key={e.object_id} className="xs muted">created <Link to={`/w/${ws}/objects/${e.object_id}`}>{e.title}</Link></div>)}</td>
                 {!oid && <td>{r.object_id ? <Link to={`/w/${ws}/objects/${r.object_id}`}>{r.object_title ?? r.object_id}</Link> : <span className="muted">a new record</span>}</td>}
-                <td className="small">{Object.entries(r.parameters).map(([k, v]) => `${k === TYPE ? "Type" : human(k)}: ${r.names[String(v)] ?? show(v)}`).join(", ") || "–"}</td>
+                <td className="small">{Object.entries(r.parameters).map(([k, v]) => `${k === TYPE ? "Type" : human(k)}: ${several(v).some((x) => r.names[String(x)]) ? several(v).map((x) => r.names[String(x)] ?? "a record that is gone").join(", ") : show(v)}`).join(", ") || "–"}</td>
                 <td className="small">{r.submitted_by}{r.via === "agent" && <> <Badge tone="info">AI agent</Badge></>}{r.via === "rule" && <> <Badge>automatic</Badge></>}</td>
                 <td><Badge tone={RUN_TONE[r.status]}>{r.status}</Badge></td>
                 <td className="nowrap xs muted">{stamp(r.created_at)}</td>
@@ -241,15 +264,16 @@ export function ApproveCard({ r, ws, canEdit, onDone }: {
   ws: string; canEdit: boolean; onDone: () => void;
 }) {
   const { run, busy } = useAction();
-  const p = r.payload as { change?: string; property?: string; value?: unknown; link_name?: string; object_id?: string; related_object_id?: string; rationale?: string; proposed_by?: string; parameters?: Record<string, unknown>; edits?: Edit[]; linked?: string[][]; creates?: string[]; fits?: (string | null)[]; submitted_by?: string; via?: string; note?: string; runs?: string[]; worked_out?: Record<string, unknown>; labels?: Record<string, string>; changes?: Change[] };
+  const p = r.payload as { run_id?: string; change?: string; property?: string; value?: unknown; link_name?: string; object_id?: string; related_object_id?: string; rationale?: string; proposed_by?: string; parameters?: Record<string, unknown>; edits?: Edit[]; linked?: string[][]; creates?: string[]; fits?: (string | null)[]; submitted_by?: string; via?: string; note?: string; runs?: string[]; worked_out?: Record<string, unknown>; labels?: Record<string, string>; changes?: Change[] };
   const all = p.runs ? [...(r.objects ?? [])].sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true })) : null;  // one action on several objects
   const obj = all ? undefined : r.objects?.find((o) => o.id === p.object_id);
   const advice = p.change === "ontology" || p.change === "other";
   const now = (name?: string) => show(name ? obj?.properties?.[name] : undefined);
-  const row = (k: string, prop: string, next: string) => <tr key={k}><td>{human(prop)}</td><td className="muted">{now(prop)}</td><td style={{ fontWeight: 500 }}>{next}</td></tr>;
+  const row = (k: string, prop: string, next: ReactNode) => <tr key={k}><td>{human(prop)}</td><td className="muted">{now(prop)}</td><td style={{ fontWeight: 500 }}>{next}</td></tr>;
   const link = (id: string | undefined, text: string) => id ? <Link to={`/w/${ws}/objects/${id}`}>{text}</Link> : text;
-  const chosen = (e: Edit) => { const id = String(p.parameters?.[e.parameter!]); return link(id, r.names?.[id] ?? "a record that is gone"); };
-  const after = (e: Pick<Edit, "parameter" | "lookup" | "special" | "value">) => e.lookup ? show(p.worked_out?.[e.lookup]) : e.parameter ? show(p.parameters?.[e.parameter]) : e.special === "today" ? "Date of approval" : e.special === "submitted_by" ? String(p.submitted_by) : show(e.value);
+  const chosen = (e: Edit) => several(p.parameters?.[e.parameter!]).map(String).map((id, i) => <Fragment key={id}>{i > 0 && ", "}{link(id, r.names?.[id] ?? "a record that is gone")}</Fragment>);
+  const file = (e: Pick<Edit, "parameter">) => (e.parameter && p.run_id && r.status === "open" ? fileOf(p.parameters?.[e.parameter]) : null);  // it waits with the request
+  const after = (e: Pick<Edit, "parameter" | "lookup" | "special" | "value">): ReactNode => file(e) ? <WaitingFile ws={ws} run={p.run_id!} {...file(e)!} /> : e.lookup ? show(p.worked_out?.[e.lookup]) : e.parameter ? show(p.parameters?.[e.parameter]) : e.special === "today" ? "Date of approval" : e.special === "submitted_by" ? String(p.submitted_by) : show(e.value);
   const given = (e: Pick<Edit, "parameter" | "lookup">) => e.lookup ? p.worked_out?.[e.lookup] != null : !e.parameter || p.parameters?.[e.parameter] !== undefined;
   const own = (i: number) => (p.worked_out?.[`linked:${i}`] ?? {}) as Record<string, unknown>;  // what a function gives each linked record
   const looked = Object.entries(p.worked_out ?? {}).filter(([k]) => !k.startsWith("linked:") && k !== PLAN);
@@ -313,7 +337,7 @@ const propName = (s: string, known: string[]) => (known.includes(s) || /^[A-Za-z
 const slug = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 50);
 type Home = "object" | "new" | "key" | "used";  // on the object, on the record it creates, as the number of that record, or nowhere: only used below
 interface InputRow { target: string; type: ParamType | "unlink" | "record"; link?: string; of?: string; required: boolean; choices: string; on: Home;
-  more?: boolean; start?: string; starts?: string; when?: Cond; fit?: Cond }  // what it starts with, when it is asked for, and which records fit
+  several?: boolean; more?: boolean; start?: string; starts?: string; when?: Cond; fit?: Cond }  // what it starts with, when it is asked for, and which records fit
 interface FixedRow { on: Home; property: string; source: string; value: string }
 /** `source` can be "fn:name" for a function that gives a list. Then `gets` says what fills in each of its inputs, `values` holds typed ones, and `order` is the property the records are sorted by. */
 interface LinkedRow { link: string; then: string; property: string; source: string; value: string; when: string; op: string; than: string; gets?: Record<string, string>; values?: Record<string, string>; order?: string }
@@ -406,14 +430,15 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   };
   // The inputs that hold a record of a known type, whose properties can then be read.
   const ofType = (r: InputRow) => r.type === "unlink" ? ways.find((w) => w.value === (r.link || ways[0]?.value))?.other.id : r.type === "object" || r.type === "record" ? r.of : undefined;
-  const holders = inputs.filter((r) => slug(r.target) && ofType(r));
+  const single = (r: InputRow) => !r.several && r.type !== "file";  // one value, as a formula, a query or a function takes it
+  const holders = inputs.filter((r) => slug(r.target) && ofType(r) && single(r));
   const held = (query: string) => types.find((t) => t.id === ofType(holders.find((r) => query === `chosen:${slug(r.target)}`) ?? { type: "text" } as InputRow));
   // What the formula of row `i` can use, by name. An input is often called like the property it fills in: that one is then "new amount".
   const usableIn = (i: number): { name: string; from: Record<string, string> }[] => {
     const theirs = own.map((p) => ({ name: p, from: { property: p } }));
     const taken = new Set(own.map((p) => p.toLowerCase()));
     const free = (n: string) => { let name = n; while (taken.has(name.toLowerCase())) name = `new ${name}`; taken.add(name.toLowerCase()); return name; };
-    return [...above().map((x) => ({ name: free(x.label.trim()), from: { parameter: x.name } })), ...looks.slice(0, i).filter((k) => slug(k.label)).map((k) => ({ name: free(k.label.trim()), from: { lookup: slug(k.label) } })), ...theirs];
+    return [...above(inputs.length, true).map((x) => ({ name: free(x.label.trim()), from: { parameter: x.name } })), ...looks.slice(0, i).filter((k) => slug(k.label)).map((k) => ({ name: free(k.label.trim()), from: { lookup: slug(k.label) } })), ...theirs];
   };
   const looksReady = looks.every((k) => k.query.startsWith("fn:") ? !!slug(k.label) && !!finder(k)?.inputs.every((i) => (i.blank && !k.from[i.name]) || (k.from[i.name] && (k.from[i.name] !== "value" || !!k.fixed[i.name]))) : k.query === "formula" ? !!slug(k.label) && !!k.formula?.trim() : slug(k.label) && k.query.startsWith("chosen:") ? !!held(k.query)?.properties.some((p) => p.name === k.property) : slug(k.label) && usable.find((q) => q.id === k.query)?.inputs.every((i) => k.from[i.name] ? k.from[i.name] !== "value" || (!!k.fixed[i.name] && (i.type !== "number" || Number.isFinite(Number(k.fixed[i.name])))) : i.default !== null));
   const sharesReady = linked.every((r) => !r.source.startsWith("fn:") || !!sharer(r)?.inputs.every((i) => r.gets?.[i.name] && (r.gets[i.name] !== "value" || !!r.values?.[i.name])));
@@ -425,9 +450,11 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   }).filter((x) => x !== null);
   const eachBody = (r: LinkedRow, f: CodeInfo) => ({ function: f.name, ...(r.order ? { sort_by: r.order } : {}), inputs: filled(f.inputs, r.gets, r.values) });
   // The inputs above row `i` that a condition can read, or all of them.
-  const above = (i = inputs.length): Readable[] => inputs.slice(0, i).filter((x) => slug(x.target) && !["object", "unlink", "record"].includes(x.type)).map((x) => ({ name: slug(x.target), label: x.target,
+  const above = (i = inputs.length, alone = false): Readable[] => inputs.slice(0, i).filter((x) => slug(x.target) && !["object", "unlink", "record", "file"].includes(x.type) && (!alone || single(x))).map((x) => ({ name: slug(x.target), label: x.target,
     ...(x.type === "boolean" ? { choices: [["true", "Yes"], ["false", "No"]] as [string, string][] } : x.type === "choice" ? { choices: x.choices.split(",").map((c) => c.trim()).filter(Boolean).map((c) => [c, c] as [string, string]) } : {}) }));
   const own = alone ? [] : readable;
+  const linksOne = (r: InputRow) => r.type === "object" || r.type === "unlink";
+  const canBeSeveral = (r: InputRow) => linksOne(r) || (r.on !== "key" && ["text", "number", "date", "choice"].includes(r.type) && !decides);
   const extras = (r: InputRow) => {
     const s = r.start ?? "", v = r.starts ?? "";
     return {
@@ -454,8 +481,8 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
               <select className="input" style={{ width: 250 }} aria-label={`What fills in ${n.name}`} value={from[n.name] ?? ""} onChange={(e) => setFrom({ ...from, [n.name]: e.target.value })}>
                 <option value="">Filled in with…</option>
                 {record ? <>{`${type?.name} record`.toLowerCase() === wanted && <option value="object_id">The {type?.name} it is run on</option>}
-                  {inputs.filter((x) => x.target.trim() && x.type === "record" && `${types.find((t) => t.id === x.of)?.name} record`.toLowerCase() === wanted).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} chosen</option>)}</>
-                  : <>{inputs.filter((x) => x.target.trim() && x.type !== "record").map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}
+                  {inputs.filter((x) => x.target.trim() && x.type === "record" && single(x) && `${types.find((t) => t.id === x.of)?.name} record`.toLowerCase() === wanted).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} chosen</option>)}</>
+                  : <>{inputs.filter((x) => x.target.trim() && x.type !== "record" && single(x)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}
                     {readable.map((p) => <option key={p} value={`prop:${p}`}>Its {p}</option>)}{options}{(n.kind === "date" || n.kind === "text") && <option value="today">Today's date</option>}<option value="value">This value</option></>}
               </select>
               {from[n.name] === "value" && (n.kind === "yes or no" ? <select className="input" style={{ width: 120 }} aria-label={`Value for ${n.name}`} value={fixedBy[n.name] ?? ""} onChange={(e) => setFixed({ ...fixedBy, [n.name]: e.target.value })}><option value="">Choose…</option><option value="yes">Yes</option><option value="no">No</option></select>
@@ -473,7 +500,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     const change = either && key ? { if_exists: "change" } : {};
     const body = {
       name: slug(title), title, object_type_id: typeId, ...(alone ? { starts_from: "nothing" } : {}), requires_approval: approval, required_role: ownerOnly ? "owner" : "editor",
-      parameters: given.map((r) => ({ name: slug(r.target), label: r.target, type: r.type === "unlink" || r.type === "record" ? "object" : r.type, required: r.required, ...(ofType(r) ? { object_type_id: ofType(r) } : {}), choices: r.type === "choice" ? r.choices.split(",").map((c) => c.trim()).filter(Boolean) : [], ...extras(r) })),
+      parameters: given.map((r) => ({ name: slug(r.target), label: r.target, type: r.type === "unlink" || r.type === "record" ? "object" : r.type, ...(r.several && canBeSeveral(r) ? { several: true } : {}), required: r.required, ...(ofType(r) ? { object_type_id: ofType(r) } : {}), choices: r.type === "choice" ? r.choices.split(",").map((c) => c.trim()).filter(Boolean) : [], ...extras(r) })),
       ...(looks.length ? { lookups: looks.map(lookBody) } : {}),
       ...(notes.length ? { notify: notes.map((n) => ({ ...(n.to === "member" ? { members: [n.member] } : n.to === "property" ? { property: n.property } : { to: n.to }), message: n.message.trim() })) } : {}),
       edits: decides ? [{ op: "by_function", function: decides.name, inputs: filled(decides.inputs, gets, typed) }] : [
@@ -537,19 +564,20 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
         {inputs.map((r, i) => (
           <div key={i} className="row wrap">
             <input className="input" style={{ width: 170 }} list={r.on === "new" ? "new-props" : "action-props"} placeholder={r.type === "object" ? "Link name" : r.type === "unlink" || r.type === "record" ? "Name of this input" : r.on === "key" ? "Number" : "Property"} aria-label="Property to fill in" value={r.target} onChange={(e) => patchRow(inputs, setInputs, i, { target: e.target.value })} />
-            <select className="input" style={{ width: 145 }} aria-label="Kind of value" value={r.type} onChange={(e) => patchRow(inputs, setInputs, i, { type: e.target.value as InputRow["type"], on: r.on === "key" ? "new" : r.on })}>
-              <option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="boolean">Yes or no</option><option value="choice">Choice</option>{!deletes && !decides && <option value="object">Link to add</option>}<option value="record">Record to read</option>{!deletes && !decides && !alone && ways.length > 0 && <option value="unlink">Link to remove</option>}
+            <select className="input" style={{ width: 145 }} aria-label="Kind of value" value={r.type} onChange={(e) => patchRow(inputs, setInputs, i, { type: e.target.value as InputRow["type"], several: false, on: r.on === "key" ? "new" : r.on === "used" && e.target.value === "file" ? "object" : r.on })}>
+              <option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="boolean">Yes or no</option><option value="choice">Choice</option>{!decides && <option value="file">A file</option>}{!deletes && !decides && <option value="object">Link to add</option>}<option value="record">Record to read</option>{!deletes && !decides && !alone && ways.length > 0 && <option value="unlink">Link to remove</option>}
             </select>
             {r.type === "unlink" && <select className="input" style={{ width: 230 }} aria-label="Which link to remove" value={r.link || ways[0]?.value} onChange={(e) => patchRow(inputs, setInputs, i, { link: e.target.value })}>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>}
             {(r.type === "object" || r.type === "record") && <select className="input" style={{ width: 170 }} aria-label="Which type of record" value={r.of ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { of: e.target.value })}><option value="">{r.type === "object" ? "Any type" : "Which type…"}</option>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>}
             {r.type === "choice" && <input className="input" style={{ width: 180 }} placeholder="Low, Medium, High" aria-label="Choices, separated by commas" value={r.choices} onChange={(e) => patchRow(inputs, setInputs, i, { choices: e.target.value })} />}
-            {!["object", "unlink", "record"].includes(r.type) && r.on !== "used" && home(r.on, (on) => patchRow(inputs, setInputs, i, { on }), r.type === "text" || r.type === "number")}
+            {!["object", "unlink", "record"].includes(r.type) && r.on !== "used" && home(r.on, (on) => patchRow(inputs, setInputs, i, { on }), (r.type === "text" || r.type === "number") && !r.several)}
+            {canBeSeveral(r) && <label className="check" title={linksOne(r) ? "The person can choose more than one record" : "The property holds a list"}><input type="checkbox" checked={!!r.several} onChange={(e) => patchRow(inputs, setInputs, i, { several: e.target.checked })} /> Several</label>}
             <label className="check"><input type="checkbox" checked={r.required} onChange={(e) => patchRow(inputs, setInputs, i, { required: e.target.checked })} /> Required</label>
             <button type="button" className="btn sm ghost" aria-expanded={!!r.more} onClick={() => patchRow(inputs, setInputs, i, { more: !r.more })}>{r.more ? "Less" : "More…"}</button>
             {remove(inputs, setInputs, i)}
             {r.more && <div className="stack tight" style={{ flexBasis: "100%", paddingLeft: 16 }} data-testid="input-more">
-              {!decides && !["object", "unlink", "record"].includes(r.type) && <label className="check"><input type="checkbox" checked={r.on === "used"} onChange={(e) => patchRow(inputs, setInputs, i, { on: e.target.checked ? "used" : "object" })} /> Only used below, in a formula or a check. It is not saved</label>}
-              {!["object", "unlink", "record"].includes(r.type) && <div className="row wrap"><span className="small" style={{ width: 110 }}>Starts with</span>
+              {!decides && !["object", "unlink", "record", "file"].includes(r.type) && <label className="check"><input type="checkbox" checked={r.on === "used"} onChange={(e) => patchRow(inputs, setInputs, i, { on: e.target.checked ? "used" : "object" })} /> Only used below, in a formula or a check. It is not saved</label>}
+              {!["object", "unlink", "record", "file"].includes(r.type) && <div className="row wrap"><span className="small" style={{ width: 110 }}>Starts with</span>
                 <select className="input" style={{ width: 200 }} aria-label="What it starts with" value={r.start ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { start: e.target.value, starts: "" })}>
                   <option value="">Nothing</option><option value="value">This value</option>{(r.type === "date" || r.type === "text") && <option value="today">Today's date</option>}{r.type === "text" && <option value="submitted_by">The email of who asks</option>}{own.map((p) => <option key={p} value={`prop:${p}`}>The record's {p}</option>)}
                 </select>
@@ -592,7 +620,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
                   <select className="input" style={{ width: 250 }} aria-label={`What fills in ${n.name}`} value={k.from[n.name] ?? ""} onChange={(e) => set({ from: { ...k.from, [n.name]: e.target.value } })}>
                     <option value="">{n.default === null ? "Filled in with…" : `As saved (${n.default === true ? "yes" : n.default === false ? "no" : n.default})`}</option>
                     {n.type === "text" && <option value="object_id">The _id of the {type?.name ?? "object"}</option>}
-                    {inputs.filter((x) => x.target.trim()).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}
+                    {inputs.filter((x) => x.target.trim() && single(x)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}
                     {(n.type === "date" || n.type === "text") && <option value="today">Today's date</option>}
                     {readable.map((p) => <option key={p} value={`prop:${p}`}>Its {p}</option>)}<option value="value">This value</option>
                   </select>
@@ -630,7 +658,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
               <select className="input" style={{ width: 230 }} aria-label="Which linked records" value={r.link} onChange={(e) => set({ link: e.target.value, then: "", property: "", when: "", gets: {}, order: "" })}><option value="">Every linked…</option>{ways.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}</select>
               {near && !shape && <select className="input" style={{ width: 230 }} aria-label="Go one link further" value={r.then} onChange={(e) => set({ then: e.target.value, property: "", when: "", gets: {}, order: "" })}><option value="">Change the {near.name}</option>{waysFrom(near, types, links).map((w) => <option key={w.value} value={w.value}>Go on to its {w.label}</option>)}</select>}
               <select className="input" style={{ width: 150 }} aria-label="Property to change on them" value={r.property} onChange={(e) => set({ property: e.target.value })}><option value="">Property…</option>{far?.properties.filter((p) => p.name !== far.key_property).map((p) => <option key={p.name}>{p.name}</option>)}</select>
-              <select className="input" style={{ width: 160 }} aria-label="Where their value comes from" value={r.source} onChange={(e) => set({ source: e.target.value, gets: {} })}><option value="value">This value</option>{inputs.filter((x) => x.target.trim() && !["object", "unlink", "record"].includes(x.type)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}{lookOptions}<option value="today">Date it is applied</option><option value="submitted_by">Who asked for it</option>
+              <select className="input" style={{ width: 160 }} aria-label="Where their value comes from" value={r.source} onChange={(e) => set({ source: e.target.value, gets: {} })}><option value="value">This value</option>{inputs.filter((x) => x.target.trim() && !["object", "unlink", "record", "file"].includes(x.type)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}{lookOptions}<option value="today">Date it is applied</option><option value="submitted_by">Who asked for it</option>
                 {sharing.length > 0 && <optgroup label="A value of its own, from a function">{sharing.map((f) => <option key={f.name} value={`fn:${f.name}`}>{f.use}</option>)}</optgroup>}</select>
               {r.source === "value" && <input className="input" style={{ width: 120 }} aria-label="Value for them" value={r.value} onChange={(e) => set({ value: e.target.value })} />}
               <span className="small muted">only where</span>
@@ -645,7 +673,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
                     <select className="input" style={{ width: 250 }} aria-label={`What fills in ${n.name}`} value={r.gets?.[n.name] ?? ""} onChange={(e) => set({ gets: { ...r.gets, [n.name]: e.target.value } })}>
                       <option value="">Filled in with…</option>
                       {n.kind.startsWith("list of ") ? far?.properties.map((p) => <option key={p.name} value={`theirs:${p.name}`}>The {p.name} of each {far.name}</option>) : <>
-                        {inputs.filter((x) => x.target.trim() && !["object", "unlink", "record"].includes(x.type)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}
+                        {inputs.filter((x) => x.target.trim() && !["object", "unlink", "record"].includes(x.type) && single(x)).map((x) => <option key={x.target} value={`input:${slug(x.target)}`}>The {x.target} filled in</option>)}
                         {readable.map((p) => <option key={p} value={`prop:${p}`}>Its {p}</option>)}{lookOptions}{(n.kind === "date" || n.kind === "text") && <option value="today">Today's date</option>}<option value="value">This value</option></>}
                     </select>
                     {r.gets?.[n.name] === "value" && (n.kind === "yes or no" ? <select className="input" style={{ width: 120 }} aria-label={`Value for ${n.name}`} value={r.values?.[n.name] ?? ""} onChange={(e) => set({ values: { ...r.values, [n.name]: e.target.value } })}><option value="">Choose…</option><option value="yes">Yes</option><option value="no">No</option></select>

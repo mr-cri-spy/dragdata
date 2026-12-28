@@ -21,6 +21,21 @@ export function AttachedFile({ ws, oid, name, id }: { ws: string; oid: string; n
   return <button className="btn sm" disabled={busy} title="Download" onClick={() => run(() => open(ws, oid, id))}><Download size={13} /> <span className="file-name">{name}</span></button>;
 }
 
+/** A file that waits for approval with an action. */
+export function WaitingFile({ ws, run: id, name, id: aid }: { ws: string; run: string; name: string; id: string }) {
+  const { run, busy } = useAction();
+  return <button className="btn sm" disabled={busy} title="Download" onClick={() => run(() => get<{ url: string }>(`/workspaces/${ws}/action-runs/${id}/files/${aid}`).then((r) => { window.location.assign(r.url); return true; }))}><Download size={13} /> <span className="file-name">{name}</span></button>;
+}
+
+/** An input for a file. It is uploaded at once, and `set` gets the value that the action takes. */
+export function UploadFile({ ws, value, set }: { ws: string; value: unknown; set: (v: unknown) => void }) {
+  const { run, busy } = useAction();
+  const now = fileOf(value);
+  const send = (f?: File) => { set(undefined); if (f) run(() => postFile<{ value: string }>(`/workspaces/${ws}/action-files${qs({ filename: f.name })}`, f)).then((r) => { if (r) set(r.value); }); };
+  return <><input type="file" className="input" disabled={busy} data-testid="action-file" onChange={(e) => send(e.target.files?.[0])} />
+    <span className="small muted" aria-live="polite">{busy ? "Uploading…" : now ? `${now.name} is ready` : "It is kept as it is, and DataGram does not read it"}</span></>;
+}
+
 /** Attach another file, take the one there off, and open or delete the ones it had. */
 export function EditFile({ ws, oid, property, value, onDone, onClose }: { ws: string; oid: string; property: string; value: unknown; onDone: () => void; onClose: () => void }) {
   const at = `/workspaces/${ws}/objects/${oid}`;

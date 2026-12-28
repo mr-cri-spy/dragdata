@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from datetime import timedelta
 from typing import Any
 
 import sqlalchemy as sa
@@ -32,6 +33,17 @@ def clean_name(filename: str) -> str:
     """The name of a file as its owner wrote it, in any script, without what a path or the mark around its number uses."""
     last = filename.replace("\\", "/").split("/")[-1]
     return " ".join(re.sub(r'[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\[\]"<>|:*?]+', "_", last).split())[-200:] or "file"
+
+
+class Held(str):
+    """The value for a file that an action was given, while the run that holds it writes it down. Only the run can say this,
+    so nobody takes a file that waits for approval by writing its number in a property."""
+    run_id: str
+
+    def __new__(cls, v: str, run_id: str) -> Held:
+        out = super().__new__(cls, v)
+        out.run_id = run_id
+        return out
 
 
 def value(name: str, aid: str) -> str:
@@ -66,9 +78,54 @@ def said(conn: Connection, oid: str, prop: str, v: Any) -> bool:
 
 def problem(conn: Connection, oid: str | None, prop: str, v: Any) -> str | None:
     """Why a value cannot be written by hand, by an action or by an agent. Taking a file off is always possible."""
+    if isinstance(v, Held):
+        return None if oid and _hand_over(conn, v, oid, prop) else f"The file for {prop} is not there any more"
     if v is None or v == "" or (oid and said(conn, oid, prop, v)):
         return None
     return f"{prop} holds an attached file. Attach one on the page of the record"
+
+
+# A file for an action is uploaded before the action runs. Until then no record has it: ``object_id`` is blank. A run that
+# asked for it holds it under the run's own id, and hands it over to the record once it is applied.
+WAITS = timedelta(days=1)  # how long a file that nothing holds is kept
+
+
+def hold(conn: Connection, ws: str, v: str, run_id: str, name: str, by: str) -> str | None:
+    """Keep a file for a run, or say why not. Only the person who uploaded a file can use it, and only once."""
+    row = conn.execute(sa.select(T.attached_files).where(
+        F.workspace_id == ws, F.id == number(v), F.object_id == "", F.deleted_at.is_(None)).with_for_update()).mappings().first()
+    if row is None or row["uploaded_by"] != by or value(row["filename"], row["id"]) != v:
+        return "this file was used already or is not there any more. Choose it again"
+    conn.execute(T.attached_files.update().where(F.id == row["id"]).values(object_id=run_id, property=name))
+    return None
+
+
+def let_go(conn: Connection, run_id: str) -> None:
+    """A run that is refused has no use for its files."""
+    conn.execute(T.attached_files.update().where(F.object_id == run_id).values(object_id="", uploaded_by=None))
+
+
+def _hand_over(conn: Connection, v: Held, oid: str, prop: str) -> bool:
+    return conn.execute(T.attached_files.update().where(
+        F.id == number(v), F.object_id == v.run_id, F.deleted_at.is_(None)).values(object_id=oid, property=prop)).rowcount == 1
+
+
+def held(conn: Connection, ws: str, run_id: str, aid: str) -> dict | None:
+    """A file that waits with a run for its approval."""
+    row = conn.execute(sa.select(T.attached_files).where(
+        F.workspace_id == ws, F.id == aid, F.object_id == run_id, F.deleted_at.is_(None))).mappings().first()
+    return dict(row) if row else None
+
+
+def left_over(conn: Connection, ws: str) -> list[str]:
+    """Take the files off the list that no run holds: at once if the run was refused, else a day after the upload. Returns
+    where they are stored, for the caller to delete."""
+    nobody = sa.and_(F.workspace_id == ws, F.object_id == "", F.deleted_at.is_(None),
+                     sa.or_(F.uploaded_by.is_(None), F.created_at < T.now() - WAITS))
+    rows = conn.execute(sa.select(F.id, F.storage_key).where(nobody).with_for_update(skip_locked=True)).all()
+    if rows:
+        conn.execute(T.attached_files.update().where(F.id.in_([r.id for r in rows])).values(deleted_at=T.now()))
+    return [r.storage_key for r in rows]
 
 
 def room(conn: Connection, ws: str, size: int, quota: int) -> None:

@@ -1,0 +1,249 @@
+"""Inputs of an action that take several values, several records, or a file."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+import sqlalchemy as sa
+
+from dragdata.datagram import attached
+from dragdata.datagram import db as T
+
+from .conftest import H
+from .test_actions import Client, _mcp
+
+PDF = b"%PDF-1.7 signed\x00\xff"
+
+
+@pytest.fixture
+def w(dg):
+    c = Client(dg)
+    c.t = c.call("PUT", "ontology/types", {"name": "Deal", "key": "deal_id", "title": "label", "properties": [
+        {"name": "label"}, {"name": "contract", "type": "file"}, {"name": "tags", "type": "list of text"}, {"name": "city"}]})["id"]
+    dg.upload(c.ws, [("deals.csv", b"deal_id,label,city\nD1,Asha,Pune\nD2,Ravi,Goa\nD3,Mira,Pune\n")])
+    c.ids |= {o["key"].upper(): o["id"] for o in c.get("objects?size=100")["items"] if o["type_id"] == c.t}
+    return c
+
+
+def _save(w, parameters, edits, status=200, **over):
+    return w.call("PUT", "action-types", {"name": "close", "title": "Close the deal", "object_type_id": w.t, "requires_approval": False,
+                                          "parameters": parameters, "edits": edits, **over}, status)
+
+
+def _run(w, status=200, key="D1", client=None, **parameters):
+    return w.call("POST", "action-types/close/runs", {"object_id": key and w.ids[key], "parameters": parameters}, status, client)
+
+
+def _upload(w, name="contract.pdf", body=PDF, status=200, client=None):
+    r = (client or w.c).post(f"/api/dg/workspaces/{w.ws}/action-files", params={"filename": name}, content=body, headers=H)
+    assert r.status_code == status, r.text
+    return r.json().get("value") or r.json()["detail"]
+
+
+def _kept(w):
+    root = w.dg.rt.store.root
+    return sorted(p.name for p in (root / "ws" / w.ws / "attached").rglob("*") if p.is_file())
+
+
+def _set(name, prop=None):
+    return {"op": "set_property", "property": prop or name, "parameter": name}
+
+
+TAGS = {"name": "tags", "several": True}
+FILE = {"name": "contract", "type": "file"}
+
+
+# ------------------------------------------------------------------ several values
+def test_several_values_are_saved_as_a_list_and_undone(w):
+    _save(w, [TAGS, {"name": "days", "type": "date", "several": True, "required": False}], [_set("tags"), _set("days")])
+    run = _run(w, tags=["Urgent", " urgent", "", "Pune; India"], days=["2026-12-31"])
+    p = w.props("D1")
+    assert p["tags"] == ["Urgent", "Pune; India"] and p["days"] == ["2026-12-31"]
+    kinds = {x["name"]: x["type"] for t in w.get("ontology")["object_types"] if t["id"] == w.t for x in t["properties"]}
+    assert kinds["days"] == "list of date"  # a new property is a list, as its input is
+    w.call("POST", f"action-runs/{run['id']}/undo")
+    assert w.props("D1").get("tags") is None
+
+
+@pytest.mark.parametrize("given, says", [
+    ([], "required"), (["", None], "required"), ([["a"]], "must be text"), ([{"a": 1}], "must be text"), ([f"t{i}" for i in range(101)], "up to 100")])
+def test_what_a_list_refuses(w, given, says):
+    _save(w, [TAGS], [_set("tags")])
+    assert says in _run(w, 422, tags=given)["detail"]
+
+
+def test_a_list_needs_a_property_that_holds_one(w):
+    assert "holds one" in _save(w, [TAGS], [_set("tags", "city")], 422)["detail"]
+    _save(w, [TAGS], [_set("tags")])
+    said = w.call("PUT", f"ontology/types/{w.t}/properties", {"name": "tags", "type": "text"}, 409)["detail"]
+    assert "its kind stays" in said
+
+
+@pytest.mark.parametrize("over", [
+    {"parameters": [{"name": "tags", "type": "boolean", "several": True}]},
+    {"parameters": [{"name": "contract", "type": "file", "several": True}]},
+    {"lookups": [{"name": "found", "formula": "tags", "type": "text", "inputs": [{"name": "tags", "parameter": "tags"}]}],
+     "edits": [{"op": "set_property", "property": "city", "lookup": "found"}]},
+    {"checks": [{"property": "city", "op": "gt", "with_parameter": "tags", "message": "not more"}]},
+    {"starts_from": "nothing", "edits": [{"op": "create_object", "object_type_id": "T", "key": "tags"}]}])
+def test_where_a_list_cannot_go(w, over):
+    edits = [{**e, **({"object_type_id": w.t} if "object_type_id" in e else {})} for e in over.get("edits", [_set("tags")])]
+    _save(w, over.get("parameters", [TAGS]), edits, 422, **{k: v for k, v in over.items() if k not in ("parameters", "edits")})
+
+
+def test_every_value_has_to_pass_a_check(w):
+    _save(w, [{"name": "sizes", "type": "number", "several": True}], [_set("sizes")], checks=[
+        {"parameter": "sizes", "op": "lte", "value": 5, "message": "Each up to 5"}])
+    assert "Each up to 5" in _run(w, 409, sizes=[3, 900])["detail"]
+    _run(w, sizes=[3, 5])
+    _save(w, [{"name": "cities", "several": True}], [_set("cities")], checks=[
+        {"property": "city", "op": "eq", "with_parameter": "cities", "message": "Its own city has to be one of them"}])
+    assert "one of them" in _run(w, 409, cities=["Goa"])["detail"]
+    _run(w, cities=["Goa", "pune"])
+
+
+def test_an_agent_sees_a_list_and_no_way_to_give_a_file(w):
+    _save(w, [TAGS, {**FILE, "required": False}], [_set("tags"), _set("contract")])
+    call = _mcp(w)
+    action = next(a for a in call("datagram_actions")[0]["actions"] if a["name"] == "close")
+    schema = action["input_schema"]["properties"]
+    assert schema["tags"]["type"] == "array" and schema["tags"]["items"] == {"type": "string"} and "cannot give one" in schema["contract"]["description"]
+    value = _upload(w)
+    said, err = call("datagram_submit_action", action="close", object_id=w.ids["D1"], parameters={"tags": ["a"], "contract": value}, rationale="A test of its inputs.")
+    assert err and "A person has to" in str(said)
+    said, err = call("datagram_submit_action", action="close", object_id=w.ids["D1"], parameters={"tags": ["a", "b"]}, rationale="A test of its inputs.")
+    assert not err
+    w.call("POST", f"reviews/{said['review_task_id']}/resolve", {"decision": "approve"})
+    assert w.props("D1")["tags"] == ["a", "b"]
+
+
+# ------------------------------------------------------------------ several records
+def test_several_records_are_linked_and_unlinked(w):
+    other = {"name": "with", "type": "object", "several": True, "object_type_id": w.t, "only": [{"property": "city", "op": "ne", "value": "Delhi"}]}
+    _save(w, [other], [{"op": "add_link", "name": "sold together", "parameter": "with"}])
+    d1, d2, d3 = (w.ids[k] for k in ("D1", "D2", "D3"))
+    w.call("POST", "links", {"source_id": d1, "target_id": d2, "name": "sold together"})
+    run = _run(w, **{"with": [d3, d2, d3]})
+    assert [e["target_id"] for e in run["effects"]] == [d3]  # the other one was linked already, and stays so
+    assert len(w.obj("D1")["links"]) == 2
+    assert set(w.get("action-runs")["items"][0]["names"]) == {d2, d3}
+    w.call("POST", f"action-runs/{run['id']}/undo")
+    assert len(w.obj("D1")["links"]) == 1
+    _run(w, 404, **{"with": [d3, "obj_none"]})
+    assert "wrong type" in _run(w, 422, **{"with": [d3, w.ids["C1"]]})["detail"]
+    assert len(w.obj("D1")["links"]) == 1  # all of them or none
+    _run(w, **{"with": [d3]})
+    lt = next(x["id"] for x in w.get("ontology")["link_types"] if x["name"] == "sold together")
+    _save(w, [{**other, "only": []}], [{"op": "remove_link", "link_type_id": lt, "direction": "out", "parameter": "with"}])
+    _run(w, **{"with": [d2, d3]})
+    assert w.obj("D1")["links"] == []
+
+
+# ------------------------------------------------------------------ a file
+def test_a_file_goes_on_the_record(w):
+    _save(w, [FILE], [_set("contract")])
+    run = _run(w, contract=_upload(w))
+    aid = attached.number(w.props("D1")["contract"])
+    got = w.get(f"objects/{w.ids['D1']}/attachments")["items"]
+    assert [(a["id"], a["filename"], a["property"], a["current"]) for a in got] == [(aid, "contract.pdf", "contract", True)]
+    assert w.c.get(w.get(f"objects/{w.ids['D1']}/attachments/{aid}")["url"]).content == PDF
+    w.call("POST", f"action-runs/{run['id']}/undo")
+    assert w.props("D1").get("contract") is None and _kept(w) == ["contract.pdf"]  # still in its history
+    assert "used already" in _run(w, 409, contract=got and attached.value("contract.pdf", aid))["detail"]
+
+
+def test_a_file_on_a_record_that_the_action_creates(w):
+    _save(w, [FILE, {"name": "label"}], [{"op": "create_object", "object_type_id": w.t, "values": [
+        {"property": "contract", "parameter": "contract"}, {"property": "label", "parameter": "label"}]}], starts_from="nothing")
+    run = _run(w, key=None, contract=_upload(w, "new.pdf"), label="Nila")
+    items = w.get(f"objects/{run['object_id']}/attachments")["items"]
+    assert [(a["filename"], a["current"]) for a in items] == [("new.pdf", True)]
+
+
+def test_a_file_waits_with_its_request(w):
+    _save(w, [FILE], [_set("contract")], requires_approval=True)
+    editor, viewer = w.member("e@example.com", "editor"), w.member("v@example.com", "viewer")
+    value = _upload(w, client=editor)
+    aid = attached.number(value)
+    assert "used already" in _run(w, 409, contract=value)["detail"]  # somebody else's
+    run = _run(w, client=editor, contract=value)
+    assert w.props("D1").get("contract") is None and w.get(f"objects/{w.ids['D1']}/attachments")["items"] == []
+    assert w.c.get(w.get(f"action-runs/{run['id']}/files/{aid}")["url"]).content == PDF
+    assert "used already" in _run(w, 409, key="D2", client=editor, contract=value)["detail"]
+    r = w.c.post(f"/api/dg/workspaces/{w.ws}/objects/{w.ids['D2']}/properties", json={"property": "contract", "value": value}, headers=H)
+    assert r.status_code == 422  # its number, written by hand, does not take it
+    r = viewer.get(f"/api/dg/workspaces/{w.ws}/action-runs/run_none/files/{aid}")
+    assert r.status_code == 404
+    w.call("POST", f"reviews/{run['review_task_id']}/resolve", {"decision": "approve"})
+    assert w.props("D1")["contract"] == value
+    r = w.c.get(f"/api/dg/workspaces/{w.ws}/action-runs/{run['id']}/files/{aid}")
+    assert r.status_code == 404 and "on the record" in r.json()["detail"]
+
+
+def test_a_file_of_a_refused_request_is_deleted(w):
+    _save(w, [FILE], [_set("contract")], requires_approval=True)
+    run = _run(w, contract=_upload(w))
+    kept = _upload(w, "later.pdf")
+    w.call("POST", f"reviews/{run['review_task_id']}/resolve", {"decision": "reject"})
+    assert _kept(w) == ["later.pdf"]
+    _run(w, contract=kept)
+
+
+def test_a_file_that_no_action_takes_goes_after_a_day(w):
+    old = _upload(w, "old.pdf")
+    f = T.attached_files
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(f.update().where(f.c.id == attached.number(old)).values(created_at=T.now() - timedelta(days=2)))
+    _upload(w, "new.pdf")
+    assert _kept(w) == ["new.pdf"]
+    with w.dg.rt.engine.connect() as conn:
+        assert attached.used(conn, w.ws) == len(PDF)
+    _save(w, [FILE], [_set("contract")])
+    assert "Choose it again" in _run(w, 409, contract=old)["detail"]
+
+
+def test_a_refused_run_leaves_the_file_for_the_next_try(w):
+    _save(w, [FILE], [_set("contract")], checks=[{"property": "city", "op": "eq", "value": "Goa", "message": "Only in Goa"}])
+    value = _upload(w)
+    assert "Only in Goa" in _run(w, 409, contract=value)["detail"]
+    _run(w, key="D2", contract=value)
+    assert w.props("D2")["contract"] == value
+
+
+def test_who_can_upload_and_what(w):
+    viewer = w.member("v@example.com", "viewer")
+    _upload(w, status=403, client=viewer)
+    assert "empty" in _upload(w, body=b"", status=422)
+    _save(w, [FILE], [_set("contract")])
+    for bad, status in (("contract.pdf", 422), ("contract.pdf [at_0000]", 409), (5, 422)):
+        _run(w, status, contract=bad)
+    value = _upload(w)
+    _run(w, 409, contract=value.replace("contract", "harmless"))  # under another name
+    assert _kept(w) == ["contract.pdf"]
+
+
+@pytest.mark.parametrize("parameters, edits, says", [
+    ([FILE], [_set("contract", "city")], "does not hold a file"),
+    ([{"name": "contract"}], [_set("contract")], "has to fill it in"),
+    ([FILE, {"name": "city"}], [_set("city")], "has to be saved"),
+    ([FILE], [_set("contract"), _set("contract", "copy")], "has to be saved")])
+def test_where_a_file_can_go(w, parameters, edits, says):
+    assert says in str(_save(w, parameters, edits, 422)["detail"])
+
+
+def test_an_input_for_a_file_makes_a_new_property_for_one(w):
+    _save(w, [{"name": "photo", "type": "file"}], [_set("photo")])
+    _run(w, photo=_upload(w, "door.jpg"))
+    assert w.props("D1")["photo"].startswith("door.jpg [at_")
+
+
+def test_a_file_that_was_deleted_meanwhile(w):
+    _save(w, [FILE], [_set("contract")], requires_approval=True)
+    value = _upload(w)
+    run = _run(w, contract=value)
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.attached_files.update().values(deleted_at=T.now()))
+    said = w.call("POST", f"reviews/{run['review_task_id']}/resolve", {"decision": "approve"}, 409)
+    assert "not there any more" in said["detail"] and w.props("D1").get("contract") is None
+    with w.dg.rt.engine.connect() as conn:
+        assert conn.execute(sa.select(T.action_runs.c.status).where(T.action_runs.c.id == run["id"])).scalar() == "waiting"
