@@ -82,7 +82,7 @@ a JSON export and warns against depending on its shape.
   files, that start with a value, are shown or required only under conditions, and offer only fitting records. Both check a request against the
   inputs, the record and who asks, create, change, link and delete records, send notes and webhooks, and can undo. What
   Foundry has and DataGram does not: code with libraries behind an action (here a function in a small part of Python can decide all of the
-  changes, up to 200), several files in one input, sections, checks
+  changes, up to 200), several files in one input, checks
   on the groups of who asks (a text is matched with [a shape](DATAGRAM_ACTIONS.md#what-a-text-looks-like), not a regular expression), and a webhook whose answer is used
   in the change. What DataGram has and was not on those pages: a request that waits for another person's approval as a
   setting of any action, and approval that always applies to agents. Neither side was compared by hand in a Foundry tenant.

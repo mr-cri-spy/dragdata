@@ -12,7 +12,7 @@ import { PickFitting, useForm } from "./forms";
 import { fileOf, UploadFile, WaitingFile } from "./attached";
 
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object" | "file";
-export interface Parameter { name: string; label: string; type: ParamType; several?: boolean; required: boolean; choices: string[]; object_type_id: string | null;
+export interface Parameter { name: string; label: string; type: ParamType; several?: boolean; help?: string; section?: string; required: boolean; choices: string[]; object_type_id: string | null;
   start?: { value?: unknown; property?: string; special?: "today" | "submitted_by" }; asked_if?: Condition[]; only?: Condition[] }
 interface CheckDef extends Case { message: string; either?: Case[] }
 interface Edit { op: "set_property" | "add_link" | "remove_link" | "set_linked" | "create_object" | "delete_object" | "by_function"; key?: string | null; if_exists?: "change" | null; values?: { property: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null }[]; link_type_id?: string; object_type_id?: string; only_if?: { property: string; op: string; value?: unknown } | null; property?: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string; each?: { function: string } | null }
@@ -91,6 +91,22 @@ export function InputField({ label, ...x }: { label: string; p: Parameter; value
   return boxes ? <div className="field" role="group" aria-label={label}><span>{label}</span><ValueInput {...x} /></div> : <Field label={label}><ValueInput {...x} /></Field>;
 }
 
+/** The inputs that are asked for, under their headings and with what is said next to each. A heading counts for the inputs after it too, also when its own is not asked for. */
+export function Asked({ action, asked, children }: { action: ActionType; asked: Parameter[]; children: (p: Parameter) => ReactNode }) {
+  let under = "", shown = "";
+  return <>{action.parameters.map((p) => {
+    under = p.section || under;
+    const now = asked.find((x) => x.name === p.name);
+    if (!now) return null;
+    const heading = under !== shown; shown = under;
+    return <div key={p.name} className="stack tight">
+      {heading && <h3 style={{ margin: "8px 0 0" }}>{under}</h3>}
+      {children(now)}
+      {p.help && <span className="small muted">{p.help}</span>}
+    </div>;
+  })}</>;
+}
+
 const TYPE = "_type";  // the input that says which type of an interface a new record is
 
 /** The form a person fills in to run an action, built from its parameters. Without `oid` for one that starts from nothing. */
@@ -134,7 +150,7 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
       {action.description && <p className="small muted">{action.description}</p>}
       {which && <Field label="Which type?"><select className="input" value={String(values[TYPE] ?? "")} onChange={(e) => set(TYPE, e.target.value)}><option value="">Choose…</option>{action.applies_to_names.map((n) => <option key={n}>{n}</option>)}</select></Field>}
       {form.error && <p className="small" style={{ color: "var(--bad)" }}>{form.error}</p>}
-      {form.asked.map((p) => {
+      <Asked action={action} asked={form.asked}>{(p) => {
         const label = (p.label || human(p.name)) + (p.required ? "" : " (optional)");
         const value = sent[p.name], ids = several(value).map(String);
         const pick = (n: NodeView) => { set(p.name, p.several ? [...ids.filter((x) => x !== n.id), n.id] : n.id); setPicked({ ...picked, [n.id]: n.title }); };
@@ -149,7 +165,7 @@ export function RunAction({ ws, oid, action, onDone, onClose }: { ws: string; oi
           </div>
         );
         return <InputField key={p.name} label={label} p={p} value={value} set={(v) => set(p.name, v)} />;
-      })}
+      }}</Asked>
       {looks && missing.length === 0 && <div className="stack tight" data-testid="worked-out" aria-live="polite">
         {found.error && !found.loading && asked === wanted ? <p className="small" style={{ color: "var(--bad)" }}>{found.error}</p>
           : stale || !found.data ? <p className="small muted">Working out {action.lookups?.map((k) => k.label || human(k.name)).join(", ") || (action.by_function ? "what it changes" : "what each linked record gets")}…</p> : <>
@@ -337,7 +353,7 @@ const propName = (s: string, known: string[]) => (known.includes(s) || /^[A-Za-z
 const slug = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 50);
 type Home = "object" | "new" | "key" | "used";  // on the object, on the record it creates, as the number of that record, or nowhere: only used below
 interface InputRow { target: string; type: ParamType | "unlink" | "record"; link?: string; of?: string; required: boolean; choices: string; on: Home;
-  several?: boolean; more?: boolean; start?: string; starts?: string; when?: Cond; fit?: Cond }  // what it starts with, when it is asked for, and which records fit
+  several?: boolean; more?: boolean; help?: string; section?: string; start?: string; starts?: string; when?: Cond; fit?: Cond }  // what it starts with, when it is asked for, and which records fit
 interface FixedRow { on: Home; property: string; source: string; value: string }
 /** `source` can be "fn:name" for a function that gives a list. Then `gets` says what fills in each of its inputs, `values` holds typed ones, and `order` is the property the records are sorted by. */
 interface LinkedRow { link: string; then: string; property: string; source: string; value: string; when: string; op: string; than: string; gets?: Record<string, string>; values?: Record<string, string>; order?: string }
@@ -460,6 +476,7 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
   const extras = (r: InputRow) => {
     const s = r.start ?? "", v = r.starts ?? "";
     return {
+      ...(r.help?.trim() ? { help: r.help.trim() } : {}), ...(r.section?.trim() ? { section: r.section.trim() } : {}),
       ...(s === "value" && v !== "" ? { start: { value: r.type === "boolean" ? v === "true" : v } } : s.startsWith("prop:") ? { start: { property: s.slice(5) } } : s === "today" || s === "submitted_by" ? { start: { special: s } } : {}),
       ...(r.when && condReady(r.when) ? { asked_if: [condBody(r.when, lookName)] } : {}),
       ...(r.fit && ofType(r) && condReady(r.fit) ? { only: [{ property: r.fit.subject.slice(5), op: r.fit.op, ...right(r.fit) }] } : {}),
@@ -579,6 +596,8 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
             <button type="button" className="btn sm ghost" aria-expanded={!!r.more} onClick={() => patchRow(inputs, setInputs, i, { more: !r.more })}>{r.more ? "Less" : "More…"}</button>
             {remove(inputs, setInputs, i)}
             {r.more && <div className="stack tight" style={{ flexBasis: "100%", paddingLeft: 16 }} data-testid="input-more">
+              <div className="row wrap"><span className="small" style={{ width: 110 }}>Heading above it</span><input className="input" style={{ width: 200 }} maxLength={80} placeholder="Payment" aria-label="Heading above it" value={r.section ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { section: e.target.value })} /><span className="small muted">For this one and those after it</span></div>
+              <div className="row wrap"><span className="small" style={{ width: 110 }}>Help next to it</span><input className="input" style={{ width: 360 }} maxLength={300} placeholder="As printed on the contract" aria-label="Help next to it" value={r.help ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { help: e.target.value })} /></div>
               {!decides && !["object", "unlink", "record", "file"].includes(r.type) && <label className="check"><input type="checkbox" checked={r.on === "used"} onChange={(e) => patchRow(inputs, setInputs, i, { on: e.target.checked ? "used" : "object" })} /> Only used below, in a formula or a check. It is not saved</label>}
               {!["object", "unlink", "record", "file"].includes(r.type) && <div className="row wrap"><span className="small" style={{ width: 110 }}>Starts with</span>
                 <select className="input" style={{ width: 200 }} aria-label="What it starts with" value={r.start ?? ""} onChange={(e) => patchRow(inputs, setInputs, i, { start: e.target.value, starts: "" })}>

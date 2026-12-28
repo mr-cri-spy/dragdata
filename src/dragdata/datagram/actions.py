@@ -320,6 +320,8 @@ _NEW_PROPERTY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")
 class Parameter(_Strict):
     name: Name
     label: str = Field(default="", max_length=120)
+    help: str = Field(default="", max_length=300)  # said next to the input, and to an agent
+    section: str = Field(default="", max_length=80)  # a heading above it, for this input and those after it until the next heading
     type: Literal["text", "number", "date", "boolean", "choice", "object", "file"] = "text"
     several: bool = False  # it takes a list: values for a property that holds one, or records to link
     required: bool = True
@@ -688,10 +690,10 @@ def _stored(d: ActionDefinition) -> dict:
     if out["starts_from"] == "object":
         del out["starts_from"]
     for p in out["parameters"]:
-        for name in ("start", "asked_if", "only", "several"):
+        for name in ("start", "asked_if", "only", "several", "help", "section"):
             if not p[name]:
                 del p[name]
-            elif name != "several":
+            elif name in ("start", "asked_if", "only"):
                 p[name] = _bare(p[name])
     out["checks"] = [_bare(c, ("property", "parameter", "value")) for c in out["checks"]]
     for e in (*out["edits"], *(v for e in out["edits"] for v in e.get("values", ()))):
@@ -1106,6 +1108,8 @@ def parameter_schema(d: dict) -> dict:
         if p["type"] == "choice":
             spec["enum"] = p["choices"]
         spec["description"] = p["label"] or p["name"].replace("_", " ")
+        if p.get("help"):
+            spec["description"] += f": {p['help'].rstrip('. ')}"
         if p["type"] == "object":
             spec["description"] += " (an object ID)"
         if p["type"] == "file":

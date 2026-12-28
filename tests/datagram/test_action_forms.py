@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
+from dragdata.datagram import actions as AX
 from dragdata.datagram import conditions as C
 from dragdata.datagram import db as T
 
@@ -185,6 +186,16 @@ def test_a_hidden_start_closes_the_form(w):
     _save(w)
     w.call("PUT", f"ontology/types/{w.type_id}/visibility", {"property": "city", "visible_to": "owner"})
     w.call("POST", "action-types/move/form", {"object_id": w.ids["C1"]}, 403, editor)
+
+
+def test_headings_and_help_are_kept_and_help_reaches_agents(w):
+    _save(w, parameters=[{"name": "city", "section": "Where", "help": "As on the contract."}, {"name": "reason"}])
+    a = w.get("action-types")["items"][0]
+    assert (a["parameters"][0]["section"], a["parameters"][0]["help"]) == ("Where", "As on the contract.")
+    assert not {"section", "help"} & set(a["parameters"][1]), "an older version can still read an input without them"
+    said = AX.parameter_schema(a)["properties"]
+    assert said["city"]["description"] == "city: As on the contract" and said["reason"]["description"] == "reason"
+    _save(w, 422, parameters=[{"name": "city", "help": "x" * 301}, {"name": "reason"}])
 
 
 # ------------------------------------------------------------------ checks

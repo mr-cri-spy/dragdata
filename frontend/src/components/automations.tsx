@@ -4,7 +4,7 @@ import { Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { del, patch, post } from "../api";
 import { stamp } from "../format";
 import { useOnEvents } from "../state";
-import { InputField, human, type ActionType } from "./actions";
+import { Asked, InputField, human, type ActionType } from "./actions";
 import { useForm, varies } from "./forms";
 import type { Interface } from "./interfaces";
 import { Async, Badge, Empty, ErrorBox, Field, Modal, useAction, useApi } from "./ui";
@@ -39,12 +39,12 @@ function Define({ ws, rules, actions, interfaces, onDone, onClose }: { ws: strin
       {fits.length === 0 ? <p className="small">No action changes this kind of object yet. Define one on the <Link to={`/w/${ws}/ontology`}>Ontology page</Link>, under Actions.</p>
         : <Field label="Ask for this action"><select className="input" value={actionName} onChange={(e) => { setAction(e.target.value); reset(); }}><option value="">Choose…</option>{fits.map((a) => <option key={a.name} value={a.name}>{a.title}</option>)}</select></Field>}
       {form.error && <p className="small" style={{ color: "var(--bad)" }}>{form.error}</p>}
-      {action && form.asked.map((p) => {
+      {action && <Asked action={action} asked={form.asked}>{(p) => {
         const label = (p.label || human(p.name)) + (p.required ? "" : " (optional)");
         const set = (v: unknown) => { setValues({ ...values, [p.name]: v === "" ? undefined : v }); setSeen(null); };
         return p.type !== "object" ? <InputField key={p.name} label={label} p={p} value={form.sent[p.name]} set={set} />
           : <Field key={p.name} label={`${label}: object ${p.several ? "IDs with a space in between, the same ones" : "ID, the same one"} every time`}><input className="input mono" value={[form.sent[p.name] ?? ""].flat().join(" ")} onChange={(e) => set(p.several ? (e.target.value.trim() ? e.target.value.split(" ") : "") : e.target.value.trim())} /></Field>;
-      })}
+      }}</Asked>}
       </fieldset>
       {seen ? <p className="small" data-testid="automation-preview">{seen.matching} {seen.matching === 1 ? "object matches" : "objects match"} today{seen.matching > seen.first ? `. The first ${seen.first} go to the review queue, and the rest follow as you decide those` : seen.matching ? ", and will go to the review queue" : ""}.</p>
         : <p className="small muted">Nothing changes by itself. Each request waits in the review queue until a person approves it.</p>}

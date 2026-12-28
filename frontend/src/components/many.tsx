@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { post } from "../api";
 import { show } from "../format";
-import { human, InputField, type ActionType } from "./actions";
+import { Asked, human, InputField, type ActionType } from "./actions";
 import { useForm, varies } from "./forms";
 import { Field, Modal, useAction, useToast } from "./ui";
 
@@ -39,7 +39,7 @@ export function RunOnMany({ ws, action, explored, onDone, onClose }: { ws: strin
       {!plan ? <>
         {action.description && <p className="small muted">{action.description}</p>}
         {form.error && <p className="small" style={{ color: "var(--bad)" }}>{form.error}</p>}
-        {form.asked.map((p) => <InputField key={p.name} label={(p.label || human(p.name)) + (p.required ? "" : " (optional)")} p={p} value={form.sent[p.name]} set={(v) => setValues({ ...values, [p.name]: v === "" ? undefined : v })} />)}
+        <Asked action={action} asked={form.asked}>{(p) => <InputField key={p.name} label={(p.label || human(p.name)) + (p.required ? "" : " (optional)")} p={p} value={form.sent[p.name]} set={(v) => setValues({ ...values, [p.name]: v === "" ? undefined : v })} />}</Asked>
         <Field label="Note for the record (optional)"><input className="input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         <p className="small muted">Nothing changes yet. First you see the list.</p>
       </> : <div className="stack" data-testid="many-plan">

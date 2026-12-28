@@ -46,6 +46,8 @@ An owner sets this for each input under **More…** when defining the action.
 - **Only those where.** For an input that takes a record of one type: which ones can be chosen, such as open invoices, or
   those of at least the amount filled in above. The form lists the ones that fit, 20 at a time, and reads at most
   20,000 records to find them. Through the API up to five conditions can be given.
+- **Heading above it** and **Help next to it.** A long form is easier to read in parts. A heading counts for its input and
+  those after it, until the next one. Agents are given the help as well.
 
 These are rules, not only help on the page. They hold when the request is made and again when it is approved, for people,
 agents and other programs. If the record changed in between and another input is needed by then, the approval says which
