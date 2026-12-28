@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import { Calculator, Pencil, Trash2 } from "lucide-react";
 import { del, post, put } from "../api";
 import { num, show } from "../format";
+import { inWords, isSeries } from "./series";
 import { Badge, Field, Modal, useAction } from "./ui";
 
 export interface Formula { name: string; formula: string; description: string; type: string | null; reads: string[]; linked: LinkedReads[]; problem: string | null }
@@ -55,14 +56,14 @@ function EditFormula({ type, functions, old, onClose, onSaved }: { type: About; 
       </div>
       {type.linked.length > 0 && <div className="row wrap" role="group" aria-label="Linked records to use">
         <span className="xs muted">Linked records:</span>
-        {type.linked.map((l) => <button key={l.use} type="button" className="btn sm" title={`${l.type}, by the link ${l.link}. Use it in count, total, average, smallest or largest, or in list for a function in code`} onClick={() => insert(l.use)}>{l.use}</button>)}
+        {type.linked.map((l) => <button key={l.use} type="button" className="btn sm" title={`${l.type}, by the link ${l.link}. Use it in count, total, average, smallest, largest, latest, earliest or series, or in list for a function in code`} onClick={() => insert(l.use)}>{l.use}</button>)}
       </div>}
       <div className="small" role="status" data-testid="formula-result">
         {result?.error && <p style={{ color: "var(--bad)" }}>{result.error}.</p>}
         {d && (
           <div className="stack tight">
-            <p>It gives a {d.type === "decimal" ? "number" : d.type === "boolean" ? "yes or no" : d.type}. {d.empty > 0 ? `${num(d.empty)} of the ${num(d.looked_at)} objects tried have no value, because something it needs is missing.` : `All ${num(d.looked_at)} objects tried have a value.`}</p>
-            {d.objects.length > 0 && <table className="data"><tbody>{d.objects.map((o) => <tr key={o.id}><td>{o.title}</td><td className="num">{show(o.value)}</td></tr>)}</tbody></table>}
+            <p>It gives a {d.type === "decimal" ? "number" : d.type === "boolean" ? "yes or no" : d.type === "time series" ? "line of values over time, for the page of a record" : d.type}. {d.empty > 0 ? `${num(d.empty)} of the ${num(d.looked_at)} objects tried have no value, because something it needs is missing.` : `All ${num(d.looked_at)} objects tried have a value.`}</p>
+            {d.objects.length > 0 && <table className="data"><tbody>{d.objects.map((o) => <tr key={o.id}><td>{o.title}</td><td className="num">{isSeries(o.value) ? inWords(o.value) : show(o.value)}</td></tr>)}</tbody></table>}
           </div>
         )}
       </div>

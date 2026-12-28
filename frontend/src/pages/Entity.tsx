@@ -12,6 +12,7 @@ import { OverTime, type Timeline } from "../components/timeline";
 import { num, show, stamp, when } from "../format";
 import { useSession } from "../state";
 import { Value, rank, type Format } from "../values";
+import { SeriesLine, isSeries } from "../components/series";
 
 interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; combined: boolean; active: boolean; asserted_at: string }
 interface Conflict { property: string; values: { value: unknown; sources: { file_id: string; filename: string; location: unknown; assertion_id: string }[] }[] }
@@ -198,7 +199,7 @@ export function EntityPage() {
                 {d.calculated.map((c) => (
                   <div key={c.name} className="prop-row" data-testid="calculated-row">
                     <div className="prop-name">{c.name} <Badge>formula</Badge></div>
-                    <div className="stack tight"><span className="prop-val">{show(c.value)}</span><span className="mono xs muted">{c.formula}</span>{c.linked.length > 0 && <span className="xs muted">Read {c.linked.map((l) => `${num(l.records)} linked ${l.type} ${l.records === 1 ? "record" : "records"}`).join(" and ")}</span>}</div>
+                    <div className="stack tight">{isSeries(c.value) ? <SeriesLine name={c.name} of={c.value} /> : <span className="prop-val">{show(c.value)}</span>}<span className="mono xs muted">{c.formula}</span>{c.linked.length > 0 && <span className="xs muted">Read {c.linked.map((l) => `${num(l.records)} linked ${l.type} ${l.records === 1 ? "record" : "records"}`).join(" and ")}</span>}</div>
                   </div>
                 ))}
               </div>

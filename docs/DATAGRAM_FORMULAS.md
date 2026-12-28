@@ -40,6 +40,8 @@ A formula can use other formulas of the same type, but not in a circle.
 | `total(Invoice, amount)` | their amounts, added up |
 | `total(Invoice, amount - first(paid, 0), due < today())` | the same for a value worked out on each, and only where the last part is yes |
 | `average`, `smallest`, `largest` | written the same way. The last two also take dates |
+| `latest(Reading, takenAt, pressure)` | the value of the record with the latest date or time. `earliest` gives the first one |
+| `series(Reading, takenAt, pressure)` | all of them in order, as a line on the page of the record |
 | `my_function(list(Invoice, amount))` | the value of each, handed to a [function in code](DATAGRAM_CODE_FUNCTIONS.md#a-list-from-linked-records) |
 
 The first word says which records: the name of the linked type, or the name of the link when several links lead to that
@@ -55,6 +57,25 @@ type. The form has a button for each. What follows is about each linked record, 
 - For a past day, the links and the values are those of that day.
 - Renaming the linked type or its properties changes the formula too. A formula that others add up cannot be deleted
   or changed so that they would stop.
+
+### Values over time
+
+The readings of a pump, the prices of a product or the balances of an account are records of their own, each with a date and a
+number. `series(Reading, takenAt, pressure)` on a pump puts them in order and draws them on its page. A condition at the end
+picks some, such as `takenAt > today() - 30`. Nothing is copied: a new file with readings makes the line longer.
+
+- `latest` and `earliest` give one value, a number, a date, a text or a yes or no. Metrics, rules, Explore and other formulas use that,
+  as in a rule for pumps whose `latest(Reading, takenAt, pressure)` is above 9. The line itself is only for the page of a record, and for
+  agents and programs that read the record.
+- **The time of day counts** when the date is a property as it is stored. A date that is worked out is a whole day. Times with a zone
+  are told in UTC.
+- **A line says what is missing.** Records without a usable date or value are left out and counted below it.
+- **An end that is not certain is empty**: when a record has no date, as it could be the last one, or when two records at that
+  time have different values. Leave such records out with a condition, as in `not is_empty(takenAt)`.
+- More than 1,000 values are drawn as 400 averages, each with the lowest and highest value of its stretch, so a short peak still
+  shows.
+- Before a release with these three words, a workspace could have a [function in code](DATAGRAM_CODE_FUNCTIONS.md) called `latest`,
+  `earliest` or `series`. A formula that calls it now says that it needs attention. Give that function another name.
 
 ### Two links away
 
