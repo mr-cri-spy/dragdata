@@ -5,11 +5,14 @@ see those values, whatever their role, and someone needs every label a property 
 each time, so a file that comes later is covered at once. What is worked out from a labelled property is covered too,
 because the ``View`` of ``visibility.py`` refuses anything that reads it.
 
-Owners see everything, since they decide who holds a label. Agents, webhooks and external AI never hold one.
+Owners see everything, since they decide who holds a label, unless the label has **keepers**. Then an owner sees what it
+covers only by holding it, and only a keeper says who holds it, what it covers and who else keeps it. A label that has
+keepers always has one who is still an owner here. Agents, webhooks and external AI never hold a label.
 """
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
@@ -17,7 +20,8 @@ from sqlalchemy.engine import Connection
 from . import content
 from . import db as T
 
-L, ON, WHO, RULED = T.labels.c, T.label_properties.c, T.label_people.c, T.directory_labels.c
+L, ON, WHO, RULED, KEEP = T.labels.c, T.label_properties.c, T.label_people.c, T.directory_labels.c, T.label_keepers.c
+KEPT_OUT = "A security label keeps you out of a part of this. The people who look after the label can let you in"
 OT = T.object_types.c
 
 
@@ -46,12 +50,28 @@ def covered(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
     return out
 
 
-def unseen(conn: Connection, ws: str, user_id: str | None) -> set[tuple[str, str]]:
-    """What someone who is not an owner cannot see. Without a person, as for an agent, that is everything labelled."""
-    pairs = covered(conn, ws)
+def keepers(conn: Connection, ws: str) -> dict[str, set[str]]:
+    """The people who look after each label that is closed to owners as well."""
+    out: dict[str, set[str]] = defaultdict(set)
+    for lid, uid in conn.execute(sa.select(KEEP.label_id, KEEP.user_id).join(T.labels, L.id == KEEP.label_id).where(L.workspace_id == ws)):
+        out[lid].add(uid)
+    return dict(out)
+
+
+def _held(conn: Connection, user_id: str | None, among: Iterable[str]) -> set[str]:
+    return set(conn.execute(sa.select(WHO.label_id).where(WHO.user_id == user_id, WHO.label_id.in_(among))).scalars()) if user_id else set()
+
+
+def unseen(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[tuple[str, str]]:
+    """What someone cannot see: for an owner, what a label with keepers covers and they do not hold. Without a person, as for an
+    agent, that is everything labelled."""
+    kept = keepers(conn, ws) if role == "owner" else None
+    if kept is not None and not kept:
+        return set()
+    pairs = {lid: props for lid, props in covered(conn, ws).items() if kept is None or lid in kept}
     if not pairs:
         return set()
-    held = set(conn.execute(sa.select(WHO.label_id).where(WHO.user_id == user_id, WHO.label_id.in_(pairs))).scalars()) if user_id else set()
+    held = _held(conn, user_id, pairs)
     return {p for lid, props in pairs.items() if lid not in held for p in props}
 
 
@@ -68,11 +88,22 @@ def not_shown_by_a_link(conn: Connection, ws: str, type_id: str, names: set[str]
                              "hide them. Delete that file, hide the property and upload the file again: the column is then no link")
 
 
+def _may_change(conn: Connection, ws: str, lid: str, by: str) -> bool:
+    """Whether there is such a label. Raises ``PermissionError`` if others look after it. The label stays locked, so
+    that nobody becomes its keeper between this and the change."""
+    name = conn.execute(sa.select(L.name).where(L.workspace_id == ws, L.id == lid).with_for_update()).scalar()
+    if name is not None and by not in (kept := keepers(conn, ws).get(lid, {by})):
+        who = conn.execute(sa.select(T.users.c.email).where(T.users.c.id.in_(kept)).order_by(T.users.c.email)).scalars()
+        raise PermissionError(f"Only {' and '.join(who)} can change the label {name}")
+    return name is not None
+
+
 def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str], properties: list[tuple[str, str]],
-         people: list[str]) -> str:
+         people: list[str], by: str = "", kept_by: list[str] | None = None) -> str:
+    """``kept_by`` are its keepers. None leaves them as they are, and an empty list opens the label to every owner."""
     if not name:
         raise ValueError("Give the label a name")
-    if lid and conn.execute(sa.select(L.id).where(L.workspace_id == ws, L.id == lid)).scalar() is None:
+    if lid and not _may_change(conn, ws, lid, by):
         raise LookupError("That label does not exist")
     if any(r.id != lid and r.name.casefold() == name.casefold() for r in conn.execute(
             sa.select(L.id, L.name).where(L.workspace_id == ws))):
@@ -98,6 +129,8 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
     here = set(conn.execute(sa.select(m.user_id).where(m.workspace_id == ws)).scalars())
     if set(people) - here:
         raise LookupError("That person is not a member of this workspace")
+    if set(kept_by or ()) - set(conn.execute(sa.select(m.user_id).where(m.workspace_id == ws, m.role == "owner").with_for_update()).scalars()):
+        raise ValueError("Only an owner can look after a label")
     if lid:
         conn.execute(T.labels.update().where(L.id == lid).values(name=name, kinds=sorted(set(kinds))))
         conn.execute(T.label_properties.delete().where(ON.label_id == lid))
@@ -110,6 +143,10 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
         conn.execute(T.label_properties.insert(), [{"label_id": lid, "object_type_id": t, "property": p} for t, p in sorted(pairs)])
     if people:
         conn.execute(T.label_people.insert(), [{"label_id": lid, "user_id": u} for u in sorted(set(people))])
+    if kept_by is not None:
+        conn.execute(T.label_keepers.delete().where(KEEP.label_id == lid))
+        if kept_by:
+            conn.execute(T.label_keepers.insert(), [{"label_id": lid, "user_id": u} for u in sorted(set(kept_by))])
     return lid
 
 
@@ -127,12 +164,14 @@ def look(conn: Connection, ws: str) -> None:
             conn.execute(T.object_types.update().where(OT.id == t.id).values(properties=after))
 
 
-def delete(conn: Connection, ws: str, lid: str) -> str | None:
+def delete(conn: Connection, ws: str, lid: str, by: str = "") -> str | None:
+    _may_change(conn, ws, lid, by)
     name = conn.execute(sa.select(L.name).where(L.workspace_id == ws, L.id == lid)).scalar()
     if name is not None:
         conn.execute(T.label_properties.delete().where(ON.label_id == lid))
         conn.execute(T.label_people.delete().where(WHO.label_id == lid))
         conn.execute(T.directory_labels.delete().where(RULED.label_id == lid))
+        conn.execute(T.label_keepers.delete().where(KEEP.label_id == lid))
         conn.execute(T.labels.delete().where(L.id == lid))
     return name
 
@@ -144,9 +183,31 @@ def leave(conn: Connection, ws: str, user_id: str) -> None:
     conn.execute(T.directory_labels.delete().where(RULED.user_id == user_id, RULED.label_id.in_(here)))
 
 
-def finds_content(conn: Connection, ws: str) -> bool:
-    """Whether a label covers a kind of content, which nobody can tell of a file that was not read yet."""
-    return any(conn.execute(sa.select(L.kinds).where(L.workspace_id == ws)).scalars())
+def no_longer_owner(conn: Connection, ws: str, user_id: str) -> None:
+    """Before someone stops being an owner. Raises ``ValueError`` if nobody would look after a label then, because nobody
+    could ever say again who holds it."""
+    m = T.memberships.c  # locked as in ``save``, so that two keepers do not leave at the same moment
+    conn.execute(sa.select(m.user_id).where(m.workspace_id == ws, m.role == "owner").with_for_update()).all()
+    mine = {lid for lid, who in keepers(conn, ws).items() if user_id in who}
+    if alone := sorted(lid for lid in mine if keepers(conn, ws)[lid] == {user_id}):
+        names = conn.execute(sa.select(L.name).where(L.id.in_(alone)).order_by(L.name)).scalars()
+        raise ValueError(f"Nobody else looks after the label {' and '.join(names)}. They have to choose someone first")
+    conn.execute(T.label_keepers.delete().where(KEEP.user_id == user_id, KEEP.label_id.in_(mine)))
+
+
+def of_others(conn: Connection, ws: str, by: str) -> set[str]:
+    """The labels that this person may not give to anyone, because others look after them."""
+    return {lid for lid, who in keepers(conn, ws).items() if by not in who}
+
+
+def closes_unread(conn: Connection, ws: str, role: str, user_id: str | None) -> bool:
+    """Whether a label covers a kind of content, which nobody can tell of a file that was not read. Such a file is for
+    owners, and for an owner only with each label of this kind that has keepers."""
+    kinds = {lid for lid, found in conn.execute(sa.select(L.id, L.kinds).where(L.workspace_id == ws)) if found}
+    if role == "owner":
+        kinds &= keepers(conn, ws).keys()
+        return bool(kinds - _held(conn, user_id, kinds))
+    return bool(kinds)
 
 
 def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
@@ -166,7 +227,7 @@ def on_properties(conn: Connection, ws: str) -> dict[tuple[str, str], list[str]]
     return {k: sorted(v) for k, v in out.items()}
 
 
-def listed(conn: Connection, ws: str) -> dict:
+def listed(conn: Connection, ws: str, by: str = "") -> dict:
     """For an owner: each label with what it covers now, and the names a label cannot cover."""
     pairs = covered(conn, ws)
     types = conn.execute(sa.select(OT.id, OT.name, OT.key_property, OT.title_property, OT.properties).where(OT.workspace_id == ws)).all()
@@ -177,7 +238,7 @@ def listed(conn: Connection, ws: str) -> dict:
     for lid, uid in conn.execute(sa.select(WHO.label_id, WHO.user_id).select_from(T.label_people.join(T.memberships, sa.and_(
             m.user_id == WHO.user_id, m.workspace_id == ws))).where(WHO.label_id.in_(pairs))):
         people[lid].append(uid)
-    items = []
+    items, kept = [], keepers(conn, ws)
     for r in conn.execute(sa.select(T.labels).where(L.workspace_id == ws).order_by(L.name)):
         covers, names = [], []
         for t in types:
@@ -187,5 +248,6 @@ def listed(conn: Connection, ws: str) -> dict:
                     covers.append({"object_type_id": t.id, "type": t.name, "property": p["name"], "chosen": at in chosen[r.id]})
                 elif content.of(p) & set(r.kinds):
                     names.append({"type": t.name, "property": p["name"]})
-        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "covers": covers, "not_covered": names, "people": people[r.id]})
+        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "covers": covers, "not_covered": names, "people": people[r.id],
+                      "keepers": sorted(kept.get(r.id, ())), "may_change": by in kept.get(r.id, {by})})
     return {"items": items, "kinds": [{"kind": k, "title": v} for k, v in content.KINDS.items()]}

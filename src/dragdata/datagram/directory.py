@@ -25,7 +25,7 @@ import secrets
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import sqlalchemy as sa
@@ -229,8 +229,10 @@ def rules(conn: Connection, ws: str) -> list[dict]:
             for r in conn.execute(sa.select(T.directory_rules).where(RULE.workspace_id == ws).order_by(RULE.position))]
 
 
-def save_rules(conn: Connection, issuer: str, ws: str, wanted: list[dict], changed: Callable[[str, str, dict], None]) -> None:
-    """``issuer`` is the directory connected now, or empty. What another one said about someone lets them have nothing new."""
+def save_rules(conn: Connection, issuer: str, ws: str, wanted: list[dict], changed: Callable[[str, str, dict], None],
+               not_mine: Iterable[str] = ()) -> None:
+    """``issuer`` is the directory connected now, or empty. What another one said about someone lets them have nothing new.
+    ``not_mine`` are labels that others look after, so a rule may keep giving or stop giving one, but not start to."""
     _one_at_a_time(conn)
     g, lb = T.member_groups.c, T.labels.c
     groups = set(conn.execute(sa.select(g.id).where(g.workspace_id == ws)).scalars())
@@ -245,6 +247,9 @@ def save_rules(conn: Connection, issuer: str, ws: str, wanted: list[dict], chang
             raise ValueError("That group does not exist")
         if set(r["labels"]) - known:
             raise ValueError("That label does not exist")
+    gave = {(r["directory_group"].casefold(), x) for r in rules(conn, ws) for x in r["labels"]}
+    if any(x in not_mine and (r["directory_group"].casefold(), x) not in gave for r in wanted for x in r["labels"]):
+        raise ValueError("Only the people who look after a label can let a rule give it")
     conn.execute(T.directory_rules.delete().where(RULE.workspace_id == ws))
     if wanted:
         conn.execute(T.directory_rules.insert(), [{"id": T.new_id("dr"), "workspace_id": ws, "position": i, "created_at": T.now(), **r}

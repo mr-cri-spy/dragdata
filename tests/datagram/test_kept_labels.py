@@ -1,0 +1,160 @@
+"""Labels that somebody looks after: they keep owners out too, and only their keepers change them."""
+from __future__ import annotations
+
+import pytest
+
+from dragdata.datagram import db as T
+from dragdata.datagram import labels as L
+from dragdata.datagram.visibility import CLEARED, FOR_OWNERS
+
+from .conftest import H
+from .test_visibility import SECRET, Seeded, _leaks
+
+
+@pytest.fixture
+def s(dg):
+    s = Seeded(dg, "viewer")
+    s.person = lambda email: next(m["id"] for m in s.get("members")["items"] if m["email"] == email)
+    s.other = s.member("other@example.com", "owner")
+    s.me = next(m["id"] for m in s.get("members")["items"] if m["email"] != "other@example.com")
+    s.them = s.person("other@example.com")
+
+    def label(keepers=(s.me,), people=(s.me,), lid=None, name="Payroll", kinds=(), props=("phone", "creditLimit"), status=200, client=None):
+        body = {"id": lid, "name": name, "kinds": list(kinds), "people": list(people),
+                "properties": [{"object_type_id": s.type_id, "property": p} for p in props]}
+        return s.call("PUT", "labels", {**body, **({} if keepers is None else {"keepers": list(keepers)})}, status, client)
+    s.label = label
+    return s
+
+
+def test_no_route_shows_an_owner_what_a_label_keeps_them_out_of(s):
+    s.call("POST", "cashflow/demo/load")
+    assert _leaks(s.everything(s.other))
+    s.label()
+    seen = s.everything(s.other)
+    assert _leaks(seen) == [] and _leaks(s.everything(s.c))
+    assert {status for status, _ in seen.values()} <= {200, 403, 404, 422}  # the last two for ids of another kind
+    assert s.get(f"objects/{s.ids['C1']}", s.other)["object"]["hidden_properties"] == ["creditLimit", "phone"]
+    s.call("POST", f"objects/{s.ids['C1']}/properties", {"property": "phone", "value": "1"}, 403, s.other)
+    assert "keeps you out" in s.call("GET", "graph/export", status=403, client=s.other)["detail"]
+    for method, path, body in (("POST", "sql", {"query": 'SELECT * FROM "Customer"'}), ("POST", "ask", {"question": "credit limit of Asha Traders"})):
+        assert not SECRET.search(str(s.call(method, path, body, client=s.other)))
+    s.label(people=(s.me, s.them), lid=s.get("labels")["items"][0]["id"])
+    assert _leaks(s.everything(s.other))
+
+
+def test_an_owner_who_is_kept_out_still_runs_the_workspace(s):
+    s.label()
+    for path in ("labels", "groups", "directory", "webhooks", "agent-tokens", "members", "files", "objects"):
+        s.call("GET", path, client=s.other)
+    s.dg.new_user("new@example.com")
+    s.call("POST", "members", {"email": "new@example.com", "role": "viewer"}, client=s.other)
+    s.call("DELETE", f"members/{s.person('new@example.com')}", client=s.other)
+    s.call("GET", f"ontology/types/{s.type_id}/values?property=city", client=s.other)
+    s.call("GET", f"ontology/types/{s.type_id}/values?property=phone", status=403, client=s.other)
+
+
+def test_a_file_is_deleted_without_telling_what_a_metric_on_it_was(s):
+    fid = next(f["id"] for f in s.get("files")["items"] if f["filename"] == "update.csv")
+    assert SECRET.search(str(s.get(f"files/{fid}/impact")["measures"]))
+    s.label()
+    seen = s.get(f"files/{fid}/impact", s.other)
+    assert seen["measured"] and seen["measures"][0]["problem"] and not SECRET.search(str(seen))
+    s.call("DELETE", f"files/{fid}", client=s.other)
+
+
+def test_who_sees_what_cannot_be_used_to_count_hidden_values(s):
+    s.label()
+    s.member("viewer@example.com", "viewer")
+    sees = [{"object_type_id": s.type_id, "property": "phone", "values": ["5550199999"]}]
+    s.call("PUT", f"members/{s.person('viewer@example.com')}/limit", {"sees": sees}, 403, s.other)
+    s.call("PUT", "groups", {"name": "Some", "sees": sees}, 403, s.other)
+    s.call("PUT", f"members/{s.person('viewer@example.com')}/limit", {"sees": sees})
+
+
+def test_only_a_keeper_changes_the_label(s):
+    lid = s.label()["id"]
+    mine, theirs = s.get("labels")["items"][0], s.get("labels", s.other)["items"][0]
+    assert mine["keepers"] == [s.me] and mine["may_change"] and not theirs["may_change"]
+    assert "Only" in s.label(lid=lid, people=(s.them,), keepers=(s.them,), status=403, client=s.other)["detail"]
+    s.label(lid=lid, people=(s.them,), keepers=None, status=403, client=s.other)
+    s.call("DELETE", f"labels/{lid}", status=403, client=s.other)
+    s.label(lid=lid, keepers=None, name="Pay")  # a client that does not know of keepers leaves them
+    assert s.get("labels")["items"][0]["keepers"] == [s.me]
+    s.label(lid=lid, keepers=(s.them,))  # handed over
+    s.label(lid=lid, status=403)
+    s.label(lid=lid, keepers=(), people=(), client=s.other)  # opened to every owner again
+    assert _leaks(s.everything(s.other)) and s.get("labels")["items"][0]["may_change"]
+    s.call("DELETE", f"labels/{lid}")
+
+
+def test_only_owners_can_be_keepers(s):
+    s.member("ed@example.com", "editor")
+    s.label(keepers=(s.person("ed@example.com"),), status=422)
+    s.label(keepers=("usr_x",), status=422)
+
+
+def test_a_label_always_has_a_keeper(s):
+    lid = s.label()["id"]
+    me = next(m["email"] for m in s.get("members")["items"] if m["id"] == s.me)
+    assert "looks after" in s.call("DELETE", f"members/{s.me}", status=409, client=s.other)["detail"]
+    s.call("POST", "members", {"email": me, "role": "viewer"}, 409, s.other)
+    s.call("POST", "members", {"email": me, "role": "owner"}, client=s.other)  # nothing changes for them
+    assert s.get("labels")["items"][0]["may_change"]
+    s.label(lid=lid, keepers=(s.me, s.them))
+    s.call("POST", "members", {"email": "other@example.com", "role": "editor"})
+    assert s.get("labels")["items"][0]["keepers"] == [s.me]
+    s.call("POST", "members", {"email": "other@example.com", "role": "owner"})
+    assert not s.get("labels", s.other)["items"][0]["may_change"]  # it does not come back with the role
+
+
+def test_a_rule_of_the_directory_cannot_give_away_what_others_look_after(s):
+    lid = s.label()["id"]
+    rule = {"directory_group": "Finance", "role": "viewer", "labels": [lid]}
+    s.call("PUT", "directory", {"rules": [rule]}, 422, s.other)
+    s.call("PUT", "directory", {"rules": [rule]})
+    s.call("PUT", "directory", {"rules": [{**rule, "role": "editor"}]}, client=s.other)  # it gave the label before
+    s.call("PUT", "directory", {"rules": [{**rule, "directory_group": "Everyone"}]}, 422, s.other)
+    s.call("PUT", "directory", {"rules": []}, client=s.other)
+
+
+def test_a_file_that_was_not_read_needs_the_label_from_an_owner_too(s):
+    fid = s.get("files")["items"][0]["id"]
+    with s.dg.rt.engine.begin() as conn:
+        conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED"))
+    s.call("GET", f"files/{fid}/download", client=s.other)
+    lid = s.label(kinds=("pay",), props=())["id"]
+    s.call("GET", f"files/{fid}/download", status=403, client=s.other)
+    s.call("GET", f"files/{fid}/download")
+    s.label(lid=lid, kinds=("pay",), props=(), people=())
+    s.call("GET", f"files/{fid}/download", status=403)  # looking after it is not holding it
+
+
+def test_what_is_worked_out_and_new_names_stay_closed(s):
+    s.call("PUT", f"ontology/types/{s.type_id}/formulas", {"name": "twice", "formula": "creditLimit * 2"})
+    s.label()
+    assert "96426" in str(s.get(f"objects/{s.ids['C1']}")) and "96426" not in str(s.get(f"objects/{s.ids['C1']}", s.other))
+    s.call("POST", f"ontology/types/{s.type_id}/rename-property", {"property": "creditLimit", "to": "ceiling"}, client=s.other)
+    assert "ceiling" in s.get(f"objects/{s.ids['C1']}", s.other)["object"]["hidden_properties"]
+    assert _leaks(s.everything(s.other)) == []
+
+
+def test_what_a_change_would_do_is_told_without_the_questions(s):
+    s.call("PATCH", "", {"settings": {"review_definitions": True}})
+    ed = s.member("ed@example.com", "editor")
+    rid = s.call("POST", f"ontology/types/{s.type_id}/rename-property", {"property": "city", "to": "town"}, client=ed)["review_id"]
+    s.label()
+    assert not SECRET.search(str(s.get(f"reviews/{rid}/effect", s.other)))
+
+
+def test_the_list_for_owners_names_routes_that_are_there_and_ask_for_an_owner(s):
+    paths = {(m.upper(), p) for p, ms in s.dg.app.openapi()["paths"].items() for m in ms}
+    assert FOR_OWNERS <= paths and not FOR_OWNERS & CLEARED
+
+
+def test_other_workspaces_are_not_touched(s):
+    s.label()
+    ws2 = s.dg.workspace("Second")
+    assert s.c.get(f"/api/dg/workspaces/{ws2}/labels", headers=H).json()["items"] == []
+    with s.dg.rt.engine.connect() as conn:
+        assert L.keepers(conn, ws2) == {} and L.unseen(conn, s.ws, s.them, "owner") and not L.unseen(conn, s.ws, s.me, "owner")

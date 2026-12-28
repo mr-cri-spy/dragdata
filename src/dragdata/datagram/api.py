@@ -13,6 +13,7 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 
 import sqlalchemy as sa
+from sqlalchemy.engine import Connection
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -124,12 +125,14 @@ class LabelledProperty(BaseModel):
 
 
 class LabelBody(BaseModel):
-    """``id`` null makes a new label. ``kinds`` are kinds of content that it covers by itself."""
+    """``id`` null makes a new label. ``kinds`` are kinds of content that it covers by itself. With ``keepers``, only those
+    owners can change it, and owners who are not among ``people`` do not see what it covers."""
     id: str | None = Field(default=None, max_length=40)
     name: str = Field(max_length=60)
     kinds: list[str] = Field(default=[], max_length=20)
     properties: list[LabelledProperty] = Field(default=[], max_length=500)
     people: list[str] = Field(default=[], max_length=500)
+    keepers: list[str] | None = Field(default=None, max_length=50)
 
 
 class DirectoryRule(BaseModel):
@@ -522,10 +525,17 @@ def build_router(rt: Runtime) -> APIRouter:
             wanted = [{**r.model_dump(), "directory_group": r.directory_group.strip(), "note": r.note.strip()} for r in body.rules]
             audit(conn, ws, user, "workspace.directory_rules_saved", ws, {"rules": wanted})
             try:
-                DIR.save_rules(conn, settings.oidc_issuer, ws, wanted, lambda w, action, detail: audit(conn, w, user, action, detail["user"], detail))
+                DIR.save_rules(conn, settings.oidc_issuer, ws, wanted, lambda w, action, detail: audit(conn, w, user, action, detail["user"], detail),
+                               labels.of_others(conn, ws, user["id"]))
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             return {"ok": True, "people": len(DIR.members(conn, ws))}
+
+    def _may_choose_by(conn: Connection, ws: str, user: dict, sees: list[dict]) -> None:
+        """How many objects someone sees would tell how many have a value that a label hides from this owner."""
+        view = View.load(conn, ws, "owner", user["id"])
+        if any(view.hides(s["object_type_id"], s["property"]) for s in sees):
+            raise HTTPException(403, labels.KEPT_OUT)
 
     @router.put("/workspaces/{ws}/members/{uid}/limit")
     def limit_member(ws: str, uid: str, body: MemberLimitBody, user: dict = Depends(current_user)) -> dict:
@@ -533,6 +543,7 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
             sees = None if body.sees is None else [s.model_dump() for s in body.sees]
+            _may_choose_by(conn, ws, user, sees or [])
             try:
                 row_limits.save(conn, ws, uid, sees)
                 M.give(conn, ws, uid, [] if sees is None else M.may_give(conn, ws, body.measures))
@@ -560,6 +571,7 @@ def build_router(rt: Runtime) -> APIRouter:
             name, sees = body.name.strip(), [s.model_dump() for s in body.sees]
             if not name:
                 raise HTTPException(422, "Give the group a name")
+            _may_choose_by(conn, ws, user, sees)
             try:
                 gid = GP.save(conn, ws, body.id, name, sees, body.measures, body.members)
             except LookupError as exc:
@@ -587,7 +599,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def security_labels(ws: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
             ws_guard(conn, ws, user, "owner")
-            return labels.listed(conn, ws)
+            return labels.listed(conn, ws, user["id"])
 
     @router.put("/workspaces/{ws}/labels")
     def save_label(ws: str, body: LabelBody, user: dict = Depends(current_user)) -> dict:
@@ -596,7 +608,9 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             try:
                 lid = labels.save(conn, ws, body.id, body.name.strip(), body.kinds,
-                                  shared_properties.with_shared(conn, ws, body.id, [(p.object_type_id, p.property) for p in body.properties]), body.people)
+                                  shared_properties.with_shared(conn, ws, body.id, [(p.object_type_id, p.property) for p in body.properties]), body.people, user["id"], body.keepers)
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
             except LookupError as exc:
                 raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
@@ -614,7 +628,10 @@ def build_router(rt: Runtime) -> APIRouter:
         """Everyone sees again what only this label covered."""
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
-            name = labels.delete(conn, ws, lid)
+            try:
+                name = labels.delete(conn, ws, lid, user["id"])
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
             if name is None:
                 raise HTTPException(404, "That label does not exist")
             changed(conn, ws)
@@ -625,8 +642,15 @@ def build_router(rt: Runtime) -> APIRouter:
     def property_values(ws: str, tid: str, property: str = Query(max_length=120), user: dict = Depends(current_user)) -> dict:
         """The values a property has, to choose from when limiting a member."""
         with engine.connect() as conn:
-            ws_guard(conn, ws, user, "owner")
+            if View.load(conn, ws, ws_guard(conn, ws, user, "owner"), user["id"]).hides(tid, property):
+                raise HTTPException(403, labels.KEPT_OUT)
             return {"items": row_limits.values_of(conn, ws, tid, property)}
+
+    def _stops_owning(conn: Connection, ws: str, uid: str) -> None:
+        try:
+            labels.no_longer_owner(conn, ws, uid)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @router.post("/workspaces/{ws}/members")
     def add_member(ws: str, body: MemberBody, user: dict = Depends(current_user)) -> dict:
@@ -635,6 +659,8 @@ def build_router(rt: Runtime) -> APIRouter:
             uid = conn.execute(sa.select(T.users.c.id).where(T.users.c.email == body.email.strip().lower())).scalar()
             if uid is None:
                 raise HTTPException(404, "No user with that email; an administrator must create the account first")
+            if body.role != "owner":
+                _stops_owning(conn, ws, uid)
             conn.execute(T.memberships.delete().where(T.memberships.c.workspace_id == ws, T.memberships.c.user_id == uid))
             conn.execute(T.memberships.insert().values(workspace_id=ws, user_id=uid, role=body.role, created_at=T.now()))
             if body.group_id:  # in the same transaction, so that they never see more than the group does
@@ -657,6 +683,7 @@ def build_router(rt: Runtime) -> APIRouter:
             if uid in DIR.members(conn, ws):
                 raise HTTPException(409, "A rule for a directory group lets them in, and would do so again. Change the rule, "
                                          "or take them out of that group in the company directory")
+            _stops_owning(conn, ws, uid)
             conn.execute(T.memberships.delete().where(T.memberships.c.workspace_id == ws, T.memberships.c.user_id == uid))
             labels.leave(conn, ws, uid)
             audit(conn, ws, user, "workspace.member_removed", uid)
@@ -959,10 +986,10 @@ def build_router(rt: Runtime) -> APIRouter:
         if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
             raise HTTPException(403, "Open this from the app")  # it holds locks for a while, so no other site may start it
         with engine.connect() as conn:
-            ws_guard(conn, ws, user, "owner")
+            view = View.load(conn, ws, ws_guard(conn, ws, user, "owner"), user["id"])
             _file(conn, ws, fid)
         try:
-            return jsonable(impact.without_file(engine, ws, fid))
+            return jsonable(impact.without_file(engine, ws, fid, view))
         except impact.Busy as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -997,7 +1024,7 @@ def build_router(rt: Runtime) -> APIRouter:
             f = _file(conn, ws, fid)
             # Until a file is read, nobody knows whether it holds a hidden column, or content that a label covers.
             unread = f.status not in ("COMPLETED", "NEEDS_REVIEW")
-            if unread and role != "owner" and labels.finds_content(conn, ws):
+            if unread and labels.closes_unread(conn, ws, role, user["id"]):
                 raise HTTPException(403, HIDDEN)
             if view and (unread or view.columns.keys() & set(conn.execute(
                     sa.select(T.datasets.c.id).where(T.datasets.c.file_id == fid)).scalars())):
@@ -1546,7 +1573,7 @@ def build_router(rt: Runtime) -> APIRouter:
             a = attached.held(conn, ws, rid, aid) if seen else None
             if a is None:
                 raise HTTPException(404, "No such file waits here. Once an action is applied, its file is on the record")
-            if role != "owner" and labels.finds_content(conn, ws):
+            if labels.closes_unread(conn, ws, role, user["id"]):
                 raise HTTPException(403, HIDDEN)
             audit(conn, ws, user, "object.file_downloaded", rid, {"property": a["property"], "attachment": aid})
         signed = store.presign_get(a["storage_key"], _safe_name(a["filename"]), 120)
@@ -1619,7 +1646,7 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.begin() as conn:
             role = ws_guard(conn, ws, user)
             a = _one_attached(_attached(conn, ws, oid, user, role)[2], aid)
-            if role != "owner" and labels.finds_content(conn, ws):  # nobody looks for what a label covers in it
+            if labels.closes_unread(conn, ws, role, user["id"]):  # nobody looks for what a label covers in it
                 raise HTTPException(403, HIDDEN)
             audit(conn, ws, user, "object.file_downloaded", oid, {"property": a["property"], "attachment": aid})
         signed = store.presign_get(a["storage_key"], _safe_name(a["filename"]), 120)
@@ -1877,7 +1904,7 @@ def build_router(rt: Runtime) -> APIRouter:
             fls = S.named(conn, T.files, T.files.c.filename, q, 20, T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None))
             onto = [t for t in types.values() if S.has(" ".join([t["name"], *(p["name"] for p in t["properties"])]), words)]
             blocks, recs = S.passages(conn, ws, q, 20), S.records(conn, ws, q, view, 20)
-            inside = attached_text.find(conn, ws, q, view, role, 20)
+            inside = attached_text.find(conn, ws, q, view, role, user["id"], 20)
             nothing = not (objs or dss or fls or onto or blocks or recs or inside)
             instead = S.did_you_mean(conn, ws, q) if nothing else None
         return {"query": q, "terms": words, "did_you_mean": instead,

@@ -166,7 +166,8 @@ def listed(conn: Connection, ws: str, view: View, user_id: str) -> dict:
         about_file = n["about"].startswith(FILES) and role in ("owner", "editor")
         about_questions = owner and n["about"] == QUESTIONS
         if about_file or about_questions or n["source_id"] in places:
-            items.append({**{k: n[k] for k in ("id", "title", "text", "object_id", "created_at", "count")}, "read": n["read_at"] is not None,
+            # A check can repeat a value, and a label may keep this owner out of it.
+            items.append({**{k: n[k] for k in ("id", "title", "text", "object_id", "created_at", "count")}, **({"text": ""} if owner and view else {}), "read": n["read_at"] is not None,
                           "waits": False, "status": "", "place": "uploads" if about_file else "search" if about_questions else places[n["source_id"]]})
             continue
         waits = n["about"].startswith(WAITS)

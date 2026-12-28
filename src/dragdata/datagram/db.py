@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 metadata = sa.MetaData()
 
 
@@ -489,6 +489,13 @@ label_people = sa.Table(
     "security_label_people", metadata,
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
+
+# Who looks after a label. A label with keepers also closes to owners who do not hold it, and only they change it. A person
+# who keeps one cannot be deleted, or the label would open by itself.
+label_keepers = sa.Table(
+    "security_label_keepers", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id"), primary_key=True))
 
 # Labels that a rule of the company directory gave, so that it takes back those and not what an owner gave by hand.
 directory_labels = sa.Table(

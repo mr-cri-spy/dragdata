@@ -482,7 +482,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         def tried() -> dict:
             return {k: _examples(conn, ws, k[0], _formula_now(conn, ws, k[0], f), user, role) for k, f in formulas.items()}
         before, was = _values(conn, ws, user, role), tried()
-        around = Around(conn, ws, settings) if role == "owner" else None
+        around = Around(conn, ws, settings) if role == "owner" and not View.load(conn, ws, role, user["id"]) else None
         try:
             done = make_all(conn, ws, task)
         except (ActionError, RenameError, LookupError) as exc:
