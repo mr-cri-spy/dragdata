@@ -1,9 +1,13 @@
 """Security labels, such as "Payroll" or "Personal data".
 
-An owner puts a label on properties, or on a kind of content such as phone numbers. Only the people who hold the label
+An owner puts a label on properties, on a kind of content such as phone numbers, or on whole files. Only the people who hold the label
 see those values, whatever their role, and someone needs every label a property has. A kind of content is looked up
 each time, so a file that comes later is covered at once. What is worked out from a labelled property is covered too,
 because the ``View`` of ``visibility.py`` refuses anything that reads it.
+
+A file is covered by its name, which every version of it has. The label then closes its table, its text and its download,
+and covers each property that a version of it filled, also where another file fills the same one: a record holds one value,
+whichever file it came from. What names a record stays visible, as everywhere.
 
 Owners see everything, since they decide who holds a label, unless the label has **keepers**. Then an owner sees what it
 covers only by holding it, and only a keeper says who holds it, what it covers and who else keeps it. A label that has
@@ -20,14 +24,66 @@ from sqlalchemy.engine import Connection
 from . import content
 from . import db as T
 
-L, ON, WHO, RULED, KEEP = T.labels.c, T.label_properties.c, T.label_people.c, T.directory_labels.c, T.label_keepers.c
+L, ON, WHO, RULED, KEEP, FILE = (T.labels.c, T.label_properties.c, T.label_people.c, T.directory_labels.c, T.label_keepers.c,
+                                T.label_files.c)
 KEPT_OUT = "A security label keeps you out of a part of this. The people who look after the label can let you in"
+CLOSED_FILE = "A security label covers this file. Ask who holds the label"
 OT = T.object_types.c
 
 
 def _former(properties: list[dict]) -> dict[str, list[str]]:
     """Every name a property had. History keeps the old ones."""
     return {p["name"]: [w["name"] for w in p.get("was") or ()] for p in properties}
+
+
+def _names(conn: Connection, ws: str) -> dict[str, set[str]]:
+    """The names of the files that each label covers, without regard to capitals."""
+    out: dict[str, set[str]] = defaultdict(set)
+    for lid, name in conn.execute(sa.select(FILE.label_id, FILE.filename).join(T.labels, L.id == FILE.label_id).where(L.workspace_id == ws)):
+        out[lid].add(name.casefold())
+    return dict(out)
+
+
+def files(conn: Connection, ws: str) -> dict[str, set[str]]:
+    """The ids of the files behind each label, in every version, also one that waits to be read or was deleted."""
+    names, f = _names(conn, ws), T.files.c
+    there = [(i, n.casefold()) for i, n in conn.execute(sa.select(f.id, f.filename).where(f.workspace_id == ws))] if names else []
+    return {lid: {i for i, n in there if n in named} for lid, named in names.items()}
+
+
+def _filled(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
+    """The (type, property) pairs that the files behind each label filled, with the former names."""
+    by_label = files(conn, ws)
+    out: dict[str, set[tuple[str, str]]] = {lid: set() for lid in by_label}
+    if not by_label:
+        return out
+    m, d, r = T.mappings.c, T.datasets.c, T.cashflow_records.c
+    fed: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for fid, tid, prop in conn.execute(sa.select(d.file_id, m.object_type_id, m.property_name).select_from(
+            T.mappings.join(T.datasets, d.id == m.dataset_id)).where(m.workspace_id == ws, d.file_id.is_not(None),
+                                                                     m.object_type_id.is_not(None), m.property_name.is_not(None))):
+        fed[fid].add((tid, prop))
+    in_cashflow = {n.casefold() for n in conn.execute(sa.select(r.source_file).where(r.workspace_id == ws).distinct()).scalars()}
+    types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.key_property, OT.title_property, OT.properties).where(OT.workspace_id == ws))}
+    names = _names(conn, ws)
+    for lid, ids in by_label.items():
+        found = {pair for i in ids for pair in fed.get(i, ())}
+        if in_cashflow & names[lid]:  # its checks weigh all records together, so any of its fields can tell
+            found |= set(_of_cashflow(ws))
+        for tid, prop in found:
+            if (t := types.get(tid)) is None:
+                continue
+            former = _former(t.properties)
+            now = next((n for n, was in former.items() if prop == n or prop in was), prop)
+            if now not in (t.key_property, t.title_property, "name"):
+                out[lid] |= {(tid, n) for n in (prop, now, *former.get(now, ()))}
+    return out
+
+
+def _of_cashflow(ws: str) -> list[tuple[str, str]]:
+    from .cashflow_ontology import TYPE_DEFS
+    from .pipeline import type_id_for
+    return [(type_id_for(ws, c), p[0]) for c, d in TYPE_DEFS.items() for p in d["properties"]]
 
 
 def covered(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
@@ -47,6 +103,8 @@ def covered(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
                     for r in found:
                         if holds & set(r.kinds):
                             out[r.id] |= {(t.id, n) for n in (p["name"], *former[p["name"]])}
+    for lid, pairs in _filled(conn, ws).items():
+        out[lid] |= pairs
     return out
 
 
@@ -60,6 +118,16 @@ def keepers(conn: Connection, ws: str) -> dict[str, set[str]]:
 
 def _held(conn: Connection, user_id: str | None, among: Iterable[str]) -> set[str]:
     return set(conn.execute(sa.select(WHO.label_id).where(WHO.user_id == user_id, WHO.label_id.in_(among))).scalars()) if user_id else set()
+
+
+def closed_files(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
+    """The files that someone cannot open, decided as in ``unseen``."""
+    kept = keepers(conn, ws).keys() if role == "owner" else None
+    if kept is not None and not kept:
+        return set()
+    behind = {lid: ids for lid, ids in files(conn, ws).items() if kept is None or lid in kept}
+    held = _held(conn, user_id, behind) if behind else set()
+    return {i for lid, ids in behind.items() if lid not in held for i in ids}
 
 
 def unseen(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[tuple[str, str]]:
@@ -99,8 +167,9 @@ def _may_change(conn: Connection, ws: str, lid: str, by: str) -> bool:
 
 
 def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str], properties: list[tuple[str, str]],
-         people: list[str], by: str = "", kept_by: list[str] | None = None) -> str:
-    """``kept_by`` are its keepers. None leaves them as they are, and an empty list opens the label to every owner."""
+         people: list[str], by: str = "", kept_by: list[str] | None = None, whole: list[str] | None = None) -> str:
+    """``kept_by`` are its keepers. None leaves them as they are, and an empty list opens the label to every owner. ``whole``
+    are the names of files that it covers, which need not be there yet. None leaves those as they are too."""
     if not name:
         raise ValueError("Give the label a name")
     if lid and not _may_change(conn, ws, lid, by):
@@ -143,6 +212,10 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
         conn.execute(T.label_properties.insert(), [{"label_id": lid, "object_type_id": t, "property": p} for t, p in sorted(pairs)])
     if people:
         conn.execute(T.label_people.insert(), [{"label_id": lid, "user_id": u} for u in sorted(set(people))])
+    if whole is not None:
+        conn.execute(T.label_files.delete().where(FILE.label_id == lid))
+        if named := {n.casefold(): n for n in whole}:
+            conn.execute(T.label_files.insert(), [{"label_id": lid, "filename": n} for n in sorted(named.values())])
     if kept_by is not None:
         conn.execute(T.label_keepers.delete().where(KEEP.label_id == lid))
         if kept_by:
@@ -169,6 +242,7 @@ def delete(conn: Connection, ws: str, lid: str, by: str = "") -> str | None:
     name = conn.execute(sa.select(L.name).where(L.workspace_id == ws, L.id == lid)).scalar()
     if name is not None:
         conn.execute(T.label_properties.delete().where(ON.label_id == lid))
+        conn.execute(T.label_files.delete().where(FILE.label_id == lid))
         conn.execute(T.label_people.delete().where(WHO.label_id == lid))
         conn.execute(T.directory_labels.delete().where(RULED.label_id == lid))
         conn.execute(T.label_keepers.delete().where(KEEP.label_id == lid))
@@ -218,6 +292,16 @@ def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
             conn.execute(T.label_properties.insert().values(label_id=lid, object_type_id=type_id, property=new))
 
 
+def moved(conn: Connection, ws: str, file_id: str | None, type_id: str, prop: str) -> None:
+    """Before a column of a file starts to fill another property. History keeps what it told under this one, so the labels on
+    the file stay on it."""
+    filled = _filled(conn, ws)
+    for lid, ids in files(conn, ws).items():
+        if file_id in ids and (type_id, prop) in filled[lid] and not conn.execute(sa.select(ON.label_id).where(
+                ON.label_id == lid, ON.object_type_id == type_id, ON.property == prop)).first():
+            conn.execute(T.label_properties.insert().values(label_id=lid, object_type_id=type_id, property=prop))
+
+
 def on_properties(conn: Connection, ws: str) -> dict[tuple[str, str], list[str]]:
     names = dict(conn.execute(sa.select(L.id, L.name).where(L.workspace_id == ws)).all())
     out: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -238,7 +322,13 @@ def listed(conn: Connection, ws: str, by: str = "") -> dict:
     for lid, uid in conn.execute(sa.select(WHO.label_id, WHO.user_id).select_from(T.label_people.join(T.memberships, sa.and_(
             m.user_id == WHO.user_id, m.workspace_id == ws))).where(WHO.label_id.in_(pairs))):
         people[lid].append(uid)
-    items, kept = [], keepers(conn, ws)
+    items, kept, whole = [], keepers(conn, ws), defaultdict(list)
+    for lid, name in conn.execute(sa.select(FILE.label_id, FILE.filename).where(FILE.label_id.in_(pairs)).order_by(FILE.filename)):
+        whole[lid].append(name)
+    behind = files(conn, ws)
+    m2, d = T.mappings.c, T.datasets.c
+    named = {lid: {tuple(x) for x in conn.execute(sa.select(m2.object_type_id, m2.property_name).select_from(
+        T.mappings.join(T.datasets, d.id == m2.dataset_id)).where(d.file_id.in_(ids)))} for lid, ids in behind.items()}
     for r in conn.execute(sa.select(T.labels).where(L.workspace_id == ws).order_by(L.name)):
         covers, names = [], []
         for t in types:
@@ -246,8 +336,8 @@ def listed(conn: Connection, ws: str, by: str = "") -> dict:
                 at = (t.id, p["name"])
                 if at in pairs[r.id]:
                     covers.append({"object_type_id": t.id, "type": t.name, "property": p["name"], "chosen": at in chosen[r.id]})
-                elif content.of(p) & set(r.kinds):
+                elif content.of(p) & set(r.kinds) or at in named.get(r.id, ()):
                     names.append({"type": t.name, "property": p["name"]})
-        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "covers": covers, "not_covered": names, "people": people[r.id],
+        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "files": whole[r.id], "covers": covers, "not_covered": names, "people": people[r.id],
                       "keepers": sorted(kept.get(r.id, ())), "may_change": by in kept.get(r.id, {by})})
     return {"items": items, "kinds": [{"kind": k, "title": v} for k, v in content.KINDS.items()]}

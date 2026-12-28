@@ -126,13 +126,15 @@ class LabelledProperty(BaseModel):
 
 class LabelBody(BaseModel):
     """``id`` null makes a new label. ``kinds`` are kinds of content that it covers by itself. With ``keepers``, only those
-    owners can change it, and owners who are not among ``people`` do not see what it covers."""
+    owners can change it, and owners who are not among ``people`` do not see what it covers. ``files`` are the names of files
+    that it covers as a whole, in every version."""
     id: str | None = Field(default=None, max_length=40)
     name: str = Field(max_length=60)
     kinds: list[str] = Field(default=[], max_length=20)
     properties: list[LabelledProperty] = Field(default=[], max_length=500)
     people: list[str] = Field(default=[], max_length=500)
     keepers: list[str] | None = Field(default=None, max_length=50)
+    files: list[Annotated[str, Field(min_length=1, max_length=300)]] | None = Field(default=None, max_length=200)
 
 
 class DirectoryRule(BaseModel):
@@ -608,7 +610,8 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             try:
                 lid = labels.save(conn, ws, body.id, body.name.strip(), body.kinds,
-                                  shared_properties.with_shared(conn, ws, body.id, [(p.object_type_id, p.property) for p in body.properties]), body.people, user["id"], body.keepers)
+                                  shared_properties.with_shared(conn, ws, body.id, [(p.object_type_id, p.property) for p in body.properties]), body.people, user["id"], body.keepers,
+                                  None if body.files is None else [_safe_name(n) for n in body.files])
             except PermissionError as exc:
                 raise HTTPException(403, str(exc)) from exc
             except LookupError as exc:
@@ -1026,6 +1029,8 @@ def build_router(rt: Runtime) -> APIRouter:
             unread = f.status not in ("COMPLETED", "NEEDS_REVIEW")
             if unread and labels.closes_unread(conn, ws, role, user["id"]):
                 raise HTTPException(403, HIDDEN)
+            if fid in view.files:
+                raise HTTPException(403, labels.CLOSED_FILE)
             if view and (unread or view.columns.keys() & set(conn.execute(
                     sa.select(T.datasets.c.id).where(T.datasets.c.file_id == fid)).scalars())):
                 raise HTTPException(403, HIDDEN)
@@ -1137,7 +1142,8 @@ def build_router(rt: Runtime) -> APIRouter:
                                 .where(T.datasets.c.workspace_id == ws, sa.or_(T.files.c.deleted_at.is_(None),
                                                                               T.datasets.c.file_id.is_(None)))
                                 .order_by(T.datasets.c.updated_at.desc())).mappings().all()
-        return {"items": [{**r, "columns": view.columns_of(r["id"], r["columns"])} for r in rows]}
+        return {"items": [{**r, "columns": view.columns_of(r["id"], r["columns"]), "quality": view.about_table(r["id"], r["quality"]),
+                           "closed": r["id"] in view.tables} for r in rows]}
 
     def _dataset(conn, ws, did):
         d = conn.execute(sa.select(T.datasets).where(T.datasets.c.id == did, T.datasets.c.workspace_id == ws)).mappings().first()
@@ -1159,9 +1165,11 @@ def build_router(rt: Runtime) -> APIRouter:
             f = conn.execute(sa.select(T.files.c.id, T.files.c.filename, T.files.c.sha256, T.files.c.created_at)
                              .where(T.files.c.id == d["file_id"])).mappings().first()
             combined = conn.execute(sa.select(T.made_files.c.file_id).where(T.made_files.c.file_id == d["file_id"])).first() is not None
-            checks = {"checks": file_checks.brief_of(conn, ws, did)} if role == "owner" and file_checks.may_have(conn, ws, did) else {}
+            checks = {"checks": file_checks.brief_of(conn, ws, did)} if role == "owner" and did not in view.tables and file_checks.may_have(conn, ws, did) else {}
         return {"dataset": {**d, **checks, "combined": combined, "columns": view.columns_of(did, d["columns"]),
-                            "profile": view.row(did, d["profile"])}, "mappings": [dict(m) for m in maps],
+                            "quality": view.about_table(did, d["quality"]), "closed": did in view.tables,
+                            "profile": view.row(did, d["profile"])},
+                "mappings": [view.mapping(m) for m in maps],
                 "schema_versions": [{**v, "columns": view.columns_of(did, v["columns"])} for v in versions],
                 "file": dict(f) if f else None}
 
@@ -1248,7 +1256,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 "detailed_links": detailed,
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],
-                "mappings": [dict(m) for m in maps], "versions": [{**v, "change": P.FM.history(v["change"] or {}, types, view)} for v in versions]}
+                "mappings": [view.mapping(m) for m in maps], "versions": [{**v, "change": P.FM.history(v["change"] or {}, types, view)} for v in versions]}
 
     @router.put("/workspaces/{ws}/ontology/types")
     def add_type(ws: str, body: P.MD.NewType, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -1761,8 +1769,8 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/graph/path")
     def graph_path(ws: str, source: str, target: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            ws_guard(conn, ws, user)
-            return G.shortest_path(conn, ws, source, target)
+            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
+            return G.shortest_path(conn, ws, source, target, view)
 
     @router.get("/workspaces/{ws}/graph/stats")
     def stats(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -1903,7 +1911,7 @@ def build_router(rt: Runtime) -> APIRouter:
             dss = S.named(conn, T.datasets, T.datasets.c.name, q, 20, T.datasets.c.workspace_id == ws)
             fls = S.named(conn, T.files, T.files.c.filename, q, 20, T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None))
             onto = [t for t in types.values() if S.has(" ".join([t["name"], *(p["name"] for p in t["properties"])]), words)]
-            blocks, recs = S.passages(conn, ws, q, 20), S.records(conn, ws, q, view, 20)
+            blocks, recs = S.passages(conn, ws, q, view, 20), S.records(conn, ws, q, view, 20)
             inside = attached_text.find(conn, ws, q, view, role, user["id"], 20)
             nothing = not (objs or dss or fls or onto or blocks or recs or inside)
             instead = S.did_you_mean(conn, ws, q) if nothing else None

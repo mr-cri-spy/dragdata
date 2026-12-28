@@ -116,7 +116,7 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
           {[...groups.keys()].map((g) => <button key={g} className="btn sm ghost" aria-label={`Change the group ${g}`} onClick={() => setGrouping(g)}><Pencil size={12} /> {g}</button>)}</div>}
         {t.object_count === 0 && t.origin === "by hand" && <p className="xs muted">No records yet. Upload a file about it, or make an action that adds one.</p>}
         {t.properties.some((p) => p.visible_to !== "viewer" || p.labels.length > 0) && (
-          <p className="xs muted">Agents, AI services and webhooks never receive a limited property. Text inside uploaded documents is not covered.</p>
+          <p className="xs muted">Agents, AI services and webhooks never receive a limited property. For text inside an uploaded document, put a security label on the file.</p>
         )}
         <Formulas type={t} functions={functions} canEdit={canEdit && t.status !== "rejected"} onChanged={onChanged} />
         {!renaming && (

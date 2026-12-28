@@ -12,7 +12,7 @@ import { useOnEvents, useSession } from "../state";
 
 export interface Finding { severity: string; column: string | null; code: string; message: string }
 interface DatasetRow {
-  id: string; name: string; kind: string; row_count: number; columns: { name: string; type: string; hidden?: boolean }[]; quality: Finding[];
+  id: string; name: string; kind: string; row_count: number; columns: { name: string; type: string; hidden?: boolean }[]; quality: Finding[]; closed: boolean;
   schema_version: number; updated_at: string; file_id: string | null; object_type_id: string | null; filename: string | null; object_type: string | null;
 }
 interface Profile {
@@ -73,7 +73,7 @@ export function Datasets() {
                           <td>{x.object_type ? <TypeChip name={x.object_type} /> : <span className="faint">–</span>}</td>
                           <td className="num">{num(x.row_count)}</td>
                           <td className="num">{x.columns?.length ?? 0}</td>
-                          <td>{issues ? <Badge tone="warn">{issues} finding{issues > 1 ? "s" : ""}</Badge> : <Badge tone="ok">Clean</Badge>}</td>
+                          <td>{x.closed ? <Badge tone="warn">Under a label</Badge> : issues ? <Badge tone="warn">{issues} finding{issues > 1 ? "s" : ""}</Badge> : <Badge tone="ok">Clean</Badge>}</td>
                           <td className="truncate small" style={{ maxWidth: 220 }}>{x.filename ?? "–"}</td>
                           <td className="nowrap muted">{when(x.updated_at)}</td>
                         </tr>
@@ -345,7 +345,9 @@ export function DatasetDetail() {
       />
       {checking && d && <ChecksEditor ws={ws} of="datasets" source={{ id: did, name: d.dataset.name }} onClose={() => setChecking(false)} onSaved={() => { setChecking(false); state.reload(); }} />}
       <Async state={state}>
-        {(d) => (
+        {(d) => d.dataset.closed ? (
+          <div className="panel"><Empty title="A security label covers this file"><p>You see that {d.file?.filename ?? "it"} is here, and not what it holds. A workspace owner can say who holds the label.</p></Empty></div>
+        ) : (
           <>
             <Tabs label="Dataset sections" value={tab} onChange={setTab} tabs={[
               { id: "rows", label: "Records" },

@@ -35,13 +35,14 @@ class View:
     """What one reader may see in one workspace. Falsy when nothing is hidden from them."""
 
     def __init__(self, hidden: dict[str, set[str]] | None = None, columns: dict[str, set[str]] | None = None,
-                 shared: dict[str, dict[str, dict[str, str]]] | None = None):
+                 shared: dict[str, dict[str, dict[str, str]]] | None = None, files: Iterable[str] = (), tables: Iterable[str] = ()):
         self.hidden = hidden or {}  # object type id -> property names
         self.columns = columns or {}  # dataset id -> source columns that feed them
+        self.files, self.tables = frozenset(files), frozenset(tables)  # files that a label closes as a whole, and their datasets
         self.shared = shared or {}  # interface id -> object type id -> shared name -> the type's own
 
     def __bool__(self) -> bool:
-        return bool(self.hidden)
+        return bool(self.hidden or self.files)
 
     @classmethod
     def load(cls, conn: Connection, ws: str, role: str = "viewer", user_id: str | None = None) -> View:
@@ -56,6 +57,8 @@ class View:
             hidden[tid].add(prop)
         if hidden:
             _follow(conn, ws, hidden)
+        files = labels.closed_files(conn, ws, user_id, role)
+        tables = set(conn.execute(sa.select(T.datasets.c.id).where(T.datasets.c.file_id.in_(files))).scalars()) if files else set()
         columns: dict[str, set[str]] = defaultdict(set)
         if hidden:
             m = T.mappings.c
@@ -70,10 +73,10 @@ class View:
                 if gone := hidden_columns(worked_out, conditions, seen):
                     columns[did].update(gone)
         shared = {}
-        if hidden:
+        if hidden or files:
             from .interfaces import list_interfaces  # it builds on this module
             shared = {i["id"]: {t["object_type_id"]: t["properties"] for t in i["implementations"]} for i in list_interfaces(conn, ws)}
-        return cls(dict(hidden), dict(columns), shared)
+        return cls(dict(hidden), dict(columns), shared, files, tables)
 
     # ------------------------------------------------------------------ objects
     def hides(self, type_id: str | None, prop: str | None) -> bool:
@@ -100,14 +103,28 @@ class View:
 
     # ------------------------------------------------------------------ source tables
     def row(self, dataset_id: str | None, data: dict | None) -> dict:
+        if dataset_id in self.tables:
+            return {}
         gone = self.columns.get(dataset_id or "")
         return {k: v for k, v in (data or {}).items() if k not in gone} if gone else data or {}
 
     def columns_of(self, dataset_id: str, columns: list | None) -> list:
         """The table's columns, with the hidden ones marked."""
         gone = self.columns.get(dataset_id, set())
-        return [{"name": c["name"], "type": c.get("type"), "hidden": True} if c["name"] in gone else c
+        return [{"name": c["name"], "type": c.get("type"), "hidden": True} if c["name"] in gone or dataset_id in self.tables else c
                 for c in columns or []]
+
+    def about_table(self, dataset_id: str, found: list | None) -> list:
+        """What was noticed about a table, which can quote it."""
+        return [] if dataset_id in self.tables else found or []
+
+    def mapping(self, m: Any) -> dict:
+        """What a column was taken for. Why can quote the values."""
+        return {**m, **({"evidence": {}, "rationale": ""} if m["dataset_id"] in self.tables else {})}
+
+    def proof(self, evidence: list | None) -> list[dict]:
+        """Why a link is there. What a closed file says is left out, and not that it says something."""
+        return [{k: v for k, v in e.items() if e.get("file_id") not in self.files or k not in ("snippet", "matched")} for e in evidence or []]
 
     # ------------------------------------------------------------------ actions and reviews
     def allows_run(self, type_id: str | None, run: dict, definition: dict | None, about: Target | None = None) -> bool:

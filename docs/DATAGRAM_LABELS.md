@@ -6,8 +6,8 @@ reader's role. Only the people who hold the label, and the workspace owners, see
 Administration page, under "Security labels".
 
 `GET` and `PUT /api/dg/workspaces/{ws}/labels`, and `DELETE /api/dg/workspaces/{ws}/labels/{id}`, for owners. To save one, send
-`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"]}`.
-Without `keepers` in the request, the ones there are stay.
+`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"]}`.
+Without `keepers` or `files` in the request, the ones there are stay.
 
 ## What a label covers
 
@@ -16,6 +16,7 @@ Without `keepers` in the request, the ones there are stay.
   form of its values, so a column named "reference" that holds IFSC codes is covered too. An Aadhaar number is told
   from another twelve-digit number by its check digit. No AI is used.
 - **Properties you choose** yourself.
+- **[Whole files](#whole-files)**, such as the minutes of a board meeting.
 
 **A file that comes later is covered when it is loaded.** Nobody has to remember to set it. A property that was once seen to
 hold bank codes stays covered, also when the next file has other text there.
@@ -35,6 +36,21 @@ hold bank codes stays covered, also when the next file has other text there.
 
 Everything in the table of [who can see a property](DATAGRAM_PROPERTY_VISIBILITY.md#what-a-limit-covers) holds for a
 label as well, because both feed the same `View`. The test that calls every workspace route with every real id also runs with labels.
+
+## Whole files
+
+A label can cover a file by its name. Whoever does not hold the label then sees that the file is there, and not what it holds:
+
+- its rows, column profiles and findings, the text of a PDF or Word file, what is quoted from it as the reason for a link, and its download;
+- **every property that the file fills**, for all records of that type. A record holds one value, whichever file it came from, so a
+  property that another file fills as well is covered too. The label's page lists them.
+- CashFlow as a whole, when the file feeds it, because its checks weigh all records together.
+
+The name counts, without regard to capitals. So the next version of the file is covered before it is read, and a file can get its label before it is
+there. What a version filled stays covered when a later one leaves it out, when the file is deleted, and when a column is read as another property.
+
+What stays visible: the name of the file, how many rows it has and what its columns are called, the names and keys of the records it describes and how
+they are linked, and the title, author and number of pages of a document. The same content under another name is another file.
 
 ## Keeping owners out
 
@@ -58,7 +74,7 @@ calculations and combined tables, not what a person copies. Whoever runs the ser
 label leaves the company, whoever runs the server has to add another in the table `security_label_keepers`.
 
 This is the part of Palantir's [markings](https://www.palantir.com/docs/foundry/security/markings/) where the owner role does not open what is
-marked. Markings also cover whole files, folders and projects, and can hide that something exists. A label here covers properties, and their names stay visible.
+marked. Markings also cover folders and projects, and can hide that something exists. A label here covers properties and files, and their names stay visible.
 
 ## Limits
 
@@ -67,8 +83,8 @@ marked. Markings also cover whole files, folders and projects, and can hide that
   label's page says so.
 - **Finding content is a rule, not a guarantee.** An account number in a column named "remarks" next to other text is not
   found. The label's page lists what it covers now, so check it.
-- Labels are for properties. For whole records, see [who can see an object](DATAGRAM_ROW_LIMITS.md). Text inside an
-  uploaded PDF or Word file is not covered.
+- Labels are for properties and files. For whole records, see [who can see an object](DATAGRAM_ROW_LIMITS.md). Text inside an
+  uploaded PDF or Word file is covered only by a label on that file.
 - Going back to an older version of DataGram ignores labels, or opens those that keep owners out to every owner.
 
 ## How it is built

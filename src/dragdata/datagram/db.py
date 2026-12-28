@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 metadata = sa.MetaData()
 
 
@@ -484,6 +484,12 @@ label_properties = sa.Table(
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("property", sa.String(120), primary_key=True))
+
+# Whole files that a label covers, by name, so that the next version of a file is covered before it is read.
+label_files = sa.Table(
+    "security_label_files", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("filename", sa.String(300), primary_key=True))
 
 label_people = sa.Table(
     "security_label_people", metadata,

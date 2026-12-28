@@ -40,7 +40,7 @@ A property keeps its limit when it is renamed, under its former names too, and f
 ## Limits
 
 - **Documents.** Text inside an uploaded PDF or Word file is not covered. If a contract mentions the
-  phone number, people who can open the workspace can read it there.
+  phone number, people who can open the workspace can read it there. A [security label on the file](DATAGRAM_LABELS.md#whole-files) closes it.
 - **Copies.** The limit is on one property of one type. The same number under another property, or in a
   column mapped to another type, needs its own limit. Typing the value into a note also gets round it.
 - **Names and keys** cannot be limited, because they label the object everywhere.

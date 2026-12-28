@@ -113,16 +113,16 @@ def records(conn: Connection, ws: str, q: str, view: View, limit: int) -> list[d
              .select_from(T.records.join(T.datasets, T.datasets.c.id == REC.dataset_id)
                           .join(T.files, T.files.c.id == REC.file_id))
              .where(REC.workspace_id == ws, _current(),
-                    *(_in_values(conn, REC.data, w, REC.dataset_id, view.columns) for w in terms(q)))
+                    REC.dataset_id.not_in(view.tables), *(_in_values(conn, REC.data, w, REC.dataset_id, view.columns) for w in terms(q)))
              .limit(limit))
     return [{**r, "data": view.row(r["dataset_id"], r["data"])} for r in conn.execute(query).mappings()]
 
 
-def passages(conn: Connection, ws: str, q: str, limit: int) -> list[dict]:
+def passages(conn: Connection, ws: str, q: str, view: View, limit: int) -> list[dict]:
     words, b = terms(q), T.doc_blocks.c
     query = (sa.select(b.id, b.file_id, b.object_id, b.location, b.text, T.files.c.filename)
              .select_from(T.doc_blocks.join(T.files, T.files.c.id == b.file_id))
-             .where(b.workspace_id == ws, _current(), *(_like(b.text, w) for w in words))
+             .where(b.workspace_id == ws, _current(), b.file_id.not_in(view.files), *(_like(b.text, w) for w in words))
              .order_by(sa.case((_like(b.text, " ".join(words)), 0), else_=1), sa.func.length(b.text), b.id).limit(limit))
     return [{**r, "text": snippet(r["text"], words)} for r in conn.execute(query).mappings()]
 

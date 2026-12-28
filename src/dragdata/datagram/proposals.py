@@ -26,7 +26,7 @@ from . import formats as FM
 from . import formulas as FX
 from . import graphops as G
 from . import interfaces as I
-from . import link_limits
+from . import labels, link_limits
 from . import measures as M
 from . import modelling as MD
 from . import shared_properties as SP
@@ -223,6 +223,9 @@ def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> di
         # Nothing else feeds it, so this is a rename, and what uses the property follows.
         done = {**rename_property(conn, ws, t["id"], m["property_name"], new, by.user["email"]), "renamed": True}
         new = None
+    if new:
+        labels.moved(conn, ws, conn.execute(sa.select(T.datasets.c.file_id).where(T.datasets.c.id == m["dataset_id"])).scalar(),
+                     m["object_type_id"], m["property_name"])
     conn.execute(T.mappings.update().where(T.mappings.c.id == at).values(**values))
     if new:
         # Another file feeds it too: only the evidence from this dataset moves to the other name.
