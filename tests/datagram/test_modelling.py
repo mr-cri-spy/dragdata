@@ -1,6 +1,9 @@
 """Types, properties and links written down by hand: files follow them, and what holds nothing can be deleted."""
 from __future__ import annotations
 
+import json
+import threading
+
 import pytest
 
 from dragdata.datagram import db as T
@@ -336,7 +339,7 @@ def _while_loading(monkeypatch, act):
 @pytest.mark.parametrize("how", ["limit", "label", "no type by hand"])
 def test_a_property_that_is_limited_while_a_file_is_loaded(w, monkeypatch, how):
     if how == "no type by hand":
-        w.dg.upload(w.ws, [("assets.csv", b"asset_id,room_id\nA1,\nA2,\n")])
+        w.dg.upload(w.ws, [("assets.csv", b"asset_id,label\nA1,Laptop\nA2,Desk\n")])
         a = _types(w)["Asset"]["id"]
         with w.dg.rt.engine.begin() as conn:
             props = conn.execute(T.object_types.select().where(T.object_types.c.id == a)).mappings().one()["properties"]
@@ -389,3 +392,57 @@ def test_the_few_values_that_do_not_fit_are_told(w):
     w.dg.upload(w.ws, [("assets.csv", f"tag,label,bought\n{rows}A99,Desk,unknown\n".encode())])
     found = [q for d in w.get("datasets")["items"] for q in w.get(f"datasets/{d['id']}")["dataset"]["quality"]]
     assert [q["column"] for q in found if q["code"] == "NOT_AS_SAID"] == ["bought"], found
+
+
+LIMITS = pytest.mark.parametrize("path,body", [
+    ("ontology/types/{a}/visibility", {"property": "roomId", "visible_to": "owner"}),
+    ("labels", {"name": "Rooms", "kinds": [], "people": [], "properties": [{"object_type_id": "{a}", "property": "roomId"}]})])
+
+
+def _limit(w, a, path, body):
+    return w.dg.client.put(f"/api/dg/workspaces/{w.ws}/{path.replace('{a}', a)}", content=json.dumps(body).replace("{a}", a),
+                           headers={"x-datagram-client": "web", "content-type": "application/json"})
+
+
+def _asset_in_a_room(w):
+    a = _asset(w, properties=[*ASSET["properties"], {"name": "roomId"}])["id"]
+    _link(w, a, w.call("PUT", "ontology/types", {"name": "Room", "key": "code", "properties": []})["id"], "stands in", column="room_id")
+    return a
+
+
+ROOMS = [("assets.csv", b"tag,label,room_id\nA1,Laptop,R-7\nA2,Desk,R-8\n")]
+
+
+@LIMITS
+def test_a_limit_that_would_hide_nothing_is_refused(w, path, body):
+    a = _asset_in_a_room(w)
+    w.dg.upload(w.ws, ROOMS)
+    assert set(_all(w, "Room")) == {"r-7", "r-8"}
+    r = _limit(w, a, path, body)
+    assert r.status_code == 422 and "room_id in assets.csv links to records of Room" in r.text, r.text
+    # What the message says to do works.
+    f = next(f for f in w.get("files")["items"] if f["filename"] == "assets.csv")
+    w.call("DELETE", f"files/{f['id']}")
+    assert _limit(w, a, path, body).status_code == 200
+    w.dg.upload(w.ws, ROOMS)
+    assert not _all(w, "Room") and _all(w, "Asset")["a1"]["properties"]["roomId"] == "R-7"
+
+
+@LIMITS
+def test_a_limit_waits_for_a_file_that_is_being_saved(w, monkeypatch, path, body):
+    from dragdata.datagram import pipeline
+    if w.dg.rt.engine.dialect.name == "sqlite":
+        pytest.skip("SQLite holds no single type")
+    a, look, got = _asset_in_a_room(w), pipeline.said_anew, []
+    asks = threading.Thread(target=lambda: got.append(_limit(w, a, path, body)))
+
+    def meanwhile(*args):
+        found = look(*args)
+        asks.start()
+        asks.join(1)
+        assert not got, "it was set after the last look and before the file was saved"
+        return found
+    monkeypatch.setattr(pipeline, "said_anew", meanwhile)
+    w.dg.upload(w.ws, ROOMS)
+    asks.join(30)
+    assert [r.status_code for r in got] == [422] and set(_all(w, "Room")) == {"r-7", "r-8"}

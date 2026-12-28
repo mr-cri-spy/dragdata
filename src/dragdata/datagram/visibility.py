@@ -254,6 +254,8 @@ def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -
     v = T.property_visibility
     # History keeps the names it had before, so the limit covers those too.
     names = [prop, *(k for k, now in current_names(t["properties"]).items() if now == prop)]
+    if visible_to != "viewer":
+        labels.not_shown_by_a_link(conn, ws, type_id, set(names))
     conn.execute(v.delete().where(v.c.object_type_id == type_id, v.c.property.in_(names)))
     if visible_to == "viewer":
         return

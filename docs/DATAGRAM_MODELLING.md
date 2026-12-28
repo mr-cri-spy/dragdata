@@ -86,6 +86,10 @@ it. DataGram says which of these stands in the way. Nothing here deletes a value
 Who may see a property is kept when an editor deletes it, and only an owner can delete a type that has such a limit.
 Otherwise, deleting and adding it again would show what an owner had hidden.
 
+A limit or a label on a property is refused while a file in use has that column as a link: its values are what the linked
+records are called, so hiding the property would hide nothing. The message names the file. Delete it, hide the property and
+upload the file again, and the column is an ordinary property that only the right people see.
+
 ## API
 
 All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.

@@ -55,6 +55,19 @@ def unseen(conn: Connection, ws: str, user_id: str | None) -> set[tuple[str, str
     return {p for lid, props in pairs.items() if lid not in held for p in props}
 
 
+def not_shown_by_a_link(conn: Connection, ws: str, type_id: str, names: set[str]) -> None:
+    """Raises ``ValueError`` if a file in use has the property, under one of these names, as a column that links to other
+    records. Its values are what those records are called, which no limit on this property hides."""
+    from .discovery import property_name
+    m, d, f = T.mappings.c, T.datasets.c, T.files.c
+    for column, target, file in conn.execute(sa.select(m.source_column, OT.name, f.filename).select_from(T.mappings.join(
+            T.datasets, d.id == m.dataset_id).join(T.files, f.id == d.file_id).join(T.object_types, OT.id == m.object_type_id)).where(
+            m.workspace_id == ws, m.kind == "link", d.object_type_id == type_id, f.deleted_at.is_(None), f.status != "SUPERSEDED").order_by(f.filename)):
+        if property_name(column) in names:
+            raise ValueError(f"{column} in {file} links to records of {target}, which are called by its values, so hiding the property would not "
+                             "hide them. Delete that file, hide the property and upload the file again: the column is then no link")
+
+
 def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str], properties: list[tuple[str, str]],
          people: list[str]) -> str:
     if not name:
@@ -79,6 +92,7 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
             raise LookupError("Property not found")
         if prop in (t.key_property, t.title_property, "name"):
             raise ValueError(f"{prop} names each {t.name} everywhere, including on the graph, so it cannot have a label")
+        not_shown_by_a_link(conn, ws, tid, {prop, *former[prop]})
         pairs |= {(tid, n) for n in (prop, *former[prop])}
     m = T.memberships.c
     here = set(conn.execute(sa.select(m.user_id).where(m.workspace_id == ws)).scalars())
