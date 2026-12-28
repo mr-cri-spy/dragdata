@@ -271,6 +271,11 @@ def test_a_title_in_quotes_does_not_decide_what_is_between_the_values():
     assert extract_csv(quoted, "t.tsv", 100).tables[0].columns == ["id", "note, long"]
 
 
+def test_a_heading_without_quotes_counts_as_a_row():
+    got = extract_csv(b"code\na;b\nc;d\ne;f\n", "t.csv", 100).tables[0]
+    assert got.columns == ["code"] and [r.get("code") for r in got.rows] == ["a;b", "c;d", "e;f"]
+
+
 def test_a_name_with_a_bar_in_it_is_one_column(w):
     w.new(key=["order|line"])
     w.send(rows=[{"order|line": "a|b"}, {"order|line": "c;d"}])

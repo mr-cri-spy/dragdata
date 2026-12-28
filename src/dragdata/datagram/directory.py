@@ -309,7 +309,8 @@ def apply(conn: Connection, ws: str, user_id: str, listed: list[str], changed: C
         conn.execute(T.label_people.insert(), rows)
         conn.execute(T.directory_labels.insert(), rows)
     if take or new:
-        changed(ws, "workspace.labels_given", {"user": user_id, "labels": sorted(give), "by": "company directory"})
+        changed(ws, "workspace.labels_given", {"user": user_id, "labels": sorted(give), "changed": sorted(take | new), "by": "company directory",
+                                               "keepers": {x: labels.keepers_of(conn, ws, x) for x in sorted(give | take)}})
 
 
 def members(conn: Connection, ws: str) -> set[str]:

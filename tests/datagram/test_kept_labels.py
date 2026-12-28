@@ -195,3 +195,38 @@ def test_deleting_a_file_does_not_tell_that_a_hidden_value_would_change(s):
     assert counts(s.other) == [(1, 0)]
     s.label(props=("score",))
     assert counts(s.c) == [(1, 0)] and counts(s.other) == [(0, 1)]
+
+
+def test_the_log_does_not_tell_who_opened_or_was_given_a_kept_label(s):
+    lid = s.label(name="Payroll", props=("phone",))["id"]
+    free = s.label(name="Limits", keepers=None, props=("creditLimit",))["id"]
+    with s.dg.rt.engine.begin() as conn:
+        for action, target, detail in (
+                ("label.opened", lid, {"name": "Payroll", "until": "x", "keepers": [s.me]}), ("label.closed", lid, {"keepers": [s.me]}),
+                ("label.opened", free, {"name": "Limits", "until": "x", "keepers": []}),
+                ("workspace.labels_given", s.them, {"user": s.them, "labels": [lid], "changed": [lid], "keepers": {lid: [s.me]}}),
+                ("workspace.labels_given", s.me, {"user": s.me, "labels": [lid, free], "changed": [free], "keepers": {lid: [s.me]}}),
+                ("workspace.labels_given", s.me, {"user": s.me, "labels": [lid], "by": "written before"})):
+            conn.execute(T.audit_events.insert().values(workspace_id=s.ws, actor_id=s.me, action=action, target=target, detail=detail, created_at=T.now()))
+
+    def log(client=None):
+        return [(e["action"], e["target"], e["detail"]) for e in s.get("audit", client)["items"] if e["action"].startswith("label.") or "given" in e["action"]]
+    assert len(log()) == 6
+    theirs = log(s.other)
+    assert all(lid not in str(x) for x in theirs)
+    with s.dg.rt.engine.connect() as conn:
+        told = L.audited(conn, s.ws, s.them, "owner")
+        assert told({"action": "label.opened", "target": free, "actor_id": s.me, "detail": {}}) is not None
+        assert told({"action": "label.opened", "target": lid, "actor_id": s.me, "detail": {}}) is None
+        assert told({"action": "label.opened", "target": lid, "actor_id": s.them, "detail": {}}) is not None  # their own
+        given = told({"action": "workspace.labels_given", "target": s.me, "actor_id": None, "detail": {
+            "labels": [lid, free], "changed": [free], "keepers": {lid: [s.me], free: []}}})
+        assert given["detail"] == {"labels": [free], "changed": [free]}
+        assert told({"action": "workspace.labels_given", "target": s.me, "actor_id": None, "detail": {"labels": [lid, free], "changed": [lid]}}) is None
+
+
+def test_who_looked_after_it_is_written_down_even_if_it_was_not_sent(s):
+    lid = s.label(people=(s.me, s.them))["id"]
+    s.label(lid=lid, keepers=None, people=(s.me, s.them))  # an older browser does not send the keepers
+    s.label(lid=lid, keepers=(), people=())
+    assert ["people" in e["detail"] for e in s.get("audit", s.other)["items"] if e["action"] == "workspace.label_saved"] == [True, False, False]

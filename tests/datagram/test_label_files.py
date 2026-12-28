@@ -1,10 +1,13 @@
 """Labels on whole files: the table, the text, the download, and every property that a version of the file filled."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import sqlalchemy as sa
 
 from dragdata.datagram import db as T
+from dragdata.datagram import notices as N
 from dragdata.datagram.mcp_server import DataGramMCP
 from dragdata.datagram.samples import minimal_pdf
 
@@ -138,3 +141,17 @@ def test_what_a_column_filled_before_the_file_got_its_label_is_covered_too(s):
     s.call("POST", f"files/{s.fid('pay.csv')}/reprocess")
     s.dg.drain()
     assert {"notes", "remark"} <= set(s.named("Asha Rao", s.viewer)["object"]["hidden_properties"])
+
+
+@pytest.mark.parametrize("name", ["pay.csv", "p" * 230 + ".csv"])
+def test_a_note_about_a_closed_file_does_not_say_what_the_checks_found(s, name):
+    s.load((name, PAY))
+    s.call("POST", "members", {"email": "viewer@example.com", "role": "editor"})
+    with s.dg.rt.engine.begin() as conn:
+        N.file_checked(conn, s.ws, SimpleNamespace(filename=name, uploaded_by=s.person("viewer@example.com")), "7290215 is not a grade", True)
+
+    def notes(client):
+        return [n["text"] for n in s.get("notices", client)["items"] if n["title"].endswith("was held")]
+    assert notes(s.viewer) == ["7290215 is not a grade."]
+    s.label((name,), people=[s.me])
+    assert notes(s.viewer) == [""] and notes(s.c) == ["7290215 is not a grade."]

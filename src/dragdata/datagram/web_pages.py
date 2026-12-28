@@ -13,6 +13,7 @@ import json
 import re
 import socket
 import ssl
+import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Generator, Iterator
@@ -27,7 +28,8 @@ from .webhooks import _PinnedConnection, check_url, resolve
 MAX_PAGES = 1000
 MAX_WAITS = 5
 LONGEST_WAIT = 60
-_NEXT = re.compile(r'<([^>]*)>((?:\s*;\s*[^,;<]+)*)')
+_PART = r'\s*;\s*([^\s=;,"<>]+)\s*(?:=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;,"]*)))?'  # a value in quotes can hold commas and semicolons
+_NEXT = re.compile(rf'<([^>]*)>((?:{_PART})*)')
 _ENDS = ("page", "offset", "last")  # these go on until a page is empty
 
 Opener = Callable[[str], http.client.HTTPConnection]
@@ -99,7 +101,8 @@ def _start(url: str, name: str, default: int) -> int:
 def _link(head: str) -> str | None:
     """The address in a Link header that is marked as the next one."""
     for m in _NEXT.finditer(head):
-        if re.search(r';\s*rel\s*=\s*"?(?:[^";]*\s)?next(?:\s[^";]*)?"?\s*(?:;|$)', m[2], re.I):
+        rel = next((quoted or plain for name, quoted, plain in re.findall(_PART, m[2]) if name.lower() == "rel"), "")
+        if "next" in rel.lower().split():
             return m[1]
     return None
 
@@ -168,12 +171,17 @@ def pages(c: S.WebApi, secret: str, settings: Settings, opener: Opener | None = 
 
     wire: list[socket.socket | None] = [None]  # kept here, as ``conn`` lets go of it when the other side closes after its answer
 
+    late = threading.Event()
+
     def cut() -> None:
+        late.set()
         if (sock := conn.sock or wire[0]) is not None:
             sock.shutdown(socket.SHUT_RDWR)
 
     def holds(sock: socket.socket | None) -> None:
         wire[0] = sock
+        if late.is_set() and sock is not None:  # the time ran out while the connection was made, when there was nothing to cut yet
+            sock.shutdown(socket.SHUT_RDWR)
     url: str | None = c.url
     path, room, read, waits, asked, before = c.rows, settings.max_file_bytes, 0, 0, set(), None
     page = 1
@@ -265,6 +273,6 @@ def look(c: S.WebApi, secret: str, settings: Settings, opener: Opener | None = N
         each.close()
     if not first.rows:
         raise S.SourceError("The address answered without rows")
-    t = S._table(json.dumps(first.rows, ensure_ascii=False).encode(), "json", settings)
+    t = S._table(json.dumps(first.rows, ensure_ascii=False).encode(), "json", settings, pages=True)
     return {"columns": t.columns, "rows": [[S.cell(r.get(n)) for n in t.columns] for r in t.rows[:5]],
             "pages": {"rows_at": first.at, "first": len(first.rows), "second": len(second.rows) if second else 0}}

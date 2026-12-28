@@ -370,17 +370,38 @@ def moved(conn: Connection, ws: str, file_id: str | None, pairs: Iterable[tuple[
         conn.execute(T.former_mappings.insert(), [{"file_id": file_id, "object_type_id": tid, "property": prop} for tid, prop in new])
 
 
-def audited(conn: Connection, ws: str, user_id: str, role: str) -> Callable[[str, str | None, dict | None], dict]:
-    """What someone may read of a line in the audit log. Who holds a label is only for the owners who look after it, now and when
-    the line was written."""
+def keepers_of(conn: Connection, ws: str, lid: str) -> list[str]:
+    """Who looks after one label, for a line in the audit log."""
+    return sorted(keepers(conn, ws).get(lid, ()))
+
+
+def audited(conn: Connection, ws: str, user_id: str, role: str) -> Callable[[dict], dict | None]:
+    """What someone may read of a line in the audit log, or None if they may not know of it. Who holds a label with keepers is only for
+    the owners who look after it, now and when the line was written. Opening one takes holding it, so who opened it tells that too."""
     kept = keepers(conn, ws)
 
-    def told(action: str, ref: str | None, detail: dict | None) -> dict:
-        detail = detail or {}
-        if action != "workspace.label_saved" or "people" not in detail:
-            return detail
-        may = role == "owner" and all(user_id in who for who in (kept.get(ref or ""), detail.get("keepers")) if who)
-        return detail if may else {k: v for k, v in detail.items() if k != "people"}
+    def may(lid: str | None, then: Iterable[str] | None) -> bool:
+        both = [set(who) for who in (kept.get(lid or ""), then) if who]
+        return not both or (role == "owner" and all(user_id in who for who in both))
+
+    def told(line: dict) -> dict | None:
+        action, detail = line["action"], line["detail"] or {}
+        then = detail.get("keepers")
+        if action == "workspace.label_saved" and "people" in detail:
+            # Lines from before version 33 was finished say None where the label kept the keepers it had.
+            unknown = "keepers" in detail and then is None
+            if role != "owner" or unknown or not may(line["target"], then):
+                detail = {k: v for k, v in detail.items() if k != "people"}
+        elif action in ("label.opened", "label.closed"):
+            if line["actor_id"] != user_id and not may(line["target"], then):
+                return None
+        elif action == "workspace.labels_given":
+            open_to = {x for x in {*detail.get("labels", ()), *detail.get("changed", ())} if may(x, (then or {}).get(x))}
+            changed = detail.get("changed", detail.get("labels", []))
+            if changed and not open_to & set(changed):
+                return None
+            detail = {k: [x for x in v if x in open_to] if k in ("labels", "changed") else v for k, v in detail.items() if k != "keepers"}
+        return {**line, "detail": detail}
     return told
 
 
@@ -409,9 +430,12 @@ def listed(conn: Connection, ws: str, by: str = "") -> dict:
         whole[lid].append(name)
     asks = _asking(conn, set(pairs))
     said: dict[str, list[dict]] = defaultdict(list)
-    for lid, email, reason, at, until in conn.execute(sa.select(OP.label_id, T.users.c.email, OP.reason, OP.opened_at, OP.until).join(
-            T.users, T.users.c.id == OP.user_id).where(OP.label_id.in_(asks)).order_by(OP.opened_at.desc()).limit(500)):
-        if len(said[lid]) < 20 and by in kept.get(lid, {by}):
+    latest = sa.select(OP.label_id, OP.user_id, OP.reason, OP.opened_at, OP.until, sa.func.row_number().over(
+        partition_by=OP.label_id, order_by=(OP.opened_at.desc(), OP.id)).label("n")).where(OP.label_id.in_(asks)).subquery()
+    for lid, email, reason, at, until in conn.execute(sa.select(
+            latest.c.label_id, T.users.c.email, latest.c.reason, latest.c.opened_at, latest.c.until).join(
+            T.users, T.users.c.id == latest.c.user_id).where(latest.c.n <= 20).order_by(latest.c.n)):
+        if by in kept.get(lid, {by}):
             said[lid].append({"email": email, "reason": reason, "at": at, "until": until})
     behind = files(conn, ws)
     m2, d = T.mappings.c, T.datasets.c

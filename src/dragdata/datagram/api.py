@@ -630,7 +630,7 @@ def build_router(rt: Runtime) -> APIRouter:
             for tid, prop in sorted(labels.covered(conn, ws)[lid]):
                 no_title(conn, tid, prop)
             changed(conn, ws)
-            audit(conn, ws, user, "workspace.label_saved", lid, body.model_dump(exclude={"id"}))
+            audit(conn, ws, user, "workspace.label_saved", lid, {**body.model_dump(exclude={"id"}), "keepers": labels.keepers_of(conn, ws, lid)})
         return {"id": lid}
 
     @router.get("/workspaces/{ws}/labels/mine")
@@ -649,7 +649,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(404, str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
-            audit(conn, ws, user, "label.opened", lid, {"name": name, "until": until})  # the reason is for those who change the label
+            audit(conn, ws, user, "label.opened", lid, {"name": name, "until": until, "keepers": labels.keepers_of(conn, ws, lid)})  # the reason is for those who change the label
         return {"open_until": until}
 
     @router.post("/workspaces/{ws}/labels/{lid}/close")
@@ -657,7 +657,7 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.begin() as conn:
             ws_guard(conn, ws, user)
             labels.shut_again(conn, ws, user["id"], lid)
-            audit(conn, ws, user, "label.closed", lid)
+            audit(conn, ws, user, "label.closed", lid, {"keepers": labels.keepers_of(conn, ws, lid)})
         return {"ok": True}
 
     @router.delete("/workspaces/{ws}/labels/{lid}")
@@ -2001,7 +2001,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 T.audit_events.outerjoin(T.users, T.users.c.id == T.audit_events.c.actor_id))
                 .where(T.audit_events.c.workspace_id == ws).order_by(T.audit_events.c.id.desc()).limit(300)).mappings().all()
             told = labels.audited(conn, ws, user["id"], role)
-        return {"items": [{**r, "detail": {} if view else told(r["action"], r["target"], r["detail"])} for r in rows]}
+            seen = [x for r in rows if (x := told(dict(r)))]
+        return {"items": [{**r, "detail": {}} if view else r for r in seen]}
 
     @router.get("/domain-packs")
     def domain_packs(user: dict = Depends(current_user)) -> dict:

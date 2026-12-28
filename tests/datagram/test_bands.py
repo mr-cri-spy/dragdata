@@ -68,6 +68,13 @@ def test_bands_are_in_order_and_an_empty_one_is_there(b):
     assert r["cells"][1] == [{"paid": 50, "open": 30}[c["group"]] for c in r["columns"]] and r["cells"][3] == [None, None]
 
 
+def test_two_bands_must_differ_as_they_are_compared(b):
+    ends = [1e23, 99999999999999991611393]  # the first is a little less than it says, so these are in order only as they are kept
+    assert ends[0] < ends[1] and Decimal(str(ends[0])) > ends[1]
+    _put(b, 422, group_by="daysLate", group_bands=ends)
+    _put(b, group_by="daysLate", group_bands=[0.1, 0.2])
+
+
 def test_parts_of_a_metric_are_split_into_the_same_bands(b):
     _put(b, name="paid_only", title="Paid amounts", conditions=[{"property": "status", "op": "eq", "value": "paid"}])
     _put(b, group_by="daysLate", group_bands=[30], over="paid_only")

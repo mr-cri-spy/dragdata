@@ -388,14 +388,16 @@ def cell(value: object) -> str:
     return "" if value is None else str(value)[:200]
 
 
-def _table(body: bytes, fmt: str, settings: Settings):
+def _table(body: bytes, fmt: str, settings: Settings, pages: bool = False):
+    """The largest table in it. ``pages`` are the rows of a web API, which are the table that was asked for: not the lists inside
+    them, such as order lines. A file says nothing about which one is meant."""
     try:
         found = extract(fmt, body, f"pull.{fmt}", settings.max_rows_per_file)
     except ExtractionError as exc:
         raise SourceError(f"The file could not be read: {exc.message}") from exc
     if not found.tables:
         raise SourceError("The file holds no table")
-    own = [t for t in found.tables if "[" not in t.part] if fmt == "json" else []  # not the lists inside its rows, such as order lines
+    own = [t for t in found.tables if "[" not in t.part] if pages else []
     return max(own or found.tables, key=lambda t: len(t.rows))
 
 
@@ -500,7 +502,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                     I.fill(conn, row["id"], config)
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
         body, fmt = got.body, got.fmt
-        t = _table(body, fmt, settings)
+        t = _table(body, fmt, settings, row["config"]["kind"] == "api")
         out |= {"rows": len(t.rows), "columns": t.columns}
         old, columns, count = dict(last) if last else None, t.columns, len(t.rows)
         if old and got.promised is not None and t.rows:  # what new steps take away is wanted, what the source lost is not
@@ -652,7 +654,8 @@ def last_pull(conn: Connection, store: ObjectStore, settings: Settings, ws: str,
         .order_by(r.c.started_at.desc()).limit(1)).first()
     if row is None:
         raise SourceError("Pull this source once first")
-    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings), row.id
+    config = conn.execute(sa.select(T.data_sources.c.config).where(T.data_sources.c.id == source_id)).scalar() or {}
+    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings, config.get("kind") == "api"), row.id
 
 
 def overview(conn: Connection, ws: str) -> list[dict]:

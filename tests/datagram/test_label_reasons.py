@@ -120,3 +120,15 @@ def test_a_reason_of_someone_who_was_just_taken_out_opens_nothing(asks):
     s.call("DELETE", f"members/{uid}")
     with s.dg.rt.engine.begin() as conn, pytest.raises(LookupError):
         labels.say_why(conn, s.ws, uid, "viewer", s.lid, WHY)
+
+
+def test_one_busy_label_does_not_push_out_the_reasons_of_another(asks):
+    other = asks.label(files=("orders.csv",), name="Orders", people=[asks.me], reason_hours=2)["id"]
+    asks.call("POST", f"labels/{other}/open", {"reason": "An old but only reason"})
+    now = T.now()
+    with asks.dg.rt.engine.begin() as conn:
+        conn.execute(T.label_openings.insert(), [{"id": f"op_{i:04}", "label_id": asks.lid, "user_id": asks.me, "reason": f"Reason number {i}",
+                                                 "opened_at": now + timedelta(seconds=i), "until": now} for i in range(1, 511)])
+    shown = {i["id"]: i for i in asks.get("labels")["items"]}
+    assert "An old but only reason" in str(shown[other])
+    assert "Reason number 510" in str(shown[asks.lid]) and str(shown[asks.lid]).count("Reason number") == 20

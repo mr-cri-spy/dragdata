@@ -140,7 +140,7 @@ class MeasureDefinition(_Strict):
             raise ValueError("only quarters and years depend on the month in which a year starts")
         if self.group_bands and self.group_every:
             raise ValueError("a split is by dates or by bands of a number, not both")
-        if any(b <= a for a, b in pairwise(self.group_bands)):
+        if any(b <= a for a, b in pairwise(Decimal(str(x)) for x in self.group_bands)):  # as they are compared with the values
             raise ValueError("each band has to start at a higher number than the one before it")
         if self.name in (name for _, name in self.uses()):
             raise ValueError("a metric cannot use itself")

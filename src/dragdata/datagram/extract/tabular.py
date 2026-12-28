@@ -95,6 +95,8 @@ def decode_text(data: bytes) -> tuple[str, str]:
 _NAME = r'"(?:[^"]|"")*+"'
 _ALL_QUOTED = re.compile(rf'{_NAME}(?:(?:,{_NAME})++\r?(?:\n|\Z)|\r?(?:\n?\Z|\n{_NAME}\r?(?:\n|\Z)))|"[^",;\t|\r\n]*"\r?\n(?!")')
 
+_TITLE = re.compile(rf'{_NAME}\r?\n')
+
 
 def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
     text, encoding = decode_text(data)
@@ -105,7 +107,8 @@ def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
     if not filename.lower().endswith(".tsv") and _ALL_QUOTED.match(text):
         delimiter = ","
     else:
-        for part in (sample, sample.partition("\n")[2]):  # a title on the first line has no say
+        title = _TITLE.match(sample)
+        for part in (sample, sample[title.end():]) if title else (sample,):  # a title in quotes on the first line has no say
             try:
                 delimiter = csv.Sniffer().sniff(part, delimiters=",;\t|").delimiter
                 break

@@ -1,6 +1,7 @@
 """Pulls from a web API, read from a small server on this computer over real connections."""
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import socket
@@ -273,3 +274,44 @@ def test_an_answer_that_trickles_is_cut_also_when_the_other_side_closes_after_it
             pull()
         assert time.monotonic() - began < 4
     listening.close()
+
+
+@pytest.mark.parametrize("header, to", [
+    ('</p2>; title="Page 2, orders"; rel="next"', "/p2"),
+    ('</p2>; title="a; rel=next", </p3>; rel="prefetch Next"', "/p3"),
+    ('</p2>; title="say \\"hi\\", <x>"; rel=next', "/p2"),
+    ("</p1>; rel=prev , </p3>;rel=next", "/p3"),
+    ('</p2>; rel="nextish"', None), ("", None)])
+def test_a_link_header_with_commas_and_semicolons_in_quotes(header, to):
+    assert W._link(header) == to
+
+
+def test_lines_inside_a_row_are_the_table_only_in_a_file(dg):
+    lines = [{"id": f"O{i}", "lines": [{"sku": "a", "n": 1}, {"sku": "b", "n": 2}]} for i in (1, 2)]
+    body = json.dumps(lines).encode()
+    assert len(S._table(body, "json", dg.settings, pages=True).rows) == 2
+    assert len(S._table(body, "json", dg.settings).rows) == 4  # as files were always read
+
+
+def test_a_connection_made_after_the_time_ran_out_is_shut(dg, monkeypatch):
+    """The clock can run out between asking for a connection and having one."""
+    ours, theirs = socket.socketpair()
+    cuts = []
+
+    @contextlib.contextmanager
+    def clock(stop, seconds=0):
+        cuts.append(stop)
+        yield
+    monkeypatch.setattr(S, "_deadline", clock)
+
+    def ask(conn, target, head, room, holds):
+        cuts[0]()
+        holds(ours)
+        return 200, {}, ours.recv(10) and b"[]"
+    monkeypatch.setattr(W, "_ask", ask)
+    theirs.settimeout(5)
+    with pytest.raises(S.SourceError):
+        W.read(api(), "", dg.settings, lambda host, address=None: http.client.HTTPConnection("127.0.0.1", 9))
+    assert theirs.recv(1) == b""
+    ours.close()
+    theirs.close()
