@@ -13,12 +13,12 @@ import { num, show } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { Value as Shows, useFormats, type Format } from "../values";
 import { AnswerTable, type Answer } from "./Sql";
-import { Bars, amount, leftOut, number, type Measure, type Result } from "./Measures";
+import { Groups, amount, leftOut, number, type Measure, type Result } from "./Measures";
 import type { LinkType, ObjectType } from "./Ontology";
 
 type Kind = "number" | "chart" | "list" | "note" | "record" | "query" | "function";
 interface Tile { kind: Kind; title: string; width: 1 | 2 | 3; measure: string | null; trend: boolean; object_type_id: string | null; columns: string[]; sort: string | null; descending: boolean; rows: number; action: string | null; text: string; page?: number; follows?: string | null; link?: string | null; then?: string | null; opens?: number | null; query?: string | null; function?: string | null; inputs?: Record<string, Value>; takes?: string | null }
-interface About { name: string; title: string; kind: "metric" | "rule"; percent: boolean; group_by: string | null; severity: "low" | "medium" | "high"; object_type_id: string; format?: Format }
+interface About { name: string; title: string; kind: "metric" | "rule"; percent: boolean; group_by: string | null; group_every?: string | null; severity: "low" | "medium" | "high"; object_type_id: string; format?: Format }
 interface Shown extends Omit<Tile, "columns"> {
   columns: string[]; problem: string | null; about?: About | null; result?: Result; not_filtered_by?: string[]; asked?: string; answer?: Answer; said?: Said & { total: number };
   columns_left_out?: number; waits_for?: string; total?: number; objects?: { id: string; title: string; type_id: string; values: unknown[] }[];
@@ -62,7 +62,7 @@ function TileView({ ws, t, formatOf, d, only, day, actions, onPick, onChoose, on
         {t.said && <Answered ws={ws} answer={t.said} total={t.said.total} />}
         {t.answer?.more && <p className="xs muted">Showing the first {num(t.answer.rows.length)}.</p>}
         {t.answer?.notes.map((n) => <p key={n} className="xs muted">{n}.</p>)}
-        {t.result && t.kind === "chart" && (t.result.groups?.length ? <Bars groups={t.result.groups} hidden={t.result.groups_hidden ?? 0} percent={t.about?.percent} format={t.about?.format} onPick={(g) => t.about?.group_by && onPick({ property: t.about.group_by, value: g })} /> : <p className="small muted">Nothing to show.</p>)}
+        {t.result && t.kind === "chart" && (t.result.groups?.length ? <Groups r={t.result} every={t.about?.group_every} percent={t.about?.percent} format={t.about?.format} onPick={(g) => t.about?.group_by && onPick({ property: t.about.group_by, value: g })} /> : <p className="small muted">Nothing to show.</p>)}
         {t.result?.warning && <p className="small" style={{ color: "var(--warn)" }}>{t.result.warning}.</p>}
         {t.kind === "list" && t.objects && (t.objects.length === 0 ? <p className="small muted">Nothing here.</p> : (
           <div className="table-wrap"><table className="data">

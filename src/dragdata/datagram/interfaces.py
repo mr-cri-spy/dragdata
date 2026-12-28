@@ -402,7 +402,7 @@ def in_words(link: dict, types: dict[str, dict], shapes: list[dict]) -> str:
 def _users(conn: Connection, ws: str, iid: str) -> list[tuple[str, set[str | None]]]:
     """Each metric, rule and action that uses the interface, with the shared properties and links it needs."""
     m, a = T.measures.c, T.action_types.c
-    found = [(r.title, {r.definition.get("property"), r.definition.get("times"), r.definition.get("group_by"),
+    found = [(r.title, {r.definition.get("property"), r.definition.get("times"), r.definition.get("group_by"), r.definition.get("then_by"),
                        *(_link(c["link_type_id"]) if c.get("link_type_id") else c.get("property")
                          for c in r.definition.get("conditions", []))})
             for r in conn.execute(sa.select(m.title, m.definition).where(m.workspace_id == ws, m.object_type_id == iid))]

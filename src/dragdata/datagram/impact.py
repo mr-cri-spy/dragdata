@@ -151,6 +151,8 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
             pairs.append((d.times, "multiplies by it"))
         if d.group_by:
             pairs.append((d.group_by, "groups by it"))
+        if d.then_by:
+            pairs.append((d.then_by, "groups by it"))
         pairs += [(c.property, "a condition") for c in d.conditions if c.property]
         got = reads(d.object_type_id, pairs or [(None, "counts these objects")])
         got += _asked({c.query for c in d.conditions if c.query})
@@ -444,6 +446,9 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
 
 def _value(conn: Connection, ws: str, name: str) -> dict:
     m = M.list_measures(conn, ws, EVERYTHING, name, every_group=True)[0]
+    r = m["result"] or {}
+    groups = {(g["group"], c["group"]): v for g, row in zip(r["groups"], r["cells"]) for c, v in zip(r["columns"], row)} if "cells" in r \
+        else {g["group"]: g["value"] for g in r.get("groups", [])}
     return {"name": name, "title": m["title"], "kind": m["kind"], "percent": m["percent"],
             "before": m["result"]["value"] if m["result"] else None, "problem": m["problem"],
-            "groups": {g["group"]: g["value"] for g in (m["result"] or {}).get("groups", [])}}
+            "groups": groups}

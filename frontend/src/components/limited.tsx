@@ -40,7 +40,7 @@ export function LimitedArea({ ws }: { ws: string }) {
   );
 }
 
-interface Given { name: string; title: string; kind: "metric" | "rule"; percent: boolean; format?: Format; problem: string | null; result: { value: number | string | null; objects_used: number; warning: string | null; groups?: { group: string | null; value: number | string | null }[]; objects: NodeView[] } | null }
+interface Given { name: string; title: string; kind: "metric" | "rule"; percent: boolean; group_every?: string | null; format?: Format; problem: string | null; result: { value: number | string | null; objects_used: number; warning: string | null; groups?: { group: string | null; value: number | string | null }[]; objects: NodeView[] } | null }
 const amount = (v: number | string | null, percent: boolean) => v === null ? "–" : typeof v !== "number" && !(percent && Number.isFinite(Number(v))) ? v : percent ? `${(Number(v) * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : v.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
 /** The metrics and rules an owner chose, over this member's records only. */
@@ -58,7 +58,7 @@ function Numbers({ ws }: { ws: string }) {
             <div className="stack tight small" style={{ padding: "8px 0 0 18px" }}>
               {m.problem && <span className="muted">{m.problem}.</span>}
               {m.result?.warning && <span className="muted">{m.result.warning}.</span>}
-              {m.result?.groups && <table className="data"><tbody>{m.result.groups.map((g) => <tr key={String(g.group)}><td>{g.group ?? "No value"}</td><td className="num"><Value v={g.value} f={m.format} plain={() => amount(g.value, m.percent)} /></td></tr>)}</tbody></table>}
+              {m.result?.groups && <table className="data"><tbody>{m.result.groups.map((g) => <tr key={String(g.group)}><td>{g.group ?? (m.group_every ? "No date" : "No value")}</td><td className="num"><Value v={g.value} f={m.format} plain={() => amount(g.value, m.percent)} /></td></tr>)}</tbody></table>}
               {m.result && <span className="muted">From {num(m.result.objects_used)} of your records{m.result.objects_used > m.result.objects.length && `, showing the first ${m.result.objects.length}`}.</span>}
               {m.result && <div className="row wrap">{m.result.objects.map((o) => <Link key={o.id} to={`/w/${ws}/objects/${o.id}`}>{o.title}</Link>)}</div>}
             </div>
