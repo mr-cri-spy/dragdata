@@ -107,7 +107,7 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
   );
 }
 
-export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"], ["near", "is within"], ["inside", "is inside"], ["like", "looks like"], ["not_like", "does not look like"]];
+export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"], ["near", "is within"], ["inside", "is inside"], ["touches", "touches"], ["like", "looks like"], ["not_like", "does not look like"]];
 const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["median", "Middle value (median) of"], ["percentile", "Percentile of"], ["count_distinct", "Different values of"]];
 /** `inputs`: what is filled in for a saved query or a function. One that is left empty keeps the value that the query starts with. */
 interface Row { subject: string; part?: string; op: string; value: string; today: boolean; inputs?: Inputs }

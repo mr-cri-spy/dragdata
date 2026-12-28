@@ -9,12 +9,13 @@ import { AskFunction, canAsk, type CodeFunction } from "../components/code";
 import { DetailedOnObject, type DetailedOn } from "../components/detailed";
 import { OriginsModal } from "../components/combine";
 import { OverTime, type Timeline } from "../components/timeline";
-import { num, show, stamp, when } from "../format";
+import { num, shapeOf, show, stamp, when } from "../format";
+import { PlaceMap } from "../components/placemap";
 import { useSession } from "../state";
 import { Value, rank, type Format } from "../values";
 import { GroupsInput, GroupsTable, asRows, isGroups, type Filled } from "../components/groups";
 import { SeriesLine, isSeries } from "../components/series";
-import { AttachedFile, EditFile, fileOf } from "../components/attached";
+import { AttachedHere, EditFile, fileOf } from "../components/attached";
 import { EditTogether, groupsOf, type InGroup } from "../components/together";
 
 interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; combined: boolean; active: boolean; asserted_at: string }
@@ -51,6 +52,7 @@ function EditProperty({ ws, oid, props, kinds, now, initial, onDone, onClose }: 
         <datalist id="prop-names">{props.map((p) => <option key={p} value={p} />)}</datalist>
       </Field>
       {grouped ? <GroupsInput kind={kind!} rows={groups} onChange={(r) => setRows({ ...rows, [prop]: r })} left={asRows(now[prop]).length < (Array.isArray(now[prop]) ? now[prop].length : 0)} /> : <Field label="New value"><input className="input" value={value} onChange={(e) => setValue(e.target.value)} /></Field>}
+      {kind === "area" && <p className="small muted">Paste an area or a line as GeoJSON or WKT, or write the corners of an area as places: 18, 72; 18, 74; 20, 74</p>}
       <Field label="Reason (recorded in the audit log)"><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       <p className="small muted">Your edit is added as a manual assertion. The values from source files stay on record and remain visible in lineage. In a property that holds a list, write ; between the values.</p>
     </Modal>
@@ -174,7 +176,8 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
                       </div>
                       <div className="stack tight">
                         <div className="row between wrap">
-                          <span className="prop-val">{kinds.get(p) === "file" && fileOf(o.properties?.[p]) ? <AttachedFile ws={ws} oid={oid} {...fileOf(o.properties[p])!} /> : isGroups(kinds.get(p)) ? <GroupsTable value={o.properties?.[p]} kind={kinds.get(p)!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}</span>
+                          <span className="prop-val">{kinds.get(p) === "file" && fileOf(o.properties?.[p]) ? <AttachedHere ws={ws} oid={oid} {...fileOf(o.properties[p])!} /> : isGroups(kinds.get(p)) ? <GroupsTable value={o.properties?.[p]} kind={kinds.get(p)!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}
+                            {kinds.get(p) === "area" && shapeOf(String(o.properties?.[p] ?? "")) && <span className="area-here"><PlaceMap marks={[{ at: String(o.properties[p]), count: 1 }]} /></span>}</span>
                           <span className="row">
                             {srcs.length > 0 && (
                               <button className="btn sm ghost" onClick={() => setOpenSources(openSources === p ? null : p)} aria-expanded={openSources === p}>

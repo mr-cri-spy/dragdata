@@ -11,7 +11,7 @@ import re
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 
-from . import content, places
+from . import areas, content, places
 
 NULL_MARKERS = {"", "null", "none", "nan", "n/a", "na", "-", "--", "#n/a", "nil", "undefined"}
 CURRENCY = {"$": "USD", "€": "EUR", "£": "GBP", "₹": "INR", "¥": "JPY"}
@@ -357,6 +357,8 @@ def normalize_value(value, kind: str, month_first: bool = False, mark: str | Non
         return parse_date(value, month_first) or str(value).strip()
     if kind == places.KIND:
         return places.read(value)
+    if kind == areas.KIND:
+        return areas.read(value)
     if isinstance(value, str):
         return re.sub(r"\s+", " ", value.strip())
     return value

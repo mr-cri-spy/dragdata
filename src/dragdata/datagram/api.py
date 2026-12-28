@@ -1732,6 +1732,27 @@ def build_router(rt: Runtime) -> APIRouter:
         signed = store.presign_get(a["storage_key"], _safe_name(a["filename"]), 120)
         return {"url": signed.url, "expires_in": signed.expires_in}
 
+    @router.get("/workspaces/{ws}/objects/{oid}/attachments/{aid}/picture")
+    def attached_picture(ws: str, oid: str, aid: str, user: dict = Depends(current_user)) -> Response:
+        """A picture for the page of the record. Whoever cannot download the file cannot see it here either."""
+        with engine.begin() as conn:
+            role = ws_guard(conn, ws, user)
+            a = _one_attached(_attached(conn, ws, oid, user, role)[2], aid)
+            if labels.closes_unread(conn, ws, role, user["id"]):
+                raise HTTPException(403, HIDDEN)
+            if a["size_bytes"] > attached.MAX_SHOWN:
+                raise HTTPException(413, f"A picture is shown up to {attached.MAX_SHOWN // (1024 * 1024)} MB. Download this one")
+            audit(conn, ws, user, "object.file_shown", oid, {"property": a["property"], "attachment": aid})
+        try:
+            body = store.read(a["storage_key"], attached.MAX_SHOWN)
+        except (StorageError, OSError) as exc:
+            raise HTTPException(502, "The picture could not be read. Try again") from exc
+        if (kind := attached.picture(body)) is None:
+            raise HTTPException(415, "This file is not a picture that can be shown. Download it")
+        return Response(body, media_type=kind, headers={
+            "content-disposition": "inline", "cache-control": "private, no-store", "cross-origin-resource-policy": "same-origin",
+            "content-security-policy": "default-src 'none'; sandbox"})
+
     @router.delete("/workspaces/{ws}/objects/{oid}/attachments/{aid}")
     def delete_attached(ws: str, oid: str, aid: str, user: dict = Depends(current_user)) -> dict:
         """Delete a file for good that the record no longer has. Its name stays in the history."""

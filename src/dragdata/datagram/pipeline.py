@@ -150,7 +150,7 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
     if key_property and not row["key_property"]:
         values["key_property"] = key_property
     if title_property and not row["title_property"] and not View.load(conn, ws).hides(tid, title_property) and not any(
-            p["name"] == title_property and p.get("type") == "file" for p in row["properties"]):
+            p["name"] == title_property and p.get("type") in ("file", "area") for p in row["properties"]):
         values["title_property"] = title_property
     if added:
         values["version"] = row["version"] + 1

@@ -19,7 +19,7 @@ from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection, Engine
 
-from . import attached
+from . import areas, attached
 from . import db as T
 from . import detailed_links as DL
 from . import formats as FM
@@ -157,8 +157,8 @@ def _update_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
         raise ActionError("Unknown property")
     if "title_property" in values and View.load(conn, ws).hides(at, values["title_property"]):
         raise ActionError("Some people cannot see that property, so it cannot be the title")
-    if any(p["name"] == values.get("title_property") and p.get("type") == attached.KIND for p in t["properties"]):
-        raise ActionError(f"{values['title_property']} holds a file, and a record is not called by one")
+    if any(p["name"] == values.get("title_property") and p.get("type") in (attached.KIND, areas.KIND) for p in t["properties"]):
+        raise ActionError(f"{values['title_property']} holds a file or an area, and a record is not called by one")
     if values:
         if values.get("name", t["name"]) != t["name"]:
             FX.type_renamed(conn, ws, at, values["name"])
@@ -532,7 +532,7 @@ def _examples(conn: Connection, ws: str, at: str, formula: dict | None, user: di
 # --------------------------------------------------------------------------- in words
 _OP = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "lt": "is less than", "lte": "is at most",
        "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty",
-       "near": "is within", "inside": "is inside", "like": "looks like", "not_like": "does not look like"}
+       "near": "is within", "inside": "is inside", "touches": "touches", "like": "looks like", "not_like": "does not look like"}
 _LABEL = {"object_type_id": "Counts", "aggregate": "Calculation", "group_by": "Split by", "group_every": "For each", "group_bands": "In bands that start at", "group_width": "In steps of", "percentile": "Place, of a hundred", "year_starts": "The year starts in month", "then_by": "Then by", "over": "Divided by", "plus": "Plus", "minus": "Minus",
           "times": "Multiplied by",
           "implementations": "Covers", "used_by": "Used by", "property_name": "Property", "through": "Details on", "style": "Shown as", "compact": "Short, such as 1.2M", "place": "On the page", "colors": "Colours", "from_link": "Starts with", "to_link": "Leads to",

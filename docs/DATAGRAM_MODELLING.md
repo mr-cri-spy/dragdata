@@ -100,11 +100,31 @@ the same text. What is no place stays as it was written, and the file's page say
 The map is an outline of the coasts that comes with DataGram ([Natural Earth](https://www.naturalearthdata.com/), public
 domain), so no map service learns what you look at. It has no streets, names or borders.
 
+## Properties that hold an area or a line
+
+The kind "Area or line on a map" holds a border or a route, such as a sales zone, a plot of land or a pipe. A file, a person or an
+action writes it as WKT, `POLYGON ((72.8 18.9, 72.9 18.9, 72.9 19, 72.8 18.9))`, or as GeoJSON, both with the longitude first. The
+corners of an area can also be written as places, `18.9, 72.8; 18.9, 72.9; 19, 72.9`. All are kept as WKT. An area can have holes and
+several parts. What is neither stays as it was written, and the file's page says how many there are.
+
+- **Conditions.** "touches" takes a place, two corners or another area, and finds the areas that cover the place or share a point with
+  the other one: `19.076, 72.8777`. "is inside" takes two corners or an area, and wants all of it inside. "is within" takes a distance to
+  a place, `5 km of 19.076, 72.8777`, and counts from the border. "is inside" with an area works for places too: the shops in a zone.
+- **Formulas.** `inside(site, border)` says whether a place or an area is inside an area, `area_km2(border)` gives square kilometres, and
+  `length_km(route)` the length of a line, or of the border of an area.
+- **On a map** on the page of the record, and in [Explore](DATAGRAM_EXPLORE.md), where a click keeps only the records with that area.
+- **OWL export.** A GeoSPARQL text.
+
+Borders belong to an area, and two that are closer than about 10 cm are one. Sides are straight on a flat map of degrees, as in
+GeoJSON, so an area over the line where the day changes has to be written in two parts.
+
 ## Properties that hold a file
 
 A property of the kind **Attached file** holds a document or a photo, such as a signed contract. On the page of a
 record, the pencil next to the property attaches a file, takes it off, and lists the earlier ones.
 
+- A picture (JPEG, PNG, GIF or WebP, up to 5 MB) is also shown on the page of the record. DataGram looks at its first bytes, not its name,
+  and only shows it to someone who may download it. Each time is in the audit log. SVG is not shown, as it can hold a program.
 - The file is kept as it is, in the same private storage as the files with data, and counts towards the same
   limit. Nothing in it becomes a record, and the assistant and agents do not answer from it.
 - [Search](DATAGRAM_SEARCH.md) finds the words in a PDF, Word, Markdown or plain text file, within a minute or so after it is attached,
@@ -179,6 +199,7 @@ Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attac
 | `POST ?property=…&filename=…&note=…` | Attaches the file in the body of the request, for editors |
 | `GET` | Lists the files that the record has and had |
 | `GET /{number}` | Gives a link that works for two minutes |
+| `GET /{number}/picture` | Gives the picture itself, or 415 if it is none |
 | `DELETE /{number}` | Deletes one for good that the record no longer has, for editors |
 
 ## Limits
@@ -188,8 +209,9 @@ Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attac
 - A person can add 200 properties to one type.
 - Properties that belong together are not a value of their own: a function takes the street and the city, not the address. For several
   addresses, use a list of groups. A field of such a group holds one value, and no place, file or list.
-- There is no kind for a line or an area on a map.
-- An attached file has up to 10 MB, is not checked for viruses, and has no preview. A property holds one. A file is not deleted with its record, as a deletion can be undone.
+- An area or a line has up to 1,000 corners, and up to 200 in a condition. A property holds one. Nothing is drawn by hand on the map, DataGram does
+  not check that a border does not cross itself, and "is within" is exact enough for some hundred kilometres. An area never identifies or names a record.
+- An attached file has up to 10 MB, is not checked for viruses, and only a picture is shown in place: no PDF, video or sound. A property holds one. A file is not deleted with its record, as a deletion can be undone.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.
-- The code is in `modelling.py`, `lists.py`, `places.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_groups_of_fields.py`, `test_places.py` and `test_together.py`.
+- The code is in `modelling.py`, `lists.py`, `places.py`, `areas.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_groups_of_fields.py`, `test_places.py`, `test_areas.py` and `test_together.py`.

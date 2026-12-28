@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Iterator
 from decimal import Decimal
 from typing import Any
 
-from . import places
+from . import areas, places
 
 _OF = "list of "
 _BETWEEN = ("\n", ";", "|", ",")  # the first of these that a text has is what stands between its values
@@ -166,4 +166,4 @@ def _split(s: str, groups: Any = None) -> list:
 
 def as_kept(v: Any, kind: str | None) -> Any:
     """A value for a property of this kind, as it is stored."""
-    return read(v, kind, isinstance(v, list)) if kind and element(kind) else places.read(v) if kind == places.KIND else v
+    return read(v, kind, isinstance(v, list)) if kind and element(kind) else places.read(v) if kind == places.KIND else areas.read(v) if kind == areas.KIND else v

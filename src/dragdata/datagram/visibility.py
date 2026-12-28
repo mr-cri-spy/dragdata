@@ -351,7 +351,7 @@ CLEARED = {
     # These apply the View.
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
                                  "/datasets/{did}/export.csv", "/records/{rid}/origins",
-                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/objects/{oid}/attachments", "/objects/{oid}/attachments/{aid}", "/reviews", "/reviews/{rid}/effect", "/search", "/audit",
+                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/objects/{oid}/attachments", "/objects/{oid}/attachments/{aid}", "/objects/{oid}/attachments/{aid}/picture", "/reviews", "/reviews/{rid}/effect", "/search", "/audit",
                                  "/action-runs", "/action-runs/{rid}/files/{aid}", "/notices", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history", "/dashboards", "/dashboards/{board}", "/ontology/formats", "/explorations", "/drafts", "/drafts/{rid}", "/sql/tables", "/sql/saved")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/objects/{oid}/properties/together", "/objects/{oid}/attachments", "/reviews/{rid}/resolve",

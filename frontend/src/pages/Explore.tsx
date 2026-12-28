@@ -20,7 +20,7 @@ type Keep = "both" | "here" | "there" | "either";
 export interface Exploration { steps: Step[]; against?: Step[] | null; keep?: Keep | null; columns?: string[] | null; charts?: string[] | null; sort?: string | null; descending?: boolean; page?: number }
 interface Bar { label: unknown; to?: unknown; count: number; other?: number; only: { op: string; value: unknown }[] }
 interface Sums { sum?: unknown; avg?: unknown; min?: unknown; max?: unknown }
-interface Chart extends Sums { property: string; kind: "text" | "number" | "date" | "place"; bars: Bar[]; more: number; without: number; warning?: string; other?: Sums & { without: number } }
+interface Chart extends Sums { property: string; kind: "text" | "number" | "date" | "place" | "area"; bars: Bar[]; more: number; without: number; warning?: string; other?: Sums & { without: number } }
 interface Found {
   type: { id: string; name: string }; total: number; left_out: Record<string, number>; steps: { type: string; total: number; through?: { name: string; type: string; properties: Found["properties"] } | null }[]; against: { total: number; both: number; here: number; there: number; left_out: Record<string, number> } | null;
   properties: { name: string; type: string | null; formula: boolean }[]; columns: string[]; columns_left_out: number; charts: Chart[];
@@ -65,7 +65,7 @@ function ChartCard({ c, f, total, others, onPick, onDrop }: { c: Chart; f?: Form
       <div className="panel-body stack tight">
         {c.kind === "number" && (two ? <><div className="row"><Swatch /><SumLine s={c} f={f} /></div><div className="row"><Swatch other /><SumLine s={c.other!} f={f} /></div></> : <SumLine s={c} f={f} />)}
         {c.warning && <p className="xs" style={{ color: "var(--warn)" }}>{c.warning}.</p>}
-        {c.kind === "place" ? <PlaceMap marks={c.bars.map((b) => ({ at: String(b.label), count: b.count, other: two ? b.other : undefined, pick: () => pick(b) }))} onView={(value) => onPick([{ property: c.property, op: "inside", value }])} /> : <div>{c.bars.map((b) => (
+        {c.kind === "place" || c.kind === "area" ? <PlaceMap marks={c.bars.map((b) => ({ at: String(b.label), count: b.count, other: two ? b.other : undefined, pick: () => pick(b) }))} onView={(value) => onPick([{ property: c.property, op: c.kind === "area" ? "touches" : "inside", value }])} /> : <div>{c.bars.map((b) => (
           <button key={String(b.label)} type="button" className="explore-bar" disabled={b.count === 0} title={`Show only these ${b.count}`} aria-label={`${label(b)}: ${b.count}${two ? `, and ${b.other} of the others` : ""}. Show only these`} onClick={() => pick(b)}>
             <span className="truncate">{label(b)}</span>
             {two ? <span className="explore-two">{track(b.count, total)}{track(b.other ?? 0, others, true)}</span> : track(b.count, total)}
@@ -73,7 +73,7 @@ function ChartCard({ c, f, total, others, onPick, onDrop }: { c: Chart; f?: Form
           </button>
         ))}</div>}
         {(c.more > 0 || c.without > 0 || (two && c.other!.without > 0)) && <p className="xs muted row wrap">
-          {c.more > 0 && <span>{c.kind === "place" ? `${num(c.more)} not written as a place` : `${num(c.more)} more ${c.kind === "date" ? "years" : "values"}`}</span>}
+          {c.more > 0 && <span>{c.kind === "place" ? `${num(c.more)} not written as a place` : c.kind === "area" ? `${num(c.more)} not drawn` : `${num(c.more)} more ${c.kind === "date" ? "years" : "values"}`}</span>}
           {c.without > 0 && <button type="button" className="btn sm ghost" onClick={() => onPick([{ property: c.property, op: "is_empty" }])}>{c.without === total ? "All" : num(c.without)} without a value</button>}
           {two && c.other!.without > 0 && <span>{num(c.other!.without)} of the others without a value</span>}
         </p>}

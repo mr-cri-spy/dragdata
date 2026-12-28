@@ -1,7 +1,7 @@
 /** Files attached to a record. The server keeps them as they are, and their words can be searched; a property holds the name with a number. */
 import { useEffect, useRef, useState } from "react";
 import { Download, Trash2 } from "lucide-react";
-import { del, get, post, postFile, qs } from "../api";
+import { API, del, get, post, postFile, qs } from "../api";
 import { bytes, stamp } from "../format";
 import { Async, Badge, Field, Modal, useAction, useApi } from "./ui";
 
@@ -20,6 +20,16 @@ const open = (ws: string, oid: string, id: string) => get<{ url: string }>(`/wor
 export function AttachedFile({ ws, oid, name, id }: { ws: string; oid: string; name: string; id: string }) {
   const { run, busy } = useAction();
   return <button className="btn sm" disabled={busy} title="Download" onClick={() => run(() => open(ws, oid, id))}><Download size={13} /> <span className="file-name">{name}</span></button>;
+}
+
+const PICTURE = /\.(jpe?g|png|gif|webp)$/i;
+/** The file of a record. A picture is shown as well, if the server says that it is one, up to 5 MB. */
+export function AttachedHere(p: { ws: string; oid: string; name: string; id: string }) {
+  const [gone, setGone] = useState(false);
+  useEffect(() => setGone(false), [p.id]);
+  return <span className="stack tight">
+    {PICTURE.test(p.name) && !gone && <img className="attached-picture" src={`${API}/workspaces/${p.ws}/objects/${p.oid}/attachments/${p.id}/picture`} alt={p.name} loading="lazy" onError={() => setGone(true)} />}
+    <span><AttachedFile {...p} /></span></span>;
 }
 
 /** A file that waits for approval with an action. */

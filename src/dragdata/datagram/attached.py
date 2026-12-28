@@ -23,6 +23,7 @@ log = logging.getLogger("dragdata.datagram")
 
 KIND = "file"
 MAX_BYTES = 10 * 1024 * 1024  # it passes through the memory of the service
+MAX_SHOWN = 5 * 1024 * 1024  # a larger picture is only downloaded
 _VALUE = re.compile(r"(.+) \[(at_[0-9a-z]{4,40})\]", re.S)
 F, A = T.attached_files.c, T.assertions.c
 
@@ -48,6 +49,18 @@ class Held(str):
         out = super().__new__(cls, v)
         out.run_id = run_id
         return out
+
+
+def picture(body: bytes) -> str | None:
+    """The kind of a picture that a browser draws and never runs, by its first bytes: a name can say anything. SVG is left
+    out, as it can hold a program."""
+    if body.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if body.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if body[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/webp" if body[:4] == b"RIFF" and body[8:12] == b"WEBP" else None
 
 
 def value(name: str, aid: str) -> str:

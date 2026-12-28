@@ -23,7 +23,7 @@ from . import formats
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
-from . import lists, places
+from . import areas, lists, places
 from . import measures as M
 from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _Strict
 from .measures import _known, _order
@@ -251,6 +251,8 @@ def _kind(values: list[Any], typed: str | None = None) -> str:
     """``typed`` is the type of the property. An amount can be stored as text, "81066.00", so that no digit is lost."""
     if typed == places.KIND and any(map(places.point, values)) or places.all_places(values):
         return "place"
+    if typed == areas.KIND and any(map(areas.shape, values)):
+        return "area"
     if any(isinstance(v, str) and not _exact(v) for v in values):
         typed = None
     plain = (int, float, Decimal, str) if typed in NUMERIC else (int, float, Decimal)
@@ -310,7 +312,7 @@ def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]
         return None
     kind = "text" if lists.element(typed) else _kind(values, typed)
     with localcontext(WIDE):
-        bars, more = {"number": _numbers, "date": _dates, "place": lambda v: (places.marks(v), sum(not places.point(x) for x in v)), "text": _texts}[kind](values)
+        bars, more = {"number": _numbers, "date": _dates, "place": lambda v: (places.marks(v), sum(not places.point(x) for x in v)), "area": areas.marks, "text": _texts}[kind](values)
         if there is not None:
             bars = [{**b, "count": n, "other": m} for b, n, m in zip(bars, _count(kind, bars, ours), _count(kind, bars, theirs), strict=True)]
         out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": without}

@@ -25,7 +25,7 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
-from . import lists, places, series
+from . import areas, lists, places, series
 from .actions import ActionError, _number, _plain, _Strict
 from .pipeline import _record_ontology_change
 from .row_limits import Rows
@@ -163,6 +163,20 @@ def _distance(a: str, b: str) -> Decimal | None:
     return Decimal(str(round(places.km(p, q), 3))) if p and q else None
 
 
+def _inside(a: str, b: str) -> bool | None:
+    return areas.inside(a, b)
+
+
+def _km2(a: str) -> Decimal | None:
+    s = areas.shape(a)
+    return Decimal(str(round(n, 6))) if s and (n := areas.km2(s)) is not None else None
+
+
+def _length(a: str) -> Decimal | None:
+    s = areas.shape(a)
+    return Decimal(str(round(areas.length(s), 3))) if s else None
+
+
 def _today(args: list[Expr]) -> Expr:
     _need("today", args)
     return Expr(DATE, lambda env: env[1])
@@ -178,6 +192,9 @@ FUNCTIONS: dict[str, tuple[Callable[[list[Expr]], Expr], str, str]] = {
     "max": (_pick("max", max), "max(a, b)", "The biggest number or the latest date"),
     "today": (_today, "today()", "The current day"),
     "distance": (_simple("distance", NUMBER, _distance, TEXT, TEXT), "distance(place, place)", "Kilometres between two places, such as 19.076, 72.8777"),
+    "inside": (_simple("inside", YESNO, _inside, TEXT, TEXT), "inside(place, area)", "Whether a place or an area is inside another area"),
+    "area_km2": (_simple("area_km2", NUMBER, _km2, TEXT), "area_km2(area)", "Square kilometres of an area"),
+    "length_km": (_simple("length_km", NUMBER, _length, TEXT), "length_km(line)", "Kilometres along a line, or around an area"),
     "days_between": (_simple("days_between", NUMBER, lambda a, b: Decimal((b - a).days), DATE, DATE),
                      "days_between(start, end)", "Days from the first date to the second"),
     "year": (_simple("year", NUMBER, lambda d: Decimal(d.year), DATE), "year(date)", "The year of a date"),

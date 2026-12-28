@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { PLACEHOLDER, SHAPE } from "../format";
 
-export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"], ["near", "is within"], ["inside", "is inside"], ["like", "looks like"], ["not_like", "does not look like"]];
+export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"], ["near", "is within"], ["inside", "is inside"], ["touches", "touches"], ["like", "looks like"], ["not_like", "does not look like"]];
 
 /** A condition as the server keeps it. */
 export interface Condition { property?: string | null; parameter?: string | null; lookup?: string | null; person?: "email" | "role" | null; op: string; value?: unknown; with_parameter?: string | null; with_property?: string | null }

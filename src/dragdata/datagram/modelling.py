@@ -21,6 +21,8 @@ from . import db as T
 from . import graphops as G
 from . import labels
 from .actions import ActionError, _Strict
+from .areas import KIND as AREA
+from .areas import shape
 from .auth import membership
 from .attached import KIND as FILE
 from .discovery import ColumnMapping, TablePlan, _title_column, plan_table, property_name
@@ -36,11 +38,12 @@ from .visibility import View
 
 ORIGIN = "by hand"
 COLUMN = "column:"  # how a link says which column of a file fills it in
+NO_NAME = {FILE: "a file", AREA: "an area"}  # what neither identifies a record nor names it
 MAX_PROPERTIES = 200  # that a person can add to one type
 _NAME = r"^[A-Za-z][A-Za-z0-9_]{0,79}$"
 
 
-Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "place", "file", "list of text", "list of decimal", "list of date"]
+Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "place", "area", "file", "list of text", "list of decimal", "list of date"]
 
 
 class NewProperty(_Strict):
@@ -75,10 +78,10 @@ class NewType(_Strict):
             raise ValueError("A property is listed twice")
         if self.title and self.title not in {self.key, *(p.name for p in self.properties)}:
             raise ValueError(f"{self.title} is not one of the properties")
-        if any(p.name.casefold() == self.key.casefold() and (element(p.type) or p.type == FILE) for p in self.properties):
+        if any(p.name.casefold() == self.key.casefold() and (element(p.type) or p.type in NO_NAME) for p in self.properties):
             raise ValueError(f"{self.key} identifies a record, so it holds one value")
-        if any(p.name == self.title and p.type == FILE for p in self.properties):
-            raise ValueError(f"{self.title} holds a file, and a record is not called by one")
+        if any(p.name == self.title and p.type in NO_NAME for p in self.properties):
+            raise ValueError(f"{self.title} holds a file or an area, and a record is not called by one")
         if any(p.name == self.title and fields(p.type) for p in self.properties):
             raise ValueError(f"{self.title} holds groups of fields, and a record is not called by those")
         if any(p.name == "name" for p in self.properties) and self.title != "name":
@@ -145,8 +148,8 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
     old = next((p for p in t["properties"] if p["name"] == d.name), None)
     if d.type not in get_args(Kind) and not fields(d.type) and d.type != (old or {}).get("type"):
         raise ActionError(f"{d.type} is no kind that can be chosen. You can use {', '.join(get_args(Kind))}, or groups such as list of (name: text, since: date)")
-    if (d.type == FILE or fields(d.type)) and d.name == "name":
-        raise ActionError(f"“name” is what a record is called, and a record is not called by {'a file' if d.type == FILE else 'groups of fields'}")
+    if (d.type in NO_NAME or fields(d.type)) and d.name == "name":
+        raise ActionError(f"“name” is what a record is called, and a record is not called by {NO_NAME.get(d.type, 'groups of fields')}")
     if old is None:
         _name_free(conn, t, d.name)
         if sum(bool(p.get("declared")) for p in t["properties"]) >= MAX_PROPERTIES:
@@ -156,10 +159,10 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
         _may_see(conn, ws, t, d.name, user)
         if types_with(conn, ws, type_id, d.name):
             raise ActionError(f"{d.name} is a shared property. Change it under Shared properties", 409)
-        if (element(d.type) or d.type == FILE) and d.name == t["key_property"]:
+        if (element(d.type) or d.type in NO_NAME) and d.name == t["key_property"]:
             raise ActionError(f"{d.name} identifies each {t['name']}, so it holds one value")
-        if (d.type == FILE or fields(d.type)) and d.name == t["title_property"]:
-            raise ActionError(f"A {t['name']} is called by its {d.name}, and a record is not called by {'a file' if d.type == FILE else 'groups of fields'}")
+        if (d.type in NO_NAME or fields(d.type)) and d.name == t["title_property"]:
+            raise ActionError(f"A {t['name']} is called by its {d.name}, and a record is not called by {NO_NAME.get(d.type, 'groups of fields')}")
         if fields(d.type) and old.get("group"):
             raise ActionError(f"{d.name} is in the group {old['group']['name']}, so it cannot hold groups of fields itself")
         more = (had := fields(old.get("type"))) and had.items() <= fields(d.type).items()  # what is there still fits
@@ -468,8 +471,8 @@ class Said:
                 plan.kinds[m.column] = kind
                 if m.kind != "key":
                     m.transform = "parse_number" if kind in ("integer", "decimal") else "parse_date" if kind in ("date", "datetime") else "split_list" if element(kind) else "trim"
-        if plan.title_column and (element(plan.kinds.get(plan.title_column)) or plan.kinds.get(plan.title_column) == FILE):
-            plan.title_column = None  # a record is not called by a list or a file
+        if plan.title_column and (element(plan.kinds.get(plan.title_column)) or plan.kinds.get(plan.title_column) in NO_NAME):
+            plan.title_column = None  # a record is not called by a list, a file or an area
 
     def _own_key(self, m: ColumnMapping, plan: TablePlan) -> None:
         """asset_id in a file is the tag of an Asset, if a person said that its tag identifies it."""
@@ -491,9 +494,9 @@ def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:
     """The columns with values that are not of the kind that was said. ``normal`` reads one value as a kind."""
     fits: dict[str, Any] = {"integer": lambda v: isinstance(v, int), "decimal": lambda v: isinstance(v, (int, float)), "boolean": lambda v: isinstance(v, bool),
                             "date": lambda v: isinstance(v, str) and v[:4].isdigit() and v[4:5] == "-", "email": lambda v: "@" in str(v),
-                            "place": lambda v: point(v) is not None, "file": lambda v: False}
+                            "place": lambda v: point(v) is not None, "area": lambda v: shape(v) is not None, "file": lambda v: False}
     fits["datetime"] = fits["date"]
-    words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses", "place": "places", "file": "attached files"}
+    words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses", "place": "places", "area": "areas or lines", "file": "attached files"}
     out = []
     said_groups = {c: held for c, k in plan.kinds.items() if (held := fields(k))}
     for column, held in said_groups.items():

@@ -22,6 +22,7 @@ import sqlalchemy as sa
 from pydantic import Field, model_serializer, model_validator
 from sqlalchemy.engine import Connection
 
+from . import areas
 from . import code_functions as CF
 from . import db as T
 from . import formats
@@ -64,7 +65,7 @@ class Condition(_Strict):
     query: str | None = Field(default=None, min_length=1, max_length=40)  # the id of a saved query that lists objects by their ``_id``
     function: str | None = Field(default=None, min_length=1, max_length=80)  # a function in code that gives a list of records
     inputs: dict[str, Scalar] = Field(default_factory=dict, max_length=10)  # values for either, for a query instead of its own first ones
-    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty", "near", "inside", "like", "not_like"]
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty", "near", "inside", "touches", "like", "not_like"]
     value: Scalar | list[Scalar] | None = None
     days_from_today: int | None = Field(default=None, ge=-36500, le=36500)
 
@@ -88,7 +89,7 @@ class Condition(_Strict):
             raise ValueError(f"{self.op} needs either value or days_from_today")
         if (self.op in ("in", "not_in")) != isinstance(self.value, list):
             raise ValueError("in and not_in take a list, other comparisons take one value")
-        if self.op in ("near", "inside") and (self.link_type_id or self.days_from_today is not None):
+        if self.op in ("near", "inside", "touches") and (self.link_type_id or self.days_from_today is not None):
             raise ValueError("only a property can be a place")
         if self.op in ("like", "not_like") and (self.link_type_id or self.days_from_today is not None):
             raise ValueError("only a property can look like something")
@@ -201,6 +202,8 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
     grouped = {p["name"]: held for p in t.properties if (held := lists.fields(p.get("type")))}
     if by := next((p for p in (d.group_by, d.then_by) if p in grouped), None):
         raise ActionError(f"{by} of {t.name} holds groups of fields, so nothing can be split by it")
+    if by := next((p["name"] for p in t.properties if p["name"] in (d.group_by, d.then_by) and p.get("type") == areas.KIND), None):
+        raise ActionError(f"{by} of {t.name} holds areas, so nothing can be split by it. Split by their names")
     links = G._link_type_map(conn, ws)
     for c in d.conditions:
         if c.part and c.part not in grouped.get(c.property or "", {}):
