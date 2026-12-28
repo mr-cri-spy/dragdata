@@ -14,7 +14,7 @@ from hashlib import sha256
 from itertools import count
 
 import sqlalchemy as sa
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 SCHEMA_VERSION = 28
 metadata = sa.MetaData()
@@ -934,6 +934,16 @@ def make_engine(url: str) -> Engine:
             cur.close()
         return engine
     return sa.create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_recycle=300)
+
+
+@contextmanager
+def one_moment(engine: Engine) -> Iterator[Connection]:
+    """For several questions about the same moment, whatever others change meanwhile. It is only for reading."""
+    how = {"isolation_level": "REPEATABLE READ"} if engine.dialect.name == "postgresql" else {}
+    with engine.connect().execution_options(**how) as conn:
+        if not how:
+            conn.exec_driver_sql("BEGIN")  # else each SELECT is a transaction of its own on SQLite
+        yield conn
 
 
 def migrate(engine: Engine) -> None:

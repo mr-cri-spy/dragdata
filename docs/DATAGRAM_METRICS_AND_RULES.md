@@ -70,8 +70,8 @@ Some lists need several steps, such as "the fewest customers who together owe ha
   page, all as with a saved query above.
 - It can read up to 2,000 records and list up to 1,000, and it runs each time the number is shown. When it needs more, or cannot
   work the list out, the metric or rule says so instead of showing a number.
-- While a metric or rule uses it, it cannot be deleted, and its inputs and what it gives stay of the same kind. An owner can
-  still change what it does.
+- While a metric or rule uses it, it cannot be deleted, and its inputs and what it gives stay of the same kind. The inputs
+  that are filled in keep their names. An owner can still change what it does.
 
 **Before going back to an older DataGram,** delete metrics and rules that use a function. It cannot read them.
 
