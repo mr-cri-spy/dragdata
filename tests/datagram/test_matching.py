@@ -203,6 +203,9 @@ def test_a_look_that_never_finished_is_done_again_and_a_change_meanwhile_wins(w,
     monkeypatch.setattr(pipeline, "comparable_rows", slow)
     older = {"ask": "sure", "ignore": ["phone", "address"]}
     w.call("PUT", w.at, older)
+    before = w.get(w.at)["looked"], set(_open(w))
+    assert matching.look_one(engine), "one look, with the older settings"
+    assert (w.get(w.at)["looked"], set(_open(w))) == before, "it said nothing"
     told = _look(w)
     assert (told["identify"], told["ask"], told["ignore"]) == (["phone"], "likely", [])
     kept, still = told["looked"]["suggested"], set(_open(w))
@@ -317,3 +320,34 @@ def test_a_question_about_a_record_that_changed_during_a_look_stays(w, monkeypat
     w.call("PUT", w.at, {"ignore": ["phone", "address"], "ask": "sure"})
     _look(w)
     assert task["id"] in _open(w) and len(_open(w)) < 16
+
+
+def test_a_record_cannot_change_between_the_last_check_and_closing_its_question(w, monkeypatch):
+    engine = w.dg.rt.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("SQLite lets only one write at a time")
+    task = next(iter(_open(w).values()))
+    a = task["payload"]["object_ids"][0]
+    real, tried = matching._changed_at, []
+
+    def change(oid):
+        with engine.begin() as other:
+            other.execute(sa.text("SET LOCAL lock_timeout = '200ms'"))
+            other.execute(T.objects.update().where(T.objects.c.id == oid).values(updated_at=T.now()))
+
+    def then(conn, ids, hold=False):
+        if not hold:
+            return real(conn, ids, hold)
+        with engine.begin() as busy:  # a load that is still writing this one
+            busy.execute(T.objects.update().where(T.objects.c.id == a).values(updated_at=T.objects.c.updated_at))
+            found = real(conn, ids, hold)
+        assert a not in found
+        for oid in sorted(found)[:1]:
+            with pytest.raises(sa.exc.OperationalError):
+                change(oid)
+            tried.append(oid)
+        return found
+    monkeypatch.setattr(matching, "_changed_at", then)
+    w.call("PUT", w.at, {"ignore": ["phone", "address"], "ask": "sure"})
+    _look(w)
+    assert tried and task["id"] in _open(w) and len(_open(w)) < 16

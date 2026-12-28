@@ -249,7 +249,8 @@ def look_one(engine: Engine) -> str | None:
             return tid
         added = _tell(conn, ws, by_id, list(found.values()))
         # A record that changed since was compared by who changed it, and that answer is the newer one.
-        after, closed = _changed_at(conn, sorted({i for _, *pair in gone for i in pair})), 0
+        # One that is being changed right now is missing here, and one that is not stays so until the question is closed.
+        after, closed = _changed_at(conn, sorted({i for _, *pair in gone for i in pair}), hold=True), 0
         still = [task_id for task_id, a, b in gone if all(i in after and after[i] == before[i] for i in (a, b))]
         for i in range(0, len(still), 500):
             closed += conn.execute(T.review_tasks.update().where(tasks.id.in_(still[i:i + 500]), tasks.status == "open").values(
@@ -259,10 +260,13 @@ def look_one(engine: Engine) -> str | None:
     return tid
 
 
-def _changed_at(conn: Connection, ids: list[str]) -> dict[str, datetime]:
+def _changed_at(conn: Connection, ids: list[str], hold: bool = False) -> dict[str, datetime]:
+    """When these records last changed. With ``hold`` nobody changes them until the end of the transaction, and it never
+    waits for somebody who does: a load changes many records in an order of its own, and the two could wait for each other."""
     o, out = T.objects.c, {}
     for i in range(0, len(ids), 500):
-        out.update({r.id: r.updated_at for r in conn.execute(sa.select(o.id, o.updated_at).where(o.id.in_(ids[i:i + 500])))})
+        q = sa.select(o.id, o.updated_at).where(o.id.in_(ids[i:i + 500]))
+        out.update({r.id: r.updated_at for r in conn.execute(q.with_for_update(read=True, skip_locked=True) if hold else q)})
     return out
 
 
