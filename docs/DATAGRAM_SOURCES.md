@@ -8,6 +8,7 @@ Integrations, "Scheduled pulls". It uses no paid service.
 | PostgreSQL | One table or view. The owner can leave columns out |
 | A file on the web | A CSV, JSON or Excel file at an HTTPS address, with an optional access token |
 | Google Sheet | One tab, through its share link. The sheet must be open to anyone with the link |
+| Another system | The rows that it [sends itself](#rows-that-another-system-sends), loaded within a minute |
 
 ## How a pull works
 
@@ -18,6 +19,43 @@ still leads to a file, a row and a column. Each pull replaces the one before it:
 - A row that points to another customer now has the new link only.
 - What another file, a document or a person said stays.
 - If nothing changed, no new file is made.
+
+## Rows that another system sends
+
+For a system that can call a web address, such as a shop, a form or your own program. Choose "Another system sends the
+rows", name the table, and say which column is different for every row (or which two or three together). You get an address
+and a token. The token is shown once.
+
+```
+curl https://your-datagram.example.com/api/dg/rows \
+  -H "Authorization: Bearer dgin_..." \
+  -H "Content-Type: application/json" \
+  -d '{"rows": [{"order_id": "A1", "status": "open", "amount": 100}]}'
+```
+
+| Send | Does |
+|---|---|
+| `rows` | Adds these rows. One with the same key replaces the row before it, all of it: a column that is left out becomes empty |
+| `remove` | Takes rows out, by key: `["A1"]`, or `[{"order": "A", "line": 2}]` when the key has several columns |
+| `whole: true` | Says that `rows` is the entire table, so every other row leaves |
+
+- **The answer** says how many rows were received, replaced and removed, how many there are now, and when they are loaded.
+- **All or nothing.** If one row is wrong, nothing of the request is kept, and the answer (`422`) says which row it was.
+- **Sending the same again does no harm.** A sender that got no answer can simply repeat the request.
+- **The order counts.** If two requests change the same row, the later one wins. A sender should wait for one answer before
+  it sends the next change to the same row.
+- **Loading.** The first rows are loaded at once. After that, all that comes within a minute is loaded together. An owner can
+  choose every hour, day or week instead.
+- **Everything else on this page holds too**: cleaning, checks, holding back a bad load, CashFlow, and combined tables that
+  follow.
+- **Numbers** are kept as they were written, so `1.10` stays `1.10`. A cell holds one value, not a list or an object.
+- **The token** can only send rows to this one table. It cannot read anything. It stops when an owner makes a new one, when
+  the source is deleted, and when the person who made it is no longer an owner. It has no end date.
+- **Old versions.** Only the ten newest versions keep their file. What older ones said is still in the history of the records.
+
+One request has at most 10,000 rows and 5 MB, and one address may send 120 requests a minute unless the server is set up otherwise
+(`429` says to wait). So put many rows in one request rather than one row in each. The table has the limits of one upload, and counts towards the workspace's
+storage. This is not a stream processor: there are no windows over time and nothing happens between two loads.
 
 ## Cleaning the rows on the way in
 
@@ -123,7 +161,9 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
 | `GET /sources` | Every source with its last ten pulls |
 | `POST /sources/look` | Tries a connection: the tables, or the columns and five rows. Stores nothing |
 | `POST /sources` | Adds one, and starts the first pull |
-| `PATCH /sources/{id}` | Changes the schedule: `hour`, `day`, `week` or `null` |
+| `POST /sources/push` | Adds a table that another system sends rows to: `name`, `key` and `every`. Returns the token once |
+| `POST /sources/{id}/token` | A new token for it. The old one stops at once |
+| `PATCH /sources/{id}` | Changes the schedule: `hour`, `day`, `week` or `null`, and `arrival` where rows are sent |
 | `POST /sources/{id}/pull` | Pulls now. `{"accept_changes": true}` loads a held pull, `{"everything": true}` reads all rows |
 | `POST /sources/{id}/reading/preview` | What cleaning steps would do to the rows there are now. Changes nothing |
 | `PUT /sources/{id}/reading` | Saves `steps`, `changed_by` and `key`, and pulls everything |
@@ -132,6 +172,8 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
 | `PUT /sources/{id}/cashflow` | Uses the source in CashFlow, starting with the last pull |
 | `DELETE /sources/{id}/cashflow` | Stops that. `?remove_records=true` also takes its records out |
 | `DELETE /sources/{id}` | Stops it and deletes its password. What it loaded stays |
+
+`POST /api/dg/rows` is not among them: it needs the token of the table, and no sign-in.
 
 ## Limits
 

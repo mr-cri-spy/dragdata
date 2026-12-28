@@ -61,9 +61,11 @@ def number(v: Any) -> str | None:
 
 
 def used(conn: Connection, ws: str) -> int:
-    """The bytes that attached files take of the storage of a workspace."""
-    return int(conn.execute(sa.select(sa.func.coalesce(sa.func.sum(F.size_bytes), 0)).where(
-        F.workspace_id == ws, F.deleted_at.is_(None))).scalar() or 0)
+    """The bytes that attached files, and tables that others send rows to, take of the storage of a workspace."""
+    p = T.pushed_tables.c
+    files = conn.execute(sa.select(sa.func.coalesce(sa.func.sum(F.size_bytes), 0)).where(
+        F.workspace_id == ws, F.deleted_at.is_(None))).scalar()
+    return int(files or 0) + int(conn.execute(sa.select(sa.func.coalesce(sa.func.sum(p.bytes), 0)).where(p.workspace_id == ws)).scalar() or 0)
 
 
 def stored(conn: Connection, ws: str) -> int:

@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 metadata = sa.MetaData()
 
 
@@ -665,7 +665,7 @@ data_sources = sa.Table(
     sa.Column("name", sa.String(80), nullable=False),
     sa.Column("config", sa.JSON, nullable=False),
     sa.Column("ciphertext", sa.Text, nullable=False),  # password or token, encrypted
-    sa.Column("every", sa.String(10)),  # hour | day | week | change (of a table it reads), or null for by hand only
+    sa.Column("every", sa.String(10)),  # hour | day | week | change (of a table it reads) | arrival (of rows), or null for by hand only
     _ts("next_run_at", True),
     sa.Column("accept_changes", sa.Boolean, nullable=False, default=False),  # an owner said to load a held pull
     sa.Column("failures", sa.Integer, nullable=False, default=0),
@@ -723,6 +723,27 @@ source_runs = sa.Table(
     sa.Column("columns", sa.JSON, nullable=False, default=list),
     sa.Column("file_id", sa.String(40)),
     _ts("started_at"), _ts("finished_at"))
+
+# A table that another system sends rows to (intake.py), as it is now.
+pushed_tables = sa.Table(
+    "pushed_tables", metadata,
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), primary_key=True),
+    _ws(),
+    sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
+    sa.Column("hint", sa.String(8), nullable=False),  # the end of the token, to tell two apart
+    sa.Column("made_by", sa.String(40), nullable=False),  # who made the token; it works while they are an owner
+    _ts("made_at"),
+    sa.Column("columns", sa.JSON, nullable=False, default=list),  # in the order they first came
+    sa.Column("rows", sa.Integer, nullable=False, default=0),
+    sa.Column("bytes", sa.BigInteger, nullable=False, default=0),
+    _ts("last_at", True))  # when rows came last; null: never
+
+pushed_rows = sa.Table(
+    "pushed_rows", metadata,
+    sa.Column("source_id", sa.String(40), sa.ForeignKey("data_sources.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("key", sa.String(64), primary_key=True),  # the digest of what tells rows apart
+    sa.Column("row", sa.JSON, nullable=False),
+    sa.Column("size", sa.Integer, nullable=False))
 
 # What must be true of the rows before they replace the earlier ones (source_checks.py), and what the last pull gave.
 source_checks = sa.Table(

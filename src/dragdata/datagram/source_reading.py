@@ -59,7 +59,7 @@ class Reading(_Strict):
         return self
 
 
-Reader = Callable[[S.Postgres | S.WebFile, str, Settings], tuple[bytes, str]]
+Reader = Callable[[S.Outside, str, Settings], tuple[bytes, str]]
 
 
 @dataclass
@@ -157,13 +157,13 @@ def _text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False) if isinstance(value, (bool, dict, list)) else str(value)
 
 
-def _table(c: S.Postgres | S.WebFile, secret: str, settings: Settings, reader: Reader) -> tuple[list[str], list[C.Row]]:
+def _table(c: S.Outside, secret: str, settings: Settings, reader: Reader) -> tuple[list[str], list[C.Row]]:
     body, fmt = reader(c, secret, settings)
     t = S._table(body, fmt, settings)
     return t.columns, [{n: _text(r.get(n)) for n in t.columns} for r in t.rows]
 
 
-def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Postgres | S.WebFile, secret: str, reader: Reader) -> Got:
+def obtain(engine: Engine, store: ObjectStore, settings: Settings, src, c: S.Outside, secret: str, reader: Reader) -> Got:
     """The file of this pull."""
     x = T.source_readings
     with engine.begin() as conn:
@@ -233,7 +233,7 @@ def remember(conn: Connection, settings: Settings, src, got: Got, file_id: str) 
 
 
 # --------------------------------------------------------------------------- definitions
-def try_out(c: S.Postgres | S.WebFile, secret: str, settings: Settings, reading: Reading, own: C.Own | None = None) -> dict:
+def try_out(c: S.Outside, secret: str, settings: Settings, reading: Reading, own: C.Own | None = None) -> dict:
     """What the steps do to the rows there are now (the first thousand of a database table), before anything is saved."""
     marks: list[str] = []
     types: dict[str, int] = {}
@@ -272,10 +272,14 @@ def try_out(c: S.Postgres | S.WebFile, secret: str, settings: Settings, reading:
             "kinds": {n: k.model_dump() for n, k in kinds.items()}}
 
 
-def config_of(conn: Connection, settings: Settings, ws: str, source_id: str) -> tuple[S.Postgres | S.WebFile, str]:
+def config_of(conn: Connection, settings: Settings, ws: str, source_id: str) -> tuple[S.Outside, str]:
     s = T.data_sources
     row = conn.execute(sa.select(s).where(s.c.workspace_id == ws, s.c.id == source_id)).mappings().one()
-    return S._load(row, settings)
+    config, secret = S._load(row, settings)
+    if isinstance(config, S.Pushed):
+        from . import intake  # it builds on the sources
+        intake.fill(conn, source_id, config)
+    return config, secret
 
 
 def save(conn: Connection, ws: str, source_id: str, reading: Reading, kinds: dict) -> None:

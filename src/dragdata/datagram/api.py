@@ -115,6 +115,7 @@ class MemberLimitBody(BaseModel):
 
 
 log = logging.getLogger("dragdata.datagram")
+NOT_KEPT = "The file of this old version was not kept. What it said is still in the history of the records"
 
 
 class LabelledProperty(BaseModel):
@@ -925,6 +926,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(409, f"Cannot {doing} a file that is {f.status}")
             if not f.sha256:
                 raise HTTPException(409, "The upload never completed; upload the file again")
+            if not f.storage_key:
+                raise HTTPException(409, NOT_KEPT)
             if came_too_late(conn, ws, f, on_its_way=True):
                 raise HTTPException(409, "A newer version of this file was uploaded since. To go back to this one, upload it again")
             jid = _queue(conn, ws, fid, kind)
@@ -1000,6 +1003,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(403, HIDDEN)
             if not f.sha256 or f.duplicate_of:
                 raise HTTPException(409, "No stored copy for this file")
+            if not f.storage_key:
+                raise HTTPException(409, NOT_KEPT)
             audit(conn, ws, user, "file.download_url", fid)
         signed = store.presign_get(f.storage_key, f.filename, 120)
         return {"url": signed.url, "expires_in": signed.expires_in}
