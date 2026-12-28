@@ -43,7 +43,7 @@ def test_no_route_shows_an_object_that_is_not_theirs(dg, role):
     assert [u for u, (_, text) in seen.items() if any(x in text for x in SECRETS)] == []
     assert any(any(x in text for x in SECRETS) for _, text in s.everything(s.c).values())
     answered = {u.split(s.ws, 1)[1].split("/")[1].split("?")[0] if "/" in u.split(s.ws, 1)[1] else "" for u, (code, _) in seen.items() if code == 200}
-    assert answered == {"", "objects", "measures", "labels"} and s.get("labels/mine", s.member_client)["items"] == [] and s.get("measures", s.member_client)["items"] == []
+    assert answered == {"", "objects", "measures", "labels", "graph"} and s.get("labels/mine", s.member_client)["items"] == [] and s.get("measures", s.member_client)["items"] == []
     assert s.titles() == {"Asha Traders", "Asha Trader"}
 
 
@@ -175,6 +175,97 @@ def test_a_hidden_property_stays_hidden(s):
     s.limit("phone", "editor")
     d = s.get(f"objects/{s.ids['C1']}", s.member_client)
     assert "phone" not in d["object"]["properties"] and d["object"]["hidden_properties"] == ["phone"]
+
+
+# ---------------------------------------------------------------- explore and the graph
+def _explore(s, *steps, status=200, client=None, headers=H, **body):
+    r = (client or s.member_client).post(f"/api/dg/workspaces/{s.ws}/explore", json={"steps": [{"conditions": [], **x} for x in steps], **body}, headers=headers)
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+def _link(s, other):
+    return next(x["id"] for x in s.get("ontology")["link_types"] if {x["source_type_id"], x["target_type_id"]} == {s.type_id, other})
+
+
+def test_they_explore_only_their_objects(s):
+    orders = {"object_type_id": s.order, "property": None, "values": []}
+    s.see([s.pune, orders])
+    for prop in ("phone", "creditLimit"):
+        s.limit(prop, "viewer")
+    here = {"object_type_id": s.type_id}
+    d = _explore(s, here)
+    assert d["total"] == 2 and {o["title"] for o in d["objects"]} == {"Asha Traders", "Asha Trader"} and not any(x in str(d) for x in SECRETS)
+    assert _explore(s, here, charts=["city"])["charts"][0]["bars"] == [{"label": "Pune", "count": 2, "only": [{"op": "eq", "value": "Pune"}]}]
+    assert {x["type"]: x["count"] for x in d["links"]} == {"Order": 1}
+    assert _explore(s, {**here, "conditions": [{"property": "city", "op": "eq", "value": "Delhi"}]})["total"] == 0
+    link = _link(s, s.order)
+    assert _explore(s, {"object_type_id": s.order})["links"][0]["count"] == 1  # of two customers, the one they see
+    assert _explore(s, {"object_type_id": s.order}, client=s.c)["links"][0]["count"] == 2
+    there = _explore(s, {"object_type_id": s.order}, {**here, "link": link})
+    assert [o["title"] for o in there["objects"]] == ["Asha Traders"] and [x["total"] for x in there["steps"]] == [2, 1]
+    both = _explore(s, here, against=[{**here, "conditions": []}], keep="either")
+    assert both["total"] == 2 and both["against"]["total"] == 2
+
+
+def test_exploring_tells_nothing_of_the_others(s):
+    s.see([s.pune])
+    link, here = _link(s, s.order), {"object_type_id": s.type_id}
+    assert _explore(s, here)["links"] == []  # not even that there are orders
+    assert _explore(s, {"object_type_id": s.order}, status=404) == _explore(s, {"object_type_id": "ot_none"}, status=404)
+    _explore(s, here, {"object_type_id": s.order, "link": link}, status=404)
+    _explore(s, here, against=[{"object_type_id": s.order}, {**here, "link": link}], status=404)
+    assert "counts links" in _explore(s, {**here, "conditions": [{"link_type_id": link, "op": "gt", "value": 0}]}, status=403)["detail"]
+    s.call("PUT", f"ontology/types/{s.type_id}/formulas", {"name": "ordered", "formula": "count(Order)"})
+    s.call("PUT", f"ontology/types/{s.type_id}/formulas", {"name": "shout", "formula": "upper(city)"})
+    assert {"ordered", "shout"} <= {p["name"] for p in _explore(s, here, client=s.c)["properties"]}
+    seen = {p["name"] for p in _explore(s, here)["properties"]}
+    assert "shout" in seen and "ordered" not in seen
+    d = _explore(s, here, columns=["ordered", "shout"], charts=["ordered"], sort="ordered")
+    assert d["columns"] == ["shout"] and d["columns_left_out"] == 1 and d["charts"] == []
+    _explore(s, {**here, "conditions": [{"property": "ordered", "op": "gt", "value": 0}]}, status=422)
+    assert s.member_client.post(f"/api/dg/workspaces/{s.ws}/explore/export.csv", json={"steps": [here]}, headers=H).status_code == 403
+
+
+def test_the_graph_holds_only_their_objects(s):
+    s.see([s.pune, {"object_type_id": s.order, "property": None, "values": []}])
+    g = s.get("graph", s.member_client)
+    assert {n["title"] for n in g["nodes"] if n["type_id"] == s.type_id} == {"Asha Traders", "Asha Trader"} and g["total_objects"] == 4
+    assert len(g["edges"]) == 1 and {t["id"] for t in g["types"]} == {s.type_id, s.order}
+    assert s.get("graph")["total_objects"] > 4
+    o2 = next(n["id"] for n in g["nodes"] if (n["key"] or "").upper() == "O2")
+    near = lambda oid, c: {n["title"] for n in s.get(f"graph/neighbors/{oid}?depth=3", c)["nodes"]}  # noqa: E731
+    assert "Bharat Foods" in near(o2, s.c) and len(near(o2, s.member_client)) == 1
+    base = f"/api/dg/workspaces/{s.ws}/graph"
+    assert s.member_client.get(f"{base}/neighbors/{s.ids['C3']}").status_code == 404
+    for past in ("as_of=2030-01-01T00:00:00Z", "true_on=2030-01-01"):
+        assert s.member_client.get(f"{base}?{past}").status_code == 403
+    s.see([s.pune])
+    g = s.get("graph", s.member_client)
+    assert g["edges"] == [] and [t["id"] for t in g["types"]] == [s.type_id]
+    s.see([])
+    assert s.get("graph", s.member_client)["nodes"] == [] and _explore(s, {"object_type_id": s.type_id}, status=404)
+
+
+def test_a_link_with_details_is_followed_only_through_their_records(s):
+    s.dg.upload(s.ws, [("depots.csv", b"depot_id,name\nD1,North depot\nD2,South depot\n"),
+                       ("supplies.csv", b"supply_id,depot_id,customer_id,lane\nS1,D1,C1,red\nS2,D2,C1,blue\n")])
+    types = {t["name"]: t["id"] for t in s.get("ontology")["object_types"]}
+    links = {x["target_type_id"]: x["id"] for x in s.get("ontology")["link_types"] if x["source_type_id"] == types["Supply"]}
+    s.call("PUT", "ontology/detailed-links", {"name": "supplied by", "through": types["Supply"],
+                                              "from_link": links[s.type_id], "to_link": links[types["Depot"]]})
+    every = {"property": None, "values": []}
+    depots, red = {"object_type_id": types["Depot"], **every}, {"object_type_id": types["Supply"], "property": "lane", "values": ["red"]}
+    full = next(x for x in _explore(s, {"object_type_id": s.type_id}, client=s.c)["links"] if x.get("through"))
+    assert full["count"] == 2
+    step = {"object_type_id": types["Depot"], "link": full["link"]}
+    s.see([s.pune, depots, red])
+    mine = next(x for x in _explore(s, {"object_type_id": s.type_id})["links"] if x.get("through"))
+    assert mine["count"] == 1
+    assert [o["title"] for o in _explore(s, {"object_type_id": s.type_id}, step)["objects"]] == ["North depot"]
+    s.see([s.pune, depots])
+    assert not any(x.get("through") for x in _explore(s, {"object_type_id": s.type_id})["links"])
+    _explore(s, {"object_type_id": s.type_id}, step, status=404)
 
 
 # ---------------------------------------------------------------- metrics

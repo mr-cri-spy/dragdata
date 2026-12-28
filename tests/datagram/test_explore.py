@@ -102,9 +102,9 @@ def test_a_reader_gets_nothing_that_is_hidden_from_them(w):
     assert text.splitlines()[0] == "Name,amount"
 
 
-def _csv(w, client, **over):
+def _csv(w, client, status=200, **over):
     r = client.post(f"/api/dg/workspaces/{w.ws}/explore/export.csv", json={"steps": [{"object_type_id": w.inv}], **over}, headers=H)
-    assert r.status_code == 200, r.text
+    assert r.status_code == status, r.text
     return r.text
 
 
@@ -116,7 +116,9 @@ def test_export_and_a_limited_member(w, dg):
     v = w.member("v@example.com", "viewer")
     uid = next(m["id"] for m in w.get("members")["items"] if m["email"] == "v@example.com")
     w.call("PUT", f"members/{uid}/limit", {"sees": [{"object_type_id": w.cust, "property": "city", "values": ["Goa"]}]})
-    _ask(w, {"object_type_id": w.inv}, client=v, status=403)
+    _ask(w, {"object_type_id": w.inv}, client=v, status=404)
+    assert _ask(w, {"object_type_id": w.cust}, client=v)["total"] < _ask(w, {"object_type_id": w.cust})["total"]
+    _csv(w, v, status=403)
     _ask(w, {"object_type_id": w.inv}, client=dg.new_user("stranger@example.com"), status=404)
 
 

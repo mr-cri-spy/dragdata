@@ -163,18 +163,19 @@ function SaveIt({ ws, step, explored, without, kept, onKept, onClose }: { ws: st
 export function Explore() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
-  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer", canEdit = role !== "viewer";
+  const own = workspaces.find((w) => w.id === ws), role = own?.role ?? "viewer", limited = own?.limited ?? false, canEdit = role !== "viewer" && !limited;
   const { hash } = useLocation();
   const nav = useNavigate();
   const { run, busy } = useAction();
   const toast = useToast();
   const [saving, setSaving] = useState<{ step: Step | null; explored: Exploration } | null>(null);
   const [listing, setListing] = useState(false);
-  const kept = useApi<{ items: Kept[] }>(`/workspaces/${ws}/explorations`, [ws]);
+  const kept = useApi<{ items: Kept[] }>(limited ? null : `/workspaces/${ws}/explorations`, [ws]);
   const items = kept.data?.items ?? [];
-  const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[] }>(`/workspaces/${ws}/ontology`, [ws]);
-  const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
-  const biggest = [...types].sort((a, b) => Number(a.name === EVIDENCE) - Number(b.name === EVIDENCE) || b.object_count - a.object_count)[0];
+  // Someone who sees only some records is told of the kinds they see, and of no other.
+  const onto = useApi<{ object_types?: ObjectType[]; interfaces?: Interface[]; sees?: { id: string; name: string }[] }>(limited ? `/workspaces/${ws}` : `/workspaces/${ws}/ontology`, [ws, limited]);
+  const types: { id: string; name: string; object_count?: number }[] = limited ? onto.data?.sees ?? [] : (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
+  const biggest = [...types].sort((a, b) => Number(a.name === EVIDENCE) - Number(b.name === EVIDENCE) || (b.object_count ?? 0) - (a.object_count ?? 0))[0];
   const x: Exploration | null = fromHash(hash) ?? (biggest ? { steps: [{ object_type_id: biggest.id, conditions: [] }] } : null);
   const last = x?.steps[x.steps.length - 1];
   // The set to compare with stays while you walk to another type. It counts only where both are of the same type.
@@ -199,7 +200,7 @@ export function Explore() {
   const offered = useApi<{ items: ActionType[] }>(canEdit && !draftOf(ws) ? `/workspaces/${ws}/action-types` : null, [ws]);
   const actions = (offered.data?.items ?? []).filter((a) => runsOnMany(a, last?.object_type_id ?? "", role));
   const [acting, setActing] = useState<{ action: ActionType; explored: Exploration } | null>(null);
-  const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? onto.data?.interfaces.find((i) => i.id === id)?.name ?? "Objects";
+  const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? onto.data?.interfaces?.find((i) => i.id === id)?.name ?? "Objects";
   const download = () => run(async () => {
     saveCsv(await post<string>(`/workspaces/${ws}/explore/export.csv`, { ...asked, size: SIZE }), nameOf(last?.object_type_id ?? ""));
     return true;
@@ -207,22 +208,22 @@ export function Explore() {
   return (
     <>
       <PageHead title="Explore" sub="Choose a kind of object, click a bar to narrow it down, and go on to what is linked. The address keeps your place, so you can share it. Everyone sees only what they may see."
-        actions={<><Link className="btn" to={`/w/${ws}/sql`}><Database /> SQL</Link>{items.length > 0 && <button className="btn" onClick={() => setListing(true)}><FolderOpen /> Saved ({items.length})</button>}{state.data && x && last && <>
+        actions={<>{!limited && <Link className="btn" to={`/w/${ws}/sql`}><Database /> SQL</Link>}{items.length > 0 && <button className="btn" onClick={() => setListing(true)}><FolderOpen /> Saved ({items.length})</button>}{state.data && x && last && <>
           {actions.length > 0 && state.data.total > 0 && <select className="input" style={{ width: 190 }} aria-label="Run an action on all of them" value="" disabled={old || state.data.total > MAX_MANY} title={state.data.total > MAX_MANY ? `One action can change ${MAX_MANY} objects at a time. Add a filter first.` : undefined}
             onChange={(e) => { const action = actions.find((a) => a.id === e.target.value); if (action) setActing({ action, explored: { steps: x.steps, against: asked?.against, keep: asked?.keep } }); }}><option value="">Run an action…</option>{actions.map((a) => <option key={a.id} value={a.id}>{a.title}</option>)}</select>}
           {!x.against && <button className="btn" disabled={old} title="Keep these to compare with, then change the filters" onClick={() => go({ against: x.steps })}><Columns2 /> Compare</button>}
-          <button className="btn" disabled={busy || !state.data.total} onClick={download}><Download /> Export CSV</button>
+          {!limited && <button className="btn" disabled={busy || !state.data.total} onClick={download}><Download /> Export CSV</button>}
           {canEdit && <button className="btn primary" disabled={old} onClick={() => setSaving({ step: x.steps.length === 1 && !asked?.keep ? last : null, explored: asked! })}><Save /> Save</button>}
         </>}</>} />
       {!onto.data && !x && <Async state={onto}>{() => null}</Async>}
-      {onto.data && !x && <div className="panel"><Empty title="Nothing to explore yet"><p>Upload files first.</p></Empty></div>}
+      {onto.data && !x && <div className="panel"><Empty title="Nothing to explore yet"><p>{limited ? "A workspace owner chooses which records you see." : "Upload files first."}</p></Empty></div>}
       {x && last && <div className="stack loose">
         <section className="panel" aria-label="What is shown"><div className="panel-body stack tight">
           {x.steps.map((s, i) => (
             <div key={i} className="row wrap" data-testid="step">
               {i === 0 ? <select className="input" style={{ width: 200 }} aria-label="Kind of object" value={s.object_type_id} onChange={(e) => move(start([{ object_type_id: e.target.value, conditions: [] }]))}>
                 {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                {!!onto.data?.interfaces.filter((f) => !f.problem).length && <optgroup label="Interfaces">{onto.data.interfaces.filter((f) => !f.problem).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</optgroup>}
+                {!!onto.data?.interfaces?.filter((f) => !f.problem).length && <optgroup label="Interfaces">{onto.data.interfaces.filter((f) => !f.problem).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</optgroup>}
               </select> : <span className="row"><ArrowRight size={14} aria-hidden /> {state.data?.steps[i]?.through && s.link?.startsWith("dl_") ? state.data.steps[i].through!.name : "linked"} <TypeChip name={nameOf(s.object_type_id)} /></span>}
               {(s.details ?? []).map((c, j) => <button key={`d${j}`} type="button" className="btn sm" title="Remove this filter" aria-label={`Remove the filter ${said(c)}`} onClick={() => move({ steps: x.steps.map((o, k) => (k === i ? { ...o, details: o.details!.filter((_, n) => n !== j) } : o)) })}>{state.data?.steps[i]?.through?.type} {said(c)} <X size={12} /></button>)}
               {s.conditions.map((c, j) => <button key={j} type="button" className="btn sm" title="Remove this filter" aria-label={`Remove the filter ${said(c)}`} onClick={() => move({ steps: x.steps.map((o, k) => (k === i ? { ...o, conditions: o.conditions.filter((_, n) => n !== j) } : o)) })}>{said(c)} <X size={12} /></button>)}

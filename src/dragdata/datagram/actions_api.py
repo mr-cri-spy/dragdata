@@ -45,7 +45,7 @@ from .auth import require_csrf, require_role, user_from_request
 from .extract import ExtractionError
 from .pipeline import jsonable
 from .storage import StorageError
-from .row_limits import Rows
+from .row_limits import CLOSED, Rows
 from .runtime import Runtime
 from .visibility import HIDDEN, View, guard
 
@@ -407,8 +407,11 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def explore(ws: str, body: E.Exploration, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """The objects that the steps lead to, with charts of their values. It changes nothing."""
         with reading(ws, user, draft) as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
-            return jsonable(E.run(conn, ws, body, view))
+            role = require_role(conn, ws, user, "viewer")
+            view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
+            if rows.limited and draft:  # it could hold a formula or a type from before they were limited
+                raise HTTPException(403, CLOSED)
+            return jsonable(E.run(conn, ws, body, view, rows))
 
     @router.post("/workspaces/{ws}/explore/export.csv")
     def export_explored(ws: str, body: E.Exploration, user: dict = Depends(current_user), draft: P.Draft = None) -> Response:

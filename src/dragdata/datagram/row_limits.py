@@ -23,8 +23,10 @@ OBJ = T.objects.c
 L = T.member_limits.c
 
 _WS = "/api/dg/workspaces/{ws}"
-OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline", "/objects/{oid}/attachments/{aid}", "/objects/{oid}/attachments/{aid}/picture", "/labels/mine")} | {
-    ("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close")}  # to say why they need what a label covers
+OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline", "/objects/{oid}/attachments/{aid}", "/objects/{oid}/attachments/{aid}/picture", "/labels/mine",
+                                    "/graph", "/graph/neighbors/{oid}")} | {
+    ("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close",  # to say why they need what a label covers
+                                "/explore")}
 
 
 class Rows:
@@ -32,6 +34,11 @@ class Rows:
 
     def __init__(self, sees: list[dict] | None = None):
         self.limited, self.sees = sees is not None, sees or []
+
+    @property
+    def types(self) -> set[str]:
+        """The object types they see something of."""
+        return {s["object_type_id"] for s in self.sees}
 
     @classmethod
     def load(cls, conn: Connection, ws: str, user_id: str, role: str | None) -> Rows:

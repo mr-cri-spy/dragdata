@@ -64,7 +64,7 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
 - What is explored stays after the `#` of the address, which browsers do not send to a server. It does stay in the
   browser's history.
 - An export is written to the audit log with the number of rows.
-- A member who is limited to some objects cannot use Explore. They have the lists and metrics they were given.
+- A member who is limited to some objects [explores those](DATAGRAM_ROW_LIMITS.md#explore-and-the-graph) and gets no export, saved exploration or action.
 
 ## Limits
 

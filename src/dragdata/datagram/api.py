@@ -1864,16 +1864,18 @@ def build_router(rt: Runtime) -> APIRouter:
         if as_of and true_on:
             raise HTTPException(422, "Choose either what DataGram knew at a time, or what was true on a date")
         with engine.connect() as conn:
-            ws_guard(conn, ws, user)
-            return G.graph_view(conn, ws, [t for t in types.split(",") if t] or None, limit, as_of, true_on and true_on.isoformat())
+            rows = Rows.load(conn, ws, user["id"], ws_guard(conn, ws, user))
+            if rows.limited and (as_of or true_on):  # what they see is decided by the values now
+                raise HTTPException(403, row_limits.CLOSED)
+            return G.graph_view(conn, ws, [t for t in types.split(",") if t] or None, limit, as_of, true_on and true_on.isoformat(), rows)
 
     @router.get("/workspaces/{ws}/graph/neighbors/{oid}")
     def graph_neighbors(ws: str, oid: str, depth: int = Query(1, ge=1, le=3), user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            ws_guard(conn, ws, user)
-            if conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).first() is None:
+            rows = Rows.load(conn, ws, user["id"], ws_guard(conn, ws, user))
+            if conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws, rows.where())).first() is None:
                 raise HTTPException(404, "Object not found")
-            return G.neighbors(conn, ws, oid, depth)
+            return G.neighbors(conn, ws, oid, depth, rows=rows)
 
     @router.get("/workspaces/{ws}/graph/path")
     def graph_path(ws: str, source: str, target: str, user: dict = Depends(current_user)) -> dict:

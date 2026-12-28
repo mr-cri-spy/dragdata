@@ -16,8 +16,11 @@ answers "not found", as if it did not exist.
 
 The object's versions and merges are left out, because an undone merge leaves another object's name there.
 
-Everything else is closed to them, whatever their role: source files and tables, the graph, lineage,
-reviews, actions, CashFlow, Ask, exports and every change. Pip helps them without the workspace's numbers.
+They can also [explore](DATAGRAM_EXPLORE.md) their objects with charts and filters, go on to what is linked, compare two
+sets, and look at the [graph](#explore-and-the-graph) of them.
+
+Everything else is closed to them, whatever their role: source files and tables, lineage,
+reviews, actions, dashboards, CashFlow, Ask, exports and every change. Pip helps them without the workspace's numbers.
 
 - **A type that is not on the list is not shown.** So a new file or a new type stays closed until the owner adds it.
 - **The value now decides.** When a customer moves to another region, they move to that region's people at
@@ -25,6 +28,18 @@ reviews, actions, CashFlow, Ask, exports and every change. Pip helps them withou
 - The limit stays when the role changes, when the property is renamed, and when the member is removed and
   added again. Someone who becomes an owner sees everything.
 - [Hidden properties](DATAGRAM_PROPERTY_VISIBILITY.md) stay hidden as well.
+
+### Explore and the graph
+
+Both work on the objects they see as if there were no others:
+
+- **Every step stays inside.** Going from a customer to its orders, and through the records between two objects of a
+  link with details, passes only over records they see. The number next to a link counts only those.
+- **Nothing is said about the rest.** A kind of object they do not see is not offered, and asking for it answers the
+  same as one that does not exist. A filter that counts links is refused, and a formula over linked records is not
+  offered, because both would count the others too.
+- **The graph is the one of now.** The graph of an earlier day is closed to them, because what they see is decided by the
+  values now. The path between two objects and the exports are closed as well.
 
 ### Numbers over their own objects
 
@@ -61,7 +76,7 @@ adding a member.
 - `groups.py` writes the limit of a group to each member's own row, so there is one place that decides what
   someone sees, and going back to the version before groups keeps every limit.
 - The same gate that guards hidden properties closes every workspace route to a limited member, unless it is
-  in `OPEN`. There are five, all for reading. A new endpoint is therefore closed by default.
+  in `OPEN`. Those are all for reading, except for saying why they need what a [label](DATAGRAM_LABELS.md#asking-for-a-reason) covers. A new endpoint is therefore closed by default.
 - `tests/datagram/test_row_limits.py` calls every workspace route as a limited member, and fails if one that
   is not in `OPEN` answers, or if a `GET` response names an object that is not theirs.
 

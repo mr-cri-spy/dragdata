@@ -118,7 +118,7 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
               sub={<span className="row wrap"><TypeChip name={o.type} />{o.key && <span className="mono xs">{o.key_property}: {o.key}</span>}<span className="xs faint">version {o.version}, updated {when(o.updated_at)}</span>{o.stub && <Badge>Referenced by other records but not yet seen in its own source</Badge>}{o.status !== "active" && <Badge tone="warn">{o.status}</Badge>}</span>}
               actions={
                 <>
-                  {!limited && <Link className="btn" to={`/w/${ws}/graph?focus=${oid}`}><Network /> In graph</Link>}
+                  <Link className="btn" to={`/w/${ws}/graph?focus=${oid}`}><Network /> In graph</Link>
                   {!limited && <Link className="btn" to={`/w/${ws}/lineage/${oid}`}><GitBranch /> Lineage</Link>}
                   {canEdit && o.status === "active" && available.length > 0 && <button className="btn primary" onClick={() => setChoosing(true)}><Zap /> Actions</button>}
                   {o.status === "active" && askable.length > 0 && <button className="btn" onClick={() => setAsking(oid)}><MessageCircleQuestion /> Ask</button>}

@@ -91,16 +91,18 @@ def _titles_as_of(conn: Connection, rows, types: dict, as_of: datetime) -> dict[
 
 
 def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int, as_of: datetime | None,
-               true_on: str | None = None) -> dict:
+               true_on: str | None = None, seen: Rows = ALL_ROWS) -> dict:
     """The graph now, or as DataGram knew it at ``as_of`` (system time).
 
     Merges, manual links and property edits made later are rolled back. Files deleted since then
     are gone for good, so their objects cannot be shown. ``true_on`` instead shows today's objects with
-    the links that were true on that day.
+    the links that were true on that day. Someone who sees only some objects gets those, as they are now.
     """
     types = _type_map(conn, ws)
     ltypes = _link_type_map(conn, ws)
     q = sa.select(T.objects).where(T.objects.c.workspace_id == ws)
+    if seen.limited:
+        q = q.where(seen.where())
     if type_ids:
         q = q.where(T.objects.c.object_type_id.in_(type_ids))
     if as_of:
@@ -117,8 +119,12 @@ def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int
     total = conn.execute(sa.select(sa.func.count()).select_from(q.subquery())).scalar()
     limit = min(limit, MAX_GRAPH_NODES)
     # Prefer well-connected, non-stub objects so the first view is meaningful.
-    deg = (sa.select(T.links.c.source_id.label("oid")).where(T.links.c.workspace_id == ws)
-           .union_all(sa.select(T.links.c.target_id.label("oid")).where(T.links.c.workspace_id == ws))).subquery()
+    counted = [T.links.c.workspace_id == ws]
+    if seen.limited:  # the order must not tell of links to other objects
+        theirs = sa.select(T.objects.c.id).where(T.objects.c.workspace_id == ws, seen.where())
+        counted += [T.links.c.status == "active", T.links.c.source_id.in_(theirs), T.links.c.target_id.in_(theirs)]
+    deg = (sa.select(T.links.c.source_id.label("oid")).where(*counted)
+           .union_all(sa.select(T.links.c.target_id.label("oid")).where(*counted))).subquery()
     degree = sa.select(deg.c.oid, sa.func.count().label("d")).group_by(deg.c.oid).subquery()
     rows = conn.execute(q.add_columns(sa.func.coalesce(degree.c.d, 0).label("deg"))
                         .outerjoin(degree, degree.c.oid == T.objects.c.id)
@@ -150,10 +156,10 @@ def graph_view(conn: Connection, ws: str, type_ids: list[str] | None, limit: int
         edges = [edge_view(e, ltypes) for e in conn.execute(lq.where(T.links.c.status == "active", inside))]
     return {"nodes": nodes, "edges": edges,
             "total_objects": total, "truncated": total > len(rows),
-            "types": [{"id": t["id"], "name": t["name"]} for t in types.values()]}
+            "types": [{"id": t["id"], "name": t["name"]} for t in types.values() if not seen.limited or t["id"] in seen.types]}
 
 
-def neighbors(conn: Connection, ws: str, oid: str, depth: int = 1, limit: int = 200) -> dict:
+def neighbors(conn: Connection, ws: str, oid: str, depth: int = 1, limit: int = 200, rows: Rows = ALL_ROWS) -> dict:
     types = _type_map(conn, ws)
     ltypes = _link_type_map(conn, ws)
     seen = {oid}
@@ -162,11 +168,14 @@ def neighbors(conn: Connection, ws: str, oid: str, depth: int = 1, limit: int = 
     for _ in range(max(1, min(depth, 3))):
         if not frontier or len(seen) >= limit:
             break
-        rows = conn.execute(sa.select(T.links).where(
+        # What they do not see is left out before the limit, and never walked through.
+        theirs = sa.select(T.objects.c.id).where(T.objects.c.workspace_id == ws, rows.where())
+        found = conn.execute(sa.select(T.links).where(
             T.links.c.workspace_id == ws, T.links.c.status == "active",
-            sa.or_(T.links.c.source_id.in_(frontier), T.links.c.target_id.in_(frontier))).limit(limit * 2)).all()
+            sa.or_(T.links.c.source_id.in_(frontier), T.links.c.target_id.in_(frontier)),
+            *([T.links.c.source_id.in_(theirs), T.links.c.target_id.in_(theirs)] if rows.limited else [])).limit(limit * 2)).all()
         nxt = set()
-        for e in rows:
+        for e in found:
             edges[e.id] = e
             for end in (e.source_id, e.target_id):
                 if end not in seen and len(seen) < limit:

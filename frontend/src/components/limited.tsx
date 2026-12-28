@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Moon, Sun } from "lucide-react";
 import { del, put, type NodeView } from "../api";
 import { num, show } from "../format";
 import { EntityPage } from "../pages/Entity";
+import { Explore } from "../pages/Explore";
+import { GraphPage } from "../pages/Graph";
 import { useSession } from "../state";
 import { Value, type Format } from "../values";
 import { Mark } from "./Mark";
@@ -15,12 +17,12 @@ import { Async, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 export interface Sees { object_type_id: string; property: string | null; values: string[]; hidden?: boolean }
 
 // ====================================================================== what a limited member gets
-/** A limited member has their records and nothing else, so they get their own small frame. */
+/** A limited member has their records and nothing else, so they get their own small frame. Its pages show only those too. */
 export function LimitedArea({ ws }: { ws: string }) {
   const { user, workspaces, logout } = useSession();
   const [theme, toggle] = useTheme();
   const nav = useNavigate();
-  const onObject = useLocation().pathname.startsWith(`/w/${ws}/objects/`);
+  const at = useLocation().pathname, on = (page: string) => at.startsWith(`/w/${ws}/${page}`);
   return (
     <div style={{ minHeight: "100%" }}>
       <header className="topbar">
@@ -30,14 +32,15 @@ export function LimitedArea({ ws }: { ws: string }) {
             {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
           </select>
         ) : <strong className="truncate">{workspaces[0]?.name}</strong>}
+        <nav className="row" aria-label="Pages">{([["overview", "Records"], ["explore", "Explore"], ["graph", "Graph"]] as const).map(([page, title]) => <NavLink key={page} to={`/w/${ws}/${page}`} className={({ isActive }) => `btn sm${isActive ? "" : " ghost"}`}>{title}</NavLink>)}</nav>
         <span className="grow" />
         <span className="small muted truncate hide-sm">{user.email}</span>
         <Reasons key={ws} ws={ws} />
         <button className="btn icon ghost" onClick={toggle} aria-label="Toggle theme">{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button>
         <button className="btn sm" onClick={logout}>Sign out</button>
       </header>
-      <main className="content" id="main" style={{ maxWidth: 1080, margin: "0 auto" }}>
-        {onObject ? <><p className="small"><Link to={`/w/${ws}/overview`}>All your records</Link></p><EntityPage /></> : <Records ws={ws} />}
+      <main className="content" id="main" style={{ maxWidth: on("explore") || on("graph") ? 1400 : 1080, margin: "0 auto" }}>
+        {on("explore") ? <Explore /> : on("graph") ? <GraphPage /> : on("objects/") ? <><p className="small"><Link to={`/w/${ws}/overview`}>All your records</Link></p><EntityPage /></> : <Records ws={ws} />}
       </main>
     </div>
   );
@@ -201,7 +204,7 @@ function Choose({ ws, sees, setSees, given, setGiven }: { ws: string; sees: Sees
   });
   return (
     <>
-      <p className="small muted">They get a list of these objects and the numbers you tick, but no source files, graph, CashFlow or Ask. A value on an object they see can still name another one, such as the customer on an invoice.</p>
+      <p className="small muted">They can list, explore and follow the links between these objects, and get the numbers you tick, but no source files, exports, CashFlow or Ask. A value on an object they see can still name another one, such as the customer on an invoice.</p>
       <Async state={types}>
         {(d) => d.object_types.length === 0 ? <Empty title="No object types yet" /> : (
           <div className="stack tight">
