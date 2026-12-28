@@ -131,9 +131,9 @@ def states(conn: Connection, ids: list[str]) -> dict[str, str]:
             for aid, state in conn.execute(sa.select(R.attached_id, R.state).where(R.attached_id.in_(ids[i:i + 500])))}
 
 
-def find(conn: Connection, ws: str, q: str, view: View, role: str, limit: int) -> list[dict]:
+def find(conn: Connection, ws: str, q: str, view: View, role: str, user_id: str, limit: int) -> list[dict]:
     """Passages with every word, in files that this person may open from the record that holds them now."""
-    if role != "owner" and labels.finds_content(conn, ws):  # as for opening one: a label may cover what it says
+    if labels.closes_unread(conn, ws, role, user_id):  # as for opening one: a label may cover what it says
         return []
     words = terms(q)
     says = sa.and_(P.workspace_id == ws, *(_like(P.text, w) for w in words))

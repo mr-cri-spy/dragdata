@@ -146,7 +146,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs: list[tuple[str | None, str]] = []
         if d.property:
             pairs.append((d.property, {"sum": "adds it up", "avg": "averages it", "count_distinct": "counts its different values",
-                                       "min": "finds the smallest", "max": "finds the largest"}[d.aggregate]))
+                                       "min": "finds the smallest", "max": "finds the largest", "percentile": "finds the value at one place in it"}[d.aggregate]))
         if d.times:
             pairs.append((d.times, "multiplies by it"))
         if d.group_by:
@@ -279,14 +279,14 @@ def taken_back(engine: Engine) -> Iterator[Connection]:
             tx.rollback()
 
 
-def without_file(engine: Engine, ws: str, file_id: str) -> dict:
+def without_file(engine: Engine, ws: str, file_id: str, view: View = EVERYTHING) -> dict:
     """What deleting the file would change: objects, links, and the value of each metric and rule before and after."""
     with taken_back(engine) as conn:
         name = conn.execute(sa.select(T.files.c.filename).where(T.files.c.id == file_id)).scalar_one()
-        return {"combined": read_by(conn, ws, name), **_without(conn, ws, file_id)}
+        return {"combined": read_by(conn, ws, name), **_without(conn, ws, file_id, view)}
 
 
-def _without(conn: Connection, ws: str, file_id: str) -> dict:
+def _without(conn: Connection, ws: str, file_id: str, view: View) -> dict:
     o, a, lk = T.objects.c, T.assertions.c, T.links.c
     mine = sa.select(a.object_id).where(a.workspace_id == ws, a.file_id == file_id)
     values = conn.execute(sa.select(sa.func.count()).select_from(T.assertions).where(
@@ -307,7 +307,7 @@ def _without(conn: Connection, ws: str, file_id: str) -> dict:
     before, had = objects(), links()
     touched_types = {tid for tid, *_ in before.values()}
     names = _touched_measures(conn, ws, touched_types)
-    old = {n: _value(conn, ws, n) for n in names[:MAX_MEASURES]}
+    old = {n: _value(conn, ws, n, view) for n in names[:MAX_MEASURES]}
     remove_file(conn, ws, file_id, "preview")
     after = {}
     ids = sorted(before)
@@ -319,9 +319,10 @@ def _without(conn: Connection, ws: str, file_id: str) -> dict:
         if status != "active":
             continue
         now, left = after[oid]
-        what = "removed" if now != "active" else "changed" if left != props else "unchanged"
+        # Judged by what the reader sees, or the count would tell that a hidden value is among those of this file.
+        what = "removed" if now != "active" else "changed" if view.props(tid, left) != view.props(tid, props) else "unchanged"
         counts[tid][what] += 1
-    new = {n: _value(conn, ws, n) for n in old}
+    new = {n: _value(conn, ws, n, view) for n in old}
     return {"measured": True, "note": None, "links_removed": max(0, had - links()),
             "objects": [{"type": types[tid]["name"] if tid in types else "Unknown", "removed": c["removed"], "changed": c["changed"],
                          "unchanged": c["unchanged"]} for tid, c in sorted(counts.items(), key=lambda x: -x[1]["removed"])],
@@ -445,8 +446,8 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
     return [d.name for d in rows if d.name in direct or any(p.name in direct for p in M.parts_of(d, saved))]
 
 
-def _value(conn: Connection, ws: str, name: str) -> dict:
-    m = M.list_measures(conn, ws, EVERYTHING, name, every_group=True)[0]
+def _value(conn: Connection, ws: str, name: str, view: View = EVERYTHING) -> dict:
+    m = M.list_measures(conn, ws, view, name, every_group=True)[0]
     r = m["result"] or {}
     # Of a table also what each row and column comes to: an average of a row can move while each cell stays.
     groups = {(k, g["group"]): g["value"] for k in ("groups", "columns") for g in r.get(k) or []} | {

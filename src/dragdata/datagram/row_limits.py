@@ -4,7 +4,7 @@ An owner gives a member a list of object types, and for each type either all of 
 property has one of the chosen values. A type that is not on the list is not shown, so a new file or a
 new type stays closed until the owner adds it.
 
-A limited member reads only: every workspace route is closed to them unless it is in ``OPEN``, and those
+A limited member only reads: every workspace route is closed to them unless it is in ``OPEN``, and those
 routes ask ``Rows`` which objects to return. Owners cannot be limited.
 """
 from __future__ import annotations
@@ -23,7 +23,8 @@ OBJ = T.objects.c
 L = T.member_limits.c
 
 _WS = "/api/dg/workspaces/{ws}"
-OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline", "/objects/{oid}/attachments/{aid}")}
+OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline", "/objects/{oid}/attachments/{aid}", "/labels/mine")} | {
+    ("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close")}  # to say why they need what a label covers
 
 
 class Rows:

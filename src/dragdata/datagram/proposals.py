@@ -26,7 +26,7 @@ from . import formats as FM
 from . import formulas as FX
 from . import graphops as G
 from . import interfaces as I
-from . import link_limits
+from . import labels, link_limits
 from . import measures as M
 from . import modelling as MD
 from . import shared_properties as SP
@@ -223,6 +223,9 @@ def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> di
         # Nothing else feeds it, so this is a rename, and what uses the property follows.
         done = {**rename_property(conn, ws, t["id"], m["property_name"], new, by.user["email"]), "renamed": True}
         new = None
+    if new:
+        labels.moved(conn, ws, conn.execute(sa.select(T.datasets.c.file_id).where(T.datasets.c.id == m["dataset_id"])).scalar(),
+                     [(m["object_type_id"], m["property_name"])])
     conn.execute(T.mappings.update().where(T.mappings.c.id == at).values(**values))
     if new:
         # Another file feeds it too: only the evidence from this dataset moves to the other name.
@@ -482,7 +485,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         def tried() -> dict:
             return {k: _examples(conn, ws, k[0], _formula_now(conn, ws, k[0], f), user, role) for k, f in formulas.items()}
         before, was = _values(conn, ws, user, role), tried()
-        around = Around(conn, ws, settings) if role == "owner" else None
+        around = Around(conn, ws, settings) if role == "owner" and not View.load(conn, ws, role, user["id"]) else None
         try:
             done = make_all(conn, ws, task)
         except (ActionError, RenameError, LookupError) as exc:
@@ -530,7 +533,7 @@ def _examples(conn: Connection, ws: str, at: str, formula: dict | None, user: di
 _OP = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "lt": "is less than", "lte": "is at most",
        "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty",
        "near": "is within", "inside": "is inside", "like": "looks like", "not_like": "does not look like"}
-_LABEL = {"object_type_id": "Counts", "aggregate": "Calculation", "group_by": "Split by", "group_every": "For each", "year_starts": "The year starts in month", "then_by": "Then by", "over": "Divided by", "plus": "Plus", "minus": "Minus",
+_LABEL = {"object_type_id": "Counts", "aggregate": "Calculation", "group_by": "Split by", "group_every": "For each", "group_bands": "In bands that start at", "percentile": "Place, of a hundred", "year_starts": "The year starts in month", "then_by": "Then by", "over": "Divided by", "plus": "Plus", "minus": "Minus",
           "times": "Multiplied by",
           "implementations": "Covers", "used_by": "Used by", "property_name": "Property", "through": "Details on", "style": "Shown as", "compact": "Short, such as 1.2M", "place": "On the page", "colors": "Colours", "from_link": "Starts with", "to_link": "Leads to",
           "source_type_id": "From", "target_type_id": "To", "column": "Filled in by the column", "key": "Identified by", "title": "Called by", "type": "Kind"}

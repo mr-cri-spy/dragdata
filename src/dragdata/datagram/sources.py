@@ -9,6 +9,7 @@
 * **Checked before it replaces anything,** where an owner said what must be true: see ``source_checks``.
 * **Cleaned on the way in, and only what changed is read,** if an owner says so: see ``source_reading``.
 * **Or the other system sends its rows**, and the pull reads the table they change: see ``intake``.
+* **Or a web API is asked for its rows**, page by page: see ``web_pages``.
 * **Public internet only**, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
   every redirect. Passwords and tokens are stored encrypted and never returned.
 """
@@ -97,6 +98,41 @@ class WebFile(_Config):
         return self
 
 
+_NAME = r"^[^\x00-\x20\x7f-\uffff]*$"
+
+
+class WebApi(_Config):
+    """An address that answers with rows as JSON. ``rows`` and ``next`` are places in the answer, such as ``data.items``."""
+    kind: Literal["api"]
+    url: str = Field(min_length=9, max_length=2000)
+    rows: str = Field(default="", max_length=200)  # empty: the only list there is
+    secret_in: Literal["bearer", "basic", "header", "address"] = "bearer"
+    secret_name: str = Field(default="", max_length=80, pattern=_NAME)  # of the header, or of the part of the address
+    # link: a Link header. next: the answer holds the address. cursor: it holds a mark that goes into param. last: a value of the
+    # last row goes into param. page and offset: param counts pages or rows.
+    pages: Literal["one", "link", "next", "cursor", "last", "page", "offset"] = "one"
+    next: str = Field(default="", max_length=200)
+    param: str = Field(default="", max_length=80, pattern=_NAME)
+
+    @model_validator(mode="after")
+    def _complete(self) -> WebApi:
+        self.url = self.url.strip()
+        if check_url(self.url).fragment:
+            raise ValueError("Leave out what comes after # in the address")
+        if self.secret_in in ("header", "address") and not self.secret_name:
+            raise ValueError("Say what the key is called")
+        if self.secret_in == "header" and (not re.fullmatch(r"[A-Za-z0-9_-]+", self.secret_name) or self.secret_name.lower() in _OURS):
+            raise ValueError(f"A key cannot be sent as {self.secret_name}")
+        if self.pages in ("next", "cursor", "last") and not self.next:
+            raise ValueError("Say where the answer tells the next page")
+        if self.pages in ("cursor", "last", "page", "offset") and not self.param:
+            raise ValueError("Say what the part of the address is called that asks for the next page")
+        return self
+
+
+_OURS = {"host", "connection", "content-length", "transfer-encoding", "accept", "accept-encoding", "user-agent", "upgrade", "te", "expect"}
+
+
 class Pushed(_Config):
     """Rows that the other system sends (intake.py). There is nothing to fetch, only a table of our own to read."""
     kind: Literal["push"]
@@ -114,8 +150,8 @@ class Pushed(_Config):
         self._table = v
 
 
-Config = Annotated[Postgres | WebFile, Field(discriminator="kind")]
-Outside = Postgres | WebFile | Pushed
+Config = Annotated[Postgres | WebFile | WebApi, Field(discriminator="kind")]
+Outside = Postgres | WebFile | WebApi | Pushed
 
 
 def csv_link(url: str) -> str:
@@ -136,14 +172,14 @@ def host_of(c: Outside) -> str:
 
 # --------------------------------------------------------------------------- reading
 @contextmanager
-def _deadline(stop: Callable[[], None]) -> Iterator[None]:
+def _deadline(stop: Callable[[], None], seconds: float | None = None) -> Iterator[None]:
     """Cut the connection if the other side stops answering or trickles data for ever."""
     fired = threading.Event()
 
     def fire() -> None:
         fired.set()
         stop()
-    timer = threading.Timer(MAX_SECONDS, fire)
+    timer = threading.Timer(MAX_SECONDS if seconds is None else seconds, fire)
     timer.daemon = True
     timer.start()
     try:
@@ -259,17 +295,17 @@ def read_postgres(c: Postgres, password: str, max_rows: int, max_bytes: int, sam
 
 def as_csv(names: list[str], rows: list[list[str]]) -> bytes:
     """Sorted, because a database returns rows in any order and the same rows must give the same file."""
-    out = io.StringIO()
-    csv.writer(out, lineterminator="\n").writerows(sorted(rows))
-    return (first_line(names, out.getvalue()) + out.getvalue()).encode()
+    return as_written(names, sorted(rows)).encode()
 
 
-def first_line(names: list[str], rest: str) -> str:
-    """The first line of a file that DataGram writes. All in quotes, which says that a comma is between the values, where something
-    in the file could be taken for that instead. Not always, so that the same rows still give the file they gave before."""
+def as_written(names: list[str], rows: list[list[str]]) -> str:
+    """A table as a file that DataGram reads back as it was. The names are all in quotes, which says that a comma is between the
+    values, where something in the file could be taken for that instead. The values too if there is one column, as one name alone
+    could be a title. Not always, so that the same rows still give the file they gave before."""
+    unsure = any(ch in text for row in (names, *rows) for text in row for ch in ";\t|")
     out = io.StringIO()
-    unsure = any(ch in text for text in (rest, *names) for ch in ";\t|")
     csv.writer(out, lineterminator="\n", quoting=csv.QUOTE_ALL if unsure else csv.QUOTE_MINIMAL).writerow(names)
+    csv.writer(out, lineterminator="\n", quoting=csv.QUOTE_ALL if unsure and len(names) == 1 else csv.QUOTE_MINIMAL).writerows(rows)
     return out.getvalue()
 
 
@@ -283,15 +319,18 @@ def fetch(url: str, token: str, max_bytes: int, opener: Callable[[str], http.cli
             raise SourceError("Google asked for a sign-in. In the sheet, choose Share and set it to anyone with the link")
         conn = opener(host) if opener else _PinnedConnection(host, resolve(host))
 
-        def cut(c: http.client.HTTPConnection = conn) -> None:
-            if c.sock is not None:
-                c.sock.shutdown(socket.SHUT_RDWR)
+        wire: list[socket.socket | None] = [None]  # kept here, as ``conn`` lets go of it when the other side closes after its answer
+
+        def cut(c: http.client.HTTPConnection = conn, held: list[socket.socket | None] = wire) -> None:
+            if (sock := c.sock or held[0]) is not None:
+                sock.shutdown(socket.SHUT_RDWR)
         try:
             with _deadline(cut):
                 head = {"user-agent": "DataGram-Pull/1", "accept-encoding": "identity"}
                 if token and host == first:
                     head["authorization"] = f"Bearer {token}"
                 conn.request("GET", urllib.parse.urlunsplit(("", "", u.path or "/", u.query, "")), headers=head)
+                wire[0] = conn.sock
                 r = conn.getresponse()
                 if r.status in (301, 302, 303, 307, 308):
                     url = urllib.parse.urljoin(url, r.headers.get("location") or "")
@@ -321,6 +360,9 @@ def fetch(url: str, token: str, max_bytes: int, opener: Callable[[str], http.cli
 def read(c: Outside, secret: str, settings: Settings) -> tuple[bytes, str]:
     if isinstance(c, WebFile):
         return fetch(c.url, secret, settings.max_file_bytes)
+    if isinstance(c, WebApi):
+        from . import web_pages  # it builds on this module
+        return web_pages.read(c, secret, settings)
     if isinstance(c, Pushed):
         return as_csv(*c.table), "csv"
     names, rows = read_postgres(c, secret, settings.max_rows_per_file, settings.max_file_bytes)
@@ -334,26 +376,36 @@ def look(c: Outside, secret: str, settings: Settings) -> dict:
             return {"tables": tables(c, secret)}
         names, rows = read_postgres(c, secret, settings.max_rows_per_file, settings.max_file_bytes, sample=5)
         return {"columns": names, "rows": [[v[:200] for v in r] for r in rows]}
+    if isinstance(c, WebApi):
+        from . import web_pages  # it builds on this module
+        return web_pages.look(c, secret, settings)
     body, fmt = read(c, secret, settings)
     t = _table(body, fmt, settings)
-    return {"columns": t.columns, "rows": [[str(r.get(n) if r.get(n) is not None else "")[:200] for n in t.columns] for r in t.rows[:5]]}
+    return {"columns": t.columns, "rows": [[cell(r.get(n)) for n in t.columns] for r in t.rows[:5]]}
 
 
-def _table(body: bytes, fmt: str, settings: Settings):
+def cell(value: object) -> str:
+    return "" if value is None else str(value)[:200]
+
+
+def _table(body: bytes, fmt: str, settings: Settings, pages: bool = False):
+    """The largest table in it. ``pages`` are the rows of a web API, which are the table that was asked for: not the lists inside
+    them, such as order lines. A file says nothing about which one is meant."""
     try:
         found = extract(fmt, body, f"pull.{fmt}", settings.max_rows_per_file)
     except ExtractionError as exc:
         raise SourceError(f"The file could not be read: {exc.message}") from exc
     if not found.tables:
         raise SourceError("The file holds no table")
-    return max(found.tables, key=lambda t: len(t.rows))
+    own = [t for t in found.tables if "[" not in t.part] if pages else []
+    return max(own or found.tables, key=lambda t: len(t.rows))
 
 
 # --------------------------------------------------------------------------- definitions
 def _load(row, settings: Settings) -> tuple[Outside, str]:
     from .assistant import _fernet
     c = row["config"]
-    config: Outside = {"postgres": Postgres, "push": Pushed}.get(c["kind"], WebFile).model_validate(c)
+    config: Outside = {"postgres": Postgres, "push": Pushed, "api": WebApi}.get(c["kind"], WebFile).model_validate(c)
     try:
         return config, _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
     except InvalidToken as exc:
@@ -450,7 +502,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                     I.fill(conn, row["id"], config)
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
         body, fmt = got.body, got.fmt
-        t = _table(body, fmt, settings)
+        t = _table(body, fmt, settings, row["config"]["kind"] == "api")
         out |= {"rows": len(t.rows), "columns": t.columns}
         old, columns, count = dict(last) if last else None, t.columns, len(t.rows)
         if old and got.promised is not None and t.rows:  # what new steps take away is wanted, what the source lost is not
@@ -602,7 +654,8 @@ def last_pull(conn: Connection, store: ObjectStore, settings: Settings, ws: str,
         .order_by(r.c.started_at.desc()).limit(1)).first()
     if row is None:
         raise SourceError("Pull this source once first")
-    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings), row.id
+    config = conn.execute(sa.select(T.data_sources.c.config).where(T.data_sources.c.id == source_id)).scalar() or {}
+    return row.filename, _table(store.read(row.storage_key, settings.max_file_bytes), row.format, settings, config.get("kind") == "api"), row.id
 
 
 def overview(conn: Connection, ws: str) -> list[dict]:

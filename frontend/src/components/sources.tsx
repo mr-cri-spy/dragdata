@@ -9,9 +9,20 @@ import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
 type Every = "arrival" | "hour" | "day" | "week" | null;
 export interface Run { id: string; status: "loaded" | "unchanged" | "held" | "failed"; message: string; rows: number | null; started_at: string }
-export interface Source { id: string; name: string; config: { kind: "postgres" | "web" | "push"; host?: string; schema?: string; table?: string; url?: string; key?: string[] }; sent: { rows: number; last_at: string | null; hint: string } | null; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; checks: ChecksOf | null; runs: Run[] }
+export interface Source { id: string; name: string; config: { kind: "postgres" | "web" | "api" | "push"; host?: string; schema?: string; table?: string; url?: string; key?: string[] }; sent: { rows: number; last_at: string | null; hint: string } | null; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; checks: ChecksOf | null; runs: Run[] }
 export interface Feed { record_type: RecordType; mapping: Record<string, string> }
-interface Seen { tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
+/** How a web API is asked for the next page, and what has to be said for it. */
+const PAGES: [string, string, string, string][] = [
+  ["one", "Everything comes at once", "", ""],
+  ["page", "By the number of the page, such as ?page=2", "", "Name of the page number in the address, such as page"],
+  ["offset", "By how many rows to skip, such as ?offset=100", "", "Name of that number in the address, such as offset"],
+  ["cursor", "With a mark that the answer holds", "Where the mark is, such as paging.next.after", "Name in the address that takes the mark, such as after"],
+  ["next", "With an address that the answer holds", "Where the address is, such as links.next", ""],
+  ["last", "With a value of the last row", "Which value, such as id", "Name in the address that takes it, such as starting_after"],
+  ["link", "With a Link header", "", ""],
+];
+const KEYS: [string, string, string][] = [["bearer", "As a bearer token (most common)", ""], ["header", "In a header of its own", "Name of the header, such as X-Api-Key"], ["basic", "As user:password (Basic)", ""], ["address", "In the address", "Name in the address, such as api_key"]];
+interface Seen { pages?: { rows_at: string; first: number; second: number }; tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
 const EVERY: [string, string][] = [["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
 const SENT: [string, string][] = [["arrival", "Within a minute"], ...EVERY];
 interface Door { id: string; token: string; path: string; key: string[] }
@@ -30,7 +41,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
   return (
     <div className="panel" data-testid="sources">
       <div className="panel-head">
-        <div><h2>Scheduled pulls</h2><p className="small muted">Read a PostgreSQL table, a Google Sheet or a file on the web on a schedule, or let another system send its rows. Each pull replaces the one before it.</p></div>
+        <div><h2>Scheduled pulls</h2><p className="small muted">Read a PostgreSQL table, a Google Sheet, a file on the web or the web API of another system on a schedule, or let another system send its rows. Each pull replaces the one before it.</p></div>
         <span className="row"><button className="btn" onClick={state.reload}>Refresh</button><button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add source</button></span>
       </div>
       <Async state={state}>
@@ -92,12 +103,15 @@ function HowToSend({ door, onClose }: { door: Door; onClose: () => void }) {
 }
 
 function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSaved: (door?: Door) => void }) {
-  const [f, setF] = useState({ kind: "web", url: "", host: "", port: "5432", database: "", user: "", ca: "", secret: "", at: "", name: "", every: "day" });
+  const [f, setF] = useState({ kind: "web", url: "", host: "", port: "5432", database: "", user: "", ca: "", secret: "", at: "", name: "", every: "day", rows: "", secret_in: "bearer", secret_name: "", pages: "one", next: "", param: "" });
   const [seen, setSeen] = useState<Seen | null>(null);
   const [tables, setTables] = useState<{ schema: string; table: string }[]>([]);
   const [skip, setSkip] = useState<string[]>([]);
   const { run, busy } = useAction();
-  const web = f.kind === "web", push = f.kind === "push";
+  const api = f.kind === "api", web = f.kind === "web" || api, push = f.kind === "push";
+  const [, , where, param] = PAGES.find(([v]) => v === f.pages)!;
+  const keyName = KEYS.find(([v]) => v === f.secret_in)![2];
+  const unsaid = api && ((keyName && !f.secret_name.trim()) || (where && !f.next.trim()) || (param && !f.param.trim()));
   const [keys, setKeys] = useState("");
   const key = keys.split(",").map((k) => k.trim()).filter(Boolean);
   const open = () => run(() => post<Door>(`/workspaces/${ws}/sources/push`, { name: f.name, key, every: f.every || null }), "Table added. It waits for the first rows.")
@@ -106,6 +120,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
   const set = (c: Partial<typeof f>) => { setF({ ...f, ...c, ...("at" in c ? {} : { at: "" }) }); setSeen(null); setSkip([]); if (!("at" in c)) setTables([]); };
   const config = (at: string, columns: string[]) => {
     const [schema, table] = at ? JSON.parse(at) as [string, string] : ["public", ""];
+    if (api) return { kind: "api", url: f.url, rows: f.rows.trim(), secret_in: f.secret_in, secret_name: keyName ? f.secret_name.trim() : "", pages: f.pages, next: where ? f.next.trim() : "", param: param ? f.param.trim() : "" };
     return web ? { kind: "web", url: f.url } : { kind: "postgres", host: f.host, port: Number(f.port), database: f.database, user: f.user, schema, table, columns, ca_certificate: f.ca };
   };
   const look = (at: string) => run(() => post<Seen>(`/workspaces/${ws}/sources/look`, { config: config(at, []), secret: f.secret })).then((r) => {
@@ -118,16 +133,29 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
   return (
     <Modal title="Add source" wide onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      {!push && <button className="btn" disabled={busy || (web ? f.url.length < 9 : !f.host || !f.database || !f.user)} onClick={() => look(f.at)}>Check</button>}
+      {!push && <button className="btn" disabled={busy || (web ? f.url.length < 9 || !!unsaid : !f.host || !f.database || !f.user)} onClick={() => look(f.at)}>Check</button>}
       {push ? <button className="btn primary" disabled={busy || !f.name || key.length === 0 || key.length > 3} onClick={open}>Save</button> :
       <button className="btn primary" disabled={busy || !seen || !f.name || seen.columns?.length === skip.length} onClick={save}>Save</button>}
     </>}>
-      <Field label="Where the data is"><select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value, secret: "", every: e.target.value === "push" ? "arrival" : "day" })}><option value="web">Google Sheet or file on the web</option><option value="postgres">PostgreSQL database</option><option value="push">Another system sends the rows</option></select></Field>
+      <Field label="Where the data is"><select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value, secret: "", every: e.target.value === "push" ? "arrival" : "day" })}><option value="web">Google Sheet or file on the web</option><option value="api">Web API of another system (JSON)</option><option value="postgres">PostgreSQL database</option><option value="push">Another system sends the rows</option></select></Field>
       {push ? <>
         <p className="small muted">For a system that can call a web address, such as a shop, a form or your own program. You get an address and a token for it.</p>
         <div className="grid-2"><Field label="What the rows are, such as Orders"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
           <Field label="Loaded"><select className="input" value={f.every} onChange={(e) => setF({ ...f, every: e.target.value })}>{SENT.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field></div>
         <Field label="The column that is different for every row, such as order_id. If it takes two or three together, put commas between them"><input className="input" value={keys} onChange={(e) => setKeys(e.target.value)} /></Field>
+      </> : api ? <>
+        <p className="small muted">For a shop, a CRM or a payment service that answers with rows as JSON. Its documentation says how.</p>
+        <Field label="Address that lists the rows"><input className="input" type="url" placeholder="https://api.example.com/v1/orders" value={f.url} onChange={(e) => set({ url: e.target.value })} /></Field>
+        <div className="grid-2">
+          <Field label="Key, if it needs one"><input className="input" type="password" autoComplete="off" value={f.secret} onChange={(e) => set({ secret: e.target.value })} /></Field>
+          <Field label="How the key is sent"><select className="input" value={f.secret_in} onChange={(e) => set({ secret_in: e.target.value })}>{KEYS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+          {keyName && <Field label={keyName}><input className="input" value={f.secret_name} onChange={(e) => set({ secret_name: e.target.value })} /></Field>}
+          <Field label="How the next page is asked for"><select className="input" value={f.pages} onChange={(e) => set({ pages: e.target.value })}>{PAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+          {where && <Field label={where}><input className="input" value={f.next} onChange={(e) => set({ next: e.target.value })} /></Field>}
+          {param && <Field label={param}><input className="input" value={f.param} onChange={(e) => set({ param: e.target.value })} /></Field>}
+          <Field label="Where the rows are, such as data.items. Empty finds them"><input className="input" value={f.rows} onChange={(e) => set({ rows: e.target.value })} /></Field>
+        </div>
+        <p className="note-box">Do not type the key into the address: it is kept encrypted only in its own field. Use a key that can only read, if the system has one.</p>
       </> : web ? <>
         <Field label="Link (CSV, JSON or Excel file, or a Google Sheet)"><input className="input" type="url" placeholder="https://" value={f.url} onChange={(e) => set({ url: e.target.value })} /></Field>
         <Field label="Access token, if the address needs one"><input className="input" type="password" autoComplete="off" value={f.secret} onChange={(e) => set({ secret: e.target.value })} /></Field>
@@ -141,6 +169,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
         <Field label="CA certificate, only if your provider gives you one"><textarea className="input mono xs" rows={2} value={f.ca} onChange={(e) => set({ ca: e.target.value })} /></Field>
         {tables.length > 0 && <Field label="Table or view"><select className="input" value={f.at} onChange={(e) => { set({ at: e.target.value }); if (e.target.value) look(e.target.value); }}><option value="">Choose one</option>{tables.map((t) => <option key={`${t.schema}.${t.table}`} value={JSON.stringify([t.schema, t.table])}>{t.schema}.{t.table}</option>)}</select></Field>}
       </>}
+      {seen?.pages && <p className="small" data-testid="api-pages">Found {num(seen.pages.first)} {seen.pages.first === 1 ? "row" : "rows"} {seen.pages.rows_at ? <>at <code>{seen.pages.rows_at}</code></> : "in the answer"}{f.pages === "one" ? ". If the system has more than these, say how the next page is asked for." : seen.pages.second ? `, and ${num(seen.pages.second)} on the second page. A pull reads all pages.` : ". There is no second page."}</p>}
       {seen?.columns && <>
         <div className="table-wrap"><table className="data" data-testid="source-preview">
           <thead><tr>{seen.columns.map((c) => <th key={c}>{web ? c : <label className="check"><input type="checkbox" checked={!skip.includes(c)} onChange={(e) => setSkip(e.target.checked ? skip.filter((x) => x !== c) : [...skip, c])} /> {c}</label>}</th>)}</tr></thead>

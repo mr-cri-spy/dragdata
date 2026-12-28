@@ -1,7 +1,7 @@
 """Who may see a property.
 
 An owner can limit a property, such as a phone number or a salary, to editors or to owners, or put a security label on
-it that only some people hold (``labels.py``). A
+it that only some people hold (``labels.py``), which can keep owners out as well. A
 ``View`` is what one reader may see, and everything that returns object data goes through it.
 Agents, external AI and webhooks always get the viewer's view, whoever set them up.
 
@@ -35,13 +35,14 @@ class View:
     """What one reader may see in one workspace. Falsy when nothing is hidden from them."""
 
     def __init__(self, hidden: dict[str, set[str]] | None = None, columns: dict[str, set[str]] | None = None,
-                 shared: dict[str, dict[str, dict[str, str]]] | None = None):
+                 shared: dict[str, dict[str, dict[str, str]]] | None = None, files: Iterable[str] = (), tables: Iterable[str] = ()):
         self.hidden = hidden or {}  # object type id -> property names
         self.columns = columns or {}  # dataset id -> source columns that feed them
+        self.files, self.tables = frozenset(files), frozenset(tables)  # files that a label closes as a whole, and their datasets
         self.shared = shared or {}  # interface id -> object type id -> shared name -> the type's own
 
     def __bool__(self) -> bool:
-        return bool(self.hidden)
+        return bool(self.hidden or self.files)
 
     @classmethod
     def load(cls, conn: Connection, ws: str, role: str = "viewer", user_id: str | None = None) -> View:
@@ -52,10 +53,12 @@ class View:
                 v.workspace_id == ws)):
             if ROLES[visible_to] > ROLES[role]:
                 hidden[tid].add(prop)
-        for tid, prop in labels.unseen(conn, ws, user_id) if role != "owner" else ():
+        for tid, prop in labels.unseen(conn, ws, user_id, role):
             hidden[tid].add(prop)
         if hidden:
             _follow(conn, ws, hidden)
+        files = labels.closed_files(conn, ws, user_id, role)
+        tables = set(conn.execute(sa.select(T.datasets.c.id).where(T.datasets.c.file_id.in_(files))).scalars()) if files else set()
         columns: dict[str, set[str]] = defaultdict(set)
         if hidden:
             m = T.mappings.c
@@ -70,10 +73,10 @@ class View:
                 if gone := hidden_columns(worked_out, conditions, seen):
                     columns[did].update(gone)
         shared = {}
-        if hidden:
+        if hidden or files:
             from .interfaces import list_interfaces  # it builds on this module
             shared = {i["id"]: {t["object_type_id"]: t["properties"] for t in i["implementations"]} for i in list_interfaces(conn, ws)}
-        return cls(dict(hidden), dict(columns), shared)
+        return cls(dict(hidden), dict(columns), shared, files, tables)
 
     # ------------------------------------------------------------------ objects
     def hides(self, type_id: str | None, prop: str | None) -> bool:
@@ -98,16 +101,35 @@ class View:
     def conflicts(self, type_id: str, found: list | None) -> list:
         return [c for c in found or [] if not self.hides(type_id, c["property"])]
 
+    def criteria(self, sees: list[dict] | None) -> list[dict] | None:
+        """What a member or a group was limited to. A value to choose by that is hidden is left out, and that there is one is said."""
+        return None if sees is None else [
+            {**s, "values": [], "hidden": True} if s["property"] and self.hides(s["object_type_id"], s["property"]) else s for s in sees]
+
     # ------------------------------------------------------------------ source tables
     def row(self, dataset_id: str | None, data: dict | None) -> dict:
+        if dataset_id in self.tables:
+            return {}
         gone = self.columns.get(dataset_id or "")
         return {k: v for k, v in (data or {}).items() if k not in gone} if gone else data or {}
 
     def columns_of(self, dataset_id: str, columns: list | None) -> list:
         """The table's columns, with the hidden ones marked."""
         gone = self.columns.get(dataset_id, set())
-        return [{"name": c["name"], "type": c.get("type"), "hidden": True} if c["name"] in gone else c
+        return [{"name": c["name"], "type": c.get("type"), "hidden": True} if c["name"] in gone or dataset_id in self.tables else c
                 for c in columns or []]
+
+    def about_table(self, dataset_id: str, found: list | None) -> list:
+        """What was noticed about a table, which can quote it."""
+        return [] if dataset_id in self.tables else found or []
+
+    def mapping(self, m: Any) -> dict:
+        """What a column was taken for. Why can quote the values."""
+        return {**m, **({"evidence": {}, "rationale": ""} if m["dataset_id"] in self.tables else {})}
+
+    def proof(self, evidence: list | None) -> list[dict]:
+        """Why a link is there. What a closed file says is left out, and not that it says something."""
+        return [{k: v for k, v in e.items() if e.get("file_id") not in self.files or k not in ("snippet", "matched")} for e in evidence or []]
 
     # ------------------------------------------------------------------ actions and reviews
     def allows_run(self, type_id: str | None, run: dict, definition: dict | None, about: Target | None = None) -> bool:
@@ -304,11 +326,11 @@ def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
 _WS = "/api/dg/workspaces/{ws}"
 CLEARED = {
     # Nothing here returns a property value.
-    *(("GET", _WS + p) for p in ("", "/members", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
+    *(("GET", _WS + p) for p in ("", "/members", "/labels/mine", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
                                  "/graph/stats", "/actions", "/ontology", "/functions",
                                  "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/{lid}/over")),
-    *(("POST", _WS + p) for p in ("/batches", "/uploads", "/files/{fid}/finalize", "/files/{fid}/cancel",
+    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/batches", "/uploads", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/links/{lid}/remove", "/objects/{oid}/delete", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/notices/read", "/domain-packs/{pack}/import")),
     ("DELETE", _WS + "/measures/{name}"),
@@ -353,6 +375,18 @@ CLEARED = {
 }
 
 
+# Only owners reach these, and they show no property value that a label keeps from them. An owner whom a label keeps out needs them to run the workspace.
+FOR_OWNERS = {
+    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/ontology/types/{tid}/values", "/webhooks", "/agent-tokens", "/files/{fid}/impact")),
+    *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/assistant/key")),
+    *(("POST", _WS + p) for p in ("/members", "/webhooks", "/webhooks/{wid}/test", "/webhook-deliveries/{mid}/retry", "/agent-tokens",
+                                  "/files/{fid}/load-anyway", "/ontology/types/{tid}/rename-property")),
+    *(("DELETE", _WS + p) for p in ("", "/members/{uid}", "/groups/{gid}", "/labels/{lid}", "/webhooks/{wid}", "/agent-tokens/{tid}", "/files/{fid}",
+                                    "/action-types/{aid}", "/assistant/key")),
+    ("PATCH", _WS),
+}
+
+
 def _hides_cashflow(view: View, ws: str) -> bool:
     """Whether a field of CashFlow itself is hidden, and not only other columns that a customer may have."""
     from .cashflow_ontology import TYPE_DEFS
@@ -362,8 +396,6 @@ def _hides_cashflow(view: View, ws: str) -> bool:
 
 def sees_cashflow(conn: Connection, ws: str, user_id: str, role: str) -> bool:
     """What ``guard`` decides for the CashFlow pages, for a page that shows several workspaces."""
-    if role == "owner":
-        return True
     return not Rows.load(conn, ws, user_id, role).limited and not _hides_cashflow(View.load(conn, ws, role, user_id), ws)
 
 
@@ -378,8 +410,10 @@ def guard(engine: Engine):
         user = user_from_request(engine, request)
         with engine.connect() as conn:
             role = membership(conn, ws, user)
-            if role is None or role == "owner":
-                return  # the endpoint answers 404 to strangers, and owners see everything
+            if role is None:
+                return  # the endpoint answers 404 to strangers
+            if role == "owner" and path in FOR_OWNERS:
+                return
             if path not in OPEN and Rows.load(conn, ws, user["id"], role).limited:
                 raise HTTPException(403, CLOSED)
             if path in CLEARED:
@@ -387,6 +421,7 @@ def guard(engine: Engine):
             view = View.load(conn, ws, role, user["id"])
             if view and "/cashflow/" in route.path and not _hides_cashflow(view, ws):
                 return
+            why = labels.refusal(conn, ws, user["id"], role) if view else None
         if view:
-            raise HTTPException(403, HIDDEN)
+            raise HTTPException(403, why or (labels.KEPT_OUT if role == "owner" else HIDDEN))
     return check

@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { Tag, X } from "lucide-react";
-import { del, put } from "../api";
+import { FileRow, del, put } from "../api";
+import { when } from "../format";
 import { Async, Badge, Field, Modal, useAction, useApi } from "./ui";
 
 interface Covered { object_type_id: string; type: string; property: string; chosen: boolean }
-interface Label { id: string | null; name: string; kinds: string[]; covers: Covered[]; not_covered: { type: string; property: string }[]; people: string[] }
+interface Said { email: string; reason: string; at: string; until: string }
+interface Label { id: string | null; name: string; kinds: string[]; files: string[]; covers: Covered[]; not_covered: { type: string; property: string }[]; people: string[]; keepers: string[]; may_change: boolean; reason_hours: number; reasons: Said[] }
 interface Labels { items: Label[]; kinds: { kind: string; title: string }[] }
 interface Person { id: string; email: string; role: string }
 interface TypeRow { id: string; name: string; key_property: string | null; title_property: string | null; properties: { name: string }[] }
@@ -13,31 +15,31 @@ interface TypeRow { id: string; name: string; key_property: string | null; title
 export function LabelsPanel({ ws, people, onSaved }: { ws: string; people: Person[]; onSaved: () => void }) {
   const state = useApi<Labels>(`/workspaces/${ws}/labels`, [ws]);
   const [editing, setEditing] = useState<Label | null>(null);
-  const others = people.filter((p) => p.role !== "owner");
+  const email = (id: string) => people.find((x) => x.id === id)?.email ?? "";
   return (
     <section className="panel" aria-label="Security labels">
       <div className="panel-head"><h2 className="row"><Tag size={15} /> Security labels</h2>
-        <button className="btn sm" onClick={() => setEditing({ id: null, name: "", kinds: [], covers: [], not_covered: [], people: [] })}>New label</button>
+        <button className="btn sm" onClick={() => setEditing({ id: null, name: "", kinds: [], files: [], covers: [], not_covered: [], people: [], keepers: [], may_change: true, reason_hours: 0, reasons: [] })}>New label</button>
       </div>
       <Async state={state}>
         {(d) => (
           <>
             {d.items.length === 0 ? (
-              <p className="panel-body small muted">Put a label such as “Payroll” on salaries or bank accounts. Then only owners and the people who hold the label see those values, also in files you add later. Agents never hold one.</p>
+              <p className="panel-body small muted">Put a label such as “Payroll” on salaries or bank accounts, or on a whole file. Then only owners and the people who hold the label see those values, also in files you add later. Agents never hold one.</p>
             ) : (
               <div className="table-wrap"><table className="data">
                 <thead><tr><th>Label</th><th>Covers</th><th>Who holds it</th><th /></tr></thead>
                 <tbody>{d.items.map((l) => (
                   <tr key={l.id}>
                     <td><Badge tone="warn">{l.name}</Badge></td>
-                    <td className="small">{l.covers.length === 0 ? <span className="muted">Nothing yet</span> : <>{l.covers.slice(0, 4).map((c) => `${c.type} ${c.property}`).join(", ")}{l.covers.length > 4 && ` and ${l.covers.length - 4} more`}</>}</td>
-                    <td className="small">{l.people.length === 0 ? <span className="muted">Only owners</span> : l.people.map((p) => people.find((x) => x.id === p)?.email ?? "").join(", ")}</td>
-                    <td className="num"><button className="btn sm ghost" onClick={() => setEditing(l)} aria-label={`Change ${l.name}`}>Change</button></td>
+                    <td className="small">{l.files.length > 0 && <div>{l.files.length === 1 ? "The file" : "The files"} {l.files.slice(0, 3).join(", ")}{l.files.length > 3 && ` and ${l.files.length - 3} more`}</div>}{l.covers.length === 0 ? l.files.length === 0 && <span className="muted">Nothing yet</span> : <>{l.covers.slice(0, 4).map((c) => `${c.type} ${c.property}`).join(", ")}{l.covers.length > 4 && ` and ${l.covers.length - 4} more`}</>}</td>
+                    <td className="small">{!l.may_change ? <span className="muted">Only those who look after it know</span> : l.people.length === 0 ? <span className="muted">{l.keepers.length ? "Nobody" : "Only owners"}</span> : l.people.map(email).join(", ")}{l.keepers.length > 0 && <div className="muted">Looked after by {l.keepers.map(email).join(", ")}</div>}{l.reason_hours > 0 && <div className="muted">Asks for a reason{l.reasons.length > 0 && `, last given ${when(l.reasons[0].at)}`}</div>}</td>
+                    <td className="num">{l.may_change && <button className="btn sm ghost" onClick={() => setEditing(l)} aria-label={`Change ${l.name}`}>Change</button>}</td>
                   </tr>
                 ))}</tbody>
               </table></div>
             )}
-            {editing && <Editor ws={ws} label={editing} kinds={d.kinds} people={others} onDone={() => { state.reload(); onSaved(); }} onClose={() => setEditing(null)} />}
+            {editing && <Editor ws={ws} label={editing} kinds={d.kinds} people={people} onDone={() => { state.reload(); onSaved(); }} onClose={() => setEditing(null)} />}
           </>
         )}
       </Async>
@@ -48,21 +50,30 @@ export function LabelsPanel({ ws, people, onSaved }: { ws: string; people: Perso
 function Editor({ ws, label, kinds: known, people, onDone, onClose }: { ws: string; label: Label; kinds: Labels["kinds"]; people: Person[]; onDone: () => void; onClose: () => void }) {
   const [name, setName] = useState(label.name);
   const [kinds, setKinds] = useState(label.kinds);
+  const [files, setFiles] = useState(label.files);
+  const [file, setFile] = useState("");
   const [props, setProps] = useState(label.covers.filter((c) => c.chosen).map((c) => ({ object_type_id: c.object_type_id, property: c.property })));
   const [held, setHeld] = useState(label.people);
+  const [keepers, setKeepers] = useState(label.keepers);
+  const [hours, setHours] = useState(label.reason_hours);
+  const strict = keepers.length > 0;
+  const holders = people.filter((p) => strict || p.role !== "owner" || held.includes(p.id));
   const types = useApi<{ object_types: TypeRow[] }>(`/workspaces/${ws}/ontology`, [ws]);
+  const uploads = useApi<{ items: FileRow[] }>(`/workspaces/${ws}/files`, [ws]);
+  const others = [...new Set(uploads.data?.items.map((f) => f.filename))].filter((n) => !files.includes(n)).sort();
+  const addFile = () => { if (file.trim() && !files.includes(file.trim())) setFiles([...files, file.trim()]); setFile(""); };
   const { run, busy } = useAction();
-  const done = (r: unknown) => { if (r) { onDone(); onClose(); } };
+  const done = (r: unknown) => { if (r) { onDone(); onClose(); window.dispatchEvent(new Event("datagram:labels")); } };
   const toggle = (list: string[], v: string, on: boolean) => on ? [...list, v] : list.filter((x) => x !== v);
   const byItself = label.covers.filter((c) => !c.chosen);
-  const why = !name.trim() ? "Give the label a name" : !kinds.length && !props.length ? "Choose what it covers" : "";
+  const why = !name.trim() ? "Give the label a name" : !kinds.length && !props.length && !files.length ? "Choose what it covers" : file.trim() ? "Add the file you typed, or clear it" : "";
   const typeName = (id: string) => types.data?.object_types.find((t) => t.id === id)?.name ?? "";
   return (
     <Modal wide title={label.id ? `Label ${label.name}` : "New label"} onClose={onClose} footer={
       <>
         {why && <span className="small muted grow">{why}</span>}
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={busy || !!why} onClick={() => run(() => put(`/workspaces/${ws}/labels`, { id: label.id, name, kinds, properties: props, people: held }), "Label saved").then(done)}>Save</button>
+        <button className="btn primary" disabled={busy || !!why} onClick={() => run(() => put(`/workspaces/${ws}/labels`, { id: label.id, name, kinds, files, properties: props, people: held, keepers, reason_hours: hours }), "Label saved").then(done)}>Save</button>
       </>
     }>
       <div className="stack">
@@ -89,12 +100,43 @@ function Editor({ ws, label, kinds: known, people, onDone, onClose }: { ws: stri
           </select>
         </div>
         <div className="stack tight">
+          <h3>And these whole files</h3>
+          <div className="row wrap">{files.map((n) => (
+            <Badge key={n}>{n} <button className="btn sm ghost icon" aria-label={`Remove ${n}`} onClick={() => setFiles(files.filter((x) => x !== n))}><X size={11} /></button></Badge>
+          ))}</div>
+          <form className="row" onSubmit={(e) => { e.preventDefault(); addFile(); }}>
+            <input className="input" style={{ maxWidth: 340 }} list="label-files" value={file} maxLength={300} placeholder="board-minutes.pdf" aria-label="Name of a file" onChange={(e) => setFile(e.target.value)} />
+            <datalist id="label-files">{others.map((n) => <option key={n} value={n} />)}</datalist>
+            <button className="btn" disabled={!file.trim()}>Add file</button>
+          </form>
+          <p className="small muted">Closes the table, the text and the download, and every property that the file fills, also where another file fills the same one. Later versions with this name are covered before they are read. The names of its records stay visible.</p>
+        </div>
+        <div className="stack tight">
           <h3>Who holds it</h3>
-          {people.length === 0 && <p className="small muted">Add viewers or editors to the workspace first. Owners see everything.</p>}
+          {holders.length === 0 && <p className="small muted">Add viewers or editors to the workspace first. Owners see everything.</p>}
           <div className="row wrap" style={{ maxHeight: 180, overflowY: "auto" }}>
-            {people.map((p) => <label key={p.id} className="check"><input type="checkbox" checked={held.includes(p.id)} onChange={(e) => setHeld(toggle(held, p.id, e.target.checked))} /> {p.email}</label>)}
+            {holders.map((p) => <label key={p.id} className="check"><input type="checkbox" checked={held.includes(p.id)} onChange={(e) => setHeld(toggle(held, p.id, e.target.checked))} /> {p.email}</label>)}
           </div>
           <p className="small muted">Everyone else stops seeing these values at once. Someone needs every label that a property has.</p>
+        </div>
+        <div className="stack tight">
+          <h3>Who looks after it</h3>
+          <div className="row wrap" style={{ maxHeight: 180, overflowY: "auto" }}>
+            {people.filter((p) => p.role === "owner").map((p) => <label key={p.id} className="check"><input type="checkbox" checked={keepers.includes(p.id)} onChange={(e) => setKeepers(toggle(keepers, p.id, e.target.checked))} /> {p.email}</label>)}
+          </div>
+          <p className="small muted">{strict ? "Only they can change this label. An owner who does not hold it is kept out too, also one who looks after it." : "Nobody: every owner sees these values and can change the label. Choose an owner to keep the others out."}</p>
+        </div>
+        <div className="stack tight">
+          <h3>Asking for a reason</h3>
+          <select className="input" style={{ maxWidth: 340 }} value={hours} aria-label="Asking for a reason" onChange={(e) => setHours(Number(e.target.value))}>
+            <option value={0}>Always open to those who may see it</option>
+            {[...new Set([1, 2, 4, 8, 24, hours])].filter(Boolean).sort((a, b) => a - b).map((h) => <option key={h} value={h}>Opens for {h === 1 ? "1 hour" : `${h} hours`} after a reason</option>)}
+          </select>
+          <p className="small muted">{hours ? "Everyone who may see these values, owners too, first says why. What they said is listed here." : "Choose a time to have people say why they need these values before they see them."}</p>
+          {label.reasons.length > 0 && <div className="table-wrap" style={{ maxHeight: 220, overflowY: "auto" }}><table className="data">
+            <thead><tr><th>Who</th><th>Why</th><th>When</th></tr></thead>
+            <tbody>{label.reasons.map((r, i) => <tr key={i}><td className="small">{r.email}</td><td className="small" style={{ whiteSpace: "normal" }}>{r.reason}</td><td className="small">{when(r.at)}</td></tr>)}</tbody>
+          </table></div>}
         </div>
         {label.id && <div><button className="btn sm danger" disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/labels/${label.id}`), "Label deleted").then(done)}>Delete label</button> <span className="small muted">Everyone sees again what only this label covered.</span></div>}
       </div>

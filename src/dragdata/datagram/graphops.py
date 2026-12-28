@@ -179,7 +179,7 @@ def neighbors(conn: Connection, ws: str, oid: str, depth: int = 1, limit: int = 
             "edges": [edge_view(e, ltypes) for e in edges.values() if e.source_id in present and e.target_id in present]}
 
 
-def shortest_path(conn: Connection, ws: str, src: str, dst: str, max_edges: int = 50000) -> dict:
+def shortest_path(conn: Connection, ws: str, src: str, dst: str, view: View, max_edges: int = 50000) -> dict:
     g = nx.Graph()
     for e in conn.execute(sa.select(T.links.c.id, T.links.c.source_id, T.links.c.target_id)
                           .where(T.links.c.workspace_id == ws, T.links.c.status == "active").limit(max_edges)):
@@ -198,7 +198,7 @@ def shortest_path(conn: Connection, ws: str, src: str, dst: str, max_edges: int 
     nodes = [node_view(objs[p], types) for p in path]
     hops = [edges[i] for i in edge_ids]
     return {"found": True, "nodes": nodes, "edges": [edge_view(e, ltypes) for e in hops],
-            "steps": explain_hops(conn, ws, nodes, hops, ltypes)}
+            "steps": explain_hops(conn, ws, nodes, hops, ltypes, view)}
 
 
 def _where(loc: dict | None) -> str:
@@ -221,7 +221,7 @@ def _where(loc: dict | None) -> str:
     return ", ".join(parts)
 
 
-def explain_hops(conn: Connection, ws: str, nodes: list[dict], hops: list, ltypes: dict) -> list[dict]:
+def explain_hops(conn: Connection, ws: str, nodes: list[dict], hops: list, ltypes: dict, view: View) -> list[dict]:
     """Why each hop of a path exists, in plain words, from the link's stored evidence.
 
     Deterministic: no model is involved, so the explanation is exactly what the data says."""
@@ -235,7 +235,7 @@ def explain_hops(conn: Connection, ws: str, nodes: list[dict], hops: list, ltype
         src, tgt = by_id.get(lk.source_id, {}), by_id.get(lk.target_id, {})
         lt = ltypes.get(lk.link_type_id, {})
         proofs = []
-        for ev in (lk.evidence or [])[:3]:
+        for ev in view.proof(lk.evidence)[:3]:
             fname = names.get(ev.get("file_id")) or (ev.get("location") or {}).get("file") or "an uploaded file"
             where = _where(ev.get("location"))
             if ev.get("matched"):
@@ -320,7 +320,7 @@ def object_detail(conn: Connection, ws: str, oid: str, view: View, rows: Rows = 
                    "via": ltypes.get(lk.link_type_id, {}).get("via_property"),
                    "other": node_view(others[lk.target_id if lk.source_id == oid else lk.source_id], types)
                    if (lk.target_id if lk.source_id == oid else lk.source_id) in others else None,
-                   "evidence": _proof(lk.evidence, rows)} for lk in links],
+                   "evidence": _proof(view.proof(lk.evidence), rows)} for lk in links],
         "property_sources": by_prop,
         "source_files": [{**files[f], "assertions": n} for f, n in source_files.most_common() if f in files],
         "versions": [{**v, "properties": view.props(o.object_type_id, v["properties"]),
@@ -331,9 +331,9 @@ def object_detail(conn: Connection, ws: str, oid: str, view: View, rows: Rows = 
     }
 
 
-def _proof(evidence: list | None, rows: Rows) -> list[dict]:
+def _proof(evidence: list, rows: Rows) -> list[dict]:
     """A link's evidence. Text quoted from a document can name anyone, so a limited member gets none of it."""
-    return [{k: v for k, v in e.items() if not rows.limited or k not in ("snippet", "matched")} for e in (evidence or [])[:5]]
+    return [{k: v for k, v in e.items() if not rows.limited or k not in ("snippet", "matched")} for e in evidence[:5]]
 
 
 def lineage(conn: Connection, ws: str, oid: str, prop: str | None, view: View) -> dict:

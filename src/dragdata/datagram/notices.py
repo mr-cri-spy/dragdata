@@ -161,13 +161,15 @@ def listed(conn: Connection, ws: str, view: View, user_id: str) -> dict:
     owner = role == "owner"
     places = {x.id: "datasets" if x.config["kind"] == "tables" else "integrations" for x in conn.execute(
         sa.select(s.id, s.config).where(s.workspace_id == ws))} if owner and any(n["source_id"] for n in rows) else {}
+    closed = {_file_key(x) for x in conn.execute(sa.select(T.files.c.filename).where(T.files.c.id.in_(view.files))).scalars()} if view.files else set()
     items = []
     for n in rows:
         about_file = n["about"].startswith(FILES) and role in ("owner", "editor")
         about_questions = owner and n["about"] == QUESTIONS
         if about_file or about_questions or n["source_id"] in places:
-            items.append({**{k: n[k] for k in ("id", "title", "text", "object_id", "created_at", "count")}, "read": n["read_at"] is not None,
-                          "waits": False, "status": "", "place": "uploads" if about_file else "search" if about_questions else places[n["source_id"]]})
+            # A check can repeat a value, and a label may keep this owner out of it.
+            items.append({**{k: n[k] for k in ("id", "title", "text", "object_id", "created_at", "count")},
+                          **({"text": ""} if (owner and view) or n["about"] in closed else {}), "read": n["read_at"] is not None, "waits": False, "status": "", "place": "uploads" if about_file else "search" if about_questions else places[n["source_id"]]})
             continue
         waits = n["about"].startswith(WAITS)
         if n["run_id"] in runs and (not waits or n["about"] in left):

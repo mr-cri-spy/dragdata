@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 33
 metadata = sa.MetaData()
 
 
@@ -485,10 +485,43 @@ label_properties = sa.Table(
     sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("property", sa.String(120), primary_key=True))
 
+# Whole files that a label covers, by name, so that the next version of a file is covered before it is read.
+label_files = sa.Table(
+    "security_label_files", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("filename", sa.String(300), primary_key=True))
+
+# What the columns of a file filled before they were read as something else. A label on the file covers that too.
+former_mappings = sa.Table(
+    "former_mappings", metadata,
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("object_type_id", sa.String(40), primary_key=True),
+    sa.Column("property", sa.String(200), primary_key=True))
+
 label_people = sa.Table(
     "security_label_people", metadata,
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True))
+
+# Who looks after a label. A label with keepers also closes to owners who do not hold it, and only they change it. A person
+# who keeps one cannot be deleted, or the label would open by itself.
+label_keepers = sa.Table(
+    "security_label_keepers", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id"), primary_key=True))
+
+# A label that opens only to someone who said why, for so many hours, and what they said.
+label_asks = sa.Table(
+    "security_label_asks", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("hours", sa.Integer, nullable=False))
+
+label_openings = sa.Table(
+    "security_label_openings", metadata, _id(),
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("reason", sa.String(500), nullable=False),
+    _ts("opened_at"), _ts("until"))
 
 # Labels that a rule of the company directory gave, so that it takes back those and not what an owner gave by hand.
 directory_labels = sa.Table(

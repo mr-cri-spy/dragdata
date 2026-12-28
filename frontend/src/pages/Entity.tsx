@@ -153,7 +153,7 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
             {tab === "properties" && (
               <div className="panel">
                 {o.hidden_properties.length > 0 && (
-                  <p className="small muted" style={{ padding: "10px 14px 0" }}>Hidden from you: {o.hidden_properties.join(", ")}. A workspace owner can change this.</p>
+                  <p className="small muted" style={{ padding: "10px 14px 0" }}>Hidden from you: {o.hidden_properties.join(", ")}. A workspace owner can change this. If there is a key at the top of the page, a reason may open it.</p>
                 )}
                 {propNames.length === 0 ? <Empty title="No properties" /> : [...listed, ...(more ? last : [])].map((b) => <Fragment key={b.group ?? b.props[0]}>
                   {b.group && <div className="prop-row prop-group" data-testid="prop-group"><span className="prop-name">{b.group}</span>

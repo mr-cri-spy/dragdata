@@ -10,6 +10,7 @@ import { DraftBanner } from "./drafts";
 import { Bell } from "./notices";
 import { Mark } from "./Mark";
 import { Pip } from "./Pip";
+import { Reasons } from "./reasons";
 
 export function useTheme(): [string, () => void] {
   const [theme, setTheme] = useState<string>(() => document.documentElement.dataset.theme || "light");
@@ -150,6 +151,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </form>
           <span className="grow" />
           <StreamIndicator />
+          {ws && <Reasons key={`why-${ws}`} ws={ws} />}
           {ws && <Bell key={ws} ws={ws} />}
           <button className="btn icon ghost" onClick={toggleTheme} aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}>
             {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}

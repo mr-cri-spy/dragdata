@@ -165,7 +165,7 @@ export function EventsProvider({ ws, children }: { ws: string; children: ReactNo
 
 /** Re-run a loader when job events arrive (throttled), e.g. to refresh counts while files process. */
 export function useOnEvents(fn: () => void, delay = 900) {
-  const { version } = useEvents();
+  const version = useContext(EventsCtx)?.version ?? 0;  // a limited member's page has no events, and only loads once
   const first = useRef(true);
   const fnRef = useRef(fn);
   fnRef.current = fn;

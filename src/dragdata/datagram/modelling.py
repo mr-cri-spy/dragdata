@@ -19,6 +19,7 @@ from sqlalchemy.engine import Connection
 from . import code_functions as CF
 from . import db as T
 from . import graphops as G
+from . import labels
 from .actions import ActionError, _Strict
 from .auth import membership
 from .attached import KIND as FILE
@@ -290,6 +291,10 @@ def delete_type(conn: Connection, ws: str, type_id: str, user: dict) -> None:
     if membership(conn, ws, user) != "owner" and any(conn.execute(sa.select(x.c.property).where(x.c.object_type_id == type_id).limit(1)).first()
                                                      for x in (T.property_visibility, T.label_properties)):
         raise ActionError(f"An owner chose who sees a part of {t['name']}, so an owner has to delete it", 403)
+    keep = T.label_keepers.c
+    if conn.execute(sa.select(keep.label_id).join(T.label_properties, T.label_properties.c.label_id == keep.label_id).where(
+            T.label_properties.c.object_type_id == type_id, keep.label_id.in_(labels.of_others(conn, ws, user["id"]))).limit(1)).first():
+        raise ActionError(f"Others look after a label on {t['name']}, so one of them has to delete it", 403)
     _unused(conn, ws, t, None, "so it stays", user)
     for lt in G._link_type_map(conn, ws).values():
         if type_id in (lt["source_type_id"], lt["target_type_id"]):

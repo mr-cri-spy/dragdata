@@ -229,10 +229,15 @@ def rules(conn: Connection, ws: str) -> list[dict]:
             for r in conn.execute(sa.select(T.directory_rules).where(RULE.workspace_id == ws).order_by(RULE.position))]
 
 
-def save_rules(conn: Connection, issuer: str, ws: str, wanted: list[dict], changed: Callable[[str, str, dict], None]) -> None:
-    """``issuer`` is the directory connected now, or empty. What another one said about someone lets them have nothing new."""
+def save_rules(conn: Connection, issuer: str, ws: str, wanted: list[dict], changed: Callable[[str, str, dict], None],
+               by: str = "") -> None:
+    """``issuer`` is the directory connected now, or empty. What another one said about someone lets them have nothing new.
+    A rule may keep giving or stop giving a label that others than ``by`` look after, but not start to."""
     _one_at_a_time(conn)
     g, lb = T.member_groups.c, T.labels.c
+    # Held until the rules are there, so that nobody starts to look after one of them between the question and the answer.
+    conn.execute(sa.select(lb.id).where(lb.workspace_id == ws, lb.id.in_({x for r in wanted for x in r["labels"]})).order_by(lb.id).with_for_update()).all()
+    not_mine = labels.of_others(conn, ws, by) if by else set()
     groups = set(conn.execute(sa.select(g.id).where(g.workspace_id == ws)).scalars())
     known = set(conn.execute(sa.select(lb.id).where(lb.workspace_id == ws)).scalars())
     names = [r["directory_group"].casefold() for r in wanted]
@@ -245,6 +250,9 @@ def save_rules(conn: Connection, issuer: str, ws: str, wanted: list[dict], chang
             raise ValueError("That group does not exist")
         if set(r["labels"]) - known:
             raise ValueError("That label does not exist")
+    gave = {(r["directory_group"].casefold(), x) for r in rules(conn, ws) for x in r["labels"]}
+    if any(x in not_mine and (r["directory_group"].casefold(), x) not in gave for r in wanted for x in r["labels"]):
+        raise ValueError("Only the people who look after a label can let a rule give it")
     conn.execute(T.directory_rules.delete().where(RULE.workspace_id == ws))
     if wanted:
         conn.execute(T.directory_rules.insert(), [{"id": T.new_id("dr"), "workspace_id": ws, "position": i, "created_at": T.now(), **r}
@@ -301,7 +309,8 @@ def apply(conn: Connection, ws: str, user_id: str, listed: list[str], changed: C
         conn.execute(T.label_people.insert(), rows)
         conn.execute(T.directory_labels.insert(), rows)
     if take or new:
-        changed(ws, "workspace.labels_given", {"user": user_id, "labels": sorted(give), "by": "company directory"})
+        changed(ws, "workspace.labels_given", {"user": user_id, "labels": sorted(give), "changed": sorted(take | new), "by": "company directory",
+                                               "keepers": {x: labels.keepers_of(conn, ws, x) for x in sorted(give | take)}})
 
 
 def members(conn: Connection, ws: str) -> set[str]:

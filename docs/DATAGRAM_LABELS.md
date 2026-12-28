@@ -1,11 +1,13 @@
 # Security labels
 
 A security label, such as "Payroll" or "Personal data", decides who sees a value by what the value is, not by the
-reader's role. Only the people who hold the label, and the workspace owners, see what it covers. The setting is on the
+reader's role. Only the people who hold the label, and the workspace owners, see what it covers. A label can also
+[keep owners out](#keeping-owners-out), or [ask for a reason](#asking-for-a-reason) first. The setting is on the
 Administration page, under "Security labels".
 
 `GET` and `PUT /api/dg/workspaces/{ws}/labels`, and `DELETE /api/dg/workspaces/{ws}/labels/{id}`, for owners. To save one, send
-`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"]}`.
+`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"], "reason_hours": 0}`.
+Without `keepers`, `files` or `reason_hours` in the request, the ones there are stay.
 
 ## What a label covers
 
@@ -14,6 +16,7 @@ Administration page, under "Security labels".
   form of its values, so a column named "reference" that holds IFSC codes is covered too. An Aadhaar number is told
   from another twelve-digit number by its check digit. No AI is used.
 - **Properties you choose** yourself.
+- **[Whole files](#whole-files)**, such as the minutes of a board meeting.
 
 **A file that comes later is covered when it is loaded.** Nobody has to remember to set it. A property that was once seen to
 hold bank codes stays covered, also when the next file has other text there.
@@ -34,16 +37,79 @@ hold bank codes stays covered, also when the next file has other text there.
 Everything in the table of [who can see a property](DATAGRAM_PROPERTY_VISIBILITY.md#what-a-limit-covers) holds for a
 label as well, because both feed the same `View`. The test that calls every workspace route with every real id also runs with labels.
 
+## Whole files
+
+A label can cover a file by its name. Whoever does not hold the label then sees that the file is there, and not what it holds:
+
+- its rows, column profiles and findings, the text of a PDF or Word file, what is quoted from it as the reason for a link, and its download;
+- **every property that the file fills**, for all records of that type. A record holds one value, whichever file it came from, so a
+  property that another file fills as well is covered too. The label's page lists them.
+- CashFlow as a whole, when the file feeds it, because its checks weigh all records together.
+
+The name counts, without regard to capitals. So the next version of the file is covered before it is read, and a file can get its label before it is
+there. What a version filled stays covered when a later one leaves it out, when the file is deleted, and when a column is read as another property,
+also if that happened before the file got its label. (DataGram notes such changes from version 33 on.)
+
+What stays visible: the name of the file, how many rows it has and what its columns are called, the names and keys of the records it describes and how
+they are linked, and the title, author and number of pages of a document. The same content under another name is another file.
+
+## Keeping owners out
+
+Someone can look after a label: a data protection officer for "Payroll", for example. Choose them under "Who looks after it".
+From then on:
+
+- **An owner sees what the label covers only by holding it.** This also counts for the people who look after it.
+- **Only the people who look after the label see who holds it**, also in the audit log. Every owner sees who looks after it, to know whom to ask.
+- Who may see only some records is shown to an owner without the values that a label hides from them.
+- **Only the people who look after the label change it**: who holds it, what it covers, who else looks after it, and whether it is there
+  at all. A rule for a group of the company directory cannot start to give it without them.
+- They must be owners of the workspace, and one of them always stays. The last one can neither be removed nor get another role until
+  they have chosen someone else.
+- An owner who is kept out still runs the workspace: members, roles, groups, other labels, webhooks, agents and deleting files.
+- Pages that work on all the data are closed to them: sources and their checks, combined tables, automatic requests, checked
+  questions, the map of the data flow, exports of the graph, trying out a file before it is uploaded, and saving an action. CashFlow closes only when one of its own fields is covered. Another
+  owner, who holds the label, does this work.
+- The numbers of a change that waits for approval leave out the checked questions, and a note about a check comes without its text.
+- A checked question that is asked "as an owner" is answered without what such a label covers, since no person asks it.
+
+What this does not stop: someone who holds the label can write a value somewhere else by hand, or run an action that copies it. A label follows
+calculations and combined tables, not what a person copies. Whoever runs the server can read its database. If the only person who looks after a
+label leaves the company, whoever runs the server has to add another in the table `security_label_keepers`.
+
+This is the part of Palantir's [markings](https://www.palantir.com/docs/foundry/security/markings/) where the owner role does not open what is
+marked. Markings also cover folders and projects, and can hide that something exists. A label here covers properties and files, and their names stay visible.
+
+## Asking for a reason
+
+A label can ask why. Choose for how long a reason opens it, from 1 to 24 hours, under "Asking for a reason". From then on, those who may see
+what it covers, **owners too**, do not see it until they say why they need it:
+
+- A key at the top of the page shows how many labels are closed for you. Write a reason, and the label opens for you alone, for its hours.
+  You can close it earlier. Where a page is closed because of this, its message says so.
+- The people who may change the label read who opened it, when and why, for the latest 20 times. The audit log says that it was opened
+  and until when, without the reason, because every member can open the log.
+- Someone who may not see it is not asked, and a reason does not give it to them. Someone who loses the label loses it at once, also within the hours.
+- Agents, webhooks and AI services cannot give a reason. Work that runs without a person goes on without what the label covers.
+
+DataGram records a reason. It does not judge it, and a person can write anything. An owner who may change the label can also switch this off,
+which the audit log shows. What was already on a screen or in a download when the hours ended stays there.
+
+Palantir's [checkpoints](https://www.palantir.com/docs/foundry/checkpoints/overview/) ask for a justification at more than 60 kinds of
+interaction, with prompts and answers an administrator designs. Here it is one question, about seeing what a label covers.
+
+`GET /api/dg/workspaces/{ws}/labels/mine` lists the labels that ask you, `POST .../labels/{id}/open` with `{"reason": "..."}` opens one, and
+`POST .../labels/{id}/close` closes it.
+
 ## Limits
 
-- **Owners see everything**, because they decide who holds a label. In Foundry an owner can be kept out by a marking.
+- **Owners see everything**, unless somebody looks after the label.
 - **Names and keys cannot have a label**, since they name the record everywhere. If a PAN is the key of a table, the
   label's page says so.
 - **Finding content is a rule, not a guarantee.** An account number in a column named "remarks" next to other text is not
   found. The label's page lists what it covers now, so check it.
-- Labels are for properties. For whole records, see [who can see an object](DATAGRAM_ROW_LIMITS.md). Text inside an
-  uploaded PDF or Word file is not covered.
-- Going back to an older version of DataGram ignores labels.
+- Labels are for properties and files. For whole records, see [who can see an object](DATAGRAM_ROW_LIMITS.md). Text inside an
+  uploaded PDF or Word file is covered only by a label on that file.
+- Going back to an older version of DataGram ignores labels, or opens those that keep owners out to every owner and those that ask for a reason without one.
 
 ## How it is built
 

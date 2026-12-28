@@ -15,9 +15,7 @@ memory, and it needs no second dialect to keep safe.
 """
 from __future__ import annotations
 
-import csv
 import gzip
-import io
 import json
 import re
 import threading
@@ -41,7 +39,7 @@ from .config import Settings
 from .discovery import TablePlan, plan_table, property_name
 from .formulas import DATE, NUMBER, TEXT, YESNO, FormulaError, say
 from .pipeline import ACTIVE_STATES, type_id_for
-from .sources import SourceError, first_line
+from .sources import SourceError, as_written
 from .visibility import View, current_names, hidden_columns
 
 MAX_STEPS = 30
@@ -594,17 +592,14 @@ def _file(c: Combined, records: list[str]) -> tuple[bytes, Made]:
     names = c.out.columns
     # Sorted, so that the same rows always give the same file.
     rows: list[tuple[list[str], Any]] = sorted(([r.get(n, "") for n in names], r[FROM]) for r in c.out.rows)
-    out = io.StringIO()
-    w = csv.writer(out, lineterminator="\n")
     lines: dict[int, tuple[int, ...]] = {}
     line = 1 + sum(_breaks(n) for n in names) + 1
     for values, origin in rows:
-        w.writerow(values)
         lines[line] = origin
         line += 1 + sum(_breaks(x) for x in values)
     used = sorted({o for v in lines.values() for o in v})
     place = {o: i for i, o in enumerate(used)}
-    return (first_line(names, out.getvalue()) + out.getvalue()).encode(), Made(
+    return as_written(names, [values for values, _ in rows]).encode(), Made(
         {k: tuple(place[o] for o in v) for k, v in lines.items()}, [records[o] for o in used],
         {n: {"reads": sorted(c.origins[n].reads), "same": c.origins[n].same} for n in names}, sorted(c.conditions), sorted(c.used))
 

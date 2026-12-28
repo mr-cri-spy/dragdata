@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from dragdata.datagram import db as T
 from dragdata.datagram import intake as I
 from dragdata.datagram import sources as S
+from dragdata.datagram.extract.tabular import extract_csv
 
 from .conftest import H
 from .test_sources import Work
@@ -250,9 +251,29 @@ def test_the_limit_is_that_of_the_file_it_becomes(dg_with):
     w = Pushing(dg_with(max_file_bytes=1500))
     w.new(key=["id"])
     assert "larger than" in w.send(rows=[{"id": "1", "note": '"' * 1000}], expect=422)["detail"], "each quote is written twice"
+    w.send(rows=[{"id": "1", "note": "x" * 1475}])
     w.send(rows=[{"id": "1", "note": "x" * 1000}])
     w.send(rows=[{"id": "1"} | {f"column {i}": "" for i in range(40)}])
     assert "larger than" in w.send(rows=[{"id": str(i)} for i in range(2, 40)], expect=422)["detail"], "a comma for each empty cell"
+
+
+def test_one_column_of_values_with_a_separator_stays_one_column():
+    for names, rows in ((["code"], [["a;b"], ["c;d"], ["e;f"]]), (["a", "b"], [["1;2", "x"], ["3;4", ""]])):
+        got = extract_csv(S.as_csv(names, rows), "t.csv", 100).tables[0]
+        assert got.columns == names and [[r.get(n) or "" for n in names] for r in got.rows] == rows
+
+
+def test_a_title_in_quotes_does_not_decide_what_is_between_the_values():
+    for name, ch in (("t.tsv", "\t"), ("t.csv", ";"), ("t.csv", "\t")):
+        rows = '"Sales, all regions"\n' + "".join(ch.join(r) + "\n" for r in (("id", "city", "note"), ("1", "Pune", "a"), ("2", "Goa", "b")))
+        assert extract_csv(rows.encode(), name, 100).tables[0].columns == ["id", "city", "note"]
+    quoted = b'"id"\t"note, long"\n"1"\t"x"\n'
+    assert extract_csv(quoted, "t.tsv", 100).tables[0].columns == ["id", "note, long"]
+
+
+def test_a_heading_without_quotes_counts_as_a_row():
+    got = extract_csv(b"code\na;b\nc;d\ne;f\n", "t.csv", 100).tables[0]
+    assert got.columns == ["code"] and [r.get("code") for r in got.rows] == ["a;b", "c;d", "e;f"]
 
 
 def test_a_name_with_a_bar_in_it_is_one_column(w):
@@ -378,3 +399,15 @@ def test_deleting_the_source_deletes_what_was_sent_but_not_what_was_loaded(w):
     w.call("DELETE", f"sources/{w.sid}")
     assert w.table() == [] and "i1" in w.keys()
     w.send(rows=ROWS, expect=401)
+
+
+def test_the_size_of_one_column_counts_the_quotes_around_every_value():
+    for names in (["code"], ["order|line"], ["a", "b"]):
+        rows = [{n: v for n in names} for v in ("x", "a;b", 'say "x"', "long, one")] * 20
+        size = sum(I._weight(r) for r in rows)
+        assert len(S.as_csv(names, [list(r.values()) for r in rows])) <= I._as_file(size, len(rows), names)
+
+
+def test_one_name_in_quotes_that_needs_none_is_the_name_of_a_column():
+    got = extract_csv(b'"code"\na;b\nc;d\n', "t.csv", 100).tables[0]  # as earlier versions wrote it
+    assert got.columns == ["code"] and [r["code"] for r in got.rows] == ["a;b", "c;d"]

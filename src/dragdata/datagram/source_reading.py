@@ -159,7 +159,7 @@ def _text(value: Any) -> str:
 
 def _table(c: S.Outside, secret: str, settings: Settings, reader: Reader) -> tuple[list[str], list[C.Row]]:
     body, fmt = reader(c, secret, settings)
-    t = S._table(body, fmt, settings)
+    t = S._table(body, fmt, settings, isinstance(c, S.WebApi))
     return t.columns, [{n: _text(r.get(n)) for n in t.columns} for r in t.rows]
 
 

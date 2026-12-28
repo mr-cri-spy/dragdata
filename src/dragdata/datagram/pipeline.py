@@ -24,7 +24,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import EXTRACTION_VERSION
 from . import bulk, carry, content
 from . import db as T
-from . import knowledge, link_history, lists
+from . import knowledge, labels, link_history, lists
 from . import valid_time as V
 from .discovery import TablePlan, is_own_key, plan_table, property_name
 from .renames import current_names
@@ -1119,6 +1119,9 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
     conn.execute(T.doc_blocks.delete().where(T.doc_blocks.c.file_id == fid))
     conn.execute(T.records.delete().where(T.records.c.file_id == fid))
     old_ds = conn.execute(sa.select(T.datasets).where(T.datasets.c.file_id == fid)).mappings().all()
+    m = T.mappings.c
+    labels.moved(conn, ws, fid, [(tid, prop) for tid, prop in conn.execute(sa.select(m.object_type_id, m.property_name).where(
+        m.dataset_id.in_([d["id"] for d in old_ds]), m.object_type_id.is_not(None), m.property_name.is_not(None)))])
     old_by_part = {d["source_part"] or d["name"]: d for d in old_ds}
     settle(conn, ws, fid, plans)
     w = GraphWriter(conn, ws, job_id, fid, file_row.filename)

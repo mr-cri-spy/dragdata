@@ -16,7 +16,9 @@ def _new(w, status=200, client=None, **over):  # noqa: F811
 
 
 def _again(w, cid):  # noqa: F811
-    return w.call("POST", f"checked-questions/{cid}/ask")
+    got = w.call("POST", f"checked-questions/{cid}/ask")
+    assert got.pop("at")
+    return got
 
 
 def test_one_that_holds_and_one_that_does_not(w):  # noqa: F811

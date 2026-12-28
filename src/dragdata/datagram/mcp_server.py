@@ -293,7 +293,7 @@ class DataGramMCP:
         with self.engine.connect() as conn:
             self._require(conn, a["source_id"])
             self._require(conn, a["target_id"])
-            return G.shortest_path(conn, self.ws, a["source_id"], a["target_id"])
+            return G.shortest_path(conn, self.ws, a["source_id"], a["target_id"], View.load(conn, self.ws))
 
     def lineage(self, a: dict) -> dict:
         with self.engine.connect() as conn:

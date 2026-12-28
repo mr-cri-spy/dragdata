@@ -378,7 +378,7 @@ def _work(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], 
     if day:
         past = M._History(conn, ws, d, view, M._formula(conn, ws, d, view, only=only, of=of if record else None), also=[*t.columns, *([t.sort] if t.sort else [])])
     out: dict = {"not_filtered_by": not_used, "about": None if t.object_type_id else {
-        "name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "group_by": d.group_by, "group_every": d.group_every, "then_by": d.then_by, "severity": d.severity,
+        "name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "group_by": d.group_by, "group_every": d.group_every, "group_bands": d.group_bands, "then_by": d.then_by, "severity": d.severity,
         "object_type_id": d.object_type_id, **({"format": fmt} if (fmt := formats.of_measure(d, formats.listed(conn, ws, view))) else {})}}
     if t.kind not in ("list", "record"):
         return {**out, "result": past.on(day) if past and day else M.current(conn, ws, d, view, only=only, of=of if record else None)}

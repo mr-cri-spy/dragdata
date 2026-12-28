@@ -92,7 +92,7 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
             result["answer"] = f"No object matches '{a_term if not a else b_term}'."
             return result
         plan.append("Shortest path over stored links (NetworkX on a workspace projection)")
-        p = G.shortest_path(conn, ws, a[0].id, b[0].id)
+        p = G.shortest_path(conn, ws, a[0].id, b[0].id, view)
         result.update(nodes=p["nodes"], edges=p["edges"])
         result["answer"] = (f"{a[0].title} reaches {b[0].title} in {len(p['edges'])} step(s): "
                             + " → ".join(n["title"] for n in p["nodes"])) if p["found"] else \
