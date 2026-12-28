@@ -44,7 +44,7 @@ durable long-term storage. Nothing is stored on the Render filesystem.
 | `DATAGRAM_PUBLIC_URL` | the address people open, such as `https://datagram.example.com`. Turns on sign-in for AI apps. On Render it can be left out, because Render provides the address; set it when you use your own domain |
 | `DATAGRAM_OIDC_ISSUER` and others | optional: [sign-in with a company account](DATAGRAM_COMPANY_SIGN_IN.md) |
 | `DATAGRAM_SMTP_HOST` and others | optional: [emails that say notes wait](#email) |
-| `DATAGRAM_BOOTSTRAP_EMAIL` / `_PASSWORD` / `_NAME` | first administrator (created once) |
+| `DATAGRAM_BOOTSTRAP_EMAIL` / `_PASSWORD` / `_NAME` | first administrator (created once). Changing the password here later has no effect: change it in the app |
 | `DATAGRAM_COOKIE_SECURE` | `true` |
 | `DATAGRAM_ALLOW_SIGNUP` | `false` |
 | `DRAGDATA_RATE_LIMIT_PER_MINUTE` / `_BURST` | `600` / `120` (the app makes many small API calls) |

@@ -128,7 +128,7 @@ export function qs(params: Record<string, string | number | boolean | undefined 
 }
 
 // ------------------------------------------------------------------ types
-export interface User { id: string; email: string; name: string; is_admin: boolean }
+export interface User { id: string; email: string; name: string; is_admin: boolean; has_password?: boolean }
 export interface Workspace {
   id: string; name: string; description?: string; role: "owner" | "editor" | "viewer";
   created_at: string; settings: { auto_apply_deterministic?: boolean; external_ai?: boolean; review_definitions?: boolean };

@@ -74,6 +74,11 @@ class LoginBody(BaseModel):
     password: str = Field(max_length=200)
 
 
+class PasswordBody(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(max_length=200)
+
+
 class SignupBody(LoginBody):
     name: str = Field(min_length=1, max_length=200)
 
@@ -244,6 +249,9 @@ def build_router(rt: Runtime) -> APIRouter:
     def ws_guard(conn, ws: str, user: dict, minimum: str = "viewer") -> str:
         return require_role(conn, ws, user, minimum)
 
+    def may_use_password(u: dict) -> bool:
+        return bool(u["password_hash"]) and (u["is_admin"] or not settings.oidc_only)
+
     # ---------------------------------------------------------------- auth
     @router.post("/auth/login")
     def login(body: LoginBody, request: Request, response: Response) -> dict:
@@ -304,9 +312,38 @@ def build_router(rt: Runtime) -> APIRouter:
         response.delete_cookie(COOKIE, path="/")
         return {"ok": True}
 
+    @router.post("/auth/password")
+    def change_password(body: PasswordBody, request: Request, user: dict = Depends(current_user)) -> dict:
+        """Someone's own password. The old one is asked for, so an open browser is not enough, and every other sign-in ends."""
+        key, client = f"e:{user['email']}", f"c:{request.client.host if request.client else '?'}"
+        if throttle.blocked(key, client):
+            raise HTTPException(429, "Too many failed attempts; try again later")
+        if not may_use_password(user):
+            raise HTTPException(409, "This account signs in with a company account and has no password here")
+        try:
+            pw = hash_password(body.new)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if body.new == body.current:
+            raise HTTPException(422, "The new password is the same as the old one")
+        with engine.begin() as conn:
+            now = conn.execute(sa.select(T.users.c.password_hash).where(T.users.c.id == user["id"]).with_for_update()).scalar_one()
+            right = verify_password(body.current, now)
+            if right:
+                conn.execute(T.users.update().where(T.users.c.id == user["id"]).values(password_hash=pw))
+                ended = conn.execute(T.sessions.update().where(
+                    T.sessions.c.user_id == user["id"], T.sessions.c.revoked_at.is_(None), T.sessions.c.expires_at > T.now(),
+                    T.sessions.c.token_hash != token_digest(request.cookies.get(COOKIE, ""))).values(revoked_at=T.now())).rowcount
+            audit(conn, None, user, "auth.password_changed" if right else "auth.password_change_failed")
+        if not right:
+            throttle.fail(key, client)
+            raise HTTPException(403, "The current password is not right")
+        throttle.reset(key)
+        return {"ok": True, "others_signed_out": ended}
+
     @router.get("/auth/me")
     def me(user: dict = Depends(current_user)) -> dict:
-        return {"user": public_user(user), "signup_enabled": settings.signup_open}
+        return {"user": {**public_user(user), "has_password": may_use_password(user)}, "signup_enabled": settings.signup_open}
 
     @router.get("/auth/config")
     def auth_config() -> dict:

@@ -5,7 +5,7 @@ certification. The gaps are listed in `DATAGRAM_PRODUCTION_GAPS.md`.
 
 ## Identity and sessions
 
-- Passwords are hashed with **scrypt** (per-user salt) and must be at least 10 characters. Unknown emails still run a dummy verification, so timing does not reveal which accounts exist.
+- Passwords are hashed with **scrypt** (per-user salt) and must be at least 10 characters. People change their own under *Password* at the foot of the menu. The old one is asked for, wrong tries count towards the sign-in limit, and every other sign-in of the account ends. Access given to agents and programs is separate and stays. Unknown emails still run a dummy verification, so timing does not reveal which accounts exist.
 - A login returns a random 256-bit token in the `dg_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on staging). The database stores only the token's **SHA-256 digest**, and sessions expire after 12 hours. Logging out deletes the session row (tested).
 - Failed logins are throttled per email and per client: 8 failures in 10 minutes gives HTTP 429 (tested).
 - Self sign-up is **off** by default (`DATAGRAM_ALLOW_SIGNUP=false`). Accounts come from the bootstrap administrator or `POST /api/dg/admin/users`.
