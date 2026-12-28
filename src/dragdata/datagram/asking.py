@@ -134,12 +134,22 @@ def check_list(conn: Connection, ws: str, name: str, given: dict[str, Any], type
 
 
 def ids(conn: Connection, ws: str, name: str, given: dict[str, Any]) -> set[str]:
-    """The objects that the function lists now. It reads as a viewer who holds no security label, so that a metric or a rule
-    is the same for everyone and tells nothing that is hidden from someone."""
+    """The objects that the function lists now."""
+    return _run_list(conn, ws, name, given)[0]
+
+
+def behind(conn: Connection, ws: str, name: str, given: dict[str, Any]) -> set[tuple[str, str]]:
+    """Every [type, property] that it reads to list them. The code alone does not tell: ``i[field]`` is known only in a run."""
+    return _run_list(conn, ws, name, given)[1]
+
+
+def _run_list(conn: Connection, ws: str, name: str, given: dict[str, Any]) -> tuple[set[str], set[tuple[str, str]]]:
+    """It reads as a viewer who holds no security label, so that a metric or a rule is the same for everyone and tells
+    nothing that is hidden from someone."""
     ready = CF.ready(conn, ws)
-    f = _lister(ready, name, given)
+    f, world = _lister(ready, name, given), World(conn, ws)
     try:
-        return {r.id for r in _work_out(conn, ws, f, ready, given, World(conn, ws))[1] or ()}
+        return {r.id for r in _work_out(conn, ws, f, ready, given, world)[1] or ()}, world.behind
     except ActionError as exc:
         why: BaseException | None = exc
         while why and not isinstance(why, Hidden):

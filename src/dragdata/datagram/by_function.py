@@ -327,6 +327,14 @@ def touches(conn: Connection, ws: str, names: set[str], type_id: str) -> list[st
     return sorted(used & have)
 
 
+def about(conn: Connection, ws: str, names: set[str], type_id: str) -> list[str | None]:
+    """``touches``, or None alone for a type of which they read the records and no property, as ``len(find(Booking))`` does."""
+    if used := touches(conn, ws, names, type_id):
+        return [*used]
+    ready, own = CF.ready(conn, ws), G._type_map(conn, ws)[type_id]["name"].casefold()
+    return [None] if any(word.casefold() == own for n in names if n in ready for word, _, _ in ready[n].names) else []
+
+
 def names_problem(conn: Connection, ws: str, f: P.Function) -> str | None:
     """A type or property that the function names and that is not there, or that it cannot use."""
     if not f.on_records:

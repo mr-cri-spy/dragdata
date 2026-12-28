@@ -16,6 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
+from . import asking
 from . import by_function as BF
 from . import by_query
 from . import conditions as C
@@ -106,6 +107,7 @@ def _reads(conn: Connection, ws: str, d: M.MeasureDefinition, about: Target) -> 
     pairs |= {x for c in d.conditions if c.query for x in by_query.behind(conn, ws, c)}
     if in_code := {c.function for c in d.conditions if c.function}:
         pairs |= {(tid, p) for tid in G._type_map(conn, ws) for p in BF.touches(conn, ws, in_code, tid)}
+        pairs |= {x for c in d.conditions if c.function for x in asking.behind(conn, ws, c.function, c.inputs)}
     return sorted([tid, p] for tid, p in pairs if p)
 
 

@@ -147,6 +147,7 @@ def test_a_query_cannot_run_on(w, monkeypatch):
               "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r WHERE n < 0"):
         began = time.monotonic()
         assert "took longer" in _no(w, q) and time.monotonic() - began < 3
+    monkeypatch.setattr(Q, "SECONDS", 5.0)  # these end by themselves, also on a slow machine
     assert "characters" in _no(w, "SELECT hex(zeroblob(150000))")
     d = _ask(w, "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r LIMIT 5000")
     assert len(d["rows"]) == Q.MAX_ROWS and d["more"]

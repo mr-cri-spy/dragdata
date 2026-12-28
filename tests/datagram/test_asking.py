@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+from dragdata.datagram import asking
+
 from . import test_by_function as base
 from .test_actions import _mcp
 from .test_by_function import OWES, SETTLE, _code, _edit
@@ -173,3 +175,25 @@ def test_tiles_that_cannot_work_are_refused(w):
     _board(w, *[fee] * 5, status=422)
     did = _board(w, *[fee] * 4)["id"]
     assert [t["said"]["value"] for t in _shown(w, did)] == [8] * 4
+
+
+@pytest.mark.parametrize("value", ["0", "False", '""'])
+def test_a_wrong_value_that_counts_as_nothing_is_still_wrong(w, value):
+    _code(w, f"def days(c: Customer) -> list[date]:\n    return [{value}]\n")
+    assert "said to give a list of date" in _ask(w, "days", 409, c=w.ids["C1"])["detail"]
+
+
+def test_one_answer_is_about_one_moment(w, monkeypatch):
+    """Someone changes an invoice while it is worked out: the answer is about before, and not half of each."""
+    _code(w, OWES)
+    ready, first = asking.CF.ready, []
+
+    def and_then_an_edit(conn, ws):
+        out = ready(conn, ws)
+        if not first:
+            first.append(1)
+            _edit(w, "I1", "paid", 40)
+        return out
+    monkeypatch.setattr(asking.CF, "ready", and_then_an_edit)
+    assert _ask(w, "owes", customer=w.ids["C1"])["value"] == 600
+    assert first and _ask(w, "owes", customer=w.ids["C1"])["value"] == 560

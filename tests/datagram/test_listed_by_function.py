@@ -142,3 +142,24 @@ def test_a_suggested_change_says_it_in_words(w):
     _rule(w, client=e)
     [task] = [t for t in w.get("reviews")["items"] if t["kind"] == "definition"]
     assert "is listed by the function few with share: 0.5" in str(task)
+
+
+def test_a_request_hides_what_the_function_read_under_a_name_it_worked_out(w):
+    """The code never says `.paid`, so only a run of it tells."""
+    _code(w, "def open_ones(names: text) -> list[Invoice]:\n    p = names.split()\n    return [i for i in find(Invoice) if i[p[0]] > i[p[1]]]\n")
+    _rule(w, about="Invoice", function="open_ones", inputs={"names": "amount paid"})
+    w.call("PUT", "action-types", {"name": "mark", "title": "Mark", "object_type_id": w.types["Invoice"]["id"], "requires_approval": True, "parameters": [], "checks": [],
+                                   "edits": [{"op": "set_property", "property": "flag", "value": "yes"}]})
+    w.call("POST", "automations", {"rule": "big_few", "action": "mark", "parameters": {}})
+    assert AU.check_one(w.dg.rt.engine)
+    viewer = w.member("v@example.com", "viewer")
+    assert "Who owes most" in str(w.get("reviews?status=all", viewer))
+    w.call("PUT", f"ontology/types/{w.types['Invoice']['id']}/visibility", {"property": "paid", "visible_to": "owner"})
+    assert "Who owes most" not in str(w.get("reviews?status=all", viewer)) and "Who owes most" in str(w.get("reviews?status=all"))
+
+
+def test_a_function_that_only_counts_the_records_is_told_as_a_use(w):
+    _code(w, "def busy(least: number) -> list[Customer]:\n    if len(find(Booking)) >= least:\n        return find(Customer)\n    return []\n")
+    _rule(w, function="busy", inputs={"least": 1})
+    used = {(u["kind"], u["title"]): u["reads"] for u in w.get(f"ontology/types/{w.types['Booking']['id']}/usage")["used_by"]}
+    assert [(r["property"], r["how"]) for r in used["rule", "Who owes most"]] == [(None, "a function in code reads these objects")]

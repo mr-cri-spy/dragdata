@@ -1,5 +1,5 @@
 /** Functions that an owner writes in code, with the examples that each version has to get right. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, MessageCircleQuestion, Pencil, Plus, Trash2, X } from "lucide-react";
 import { del, post, put } from "../api";
@@ -36,7 +36,7 @@ const CHANGES = `def settle(customer: Customer, received: number) -> changes:
             received -= part
 `;
 const said = (v: Value | undefined) => (v === null || v === undefined ? "" : v === true ? "yes" : v === false ? "no" : String(v));
-const isList = (i: Input) => i.kind.startsWith("list of ");
+export const isList = (i: Input) => i.kind.startsWith("list of ");
 const fits = (e: Example, inputs: Input[], gives = ""): Example => ({ ...e, gives: !gives ? e.gives : gives.startsWith("list of ") ? (Array.isArray(e.gives) || e.gives === null ? e.gives : [e.gives]) : Array.isArray(e.gives) ? e.gives[0] ?? null : e.gives, given: inputs.map((input, i) => {
   const v = e.given[i] ?? null;
   return isList(input) ? (Array.isArray(v) ? v : v === null ? [] : [v]) : Array.isArray(v) ? v[0] ?? null : v;
@@ -73,7 +73,7 @@ const Records = ({ ws, items }: { ws: string; items: Seen[] }) => <table classNa
 
 /** An answer, what it was worked out from, and the day it is about. ``total``: how many records there are, when only the first are here. */
 export function Answered({ ws, answer, total = answer.records?.length ?? 0 }: { ws: string; answer: Answer; total?: number }) {
-  const plain = answer.records === null ? (Array.isArray(answer.value) ? listed(answer.value) : answer.value === null ? "" : show(answer.value)) : "";
+  const plain = answer.records === null ? (Array.isArray(answer.value) ? listed(answer.value) || "An empty list" : answer.value === null ? "" : show(answer.value)) : "";
   return (
     <>
       {answer.records ? (answer.records.length === 0 ? <p><b>No records.</b></p> : <><p><b>{num(total)} {total === 1 ? "record" : "records"}</b></p><div style={{ maxHeight: 260, overflow: "auto" }}><Records ws={ws} items={answer.records} /></div>
@@ -100,8 +100,11 @@ export function AskFunction({ ws, functions, about, onClose }: { ws: string; fun
   const isRecord = (i: Input) => i.kind.endsWith(" record");
   const set = (key: string, v: Given) => { setGiven({ ...given, [key]: v }); setAnswer(null); };
   const missing = f.inputs.some((i) => !i.blank && !isList(i) && (isRecord(i) ? !chosen(i) : !said((given[i.name] ?? null) as Value)));
+  // An answer that comes after the question was changed is not an answer to it.
+  const question = JSON.stringify([f.name, given, picked]), now = useRef(question);
+  now.current = question;
   const ask = () => run(() => post<Answer>(`/workspaces/${ws}/functions/${f.name}/ask`, {
-    inputs: Object.fromEntries(f.inputs.map((i) => [i.name, isRecord(i) ? chosen(i)?.id ?? null : given[i.name] ?? (isList(i) ? [] : null)])) })).then((r) => { if (r) setAnswer(r); });
+    inputs: Object.fromEntries(f.inputs.map((i) => [i.name, isRecord(i) ? chosen(i)?.id ?? null : given[i.name] ?? (isList(i) ? [] : null)])) })).then((r) => { if (r && now.current === question) setAnswer(r); });
   return (
     <Modal title={functions.length > 1 ? "Ask a function" : `Ask ${f.name}`} onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Close</button>

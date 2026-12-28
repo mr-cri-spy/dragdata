@@ -150,6 +150,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         how = {"isolation_level": "REPEATABLE READ"} if rt.engine.dialect.name == "postgresql" else {}
         try:
             with rt.engine.connect().execution_options(**how) as conn:
+                if not how:
+                    conn.exec_driver_sql("BEGIN")  # else each SELECT is a transaction of its own on SQLite
                 yield conn
         except AX.ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
@@ -361,7 +363,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             records = TypeAdapter(Annotated[dict[str, str], Field(max_length=10)]).validate_json(of)
         except ValidationError as exc:
             raise HTTPException(422, "The filters cannot be read") from exc
-        with change() as conn:
+        with one_moment() as conn:  # its tiles agree with each other, also when one works several records out
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return jsonable(DB.show(conn, ws, board, view, chosen, on, page, records))
 

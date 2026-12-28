@@ -156,7 +156,7 @@ class Function:
             return CHANGES
         if isinstance(out, list | tuple) and self.gives.startswith(list_of("")):
             run.spend(len(out))
-            if wrong := next((x for x in out if x is not None and not _is(list_of(_kind(x)), self.gives)), None):
+            if (wrong := next((x for x in out if x is not None and not _is(list_of(_kind(x)), self.gives)), None)) is not None:
                 raise CodeError(f"It gave a list with {_a(wrong)} in it, and it is said to give a {self.gives}")
             if None in out and not self.gives_gaps:
                 raise CodeError("It gave a list with a blank in it. Say so with | None, as in -> list[number | None]")

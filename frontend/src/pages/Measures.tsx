@@ -8,7 +8,7 @@ import { show } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { Value, useFormats, type Format } from "../values";
 import { AutomationsPanel } from "../components/automations";
-import { canAsk, isPlain, plainInputs, type CodeFunction } from "../components/code";
+import { canAsk, isList, isPlain, plainInputs, type CodeFunction } from "../components/code";
 import { DraftButton } from "../components/drafts";
 import { InputFields, isOpen, typed, type Inputs, type SavedQuery, type Scalar } from "../components/savedsql";
 import { Trend, dayName } from "../components/trend";
@@ -90,7 +90,7 @@ const QUERY = "query:", CODE = "function:";
 /** Something else lists the objects, so there is nothing to compare. */
 const byList = (subject: string) => subject.startsWith(QUERY) || subject.startsWith(CODE);
 
-type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[]; links?: { name: string }[] };
+type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string }[]; links?: { name: string }[]; implementations?: { object_type_id: string }[] };
 
 function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; types: About[]; links: LinkType[]; metrics: Measure[]; onDone: () => void; onClose: () => void }) {
   const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", property: "", times: "", groupBy: "", over: "", percent: true, severity: "medium" });
@@ -102,11 +102,11 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
   const type = types.find((t) => t.id === f.typeId);
   const props = type?.properties ?? [];
   const written = useApi<{ items: CodeFunction[] }>(`/workspaces/${ws}/functions`, [ws]);
-  // Those that list what this is about. An interface has several types, and one of them is enough.
-  const listers = (written.data?.items ?? []).filter((x) => canAsk(x) && x.inputs.every((i) => isPlain(i) || i.blank)
-    && (type?.links ? /^list of .* record$/.test(x.gives ?? "") : x.gives?.toLowerCase() === `list of ${type?.name.toLowerCase()} record`));
-  const asksOf = (subject: string) => queries.find((q) => QUERY + q.id === subject)?.inputs.map((i) => ({ ...i, blank: i.default !== null })) ?? plainInputs(listers.find((x) => CODE + x.name === subject));
   const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? "object";
+  // Those that list what this is about. An interface has several types, and one of them is enough.
+  const may = (type?.implementations?.map((i) => nameOf(i.object_type_id)) ?? [type?.name ?? ""]).map((n) => `list of ${n} record`.toLowerCase());
+  const listers = (written.data?.items ?? []).filter((x) => canAsk(x) && x.inputs.every((i) => isPlain(i) || i.blank && !isList(i)) && may.includes((x.gives ?? "").toLowerCase()));
+  const asksOf = (subject: string) => queries.find((q) => QUERY + q.id === subject)?.inputs.map((i) => ({ ...i, blank: i.default !== null })) ?? plainInputs(listers.find((x) => CODE + x.name === subject));
   const touching = type?.links?.map((l) => ({ id: l.name, label: l.name })) ?? links.filter((l) => l.status !== "rejected" && (l.source_type_id === f.typeId || l.target_type_id === f.typeId))
     .map((l) => ({ id: l.id, label: `${nameOf(l.source_type_id === f.typeId ? l.target_type_id : l.source_type_id)} (${l.name})` }));
   const change = (i: number, c: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...c } : r)));

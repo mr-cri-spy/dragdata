@@ -138,6 +138,10 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
                 for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])] + [
             {"property": None, "how": f"joins over {links[about]['name']} with a saved query"} for about, _ in asked if about in links]
 
+    def _by_code(functions: set[str]) -> list[dict]:
+        return [{"property": p, "how": "a function in code works with it" if p else "a function in code reads these objects"}
+                for p in BF.about(conn, ws, functions, type_id)]
+
     def of(d: M.MeasureDefinition) -> list[dict]:
         pairs: list[tuple[str | None, str]] = []
         if d.property:
@@ -151,7 +155,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         got = reads(d.object_type_id, pairs or [(None, "counts these objects")])
         got += _asked({c.query for c in d.conditions if c.query})
         if type_id in types:
-            got += [{"property": p, "how": "a function in code works with it"} for p in BF.touches(conn, ws, {c.function for c in d.conditions if c.function}, type_id)]
+            got += _by_code({c.function for c in d.conditions if c.function})
         if d.object_type_id not in names and _counts(shapes, d) & links.keys():
             got += [{"property": None, "how": "a condition on links"}]
         return got
@@ -167,7 +171,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
     for board in DB.uses(conn, ws):
         got = [r for about, p in board["reads"] for r in reads(about, [(p, "shows it" if p else "shows these objects")])]
         if type_id in types:
-            got += [{"property": p, "how": "a function in code works with it"} for p in BF.touches(conn, ws, board["functions"], type_id)]
+            got += _by_code(board["functions"])
         yield {"kind": "dashboard", "name": board["id"], "title": board["name"], "reads": got}
 
     for kept in X.uses(conn, ws):
@@ -197,7 +201,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         got += _asked({k.get("query") for k in ad.get("lookups", ())})
         in_code = {k["function"] for k in ad.get("lookups", ()) if k.get("function")} | {e["function"] for e in ad["edits"] if e["op"] == "by_function"}
         if type_id in types:
-            got += [{"property": p, "how": "a function in code works with it"} for p in BF.touches(conn, ws, in_code, type_id)]
+            got += _by_code(in_code)
         inputs = {p["name"]: p.get("object_type_id") for p in ad["parameters"]}
         got += [r for k in ad.get("lookups", ()) if k.get("chosen") for r in reads(inputs[k["chosen"]], [(k["property"], "reads it from a chosen record")])]
         got += [r for about, p in conditions.reads_chosen(ad) for r in reads(about, [(p, "limits what can be chosen")])]

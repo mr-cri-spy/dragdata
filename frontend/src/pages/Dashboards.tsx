@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { ArrowLeft, ArrowRight, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { del, get, post, put } from "../api";
 import { RunAction, type ActionType } from "../components/actions";
-import { Answered, canAsk, isPlain, plainInputs, type Answer as Said, type CodeFunction } from "../components/code";
+import { Answered, canAsk, isList, isPlain, plainInputs, type Answer as Said, type CodeFunction } from "../components/code";
 import type { Interface } from "../components/interfaces";
 import { InputFields, isOpen, typed, type Inputs, type Kind as AsKind, type SavedQuery, type Scalar as Value } from "../components/savedsql";
 import { PageHead } from "../components/Shell";
@@ -128,7 +128,7 @@ async function application(ws: string, type: Choices["types"][number], from: Cho
 }
 
 /** A tile has one chosen record and no lists to fill in, so a function that needs more cannot stand on it. */
-const onTile = (f: CodeFunction) => canAsk(f) && f.inputs.every((i) => isPlain(i) || i.object_type_id || i.blank) && f.inputs.filter((i) => i.object_type_id && !i.blank).length < 2;
+const onTile = (f: CodeFunction) => canAsk(f) && f.inputs.every((i) => isPlain(i) || i.object_type_id || i.blank && !isList(i)) && f.inputs.filter((i) => i.object_type_id && !i.blank).length < 2;
 
 function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: string[]; from: Choices; onKeep: (t: Tile) => void; onClose: () => void }) {
   const [t, setT] = useState(tile);
