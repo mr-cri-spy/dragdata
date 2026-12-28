@@ -19,6 +19,23 @@ idea as Evals in Foundry.
 
 **Ask all again** asks every one and says which are right. A wrong one shows what is missing and what the answer is now.
 
+## Asked on their own
+
+Under Checked questions, an owner chooses when they are asked: every hour, every day, every week, or soon after new data.
+New data is a file, a pull or rows that another system sent, once they are loaded. The first round starts within a
+minute. Each question then shows whether it was right, and when it was asked.
+
+When one gets a wrong answer, every owner gets a note under the bell, and an email if they asked for
+[emails](DATAGRAM_ACTIONS.md). The note gives the question, not the answer. A question that stays wrong is told once. It
+is told again when it was right in between, or was changed.
+
+Only right or wrong is kept, not the answer. To see what is wrong, choose **Ask all again**.
+
+- A question gets about 15 seconds and a round five minutes. The ones that are left come first in the next round.
+- One that could not be asked, or took too long, shows as not known. Nobody gets a note about it.
+- Rounds run only while DataGram is running. On a free host that sleeps, a round that is due runs after the next visit.
+- A change that a person or an agent makes to a record does not count as new data. An hourly round finds it.
+
 ## Before a change is made
 
 When you look at what a [draft](DATAGRAM_DRAFTS.md) or a [proposed change](DATAGRAM_REVIEWED_CHANGES.md) would do, an
@@ -37,6 +54,5 @@ deleted, and by whom, but not what it says.
   can test functions that use a model, and can compare models. This cannot.
 - An answer that changes when data arrives, such as a running total, is wrong again after the next file. Keep questions
   whose answer should stay the same, or check a part of the answer that does.
-- Nothing asks them on a schedule or sends a message when one breaks.
 - A workspace can keep 100. Before a change they get about eight seconds, and a question that takes longer is given up. The page says how many were
   tried.

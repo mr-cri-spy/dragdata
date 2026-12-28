@@ -1,12 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ListChecks, Pencil, Plus, Trash2 } from "lucide-react";
 import { del, post, put } from "../api";
+import { when } from "../format";
 import { Async, Badge, Empty, Field, Modal, useAction, type Loaded } from "./ui";
 
 interface Check { question: string; says: string[]; finds: string[]; never: string[]; asked_as: "agent" | "owner" }
-export interface Kept extends Check { id: string; by: string; at: string }
+export interface Kept extends Check { id: string; by: string; at: string; last: { passed: boolean | null; at: string } | null }
+export interface KeptList { items: Kept[]; every: string | null; last_at: string | null; asking: boolean }
 interface Tried { of: string; passed: boolean; answer: string; problems: string[] }
 export interface Questions { of: number; tried: number; items: { question: string; asked_as: string; before: boolean; after: boolean; answer_before: string; answer: string; problems: string[] }[] }
+
+const EVERY: [string, string][] = [["", "Only when you ask"], ["arrival", "Soon after new data"], ["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"]];
 
 const lines = (t: string) => t.split("\n").map((x) => x.trim()).filter(Boolean);
 const asker = (who: string) => (who === "owner" ? "asked as an owner" : "asked as an agent");
@@ -15,7 +19,7 @@ const content = (x: Check) => JSON.stringify([x.question, x.says, x.finds, x.nev
 const verdict = (ok: boolean) => <Badge tone={ok ? "ok" : "bad"}>{ok ? "Right" : "Wrong"}</Badge>;
 
 /** Questions with a known right answer, asked again whenever an owner wants to know. */
-export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Loaded<{ items: Kept[] }>; onNew: () => void }) {
+export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Loaded<KeptList>; onNew: () => void }) {
   const at = `/workspaces/${ws}/checked-questions`;
   const [got, setGot] = useState<Record<string, Tried>>({});
   const [asking, setAsking] = useState<string | null>(null);
@@ -33,6 +37,13 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
     }
     setAsking(null);
   };
+  const { reload, loading, data } = state;
+  const waits = !!data?.asking;
+  useEffect(() => {  // a round that runs shows what it found without a reload of the page
+    if (!waits || loading) return;
+    const t = setTimeout(reload, 5000);
+    return () => clearTimeout(t);
+  }, [waits, loading, reload]);
   return (
     <section className="panel" aria-label="Checked questions" data-testid="checked">
       <div className="panel-head">
@@ -42,11 +53,15 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
           {!!state.data?.items.length && <button className="btn sm primary" disabled={!!asking} onClick={() => void askAll(state.data!.items)}>{asking ? "Asking" : "Ask all again"}</button>}
         </div>
       </div>
-      <Async state={state}>{({ items }) => {
+      <Async state={state}>{({ items, every, last_at, asking: running }) => {
         const result = (x: Kept) => got[x.id]?.of === content(x) ? got[x.id] : undefined;
         const done = items.filter(result), wrong = done.filter((x) => !result(x)!.passed);
         return !items.length ? <Empty title="No checked questions yet">Ask something above and keep it with its right answer. DataGram can then ask it again after a change, and tells you what a change to a definition would break before you approve it.</Empty> : <div className="panel-body stack">
           <p className="small" aria-live="polite">{done.length === items.length ? (wrong.length ? `${wrong.length} of ${items.length} are wrong.` : `All ${items.length} are right.`) : asking ? `${done.length} of ${items.length} asked.` : "Only owners see these. No AI model is called."}</p>
+          <div className="row wrap small">
+            <label className="row">Ask them on their own <select className="input" style={{ width: "auto" }} disabled={busy} value={every ?? ""} onChange={(e) => void run(() => put(`/workspaces/${ws}/question-schedule`, { every: e.target.value || null }), "Saved").then((ok) => { if (ok) state.reload(); })}>{EVERY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+            <span className="muted">{running ? "They are being asked now." : every ? `${last_at ? `Last asked ${when(last_at)}. ` : ""}Owners get a note when one breaks.` : "Choose a time, and owners get a note when one breaks."}</span>
+          </div>
           <div className="table-wrap"><table className="data"><tbody>
             {items.map((x) => { const r = result(x); return (
               <tr key={x.id}>
@@ -56,7 +71,7 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
                   {x.finds.length > 0 && <div>Finds {x.finds.join(", ")}</div>}
                   {x.never.length > 0 && <div>Never has {x.never.join(", ")}</div>}
                 </td>
-                <td className="small">{r ? <div className="stack tight"><div>{verdict(r.passed)}</div>{!r.passed && <>{r.problems.map((p, i) => <div key={i} style={{ color: "var(--warn)" }}>{p}</div>)}{r.answer && <div className="muted">It answers: {r.answer}</div>}</>}</div> : asking === x.id ? <span className="faint">Asking</span> : null}</td>
+                <td className="small">{r ? <div className="stack tight"><div>{verdict(r.passed)}</div>{!r.passed && <>{r.problems.map((p, i) => <div key={i} style={{ color: "var(--warn)" }}>{p}</div>)}{r.answer && <div className="muted">It answers: {r.answer}</div>}</>}</div> : asking === x.id ? <span className="faint">Asking</span> : x.last ? <div className="stack tight"><div>{x.last.passed === null ? <Badge>Not known</Badge> : verdict(x.last.passed)}</div><div className="xs faint">{x.last.passed === null ? "It could not be asked, or took too long" : "On its own"}, {when(x.last.at)}</div></div> : null}</td>
                 <td className="nowrap">{going === x.id
                   ? <span className="row"><button className="btn sm" onClick={() => setGoing(null)}>Keep it</button><button className="btn sm danger" disabled={busy} onClick={() => void run(() => del(`${at}/${x.id}`), "Deleted").then((ok) => { if (ok) { setGoing(null); state.reload(); } })}>Delete</button></span>
                   : <span className="row"><button className="btn sm ghost" aria-label={`Change ${x.question}`} disabled={!!asking} onClick={() => setEdit(x)}><Pencil size={13} /></button><button className="btn sm ghost" aria-label={`Delete ${x.question}`} onClick={() => setGoing(x.id)}><Trash2 size={13} /></button></span>}</td>

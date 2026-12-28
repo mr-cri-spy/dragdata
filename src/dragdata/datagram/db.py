@@ -578,6 +578,17 @@ checked_questions = sa.Table(
     sa.Column("updated_by", sa.String(320)),
     _ts("created_at"), _ts("updated_at"))
 
+question_rounds = sa.Table(  # when they are asked again on their own, see ``question_rounds``
+    "question_rounds", metadata, _id(),
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, unique=True),
+    sa.Column("every", sa.String(20)),  # hour, day, week or arrival. NULL is never
+    sa.Column("next_at", sa.DateTime(timezone=True), index=True),
+    sa.Column("lease_until", sa.DateTime(timezone=True)),  # while a round runs
+    sa.Column("last_at", sa.DateTime(timezone=True)),
+    sa.Column("found", sa.JSON, nullable=False),  # for each question: right or wrong, for which wording, when, and whether owners were told
+    sa.Column("updated_by", sa.String(320)),
+    _ts("updated_at"))
+
 member_limits = sa.Table(
     "member_limits", metadata,
     sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),

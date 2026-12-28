@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ListChecks, MessageSquareText, Search as SearchIcon } from "lucide-react";
 import { post, type EdgeView, type NodeView } from "../api";
-import { CheckedQuestions, KeepQuestion, type Kept } from "../components/checked";
+import { CheckedQuestions, KeepQuestion, type KeptList } from "../components/checked";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, ErrorBox, SourceChip, TypeChip, useApi } from "../components/ui";
 import { num, show } from "../format";
@@ -39,7 +39,7 @@ function Ask({ ws }: { ws: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const owner = w?.role === "owner";
-  const kept = useApi<{ items: Kept[] }>(owner ? `/workspaces/${ws}/checked-questions` : null);
+  const kept = useApi<KeptList>(owner ? `/workspaces/${ws}/checked-questions` : null);
   const [keep, setKeep] = useState<"answer" | "empty" | null>(null);
   const ask = async (e: React.FormEvent) => {
     e.preventDefault();

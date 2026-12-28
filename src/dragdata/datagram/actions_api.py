@@ -34,6 +34,7 @@ from . import measures as M
 from . import note_emails as NE
 from . import notices as NT
 from . import proposals as P
+from . import question_rounds as QR
 from . import source_reading as R
 from . import source_checks as K
 from . import sources as S
@@ -544,7 +545,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def checked_questions(ws: str, user: dict = Depends(current_user)) -> dict:
         with rt.engine.connect() as conn:
             require_role(conn, ws, user, "owner")
-            return {"items": jsonable(CQ.listed(conn, ws))}
+            return jsonable(QR.overview(conn, ws))
 
     @router.post("/workspaces/{ws}/checked-questions")
     def new_checked_question(ws: str, body: CQ.Check, user: dict = Depends(current_user)) -> dict:
@@ -568,6 +569,14 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             CQ.delete(conn, ws, cid)
             audit(conn, ws, user, "checked_question.deleted", cid, {})
+        return {"ok": True}
+
+    @router.put("/workspaces/{ws}/question-schedule")
+    def schedule_questions(ws: str, body: QR.Schedule, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            QR.schedule(conn, ws, body.every, user)
+            audit(conn, ws, user, "checked_question.scheduled", ws, {"every": body.every})
         return {"ok": True}
 
     @router.post("/workspaces/{ws}/checked-questions/{cid}/ask")

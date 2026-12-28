@@ -26,6 +26,7 @@ from sqlalchemy.engine import Engine
 from . import attached
 from . import automations as AU
 from . import db as T
+from . import question_rounds as QR
 from .cashflow_feed import check_day
 from .config import Settings
 from .note_emails import mail_one
@@ -160,8 +161,9 @@ class Worker:
                 ws = conn.execute(sa.select(T.jobs.c.workspace_id).where(T.jobs.c.id == job_id)).scalar()
                 if ws:
                     AU.wake(conn, ws)
+                    QR.wake(conn, ws)
         except Exception:
-            log.error("could not wake the rules: %s", traceback.format_exc(limit=5))
+            log.error("could not wake the rules and checked questions: %s", traceback.format_exc(limit=5))
 
     def _dates(self) -> None:
         """Rows with a start or end date change what is true without a new file, so look now and then."""
@@ -186,7 +188,7 @@ class Worker:
             return None
 
     def _beside(self, what: str, step: Callable[[], str | None], wait: float = 5) -> None:
-        """Repeat a step that talks to other systems on its own thread, so a slow one never holds up ingestion."""
+        """Repeat a step that can take long on its own thread, so a slow one never holds up ingestion."""
         def loop() -> None:
             while not self._stop.is_set():
                 try:
@@ -206,6 +208,7 @@ class Worker:
         if settings is not None:
             self._beside("webhooks", lambda: deliver_one(self.engine, settings))
             self._beside("sources", lambda: pull_one(self.engine, self.store, settings))
+            self._beside("questions", lambda: QR.ask_one_round(self.engine, settings), 15)
             self._beside("left-over files", lambda: attached.clear_away(self.engine, self.store), 3600)
             self._beside("deleted workspaces", self._erase, 3600)
             if settings.emails:
