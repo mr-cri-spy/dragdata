@@ -42,30 +42,31 @@ MAX_POINTS = 31
 MAX_PARTS = 10  # other metrics that one is worked out from, however deep
 DOES = {"plus": "add", "minus": "take away", "over": "divide by"}
 PART = ("value", "objects_used", "left_out", "warning")  # what is shown of each part
-ONLY_TODAY = "a saved query answers only for today"
+ONLY_TODAY = "a saved query or a function answers only for today"
 MAX_READS = 300_000  # objects read for one trend, about two seconds; a bigger type gets fewer points
 
 
 class Condition(_Strict):
-    """``property <op> value``, a comparison on how many links of one type the object has, or whether a saved query lists it."""
+    """``property <op> value``, a comparison on how many links of one type the object has, or whether a saved query or a function lists it."""
     property: PropName | None = None
     link_type_id: str | None = Field(default=None, max_length=40)
     query: str | None = Field(default=None, min_length=1, max_length=40)  # the id of a saved query that lists objects by their ``_id``
-    inputs: dict[str, Scalar] = Field(default_factory=dict, max_length=10)  # values for it, instead of its own first ones
+    function: str | None = Field(default=None, min_length=1, max_length=80)  # a function in code that gives a list of records
+    inputs: dict[str, Scalar] = Field(default_factory=dict, max_length=10)  # values for either, for a query instead of its own first ones
     op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty"]
     value: Scalar | list[Scalar] | None = None
     days_from_today: int | None = Field(default=None, ge=-36500, le=36500)
 
     @model_validator(mode="after")
     def _shape(self) -> Condition:
-        if [self.property, self.link_type_id, self.query].count(None) != 2:
-            raise ValueError("a condition reads exactly one property, one link type or one saved query")
-        if self.query:
+        if [self.property, self.link_type_id, self.query, self.function].count(None) != 3:
+            raise ValueError("a condition reads exactly one property, one link type, one saved query or one function")
+        if self.by_list():
             if self.op not in ("in", "not_in") or self.value is not None or self.days_from_today is not None:
-                raise ValueError("a saved query takes in or not_in, without a value")
+                raise ValueError("a saved query or a function takes in or not_in, without a value")
             return self
         if self.inputs:
-            raise ValueError("only a saved query has inputs")
+            raise ValueError("only a saved query or a function has inputs")
         if self.op in ("is_set", "is_empty"):
             if self.value is not None or self.days_from_today is not None:
                 raise ValueError(f"{self.op} takes no value")
@@ -79,7 +80,11 @@ class Condition(_Strict):
     @model_serializer(mode="wrap")
     def _said(self, plain: Any) -> dict:
         """Without what is not used, so that an older version can still read a saved one."""
-        return {k: v for k, v in plain(self).items() if v or k not in ("query", "inputs")}
+        return {k: v for k, v in plain(self).items() if v or k not in ("query", "function", "inputs")}
+
+    def by_list(self) -> bool:
+        """Whether something else lists the objects that it is true for, as they are today."""
+        return bool(self.query or self.function)
 
 
 class MeasureDefinition(_Strict):
@@ -154,6 +159,10 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
         if c.query:
             from . import by_query  # it builds on this module
             by_query.check(conn, ws, c)
+        if c.function:
+            from . import asking  # it builds on this module
+            every = G._type_map(conn, ws)
+            asking.check_list(conn, ws, c.function, c.inputs, [every[tid]["name"] for tid in t.type_ids])
     return t
 
 
@@ -263,15 +272,15 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     among = of.ids(conn, ws, past) if of else None
     found = L.load(conn, ws, made, formulas, today, [only] if only else among, past) if made and formulas else None
     tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
-             for c in d.conditions if not c.query]
+             for c in d.conditions if not c.by_list()]
     degree = past[0].degree(end_of(today)) if past else {
         (lt, way): Counter({oid: n for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
             T.links.c.workspace_id == ws, T.links.c.link_type_id == lt, T.links.c.status == "active",
             *([end == only] if only else [])).group_by(end))})
         for lt in link_types(t, d) for way, end in (("out", T.links.c.source_id), ("in", T.links.c.target_id))}
-    if past and any(c.query for c in d.conditions):
+    if past and any(c.by_list() for c in d.conditions):
         raise ActionError(f"Nothing is known before today: {ONLY_TODAY}", 404)
-    lists = [(_listed(conn, ws, c), c.op == "in") for c in d.conditions if c.query]
+    lists = [(_listed(conn, ws, c), c.op == "in") for c in d.conditions if c.by_list()]
     rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(T.objects).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else []),
@@ -293,7 +302,10 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
 
 
 def _listed(conn: Connection, ws: str, c: Condition) -> set[str]:
-    """The ids that the saved query of a condition gives."""
+    """The ids that the saved query or the function of a condition gives."""
+    if c.function:
+        from . import asking  # it builds on this module
+        return asking.ids(conn, ws, c.function, c.inputs)
     from . import by_query  # it builds on this module
     return by_query.ids(conn, ws, c)
 
@@ -418,8 +430,8 @@ def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample:
     def work(f: _Formula, sample: int) -> dict:
         if seen.limited and any(c.link_type_id for c in f.d.conditions):  # they can lead to objects outside ``seen``
             raise ActionError("It counts links")
-        if seen.limited and any(c.query for c in f.d.conditions):
-            raise ActionError("It uses a saved query")
+        if seen.limited and any(c.by_list() for c in f.d.conditions):
+            raise ActionError("It uses a saved query or a function")
         return _put_together(_tally(conn, ws, f.d, sample, view=view, seen=seen, of=f.of), [(role, p.d, work(p, 0)) for role, p in f.parts])
     out = work(_formula(conn, ws, d, view, only=only, of=of), sample)
     if every_group and "groups" in out:
@@ -507,7 +519,7 @@ class _History:
             self.first_day = self.renamed[1].date()
         else:
             self.renamed = None
-        self.today_only = any(c.query for c in d.conditions)
+        self.today_only = any(c.by_list() for c in d.conditions)
         if self.today_only:
             self.first_day, self.renamed = T.now().date(), None
         self.parts = [(role, _History(conn, ws, p.d, view, p)) for role, p in formula.parts]
@@ -603,11 +615,14 @@ def _shown(v: int | float | str | None, percent: bool = False, unit: str = "%") 
 
 # --------------------------------------------------------------------------- definitions
 def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View) -> str:
+    if any(c.function for c in d.conditions):
+        CF.hold_all(conn, ws)  # nobody changes or deletes one until this is saved
     t = _check_references(conn, ws, d, view)
     _formula(conn, ws, d, view)
-    if asked := [c for c in d.conditions if c.query]:
-        from .saved_sql import _lock  # it builds on this module
-        _lock(conn, ws)  # none of them is deleted meanwhile
+    if asked := [c for c in d.conditions if c.by_list()]:
+        if any(c.query for c in asked):
+            from .saved_sql import _lock  # it builds on this module
+            _lock(conn, ws)  # none of them is deleted meanwhile
         for c in asked:
             _listed(conn, ws, c)  # says now what would otherwise only show on the page
     if d.over and (users := used_by(conn, ws, d.name)):
@@ -678,9 +693,9 @@ def list_measures(conn: Connection, ws: str, view: View, name: str | None = None
 
 
 def counts_links(d: MeasureDefinition, saved: dict[str, MeasureDefinition], reaching: Container[tuple[str, str]]) -> bool:
-    """Whether it reads links, itself, with a saved query or through a formula in ``reaching``."""
+    """Whether it reads links, itself, with a saved query, a function or through a formula in ``reaching``."""
     every = (d, *parts_of(d, saved))
-    return any(c.link_type_id or c.query for x in every for c in x.conditions) or any((x.object_type_id, p) in reaching for x in every for p in x.properties())
+    return any(c.link_type_id or c.by_list() for x in every for c in x.conditions) or any((x.object_type_id, p) in reaching for x in every for p in x.properties())
 
 
 def may_give(conn: Connection, ws: str, names: list[str]) -> list[str]:
@@ -692,7 +707,7 @@ def may_give(conn: Connection, ws: str, names: list[str]) -> list[str]:
         if n not in rows:
             raise ValueError(f"There is no metric or rule named {n!r}")
         if counts_links(saved[n], saved, reaching):
-            raise ValueError(f"{rows[n].title} counts links or uses a saved query, and those can lead to objects they do not see")
+            raise ValueError(f"{rows[n].title} counts links or uses a saved query or a function, and those can lead to objects they do not see")
     return [rows[n].id for n in dict.fromkeys(names)]
 
 

@@ -1,15 +1,18 @@
 /** Functions that an owner writes in code, with the examples that each version has to get right. */
-import { useEffect, useState } from "react";
-import { Check, Pencil, Plus, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { Check, MessageCircleQuestion, Pencil, Plus, Trash2, X } from "lucide-react";
 import { del, post, put } from "../api";
-import { stamp } from "../format";
-import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
+import { num, show, stamp } from "../format";
+import { PickObject } from "./actions";
+import type { Kind } from "./savedsql";
+import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 
 type Value = string | number | boolean | null;
-interface Input { name: string; kind: string; blank: boolean }
+interface Input { name: string; kind: string; blank: boolean; object_type_id?: string | null }
 type Given = Value | Value[];
 interface Example { given: Given[]; gives: Given; today?: string | null }
-interface CodeFunction {
+export interface CodeFunction {
   on_records?: boolean;
   name: string; version: number; code: string; examples: Example[]; by: string | null; at: string; used_by: string[]; use: string; about: string;
   inputs: Input[]; gives: string | null; problem: string | null; earlier: { version: number; code: string; by: string | null; at: string }[];
@@ -33,7 +36,7 @@ const CHANGES = `def settle(customer: Customer, received: number) -> changes:
             received -= part
 `;
 const said = (v: Value | undefined) => (v === null || v === undefined ? "" : v === true ? "yes" : v === false ? "no" : String(v));
-const isList = (i: Input) => i.kind.startsWith("list of ");
+export const isList = (i: Input) => i.kind.startsWith("list of ");
 const fits = (e: Example, inputs: Input[], gives = ""): Example => ({ ...e, gives: !gives ? e.gives : gives.startsWith("list of ") ? (Array.isArray(e.gives) || e.gives === null ? e.gives : [e.gives]) : Array.isArray(e.gives) ? e.gives[0] ?? null : e.gives, given: inputs.map((input, i) => {
   const v = e.given[i] ?? null;
   return isList(input) ? (Array.isArray(v) ? v : v === null ? [] : [v]) : Array.isArray(v) ? v[0] ?? null : v;
@@ -50,6 +53,81 @@ function ListInput({ label, value, onChange }: { label: string; value: Value[]; 
   const [text, setText] = useState(listed(value));
   const shown = JSON.stringify(unlisted(text)) === JSON.stringify(value.map((v) => said(v) || null)) ? text : listed(value);
   return <input className="input" aria-label={label} value={shown} placeholder="1; 2; 3" onChange={(e) => { setText(e.target.value); onChange(unlisted(e.target.value)); }} />;
+}
+
+interface Seen { id: string; title: string; type: string }
+export interface Answer { gives: string; today: string | null; value: Given; records: Seen[] | null; looked_at: { count: number; records: Seen[] } }
+
+/** What a function gives, in words: "list of Invoice record" is a list of Invoice records. */
+const givesText = (gives: string) => (gives.startsWith("list of ") ? `${gives.slice(0, 8)}${gives.endsWith(" record") ? `${gives.slice(8)}s` : gives.slice(8)}` : gives);
+/** Those that anyone can ask. One that says what to change belongs to an action. */
+export const canAsk = (f: CodeFunction) => !f.problem && !!f.gives && f.gives !== "changes";
+
+const KIND: Record<string, Kind> = { text: "text", number: "number", date: "date", "yes or no": "yesno" };
+/** One value that is filled in by hand: not a record, and not a list. */
+export const isPlain = (i: Input) => i.kind in KIND;
+export const plainInputs = (f?: CodeFunction) => (f?.inputs ?? []).filter(isPlain).map((i) => ({ name: i.name, type: KIND[i.kind], default: null, blank: i.blank }));
+
+const Records = ({ ws, items }: { ws: string; items: Seen[] }) => <table className="data"><tbody>{items.map((r) => (
+  <tr key={r.id}><td><Link to={`/w/${ws}/objects/${r.id}`} target="_blank">{r.title}</Link></td><td><TypeChip name={r.type} /></td></tr>))}</tbody></table>;
+
+/** An answer, what it was worked out from, and the day it is about. ``total``: how many records there are, when only the first are here. */
+export function Answered({ ws, answer, total = answer.records?.length ?? 0 }: { ws: string; answer: Answer; total?: number }) {
+  const plain = answer.records === null ? (Array.isArray(answer.value) ? listed(answer.value) || "An empty list" : answer.value === null ? "" : show(answer.value)) : "";
+  return (
+    <>
+      {answer.records ? (answer.records.length === 0 ? <p><b>No records.</b></p> : <><p><b>{num(total)} {total === 1 ? "record" : "records"}</b></p><div style={{ maxHeight: 260, overflow: "auto" }}><Records ws={ws} items={answer.records} /></div>
+        {total > answer.records.length && <p className="xs muted">The first {answer.records.length} are shown.</p>}</>)
+        : <p style={{ fontSize: 20, fontWeight: 600, margin: 0 }}>{plain || "Nothing: a value that it needs is blank"}</p>}
+      {answer.today && <p className="xs muted">As of {show(answer.today)}. It can be different on another day.</p>}
+      {answer.looked_at.count > 0 && <details className="more"><summary>Looked at {num(answer.looked_at.count)} {answer.looked_at.count === 1 ? "record" : "records"}</summary>
+        <div style={{ maxHeight: 260, overflow: "auto" }}><Records ws={ws} items={answer.looked_at.records} /></div>
+        {answer.looked_at.count > answer.looked_at.records.length && <p className="xs muted">The first {answer.looked_at.records.length} are shown.</p>}</details>}
+    </>
+  );
+}
+
+/** Ask a function a question. ``about`` is the record that the page shows, which fills in the first input that takes one. */
+export function AskFunction({ ws, functions, about, onClose }: { ws: string; functions: CodeFunction[]; about?: { id: string; title: string; type_id: string }; onClose: () => void }) {
+  const [name, setName] = useState(functions[0].name);
+  const f = functions.find((x) => x.name === name) ?? functions[0];
+  const first = f.inputs.find((i) => about && i.object_type_id === about.type_id)?.name;
+  const [given, setGiven] = useState<Record<string, Given>>({});
+  const [picked, setPicked] = useState<Record<string, { id: string; title: string } | null>>({});
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const { run, busy } = useAction();
+  const chosen = (i: Input) => (i.name in picked ? picked[i.name] : i.name === first ? about ?? null : null);
+  const isRecord = (i: Input) => i.kind.endsWith(" record");
+  const set = (key: string, v: Given) => { setGiven({ ...given, [key]: v }); setAnswer(null); };
+  const missing = f.inputs.some((i) => !i.blank && !isList(i) && (isRecord(i) ? !chosen(i) : !said((given[i.name] ?? null) as Value)));
+  // An answer that comes after the question was changed is not an answer to it.
+  const question = JSON.stringify([f.name, given, picked]), now = useRef(question);
+  now.current = question;
+  const ask = () => run(() => post<Answer>(`/workspaces/${ws}/functions/${f.name}/ask`, {
+    inputs: Object.fromEntries(f.inputs.map((i) => [i.name, isRecord(i) ? chosen(i)?.id ?? null : given[i.name] ?? (isList(i) ? [] : null)])) })).then((r) => { if (r && now.current === question) setAnswer(r); });
+  return (
+    <Modal title={functions.length > 1 ? "Ask a function" : `Ask ${f.name}`} onClose={onClose} footer={<>
+      <button className="btn" onClick={onClose}>Close</button>
+      <button className="btn primary" disabled={busy || missing} onClick={ask}>Ask</button>
+    </>}>
+      {functions.length > 1 && <Field label="Function"><select className="input" value={f.name} onChange={(e) => { setName(e.target.value); setGiven({}); setPicked({}); setAnswer(null); }}>
+        {functions.map((x) => <option key={x.name} value={x.name}>{x.use}</option>)}</select></Field>}
+      {f.about && <p className="small muted" style={{ margin: 0 }}>{f.about}</p>}
+      {f.inputs.map((i) => { const label = `${i.name}${i.blank && !isList(i) ? " (optional)" : ""}`, one = chosen(i); return isRecord(i) ? (
+        <div key={i.name} className="field"><span>{label}</span>
+          {one ? <div className="row"><b>{one.title}</b><button type="button" className="btn sm" onClick={() => { setPicked({ ...picked, [i.name]: null }); setAnswer(null); }}>Choose another</button></div>
+            : <PickObject ws={ws} typeId={i.object_type_id ?? undefined} exclude="" label={`Find ${i.name}`} onPick={(n) => { setPicked({ ...picked, [i.name]: { id: n.id, title: n.title } }); setAnswer(null); }} />}
+        </div>
+      ) : <Field key={i.name} label={isList(i) ? `${label}, with ; between the values` : label}>
+        {isList(i) ? <ListInput key={f.name} label={label} value={(given[i.name] ?? []) as Value[]} onChange={(v) => set(i.name, v)} />
+          : i.kind === "yes or no" ? <select className="input" value={said((given[i.name] ?? null) as Value)} onChange={(e) => set(i.name, e.target.value || null)}><option value="" /><option value="yes">Yes</option><option value="no">No</option></select>
+            : <input className="input" type={i.kind === "date" ? "date" : "text"} inputMode={i.kind === "number" ? "decimal" : undefined} value={said((given[i.name] ?? null) as Value)} onChange={(e) => set(i.name, e.target.value || null)} />}
+      </Field>; })}
+      <div aria-live="polite" data-testid="answer">{answer && <div className="stack tight">
+        <Answered ws={ws} answer={answer} />
+      </div>}</div>
+    </Modal>
+  );
 }
 
 function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | null; onClose: () => void; onSaved: () => void }) {
@@ -89,7 +167,7 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
       <Field label="Code"><textarea className="input mono" rows={12} maxLength={4000} spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} /></Field>
       {old && old.used_by.length > 0 && <p className="xs muted">Used by {old.used_by.join(", ")}. What goes in and what comes out have to stay of the same kind.</p>}
       <div className="small" role="status" data-testid="code-result">{fresh?.error ? <p style={{ color: "var(--bad)" }}>{fresh.error}.</p>
-        : fresh?.d ? <p>{fresh.d.use} {fresh.d.gives === "changes" ? "says what has to change. An action calls it, and shows everything it would change before it is run." : onRecords ? `gives a ${fresh.d.gives}. It reads records, so only an action can use it, as a value that is looked up.` : `gives a ${fresh.d.gives}.`} {onRecords ? "" : examples.length === 0 ? "Add an example to save it." : right ? "Every example comes out as it says." : "Not every example comes out as it says."}</p> : <p className="muted">Trying…</p>}</div>
+        : fresh?.d ? <p>{fresh.d.use} {fresh.d.gives === "changes" ? "says what has to change. An action calls it, and shows everything it would change before it is run." : onRecords ? `gives a ${givesText(fresh.d.gives)}. It reads records, so people and agents ask it${/ record$|^list/.test(fresh.d.gives) ? "" : ", and an action can look up its value"}. A formula cannot call it.` : `gives a ${givesText(fresh.d.gives)}.`} {onRecords ? "" : examples.length === 0 ? "Add an example to save it." : right ? "Every example comes out as it says." : "Not every example comes out as it says."}</p> : <p className="muted">Trying…</p>}</div>
       {!old && code === START && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setCode(CHANGES)}>Start from one that changes records</button>}
       {!onRecords && <div className="table-wrap"><table className="data" data-testid="code-examples">
         <thead><tr>{inputs.map((i) => <th key={i.name}>{i.name}<div className="xs muted">{i.kind}{i.blank ? (isList(i) ? " or blanks" : " or blank") : ""}</div></th>)}{dated && <th>On the day</th>}<th>Has to give</th><th>Gives</th><th aria-label="Remove" /></tr></thead>
@@ -123,7 +201,7 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
           <p>It can also give a list: <span className="mono">-&gt; list[number | None]</span>. An action can then write one value on each linked record, such as a payment spread over the oldest invoices. A blank leaves that record as it is.</p>
           <p>With <span className="mono">-&gt; changes</span> it decides everything that an action changes. An input can then be a record, as in <span className="mono">customer: Customer</span> or <span className="mono">order: "Sales order"</span>. Read a property as <span className="mono">customer.city</span> or <span className="mono">customer["Credit limit"]</span>, follow a link with <span className="mono">customer.linked(Invoice)</span>, and search with <span className="mono">find(Invoice, state="open")</span>.</p>
           <p className="mono xs">change(invoice, paid=100) create(Booking, amount=100) link(booking, invoice) unlink(booking, invoice) delete(booking)</p>
-          <p>One that gives a number, text or date can read, follow and search records too. An action uses what it gives as a value that is looked up.</p>
+          <p>One that gives a value can read, follow and search records too, and it can give records: <span className="mono">-&gt; list[Invoice]</span>. Members ask it on this page or on a record, and an action can look up a single value with it.</p>
           <p>Nothing changes while it runs. The list of changes is shown first, and all of them are made together, or none is.</p>
         </div>
       </details>
@@ -140,12 +218,13 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
 export function CodeFunctionsPanel({ ws, isOwner, onChanged }: { ws: string; isOwner: boolean; onChanged: () => void }) {
   const state = useApi<{ items: CodeFunction[] }>(`/workspaces/${ws}/functions`, [ws]);
   const [editing, setEditing] = useState<CodeFunction | "new" | null>(null);
+  const [asking, setAsking] = useState<CodeFunction | null>(null);
   const { run, busy } = useAction();
   const changed = () => { state.reload(); onChanged(); };
   return (
     <div className="stack">
       <div className="row between wrap">
-        <p className="small muted" style={{ margin: 0, maxWidth: 640 }}>A function in code works out what a formula cannot say, such as a fee with several rates. A formula then calls it by its name, on an object type, in a metric or inside an action. Owners write them.</p>
+        <p className="small muted" style={{ margin: 0, maxWidth: 640 }}>A function in code works out what a formula cannot say, such as a fee with several rates. A formula then calls it by its name, on an object type, in a metric or inside an action. One can also read records and answer a question about them. Owners write them.</p>
         {isOwner && <button className="btn primary" onClick={() => setEditing("new")}><Plus size={14} /> New function</button>}
       </div>
       <div className="panel"><Async state={state}>{(d) => d.items.length === 0 ? <Empty title="No functions yet" /> : (
@@ -155,15 +234,18 @@ export function CodeFunctionsPanel({ ws, isOwner, onChanged }: { ws: string; isO
             <tr key={f.name}>
               <td><span className="mono">{f.use}</span>{f.about && <div className="small muted">{f.about}</div>}{f.problem && <div className="xs" style={{ color: "var(--warn)" }}>{f.problem}.</div>}
                 {!isOwner && <details className="more"><summary>Code</summary><pre className="xs">{f.code}</pre></details>}</td>
-              <td>{f.gives ?? <Badge tone="warn">needs attention</Badge>}</td>
+              <td>{f.gives ? givesText(f.gives) : <Badge tone="warn">needs attention</Badge>}</td>
               <td className="small">{f.used_by.join(", ") || "nothing yet"}</td>
               <td className="small nowrap">{f.version}, {stamp(f.at)}<div className="xs muted">{f.by}</div></td>
-              <td>{isOwner && <span className="row">
+              <td><span className="row">
+                {canAsk(f) && <button className="btn sm" aria-label={`Ask function ${f.name}`} onClick={() => setAsking(f)}><MessageCircleQuestion size={12} /> Ask</button>}
+                {isOwner && <>
                 <button className="btn sm ghost icon" aria-label={`Edit function ${f.name}`} onClick={() => setEditing(f)}><Pencil size={12} /></button>
-                <button className="btn sm ghost icon" aria-label={`Delete function ${f.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/functions/${f.name}?version=${f.version}`), "Function deleted").then((r) => { if (r) changed(); })}><Trash2 size={12} /></button>
-              </span>}</td>
+                <button className="btn sm ghost icon" aria-label={`Delete function ${f.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/functions/${f.name}?version=${f.version}`), "Function deleted").then((r) => { if (r) changed(); })}><Trash2 size={12} /></button></>}
+              </span></td>
             </tr>))}</tbody>
         </table></div>)}</Async></div>
+      {asking && <AskFunction ws={ws} functions={[asking]} onClose={() => setAsking(null)} />}
       {editing && <Edit ws={ws} old={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={changed} />}
     </div>
   );

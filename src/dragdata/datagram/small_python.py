@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from functools import lru_cache
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeGuard
 
 from .actions import ActionError
 
@@ -30,6 +30,7 @@ MAX_NAME = 80
 FAR = 5  # functions that call each other, one inside the other
 STEPS = 20_000  # for one call
 STEPS_ON_RECORDS = 200_000  # the same for a function that works on records, which runs once and not for each object
+RECORD = " record"  # how the kind of an input or an answer ends that is a record of a type
 CHANGES = "changes"  # what a function gives that says what has to change
 STEPS_TOGETHER = 20_000_000  # for everything that is worked out in one go
 BIGGEST = Decimal(10) ** 25
@@ -104,7 +105,7 @@ class Function:
     gives_gaps: bool = False  # it gives a list in which a value can be blank
     calls: tuple[tuple[str, int, int], ...] = ()  # the other functions in code that it calls, with how many values and on which line
     dated: bool = False  # whether it asks for today itself
-    on_records: bool = False  # it reads or changes records, so only an action can call it
+    on_records: bool = False  # it reads or changes records, so no formula can call it
     names: tuple[tuple[str, tuple[str, ...], int], ...] = ()  # each type it names, the properties it uses with it, and the line. Without a type where only a run shows which
 
     @property
@@ -155,12 +156,12 @@ class Function:
             return CHANGES
         if isinstance(out, list | tuple) and self.gives.startswith(list_of("")):
             run.spend(len(out))
-            if wrong := next((x for x in out if x is not None and list_of(_kind(x)) != self.gives), None):
+            if (wrong := next((x for x in out if x is not None and not _is(list_of(_kind(x)), self.gives)), None)) is not None:
                 raise CodeError(f"It gave a list with {_a(wrong)} in it, and it is said to give a {self.gives}")
             if None in out and not self.gives_gaps:
                 raise CodeError("It gave a list with a blank in it. Say so with | None, as in -> list[number | None]")
             return list(out)
-        if out is not None and _kind(out) != self.gives:
+        if out is not None and not _is(_kind(out), self.gives):
             raise CodeError(f"It gave {_a(out)}, and it is said to give a {self.gives}")
         return out
 
@@ -178,7 +179,12 @@ def _kind(v: Any) -> str:
 
 def record_of(type_name: str) -> str:
     """What an input is that takes a record."""
-    return f"{type_name} record"
+    return f"{type_name}{RECORD}"
+
+
+def _is(kind: str, said: str) -> bool:
+    """Whether a value is what the function is said to give. Of a record, whoever knows the types checks which one it is."""
+    return kind == said or kind in ("record", list_of("record")) and said.endswith(RECORD) and said.startswith(list_of("")) == (kind != "record")
 
 
 def _a(v: Any) -> str:
@@ -956,7 +962,7 @@ class _Reader:
 
         def run(r: _Run) -> Any:
             if r.world is None:
-                raise CodeError("This function works on records, so only an action can run it")
+                raise CodeError("This function works on records, so it cannot be run here")
             r.spend(10)
             given = [_a_record(p(r), word) for p in ([holder] if holder else parts)]
             if holder:
@@ -984,7 +990,7 @@ class _Reader:
             return n.value
         if isinstance(n, ast.Name) and n.id not in self.names:
             return n.id
-        raise self.no(n, 'Write the name of the type or link itself, as in Invoice or "Sales invoice"')
+        raise self.no(n, _NAME_IT)
 
     def counted(self, n: ast.Call, name: str, least: int, most: int) -> None:
         if not least <= len(n.args) <= most:
@@ -1005,6 +1011,7 @@ class _Reader:
         return lambda r: _text("".join(p(r) for p in parts))
 
 
+_NAME_IT = 'Write the name of the type or link itself, as in Invoice or "Sales invoice"'
 _NOT_SET = "A record is changed with change(record, amount=5), and not by giving its property a value"
 _NOT_CALLED = f"cannot be called in a function. You can use {', '.join(FUNCTIONS)}, and the functions in code by their name"
 _SPECS = {f"{comma}.{n}f" for comma in ("", ",") for n in range(5)}
@@ -1036,7 +1043,7 @@ def _a_record(v: Any, word: str) -> Record:
 
 def _property(r: _Run, v: Record, name: str) -> Any:
     if r.world is None:
-        raise CodeError("This function works on records, so only an action can run it")
+        raise CodeError("This function works on records, so it cannot be run here")
     r.spend(2)
     out = r.world.read(v, name)
     return _number(out) if isinstance(out, Decimal) else out
@@ -1072,7 +1079,11 @@ def _said_kind(n: ast.expr | None) -> tuple[str, bool] | None:
 
 def _said_list(n: ast.expr | None) -> tuple[str, bool] | None:
     """``list[number]`` or ``list[number | None]``."""
-    return _said_kind(n.slice) if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == "list" else None
+    return _said_kind(n.slice) if _is_list(n) else None
+
+
+def _is_list(n: ast.expr | None) -> TypeGuard[ast.Subscript]:
+    return isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == "list"
 
 
 def _said_record(n: ast.expr | None) -> tuple[str, bool] | None:
@@ -1085,6 +1096,14 @@ def _said_record(n: ast.expr | None) -> tuple[str, bool] | None:
     return (n.id, blank) if isinstance(n, ast.Name) and n.id[:1].isupper() else None
 
 
+def _searches(f: ast.FunctionDef) -> bool:
+    """Whether it looks for records. ``find(x)`` with a value of its own calls a function named find, saved before the word
+    meant a search."""
+    own = {a.arg for a in f.args.args} | {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "find" and (
+        not n.args or (isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)) or (isinstance(n.args[0], ast.Name) and n.args[0].id not in own)) for n in ast.walk(f))
+
+
 def read(text: str, others: Mapping[str, Function] | None = None) -> Function:
     """The function that ``text`` holds, or a ``CodeError`` that says what is wrong and where. It can call ``others``."""
     f, others = parsed(text), others or {}
@@ -1092,9 +1111,9 @@ def read(text: str, others: Mapping[str, Function] | None = None) -> Function:
         if name == f.name:
             raise CodeError("A function cannot call itself", line)
         if (o := others.get(name)) is None:
-            raise CodeError(f"{name} {_NOT_CALLED}", line)
+            raise CodeError(_NAME_IT if name == "find" else f"{name} {_NOT_CALLED}", line)
         if o.on_records:
-            raise CodeError(f"{name} works on records, so only an action can call it", line)
+            raise CodeError(f"{name} works on records, so no other function can call it", line)
         if count != len(o.inputs):
             raise CodeError(f"{o.use} takes {len(o.inputs)} value{'' if len(o.inputs) == 1 else 's'}, not {count}", line)
         if f.name in behind(o, others):
@@ -1133,8 +1152,9 @@ def parsed(text: str) -> Function:
         raise CodeError("Write one function, and nothing before or after it, as in: def fee(amount: number) -> number:")
     f = nodes[0]
     changes = isinstance(f.returns, ast.Name) and f.returns.id == CHANGES
-    reader = _Reader(text, changes or any(_said_record(a.annotation) for a in f.args.args)
-                     or any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "find" for n in ast.walk(f)), changes)
+    record = _said_record(f.returns.slice if _is_list(f.returns) else f.returns)
+    reader = _Reader(text, changes or record is not None or any(_said_record(a.annotation) for a in f.args.args)
+                     or _searches(f), changes)
     if f.decorator_list or f.args.vararg or f.args.kwarg or f.args.kwonlyargs or f.args.posonlyargs or f.args.defaults or getattr(f, "type_params", None):
         raise CodeError("A function here has plain inputs: no star, no value to start with and nothing above it", f.lineno)
     if f.name.startswith("_") or f.name in KNOWN or (reader.on_records and f.name in ON_RECORDS) or f.name != f.name.lower() or not f.name.isascii():
@@ -1146,9 +1166,9 @@ def parsed(text: str) -> Function:
     inputs, gaps = [], set()
     for a in f.args.args:
         many = _said_list(a.annotation)
-        if record := _said_record(a.annotation):
-            inputs.append((reader.new_name(a, a.arg), record_of(record[0]), record[1]))
-            reader.types.append((record[0], (), a.lineno))
+        if one := _said_record(a.annotation):
+            inputs.append((reader.new_name(a, a.arg), record_of(one[0]), one[1]))
+            reader.types.append((one[0], (), a.lineno))
             continue
         if (kind := many or _said_kind(a.annotation)) is None:
             raise CodeError(f"Say what {a.arg} is: number, text, date or yesno, as in {a.arg}: number, or {a.arg}: list[number]. "
@@ -1156,9 +1176,11 @@ def parsed(text: str) -> Function:
         inputs.append((reader.new_name(a, a.arg), list_of(kind[0]) if many else kind[0], not many and kind[1]))
         if many and kind[1]:
             gaps.add(a.arg)
-    gives_many = _said_list(f.returns)
-    if (gives := (CHANGES, False) if changes else gives_many or _said_kind(f.returns)) is None:
-        raise CodeError("Say what it gives: -> number, -> text, -> date, -> yesno, a list such as -> list[number], or -> changes", f.lineno)
+    gives_many = (record_of(record[0]), record[1]) if record and _is_list(f.returns) else _said_list(f.returns)
+    if (gives := (CHANGES, False) if changes else gives_many or (record_of(record[0]), record[1]) if record else gives_many or _said_kind(f.returns)) is None:
+        raise CodeError("Say what it gives: -> number, -> text, -> date, -> yesno, a list such as -> list[number], records such as -> list[Invoice], or -> changes", f.lineno)
+    if record:
+        reader.types.append((record[0], (), f.lineno))
     if changes and not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in CHANGING for n in ast.walk(f)):
         raise CodeError("It never changes anything. Use change, create, link, unlink or delete", f.lineno)
     if not changes and not any(isinstance(n, ast.Return) and n.value for n in ast.walk(f)):

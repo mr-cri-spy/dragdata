@@ -138,6 +138,10 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
                 for r in reads(about, [(p, "reads it with a saved query" if p else "reads these objects with a saved query")])] + [
             {"property": None, "how": f"joins over {links[about]['name']} with a saved query"} for about, _ in asked if about in links]
 
+    def _by_code(functions: set[str]) -> list[dict]:
+        return [{"property": p, "how": "a function in code works with it" if p else "a function in code reads these objects"}
+                for p in BF.about(conn, ws, functions, type_id)]
+
     def of(d: M.MeasureDefinition) -> list[dict]:
         pairs: list[tuple[str | None, str]] = []
         if d.property:
@@ -150,6 +154,8 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs += [(c.property, "a condition") for c in d.conditions if c.property]
         got = reads(d.object_type_id, pairs or [(None, "counts these objects")])
         got += _asked({c.query for c in d.conditions if c.query})
+        if type_id in types:
+            got += _by_code({c.function for c in d.conditions if c.function})
         if d.object_type_id not in names and _counts(shapes, d) & links.keys():
             got += [{"property": None, "how": "a condition on links"}]
         return got
@@ -164,6 +170,8 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
 
     for board in DB.uses(conn, ws):
         got = [r for about, p in board["reads"] for r in reads(about, [(p, "shows it" if p else "shows these objects")])]
+        if type_id in types:
+            got += _by_code(board["functions"])
         yield {"kind": "dashboard", "name": board["id"], "title": board["name"], "reads": got}
 
     for kept in X.uses(conn, ws):
@@ -193,7 +201,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         got += _asked({k.get("query") for k in ad.get("lookups", ())})
         in_code = {k["function"] for k in ad.get("lookups", ()) if k.get("function")} | {e["function"] for e in ad["edits"] if e["op"] == "by_function"}
         if type_id in types:
-            got += [{"property": p, "how": "a function in code works with it"} for p in BF.touches(conn, ws, in_code, type_id)]
+            got += _by_code(in_code)
         inputs = {p["name"]: p.get("object_type_id") for p in ad["parameters"]}
         got += [r for k in ad.get("lookups", ()) if k.get("chosen") for r in reads(inputs[k["chosen"]], [(k["property"], "reads it from a chosen record")])]
         got += [r for about, p in conditions.reads_chosen(ad) for r in reads(about, [(p, "limits what can be chosen")])]
@@ -414,7 +422,7 @@ def _links(conn: Connection, ws: str) -> set[str]:
 
 
 def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str]:
-    """Metrics and rules that read one of these types, directly, through an interface, a link, a saved query or another metric."""
+    """Metrics and rules that read one of these types, directly, through an interface, a link, a saved query or another metric, and all that a function lists objects for."""
     interfaces = I.list_interfaces(conn, ws)
     shapes = {i["id"]: {x["object_type_id"] for x in i["implementations"]} for i in interfaces}
     links = {k for k, lt in G._link_type_map(conn, ws).items() if type_ids & {lt["source_type_id"], lt["target_type_id"]}}
@@ -429,6 +437,7 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
         asked = {q["id"] for q in SQ.uses(conn, ws) if any(
             about in links or shapes.get(about, {about}) & type_ids or reaching.get((about, p), set()) & type_ids for about, p in q["reads"])}
         direct |= {d.name for d in rows if any(c.query in asked for c in d.conditions)}
+    direct |= {d.name for d in rows if any(c.function for c in d.conditions)}  # its code does not tell every type that it follows links to
     saved = {d.name: d for d in rows}
     return [d.name for d in rows if d.name in direct or any(p.name in direct for p in M.parts_of(d, saved))]
 

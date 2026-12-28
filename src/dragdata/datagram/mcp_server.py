@@ -35,6 +35,7 @@ from sqlalchemy.engine import Engine
 from .. import __version__
 from . import db as T
 from . import actions as AX
+from . import asking as ASK
 from . import code_functions as CF
 from . import formulas as F
 from . import graphops as G
@@ -151,6 +152,14 @@ TOOLS: list[dict] = [
                                         "additionalProperties": {"type": ["string", "number", "boolean"]}},
                              "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}}),
      "annotations": _RO},
+    {"name": "datagram_function", "title": "Ask a function",
+     "description": "Ask one of the functions that the workspace's owners wrote, such as what a customer still owes. Call it without a name "
+                    "first to get them, with their inputs and what they give. The answer is a value or a list of records, and names the "
+                    "records that the function looked at. It changes nothing.",
+     "inputSchema": _schema({"name": {**_STR, "description": "The function's name. Leave it out to get the list"},
+                             "inputs": {"type": "object", "description": "A value for each input, by name. For a record, its object id. A date is YYYY-MM-DD",
+                                        "additionalProperties": {"type": ["string", "number", "boolean", "array", "null"]}}}),
+     "annotations": _RO},
     {"name": "datagram_actions", "title": "List actions",
      "description": "List the business actions this workspace has defined, with the object types each applies to, "
                     "its input schema and the checks that must pass. Prefer these over datagram_propose_change.",
@@ -200,7 +209,7 @@ class DataGramMCP:
             "datagram_path": self.path, "datagram_lineage": self.lineage, "datagram_ask": self.ask,
             "datagram_reviews": self.reviews, "datagram_export_ontology": self.export,
             "datagram_propose_change": self.propose, "datagram_measures": self.measures,
-            "datagram_sql": self.sql, "datagram_actions": self.actions, "datagram_usage": self.usage,
+            "datagram_sql": self.sql, "datagram_function": self.function, "datagram_actions": self.actions, "datagram_usage": self.usage,
             "datagram_submit_action": self.submit_action}
 
     # ------------------------------------------------------------------ tools
@@ -395,6 +404,17 @@ class DataGramMCP:
             raise ToolError(f"There is no metric or rule named {a['name']!r}")
         out: dict = {"measures": [{**m, "summary": M.say(m)} for m in items]}
         return {**out, "history": {**past, "summary": M.say_history(past)}} if past else out
+
+    def function(self, a: dict) -> dict:
+        with self.engine.connect() as conn:
+            if not a.get("name"):
+                return {"functions": [{k: v for k, v in CF._described(f).items() if k != "on_records"} | {"name": f.name} for f in ASK.offered(conn, self.ws)]}
+            try:
+                return ASK.ask(conn, self.ws, a["name"], ASK.AskBody(inputs=a.get("inputs") or {}).inputs, View.load(conn, self.ws))
+            except ValidationError as exc:
+                raise ToolError("Each input is a text, a number, yes or no, or a list of these") from exc
+            except AX.ActionError as exc:
+                raise ToolError(str(exc)) from exc
 
     def actions(self, a: dict) -> dict:
         with self.engine.connect() as conn:

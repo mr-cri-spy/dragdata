@@ -119,7 +119,32 @@ def owes(customer: Customer) -> number:
 ```
 
 An action uses it as a [value that is looked up](DATAGRAM_ACTIONS.md#values-from-a-function), to refuse the action or to
-write it. A formula, a metric and a table cannot call it. It has the limits and no examples, as above.
+write it. People and agents can [ask it](#asking-a-function) too. One that gives a list of records can say which ones a
+[metric or rule](DATAGRAM_METRICS_AND_RULES.md#objects-that-a-function-lists) is about. A formula and a table cannot call it.
+It has the limits and no examples, as above.
+
+## Asking a function
+
+Every function that gives an answer can be asked directly, without an action: with **Ask** under Ontology, Functions, or on
+the page of a record that fits one of its inputs. The answer can also be records:
+
+```python
+def late(customer: Customer, day: date | None) -> list[Invoice]:
+    """The open invoices that were due before a day, the largest first."""
+    rows = [i for i in customer.linked(Invoice) if i.due and i.due < (day or today()) and i.paid < i.amount]
+    return sorted(rows, key=lambda i: i.amount, reverse=True)
+```
+
+- **The records behind it come with it.** The answer says how many records the function looked at and lists the first 100, with a
+  link to each. That is every record that it reached, also one that did not count in the end.
+- **It reads as the person who asks.** If a property is hidden from them, the function stops and says so, instead of giving an
+  answer without it. A member who is shown [only some records](DATAGRAM_ROW_LIMITS.md) cannot ask.
+- `-> list[Invoice]` gives records of one type, and `-> Invoice | None` one or none. Only a question and a dashboard can use such an answer.
+- Asking changes nothing. A function with `-> changes` cannot be asked: its action shows what it would do.
+- Agents use the tool `datagram_function`, and read as a viewer. Other programs send
+  `POST /api/dg/workspaces/{id}/functions/late/ask` with `{"inputs": {"customer": "<object id>", "day": "2026-06-01"}}`.
+- **A dashboard can keep the question.** A [tile](DATAGRAM_DASHBOARDS.md) shows the answer of a function about the record that
+  someone chose, with the records behind it.
 
 ## A function that calls another
 
@@ -154,7 +179,7 @@ and a rule among the [checks](DATAGRAM_CHECKS.md) call a function too, as in `ba
   get them right too, or change them in the open. An example can name the day that `today()` stands for.
 - **Every version is kept**, with who saved it and when, also after it is deleted. The last 20 are shown, and the code
   of each can be put back.
-- **What uses it keeps working.** While a formula, an action, a table or another function calls a function, its inputs and what it gives have to
+- **What uses it keeps working.** While a formula, an action, a table, a dashboard or another function calls a function, its inputs and what it gives have to
   stay of the same kind, and it cannot be deleted. A new version counts at once, for everything that calls it and for
   past days too.
 - Only an owner writes, tries or deletes one. Every member can read the code.
@@ -194,8 +219,8 @@ that the formula hands it and nothing else (one that works on records asks DataG
 
 ## What it cannot do
 
-Read records outside an action: a formula hands it values, and for a metric or a dashboard there are
-[saved queries](DATAGRAM_SQL.md). Call a web service, use a library, or merge records. Foundry's functions can do these. Changes to
+Read records for a formula, which hands it values instead, or give a metric its number: it can only list the objects that the
+metric is about. Call a web service, use a library, or merge records. Foundry's functions can do these. Changes to
 a function do not go through a [draft](DATAGRAM_DRAFTS.md).
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

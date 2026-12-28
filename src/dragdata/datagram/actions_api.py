@@ -23,6 +23,7 @@ from . import explorations as KE
 from . import explore as E
 from . import file_checks as FC
 from . import forms as FO
+from . import asking as ASK
 from . import code_functions as CF
 from . import formulas as FX
 from . import interfaces as I
@@ -142,6 +143,18 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             raise HTTPException(422, str(exc)) from exc
         except sa.exc.IntegrityError as exc:
             raise HTTPException(409, "The same change was submitted twice at once. Reload and check the result") from exc
+
+    @contextmanager
+    def one_moment() -> Iterator[sa.Connection]:
+        """For several questions about the same moment, whatever others change meanwhile."""
+        how = {"isolation_level": "REPEATABLE READ"} if rt.engine.dialect.name == "postgresql" else {}
+        try:
+            with rt.engine.connect().execution_options(**how) as conn:
+                if not how:
+                    conn.exec_driver_sql("BEGIN")  # else each SELECT is a transaction of its own on SQLite
+                yield conn
+        except AX.ActionError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
 
     def reading(ws: str, user: dict, draft: str | None) -> AbstractContextManager[sa.Connection]:
         """What is there now, or as the person's draft would have it."""
@@ -350,7 +363,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             records = TypeAdapter(Annotated[dict[str, str], Field(max_length=10)]).validate_json(of)
         except ValidationError as exc:
             raise HTTPException(422, "The filters cannot be read") from exc
-        with change() as conn:
+        with one_moment() as conn:  # its tiles agree with each other, also when one works several records out
             view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
             return jsonable(DB.show(conn, ws, board, view, chosen, on, page, records))
 
@@ -469,6 +482,13 @@ def build_actions_router(rt: Runtime) -> APIRouter:
                 return CF.attempt(conn, ws, body)
             except AX.ActionError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.post("/workspaces/{ws}/functions/{name}/ask")
+    def ask_function(ws: str, name: str, body: ASK.AskBody, user: dict = Depends(current_user)) -> dict:
+        """What a function answers for these inputs, read as the person who asks. It changes nothing."""
+        with one_moment() as conn:
+            role = require_role(conn, ws, user, "viewer")
+            return ASK.ask(conn, ws, name, body.inputs, View.load(conn, ws, role, user["id"]))
 
     @router.put("/workspaces/{ws}/functions")
     def save_function(ws: str, body: CF.CodeBody, user: dict = Depends(current_user)) -> dict:

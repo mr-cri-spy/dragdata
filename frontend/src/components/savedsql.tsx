@@ -42,7 +42,7 @@ export function fromHash(hash: string, filled: Record<string, string> = {}): { q
 }
 
 /** `saved`: the inputs of a saved query, whose kinds are known. One that is left empty keeps the value that the query starts with. */
-export function InputFields({ names, inputs, saved, onChange }: { names: string[]; inputs: Inputs; saved?: SavedQuery["inputs"]; onChange: (i: Inputs) => void }) {
+export function InputFields({ names, inputs, saved, mark = ":", onChange }: { names: string[]; inputs: Inputs; saved?: (SavedQuery["inputs"][number] & { blank?: boolean })[]; mark?: string; onChange: (i: Inputs) => void }) {
   return (
     <div className="sql-inputs" role="group" aria-label="Inputs">{names.map((n) => {
       const f = inputs[n] ?? { type: "text", value: "" };
@@ -50,7 +50,7 @@ export function InputFields({ names, inputs, saved, onChange }: { names: string[
       const id = `sql-input-${n}`, first = saved?.find((i) => i.name === n)?.default ?? null;
       return (
         <div key={n}>
-          <label className="small mono" htmlFor={id}>:{n}{first !== null && <span className="muted"> (otherwise {first === true ? "yes" : first === false ? "no" : String(first)})</span>}</label>
+          <label className="small mono" htmlFor={id}>{mark}{n}{first !== null && <span className="muted"> (otherwise {first === true ? "yes" : first === false ? "no" : String(first)})</span>}{first === null && saved?.find((i) => i.name === n)?.blank && <span className="muted"> (optional)</span>}</label>
           {f.type === "yesno"
             ? <select id={id} className="input" value={f.value} onChange={(e) => set({ value: e.target.value })}><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option></select>
             : <input id={id} className="input" type={f.type === "date" ? "date" : "text"} inputMode={f.type === "number" ? "decimal" : undefined} maxLength={1000} autoComplete="off" aria-invalid={f.value !== "" && isOpen(f)} value={f.value} onChange={(e) => set({ value: e.target.value })} />}

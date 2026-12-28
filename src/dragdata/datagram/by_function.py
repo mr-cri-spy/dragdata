@@ -44,11 +44,16 @@ MAX_ASKED = 400  # questions to the database in one run
 CODE = "code:"  # what the plan is called among the values that were worked out
 
 
+class Hidden(CodeError):
+    """The function reads a property that the reader may not see."""
+
+
 class World:
     """What one run of a function sees and wants to change. Nothing is written here."""
 
-    def __init__(self, conn: Connection, ws: str):
-        self.conn, self.ws, self.view = conn, ws, View.load(conn, ws)
+    def __init__(self, conn: Connection, ws: str, view: View | None = None, whose: str = "some members"):
+        """``view`` is what the reader may see, and ``whose`` names them. Without it, what every member may."""
+        self.conn, self.ws, self.view, self.whose = conn, ws, View.load(conn, ws) if view is None else view, whose
         self.types = {i: t for i, t in G._type_map(conn, ws).items() if t["status"] != "rejected"}
         self.links = [lt for lt in G._link_type_map(conn, ws).values() if lt["status"] != "rejected"]
         self.rows: dict[str, Any] = {}  # the stored records it has met
@@ -77,7 +82,7 @@ class World:
             near = next((n for n in have if n.replace("_", "").casefold() == name.replace("_", "").casefold()), None)
             raise CodeError(f"{t['name']} has no property {name}" + (f". It has {near}" if near else ""))
         if self.view.hides(type_id, p["name"]):
-            raise CodeError(f"{p['name']} of {t['name']} is hidden from some members, so a function cannot use it")
+            raise Hidden(f"{p['name']} of {t['name']} is hidden from {self.whose}, so a function cannot use it")
         return p
 
     def property_of_any(self, name: str) -> None:
@@ -320,6 +325,14 @@ def touches(conn: Connection, ws: str, names: set[str], type_id: str) -> list[st
     used = {before.get(p, p) for n in names if n in ready for word, props, _ in ready[n].names
             if not word or word.casefold() == t["name"].casefold() for p in props}
     return sorted(used & have)
+
+
+def about(conn: Connection, ws: str, names: set[str], type_id: str) -> list[str | None]:
+    """``touches``, or None alone for a type of which they read the records and no property, as ``len(find(Booking))`` does."""
+    if used := touches(conn, ws, names, type_id):
+        return [*used]
+    ready, own = CF.ready(conn, ws), G._type_map(conn, ws)[type_id]["name"].casefold()
+    return [None] if any(word.casefold() == own for n in names if n in ready for word, _, _ in ready[n].names) else []
 
 
 def names_problem(conn: Connection, ws: str, f: P.Function) -> str | None:
