@@ -703,7 +703,7 @@ knowledge_gaps = sa.Table(
     _ts("since"), _ts("until", True),
     sa.Column("lost", sa.Boolean, nullable=False, default=False))  # what it said then was overwritten
 
-attached_files = sa.Table(  # files on a record that are kept and never read; see attached.py
+attached_files = sa.Table(  # files on a record that are kept as they are; see attached.py
     "attached_files", metadata, _id(), _ws(),
     sa.Column("object_id", sa.String(40), nullable=False, index=True),  # the record it was attached to, which can be merged since
     sa.Column("property", sa.String(120), nullable=False),
@@ -734,6 +734,22 @@ source_runs = sa.Table(
     sa.Column("columns", sa.JSON, nullable=False, default=list),
     sa.Column("file_id", sa.String(40)),
     _ts("started_at"), _ts("finished_at"))
+
+# The words in attached files (attached_text.py), and how reading each one went.
+attached_readings = sa.Table(
+    "attached_readings", metadata,
+    sa.Column("attached_id", sa.String(40), sa.ForeignKey("attached_files.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("state", sa.String(20), nullable=False),  # waiting | read | no words | failed | other
+    sa.Column("tries", sa.Integer, nullable=False),
+    _ts("started_at"))
+
+attached_passages = sa.Table(
+    "attached_passages", metadata,
+    sa.Column("attached_id", sa.String(40), sa.ForeignKey("attached_files.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("place", sa.Integer, primary_key=True),
+    _ws(),
+    sa.Column("location", sa.JSON, nullable=False),
+    sa.Column("text", sa.Text, nullable=False))
 
 # A table that another system sends rows to (intake.py), as it is now.
 pushed_tables = sa.Table(

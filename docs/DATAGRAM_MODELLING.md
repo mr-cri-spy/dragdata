@@ -83,7 +83,11 @@ A property of the kind **Attached file** holds a document or a photo, such as a 
 record, the pencil next to the property attaches a file, takes it off, and lists the earlier ones.
 
 - The file is kept as it is, in the same private storage as the files with data, and counts towards the same
-  limit. It is never read: nothing in it becomes a record, and the assistant does not answer from it.
+  limit. Nothing in it becomes a record, and the assistant and agents do not answer from it.
+- [Search](DATAGRAM_SEARCH.md) finds the words in a PDF, Word, Markdown or plain text file, within a minute or so after it is attached,
+  and leads to the record. Only the file that the record holds now is found, and only by someone who may download it. All
+  words must be in one passage, such as a paragraph. The first million characters are read. A scan or a photo has no words
+  to find, and the pencil next to the property says so.
 - The property holds the name of the file and a number: `contract.pdf [at_5f0c…]`. Filters, search, exports and
   functions see that text. The number opens nothing by itself. A file is handed out only through the record that
   it was attached to, or one that this record was merged into, to someone who sees the record and the property.
@@ -95,7 +99,7 @@ record, the pencil next to the property attaches a file, takes it off, and lists
   file stays until an editor deletes it for good. Its name then stays in the history.
 - A member who sees only some records can download what those records hold now, and no earlier file.
 - If a security label covers a kind of content, such as email addresses, only owners can download attached files,
-  because nobody knows what an unread file holds.
+  or find their words, because nobody checked whether the label covers what they say.
 - A file never identifies a record and is never what a record is called.
 
 ## Properties that belong together

@@ -38,7 +38,7 @@ def classify(text: str, filename: str) -> str:
     return best
 
 
-def extract_pdf(data: bytes, filename: str, max_rows: int) -> Extraction:
+def extract_pdf(data: bytes, filename: str, max_rows: int, tables: bool = True) -> Extraction:
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 
@@ -83,7 +83,7 @@ def extract_pdf(data: bytes, filename: str, max_rows: int) -> Extraction:
         out.needs_review = "No text layer found: this looks like a scanned PDF. OCR is not configured."
     elif empty_pages:
         out.warnings.append(f"Pages without text (possibly scanned): {', '.join(map(str, empty_pages[:30]))}")
-    if len(empty_pages) < n:
+    if tables and len(empty_pages) < n:
         try:
             _pdf_tables(data, filename.rsplit(".", 1)[0], max_rows, out)
         except Exception:

@@ -1,7 +1,7 @@
 """Files attached to a record: a property that holds a signed contract or a photo, not a row of data.
 
-The file goes to private storage and is never read, so nothing in it becomes a record, a link or an answer. The
-property holds its name with a number, ``contract.pdf [at_...]``, so a filter, a search and an export show which
+The file goes to private storage. Its words can be searched (attached_text.py), and nothing in it becomes a record, a
+link or an answer. The property holds its name with a number, ``contract.pdf [at_...]``, so a filter, a search and an export show which
 file it is. The number alone opens nothing: a file is handed out only through a record that says it, to someone who
 may see that record and that property. A value written in any other way than by attaching names no file.
 """

@@ -15,6 +15,7 @@ interface SearchData {
   datasets: { id: string; name: string; row_count: number }[];
   files: { id: string; filename: string; status: string }[];
   ontology: { id: string; name: string; properties: string[] }[];
+  attached?: { id: string; object_id: string; title: string; property: string; filename: string; location: unknown; text: string }[];
   documents: { id: string; file_id: string; object_id: string | null; location: unknown; text: string; filename: string }[];
   records: { id: string; dataset_id: string; dataset: string; row_number: number; object_id: string | null; data: Record<string, unknown> }[];
 }
@@ -139,7 +140,7 @@ export function SearchPage() {
           {!q ? <Empty title="Type a name, an identifier or a phrase" /> : (
             <Async state={state}>
               {(d) => {
-                const total = d.objects.length + d.records.length + d.documents.length + d.datasets.length + d.files.length + d.ontology.length;
+                const total = d.objects.length + d.records.length + d.documents.length + (d.attached?.length ?? 0) + d.datasets.length + d.files.length + d.ontology.length;
                 if (!total) return (
                   <Empty title={`Nothing matches “${q}”`}>
                     {d.did_you_mean && <>Did you mean <Link to={`/w/${ws}/search?q=${encodeURIComponent(d.did_you_mean)}`}>{d.did_you_mean}</Link>?</>}
@@ -172,6 +173,17 @@ export function SearchPage() {
                         {d.documents.map((b) => (
                           <div key={b.id} className="subtle-box small">
                             <div className="row between wrap" style={{ marginBottom: 4 }}><SourceChip filename={b.filename} location={b.location} />{b.object_id && <Link className="xs" to={`/w/${ws}/objects/${b.object_id}`}>Open document object</Link>}</div>
+                            <span>… <Highlight text={b.text} terms={d.terms} /> …</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {!!d.attached?.length && (
+                      <div className="stack tight" data-testid="in-attached">
+                        <h3>In attached files <span className="faint small">{d.attached.length}</span></h3>
+                        {d.attached.map((b) => (
+                          <div key={b.id} className="subtle-box small">
+                            <div className="row between wrap" style={{ marginBottom: 4 }}><SourceChip filename={b.filename} location={b.location} /><Link className="xs" to={`/w/${ws}/objects/${b.object_id}`}>{b.title}, {b.property}</Link></div>
                             <span>… <Highlight text={b.text} terms={d.terms} /> …</span>
                           </div>
                         ))}
