@@ -9,7 +9,7 @@ Start with a table and add up to 30 steps. They run in order.
 
 | Step | Does |
 |---|---|
-| Join another table | Brings in columns of another table, for rows whose values are the same in up to five pairs of columns. Keeps every row, only those with a match, or only those without one |
+| Join another table | Brings in columns of another table, for rows whose values are the same in up to five pairs of columns. One pair can be [names that are nearly the same](#names-that-are-nearly-the-same). Keeps every row, only those with a match, or only those without one |
 | Add the rows of another table | Puts them below. Columns go by their name |
 | Work through whole tables in code | Rows that a [function](#a-step-in-code) makes of all the rows of one or more tables |
 | Work out totals | One row for each combination of values, with a sum, number, average, smallest, largest or number of different values |
@@ -21,6 +21,33 @@ Start with a table and add up to 30 steps. They run in order.
   so. Summing an invoice once for each of its receipts is the usual mistake. An owner can allow it for that step.
 - Capitals and extra spaces do not matter when values are matched. An empty value matches nothing.
 - Dates and percentages are used as DataGram read them: 2026-01-05, and 0.18 for 18%.
+
+## Names that are nearly the same
+
+A bank statement says "ASHA TRADERS PVT LTD" and the list of customers "Asha Traders". For one pair of columns of a join,
+choose **is nearly** instead of **is**.
+
+- A name that is the same goes first. Otherwise capitals, Pvt Ltd, M/s, a typing error, a trade word written short (Ent
+  for Enterprises) and the order of the words do not matter, and Indian scripts are read as Latin letters.
+- Every word that is not a trade word needs its like in the other name. "Asha Traders" is not "Asha Mehta Traders", nor
+  "Asha Textiles". A word with a digit has to be the same: Unit 12 is not Unit 13.
+- **When several different names fit about as well, none is taken.** The preview counts those rows.
+- **Try it** lists what was taken for the same, up to 50 pairs. Check it: a wrong match puts an amount on somebody else.
+- A new table can bring names nobody has seen. Give a name under "Say in a column how each row was matched", and that
+  column holds "same", "nearly the same", "several fit" or nothing. Then you can filter on it.
+- A second pair of columns that has to be the same, such as the city, makes it surer.
+
+Measured with `python scripts/measure_duplicates.py --join N` on made-up business names, each written in another way by the
+script, while one in five was not on the list. The rules were set while looking at a set with other names.
+
+| Customers on the list | Matched, and right | Found, of those on the list |
+|---|---|---|
+| 157 | 99.3% | 96.2% |
+| 464 | 99.3% | 91.6% |
+| 5,188 | 98.2% | 91.5% |
+
+Most of the wrong ones were two businesses with the same words in another order. It has not been measured on real
+statements. One join can look for 10,000 different names that are not quite the same, which takes about 10 seconds.
 
 ## A step in code
 
@@ -105,7 +132,7 @@ also keep CashFlow up to date.
 - "Made from" lists the first 100 source rows of a row, and says how many there are.
 - The rows of one join may lead back to 2,000,000 source rows together. More is refused.
 - One is made at a time. Joining 50,000 invoices with their customers and loading nothing yet takes about 2 seconds.
-- Code is a small part of Python, without libraries. No matching on nearly the same values, and no streaming.
+- Code is a small part of Python, without libraries. No streaming.
 - A table loaded from Word, PDF or a sheet can be used as well. Text of a document cannot.
 - An older version of DataGram does not know combined tables. After going back to one, they are not made again, and it does not
   hide what they worked out from hidden properties. Delete such results first.

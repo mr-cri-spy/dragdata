@@ -3,6 +3,7 @@
     python scripts/measure_duplicates.py                   # synthetic Indian trade data, made here
     python scripts/measure_duplicates.py --public DIR      # plus public benchmarks saved in DIR
     python scripts/measure_duplicates.py --large 60000     # only one long ledger, with time and memory
+    python scripts/measure_duplicates.py --join 1500       # only joining a ledger to a list of customers by nearly the same name
 
 Two synthetic sets use different names and random seeds. Constants in ``duplicates.py`` may be
 changed while looking at ``trade-dev`` only; ``trade-test`` and the public sets are for reporting.
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from dragdata.datagram.duplicates import Matcher, Tuning
 from dragdata.datagram.matching import lesson
+from dragdata.datagram.near_names import Names
 
 Pair = tuple[str, str]
 
@@ -204,12 +206,34 @@ def grade(found: set[Pair], truth: set[Pair]) -> dict:
             "f1": round(2 * p * r / (p + r), 3) if hit else 0.0}
 
 
+def joined(split: str, n: int, seed: int = 5) -> dict:
+    """Names in a ledger, each written in another way, and the list of customers. One in five is no customer."""
+    r = random.Random(f"join-{split}-{seed}")
+    names = sorted({title for rid, title, _ in large(split, n).records if rid[0] == "a"})
+    r.shuffle(names)
+    here = names[len(names) // 5:]
+    listed, start = Names(here), time.perf_counter()
+    known, right, wrong, open_ = set(here), 0, 0, 0
+    for name in names:
+        found, unsure = listed.find(_rename(r, name))
+        open_ += unsure
+        right += found == [name] and name in known
+        wrong += bool(found) and found != [name]
+    return {"set": f"join-{split}", "names": len(names), "customers": len(here), "right": right, "wrong": wrong, "left open": open_,
+            "precision": round(right / (right + wrong), 3), "recall": round(right / len(here), 3), "seconds": round(time.perf_counter() - start, 1)}
+
+
 def main(argv: list[str] | None = None) -> list[dict]:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--public", type=Path)
     parser.add_argument("--large", type=int, metavar="N", help="businesses in the long ledger")
+    parser.add_argument("--join", type=int, metavar="N", help="businesses in the list that a ledger is joined to")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.join:
+        found_rows = [joined("dev", args.join), joined("test", args.join)]
+        print("\n".join(json.dumps(x) for x in found_rows))
+        return found_rows
     if args.large:
         import resource  # not on Windows
         long, start = large("test", args.large), time.perf_counter()
