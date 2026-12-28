@@ -6,12 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from dragdata.datagram import duplicates
 from dragdata.datagram.duplicates import Matcher, alike, comparable, words
 
 from .test_actions import Client
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from measure_duplicates import grade, titles_only, trade  # noqa: E402
+from measure_duplicates import grade, large, titles_only, trade  # noqa: E402
 
 
 @pytest.mark.parametrize("split", ["dev", "test"])
@@ -21,6 +22,16 @@ def test_accuracy_does_not_fall(split):
     before = grade(titles_only(d.records), d.truth)
     assert now["precision"] >= 0.92 and now["recall"] >= 0.8
     assert now["f1"] > before["f1"]
+
+
+def test_in_a_long_list_two_records_may_share_only_common_things(monkeypatch):
+    d = large("dev", 4000)
+    monkeypatch.setattr(duplicates, "MAX_BLOCK", 6)  # as if the list were ten times as long
+    before = grade({(m.a, m.b) for m in Matcher(d.records).matches()}, d.truth)
+    monkeypatch.setattr(duplicates, "LARGE", 4000)
+    now = grade({(m.a, m.b) for m in Matcher(d.records).matches()}, d.truth)
+    print(before, now)
+    assert now["recall"] >= before["recall"] + 0.05 and now["precision"] >= 0.9
 
 
 def _pair(a, b, others=()):

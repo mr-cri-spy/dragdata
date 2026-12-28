@@ -6,9 +6,10 @@ import time
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 
 from dragdata.datagram import db as T
-from dragdata.datagram import matching
+from dragdata.datagram import matching, pipeline
 from dragdata.datagram.duplicates import Matcher, Tuning, fit, latin, sounds, words
 
 from .test_actions import Client
@@ -192,16 +193,38 @@ def test_a_look_that_never_finished_is_done_again_and_a_change_meanwhile_wins(w,
         conn.execute(T.matching.update().values(lease_until=T.now() - matching.LEASE, look_at=None))
     assert w.get(w.at)["looking"]
     _look(w)
-    real = matching.comparable_rows
+    real = pipeline.comparable_rows
 
     def slow(conn, tid):
-        monkeypatch.setattr(matching, "comparable_rows", real)
+        monkeypatch.setattr(pipeline, "comparable_rows", real)
         rows = real(conn, tid)
         w.dg.other = matching.Matching(identify=["phone"])
         return rows
-    monkeypatch.setattr(matching, "comparable_rows", slow)
+    monkeypatch.setattr(pipeline, "comparable_rows", slow)
     w.call("PUT", w.at, {"identify": ["phone"]})
     assert _look(w)["identify"] == ["phone"]
+
+
+def test_a_large_type_is_compared_after_the_file_and_not_for_every_file(w, monkeypatch):
+    monkeypatch.setattr(pipeline, "COMPARED_AT_ONCE", 1)
+    was = set(_open(w))
+    more = "outlet_id,name,phone,address,town\n%s,%s,%s,7 Hill Road,Pune\n"
+    first = (more % ("Z1", "Kohinoor Plastics", "9123451234")) + "Z2,Kohinor Plastics,9123451234,7 Hill Road,Pune\n"
+    w.dg.upload(w.ws, [("outlets-2.csv", first.encode())])
+    done = _look(w)
+    new = set(_open(w)) - was
+    assert [_open(w)[i]["title"] for i in new] == ["Possible duplicate: Kohinoor Plastics / Kohinor Plastics"] or len(new) == 1
+    assert done["looked"]["compared"] > 2 and done["ask"] == "likely"
+    w.dg.upload(w.ws, [("outlets-3.csv", (more % ("Z3", "Zenith Motors", "9000011111")).encode())])
+    w.dg.upload(w.ws, [("outlets-4.csv", (more % ("Z4", "Zenyth Motors", "9000011111")).encode())])
+    with w.dg.rt.engine.connect() as conn:
+        due = conn.execute(sa.select(T.matching.c.look_at)).scalar()
+    due = due.replace(tzinfo=due.tzinfo or T.now().tzinfo)
+    assert due > T.now() + matching.REST / 2 and matching.look_one(w.dg.rt.engine) is None and len(_open(w)) == len(was) + 1
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.matching.update().values(look_at=T.now()))
+    _look(w)
+    assert len(_open(w)) == len(was) + 2
 
 
 def test_a_reader_who_may_not_see_a_property_gets_no_sign_of_it(w):

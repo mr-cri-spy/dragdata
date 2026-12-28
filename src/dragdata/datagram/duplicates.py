@@ -25,6 +25,9 @@ PRIOR = 0.1           # expected duplicates per record, before looking at any ev
 SMOOTH = 200          # stands in for the records a small workspace does not have yet
 MAX_BLOCK = 60        # a value shared by more records than this is no reason to compare them. Pairing up two
                       # such values was tried: recall rose by 0.6 points and precision fell by 10
+LARGE = 20_000        # in a longer list so many share a value that pairs which share nothing rarer are compared as well,
+MAX_TWICE = 10        # if at most this many records share the same two of those values,
+SURER = 1.0           # and suggested with this many bits more, as most of what this adds is a coincidence. Measured, see the page
 AGREE, DISAGREE = 0.8, 0.3  # how often true duplicates agree on a property, and how often they differ
 DISAGREE_UNIQUE = 0.1  # the same for a property that is nearly unique, such as a tax number or a phone
 FUZZY = 0.82          # two words or values this similar may be spellings of each other
@@ -114,7 +117,7 @@ def _ratio(a: str, b: str) -> float:
     return r if (r := m.ratio()) >= FUZZY else 0.0
 
 
-@functools.lru_cache(maxsize=200_000)
+@functools.lru_cache(maxsize=50_000)
 def alike(a: str, b: str) -> float:
     """0 to 1. An abbreviation such as "intl" or "ent" is not a typing error and scores by its first letters."""
     if a == b:
@@ -160,8 +163,6 @@ def comparable(value: Any) -> str | None:
 @dataclass(slots=True)
 class Record:
     id: str
-    title: str
-    properties: dict[str, Any]
     indian: bool  # the name is written in an Indian script
     words: list[str] = field(default_factory=list)
     values: dict[str, str] = field(default_factory=dict)
@@ -230,6 +231,23 @@ def fit(decided: list[tuple[float, list[str], bool]]) -> dict[str, float]:
     return {s: round(w, 3) for s, w in learned.items() if abs(w) >= 0.05}
 
 
+def _twice(common: dict[tuple[str, str], list[str]]) -> list[list[str]]:
+    """Records that share the same two common values, such as a name word and a pincode."""
+    has: dict[str, list[int]] = defaultdict(list)
+    for i, ids in enumerate(common.values()):
+        for rid in ids:
+            has[rid].append(i)
+    out = []
+    for i, ids in enumerate(common.values()):  # one value at a time, as all pairs of values together would take a lot of memory
+        shared: dict[int, list[str]] = defaultdict(list)
+        for rid in ids:
+            for other in has[rid]:
+                if other > i:
+                    shared[other].append(rid)
+        out += [both for both in shared.values() if 1 < len(both) <= MAX_TWICE]
+    return out
+
+
 class Matcher:
     """Compares the records of one object type. Build it once, then ask for pairs."""
 
@@ -240,24 +258,29 @@ class Matcher:
         self.word_count: Counter[str] = Counter()
         self.name_count: Counter[str] = Counter()
         self.value_count: dict[str, Counter[str]] = defaultdict(Counter)
-        blocks: dict[tuple[str, str], list[str]] = defaultdict(list)
-        listed = [(rid, title, props, latin(title) != title) for rid, title, props in records]
-        mixed = len({indian for *_, indian in listed}) > 1
-        for rid, title, props, indian in listed:
-            r = Record(rid, title, props, indian, words(title))
-            r.values = {k: v for k, raw in props.items() if k not in skip and raw != title
-                        and (v := comparable(raw)) is not None}
-            self.records[rid] = r
+        for rid, title, props in records:  # one at a time, so that a long list need not be in memory as it was stored
+            self.records[rid] = Record(rid, latin(title) != title, words(title), {
+                k: v for k, raw in props.items() if k not in skip and raw != title and (v := comparable(raw)) is not None})
+        starts: Counter[str] = Counter()
+        mixed = len({r.indian for r in self.records.values()}) > 1
+        for rid, r in self.records.items():
             self.word_count.update(set(r.words))
             self.name_count[" ".join(r.words)] += 1
+            starts.update({x[:4] for x in r.words})
+            for k, v in r.values.items():
+                self.value_count[k][v] += 1
+        blocks: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for rid, r in self.records.items():  # most values are there once, and need no block
             for w in {x[:4] for x in r.words}:
-                blocks["", w].append(rid)
+                if starts[w] > 1:
+                    blocks["", w].append(rid)
             for w in {sounds(x) for x in r.words} if mixed else ():
                 blocks["~", w].append(rid)
             for k, v in r.values.items():
-                self.value_count[k][v] += 1
-                blocks[k, v].append(rid)
+                if self.value_count[k][v] > 1:
+                    blocks[k, v].append(rid)
         self.blocks = [ids for ids in blocks.values() if 1 < len(ids) <= MAX_BLOCK]
+        self.twice = _twice({k: ids for k, ids in blocks.items() if len(ids) > MAX_BLOCK and k[0] != "~"}) if len(self.records) > LARGE else []
         # Differing on a two-value property such as Retail or Wholesale says less than on a phone number.
         self.differ: dict[str, float] = {}
         self.unique: set[str] = set()
@@ -343,23 +366,28 @@ class Matcher:
                 reasons.append(f"Earlier decisions speak {'for' if change > 0 else 'against'} it")
         return Match(one, two, probability, bits, reasons, signs)
 
-    def candidates(self, ids: Iterable[str]) -> set[tuple[str, str]]:
+    def candidates(self, ids: Iterable[str], blocks: list[list[str]] | None = None) -> set[tuple[str, str]]:
         wanted = set(ids) & self.records.keys()
         out = set()
-        for members in self.blocks:
+        for members in self.blocks if blocks is None else blocks:
             for x in wanted.intersection(members):
                 out.update((min(x, y), max(x, y)) for y in members if y != x)
         return out
 
     def matches(self, ids: Iterable[str] | None = None, threshold: float | None = None) -> list[Match]:
         threshold = self.tuning.sure if threshold is None else threshold
-        pairs = self.candidates(self.records if ids is None else ids)
+        among = self.records if ids is None else ids
         floor = math.log2(threshold / (1 - threshold))
-        found = (self.compare(self.records[a], self.records[b], floor) for a, b in pairs)
-        return sorted((m for m in found if m is not None and m.probability >= threshold), key=lambda m: (-m.bits, m.a, m.b))
+        pairs = self.candidates(among)
+        found = [m for a, b in pairs if (m := self.compare(self.records[a], self.records[b], floor)) and m.probability >= threshold]
+        for a, b in self.candidates(among, self.twice):
+            if (a, b) not in pairs and (m := self.compare(self.records[a], self.records[b], floor + SURER)) and m.bits >= floor + SURER \
+                    and m.probability >= threshold:
+                found.append(m)
+        return sorted(found, key=lambda m: (-m.bits, m.a, m.b))
 
 
-@functools.lru_cache(maxsize=200_000)
+@functools.lru_cache(maxsize=50_000)
 def _similar(x: str, y: str) -> bool:
     if x.isdigit() and y.isdigit():
         if len(x) != len(y) or len(x) < 6:

@@ -2,6 +2,7 @@
 
     python scripts/measure_duplicates.py                   # synthetic Indian trade data, made here
     python scripts/measure_duplicates.py --public DIR      # plus public benchmarks saved in DIR
+    python scripts/measure_duplicates.py --large 60000     # only one long ledger, with time and memory
 
 Two synthetic sets use different names and random seeds. Constants in ``duplicates.py`` may be
 changed while looking at ``trade-dev`` only; ``trade-test`` and the public sets are for reporting.
@@ -77,10 +78,11 @@ def _rename(r: random.Random, name: str) -> str:
     return name
 
 
-def trade(split: str, n: int = 1500, seed: int = 7) -> Labelled:
+def trade(split: str, n: int = 1500, seed: int = 7, more: list[str] | None = None) -> Labelled:
     """Customers from two ledgers. Different businesses often share a name, a city or a phone exchange."""
     r = random.Random(f"{split}-{seed}")
     first, line = NAMES[split]
+    first = first + (more or [])
     records: list[tuple[str, str, dict]] = []
     truth: set[Pair] = set()
     for i in range(n):
@@ -109,6 +111,18 @@ def trade(split: str, n: int = 1500, seed: int = 7) -> Labelled:
             truth.add((f"a{i}", f"b{i}"))
     r.shuffle(records)
     return Labelled(f"trade-{split}", records, truth)
+
+
+SYLLABLES = "ra ma sha na vi ku la ti ga pa su de ja ka ni ha mo bha dha sa ri tu ve lo ke".split()
+
+
+def large(split: str, n: int) -> Labelled:
+    """``trade`` with more businesses. A longer list also has more names, though not as many more, so further ones are made up."""
+    r, more = random.Random(f"names-{split}"), set[str]()
+    while len(more) < int(20 * (n / 1500) ** 0.6) - 20:
+        more.add("".join(r.choices(SYLLABLES, k=r.choice([2, 3, 3, 4]))).capitalize())
+    d = trade(split, n, more=sorted(more))
+    return Labelled(f"large-{split}", d.records, d.truth)
 
 
 def outlets(split: str, n: int = 500, seed: int = 11) -> Labelled:
@@ -193,8 +207,18 @@ def grade(found: set[Pair], truth: set[Pair]) -> dict:
 def main(argv: list[str] | None = None) -> list[dict]:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--public", type=Path)
+    parser.add_argument("--large", type=int, metavar="N", help="businesses in the long ledger")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.large:
+        import resource  # not on Windows
+        long, start = large("test", args.large), time.perf_counter()
+        before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        found = {(m.a, m.b) for m in Matcher(long.records).matches()}
+        row = {"set": long.name, "records": len(long.records), "true pairs": len(long.truth), **grade(found, long.truth),
+               "seconds": round(time.perf_counter() - start, 1), "MB more": (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) // 1024}
+        print(json.dumps(row))
+        return [row]
     rows = []
     for d in [trade("dev"), trade("test"), *(public(args.public) if args.public else [])]:
         for method, run in (("titles only", lambda: titles_only(d.records)),

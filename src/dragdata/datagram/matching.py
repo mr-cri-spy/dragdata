@@ -17,12 +17,13 @@ from typing import Any, Literal
 
 import sqlalchemy as sa
 from pydantic import Field
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
 from .actions import ActionError, _Strict
-from .duplicates import ANY, Match, Matcher, Tuning, fit, weigh
-from .pipeline import DOCUMENT_CONCEPT, LESS_LIKELY, ask_about, comparable_rows, type_id_for
+from .duplicates import ANY, Match, Tuning, fit, weigh
+from .pipeline import DOCUMENT_CONCEPT, LESS_LIKELY, Compared, ask_about, mark_of, matcher, questions, type_id_for
 from .visibility import View
 
 S = T.matching
@@ -32,6 +33,7 @@ MORE = 5                   # further decisions after which it is learned again
 LAST = 500                  # decisions looked at, the newest
 PARTS = 5                  # each decision is tried with what the other four fifths teach
 LEASE = timedelta(minutes=30)
+REST = timedelta(minutes=10)  # between two looks at a large type, however often files arrive
 
 
 NEVER = ("decimal", "boolean", "file", "area")  # amounts and flags describe a thing and do not identify it
@@ -193,6 +195,16 @@ def renamed(conn: Connection, tid: str, old: str, new: str) -> None:
     conn.execute(S.update().where(S.c.id == row.id).values(definition=d, learned=learned))
 
 
+def look_soon(conn: Connection, ws: str, tid: str) -> None:
+    """A type that is too large to be compared while a file is loaded changed. Several files in a row lead to one look."""
+    insert = postgresql.insert if conn.dialect.name == "postgresql" else sqlite.insert
+    conn.execute(insert(S).values(id=T.new_id("mt"), workspace_id=ws, object_type_id=tid, definition=Matching().model_dump(), learned=None, look_at=None,
+                                  lease_until=None, looked=None, updated_by="", updated_at=T.now()).on_conflict_do_nothing(index_elements=["object_type_id"]))
+    looked = conn.execute(sa.select(S.c.looked).where(S.c.object_type_id == tid)).scalar()
+    when = max(T.now(), datetime.fromisoformat(looked["at"]) + REST) if looked else T.now()
+    conn.execute(S.update().where(S.c.object_type_id == tid, S.c.look_at.is_(None)).values(look_at=when))
+
+
 # --------------------------------------------------------------------------- on the worker
 def look_one(engine: Engine) -> str | None:
     """Compare all records of the next type that is due. Returns its id, or None when nothing is due."""
@@ -208,20 +220,17 @@ def look_one(engine: Engine) -> str | None:
     with T.one_moment(engine) as conn:
         t, d = _type(conn, ws, tid), Matching.model_validate(row["definition"])
         learned = {**lesson(decisions(conn, ws, t, d.ignore), SURE[d.ask]), "at": now.isoformat()} if d.learn else None
-        rows = comparable_rows(conn, tid)
+        by_id, compared = matcher(conn, tid, t["key_property"], _tuning({**row, "learned": learned}))
         tasks = T.review_tasks.c
         waiting = conn.execute(sa.select(tasks.id, tasks.payload).where(
             tasks.workspace_id == ws, tasks.kind == "duplicate", tasks.status == "open")).all()
-    by_id = {r.id: r for r in rows}
-    matcher = Matcher(((r.id, r.title, r.properties or {}) for r in rows), ignore=[t["key_property"]] if t["key_property"] else [],
-                      tuning=_tuning({**row, "learned": learned}))
-    found = {(m.a, m.b): m for m in matcher.matches()}
+    found = {(m.a, m.b): m for m in compared.matches()}
     gone = []
     for task in waiting:
         a, b = sorted(task.payload["object_ids"])
         if a in by_id and b in by_id and (a, b) not in found:
-            m = matcher.compare(matcher.records[a], matcher.records[b])
-            if m is not None and m.probability >= matcher.tuning.sure:
+            m = compared.compare(compared.records[a], compared.records[b])
+            if m is not None and m.probability >= compared.tuning.sure:
                 found[a, b] = m  # it shares nothing rare any more, and still holds
             else:
                 gone.append(task.id)
@@ -238,14 +247,15 @@ def look_one(engine: Engine) -> str | None:
             closed += conn.execute(T.review_tasks.update().where(tasks.id.in_(gone[i:i + 500]), tasks.status == "open").values(
                 status="superseded", resolved_at=T.now(), resolution={"reason": LESS_LIKELY})).rowcount
         conn.execute(S.update().where(S.c.id == row["id"]).values(
-            lease_until=None, learned=learned, looked={"at": T.now().isoformat(), "compared": len(rows), "suggested": len(found), "added": added, "closed": closed}))
+            lease_until=None, learned=learned, looked={"at": T.now().isoformat(), "compared": len(by_id), "suggested": len(found), "added": added, "closed": closed}))
     return tid
 
 
-def _tell(conn: Connection, ws: str, by_id: dict[str, Any], found: list[Match]) -> int:
+def _tell(conn: Connection, ws: str, by_id: dict[str, Compared], found: list[Match]) -> int:
     """Suggest the pairs whose records are still there."""
     ids = sorted({i for m in found for i in (m.a, m.b)})
     there: set[str] = set()
     for i in range(0, len(ids), 500):
         there.update(conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id.in_(ids[i:i + 500]), T.objects.c.status == "active")).scalars())
-    return sum(ask_about(conn, ws, by_id[m.a], by_id[m.b], m, again=True) for m in found if m.a in there and m.b in there)
+    asked = questions(conn, ws, [mark_of(m.a, m.b) for m in found])
+    return sum(ask_about(conn, ws, by_id[m.a], by_id[m.b], m, again=True, asked=asked) for m in found if m.a in there and m.b in there)

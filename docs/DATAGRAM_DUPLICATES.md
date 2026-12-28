@@ -89,6 +89,21 @@ Precision is the share of suggestions that are right. Recall is the share of rea
 - None of this is a customer's data. Decisions people make in the review queue are the next source
   of labelled pairs, and DataGram can now [learn from them](#learning-from-decisions).
 
+### Long lists
+
+In a long list even a full name is shared by many, so fewer pairs share something rare. From 20,000 records on, records that share the same
+two common things are compared as well, such as a name word and a pincode, if at most 10 records share both. Such a pair needs twice the odds.
+
+| Made-up ledger, held back | Real pairs | Without this: precision, recall | Now: precision, recall | Time | Memory |
+|---|---|---|---|---|---|
+| 69,053 records | 9,053 | 0.99, 0.68 | **0.95, 0.81** | 14 s | 160 MB |
+| 100,113 records | 13,113 | 0.99, 0.69 | **0.94, 0.80** | 28 s | 240 MB |
+
+Time and memory are for comparing all records once, on one core of a development machine. The first ledger was also loaded as a file into PostgreSQL: 59 s to load, then 22 s in the background until
+the suggestions were there. The settings were chosen on the
+`large-dev` ledger. `python scripts/measure_duplicates.py --large 87000` runs the last row again. A list with several ledgers' worth of
+businesses is easy to invent and does not show how a real one of this size behaves.
+
 ## Why Splink is not included
 
 Splink 5.0.0 (MIT licence) was run on three of the sets with settings written by hand for each one.
@@ -114,9 +129,11 @@ They are not copied into this repository.
 
 ## Limits
 
-- Only the 20,000 most recently updated objects of a type are compared.
+- Only the 100,000 most recently updated objects of a type are compared.
+- A type with more than 20,000 objects is compared in the background after a file is loaded, at most every ten minutes. The file's summary
+  says so. Up to that size, the suggestions are there when the file is done.
 - Two records are compared only if they share something that at most 60 records have: the first
-  four letters of a name word, or a value. Most missed ledger pairs share nothing that rare.
+  four letters of a name word, or a value. Most missed ledger pairs share nothing that rare. In [long lists](#long-lists), two common things together count too.
 - Objects whose title is only an identifier, such as an order number, are skipped.
 - Names in scripts from outside India, such as Arabic or Chinese, are not matched with Latin ones.
 - Suggestions already in a workspace keep their old score until an owner has all records compared again.
