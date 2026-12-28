@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeftRight, GitBranch, GitMerge, Link2, MessageCircleQuestion, Network, Pencil, Trash2, Undo2, X, Zap } from "lucide-react";
-import { post, type NodeView } from "../api";
+import { draftOf, post, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, SourceChip, Tabs, TypeChip, useAction, useApi } from "../components/ui";
 import { DeleteNote, PickObject, RunAction, RunHistory, type ActionType } from "../components/actions";
@@ -82,7 +82,7 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
   const [deleting, setDeleting] = useState(false);
   const [action, setAction] = useState<ActionType | null>(null);
   const [choosing, setChoosing] = useState(false);
-  const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited ? null : `/workspaces/${ws}/action-types`, [ws]);
+  const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited || draftOf(ws) ? null : `/workspaces/${ws}/action-types`, [ws]);
   const written = useApi<{ items: CodeFunction[] }>(limited ? null : `/workspaces/${ws}/functions`, [ws]);
   const [asking, setAsking] = useState<string | null>(null);
   const [more, setMore] = useState(false);

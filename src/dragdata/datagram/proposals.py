@@ -31,7 +31,8 @@ from . import measures as M
 from . import modelling as MD
 from . import shared_properties as SP
 from . import together as TG
-from .actions import ActionError
+from . import dashboards as DB
+from .actions import ActionDefinition, ActionError, retire_action_type, save_action_type, stored_action
 from .auth import ROLES, membership, require_role
 from .checked import Around
 from .config import Settings
@@ -76,6 +77,7 @@ class By(NamedTuple):
     """Who a change is made as, and what they may see."""
     user: dict
     view: View
+    role: str = "editor"
 
 
 # --------------------------------------------------------------------------- the changes
@@ -251,6 +253,31 @@ def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> di
     return done
 
 
+def _save_dashboard(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    return {"id": DB.save(conn, ws, at or None, body, by.view, by.user, by.role == "owner")}
+
+
+def _delete_dashboard(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    DB.delete(conn, ws, at, by.role == "owner")
+    return {}
+
+
+def _owner_only(by: By) -> None:
+    if by.role != "owner":
+        raise ActionError("Only an owner can change an action", 403)
+
+
+def _save_action(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by)
+    return {"id": save_action_type(conn, ws, body, by.user)}
+
+
+def _retire_action(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by)
+    retire_action_type(conn, ws, at)
+    return {}
+
+
 # --------------------------------------------------------------------------- how a definition is now
 def _row(conn: Connection, ws: str, table: sa.Table, rid: str) -> Any:
     return conn.execute(sa.select(table).where(table.c.id == rid, table.c.workspace_id == ws)).mappings().first()
@@ -307,6 +334,16 @@ def _mapping_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
     return {k: m[k] for k in _said(body)} if m else None
 
 
+def _dashboard_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    r = _row(conn, ws, T.dashboards, at) if at else None
+    return {"name": r["name"], **r["definition"]} if r else None
+
+
+def _action_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    a = T.action_types.c
+    return conn.execute(sa.select(a.definition).where(a.workspace_id == ws, a.id == at if at else a.name == body.name, a.status == "active")).scalar()
+
+
 class Op(NamedTuple):
     body: type[BaseModel]
     make: Callable[[Connection, str, str, Any, By], dict]
@@ -339,6 +376,11 @@ OPS = {
     "save_link": Op(MD.NewLink, _save_link, MD.link_now, "ontology.link_added", "link"),
     "delete_link": Op(Named, _delete_link, MD.link_now, "ontology.link_deleted", "link"),
     "update_mapping": Op(MappingPatch, _update_mapping, _mapping_now, "ontology.mapping_updated", "column"),
+    # These are made at once by whoever may make them, and come here only as part of a draft.
+    "save_dashboard": Op(DB.DashboardBody, _save_dashboard, _dashboard_now, "dashboard.saved", "dashboard"),
+    "delete_dashboard": Op(Named, _delete_dashboard, _dashboard_now, "dashboard.deleted", "dashboard"),
+    "save_action": Op(ActionDefinition, _save_action, _action_now, "action_type.saved", "action"),
+    "retire_action": Op(Named, _retire_action, _action_now, "action_type.retired", "action"),
 }
 
 
@@ -379,7 +421,7 @@ def _make(conn: Connection, ws: str, op: str, at: str, body: Any, by: By, approv
 
 
 def _by(conn: Connection, ws: str, user: dict, role: str) -> By:
-    return By(user, View.load(conn, ws, role, user["id"]))
+    return By(user, View.load(conn, ws, role, user["id"]), role)
 
 
 def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str = "", draft: str | None = None) -> dict:
@@ -562,6 +604,43 @@ def _say(v: Any, names: dict[str, str]) -> str:
     return names.get(v, v) if isinstance(v, str) else f"{v:,}" if isinstance(v, (int, float)) else str(v)
 
 
+def _board_part(k: str, v: Any, names: dict[str, str]) -> str:
+    if k == "tiles":
+        return ", ".join(t.get("title") or (t.get("measure") or "").replace("_", " ") or names.get(t.get("object_type_id") or t.get("query") or "", "")
+                         or t.get("function") or t["kind"] for t in v or [])
+    return _say(v, names)
+
+
+def _action_part(k: str, v: Any, names: dict[str, str]) -> str:
+    if k == "edits":
+        said = {"set_property": "sets {}", "set_linked": "sets {} of linked records", "add_link": "adds a link", "remove_link": "removes a link",
+                "create_object": "creates {}", "delete_object": "deletes the record", "by_function": "does what {} decides"}
+        return ", ".join(said[e["op"]].format(e.get("property") or e.get("function") or names.get(e.get("object_type_id") or "", "a record")) for e in v or [])
+    if k in ("parameters", "lookups"):
+        return ", ".join(p["name"] for p in v or [])
+    if k in ("checks", "notify"):
+        return ", ".join(x["message"] for x in v or [])
+    return _say(v, names)
+
+
+_PART = {"for_limited": "For people who see only some records", "object_type_id": "Works on", "edits": "What it does", "parameters": "Inputs", "lookups": "Looks up",
+         "notify": "Tells", "required_role": "Who may run it", "requires_approval": "Needs approval"}
+
+
+def _insides(was: dict, then: dict, say: Callable[[str, Any, dict[str, str]], str], names: dict[str, str]) -> list[list[str]]:
+    """The parts of a dashboard or an action that differ, in short. A part that reads the same and is not says so."""
+    rows = []
+    for k in {**was, **then}:
+        a, b = was.get(k), then.get(k)
+        if (a or None) == (b or None):
+            continue
+        x, y = say(k, a, names), say(k, b, names)
+        if {x, y} == {"", "No"} or not was and k == "starts_from":
+            continue
+        rows.append([_PART.get(k, k.replace("_", " ").capitalize()), x, f"{y}, with other details" if x == y else y])
+    return rows
+
+
 def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | None) -> tuple[str, list[list[str]]]:
     """A title for the task, and each part that differs: what it is called, how it is and how it would be."""
     types, links = G._type_map(conn, ws), G._link_type_map(conn, ws)
@@ -569,6 +648,11 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
     names |= {r.id: r.name for r in conn.execute(sa.select(T.saved_queries.c.id, T.saved_queries.c.name).where(T.saved_queries.c.workspace_id == ws))}
     of = f" of {names[at]}" if at in types and op not in ("update_type", "delete_type") else ""
     what = OPS[op].what.format(kind=getattr(body, "kind", None) or (was or {}).get("kind", "metric"))
+    if what in ("dashboard", "action"):
+        new = {} if op in ("delete_dashboard", "retire_action") else {"name": body.name, **body.stored()} if what == "dashboard" else stored_action(body)
+        verb = "Add" if was is None else "Retire" if op == "retire_action" else "Change" if new else "Delete"
+        called = new.get("title") or new.get("name") or (was or {}).get("title") or body.name
+        return f"{verb} {what} {called}", _insides(was or {}, new, _board_part if what == "dashboard" else _action_part, names)
     if op == "rename_property":
         return f"Rename {body.property} to {body.to.strip()}{of}", [["Property", body.property, body.to.strip()]]
     then: dict = {} if op.startswith("delete_") else (

@@ -173,6 +173,21 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         """What is there now, or as the person's draft would have it."""
         return DR.reading(rt.engine, ws, user, draft) if draft else change()
 
+    def _rows(conn: sa.Connection, ws: str, user: dict, role: str, draft: str | None) -> Rows:
+        rows = Rows.load(conn, ws, user["id"], role)
+        if rows.limited and draft:  # it could hold a formula or a type from before they were limited
+            raise HTTPException(403, CLOSED)
+        return rows
+
+    def _named(ws: str, user: dict, table: sa.Table, rid: str, draft: str) -> str:
+        """How something that is about to be deleted in a draft is called."""
+        with DR.reading(rt.engine, ws, user, draft) as conn:
+            require_role(conn, ws, user, "editor")
+            name = conn.execute(sa.select(table.c.name).where(table.c.id == rid, table.c.workspace_id == ws)).scalar()
+        if name is None:
+            raise HTTPException(404, "Not found")
+        return name
+
     def asks(conn: sa.Connection, ws: str, user: dict) -> dict:
         return AX.who_asks(conn, ws, user["email"], user["id"])
 
@@ -182,13 +197,15 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     @router.get("/workspaces/{ws}/action-types")
     def action_types(ws: str, object_type_id: str | None = Query(default=None, max_length=40),
-                     user: dict = Depends(current_user)) -> dict:
-        with rt.engine.connect() as conn:
+                     user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        with reading(ws, user, draft) as conn:
             role = require_role(conn, ws, user, "viewer")
             return {"role": role, "items": AX.list_action_types(conn, ws, View.load(conn, ws, role, user["id"]), object_type_id)}
 
     @router.put("/workspaces/{ws}/action-types")
-    def save(ws: str, body: AX.ActionDefinition, user: dict = Depends(current_user)) -> dict:
+    def save(ws: str, body: AX.ActionDefinition, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        if draft:
+            return P.ask(rt.engine, ws, user, "save_action", body, draft=draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
             aid = AX.save_action_type(conn, ws, body, user)
@@ -196,14 +213,13 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return {"id": aid}
 
     @router.delete("/workspaces/{ws}/action-types/{aid}")
-    def retire(ws: str, aid: str, user: dict = Depends(current_user)) -> dict:
+    def retire(ws: str, aid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Retire an action. Its history stays, and its applied runs can still be undone."""
+        if draft:
+            return P.ask(rt.engine, ws, user, "retire_action", P.Named(name=_named(ws, user, T.action_types, aid, draft)), aid, draft=draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            if not conn.execute(T.action_types.update().where(
-                    T.action_types.c.workspace_id == ws, T.action_types.c.id == aid,
-                    T.action_types.c.status == "active").values(status="retired", updated_at=T.now())).rowcount:
-                raise HTTPException(404, "Action not found")
+            AX.retire_action_type(conn, ws, aid)
             audit(conn, ws, user, "action_type.retired", aid, {})
         return {"ok": True}
 
@@ -361,13 +377,14 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     # ---------------------------------------------------------------- dashboards
     @router.get("/workspaces/{ws}/dashboards")
-    def dashboards(ws: str, user: dict = Depends(current_user)) -> dict:
-        with rt.engine.connect() as conn:
-            return {"items": DB.listed(conn, ws, Rows.load(conn, ws, user["id"], require_role(conn, ws, user, "viewer")))}
+    def dashboards(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        with reading(ws, user, draft) as conn:
+            return {"items": DB.listed(conn, ws, _rows(conn, ws, user, require_role(conn, ws, user, "viewer"), draft))}
 
     @router.get("/workspaces/{ws}/dashboards/{board}")
     def dashboard(ws: str, board: str, on: date | None = None, only: str = Query("[]", max_length=4000),
-                  page: int = Query(0, ge=0), of: str = Query("{}", max_length=1000), user: dict = Depends(current_user)) -> dict:
+                  page: int = Query(0, ge=0), of: str = Query("{}", max_length=1000), user: dict = Depends(current_user),
+                  draft: P.Draft = None) -> dict:
         """One page of the dashboard, worked out for this reader. ``only`` is a JSON list of ``{property, value}`` to filter by,
         and ``of`` a JSON object with the chosen record of each type."""
         try:
@@ -375,12 +392,14 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             records = TypeAdapter(Annotated[dict[str, str], Field(max_length=10)]).validate_json(of)
         except ValidationError as exc:
             raise HTTPException(422, "The filters cannot be read") from exc
-        with one_moment() as conn:  # its tiles agree with each other, also when one works several records out
+        with DR.reading(rt.engine, ws, user, draft) if draft else one_moment() as conn:  # its tiles agree with each other, also when one works several records out
             role = require_role(conn, ws, user, "viewer")
-            view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
+            view, rows = View.load(conn, ws, role, user["id"]), _rows(conn, ws, user, role, draft)
             return jsonable(DB.show(conn, ws, board, view, chosen, on, page, records, rows))
 
-    def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict) -> dict:
+    def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict, draft: str | None) -> dict:
+        if draft:
+            return P.ask(rt.engine, ws, user, "save_dashboard", body, board or "", draft=draft)
         with change() as conn:
             role = require_role(conn, ws, user, "editor")
             board = DB.save(conn, ws, board, body, View.load(conn, ws, role, user["id"]), user, role == "owner")
@@ -388,15 +407,17 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return {"id": board}
 
     @router.post("/workspaces/{ws}/dashboards")
-    def new_dashboard(ws: str, body: DB.DashboardBody, user: dict = Depends(current_user)) -> dict:
-        return _keep(ws, None, body, user)
+    def new_dashboard(ws: str, body: DB.DashboardBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return _keep(ws, None, body, user, draft)
 
     @router.put("/workspaces/{ws}/dashboards/{board}")
-    def save_dashboard(ws: str, board: str, body: DB.DashboardBody, user: dict = Depends(current_user)) -> dict:
-        return _keep(ws, board, body, user)
+    def save_dashboard(ws: str, board: str, body: DB.DashboardBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return _keep(ws, board, body, user, draft)
 
     @router.delete("/workspaces/{ws}/dashboards/{board}")
-    def delete_dashboard(ws: str, board: str, user: dict = Depends(current_user)) -> dict:
+    def delete_dashboard(ws: str, board: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        if draft:
+            return P.ask(rt.engine, ws, user, "delete_dashboard", P.Named(name=_named(ws, user, T.dashboards, board, draft)), board, draft=draft)
         with change() as conn:
             role = require_role(conn, ws, user, "editor")
             audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board, role == "owner")})
@@ -408,9 +429,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         """The objects that the steps lead to, with charts of their values. It changes nothing."""
         with reading(ws, user, draft) as conn:
             role = require_role(conn, ws, user, "viewer")
-            view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
-            if rows.limited and draft:  # it could hold a formula or a type from before they were limited
-                raise HTTPException(403, CLOSED)
+            view, rows = View.load(conn, ws, role, user["id"]), _rows(conn, ws, user, role, draft)
             return jsonable(E.run(conn, ws, body, view, rows))
 
     @router.post("/workspaces/{ws}/explore/export.csv")

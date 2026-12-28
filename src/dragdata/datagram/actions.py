@@ -680,7 +680,7 @@ def _steps(e: LinkedEdit) -> list[LinkedEdit | Step]:
     return [e, e.then] if e.then else [e]
 
 
-def _stored(d: ActionDefinition) -> dict:
+def stored_action(d: ActionDefinition) -> dict:
     """``d`` as it is saved. ``then`` and lookups are left out where not used, so an older version can still read those."""
     out = d.model_dump(mode="json")
     for name in ("lookups", "notify"):
@@ -800,7 +800,7 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     old = conn.execute(sa.select(T.action_types).where(T.action_types.c.workspace_id == ws,
                                                        T.action_types.c.name == d.name)).first()
     # The column must name a real object type. For an interface it holds one of its types; the definition decides.
-    values = {"title": d.title, "object_type_id": next(iter(own)), "definition": _stored(d),
+    values = {"title": d.title, "object_type_id": next(iter(own)), "definition": stored_action(d),
               "status": "active", "updated_at": T.now()}
     if old:
         conn.execute(T.action_types.update().where(T.action_types.c.id == old.id).values(
@@ -1042,6 +1042,13 @@ def _reads(conn: Connection, ws: str, d: ActionDefinition) -> list[list[str]]:
         if isinstance(e, CreateEdit):
             pairs |= {(e.object_type_id or "", v.property) for v in e.values}
     return [list(p) for p in sorted(pairs)]
+
+
+def retire_action_type(conn: Connection, ws: str, aid: str) -> None:
+    """Its history stays, and its applied runs can still be undone."""
+    a = T.action_types
+    if not conn.execute(a.update().where(a.c.workspace_id == ws, a.c.id == aid, a.c.status == "active").values(status="retired", updated_at=T.now())).rowcount:
+        raise ActionError("Action not found", 404)
 
 
 def list_action_types(conn: Connection, ws: str, view: View, object_type_id: str | None = None) -> list[dict]:

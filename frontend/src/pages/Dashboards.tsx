@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { del, get, post, put } from "../api";
+import { DraftButton } from "../components/drafts";
 import { RunAction, type ActionType } from "../components/actions";
 import { Answered, canAsk, isList, isPlain, plainInputs, type Answer as Said, type CodeFunction } from "../components/code";
 import type { Interface } from "../components/interfaces";
@@ -312,7 +313,7 @@ export function Dashboards() {
   return (
     <>
       <PageHead title={draft ? (draft.id ? "Edit dashboard" : "New dashboard") : state.data?.name ?? "Dashboards"} sub={limited ? "Numbers and lists over the records you see." : "Put your numbers, lists and notes on a page, or build a small application with several. Everyone sees their own numbers, worked out when they open it."}
-        actions={!draft && <>
+        actions={!draft && <>{canEdit && <DraftButton ws={ws} />}
           {(all.data?.items.length ?? 0) > 1 && <select className="input" style={{ width: 200 }} aria-label="Dashboard" value={id} onChange={(e) => nav(`/w/${ws}/dashboards/${e.target.value}`)}>{all.data?.items.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>}
           {canEdit && state.data && id && (owner || !state.data.for_limited) && <button className="btn" disabled={!ready} onClick={() => { const d = state.data; if (d) setDraft({ id: d.id, name: d.name, version: d.version, tiles: d.tiles.map(stored), filters: d.filters.map((f) => f.property), pages: d.pages, for_limited: d.for_limited }); }}><Pencil /> Edit</button>}
           {canEdit && state.data && id && (owner || !state.data.for_limited) && <button className="btn icon ghost" aria-label={`Delete ${state.data.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/dashboards/${id}`), "Dashboard deleted").then((r) => { if (r) { nav(`/w/${ws}/dashboards`); all.reload(); } })}><Trash2 /></button>}

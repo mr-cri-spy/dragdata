@@ -177,3 +177,77 @@ def test_a_draft_gives_way_to_a_real_change(w, d):  # noqa: F811
         conn.execute(sa.select(T.objects.c.id).where(T.objects.c.object_type_id == w.inv).with_for_update()).all()
         assert "Try again" in _in(w, d, "GET", "ontology", status=503)["detail"]
     _in(w, d, "GET", "ontology")
+
+
+# --------------------------------------------------------------------------- dashboards and actions
+def _board(*tiles, name="Dues", **more):
+    return {"name": name, "tiles": list(tiles), **more}
+
+
+def test_a_dashboard_is_built_on_what_only_the_draft_has(w, d):  # noqa: F811
+    one = {"kind": "number", "measure": "open"}
+    w.call("POST", "dashboards", _board(one), 404, w.ed)  # there is no such metric yet
+    made = _in(w, d, "POST", "dashboards", _board(one, {"kind": "list", "object_type_id": w.inv, "columns": ["received", "balance"]}))
+    assert made["drafted"]
+    shown = _in(w, d, "GET", f"dashboards/{made['id']}")
+    assert shown["tiles"][0]["result"]["value"] == 130 and shown["tiles"][1]["columns"] == ["received", "balance"]
+    assert [b["name"] for b in _in(w, d, "GET", "dashboards")["items"]] == ["Dues"] and w.get("dashboards")["items"] == []
+    _in(w, d, "PUT", f"dashboards/{made['id']}", _board(one, name="What is due", version=shown["version"]))
+    first, second = _show(w, d)["changes"][-2:]
+    assert first["title"] == "Add dashboard Dues" and ["Tiles", "", "open, Invoice"] in first["rows"]
+    assert second["title"] == "Change dashboard What is due" and ["Tiles", "open, Invoice", "open"] in second["rows"]
+    metric = next(c["id"] for c in _show(w, d)["changes"] if "metric" in c["title"])
+    assert "Add dashboard Dues" in w.call("DELETE", f"drafts/{d}/changes/{metric}", None, 409, w.ed)["detail"]
+    w.call("POST", f"drafts/{d}/finish", client=w.ed)
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    live = w.get(f"dashboards/{made['id']}")
+    assert (live["name"], live["version"], live["tiles"][0]["result"]["value"]) == ("What is due", 2, 130)
+
+
+def test_a_dashboard_that_somebody_changed_meanwhile_is_not_overwritten(w):  # noqa: F811
+    note = {"kind": "note", "text": "First"}
+    bid = w.call("POST", "dashboards", _board(note), client=w.ed)["id"]
+    d = _start(w)
+    _in(w, d, "PUT", f"dashboards/{bid}", _board({**note, "text": "Mine"}, version=1))
+    assert _show(w, d)["changes"][0]["rows"] == [["Tiles", "note", "note, with other details"]]
+    w.call("PUT", f"dashboards/{bid}", _board({**note, "text": "Theirs"}, version=1), client=w.ed)
+    assert "changed since" in _show(w, d)["problem"]
+    w.call("POST", f"drafts/{d}/finish", client=w.ed)
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"}, 409)
+    assert w.get(f"dashboards/{bid}")["tiles"][0]["text"] == "Theirs"
+    d = _start(w, "Tidy")
+    _in(w, d, "DELETE", f"dashboards/{bid}")
+    _in(w, d, "GET", f"dashboards/{bid}", status=404)
+    _in(w, d, "DELETE", f"dashboards/{bid}", status=404)
+    assert _show(w, d)["changes"][0]["title"] == "Delete dashboard Dues" and w.get(f"dashboards/{bid}")["name"] == "Dues"
+
+
+def test_only_an_owner_drafts_an_action_or_opens_a_dashboard_to_limited_people(w):  # noqa: F811
+    d = _start(w)
+    settle = {"name": "settle", "title": "Settle it", "object_type_id": w.inv, "edits": [{"op": "set_property", "property": "paid", "parameter": "paid"}],
+              "parameters": [{"name": "paid", "type": "number"}]}
+    _in(w, d, "PUT", "action-types", settle, 403)
+    _in(w, d, "POST", "dashboards", _board({"kind": "note", "text": "x"}, for_limited=True), 403)
+    assert _show(w, d)["changes"] == []
+
+
+def test_an_action_on_a_property_that_only_the_draft_has(w):  # noqa: F811
+    d = _start(w, client=w.c)
+    _in(w, d, "POST", f"ontology/types/{w.inv}/rename-property", {"property": "paid", "to": "received"}, client=w.c)
+    settle = {"name": "settle", "title": "Settle it", "object_type_id": w.inv, "edits": [{"op": "set_property", "property": "received", "parameter": "amount"}],
+              "parameters": [{"name": "amount", "type": "number"}]}
+    made = _in(w, d, "PUT", "action-types", settle, client=w.c)
+    board = _in(w, d, "POST", "dashboards", _board({"kind": "list", "object_type_id": w.inv, "action": "settle"}), client=w.c)["id"]
+    assert [a["id"] for a in _in(w, d, "GET", "action-types", client=w.c)["items"]] == [made["id"]] and w.get("action-types")["items"] == []
+    shown = _show(w, d, w.c)["changes"][1]
+    assert shown["title"] == "Add action Settle it" and ["What it does", "", "sets received"] in shown["rows"] and ["Inputs", "", "amount"] in shown["rows"]
+    oid = w.call("POST", "explore", {"steps": [{"object_type_id": w.inv}]})["objects"][0]["id"]
+    assert "Leave the draft" in _in(w, d, "POST", "action-types/settle/runs", {"object_id": oid, "parameters": {"amount": 5}}, 409, w.c)["detail"]
+    assert w.call("POST", f"drafts/{d}/finish") == {"applied": True}
+    assert w.get("action-types")["items"][0]["id"] == made["id"] and w.get(f"dashboards/{board}")["tiles"][0]["action"] == "settle"
+    d = _start(w, "Without it", w.c)
+    _in(w, d, "DELETE", f"action-types/{made['id']}", client=w.c)
+    assert _in(w, d, "GET", "action-types", client=w.c)["items"] == [] and len(w.get("action-types")["items"]) == 1
+    assert _show(w, d, w.c)["changes"][0]["title"] == "Retire action Settle it"
+    w.call("POST", f"drafts/{d}/finish")
+    assert w.get("action-types")["items"] == []

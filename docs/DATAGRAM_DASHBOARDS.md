@@ -21,6 +21,9 @@ Everyone in the workspace can open it. Members who may see only some objects ope
 A dashboard holds up to 6 pages with 16 tiles each, and offers up to 5 filters. When a workspace has metrics and no
 dashboard, one button makes a first draft from them.
 
+A dashboard can also be made or changed in a [draft](DATAGRAM_DRAFTS.md), together with the metrics it needs. Nobody else
+sees it until the draft is made.
+
 ## Pages that follow a chosen record
 
 A number, a chart or a list can follow a chosen record of a type that its objects are linked to. "Open

@@ -92,7 +92,7 @@ export function DraftBanner({ ws }: { ws: string }) {
       <GitBranch size={16} aria-hidden />
       <span className="grow">
         {draft ? <><b>{draft.name}</b> <span className="small">{draft.mine ? count(draft.changes.length) : `of ${draft.by_email}, ${count(draft.changes.length)}`}. {draft.problem
-          ? "One of them can no longer be made." : draft.status === "open" && draft.mine ? "It waits for an owner." : "Ontology, Metrics and Explore show the draft. Everything else is live."}</span></> : <span className="small">{error || "Opening the draft"}</span>}
+          ? "One of them can no longer be made." : draft.status === "open" && draft.mine ? "It waits for an owner." : "Ontology, Metrics, Dashboards and Explore show the draft. Everything else is live."}</span></> : <span className="small">{error || "Opening the draft"}</span>}
       </span>
       {draft && <button className="btn sm" onClick={() => setOpen(true)}>See changes</button>}
       <button className="btn sm" onClick={() => enter(ws, null)}>Leave</button>
@@ -114,7 +114,7 @@ function Changes({ ws, draft: d, reload, onClose }: { ws: string; draft: Draft; 
   else if (d.mine) foot = <button className="btn" disabled={busy} onClick={() => act(() => post(`${at}/take-back`), "You can change it again", () => enter(ws, d.id))}>Take back and go on</button>;
   return (
     <Modal title={d.name} onClose={onClose} footer={foot} wide>
-      {!some && <p className="small">No changes yet. What you save on the Ontology and Metrics pages is added here.</p>}
+      {!some && <p className="small">No changes yet. What you save on the Ontology, Metrics and Dashboards pages is added here.</p>}
       {d.problem && <p className="small" style={{ color: "var(--warn)" }}>{d.problem}. {work && "Remove it, and make the change again if you still need it."}</p>}
       {d.changes.map((c) => (
         <section key={c.id} className="stack tight" data-testid="drafted">

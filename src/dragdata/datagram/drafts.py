@@ -120,14 +120,14 @@ def reading(engine: Engine, ws: str, user: dict, rid: str) -> Iterator[Connectio
         yield conn
 
 
-def _tried(conn: Connection, ws: str, by: tuple[dict, str], op: str, at: str, body: BaseModel, sid: str) -> dict:
-    """One more change, made on top of those that ``conn`` already has."""
+def _tried(conn: Connection, ws: str, by: tuple[dict, str], op: str, at: str, body: BaseModel, sid: str) -> tuple[dict, dict]:
+    """One more change, made on top of those that ``conn`` already has, and what making it gave."""
     user, role = by
     was = P.OPS[op].now(conn, ws, at, body)
     title, rows = P._words(conn, ws, op, at, body, was)
     with T.ids_from(sid):
-        P._make(conn, ws, op, at, body, P._by(conn, ws, user, role))
-    return jsonable({"id": sid, "op": op, "at": at, "body": body.model_dump(mode="json", exclude_unset=True), "was": was, "title": title, "rows": rows})
+        done = P._make(conn, ws, op, at, body, P._by(conn, ws, user, role))
+    return jsonable({"id": sid, "op": op, "at": at, "body": body.model_dump(mode="json", exclude_unset=True), "was": was, "title": title, "rows": rows}), done
 
 
 def add(engine: Engine, ws: str, user: dict, rid: str, op: str, body: BaseModel, at: str) -> dict:
@@ -138,9 +138,9 @@ def add(engine: Engine, ws: str, user: dict, rid: str, op: str, body: BaseModel,
             if len(before) >= MAX_STEPS:
                 raise ActionError(f"A draft can hold {MAX_STEPS} changes. Finish this one first", 409)
             P.make_all(conn, ws, task)
-            step = _tried(conn, ws, (user, role), op, at, body, T.new_id("st"))
+            step, done = _tried(conn, ws, (user, role), op, at, body, T.new_id("st"))
         _replace(engine, ws, user, rid, before, [*before, step])
-    return {"ok": True, "drafted": True}
+    return {"ok": True, "drafted": True, **({"id": done["id"]} if "id" in done else {})}
 
 
 def _replace(engine: Engine, ws: str, user: dict, rid: str, before: list[dict], steps: list[dict]) -> None:
@@ -172,7 +172,7 @@ def remove(engine: Engine, ws: str, user: dict, rid: str, sid: str) -> None:
                 rest = before[:i]
                 for s in before[i + 1:]:  # what each one starts from can be different now
                     try:
-                        rest.append(_tried(conn, ws, (user, role), s["op"], s["at"], P.OPS[s["op"]].body.model_validate(s["body"]), s["id"]))
+                        rest.append(_tried(conn, ws, (user, role), s["op"], s["at"], P.OPS[s["op"]].body.model_validate(s["body"]), s["id"])[0])
                     except (ActionError, RenameError, LookupError) as exc:
                         raise ActionError(f"\u201c{s['title']}\u201d needs this change ({exc}). Remove that one first", 409) from exc
         _replace(engine, ws, user, rid, before, rest)
