@@ -371,7 +371,7 @@ class Said:
                 lk.workspace_id == ws, lk.status != "rejected", lk.via_property.startswith(COLUMN, autoescape=True))):
             self.links[concept[link.source_type_id]][link.via_property.removeprefix(COLUMN)] = (concept[link.target_type_id], link.id)
         self.target_keys = target_keys
-        self.view = View.load(conn, ws) if self else None  # what not everyone may see
+        self.view = View.load(conn, ws)  # what not everyone may see
         self.ids = {c: i for i, c in concept.items()}
 
     def __bool__(self) -> bool:
@@ -394,7 +394,11 @@ class Said:
     def _closed(self, concept: str, m: ColumnMapping) -> bool:
         """Whether some people may not see what the column holds. As a link it would show it to them."""
         now, own = self.names.get(concept, {}), {property_name(m.column), m.property_name}
-        return self.view is not None and any(self.view.hides(self.ids.get(concept, ""), n) for p in own for n in (p, now.get(p, p)))
+        return any(self.view.hides(self.ids.get(concept, ""), n) for p in own for n in (p, now.get(p, p)))
+
+    def shows(self, plan: TablePlan) -> bool:
+        """Whether a link of this plan would show what not everyone may see."""
+        return any(m.kind == "link" and self._closed(plan.concept, m) for m in plan.mappings)
 
     def key_column(self, t: Table, profiles: dict[str, dict]) -> str | None:
         """The column that holds the key a person chose for the type this table is about."""
@@ -432,7 +436,11 @@ class Said:
             self._own_key(m, plan)
             held = self.names.get(m.concept, {}).get(m.property_name, m.property_name)
             kind = self.kinds.get(m.concept, {}).get(held)
-            if m.kind in ("key", "property", "linked_property") and kind and kind != profiles[m.column]["type"]:
+            if m.kind not in ("key", "property", "linked_property") or not kind:
+                continue
+            if not profiles[m.column].get("unread"):  # or the numbers that cannot be read are told already
+                plan.declared[m.column] = kind
+            if kind != profiles[m.column]["type"]:
                 plan.kinds[m.column] = kind
                 if m.kind != "key":
                     m.transform = "parse_number" if kind in ("integer", "decimal") else "parse_date" if kind in ("date", "datetime") else "split_list" if element(kind) else "trim"
@@ -463,7 +471,7 @@ def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:
     fits["datetime"] = fits["date"]
     words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses", "place": "places"}
     out = []
-    for column, said in plan.kinds.items():
+    for column, said in {**plan.declared, **plan.kinds}.items():
         kind = element(said) or said
         odd = [i for i, r in enumerate(rows, start=1) if kind in fits and any(not fits[kind](v) for v in (
             read(r.get(column), said) or () if element(said) else (normal(r.get(column), column, kind),)) if v is not None)]

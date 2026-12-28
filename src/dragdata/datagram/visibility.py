@@ -244,8 +244,9 @@ def current_names(properties: list[dict]) -> dict[str, str]:
 
 def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -> None:
     """Set the lowest role that sees ``prop``. Raises ``ValueError`` where hiding it would not work."""
+    # Held, so that a file that is being loaded is there before this or sees it.
     t = conn.execute(sa.select(T.object_types).where(T.object_types.c.workspace_id == ws,
-                                                     T.object_types.c.id == type_id)).mappings().first()
+                                                     T.object_types.c.id == type_id).with_for_update()).mappings().first()
     if t is None or prop not in {p["name"] for p in t["properties"]}:
         raise LookupError("Property not found")
     if visible_to != "viewer" and prop in (t["key_property"], t["title_property"], "name"):

@@ -66,6 +66,9 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
         raise ValueError(f"There is already a label named {name}")
     if unknown := set(kinds) - content.KINDS.keys():
         raise ValueError(f"Unknown kind of content: {sorted(unknown)[0]}")
+    # Held, so that a file that is being loaded is there before this or sees it. A kind of content can be in any type.
+    conn.execute(sa.select(OT.id).where(OT.workspace_id == ws, sa.true() if kinds else OT.id.in_({t for t, _ in properties}))
+                 .order_by(OT.id).with_for_update()).all()
     types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.name, OT.key_property, OT.title_property, OT.properties)
                                            .where(OT.workspace_id == ws))}
     pairs: set[tuple[str, str]] = set()

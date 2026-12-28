@@ -356,11 +356,12 @@ _TYPED = {"integer", "decimal", "date", "datetime", "boolean"}
 
 
 def _better_kinds(conn: Connection, ws: str, type_id: str, read: list[dict]) -> None:
-    """A property first read as text is a number or a date once no table in use has it as text."""
+    """A property first read as text is a number or a date once no table in use has it as text.
+    One that a person wrote down keeps its kind."""
     ot, m, d, f = T.object_types.c, T.mappings.c, T.datasets.c, T.files.c
     type_name, held = conn.execute(sa.select(ot.name, ot.properties).where(ot.id == type_id)).one()
-    names = current_names(held)
-    now = {names.get(p["name"], p["name"]): p for p in read}
+    names, declared = current_names(held), {p["name"] for p in held if p.get("declared")}
+    now = {n: p for p in read if (n := names.get(p["name"], p["name"])) not in declared}
     kinds = {n: p["type"] for n, p in now.items()}
     wider = {p["name"] for p in held if (p.get("type"), kinds.get(p["name"])) in _WIDER}
     typed = {p["name"] for p in held if p.get("type") in ("text", "mixed") and p.get("sources")
@@ -1046,7 +1047,7 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
         repeats = _repeats_before(conn, ws, t)
         plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats) if plain is None \
             else plan_made(t, prof, concepts, repeats, plain)
-        if said:  # what a person wrote down counts more than what the table looks like
+        if said or said.view:  # what a person wrote down counts more than what the table looks like
             about = said.concept_of(t.name)
             if plain is None and ((key := said.key_column(t, prof)) or about != table_concept(t.name)):
                 plan = plan_own(t, prof, concepts, about, key, repeats)
@@ -1062,14 +1063,14 @@ TRIES = 3  # times that a file is planned again because of what somebody changed
 
 
 class _SaidAnew(Exception):
-    """Somebody wrote down something else about these types while the file was being loaded."""
+    """Somebody wrote down something else about these types, or limited who sees them, while the file was being loaded."""
 
 
 def said_anew(conn: Connection, ws: str, plans: list[TablePlan]) -> bool:
-    """Asked once the types are held, so that a kind cannot change between this and the end of the load."""
+    """Asked once the types are held, so that no kind and no limit can change between this and the end of the load."""
     from .modelling import Said
     now = Said(conn, ws)
-    return any(now.about(set(p.said)) != p.said for p in plans)
+    return any(now.about(set(p.said)) != p.said or now.shows(p) for p in plans)
 
 
 def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extraction: Extraction,
@@ -1221,10 +1222,12 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
             try:
                 with engine.begin() as conn:
                     w = write_extraction(conn, ws, job_id, file_row, extraction, profiles, plans)
-                    if again and said_anew(conn, ws, plans):
-                        raise _SaidAnew
+                    if said_anew(conn, ws, plans):
+                        raise _SaidAnew("What is written down about these types kept changing while the file was loaded")
                 break
             except _SaidAnew:  # nothing of it was kept
+                if not again:
+                    raise  # the worker tries later
                 with engine.connect() as conn:
                     plans = plan_tables(conn, ws, extraction, profiles, fid)
         _check_cancel(engine, job_id)

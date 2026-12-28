@@ -49,7 +49,8 @@ class TablePlan:
     period: tuple[str, str | None] | None = None  # the columns with a row's first and last day
     said: dict = field(default_factory=dict)  # what people had written down when this was planned
     links: dict[str, str] = field(default_factory=dict)  # column -> the link type that a person named it for
-    kinds: dict[str, str] = field(default_factory=dict)  # column -> the kind that a person said its values are
+    kinds: dict[str, str] = field(default_factory=dict)  # column -> the kind that a person said its values are, if they look like another
+    declared: dict[str, str] = field(default_factory=dict)  # the same for every column, to tell which values are not of it
 
     def link_concepts(self) -> list[str]:
         return sorted({m.concept for m in self.mappings if m.kind == "link"})

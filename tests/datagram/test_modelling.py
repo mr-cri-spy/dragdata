@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from dragdata.datagram import db as T
+
 from .test_actions import Client, _mcp
 from .test_drafts import _in, _show, _start
 
@@ -315,3 +317,75 @@ def test_a_kind_that_changes_while_a_file_is_loaded(w, monkeypatch):
     monkeypatch.setattr(pipeline, "plan_tables", meanwhile)
     w.dg.upload(w.ws, [("assets.csv", b"tag,label,room\nA1,Laptop,7\nA2,Desk,8\n")])
     assert _all(w, "Asset")["a1"]["properties"]["room"] == 7 and len(seen) == 2
+
+
+def _while_loading(monkeypatch, act):
+    """Calls ``act`` with the number of the try, after the file was planned and before it is written."""
+    from dragdata.datagram import pipeline
+    plan, seen = pipeline.plan_tables, []
+
+    def meanwhile(*args, **more):
+        out = plan(*args, **more)
+        seen.append(out)
+        act(len(seen))
+        return out
+    monkeypatch.setattr(pipeline, "plan_tables", meanwhile)
+    return seen
+
+
+@pytest.mark.parametrize("how", ["limit", "label", "no type by hand"])
+def test_a_property_that_is_limited_while_a_file_is_loaded(w, monkeypatch, how):
+    if how == "no type by hand":
+        w.dg.upload(w.ws, [("assets.csv", b"asset_id,room_id\nA1,\nA2,\n")])
+        a = _types(w)["Asset"]["id"]
+        with w.dg.rt.engine.begin() as conn:
+            props = conn.execute(T.object_types.select().where(T.object_types.c.id == a)).mappings().one()["properties"]
+            conn.execute(T.object_types.update().where(T.object_types.c.id == a).values(
+                properties=[*(p for p in props if p["name"] != "roomId"), {"name": "roomId", "type": "text", "sources": []}]))
+    else:
+        a = _asset(w, properties=[*ASSET["properties"], {"name": "roomId"}])["id"]
+        _link(w, a, w.call("PUT", "ontology/types", {"name": "Room", "key": "code", "properties": []})["id"], "stands in", column="room_id")
+
+    def act(n):
+        if n == 1 and how == "label":
+            w.call("PUT", "labels", {"name": "Rooms", "kinds": [], "people": [], "properties": [{"object_type_id": a, "property": "roomId"}]})
+        elif n == 1:
+            w.call("PUT", f"ontology/types/{a}/visibility", {"property": "roomId", "visible_to": "owner"})
+    seen = _while_loading(monkeypatch, act)
+    w.dg.upload(w.ws, [("assets.csv", b"tag,asset_id,room_id,room_floor\nA1,A1,R-7,3\nA2,A2,R-8,4\n")])
+    assert len(seen) == 2 and not _all(w, "Room")
+    assert "R-7" in str(_all(w, "Asset")) and "R-7" not in w.ed.get(f"/api/dg/workspaces/{w.ws}/objects?size=50").text
+
+
+def test_a_file_does_not_undo_a_kind_that_was_written_down_meanwhile(w, monkeypatch):
+    a = _asset(w)["id"]
+
+    def act(n):
+        if n < 3:
+            w.call("PUT", f"ontology/types/{a}/properties", {"name": "room", "type": ["integer", "text"][n - 1]}, client=w.ed)
+    seen = _while_loading(monkeypatch, act)
+    w.dg.upload(w.ws, [("assets.csv", b"tag,label,room\nA1,Laptop,007\nA2,Desk,8\n")])
+    assert len(seen) == 3 and _props(_types(w)["Asset"])["room"] == "text"
+    assert _all(w, "Asset")["a1"]["properties"]["room"] == "007"
+
+
+def test_a_file_is_not_loaded_while_the_types_keep_changing(w, monkeypatch):
+    a, on = _asset(w)["id"], [True]
+
+    def act(n):
+        if on[0]:
+            w.call("PUT", f"ontology/types/{a}/properties", {"name": "room", "type": ["text", "integer"][n % 2]}, client=w.ed)
+    _while_loading(monkeypatch, act)
+    w.dg.upload(w.ws, [("assets.csv", b"tag,label,room\nA1,Laptop,7\nA2,Desk,8\n")], drain=False)
+    w.dg.rt.worker.run_one()
+    assert not _all(w, "Asset")
+    job = w.get("jobs")["items"][0]
+    assert "kept changing" in job["error"], job
+
+
+def test_the_few_values_that_do_not_fit_are_told(w):
+    _asset(w)
+    rows = "".join(f"A{i},Laptop,2026-01-{i:02d}\n" for i in range(1, 25))
+    w.dg.upload(w.ws, [("assets.csv", f"tag,label,bought\n{rows}A99,Desk,unknown\n".encode())])
+    found = [q for d in w.get("datasets")["items"] for q in w.get(f"datasets/{d['id']}")["dataset"]["quality"]]
+    assert [q["column"] for q in found if q["code"] == "NOT_AS_SAID"] == ["bought"], found
