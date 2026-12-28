@@ -321,11 +321,11 @@ def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
 _WS = "/api/dg/workspaces/{ws}"
 CLEARED = {
     # Nothing here returns a property value.
-    *(("GET", _WS + p) for p in ("", "/members", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
+    *(("GET", _WS + p) for p in ("", "/members", "/labels/mine", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
                                  "/graph/stats", "/actions", "/ontology", "/functions",
                                  "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/{lid}/over")),
-    *(("POST", _WS + p) for p in ("/batches", "/uploads", "/files/{fid}/finalize", "/files/{fid}/cancel",
+    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/batches", "/uploads", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/links/{lid}/remove", "/objects/{oid}/delete", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/notices/read", "/domain-packs/{pack}/import")),
     ("DELETE", _WS + "/measures/{name}"),
@@ -416,6 +416,7 @@ def guard(engine: Engine):
             view = View.load(conn, ws, role, user["id"])
             if view and "/cashflow/" in route.path and not _hides_cashflow(view, ws):
                 return
+            why = labels.refusal(conn, ws, user["id"], role) if view else None
         if view:
-            raise HTTPException(403, labels.KEPT_OUT if role == "owner" else HIDDEN)
+            raise HTTPException(403, why or (labels.KEPT_OUT if role == "owner" else HIDDEN))
     return check

@@ -2,12 +2,12 @@
 
 A security label, such as "Payroll" or "Personal data", decides who sees a value by what the value is, not by the
 reader's role. Only the people who hold the label, and the workspace owners, see what it covers. A label can also
-[keep owners out](#keeping-owners-out). The setting is on the
+[keep owners out](#keeping-owners-out), or [ask for a reason](#asking-for-a-reason) first. The setting is on the
 Administration page, under "Security labels".
 
 `GET` and `PUT /api/dg/workspaces/{ws}/labels`, and `DELETE /api/dg/workspaces/{ws}/labels/{id}`, for owners. To save one, send
-`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"]}`.
-Without `keepers` or `files` in the request, the ones there are stay.
+`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"], "reason_hours": 0}`.
+Without `keepers`, `files` or `reason_hours` in the request, the ones there are stay.
 
 ## What a label covers
 
@@ -76,6 +76,27 @@ label leaves the company, whoever runs the server has to add another in the tabl
 This is the part of Palantir's [markings](https://www.palantir.com/docs/foundry/security/markings/) where the owner role does not open what is
 marked. Markings also cover folders and projects, and can hide that something exists. A label here covers properties and files, and their names stay visible.
 
+## Asking for a reason
+
+A label can ask why. Choose for how long a reason opens it, from 1 to 24 hours, under "Asking for a reason". From then on, those who may see
+what it covers, **owners too**, do not see it until they say why they need it:
+
+- A key at the top of the page shows how many labels are closed for you. Write a reason, and the label opens for you alone, for its hours.
+  You can close it earlier. Where a page is closed because of this, its message says so.
+- The people who may change the label read who opened it, when and why, for the latest 20 times. The audit log says that it was opened
+  and until when, without the reason, because every member can open the log.
+- Someone who may not see it is not asked, and a reason does not give it to them. Someone who loses the label loses it at once, also within the hours.
+- Agents, webhooks and AI services cannot give a reason. Work that runs without a person goes on without what the label covers.
+
+DataGram records a reason. It does not judge it, and a person can write anything. An owner who may change the label can also switch this off,
+which the audit log shows. What was already on a screen or in a download when the hours ended stays there.
+
+Palantir's [checkpoints](https://www.palantir.com/docs/foundry/checkpoints/overview/) ask for a justification at more than 60 kinds of
+interaction, with prompts and answers an administrator designs. Here it is one question, about seeing what a label covers.
+
+`GET /api/dg/workspaces/{ws}/labels/mine` lists the labels that ask you, `POST .../labels/{id}/open` with `{"reason": "..."}` opens one, and
+`POST .../labels/{id}/close` closes it.
+
 ## Limits
 
 - **Owners see everything**, unless somebody looks after the label.
@@ -85,7 +106,7 @@ marked. Markings also cover folders and projects, and can hide that something ex
   found. The label's page lists what it covers now, so check it.
 - Labels are for properties and files. For whole records, see [who can see an object](DATAGRAM_ROW_LIMITS.md). Text inside an
   uploaded PDF or Word file is covered only by a label on that file.
-- Going back to an older version of DataGram ignores labels, or opens those that keep owners out to every owner.
+- Going back to an older version of DataGram ignores labels, or opens those that keep owners out to every owner and those that ask for a reason without one.
 
 ## How it is built
 

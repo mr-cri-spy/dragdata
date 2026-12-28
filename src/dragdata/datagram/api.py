@@ -127,7 +127,7 @@ class LabelledProperty(BaseModel):
 class LabelBody(BaseModel):
     """``id`` null makes a new label. ``kinds`` are kinds of content that it covers by itself. With ``keepers``, only those
     owners can change it, and owners who are not among ``people`` do not see what it covers. ``files`` are the names of files
-    that it covers as a whole, in every version."""
+    that it covers as a whole, in every version. With ``reason_hours`` it opens for that long to someone who says why."""
     id: str | None = Field(default=None, max_length=40)
     name: str = Field(max_length=60)
     kinds: list[str] = Field(default=[], max_length=20)
@@ -135,6 +135,11 @@ class LabelBody(BaseModel):
     people: list[str] = Field(default=[], max_length=500)
     keepers: list[str] | None = Field(default=None, max_length=50)
     files: list[Annotated[str, Field(min_length=1, max_length=300)]] | None = Field(default=None, max_length=200)
+    reason_hours: int | None = Field(default=None, ge=0, le=labels.MOST_HOURS)
+
+
+class ReasonBody(BaseModel):
+    reason: str = Field(max_length=500)
 
 
 class DirectoryRule(BaseModel):
@@ -537,7 +542,7 @@ def build_router(rt: Runtime) -> APIRouter:
         """How many objects someone sees would tell how many have a value that a label hides from this owner."""
         view = View.load(conn, ws, "owner", user["id"])
         if any(view.hides(s["object_type_id"], s["property"]) for s in sees):
-            raise HTTPException(403, labels.KEPT_OUT)
+            raise HTTPException(403, labels.refusal(conn, ws, user["id"], "owner") or labels.KEPT_OUT)
 
     @router.put("/workspaces/{ws}/members/{uid}/limit")
     def limit_member(ws: str, uid: str, body: MemberLimitBody, user: dict = Depends(current_user)) -> dict:
@@ -611,7 +616,7 @@ def build_router(rt: Runtime) -> APIRouter:
             try:
                 lid = labels.save(conn, ws, body.id, body.name.strip(), body.kinds,
                                   shared_properties.with_shared(conn, ws, body.id, [(p.object_type_id, p.property) for p in body.properties]), body.people, user["id"], body.keepers,
-                                  None if body.files is None else [_safe_name(n) for n in body.files])
+                                  None if body.files is None else [_safe_name(n) for n in body.files], body.reason_hours)
             except PermissionError as exc:
                 raise HTTPException(403, str(exc)) from exc
             except LookupError as exc:
@@ -625,6 +630,33 @@ def build_router(rt: Runtime) -> APIRouter:
             changed(conn, ws)
             audit(conn, ws, user, "workspace.label_saved", lid, body.model_dump(exclude={"id"}))
         return {"id": lid}
+
+    @router.get("/workspaces/{ws}/labels/mine")
+    def labels_to_open(ws: str, user: dict = Depends(current_user)) -> dict:
+        """The labels that ask this person why they need what is covered."""
+        with engine.connect() as conn:
+            return {"items": labels.to_open(conn, ws, user["id"], ws_guard(conn, ws, user))}
+
+    @router.post("/workspaces/{ws}/labels/{lid}/open")
+    def open_label(ws: str, lid: str, body: ReasonBody, user: dict = Depends(current_user)) -> dict:
+        """Say why, and see what the label covers until its hours are over."""
+        with engine.begin() as conn:
+            try:
+                name, until = labels.say_why(conn, ws, user["id"], ws_guard(conn, ws, user), lid, body.reason)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            audit(conn, ws, user, "label.opened", lid, {"name": name, "until": until})  # the reason is for those who change the label
+        return {"open_until": until}
+
+    @router.post("/workspaces/{ws}/labels/{lid}/close")
+    def close_label(ws: str, lid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn:
+            ws_guard(conn, ws, user)
+            labels.shut_again(conn, ws, user["id"], lid)
+            audit(conn, ws, user, "label.closed", lid)
+        return {"ok": True}
 
     @router.delete("/workspaces/{ws}/labels/{lid}")
     def delete_label(ws: str, lid: str, user: dict = Depends(current_user)) -> dict:
@@ -646,7 +678,7 @@ def build_router(rt: Runtime) -> APIRouter:
         """The values a property has, to choose from when limiting a member."""
         with engine.connect() as conn:
             if View.load(conn, ws, ws_guard(conn, ws, user, "owner"), user["id"]).hides(tid, property):
-                raise HTTPException(403, labels.KEPT_OUT)
+                raise HTTPException(403, labels.refusal(conn, ws, user["id"], "owner") or labels.KEPT_OUT)
             return {"items": row_limits.values_of(conn, ws, tid, property)}
 
     def _stops_owning(conn: Connection, ws: str, uid: str) -> None:
@@ -1028,9 +1060,9 @@ def build_router(rt: Runtime) -> APIRouter:
             # Until a file is read, nobody knows whether it holds a hidden column, or content that a label covers.
             unread = f.status not in ("COMPLETED", "NEEDS_REVIEW")
             if unread and labels.closes_unread(conn, ws, role, user["id"]):
-                raise HTTPException(403, HIDDEN)
+                raise HTTPException(403, (labels.refusal(conn, ws, user["id"], role) if role == "owner" else None) or HIDDEN)
             if fid in view.files:
-                raise HTTPException(403, labels.CLOSED_FILE)
+                raise HTTPException(403, labels.refusal(conn, ws, user["id"], role) or labels.CLOSED_FILE)
             if view and (unread or view.columns.keys() & set(conn.execute(
                     sa.select(T.datasets.c.id).where(T.datasets.c.file_id == fid)).scalars())):
                 raise HTTPException(403, HIDDEN)

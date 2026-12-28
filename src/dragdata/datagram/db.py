@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 metadata = sa.MetaData()
 
 
@@ -502,6 +502,19 @@ label_keepers = sa.Table(
     "security_label_keepers", metadata,
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id"), primary_key=True))
+
+# A label that opens only to someone who said why, for so many hours, and what they said.
+label_asks = sa.Table(
+    "security_label_asks", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("hours", sa.Integer, nullable=False))
+
+label_openings = sa.Table(
+    "security_label_openings", metadata, _id(),
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("reason", sa.String(500), nullable=False),
+    _ts("opened_at"), _ts("until"))
 
 # Labels that a rule of the company directory gave, so that it takes back those and not what an owner gave by hand.
 directory_labels = sa.Table(

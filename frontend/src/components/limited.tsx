@@ -7,6 +7,7 @@ import { EntityPage } from "../pages/Entity";
 import { useSession } from "../state";
 import { Value, type Format } from "../values";
 import { Mark } from "./Mark";
+import { Reasons } from "./reasons";
 import { PageHead, useTheme } from "./Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 
@@ -30,6 +31,7 @@ export function LimitedArea({ ws }: { ws: string }) {
         ) : <strong className="truncate">{workspaces[0]?.name}</strong>}
         <span className="grow" />
         <span className="small muted truncate hide-sm">{user.email}</span>
+        <Reasons key={ws} ws={ws} />
         <button className="btn icon ghost" onClick={toggle} aria-label="Toggle theme">{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button>
         <button className="btn sm" onClick={logout}>Sign out</button>
       </header>

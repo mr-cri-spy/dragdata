@@ -12,11 +12,14 @@ whichever file it came from. What names a record stays visible, as everywhere.
 Owners see everything, since they decide who holds a label, unless the label has **keepers**. Then an owner sees what it
 covers only by holding it, and only a keeper says who holds it, what it covers and who else keeps it. A label that has
 keepers always has one who is still an owner here. Agents, webhooks and external AI never hold a label.
+
+A label can also ask for a **reason**. Then those who may see what it covers, owners too, do so only for some hours after they
+said why, and the people who change the label read what was said.
 """
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from datetime import datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
@@ -26,6 +29,9 @@ from . import db as T
 
 L, ON, WHO, RULED, KEEP, FILE = (T.labels.c, T.label_properties.c, T.label_people.c, T.directory_labels.c, T.label_keepers.c,
                                 T.label_files.c)
+ASK, OP = T.label_asks.c, T.label_openings.c
+MOST_HOURS = 24
+SAY_WHY = "A security label asks for a reason before it shows a part of this. Say why with the key at the top of the page"
 KEPT_OUT = "A security label keeps you out of a part of this. The people who look after the label can let you in"
 CLOSED_FILE = "A security label covers this file. Ask who holds the label"
 OT = T.object_types.c
@@ -116,31 +122,78 @@ def keepers(conn: Connection, ws: str) -> dict[str, set[str]]:
     return dict(out)
 
 
-def _held(conn: Connection, user_id: str | None, among: Iterable[str]) -> set[str]:
-    return set(conn.execute(sa.select(WHO.label_id).where(WHO.user_id == user_id, WHO.label_id.in_(among))).scalars()) if user_id else set()
+def _may_open(conn: Connection, ws: str, user_id: str | None, role: str) -> tuple[set[str], set[str]]:
+    """The ids of all labels here, and of those that someone holds, or needs not hold as an owner."""
+    every = set(conn.execute(sa.select(L.id).where(L.workspace_id == ws)).scalars())
+    if not every:
+        return every, every
+    held = set(conn.execute(sa.select(WHO.label_id).where(WHO.user_id == user_id, WHO.label_id.in_(every))).scalars()) if user_id else set()
+    return every, held | (every - keepers(conn, ws).keys() if role == "owner" else set())
+
+
+def _opened(conn: Connection, user_id: str | None, among: set[str]) -> dict[str, datetime]:
+    """Until when the labels are open for someone who said why."""
+    return {lid: until for lid, until in conn.execute(sa.select(OP.label_id, sa.func.max(OP.until)).where(
+        OP.user_id == user_id, OP.label_id.in_(among), OP.until > T.now()).group_by(OP.label_id))} if user_id and among else {}
+
+
+def _asking(conn: Connection, among: set[str]) -> dict[str, int]:
+    return {lid: hours for lid, hours in conn.execute(sa.select(ASK.label_id, ASK.hours).where(ASK.label_id.in_(among)))} if among else {}
+
+
+def _shut(conn: Connection, ws: str, user_id: str | None, role: str) -> set[str]:
+    """The labels whose content someone does not see now. Without a person nobody can say why."""
+    every, may = _may_open(conn, ws, user_id, role)
+    asking = _asking(conn, may).keys()
+    return every - may | (asking - _opened(conn, user_id, set(asking)).keys())
+
+
+def to_open(conn: Connection, ws: str, user_id: str, role: str) -> list[dict]:
+    """The labels that ask this person for a reason, and until when each is open."""
+    asking = _asking(conn, _may_open(conn, ws, user_id, role)[1])
+    until = _opened(conn, user_id, set(asking))
+    return [{"id": r.id, "name": r.name, "hours": asking[r.id], "open_until": until.get(r.id)} for r in conn.execute(
+        sa.select(L.id, L.name).where(L.id.in_(asking)).order_by(L.name))]
+
+
+def say_why(conn: Connection, ws: str, user_id: str, role: str, lid: str, reason: str) -> tuple[str, datetime]:
+    """Open a label for its hours. Returns its name and until when."""
+    label = next((x for x in to_open(conn, ws, user_id, role) if x["id"] == lid), None)
+    if label is None:
+        raise LookupError("That label does not ask you for a reason")
+    if len(reason := " ".join(reason.split())) < 5:
+        raise ValueError("Say in a few words why you need it")
+    at = T.now()
+    until = at + timedelta(hours=label["hours"])
+    conn.execute(T.label_openings.insert().values(id=T.new_id("opn"), label_id=lid, user_id=user_id, reason=reason, opened_at=at, until=until))
+    return label["name"], until
+
+
+def shut_again(conn: Connection, ws: str, user_id: str, lid: str | None = None) -> None:
+    """End what someone opened before its time, for one label or all of them."""
+    here = sa.select(L.id).where(L.workspace_id == ws, sa.true() if lid is None else L.id == lid)
+    conn.execute(T.label_openings.update().where(OP.user_id == user_id, OP.label_id.in_(here), OP.until > T.now()).values(until=T.now()))
+
+
+def refusal(conn: Connection, ws: str, user_id: str, role: str) -> str | None:
+    """What to do about a page that is closed because of labels, if a reason is all that is missing."""
+    every, may = _may_open(conn, ws, user_id, role)
+    return SAY_WHY if every == may and _shut(conn, ws, user_id, role) else None
 
 
 def closed_files(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
     """The files that someone cannot open, decided as in ``unseen``."""
-    kept = keepers(conn, ws).keys() if role == "owner" else None
-    if kept is not None and not kept:
+    if not (shut := _shut(conn, ws, user_id, role)):
         return set()
-    behind = {lid: ids for lid, ids in files(conn, ws).items() if kept is None or lid in kept}
-    held = _held(conn, user_id, behind) if behind else set()
-    return {i for lid, ids in behind.items() if lid not in held for i in ids}
+    return {i for lid, ids in files(conn, ws).items() if lid in shut for i in ids}
 
 
 def unseen(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[tuple[str, str]]:
-    """What someone cannot see: for an owner, what a label with keepers covers and they do not hold. Without a person, as for an
-    agent, that is everything labelled."""
-    kept = keepers(conn, ws) if role == "owner" else None
-    if kept is not None and not kept:
+    """What someone cannot see: for an owner, what a label with keepers covers and they do not hold, or what asks for a reason they
+    did not give. Without a person, as for an agent, that is everything labelled."""
+    if not (shut := _shut(conn, ws, user_id, role)):
         return set()
-    pairs = {lid: props for lid, props in covered(conn, ws).items() if kept is None or lid in kept}
-    if not pairs:
-        return set()
-    held = _held(conn, user_id, pairs)
-    return {p for lid, props in pairs.items() if lid not in held for p in props}
+    return {p for lid, props in covered(conn, ws).items() if lid in shut for p in props}
 
 
 def not_shown_by_a_link(conn: Connection, ws: str, type_id: str, names: set[str]) -> None:
@@ -167,9 +220,10 @@ def _may_change(conn: Connection, ws: str, lid: str, by: str) -> bool:
 
 
 def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str], properties: list[tuple[str, str]],
-         people: list[str], by: str = "", kept_by: list[str] | None = None, whole: list[str] | None = None) -> str:
+         people: list[str], by: str = "", kept_by: list[str] | None = None, whole: list[str] | None = None, hours: int | None = None) -> str:
     """``kept_by`` are its keepers. None leaves them as they are, and an empty list opens the label to every owner. ``whole``
-    are the names of files that it covers, which need not be there yet. None leaves those as they are too."""
+    are the names of files that it covers, which need not be there yet. None leaves those as they are too.
+    ``hours`` is for how long a reason opens the label, and 0 asks for none."""
     if not name:
         raise ValueError("Give the label a name")
     if lid and not _may_change(conn, ws, lid, by):
@@ -216,6 +270,10 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
         conn.execute(T.label_files.delete().where(FILE.label_id == lid))
         if named := {n.casefold(): n for n in whole}:
             conn.execute(T.label_files.insert(), [{"label_id": lid, "filename": n} for n in sorted(named.values())])
+    if hours is not None:
+        conn.execute(T.label_asks.delete().where(ASK.label_id == lid))
+        if hours:
+            conn.execute(T.label_asks.insert().values(label_id=lid, hours=hours))
     if kept_by is not None:
         conn.execute(T.label_keepers.delete().where(KEEP.label_id == lid))
         if kept_by:
@@ -242,7 +300,8 @@ def delete(conn: Connection, ws: str, lid: str, by: str = "") -> str | None:
     name = conn.execute(sa.select(L.name).where(L.workspace_id == ws, L.id == lid)).scalar()
     if name is not None:
         conn.execute(T.label_properties.delete().where(ON.label_id == lid))
-        conn.execute(T.label_files.delete().where(FILE.label_id == lid))
+        for table in (T.label_files, T.label_asks, T.label_openings):
+            conn.execute(table.delete().where(table.c.label_id == lid))
         conn.execute(T.label_people.delete().where(WHO.label_id == lid))
         conn.execute(T.directory_labels.delete().where(RULED.label_id == lid))
         conn.execute(T.label_keepers.delete().where(KEEP.label_id == lid))
@@ -252,6 +311,7 @@ def delete(conn: Connection, ws: str, lid: str, by: str = "") -> str | None:
 
 def leave(conn: Connection, ws: str, user_id: str) -> None:
     """Someone who is taken out of the workspace gives their labels back."""
+    shut_again(conn, ws, user_id)
     here = sa.select(L.id).where(L.workspace_id == ws)
     conn.execute(T.label_people.delete().where(WHO.user_id == user_id, WHO.label_id.in_(here)))
     conn.execute(T.directory_labels.delete().where(RULED.user_id == user_id, RULED.label_id.in_(here)))
@@ -276,11 +336,10 @@ def of_others(conn: Connection, ws: str, by: str) -> set[str]:
 
 def closes_unread(conn: Connection, ws: str, role: str, user_id: str | None) -> bool:
     """Whether a label covers a kind of content, which nobody can tell of a file that was not read. Such a file is for
-    owners, and for an owner only with each label of this kind that has keepers."""
+    owners, and for an owner only if no label of this kind is shut."""
     kinds = {lid for lid, found in conn.execute(sa.select(L.id, L.kinds).where(L.workspace_id == ws)) if found}
     if role == "owner":
-        kinds &= keepers(conn, ws).keys()
-        return bool(kinds - _held(conn, user_id, kinds))
+        return bool(kinds and kinds & _shut(conn, ws, user_id, role))
     return bool(kinds)
 
 
@@ -325,6 +384,12 @@ def listed(conn: Connection, ws: str, by: str = "") -> dict:
     items, kept, whole = [], keepers(conn, ws), defaultdict(list)
     for lid, name in conn.execute(sa.select(FILE.label_id, FILE.filename).where(FILE.label_id.in_(pairs)).order_by(FILE.filename)):
         whole[lid].append(name)
+    asks = _asking(conn, set(pairs))
+    said: dict[str, list[dict]] = defaultdict(list)
+    for lid, email, reason, at, until in conn.execute(sa.select(OP.label_id, T.users.c.email, OP.reason, OP.opened_at, OP.until).join(
+            T.users, T.users.c.id == OP.user_id).where(OP.label_id.in_(asks)).order_by(OP.opened_at.desc()).limit(500)):
+        if len(said[lid]) < 20 and by in kept.get(lid, {by}):
+            said[lid].append({"email": email, "reason": reason, "at": at, "until": until})
     behind = files(conn, ws)
     m2, d = T.mappings.c, T.datasets.c
     named = {lid: {tuple(x) for x in conn.execute(sa.select(m2.object_type_id, m2.property_name).select_from(
@@ -338,6 +403,6 @@ def listed(conn: Connection, ws: str, by: str = "") -> dict:
                     covers.append({"object_type_id": t.id, "type": t.name, "property": p["name"], "chosen": at in chosen[r.id]})
                 elif content.of(p) & set(r.kinds) or at in named.get(r.id, ()):
                     names.append({"type": t.name, "property": p["name"]})
-        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "files": whole[r.id], "covers": covers, "not_covered": names, "people": people[r.id],
+        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "files": whole[r.id], "reason_hours": asks.get(r.id, 0), "reasons": said[r.id], "covers": covers, "not_covered": names, "people": people[r.id],
                       "keepers": sorted(kept.get(r.id, ())), "may_change": by in kept.get(r.id, {by})})
     return {"items": items, "kinds": [{"kind": k, "title": v} for k, v in content.KINDS.items()]}

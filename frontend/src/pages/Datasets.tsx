@@ -346,7 +346,7 @@ export function DatasetDetail() {
       {checking && d && <ChecksEditor ws={ws} of="datasets" source={{ id: did, name: d.dataset.name }} onClose={() => setChecking(false)} onSaved={() => { setChecking(false); state.reload(); }} />}
       <Async state={state}>
         {(d) => d.dataset.closed ? (
-          <div className="panel"><Empty title="A security label covers this file"><p>You see that {d.file?.filename ?? "it"} is here, and not what it holds. A workspace owner can say who holds the label.</p></Empty></div>
+          <div className="panel"><Empty title="A security label covers this file"><p>You see that {d.file?.filename ?? "it"} is here, and not what it holds. A workspace owner can say who holds the label. If there is a key at the top of the page, a reason may open it.</p></Empty></div>
         ) : (
           <>
             <Tabs label="Dataset sections" value={tab} onChange={setTab} tabs={[

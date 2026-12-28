@@ -43,7 +43,7 @@ def test_no_route_shows_an_object_that_is_not_theirs(dg, role):
     assert [u for u, (_, text) in seen.items() if any(x in text for x in SECRETS)] == []
     assert any(any(x in text for x in SECRETS) for _, text in s.everything(s.c).values())
     answered = {u.split(s.ws, 1)[1].split("/")[1].split("?")[0] if "/" in u.split(s.ws, 1)[1] else "" for u, (code, _) in seen.items() if code == 200}
-    assert answered == {"", "objects", "measures"} and s.get("measures", s.member_client)["items"] == []
+    assert answered == {"", "objects", "measures", "labels"} and s.get("labels/mine", s.member_client)["items"] == [] and s.get("measures", s.member_client)["items"] == []
     assert s.titles() == {"Asha Traders", "Asha Trader"}
 
 
@@ -57,6 +57,18 @@ def test_only_the_open_routes_answer(s):
         url = path.replace("{ws}", s.ws)
         r = s.member_client.request(method, url.replace("{", "").replace("}", ""), json={}, headers=H)
         assert r.status_code == 403 and "part of this workspace" in r.text, (method, path, r.status_code)
+
+
+def test_a_limited_member_says_why_too(s):
+    s.see([s.pune])
+    lid = s.call("PUT", "labels", {"id": None, "name": "Where", "kinds": [], "properties": [{"object_type_id": s.type_id, "property": "city"}],
+                                   "people": [s.uid], "reason_hours": 1})["id"]
+    hidden = lambda: s.get(f"objects/{s.ids['C1']}", s.member_client)["object"]["hidden_properties"]  # noqa: E731
+    assert "city" in hidden()
+    s.call("POST", f"labels/{lid}/open", {"reason": "Planning a visit"}, client=s.member_client)
+    assert "city" not in hidden()
+    s.call("POST", f"labels/{lid}/close", client=s.member_client)
+    assert "city" in hidden()
 
 
 def test_an_object_that_is_not_theirs_does_not_exist(s):
