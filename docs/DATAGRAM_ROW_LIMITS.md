@@ -19,8 +19,10 @@ The object's versions and merges are left out, because an undone merge leaves an
 They can also [explore](DATAGRAM_EXPLORE.md) their objects with charts and filters, go on to what is linked, compare two
 sets, and look at the [graph](#explore-and-the-graph) of them.
 
+They can open the [dashboards that an owner opened to them](DATAGRAM_DASHBOARDS.md#for-people-who-see-only-some-records), worked out from their own objects.
+
 Everything else is closed to them, whatever their role: source files and tables, lineage,
-reviews, actions, dashboards, CashFlow, Ask, exports and every change. Pip helps them without the workspace's numbers.
+reviews, actions, other dashboards, CashFlow, Ask, exports and every change. Pip helps them without the workspace's numbers.
 
 - **A type that is not on the list is not shown.** So a new file or a new type stays closed until the owner adds it.
 - **The value now decides.** When a customer moves to another region, they move to that region's people at
@@ -48,7 +50,8 @@ out again from the objects they see, and nothing else, and so is every metric it
 divided by. Only what the owner ticks is shown, because the title of a metric can say something by itself.
 
 - **A metric that counts links is refused**, because a count of links tells of objects they do not see. If a
-  metric is changed to count links later, it stops showing a number.
+  metric is changed to count links later, it stops showing a number. So does one that is made with a metric over a kind of
+  object they do not see at all, because that part would count as nothing.
 - They get the value, the groups and up to 50 of their objects behind it. How the metric is defined, its
   past values and its chart are left out.
 - A metric that reads a property hidden from their role shows no number.

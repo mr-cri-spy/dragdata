@@ -3,7 +3,8 @@
 A dashboard puts numbers, lists and notes on a page. With several pages it becomes a small application:
 choose a customer from a list, and the next page shows that customer, their invoices, their totals and the
 actions that can be taken. An editor builds it in the app, without code.
-Everyone in the workspace can open it, except members who may see only some objects.
+Everyone in the workspace can open it. Members who may see only some objects open those that
+[an owner opened to them](#for-people-who-see-only-some-records).
 
 ## What a tile can show
 
@@ -59,6 +60,20 @@ A saved query is not narrowed by the filters, and says so. It has no answer for 
 objects and 2 to run, and a page can have 4 of them. A function is not narrowed either and has no
 answer for a past day. It counts towards the 4, and has [its own limits](DATAGRAM_CODE_FUNCTIONS.md#why-it-is-safe-to-run).
 
+## For people who see only some records
+
+An owner can tick "People who see only some records can open it too" in the editor. A salesperson then opens the same
+page as the sales manager, and reads [their own customers](DATAGRAM_ROW_LIMITS.md) in it.
+
+- **Every number, chart, list and filter is worked out from the records they see**, and nothing else.
+- **A tile that needs more is left out**, and the page says how many are. That is a tile about a kind of record they do not
+  see, one that counts links, reads a formula over linked records, looks two links away, or uses a saved query or a function,
+  and a metric made with one over records they do not see. Its title is not told, because a title can say something by itself.
+- **They only look.** There are no actions, no line of the last 90 days and no page of a past day, because what they see is
+  decided by the values now.
+- **The names are yours to choose.** The name of the dashboard and its pages, the titles of the tiles that are left and the text of notes are shown as
+  they are. So only an owner can open a dashboard to them, and while it is open, only an owner can change or delete it.
+
 ## When something changes
 
 - Renaming a property updates the dashboards that use it.
@@ -74,11 +89,11 @@ answer for a past day. It counts towards the 4, and has [its own limits](DATAGRA
 | `GET /workspaces/{ws}/dashboards` | viewer | Names |
 | `GET /workspaces/{ws}/dashboards/{id}?on=2026-11-30&only=[{"property":"city","value":"Pune"}]` | viewer | The dashboard, worked out |
 | The same call with `page=1&of={"<type id>":"<object id>"}` | viewer | One page, about the chosen record |
-| `POST /workspaces/{ws}/dashboards`, `PUT` and `DELETE` with an id | editor | Change it. `PUT` takes the `version` that was read |
+| `POST /workspaces/{ws}/dashboards`, `PUT` and `DELETE` with an id | editor | Change it. `PUT` takes the `version` that was read. With `"for_limited": true` it is open to people who see only some records, and then only an owner can change it |
 
 ## Not built
 
 Following a chosen record over more than two links, a free layout, own
-buttons and scripts, pages for the public, sharing outside the workspace, and dashboards for members who may see only some objects.
+buttons and scripts, pages for the public, and sharing outside the workspace.
 Foundry's Workshop is a full application builder with many kinds of widget, variables and events. This
 covers its most common shape: a list, the chosen record, what is linked to it, and an action.

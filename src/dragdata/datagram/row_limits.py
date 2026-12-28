@@ -28,7 +28,7 @@ L = T.member_limits.c
 
 _WS = "/api/dg/workspaces/{ws}"
 OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline", "/objects/{oid}/attachments/{aid}", "/objects/{oid}/attachments/{aid}/picture", "/labels/mine",
-                                    "/graph", "/graph/neighbors/{oid}")} | {
+                                    "/graph", "/graph/neighbors/{oid}", "/dashboards", "/dashboards/{board}")} | {
     ("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close",  # to say why they need what a label covers
                                 "/explore")}
 
@@ -84,12 +84,13 @@ def _one(s: dict) -> Any:
     return sa.and_(own, _text(s["property"]).in_(s["values"])) if s["property"] else own
 
 
-def values_of(conn: Connection, ws: str, type_id: str, prop: str) -> list[dict]:
+def values_of(conn: Connection, ws: str, type_id: str, prop: str, among: Rows | None = None) -> list[dict]:
     """The values a property has now, the most common first."""
     value = _text(prop).label("value")
     n = sa.func.count().label("n")
     rows = conn.execute(sa.select(value, n).where(
-        OBJ.workspace_id == ws, OBJ.status == "active", OBJ.object_type_id == type_id, _text(prop).is_not(None))
+        OBJ.workspace_id == ws, OBJ.status == "active", OBJ.object_type_id == type_id, _text(prop).is_not(None),
+        *([among.where()] if among else []))
         .group_by(value).order_by(n.desc(), value).limit(MAX_VALUES))
     return [{"value": r.value, "count": r.n} for r in rows]
 

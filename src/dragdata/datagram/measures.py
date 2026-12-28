@@ -445,9 +445,9 @@ def _aggregate(d: MeasureDefinition, values: list) -> int | float | str | None:
 
 
 def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
-             past: tuple[Past, date] | None = None, view: View | None = None) -> dict:
+             past: tuple[Past, date] | None = None, view: View | None = None, seen: Rows = EVERY_ROW) -> dict:
     """What ``_tally`` finds for a metric or rule that uses no other metric."""
-    return _public(_tally(conn, ws, d, sample, past, view))
+    return _public(_tally(conn, ws, d, sample, past, view, seen))
 
 
 def _public(result: dict) -> dict:
@@ -576,6 +576,9 @@ def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample:
             raise ActionError("It counts links")
         if seen.limited and any(c.by_list() for c in f.d.conditions):
             raise ActionError("It uses a saved query or a function")
+        for _, p in f.parts:  # it would count as nothing, and the number would look right
+            if seen.limited and ((about := I.target(conn, ws, p.d.object_type_id)) is None or seen.types.isdisjoint(about.type_ids)):
+                raise ActionError("It is made with objects that they do not see")
         return _put_together(_tally(conn, ws, f.d, sample, view=view, seen=seen, of=f.of), [(role, p.d, work(p, 0)) for role, p in f.parts])
     out = work(_formula(conn, ws, d, view, only=only, of=of), sample)
     if every_group and "_splits" in out:
@@ -887,6 +890,11 @@ def granted(conn: Connection, ws: str) -> dict[str, list[str]]:
     return dict(out)
 
 
+def for_limited(now: dict) -> dict:
+    """What someone who sees only some records gets of a value: not the names of the metrics that it is made of."""
+    return {k: now[k] for k in ("value", "objects_used", "left_out", "warning", "groups", "groups_hidden", "columns", "columns_hidden", "cells", "objects") if k in now}
+
+
 def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) -> list[dict]:
     """The metrics and rules a limited member was given, over their own objects. How each is defined is left out,
     because a condition can name something they do not see. Someone whom only a label limits was given none: they get those that can be
@@ -906,7 +914,7 @@ def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) 
         try:
             _check_references(conn, ws, d, view)
             now = current(conn, ws, d, view, sample=50, seen=seen)
-            item["result"] = {k: now[k] for k in ("value", "objects_used", "left_out", "warning", "groups", "groups_hidden", "columns", "columns_hidden", "cells", "objects") if k in now}
+            item["result"] = for_limited(now)
         except ActionError:  # it may count links, or use something hidden from them, since it was given
             if seen.whole:
                 continue

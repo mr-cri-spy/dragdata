@@ -43,7 +43,7 @@ def test_no_route_shows_an_object_that_is_not_theirs(dg, role):
     assert [u for u, (_, text) in seen.items() if any(x in text for x in SECRETS)] == []
     assert any(any(x in text for x in SECRETS) for _, text in s.everything(s.c).values())
     answered = {u.split(s.ws, 1)[1].split("/")[1].split("?")[0] if "/" in u.split(s.ws, 1)[1] else "" for u, (code, _) in seen.items() if code == 200}
-    assert answered == {"", "objects", "measures", "labels", "graph"} and s.get("labels/mine", s.member_client)["items"] == [] and s.get("measures", s.member_client)["items"] == []
+    assert answered == {"", "objects", "measures", "labels", "graph", "dashboards"} and s.get("labels/mine", s.member_client)["items"] == [] and s.get("measures", s.member_client)["items"] == []
     assert s.titles() == {"Asha Traders", "Asha Trader"}
 
 

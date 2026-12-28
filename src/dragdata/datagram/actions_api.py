@@ -363,8 +363,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/dashboards")
     def dashboards(ws: str, user: dict = Depends(current_user)) -> dict:
         with rt.engine.connect() as conn:
-            require_role(conn, ws, user, "viewer")
-            return {"items": DB.listed(conn, ws)}
+            return {"items": DB.listed(conn, ws, Rows.load(conn, ws, user["id"], require_role(conn, ws, user, "viewer")))}
 
     @router.get("/workspaces/{ws}/dashboards/{board}")
     def dashboard(ws: str, board: str, on: date | None = None, only: str = Query("[]", max_length=4000),
@@ -377,13 +376,14 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         except ValidationError as exc:
             raise HTTPException(422, "The filters cannot be read") from exc
         with one_moment() as conn:  # its tiles agree with each other, also when one works several records out
-            view = View.load(conn, ws, require_role(conn, ws, user, "viewer"), user["id"])
-            return jsonable(DB.show(conn, ws, board, view, chosen, on, page, records))
+            role = require_role(conn, ws, user, "viewer")
+            view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
+            return jsonable(DB.show(conn, ws, board, view, chosen, on, page, records, rows))
 
     def _keep(ws: str, board: str | None, body: DB.DashboardBody, user: dict) -> dict:
         with change() as conn:
-            view = View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])
-            board = DB.save(conn, ws, board, body, view, user)
+            role = require_role(conn, ws, user, "editor")
+            board = DB.save(conn, ws, board, body, View.load(conn, ws, role, user["id"]), user, role == "owner")
             audit(conn, ws, user, "dashboard.saved", board, {"name": body.name})
         return {"id": board}
 
@@ -398,8 +398,8 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.delete("/workspaces/{ws}/dashboards/{board}")
     def delete_dashboard(ws: str, board: str, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
-            require_role(conn, ws, user, "editor")
-            audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board)})
+            role = require_role(conn, ws, user, "editor")
+            audit(conn, ws, user, "dashboard.deleted", board, {"name": DB.delete(conn, ws, board, role == "owner")})
         return {"ok": True}
 
     # ---------------------------------------------------------------- explore

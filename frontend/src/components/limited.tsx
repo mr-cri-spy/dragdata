@@ -4,6 +4,7 @@ import { Moon, Sun } from "lucide-react";
 import { del, put, type NodeView } from "../api";
 import { num, show } from "../format";
 import { Admin } from "../pages/Admin";
+import { Dashboards } from "../pages/Dashboards";
 import { EntityPage } from "../pages/Entity";
 import { Explore } from "../pages/Explore";
 import { GraphPage } from "../pages/Graph";
@@ -25,6 +26,7 @@ export function LimitedArea({ ws }: { ws: string }) {
   const [theme, toggle] = useTheme();
   const nav = useNavigate();
   const owner = workspaces.find((w) => w.id === ws)?.role === "owner";
+  const boards = useApi<{ items: unknown[] }>(`/workspaces/${ws}/dashboards`, [ws]);
   const at = useLocation().pathname, on = (page: string) => at.startsWith(`/w/${ws}/${page}`);
   return (
     <div style={{ minHeight: "100%" }}>
@@ -35,15 +37,15 @@ export function LimitedArea({ ws }: { ws: string }) {
             {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
           </select>
         ) : <strong className="truncate">{workspaces[0]?.name}</strong>}
-        <nav className="row" aria-label="Pages">{([["overview", "Records"], ["explore", "Explore"], ["graph", "Graph"], ...(owner ? [["admin", "Administration"]] as const : [])] as const).map(([page, title]) => <NavLink key={page} to={`/w/${ws}/${page}`} className={({ isActive }) => `btn sm${isActive ? "" : " ghost"}`}>{title}</NavLink>)}</nav>
+        <nav className="row" aria-label="Pages">{([["overview", "Records"], ["explore", "Explore"], ["graph", "Graph"], ...(boards.data?.items.length ? [["dashboards", "Dashboards"]] as const : []), ...(owner ? [["admin", "Administration"]] as const : [])] as const).map(([page, title]) => <NavLink key={page} to={`/w/${ws}/${page}`} className={({ isActive }) => `btn sm${isActive ? "" : " ghost"}`}>{title}</NavLink>)}</nav>
         <span className="grow" />
         <span className="small muted truncate hide-sm">{user.email}</span>
         <Reasons key={ws} ws={ws} />
         <button className="btn icon ghost" onClick={toggle} aria-label="Toggle theme">{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button>
         <button className="btn sm" onClick={logout}>Sign out</button>
       </header>
-      <main className="content" id="main" style={{ maxWidth: on("explore") || on("graph") || on("admin") ? 1400 : 1080, margin: "0 auto" }}>
-        {on("admin") && owner ? <Admin /> : on("explore") ? <Explore /> : on("graph") ? <GraphPage /> : on("objects/") ? <><p className="small"><Link to={`/w/${ws}/overview`}>All your records</Link></p><EntityPage /></> : <Records ws={ws} />}
+      <main className="content" id="main" style={{ maxWidth: on("explore") || on("graph") || on("admin") || on("dashboards") ? 1400 : 1080, margin: "0 auto" }}>
+        {on("admin") && owner ? <Admin /> : on("explore") ? <Explore /> : on("graph") ? <GraphPage /> : on("dashboards") ? <Dashboards /> : on("objects/") ? <><p className="small"><Link to={`/w/${ws}/overview`}>All your records</Link></p><EntityPage /></> : <Records ws={ws} />}
       </main>
     </div>
   );

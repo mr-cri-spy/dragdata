@@ -62,8 +62,8 @@ links or how many there are. "The whole workspace" covers every kind, also the o
 A page that shows everything together cannot reliably leave one kind out. So a member who does not hold the label gets a smaller
 workspace, the one of [someone who sees only some records](DATAGRAM_ROW_LIMITS.md):
 
-- They read the other kinds, in lists, on their pages, in Explore and in the graph, with every saved metric that counts only those.
-- **They change nothing**, also as an editor, and files, tables, search over texts, Ask, dashboards, exports and actions are closed to them.
+- They read the other kinds, in lists, on their pages, in Explore and in the graph, with every saved metric that counts only those, and in the [dashboards an owner opened to them](DATAGRAM_DASHBOARDS.md#for-people-who-see-only-some-records).
+- **They change nothing**, also as an editor, and files, tables, search over texts, Ask, exports and actions are closed to them.
 - A property of another record that says which closed record it belongs to, such as the customer number on an order, is hidden.
 - A combined table that takes its keys or names from a closed kind is closed too.
 - A limit that an owner set for someone still holds. They see what both leave.
