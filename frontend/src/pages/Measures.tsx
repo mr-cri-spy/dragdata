@@ -4,7 +4,7 @@ import { Plus, Sparkles, Trash2 } from "lucide-react";
 import { del, put, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
-import { PLACEHOLDER, show } from "../format";
+import { PLACEHOLDER, SHAPE, show } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { Value, useFormats, type Format } from "../values";
 import { AutomationsPanel } from "../components/automations";
@@ -82,7 +82,7 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
   );
 }
 
-export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"], ["near", "is within"], ["inside", "is inside"]];
+export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"], ["near", "is within"], ["inside", "is inside"], ["like", "looks like"], ["not_like", "does not look like"]];
 const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["count_distinct", "Different values of"]];
 /** `inputs`: what is filled in for a saved query or a function. One that is left empty keeps the value that the query starts with. */
 interface Row { subject: string; op: string; value: string; today: boolean; inputs?: Inputs }
@@ -171,6 +171,7 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
             {!r.op.startsWith("is_") && !byList(r.subject) && <>
               <input className="input" style={{ width: PLACEHOLDER[r.op] ? 210 : 90 }} placeholder={PLACEHOLDER[r.op]} aria-label={r.today ? "Days from today" : "Value"} inputMode={r.today ? "numeric" : undefined} value={r.value} onChange={(e) => change(i, { value: e.target.value })} />
               {!r.subject.startsWith("link:") && !PLACEHOLDER[r.op] && <label className="check xs"><input type="checkbox" checked={r.today} onChange={(e) => change(i, { today: e.target.checked, value: e.target.checked ? "0" : "" })} /> days from today</label>}
+              {r.op.endsWith("like") && <span className="xs muted">{SHAPE}</span>}
             </>}
             <button type="button" className="btn sm ghost icon" aria-label="Remove this condition" onClick={() => setRows(rows.filter((_, j) => j !== i))}><Trash2 size={13} /></button>
             {asksOf(r.subject).length > 0 && <InputFields names={asksOf(r.subject).map((x) => x.name)} inputs={r.inputs ?? {}} saved={asksOf(r.subject)} mark={r.subject.startsWith(CODE) ? "" : ":"} onChange={(inputs) => change(i, { inputs })} />}

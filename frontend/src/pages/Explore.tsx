@@ -8,7 +8,7 @@ import { MAX_MANY, RunOnMany, runsOnMany } from "../components/many";
 import { PlaceMap } from "../components/placemap";
 import { PageHead } from "../components/Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi, useToast } from "../components/ui";
-import { PLACEHOLDER, folded, num, saveCsv, show, stamp } from "../format";
+import { PLACEHOLDER, SHAPE, folded, num, saveCsv, show, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { Value, formatted, useFormats, type Format } from "../values";
 import { OPS, leftOut, number, type Condition } from "./Measures";
@@ -91,7 +91,7 @@ function AddFilter({ properties, about, onAdd }: { properties: Found["properties
   const isNumber = numeric(properties, c.property);
   const add = (e: FormEvent) => {
     e.preventDefault();
-    onAdd({ property: c.property, op: c.op, ...(bare ? {} : { value: isNumber && /^-?\d{1,15}(\.\d+)?$/.test(typed) ? Number(typed) : typed }) });
+    onAdd({ property: c.property, op: c.op, ...(bare ? {} : { value: isNumber && !c.op.endsWith("like") && /^-?\d{1,15}(\.\d+)?$/.test(typed) ? Number(typed) : typed }) });
     setC({ ...c, value: "" });
   };
   return (
@@ -101,6 +101,7 @@ function AddFilter({ properties, about, onAdd }: { properties: Found["properties
         <select className="input" style={{ width: 130 }} aria-label="Comparison" value={c.op} onChange={(e) => setC({ ...c, op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         {!bare && <input className="input" style={{ width: PLACEHOLDER[c.op] ? 210 : 140 }} placeholder={PLACEHOLDER[c.op]} aria-label="Value" autoFocus value={c.value} onChange={(e) => setC({ ...c, value: e.target.value })} />}
         <button className="btn sm" disabled={!bare && !c.value.trim()}><Plus size={13} /> Add</button>
+        {c.op.endsWith("like") && <span className="xs muted">{SHAPE}</span>}
       </>}
     </form>
   );

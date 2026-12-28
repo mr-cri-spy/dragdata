@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import re
+from urllib.parse import quote
 import zipfile
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
@@ -35,6 +36,7 @@ from .shared_properties import listed as shared_properties
 from .interfaces import list_interfaces
 from .link_limits import limits
 from .lists import each, element
+from .together import of as groups_of
 
 DG = Namespace("https://dragdata.mashnu.ai/ontology/datagram#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
@@ -160,6 +162,10 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
         g.add((c, DG.objectCount, Literal(d["counts"].get(t["id"], 0), datatype=XSD.integer)))
         g.add((shape, RDF.type, SH.NodeShape))
         g.add((shape, SH.targetClass, c))
+        together = {name: ns[f"{_local(t['name'])}Group/{quote(name, safe='')}"] for name in groups_of(t["properties"])}
+        for name, giri in together.items():
+            g.add((giri, RDF.type, SH.PropertyGroup))
+            g.add((giri, RDFS.label, Literal(name)))
         for p in t["properties"]:
             piri = _prop_iri(ns, t, p["name"])
             g.add((piri, RDF.type, OWL.DatatypeProperty))
@@ -175,6 +181,9 @@ def ontology_rdf(conn: Connection, ws: str, *, instances: bool = False,
             ps = BNode()
             g.add((shape, SH.property, ps))
             g.add((ps, SH.path, piri))
+            if p.get("group"):
+                g.add((ps, SH.group, together[p["group"]["name"]]))
+                g.add((ps, SH.order, Literal(p["group"]["at"])))
             if not element(p.get("type")):
                 g.add((ps, SH.maxCount, Literal(1)))
             if kind not in (None, "", "text", "mixed", "empty", "email"):

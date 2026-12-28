@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from contextlib import nullcontext
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -28,7 +28,7 @@ from sqlalchemy.engine import Connection
 from . import conditions as C
 from . import db as T
 from . import graphops as G
-from . import knowledge, link_history, link_limits, lists
+from . import attached, knowledge, link_history, link_limits, lists
 from . import valid_time as V
 from . import notices as NT
 from . import webhooks as W
@@ -84,16 +84,24 @@ def _check_property(conn: Connection, type_id: str, prop: str | None) -> str | N
     return kinds[prop]
 
 
-def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, actor: str, note: str = "") -> dict:
+def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, actor: str, note: str = "",
+                 attaching: bool = False) -> dict:
     """Assert a value by hand. Other values stay as inactive history."""
     obj = _object(conn, ws, oid)
-    value = lists.as_kept(value, _check_property(conn, obj.object_type_id, prop))
+    kind = _check_property(conn, obj.object_type_id, prop)
+    if kind == attached.KIND and not attaching and (why := attached.problem(conn, oid, prop, value)):
+        raise ActionError(why, 409 if isinstance(value, attached.Held) else 422)
+    if isinstance(value, list) and not lists.element(kind):  # its kind can have been changed since an action was saved
+        raise ActionError(f"{prop} holds one value, and got a list", 409)
+    value = lists.as_kept(value, kind)
+    from . import together  # it builds on this module
+    beside = together.before_an_edit(conn, ws, obj, prop)
     replaced = knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop)
     aid = T.new_id("as")
     conn.execute(T.assertions.insert().values(
         id=aid, workspace_id=ws, object_id=oid, original_object_id=oid, property=prop, value=jsonable(value),
         record_id=None, file_id=None, source_column=None, transform="manual_edit",
-        location={"actor": actor, "note": note}, active=True, created_at=T.now()))
+        location={"actor": actor, "note": note, **beside}, active=True, created_at=T.now()))
     recompute_objects(conn, ws, {oid}, None, f"edited by {actor}")
     return {"op": "set_property", "object_id": oid, "property": prop, "value": jsonable(value),
             "previous": jsonable((obj.properties or {}).get(prop)), "assertion_id": aid, "replaced": replaced}
@@ -286,15 +294,17 @@ def apply_proposal(conn: Connection, ws: str, task: dict, user: dict) -> dict:
 
 
 def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: dict, note: str = "",
-                task: dict | None = None, submitted_by: str | None = None) -> str:
+                task: dict | None = None, submitted_by: str | None = None, also: Sequence[dict] = ()) -> str:
     """Store a one-off edit in the same history as configured actions, so it can be undone the same way."""
     rid = T.new_id("run")
     shown = {k: effect[k] for k in ("property", "value", "name", "target_id", "merged") if k in effect}
+    if also:  # several properties of one record
+        shown = {e["property"]: e["value"] for e in (effect, *also)}
     conn.execute(T.action_runs.insert().values(
         id=rid, workspace_id=ws, action_type_id=None, action_name=effect["op"], action_version=1, object_id=object_id,
         parameters=jsonable(shown), status="applied", submitted_by=(submitted_by or user["email"])[:320],
         submitted_by_id=None if task else user["id"], via="agent" if task else "app", decided_by=user["id"],
-        review_task_id=task["id"] if task else None, effects=jsonable([effect]), note=note,
+        review_task_id=task["id"] if task else None, effects=jsonable([effect, *also]), note=note,
         created_at=task["created_at"] if task else T.now(), decided_at=T.now()))
     W.run_changed(conn, ws, rid, "action.applied")
     return rid
@@ -304,6 +314,7 @@ def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: d
 MANY_KEY = "many:"  # how the idempotency key of a run starts that is one of several, see ``many``
 MAX_LOOKUPS = 5
 SHARE = "linked:"  # before the place of a linked edit, among the values that were worked out
+MAX_SEVERAL = 100  # values or records in one input
 MAX_LINKED = 200  # linked records one edit may change, so a person can still review the list
 _NEW_PROPERTY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")
 
@@ -311,7 +322,10 @@ _NEW_PROPERTY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")
 class Parameter(_Strict):
     name: Name
     label: str = Field(default="", max_length=120)
-    type: Literal["text", "number", "date", "boolean", "choice", "object"] = "text"
+    help: str = Field(default="", max_length=300)  # said next to the input, and to an agent
+    section: str = Field(default="", max_length=80)  # a heading above it, for this input and those after it until the next heading
+    type: Literal["text", "number", "date", "boolean", "choice", "object", "file"] = "text"
+    several: bool = False  # it takes a list: values for a property that holds one, or records to link
     required: bool = True
     choices: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(default_factory=list, max_length=50)
     object_type_id: str | None = Field(default=None, max_length=40)
@@ -325,8 +339,10 @@ class Parameter(_Strict):
             raise ValueError("choices are required for a choice parameter, and only allowed there")
         if self.only and not self.object_type_id:
             raise ValueError("only an input for an object of one type can say which records fit")
-        if self.start and self.type == "object":
-            raise ValueError("an input for an object cannot start with a value")
+        if self.start and self.type in ("object", "file"):
+            raise ValueError(f"an input for {'an object' if self.type == 'object' else 'a file'} cannot start with a value")
+        if self.several and self.type in ("boolean", "file"):
+            raise ValueError(f"an input for {'yes or no' if self.type == 'boolean' else 'a file'} takes one value")
         return self
 
 
@@ -547,15 +563,16 @@ class ActionDefinition(_Strict):
         params = {p.name: p for p in self.parameters}
         if len(params) != len(self.parameters):
             raise ValueError("parameter names must be unique")
-        for c in (x for k in self.checks for x in (k, *k.either)):
+        for c in (x for k in self.checks for x in k.every()):
             if unknown := {c.parameter, c.with_parameter} - params.keys() - {None}:
                 raise ValueError(f"check reads unknown parameter {min(filter(None, unknown))!r}")
+        self._lists_and_files(params)
         self._form()
         uses = [v for e in self.edits if not isinstance(e, DeleteEdit | CodeEdit) for v in (e.values if isinstance(e, CreateEdit) else [e])]
         found = {k.name for k in self.lookups}
         if len(found) != len(self.lookups) or found & params.keys():
             raise ValueError("each lookup needs a name of its own")
-        wanted = {x.lookup for c in self.checks for x in (c, *c.either)} | self.set_from_lookups()
+        wanted = {x.lookup for c in self.checks for x in c.every()} | self.set_from_lookups()
         handed: list[LookupInput] = [i for e in self.edits if isinstance(e, LinkedEdit) and e.each for i in e.each.inputs]
         handed += [i for e in self.edits if isinstance(e, CodeEdit) for i in e.inputs]
         wanted |= {i.lookup for i in handed}
@@ -598,6 +615,26 @@ class ActionDefinition(_Strict):
         if self.starts_from == "nothing":
             self._from_nothing(ops)
         return self
+
+    def _lists_and_files(self, params: dict[str, Parameter]) -> None:
+        """Where an input that takes several values, or a file, can go."""
+        alone = [("a lookup or function", i.parameter) for k in self.lookups for i in k.inputs] + [("a lookup", k.chosen) for k in self.lookups]
+        for e in self.edits:
+            if isinstance(e, CodeEdit) or isinstance(e, LinkedEdit) and e.each:
+                alone += [("a function", i.parameter) for i in (e.inputs if isinstance(e, CodeEdit) else e.each.inputs if e.each else [])]
+            if isinstance(e, CreateEdit):
+                alone.append(("the key of a record", e.key))
+        for what, name in alone:
+            if name in params and (params[name].several or params[name].type == "file"):
+                raise ValueError(f"{name!r} is {'a file' if params[name].type == 'file' else 'a list'}, and {what} takes one value")
+        for c in (*(x for k in self.checks for x in k.every()), *(x for p in self.parameters for x in (*p.asked_if, *p.only))):
+            if c.with_parameter and c.with_parameter in params and params[c.with_parameter].several and c.op not in ("eq", "ne"):
+                raise ValueError(f"{c.with_parameter!r} is a list, so something can be one of it, but not more or less than it")
+        saved = [v.parameter for e in self.edits for v in (e.values if isinstance(e, CreateEdit) else [e]) if isinstance(v, _Sets) and not isinstance(v, LinkedEdit)]
+        if wrong := next((p.name for p in self.parameters if p.type == "file" and saved.count(p.name) != 1), None):
+            raise ValueError(f"the file in {wrong!r} has to be saved in one property, of the object or of the record it creates")
+        if any(isinstance(e, LinkedEdit) and e.parameter in params and params[e.parameter].type == "file" for e in self.edits):
+            raise ValueError("a file belongs to one record, so it cannot be saved on every linked one")
 
     def _form(self) -> None:
         """An input can only depend on the ones before it, so there is always an order in which to ask."""
@@ -655,10 +692,10 @@ def _stored(d: ActionDefinition) -> dict:
     if out["starts_from"] == "object":
         del out["starts_from"]
     for p in out["parameters"]:
-        for name in ("start", "asked_if", "only"):
+        for name in ("start", "asked_if", "only", "several", "help", "section"):
             if not p[name]:
                 del p[name]
-            else:
+            elif name in ("start", "asked_if", "only"):
                 p[name] = _bare(p[name])
     out["checks"] = [_bare(c, ("property", "parameter", "value")) for c in out["checks"]]
     for e in (*out["edits"], *(v for e in out["edits"] for v in e.get("values", ()))):
@@ -676,10 +713,26 @@ def _bare(part: Any, keep: tuple[str, ...] = ()) -> Any:
     """Without what is blank, but for the names in ``keep``, which a check has always held, and an empty list to compare with."""
     if isinstance(part, list):
         return [_bare(x) for x in part]
-    return {k: _bare(v) if k == "either" else v for k, v in part.items() if k in keep or v is not None and (v != [] or k == "value")}
+    return {k: _bare(v) if k in ("either", "also") else v for k, v in part.items() if k in keep or v is not None and (v != [] or k == "value")}
 
 
-_KINDS = {"number": "decimal", "date": "date", "boolean": "boolean"}
+_KINDS = {"number": "decimal", "date": "date", "boolean": "boolean", "file": attached.KIND}
+
+
+def _kind(x: Parameter | Lookup | None) -> str:
+    """The kind of a new property that is filled in from an input or a lookup."""
+    kind = _KINDS.get(x.type if x else "", "text")
+    return lists.of(kind) if isinstance(x, Parameter) and x.several else kind
+
+
+def _suits(e: _Sets, inputs: Mapping[str, Parameter | Lookup], kind: str | None, name: str) -> None:
+    """Refuse to save a list where one value goes, or anything but a file in a property that holds one."""
+    x = inputs.get(e.source or "")
+    if isinstance(x, Parameter) and x.several and not lists.element(kind):
+        raise ActionError(f"{x.label or x.name} takes several values, and {e.property} of {name} holds one. Choose a list as its kind under Ontology first")
+    if (isinstance(x, Parameter) and x.type == "file") != (kind == attached.KIND):
+        raise ActionError(f"{e.property} of {name} holds a file, so an input for a file has to fill it in" if kind == attached.KIND else
+                          f"{e.property} of {name} does not hold a file. Choose that kind for it under Ontology first")
 
 
 def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict) -> str:
@@ -708,6 +761,10 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     sets = set() if about.is_interface else {e.property for e in d.edits if isinstance(e, SetEdit)}  # these may be new
     if strange := {n.property for n in d.notify if n.property} - known - sets:
         raise ActionError(f"It tells the person in {min(strange)!r}, which is not a property of {about.name}")
+    types, given = G._type_map(conn, ws), {p.name: p for p in (*d.parameters, *d.lookups)}
+    for far in (e for one in (own.values() if about.is_interface else [d]) for e in one.edits if isinstance(e, LinkedEdit) and not e.each):
+        other = types[far.object_type_id or ""]
+        _suits(far, given, next(p.get("type") for p in other["properties"] if p["name"] == far.property), other["name"])
     if d.lookups:
         from . import lookups  # it builds on this module
         lookups.check(conn, ws, d, about)
@@ -723,12 +780,12 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
     if strangers := NT.not_members(conn, ws, {m for n in d.notify for m in n.members}):
         raise ActionError(f"{min(strangers)} is not a member of this workspace, so an action cannot tell them")
     if about.is_interface:
+        kinds = {p["name"]: p.get("type") for p in about.properties}
         for e in d.edits:
-            if isinstance(e, SetEdit) and e.property not in known:
-                raise ActionError(f"{e.property!r} is not a property of {about.name}. Add it to the interface first")
-            for v in e.values if isinstance(e, CreateEdit) else ():
+            for v in e.values if isinstance(e, CreateEdit) else [e] if isinstance(e, SetEdit) else []:
                 if v.property not in known:
                     raise ActionError(f"{v.property!r} is not a property of {about.name}. Add it to the interface first")
+                _suits(v, given, kinds[v.property], about.name)
         if not own:
             raise ActionError(f"No type of {about.name} can use this action: {next(iter(left_out.values()))}")
     else:
@@ -802,8 +859,8 @@ def add_properties(conn: Connection, ws: str, type_id: str, action: str, sets: S
                    parameters: Sequence[Parameter | Lookup], user: dict) -> None:
     """Add the properties that an action sets for the first time on one object type."""
     t = G._type_map(conn, ws)[type_id]
-    params = {p.name: p for p in parameters}
-    known = {p["name"] for p in t["properties"]}
+    params: dict[str, Parameter | Lookup] = {p.name: p for p in parameters}
+    known = {p["name"]: p.get("type") for p in t["properties"]}
     new = []
     for e in sets:
         if e.property == t["key_property"]:
@@ -813,8 +870,10 @@ def add_properties(conn: Connection, ws: str, type_id: str, action: str, sets: S
         if e.property not in known:
             if not _NEW_PROPERTY.fullmatch(e.property):
                 raise ActionError(f"{e.property!r} cannot be a new property: use letters, digits and underscores")
-            kind = "date" if e.special == "today" else _KINDS.get(params[e.source].type if e.source else "", "text")
+            kind = "date" if e.special == "today" else _kind(params.get(e.source or ""))
             new.append({"name": e.property, "type": kind, "sources": [f"action {action}"]})
+        else:
+            _suits(e, params, known[e.property], t["name"])
     if new:
         conn.execute(T.object_types.update().where(T.object_types.c.id == t["id"]).values(
             properties=jsonable([*t["properties"], *new]), version=t["version"] + 1, updated_at=T.now()))
@@ -1051,8 +1110,15 @@ def parameter_schema(d: dict) -> dict:
         if p["type"] == "choice":
             spec["enum"] = p["choices"]
         spec["description"] = p["label"] or p["name"].replace("_", " ")
+        if p.get("help"):
+            spec["description"] += f": {p['help'].rstrip('. ')}"
         if p["type"] == "object":
             spec["description"] += " (an object ID)"
+        if p["type"] == "file":
+            spec["description"] += " (a file that a person uploads in DataGram. An agent cannot give one)"
+        if p.get("several"):
+            said = spec.pop("description")
+            spec = {"type": "array", "items": spec, "minItems": 1, "maxItems": MAX_SEVERAL, "description": said}
         if p.get("only"):
             spec["description"] += ". Only a record where " + " and ".join(C.in_words(c, labels) for c in p["only"])
         if p.get("asked_if"):
@@ -1089,7 +1155,24 @@ def _new_record(conn: Connection, ws: str, d: ActionDefinition, given: dict) -> 
 
 
 def clean(p: Parameter, v: Any) -> Any:
-    """One value for ``p`` that is not blank, as it is stored. Whether an object is there is not asked."""
+    """What ``p`` is given and is not blank, as it is stored. Whether an object is there is not asked."""
+    if not p.several:
+        return _clean(p, v)
+    found: dict[str, Any] = {}
+    for x in lists.each(v):
+        words = p.type in ("text", "choice") and isinstance(x, str)
+        if words:
+            x = " ".join(x.split())  # as a list keeps it, so that the checks see what is written down
+        if x not in (None, ""):
+            x = _clean(p, next((c for c in p.choices if " ".join(c.split()) == x), x) if words else x)
+            x = " ".join(x.split()) if words else x
+            found.setdefault(str(x).casefold(), x)
+    if len(found) > MAX_SEVERAL:
+        raise ActionError(f"{p.label or p.name} takes up to {MAX_SEVERAL} values")
+    return [*found.values()]
+
+
+def _clean(p: Parameter, v: Any) -> Any:
     label = p.label or p.name
     if p.type == "boolean":
         if not isinstance(v, bool):
@@ -1109,6 +1192,8 @@ def clean(p: Parameter, v: Any) -> Any:
             raise ActionError(f"{label} must be a date such as 2026-12-31") from exc
     if p.type == "choice" and v not in p.choices:
         raise ActionError(f"{label} must be one of: {', '.join(p.choices)}")
+    if p.type == "file" and attached.number(v) is None:
+        raise ActionError(f"{label} is a file. A person has to upload it on the page of the action")
     return v
 
 
@@ -1123,16 +1208,16 @@ def _clean_parameters(conn: Connection, ws: str, d: ActionDefinition, given: dic
         v = given.get(p.name)
         label = p.label or p.name
         if not all(c.holds(props, out, who) for c in p.asked_if):
-            if v not in (None, ""):  # it depends on what changed since, or on an input that was mistyped, so say it
+            if v not in (None, "", []):  # it depends on what changed since, or on an input that was mistyped, so say it
                 raise ActionError(f"{label} is not asked for in this case, so leave it out", 409)
             continue
-        if v is None or v == "":
+        v = None if v in (None, "", []) else clean(p, v)
+        if v in (None, []):
             if p.required:
                 raise ActionError(f"{label} is required")
             continue
-        v = clean(p, v)
-        if p.type == "object":
-            other = _object(conn, ws, v)
+        for one in sorted(lists.each(v)) if p.type == "object" else ():  # locked in one order, whoever asks
+            other = _object(conn, ws, one)
             if p.object_type_id and other.object_type_id not in (_types_of(conn, ws, p.object_type_id) or ()):
                 raise ActionError(f"{label} is the wrong type of object")
             if p.only:
@@ -1225,7 +1310,8 @@ def _check_removals(conn: Connection, ws: str, d: ActionDefinition, object_id: s
     """Refuse to remove a link that is not there, while the person or agent can still correct it."""
     for e in d.edits:
         if isinstance(e, UnlinkEdit) and e.parameter in params:
-            _to_remove(conn, ws, e, object_id or "", params[e.parameter])
+            for other in lists.each(params[e.parameter]):
+                _to_remove(conn, ws, e, object_id or "", other)
 
 
 def _ids(linked: list[list]) -> list[list[str]]:
@@ -1275,6 +1361,8 @@ def about_to_run(conn: Connection, ws: str, name: str, object_id: str | None, pa
 
 def exact(v: Any) -> Any:
     """A whole number that a browser cannot hold, as text, so that the page sends back the same digits."""
+    if isinstance(v, list):
+        return [exact(x) for x in v]
     return str(v) if isinstance(v, int) and abs(v) > 2 ** 53 - 1 else v
 
 
@@ -1319,8 +1407,9 @@ def _one_at_a_time(conn: Connection, action_type_id: str, d: ActionDefinition) -
 
 def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, submitted_by: str, actor: str,
            note: str, linked: list[list], reads: list[list[str]], shares: dict[str, dict],
-           plan: list[dict]) -> list[dict]:
+           plan: list[dict], run_id: str) -> list[dict]:
     effects = []
+    given = {**given, **{p.name: attached.Held(given[p.name], run_id) for p in d.parameters if p.type == "file" and p.name in given}}
     left = iter(enumerate(linked))
 
     def value_of(e: _Sets) -> Any:
@@ -1341,16 +1430,17 @@ def _apply(conn: Connection, ws: str, d: ActionDefinition, obj, given: dict, sub
             effects += by_function.apply(conn, ws, plan, actor, f"{d.title}: {obj.title}. {note}".strip()[:500])
             continue
         if isinstance(e, UnlinkEdit):
-            if e.parameter in given:
-                effects.append(remove_link(conn, ws, _to_remove(conn, ws, e, about, given[e.parameter])))
+            for other in lists.each(given[e.parameter]) if e.parameter in given else ():
+                effects.append(remove_link(conn, ws, _to_remove(conn, ws, e, about, other)))
             continue
         place, rows = next(left) if isinstance(e, LinkedEdit) else (0, [])
         if isinstance(e, LinkEdit):
-            if e.parameter in given:
+            several = isinstance(given.get(e.parameter), list)
+            for other in lists.each(given[e.parameter]) if e.parameter in given else ():
                 try:
-                    effects.append(add_link(conn, ws, about, given[e.parameter], e.name, actor))
+                    effects.append(add_link(conn, ws, about, other, e.name, actor))
                 except AlreadyLinked:
-                    if not there:
+                    if not there and not several:  # of several, those that are linked already stay so
                         raise
             continue
         why = f"{d.title}: {obj.title}. {note}".strip()[:500]
@@ -1462,7 +1552,14 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
     _check_removals(conn, ws, d, obj.id, params)
     waits = user is None or d.requires_approval
     rid = T.new_id("run")
-    effects = [] if waits else _apply(conn, ws, d, obj, given, submitted_by, submitted_by, note, linked, reads, shares, plan)
+    for p in d.parameters:
+        if p.type != "file" or p.name not in params:
+            continue
+        if user is None:
+            raise ActionError(f"{p.label or p.name} is a file. A person has to run this action with it")
+        if why := attached.hold(conn, ws, params[p.name], rid, p.name, submitted_by):
+            raise ActionError(f"{p.label or p.name}: {why}", 409)
+    effects = [] if waits else _apply(conn, ws, d, obj, given, submitted_by, submitted_by, note, linked, reads, shares, plan, rid)
     task_id = task if waits else None
     if waits and not task:
         task_id = T.new_id("rv")
@@ -1510,6 +1607,7 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
     if not approve:
         conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(
             status="rejected", decided_by=user["id"], decided_at=T.now()))
+        attached.let_go(conn, run["id"])
         NT.decided(conn, ws, run, task["title"], False, user["email"], user["id"])
         return {"applied": False, "run_id": run["id"]}
     row = conn.execute(sa.select(T.action_types).where(T.action_types.c.id == run["action_type_id"])).one()
@@ -1554,7 +1652,7 @@ def decide(conn: Connection, ws: str, task: dict, approve: bool, user: dict, rol
         if not still_matches(conn, ws, task["payload"], obj.id):
             raise ActionError("It no longer matches the rule that asked for it, so it cannot be approved", 409)
         note = ""  # an object's history has no record of what the rule read, so the reason stays on the request
-    effects = _apply(conn, ws, d, obj, given, run["submitted_by"], user["email"], note, linked, reads, shares, plan)
+    effects = _apply(conn, ws, d, obj, given, run["submitted_by"], user["email"], note, linked, reads, shares, plan, run["id"])
     made = {"status": "applied", "effects": jsonable(effects), "object_id": obj.id or _about(effects)}
     conn.execute(T.action_runs.update().where(T.action_runs.c.id == run["id"]).values(**made, decided_by=user["id"], decided_at=T.now()))
     W.run_changed(conn, ws, run["id"], "action.applied")
@@ -1592,7 +1690,7 @@ def run_view(r: Any, repeated: bool = False) -> dict:
 
 def chosen(conn: Connection, ws: str, given: list[dict | None]) -> list[dict[str, str]]:
     """For each set of inputs, the titles of the records chosen in it, by id. A page then never has to show an id."""
-    ids = [{v for v in (p or {}).values() if isinstance(v, str) and v.startswith("obj_")} for p in given]
+    ids = [{v for v in lists.flat((p or {}).values()) if isinstance(v, str) and v.startswith("obj_")} for p in given]
     wanted = set().union(*ids)
     titles = {r.id: r.title for r in conn.execute(sa.select(T.objects.c.id, T.objects.c.title).where(
         T.objects.c.workspace_id == ws, T.objects.c.id.in_(wanted)))} if wanted else {}

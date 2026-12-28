@@ -9,7 +9,7 @@ checks and history.
 | Part | Meaning |
 |---|---|
 | Object type | The kind of object the action changes, or an [interface](DATAGRAM_INTERFACES.md#actions-on-an-interface) such as `Party` to cover several |
-| Parameters | The inputs: text, number, date, yes/no, choice, or another object. Each can [start with a value, be asked for only when it matters, or offer only some records](#a-form-that-adapts) |
+| Parameters | The inputs: text, number, date, yes/no, choice, another object, or a file. One can take [several values or records](#several-values-and-files). Each can [start with a value, be asked for only when it matters, or offer only some records](#a-form-that-adapts) |
 | Lookups | Up to five values found when the action runs: what a [saved query](#values-that-a-saved-query-works-out) works out, a property of a [chosen record](#values-from-a-chosen-record), or what a [formula](#values-from-a-formula) gives |
 | Checks | Conditions on a property, an input, a lookup or [who asks](#checks-with-alternatives), each with the message to show when it fails |
 | Edits | Set a property (from an input, a lookup, a fixed value, the date it is applied, or who asked), set a property on every [linked record](#changing-linked-records), add a link, [create a record](#creating-a-record), or [remove a link or delete the record](#removing-a-link-or-deleting-a-record) |
@@ -46,6 +46,8 @@ An owner sets this for each input under **More…** when defining the action.
 - **Only those where.** For an input that takes a record of one type: which ones can be chosen, such as open invoices, or
   those of at least the amount filled in above. The form lists the ones that fit, 20 at a time, and reads at most
   20,000 records to find them. Through the API up to five conditions can be given.
+- **Heading above it** and **Help next to it.** A long form is easier to read in parts. A heading counts for its input and
+  those after it, until the next one. Agents are given the help as well.
 
 These are rules, not only help on the page. They hold when the request is made and again when it is approved, for people,
 agents and other programs. If the record changed in between and another input is needed by then, the approval says which
@@ -54,15 +56,65 @@ value. When it is hidden later, the action is refused.
 
 An action whose form depends on the record itself runs on one record at a time, and a rule cannot ask for it.
 
+## Several values, and files
+
+An input can take a list. An owner ticks **Several** next to it, or sets `"several": true`. The person then writes one
+value on each line, ticks more than one choice, or chooses more than one record.
+
+- A list of text, numbers, dates or choices is saved in a property that [holds a list](DATAGRAM_MODELLING.md#properties-that-hold-a-list). If the
+  action is the first to fill in the property, it becomes one. If the property holds one value, the
+  action cannot be saved.
+- A list of records adds or removes a link to each of them, all or none. Those that are linked already stay as they are.
+- A [check](#checks-with-alternatives) on the input holds only if *every* value meets it, so one good value cannot carry a bad one through. "Is" and "is
+  not", next to such an input, ask whether it has the value. Deciding what to ask for works as for any list: one value is enough.
+- An input takes up to 100 values, and each is kept once. A saved query, a formula, a function and the number of a new record
+  take one value, so they cannot use a list.
+
+An input of the kind **A file** takes a file, such as a signed contract, for a property that
+[holds one](DATAGRAM_MODELLING.md#properties-that-hold-a-file), of the object or of the record that the action creates.
+
+- The file is uploaded as soon as it is chosen, and stays apart until the action is applied. Only the person who uploaded it
+  can use it, and once. If the action is refused by a check, the same file can be sent again.
+- While the request waits, whoever can see it in the review queue can open the file. Approval puts it on the record. Rejection
+  deletes it, and a file that no action took is deleted a day after the upload. If the
+  storage does not answer then, the file goes on counting for the workspace's storage, and DataGram tries again every hour.
+- Undo takes the file off the record. It stays in the record's earlier files, as with any attached file.
+- Agents and rules cannot give a file. An action that asks for one runs on one object at a time.
+
 ## Checks with alternatives
 
 A check passes when its condition holds, or one of up to five alternatives: "the discount is at most 10, **or** the role
 of who asks is owner". A condition can compare with a value, with another input ("the end is after the start") or with a
 property of the record. Next to a blank there is nothing to compare with, so it does not hold.
 
+Each alternative can hold up to six conditions that must all be true: "the discount is at most 10, **or** the role of who asks
+is owner **and** a reason is filled in". For an input that takes several values, each of them has to pass the whole check:
+"Pune **or** Goa" lets a list with both through, and none with Delhi in it. Any mix of "and" and "or" can be written this way, so there are no brackets within
+brackets.
+
+"Looks like" compares a text with [a shape](#what-a-text-looks-like).
+
 A condition on who asks reads their email address or their role in the workspace, as it is at that moment. On
 approval it is still about who asked, not who approves. An agent or a rule is not a person, so no such condition holds
 for it, "is not" neither.
+
+## What a text looks like
+
+"Looks like" and "does not look like" compare the whole text with a shape. It is written as an example, not as a regular
+expression, so that anyone can read it and none can slow the server down.
+
+| In the shape | Stands for |
+|---|---|
+| `A` | One letter |
+| `9` | One digit |
+| `X` | One letter or digit |
+| `?` | Any one sign |
+| `*` | Any number of signs, or none |
+| Anything else | Itself. A small `a` or `x` is that letter. `\` before a sign makes it stand for itself |
+
+A PAN is `AAAAA9999A`, a GSTIN `99AAAAA9999AXZX` and an invoice number perhaps `INV-*`. Capitals make no difference. It checks
+the look only, not whether such a PAN exists. A blank does not look like anything, so for an input that can be left out, add "or it is empty".
+The same two comparisons work in Explore, metrics and rules, for example to count the customers whose PAN looks wrong.
 
 ## Values that a saved query works out
 
@@ -402,6 +454,8 @@ All paths start with `/api/dg/workspaces/{ws}`.
 | `POST /action-types/{name}/choices` | viewer | The records that can be chosen for one input: the same body with `parameter` and a search text `q`. `more` says that there may be others. Changes nothing |
 | `POST /objects/{id}/delete` | editor | Delete a record. The answer holds the `run_id` to undo |
 | `POST /links/{id}/remove` | editor | Remove a link, in the same way |
+| `POST /action-files?filename=` | editor | Upload the body as a file for an input. The `value` in the answer is what the input is given |
+| `GET /action-runs/{id}/files/{file}` | viewer | A link, for two minutes, to a file that waits with a request |
 | `POST /action-types/{name}/runs` | editor | Submit `{object_id, parameters, note, idempotency_key, linked, worked_out, fits}`. `linked` is optional: the record ids that were shown, one list for each linked edit. `worked_out` is optional too: the values that were shown and will be written, by the name of the lookup, and for a function that decides the changes their `code` as `code:`. `fits` is optional as well: for each record to create, the id of the one that was shown as there already, or `null`. An action that starts from nothing takes no `object_id` |
 | `POST /reviews/{id}/resolve` | editor | Approve or reject a waiting run |
 | `GET /action-runs?object_id=` | viewer | History |

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeftRight, GitBranch, GitMerge, Link2, MessageCircleQuestion, Network, Pencil, Trash2, Undo2, X, Zap } from "lucide-react";
 import { post, type NodeView } from "../api";
@@ -13,12 +13,14 @@ import { num, show, stamp, when } from "../format";
 import { useSession } from "../state";
 import { Value, rank, type Format } from "../values";
 import { SeriesLine, isSeries } from "../components/series";
+import { AttachedFile, EditFile, fileOf } from "../components/attached";
+import { EditTogether, groupsOf, type InGroup } from "../components/together";
 
 interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; combined: boolean; active: boolean; asserted_at: string }
 interface Conflict { property: string; values: { value: unknown; sources: { file_id: string; filename: string; location: unknown; assertion_id: string }[] }[] }
 export interface ObjectDetail {
   object: Omit<NodeView, "conflicts"> & { properties: Record<string, unknown>; hidden_properties: string[]; conflicts: Conflict[]; version: number; created_at: string; updated_at: string; merged_into: string | null; key_property: string | null; title_property: string | null };
-  type: { id: string; name: string; properties: { name: string; type: string; format?: Format }[] };
+  type: { id: string; name: string; properties: { name: string; type: string; format?: Format; group?: InGroup }[] };
   links: { id: string; direction: "in" | "out"; link_type: string; via: string | null; other: NodeView; evidence: unknown[] }[];
   detailed_links: DetailedOn[];
   property_sources: Record<string, PropSource[]>;
@@ -53,8 +55,13 @@ function EditProperty({ ws, oid, props, initial, onDone, onClose }: { ws: string
 }
 
 type ETab = "properties" | "time" | "links" | "sources" | "history";
+/** Each record has a page of its own, so nothing that was opened or loaded for one is shown or saved for the next. */
 export function EntityPage() {
   const { ws = "", oid = "" } = useParams();
+  return <OneRecord key={`${ws}/${oid}`} ws={ws} oid={oid} />;
+}
+
+function OneRecord({ ws, oid }: { ws: string; oid: string }) {
   const nav = useNavigate();
   const { workspaces } = useSession();
   const own = workspaces.find((w) => w.id === ws);
@@ -65,13 +72,14 @@ export function EntityPage() {
   const periods = time.data?.periods ?? [];
   const [tab, setTab] = useState<ETab>("properties");
   const [editing, setEditing] = useState<string | null | undefined>(undefined);
+  const [changing, setChanging] = useState<string | null>(null);  // a group of properties
   const [merging, setMerging] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [action, setAction] = useState<ActionType | null>(null);
   const [choosing, setChoosing] = useState(false);
   const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited ? null : `/workspaces/${ws}/action-types`, [ws]);
   const written = useApi<{ items: CodeFunction[] }>(limited ? null : `/workspaces/${ws}/functions`, [ws]);
-  const [asking, setAsking] = useState<string | null>(null);  // the record it was opened for: the page stays when the record changes
+  const [asking, setAsking] = useState<string | null>(null);
   const [more, setMore] = useState(false);
   const [linking, setLinking] = useState(false);
   const [linkName, setLinkName] = useState("related to");
@@ -87,9 +95,17 @@ export function EntityPage() {
         const askable = (written.data?.items ?? []).filter((f) => canAsk(f) && f.inputs.some((i) => i.object_type_id === o.type_id));
         const conflicts = new Map((o.conflicts ?? []).map((c) => [c.property, c]));
         const propNames = Array.from(new Set([...d.type.properties.map((p) => p.name), ...Object.keys(o.properties ?? {})])).filter((p) => !o.hidden_properties.includes(p));
+        const kinds = new Map(d.type.properties.map((p) => [p.name, p.type]));
         const formats = new Map(d.type.properties.map((p) => [p.name, p.format])), place = (p: string) => rank(formats.get(p));
         // One that sources disagree on is never tucked away.
-        const away = (p: string) => place(p) === 2 && !conflicts.has(p), last = propNames.filter(away), listed = propNames.filter((p) => !away(p)).sort((a, b) => place(a) - place(b));
+        const away = (p: string) => place(p) === 2 && !conflicts.has(p);
+        // Properties that belong together stand where the first of them does.
+        const groups = new Map([...groupsOf(d.type.properties)].map(([g, ps]) => [g, ps.filter((p) => propNames.includes(p))]));
+        const inGroup = new Map([...groups].flatMap(([g, ps]) => ps.map((p) => [p, g] as const)));
+        const blocks = propNames.filter((p) => !inGroup.has(p) || groups.get(inGroup.get(p)!)!.every((x) => propNames.indexOf(x) >= propNames.indexOf(p)))
+          .map((p) => ({ group: inGroup.get(p), props: inGroup.has(p) ? groups.get(inGroup.get(p)!)! : [p] }));
+        const first = (b: { props: string[] }) => Math.min(...b.props.map(place));
+        const last = blocks.filter((b) => b.props.every(away)), listed = blocks.filter((b) => !b.props.every(away)).sort((a, b) => first(a) - first(b));
         return (
           <>
             <PageHead
@@ -139,19 +155,23 @@ export function EntityPage() {
                 {o.hidden_properties.length > 0 && (
                   <p className="small muted" style={{ padding: "10px 14px 0" }}>Hidden from you: {o.hidden_properties.join(", ")}. A workspace owner can change this.</p>
                 )}
-                {propNames.length === 0 ? <Empty title="No properties" /> : [...listed, ...(more ? last : [])].map((p) => {
+                {propNames.length === 0 ? <Empty title="No properties" /> : [...listed, ...(more ? last : [])].map((b) => <Fragment key={b.group ?? b.props[0]}>
+                  {b.group && <div className="prop-row prop-group" data-testid="prop-group"><span className="prop-name">{b.group}</span>
+                    <span className="row between"><span className="small muted">{b.props.map((p) => o.properties?.[p]).filter((v) => v !== null && v !== undefined && v !== "").map(show).join(", ") || "–"}</span>
+                      {canEdit && o.status === "active" && <button className="btn sm ghost icon" aria-label={`Edit ${b.group}`} onClick={() => setChanging(b.group!)}><Pencil size={13} /></button>}</span></div>}
+                  {b.props.map((p) => {
                   const srcs = d.property_sources[p] ?? [];
                   const active = srcs.filter((s) => s.active);
                   const conflict = conflicts.get(p);
                   return (
-                    <div key={p} className={`prop-row ${conflict ? "conflict" : ""}`} data-testid="prop-row">
+                    <div key={p} className={`prop-row ${conflict ? "conflict" : ""} ${b.group ? "in-group" : ""}`} data-testid="prop-row">
                       <div className="prop-name">
                         {p}
                         {p === o.key_property && <> <Badge>key</Badge></>}
                       </div>
                       <div className="stack tight">
                         <div className="row between wrap">
-                          <span className="prop-val"><Value v={o.properties?.[p]} f={formats.get(p)} /></span>
+                          <span className="prop-val">{kinds.get(p) === "file" && fileOf(o.properties?.[p]) ? <AttachedFile ws={ws} oid={oid} {...fileOf(o.properties[p])!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}</span>
                           <span className="row">
                             {srcs.length > 0 && (
                               <button className="btn sm ghost" onClick={() => setOpenSources(openSources === p ? null : p)} aria-expanded={openSources === p}>
@@ -171,6 +191,7 @@ export function EntityPage() {
                             ))}
                           </div>
                         )}
+                        {b.group && (o.properties?.[p] ?? null) === null && active.some((s) => s.value !== null) && <span className="xs muted">{show(active.find((s) => s.value !== null)!.value)} does not go with the latest {b.group}, so it is left out</span>}
                         {!conflict && active.length > 0 && openSources !== p && (
                           <div className="row wrap">{active.slice(0, 2).map((s, i) => <SourceChip key={i} filename={s.filename ?? "manual edit"} location={s.location} />)}</div>
                         )}
@@ -194,8 +215,9 @@ export function EntityPage() {
                       </div>
                     </div>
                   );
-                })}
-                {last.length > 0 && <div className="prop-row"><button className="btn sm ghost" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Fewer" : `More (${last.length})`}</button></div>}
+                  })}
+                </Fragment>)}
+                {last.length > 0 && <div className="prop-row"><button className="btn sm ghost" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Fewer" : `More (${last.flatMap((b) => b.props).length})`}</button></div>}
                 {d.calculated.map((c) => (
                   <div key={c.name} className="prop-row" data-testid="calculated-row">
                     <div className="prop-name">{c.name} <Badge>formula</Badge></div>
@@ -298,7 +320,9 @@ export function EntityPage() {
               </Modal>
             )}
             {action && <RunAction ws={ws} oid={oid} action={action} onDone={state.reload} onClose={() => setAction(null)} />}
-            {editing !== undefined && <EditProperty ws={ws} oid={oid} props={propNames} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
+            {editing && kinds.get(editing) === "file" && <EditFile ws={ws} oid={oid} property={editing} value={o.properties?.[editing]} onDone={state.reload} onClose={() => setEditing(undefined)} />}
+            {editing !== undefined && kinds.get(editing ?? "") !== "file" && <EditProperty ws={ws} oid={oid} props={propNames.filter((p) => kinds.get(p) !== "file")} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
+            {changing && groups.has(changing) && <EditTogether ws={ws} oid={oid} name={changing} properties={d.type.properties.filter((p) => p.type !== "file" && groups.get(changing)!.includes(p.name)).sort((a, b) => a.group!.at - b.group!.at)} values={o.properties ?? {}} onDone={state.reload} onClose={() => setChanging(null)} />}
             {merging && (
               <Modal title={`Merge another ${o.type} into this one`} onClose={() => setMerging(false)}>
                 <p className="small muted">The other object's evidence and links move here. You can undo the merge from the history tab.</p>

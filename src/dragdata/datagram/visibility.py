@@ -318,8 +318,8 @@ CLEARED = {
     ("DELETE", _WS + "/functions/{name}"),
     ("PUT", _WS + "/ontology/interfaces"),
     ("PUT", _WS + "/ontology/links/{lid}/limit"),
-    *(("PUT", _WS + "/ontology" + p) for p in ("/types", "/types/{tid}/properties", "/links")),
-    *(("DELETE", _WS + "/ontology" + p) for p in ("/types/{tid}", "/types/{tid}/properties/{name}", "/links/{lid}")),
+    *(("PUT", _WS + "/ontology" + p) for p in ("/types", "/types/{tid}/properties", "/types/{tid}/property-groups", "/links")),
+    *(("DELETE", _WS + "/ontology" + p) for p in ("/types/{tid}", "/types/{tid}/properties/{name}", "/types/{tid}/property-groups/{name}", "/links/{lid}")),
     ("PUT", _WS + "/ontology/types/{tid}/format"),
     ("PUT", _WS + "/ontology/detailed-links"),
     ("DELETE", _WS + "/ontology/detailed-links/{name}"),
@@ -329,14 +329,15 @@ CLEARED = {
     # These apply the View.
     *(("GET", _WS + p) for p in ("/files/{fid}/download", "/datasets", "/datasets/{did}", "/datasets/{did}/rows",
                                  "/datasets/{did}/export.csv", "/records/{rid}/origins",
-                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/reviews", "/reviews/{rid}/effect", "/search", "/audit",
-                                 "/action-runs", "/notices", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
+                                 "/objects", "/objects/{oid}", "/objects/{oid}/lineage", "/objects/{oid}/timeline", "/objects/{oid}/attachments", "/objects/{oid}/attachments/{aid}", "/reviews", "/reviews/{rid}/effect", "/search", "/audit",
+                                 "/action-runs", "/action-runs/{rid}/files/{aid}", "/notices", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history", "/dashboards", "/dashboards/{board}", "/ontology/formats", "/explorations", "/drafts", "/drafts/{rid}", "/sql/tables", "/sql/saved")),
-    *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/reviews/{rid}/resolve",
-                                  "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-types/{name}/fits", "/action-types/{name}/form", "/action-types/{name}/choices", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run", "/functions/{name}/ask",
+    *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/objects/{oid}/properties/together", "/objects/{oid}/attachments", "/reviews/{rid}/resolve",
+                                  "/action-files", "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-types/{name}/fits", "/action-types/{name}/form", "/action-types/{name}/choices", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run", "/functions/{name}/ask",
                                   "/explore/actions/{name}/plan", "/explore/actions/{name}/runs", "/action-runs/undo",
                                   "/drafts", "/drafts/{rid}/finish", "/drafts/{rid}/take-back")),
     ("DELETE", _WS + "/drafts/{rid}"),
+    ("DELETE", _WS + "/objects/{oid}/attachments/{aid}"),
     ("DELETE", _WS + "/drafts/{rid}/changes/{sid}"),
     ("PUT", _WS + "/measures"),
     ("PUT", _WS + "/explorations"),
@@ -373,7 +374,7 @@ def guard(engine: Engine):
         route = request.scope.get("route")
         if not ws:
             return
-        path = (request.method, getattr(route, "path", ""))
+        path = (request.method, getattr(route, "path_format", ""))  # "{name}", also where a name can have a slash
         user = user_from_request(engine, request)
         with engine.connect() as conn:
             role = membership(conn, ws, user)

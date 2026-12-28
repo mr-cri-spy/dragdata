@@ -179,14 +179,16 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, kn
 
     ``known`` asks what the files and edits of an earlier day said about ``on``. It does not apply the limits
     in ``seen`` to links, so the caller refuses it for a limited member."""
+    from . import together  # it builds on this module
     seen = seen or Rows()
     o = conn.execute(sa.select(T.objects).where(T.objects.c.workspace_id == ws, T.objects.c.id == oid, seen.where())).first()
     if o is None:
         return None
     a = T.assertions.c
-    rows = [r for r in conn.execute(sa.select(T.assertions, T.files.c.filename).select_from(
+    every: list[Any] = list(conn.execute(sa.select(T.assertions, T.files.c.filename).select_from(
         T.assertions.outerjoin(T.files, T.files.c.id == a.file_id)).where(a.object_id == oid, a.active.is_(True))
-        .order_by(a.created_at, a.id)).mappings() if not view.hides(o.object_type_id, r["property"])]
+        .order_by(a.created_at, a.id)).mappings())
+    rows = [r for r in every if not view.hides(o.object_type_id, r["property"])]
     lk = T.links.c
     links = conn.execute(sa.select(T.links).where(lk.workspace_id == ws, lk.status.in_(("active", "ended")),
                                                   sa.or_(lk.source_id == oid, lk.target_id == oid)).limit(500)).all()
@@ -197,7 +199,7 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, kn
     names = _names(conn, others)
     records = {r["record_id"] for r in rows if r["record_id"]} | records_of(links)
     at = standing(conn, records, today())
-    key = conn.execute(sa.select(T.object_types.c.key_property).where(T.object_types.c.id == o.object_type_id)).scalar()
+    key, defined = conn.execute(sa.select(T.object_types.c.key_property, T.object_types.c.properties).where(T.object_types.c.id == o.object_type_id)).one()
     periods: dict[str, dict] = {}
     for r in rows:
         if p := _period(r, at):
@@ -215,8 +217,8 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, kn
         earlier = known is not None and known.isoformat() < today()
         unsure = False
         if earlier:
-            held, unsure = known_at(conn, oid, datetime.combine(known, time.max, UTC))
-            rows = [r for r in held if not view.hides(o.object_type_id, r["property"])]
+            every, unsure = known_at(conn, oid, datetime.combine(known, time.max, UTC))
+            rows = [r for r in every if not view.hides(o.object_type_id, r["property"])]
             links, lost = links_at(conn, ws, oid, datetime.combine(known, time.max, UTC))
             unsure |= lost
             links = links[:500]
@@ -224,9 +226,13 @@ def timeline(conn: Connection, ws: str, oid: str, on: str | None, view: View, kn
             records = {r["record_id"] for r in rows if r["record_id"]} | records_of(links)
         then = standing(conn, records, on)
         values: dict[str, dict] = {}
+        # With all rows, also what the reader may not see, or a hidden city would leave a street of another one.
+        true = [r for r in every if (p := _period(r, then)) is None or p["state"] == "true"]
+        true.sort(key=lambda r: _period(r, then) is not None)  # a dated value says more about that day
+        apart = {i for ps in together.of(defined).values() for i in together.left_out(true, ps)}
         for r in rows:
             p = _period(r, then)
-            if r["value"] is None or (p and p["state"] != "true"):
+            if r["value"] is None or r["id"] in apart or (p and p["state"] != "true"):
                 continue
             if p or not (values.get(r["property"]) or {}).get("dated"):  # a dated value says more about that day
                 values[r["property"]] = {"value": r["value"], "dated": bool(p), "from": p and p["valid_from"],

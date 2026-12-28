@@ -21,6 +21,7 @@ from . import db as T
 from . import graphops as G
 from .actions import ActionError, _Strict
 from .auth import membership
+from .attached import KIND as FILE
 from .discovery import ColumnMapping, TablePlan, _title_column, plan_table, property_name
 from .extract import Table
 from .interfaces import _one_at_a_time
@@ -38,7 +39,7 @@ MAX_PROPERTIES = 200  # that a person can add to one type
 _NAME = r"^[A-Za-z][A-Za-z0-9_]{0,79}$"
 
 
-Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "place", "list of text", "list of decimal", "list of date"]
+Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "place", "file", "list of text", "list of decimal", "list of date"]
 
 
 class NewProperty(_Strict):
@@ -66,8 +67,10 @@ class NewType(_Strict):
             raise ValueError("A property is listed twice")
         if self.title and self.title not in {self.key, *(p.name for p in self.properties)}:
             raise ValueError(f"{self.title} is not one of the properties")
-        if any(p.name.casefold() == self.key.casefold() and element(p.type) for p in self.properties):
+        if any(p.name.casefold() == self.key.casefold() and (element(p.type) or p.type == FILE) for p in self.properties):
             raise ValueError(f"{self.key} identifies a record, so it holds one value")
+        if any(p.name == self.title and p.type == FILE for p in self.properties):
+            raise ValueError(f"{self.title} holds a file, and a record is not called by one")
         if any(p.name == "name" for p in self.properties) and self.title != "name":
             raise ValueError("“name” is what a record is called, so choose it as the title or call the property something else")
         return self
@@ -132,6 +135,8 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
     old = next((p for p in t["properties"] if p["name"] == d.name), None)
     if d.type not in get_args(Kind) and d.type != (old or {}).get("type"):
         raise ActionError(f"{d.type} is no kind that can be chosen. You can use {', '.join(get_args(Kind))}")
+    if d.type == FILE and d.name == "name":
+        raise ActionError("“name” is what a record is called, and a record is not called by a file")
     if old is None:
         _name_free(conn, t, d.name)
         if sum(bool(p.get("declared")) for p in t["properties"]) >= MAX_PROPERTIES:
@@ -141,8 +146,10 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
         _may_see(conn, ws, t, d.name, user)
         if types_with(conn, ws, type_id, d.name):
             raise ActionError(f"{d.name} is a shared property. Change it under Shared properties", 409)
-        if element(d.type) and d.name == t["key_property"]:
+        if (element(d.type) or d.type == FILE) and d.name == t["key_property"]:
             raise ActionError(f"{d.name} identifies each {t['name']}, so it holds one value")
+        if d.type == FILE and d.name == t["title_property"]:
+            raise ActionError(f"A {t['name']} is called by its {d.name}, and a record is not called by a file")
         if d.type != old.get("type"):
             _unfilled(conn, ws, t, d.name, "so its kind stays as it is")
             _unused(conn, ws, t, d.name, "so its kind stays as it is", user)
@@ -444,8 +451,8 @@ class Said:
                 plan.kinds[m.column] = kind
                 if m.kind != "key":
                     m.transform = "parse_number" if kind in ("integer", "decimal") else "parse_date" if kind in ("date", "datetime") else "split_list" if element(kind) else "trim"
-        if plan.title_column and element(plan.kinds.get(plan.title_column)):
-            plan.title_column = None  # a record is not called by a list
+        if plan.title_column and (element(plan.kinds.get(plan.title_column)) or plan.kinds.get(plan.title_column) == FILE):
+            plan.title_column = None  # a record is not called by a list or a file
 
     def _own_key(self, m: ColumnMapping, plan: TablePlan) -> None:
         """asset_id in a file is the tag of an Asset, if a person said that its tag identifies it."""
@@ -467,9 +474,9 @@ def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:
     """The columns with values that are not of the kind that was said. ``normal`` reads one value as a kind."""
     fits: dict[str, Any] = {"integer": lambda v: isinstance(v, int), "decimal": lambda v: isinstance(v, (int, float)), "boolean": lambda v: isinstance(v, bool),
                             "date": lambda v: isinstance(v, str) and v[:4].isdigit() and v[4:5] == "-", "email": lambda v: "@" in str(v),
-                            "place": lambda v: point(v) is not None}
+                            "place": lambda v: point(v) is not None, "file": lambda v: False}
     fits["datetime"] = fits["date"]
-    words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses", "place": "places"}
+    words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses", "place": "places", "file": "attached files"}
     out = []
     for column, said in {**plan.declared, **plan.kinds}.items():
         kind = element(said) or said

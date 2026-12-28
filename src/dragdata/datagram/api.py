@@ -10,7 +10,7 @@ import json
 import logging
 import re
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -28,7 +28,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits, shared_properties
+from . import attached, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits, shared_properties
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -173,6 +173,11 @@ class UploadInit(BaseModel):
 class PropertyEdit(BaseModel):
     property: str = Field(min_length=1, max_length=120)
     value: str | float | int | bool | None
+    note: str = Field(default="", max_length=500)
+
+
+class PropertiesEdit(BaseModel):
+    values: dict[Annotated[str, Field(min_length=1, max_length=120)], str | float | int | bool | None] = Field(min_length=1, max_length=20)
     note: str = Field(default="", max_length=500)
 
 
@@ -472,7 +477,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def delete_workspace(ws: str, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
-            keys = list(conn.execute(sa.select(T.files.c.storage_key).where(T.files.c.workspace_id == ws)).scalars())
+            files = sum(conn.execute(sa.select(sa.func.count()).select_from(t).where(t.c.workspace_id == ws)).scalar_one() for t in (T.files, T.attached_files))
             conn.execute(T.source_runs.delete().where(T.source_runs.c.workspace_id == ws))
             conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.workspace_id == ws))
             conn.execute(T.source_readings.delete().where(T.source_readings.c.workspace_id == ws))
@@ -482,15 +487,9 @@ def build_router(rt: Runtime) -> APIRouter:
             conn.execute(T.note_emails.delete().where(T.note_emails.c.workspace_id == ws))
             conn.execute(T.data_sources.delete().where(T.data_sources.c.workspace_id == ws))  # and their passwords
             conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(deleted_at=T.now()))
-            audit(conn, ws, user, "workspace.deleted", ws, {"files": len(keys)})
-        for k in keys:
-            try:
-                store.delete(k)
-            except StorageError:
-                pass
-        with engine.begin() as conn:
-            conn.execute(T.workspaces.delete().where(T.workspaces.c.id == ws))
-        return {"ok": True, "deleted_files": len(keys)}
+            audit(conn, ws, user, "workspace.deleted", ws, {"files": files})
+        left = attached.erase_workspaces(engine, store, ws)  # the worker goes on with those that the storage did not delete
+        return {"ok": True, "deleted_files": files - left, "files_left": left}
 
     @router.get("/workspaces/{ws}/members")
     def members(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -684,7 +683,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 "pending_reviews": count(T.review_tasks, T.review_tasks.c.status == "open"),
                 "conflicted_objects": count(T.objects, T.objects.c.status == "active",
                                             sa.cast(T.objects.c.conflicts, sa.String) != "[]"),
-                "storage_bytes": int(storage), "quota_bytes": settings.workspace_quota_bytes,
+                "storage_bytes": int(storage) + attached.used(conn, ws), "quota_bytes": settings.workspace_quota_bytes,
                 "objects_by_type": stats["objects_by_type"], "links_by_type": stats["links_by_type"],
                 "recent_events": [dict(r) for r in recent],
             }
@@ -723,9 +722,8 @@ def build_router(rt: Runtime) -> APIRouter:
             if body.batch_id and conn.execute(sa.select(T.batches.c.id).where(
                     T.batches.c.id == body.batch_id, T.batches.c.workspace_id == ws)).first() is None:
                 raise HTTPException(404, "Batch not found")
-            used = conn.execute(sa.select(sa.func.coalesce(sa.func.sum(T.files.c.size_bytes), 0)).where(
-                T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None), T.files.c.duplicate_of.is_(None),
-                T.files.c.status.notin_(["FAILED", "CANCELLED", "CREATED"]))).scalar()
+            attached.in_turn(conn, ws)
+            used = attached.stored(conn, ws)
             for f in body.files:
                 name = _safe_name(f.filename)
                 fmt = detect_format(name)
@@ -851,18 +849,28 @@ def build_router(rt: Runtime) -> APIRouter:
                     status="FAILED", error="Size or checksum mismatch: the stored object was discarded"))
             emit(engine, ws, None, fid, "FAILED", f"{f.filename}: size or checksum mismatch", job_state=False)
             raise HTTPException(422, "Size or checksum mismatch")
+        full = "The workspace's storage is full. Delete old files to go on"
         with engine.begin() as conn:
+            attached.in_turn(conn, ws)  # what was free when the upload was allowed can be taken since
             conn.execute(T.files.update().where(T.files.c.id == fid).values(sha256=digest, status="STORED",
                                                                            updated_at=T.now()))
-            conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, state="STORED", created_at=T.now(),
-                                                      message=f"{f.filename}: stored privately (sha256 {digest[:12]}…)",
-                                                      detail={"sha256": digest, "bytes": len(data)}))
-            jid = _queue(conn, ws, fid)
-            conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED"))
-            conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED",
-                                                      created_at=T.now(), message=f"{f.filename}: queued for processing",
-                                                      detail={}))
-            audit(conn, ws, user, "upload.finalized", fid, {"sha256": digest})
+            fits = attached.stored(conn, ws) <= settings.workspace_quota_bytes
+            if fits:
+                conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, state="STORED", created_at=T.now(),
+                                                          message=f"{f.filename}: stored privately (sha256 {digest[:12]}…)",
+                                                          detail={"sha256": digest, "bytes": len(data)}))
+                jid = _queue(conn, ws, fid)
+                conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED"))
+                conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED",
+                                                          created_at=T.now(), message=f"{f.filename}: queued for processing",
+                                                          detail={}))
+                audit(conn, ws, user, "upload.finalized", fid, {"sha256": digest})
+            else:
+                conn.execute(T.files.update().where(T.files.c.id == fid).values(status="FAILED", error=full))
+        if not fits:
+            store.delete(f.storage_key)
+            emit(engine, ws, None, fid, "FAILED", f"{f.filename}: {full}", job_state=False)
+            raise HTTPException(409, full)
         if rt.worker:
             rt.worker.notify()
         return {"file_id": fid, "job_id": jid, "status": "QUEUED", "sha256": digest}
@@ -1229,6 +1237,17 @@ def build_router(rt: Runtime) -> APIRouter:
         """Take a property off a type that never had a value for it."""
         return P.ask(engine, ws, user, "delete_property", P.Named(name=name), tid, draft=draft)
 
+    @router.put("/workspaces/{ws}/ontology/types/{tid}/property-groups")
+    def group_properties(ws: str, tid: str, body: P.TG.PropertyGroup, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Say which properties belong together, so that their values never come from sources that disagree."""
+        return P.ask(engine, ws, user, "save_property_group", body, tid, draft=draft)
+
+    @router.delete("/workspaces/{ws}/ontology/types/{tid}/property-groups/{name:path}")
+    def ungroup_properties(ws: str, tid: str, name: str, was: list[str] | None = Query(default=None, max_length=20),
+                           user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """``was`` is what the group had when the person opened it, so that nobody's later change is lost."""
+        return P.ask(engine, ws, user, "delete_property_group", P.TG.Ungroup(name=name, was=was), tid, draft=draft)
+
     @router.put("/workspaces/{ws}/ontology/links")
     def add_link_type(ws: str, body: P.MD.NewLink, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Write down that records of two types can be linked, and which column of a file says so."""
@@ -1425,6 +1444,196 @@ def build_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "action.update_property", oid, {"property": body.property, "note": body.note})
         return {"ok": True, "run_id": run_id}
 
+    @router.post("/workspaces/{ws}/objects/{oid}/properties/together")
+    def edit_properties(ws: str, oid: str, body: PropertiesEdit, user: dict = Depends(current_user)) -> dict:
+        """Change several properties of a record as one edit, which is undone as one too."""
+        with engine.begin() as conn:
+            view = View.load(conn, ws, ws_guard(conn, ws, user, "editor"), user["id"])
+            type_id = conn.execute(sa.select(T.objects.c.object_type_id).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).scalar()
+            if any(view.hides(type_id, p) for p in body.values):
+                raise HTTPException(403, HIDDEN)
+            try:
+                effects = [AX.set_property(conn, ws, oid, p, v, user["email"], body.note) for p, v in body.values.items()]
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            run_id = AX.record_edit(conn, ws, oid, effects[0], user, body.note, also=effects[1:])
+            audit(conn, ws, user, "action.update_property", oid, {"property": ", ".join(body.values), "note": body.note})
+        return {"ok": True, "run_id": run_id}
+
+    # ------------------------------------------------ files attached to a record
+    def _attached(conn, ws: str, oid: str, user: dict, role: str) -> tuple[View, Rows, list[dict]]:
+        """The files of a record that this person may see."""
+        view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
+        o = conn.execute(sa.select(T.objects).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).first()
+        if o is None or not rows.among(conn, ws, {oid}):
+            raise HTTPException(404, "Object not found")
+        # A limited member sees what the record says now, and none of its history.
+        return view, rows, [a for a in attached.of(conn, ws, oid) if not view.hides(o.object_type_id, a["property"]) and (
+            not rows.limited or attached.number((o.properties or {}).get(a["property"])) == a["id"])]
+
+    def _one_attached(found: list[dict], aid: str) -> dict:
+        a = next((a for a in found if a["id"] == aid), None)
+        if a is None:
+            raise HTTPException(404, "This record has no such file")
+        if a["deleted_at"]:
+            raise HTTPException(410, f"{a['filename']} was deleted for good")
+        return a
+
+    async def _file_in(request: Request) -> bytes:
+        most, buf = min(settings.max_file_bytes, attached.MAX_BYTES), bytearray()
+        async for chunk in request.stream():
+            buf += chunk
+            if len(buf) > most:
+                raise HTTPException(413, f"An attached file can have up to {most // (1024 * 1024)} MB")
+        if not buf:
+            raise HTTPException(422, "The file is empty")
+        return bytes(buf)
+
+    def _store(aid: str, key: str, body: bytes) -> None:
+        """It is on the list by now, so whatever stops this, nothing is stored that no list knows."""
+        try:
+            store.write(key, body, "application/octet-stream")
+        except (StorageError, OSError) as exc:
+            attached.give_up(engine, aid)
+            raise HTTPException(502, "The file could not be stored. Try again") from exc
+
+    def _clear_away(ws: str) -> None:
+        attached.clear_away(engine, store, ws)
+
+    @router.post("/workspaces/{ws}/action-files")
+    async def upload_for_action(ws: str, request: Request, filename: str = Query(max_length=300), user: dict = Depends(current_user)) -> dict:
+        """Upload a file for an input of an action. The value that this returns is what the action is given. Only the person
+        who uploaded it can use it, once, and without an action it is deleted after a day."""
+        def allowed(conn, size: int) -> None:
+            try:
+                attached.room(conn, ws, size, settings.workspace_quota_bytes)
+            except attached.AttachError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        def before() -> None:
+            with engine.connect() as conn:
+                ws_guard(conn, ws, user, "editor")
+            _clear_away(ws)  # first, as it can be what makes room
+            with engine.connect() as conn:
+                allowed(conn, 0)
+        await run_in_threadpool(before)
+        name, body = attached.clean_name(filename), await _file_in(request)
+
+        def save() -> dict:
+            aid = T.new_id("at")
+            key = f"ws/{ws}/attached/{aid}/{_safe_name(name)}"
+            with engine.begin() as conn:
+                ws_guard(conn, ws, user, "editor")
+                allowed(conn, len(body))
+                attached.keep(conn, ws, aid, "", "", name, body, key, user["email"])
+                audit(conn, ws, user, "action.file_uploaded", aid, {"size": len(body)})
+            _store(aid, key, body)
+            return {"value": attached.value(name, aid), "filename": name, "size_bytes": len(body)}
+        return await run_in_threadpool(save)
+
+    @router.get("/workspaces/{ws}/action-runs/{rid}/files/{aid}")
+    def waiting_file(ws: str, rid: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """A link to a file that waits for approval with an action, for whoever decides. It works for two minutes."""
+        with engine.begin() as conn:
+            role = ws_guard(conn, ws, user)
+            seen = AX.seen_runs(conn, ws, View.load(conn, ws, role, user["id"]), T.action_runs.c.id == rid)
+            a = attached.held(conn, ws, rid, aid) if seen else None
+            if a is None:
+                raise HTTPException(404, "No such file waits here. Once an action is applied, its file is on the record")
+            if role != "owner" and labels.finds_content(conn, ws):
+                raise HTTPException(403, HIDDEN)
+            audit(conn, ws, user, "object.file_downloaded", rid, {"property": a["property"], "attachment": aid})
+        signed = store.presign_get(a["storage_key"], _safe_name(a["filename"]), 120)
+        return {"url": signed.url, "expires_in": signed.expires_in}
+
+    @router.get("/workspaces/{ws}/objects/{oid}/attachments")
+    def list_attached(ws: str, oid: str, user: dict = Depends(current_user)) -> dict:
+        """The files that the record has, and those it had."""
+        with engine.connect() as conn:
+            _, _, found = _attached(conn, ws, oid, user, ws_guard(conn, ws, user))
+        return {"items": [{k: a[k] for k in ("id", "property", "filename", "size_bytes", "uploaded_by", "created_at", "deleted_at", "current")} for a in found],
+                "max_bytes": min(settings.max_file_bytes, attached.MAX_BYTES)}
+
+    @router.post("/workspaces/{ws}/objects/{oid}/attachments")
+    async def attach_file(ws: str, oid: str, request: Request, filename: str = Query(max_length=300), property: str = Query(max_length=120),
+                          note: str = Query(default="", max_length=1000), user: dict = Depends(current_user)) -> dict:
+        """Attach the file in the request body to a property of a record. It is kept as it is and never read."""
+        def allowed(conn, size: int) -> None:
+            view = View.load(conn, ws, ws_guard(conn, ws, user, "editor"), user["id"])
+            o = conn.execute(sa.select(T.objects.c.object_type_id, T.objects.c.status).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).first()
+            if o is None or o.status != "active":
+                raise HTTPException(404, "Object not found")
+            if view.hides(o.object_type_id, property):
+                raise HTTPException(403, HIDDEN)
+            t = conn.execute(sa.select(T.object_types.c.properties).where(T.object_types.c.id == o.object_type_id)).scalar() or []
+            if not any(p["name"] == property and p.get("type") == attached.KIND for p in t):
+                raise HTTPException(422, f"{property} does not hold a file. Choose that kind for it under Ontology first")
+            try:
+                attached.room(conn, ws, size, settings.workspace_quota_bytes)
+            except attached.AttachError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        def before() -> None:
+            with engine.connect() as conn:
+                allowed(conn, 0)
+        await run_in_threadpool(before)
+        name = attached.clean_name(filename)
+        body = await _file_in(request)
+
+        def save() -> dict:
+            aid = T.new_id("at")
+            key = f"ws/{ws}/attached/{aid}/{_safe_name(name)}"
+            with engine.begin() as conn:  # again, now that its size is known, and before anything is stored
+                allowed(conn, len(body))
+                attached.keep(conn, ws, aid, "", "", name, body, key, user["email"])
+            _store(aid, key, body)
+            try:
+                with engine.begin() as conn:
+                    allowed(conn, 0)
+                    try:
+                        effect = AX.set_property(conn, ws, oid, property, attached.value(name, aid), user["email"], note, attaching=True)
+                    except AX.ActionError as exc:
+                        raise HTTPException(exc.status, str(exc)) from exc
+                    if not attached.put_on(conn, aid, oid, property):
+                        raise HTTPException(409, "The upload took too long. Try again")
+                    run_id = AX.record_edit(conn, ws, oid, effect, user, note)
+                    audit(conn, ws, user, "object.file_attached", oid, {"property": property, "attachment": aid, "size": len(body)})
+            except BaseException:  # nothing says this file, so it is not kept
+                attached.give_up(engine, aid)
+                _clear_away(ws)
+                raise
+            return {"id": aid, "value": effect["value"], "run_id": run_id}
+        return await run_in_threadpool(save)
+
+    @router.get("/workspaces/{ws}/objects/{oid}/attachments/{aid}")
+    def attached_url(ws: str, oid: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """A link to the file that works for two minutes."""
+        with engine.begin() as conn:
+            role = ws_guard(conn, ws, user)
+            a = _one_attached(_attached(conn, ws, oid, user, role)[2], aid)
+            if role != "owner" and labels.finds_content(conn, ws):  # nobody reads it, so nobody knows whether a label covers it
+                raise HTTPException(403, HIDDEN)
+            audit(conn, ws, user, "object.file_downloaded", oid, {"property": a["property"], "attachment": aid})
+        signed = store.presign_get(a["storage_key"], _safe_name(a["filename"]), 120)
+        return {"url": signed.url, "expires_in": signed.expires_in}
+
+    @router.delete("/workspaces/{ws}/objects/{oid}/attachments/{aid}")
+    def delete_attached(ws: str, oid: str, aid: str, user: dict = Depends(current_user)) -> dict:
+        """Delete a file for good that the record no longer has. Its name stays in the history."""
+        with engine.begin() as conn:
+            role = ws_guard(conn, ws, user, "editor")
+            conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws).with_for_update())  # no edit puts it back meanwhile
+            a = _one_attached(_attached(conn, ws, oid, user, role)[2], aid)
+            if a["current"]:
+                raise HTTPException(409, f"The record still has {a['filename']}. Take it off first")
+            conn.execute(T.attached_files.update().where(T.attached_files.c.id == aid).values(deleted_at=T.now()))
+            audit(conn, ws, user, "object.file_deleted", oid, {"property": a["property"], "attachment": aid})
+            try:
+                store.delete(a["storage_key"])  # before the commit: it says deleted only once it is
+            except (StorageError, OSError) as exc:
+                raise HTTPException(502, "The file could not be deleted. Try again") from exc
+        return {"ok": True}
+
     @router.post("/workspaces/{ws}/links")
     def create_link(ws: str, body: LinkBody, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
@@ -1609,12 +1818,17 @@ def build_router(rt: Runtime) -> APIRouter:
                 chosen = values[body.value_index]
                 keep = {s["assertion_id"] for s in chosen["sources"]}
                 oid, prop = r["payload"]["object_id"], r["payload"]["property"]
+                obj = conn.execute(sa.select(T.objects).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).one()
+                try:
+                    beside = P.TG.before_a_choice(conn, ws, obj, prop, chosen["value"], View.load(conn, ws, role, user["id"]))
+                except AX.ActionError as exc:
+                    raise HTTPException(exc.status, str(exc)) from exc
                 knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop,
                                T.assertions.c.id.notin_(keep))
                 conn.execute(T.assertions.insert().values(
                     id=T.new_id("as"), workspace_id=ws, object_id=oid, original_object_id=oid, property=prop,
                     value=jsonable(chosen["value"]), record_id=None, file_id=None, source_column=None,
-                    transform="review_decision", location={"review_task": rid, "actor": user["email"]}, active=True,
+                    transform="review_decision", location={"review_task": rid, "actor": user["email"], **beside}, active=True,
                     created_at=T.now()))
                 recompute_objects(conn, ws, {oid}, None, f"conflict resolved by {user['email']}")
                 result["chosen"] = chosen["value"]
@@ -1637,6 +1851,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 status="approved" if body.decision == "approve" else "rejected", resolution=jsonable(result),
                 resolved_by=user["id"], resolved_at=T.now()))
             audit(conn, ws, user, f"review.{body.decision}", rid, {"kind": r["kind"]})
+        if body.decision != "approve" and r["kind"] == "action_run":
+            _clear_away(ws)
         return {"ok": True, **jsonable(result)}
 
     # ---------------------------------------------------------------- search & ask

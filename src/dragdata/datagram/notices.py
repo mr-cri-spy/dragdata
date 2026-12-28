@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import lists
 from .pipeline import jsonable
 from .visibility import View
 
@@ -64,13 +65,15 @@ def _add(conn: Connection, ws: str, to: set[str], about: str, title: str, text: 
 
 
 def _message(conn: Connection, ws: str, message: str, given: dict, record: str, by: str) -> str:
-    ids = [v for v in given.values() if isinstance(v, str) and v.startswith("obj_")]
+    ids = [v for v in lists.flat(given.values()) if isinstance(v, str) and v.startswith("obj_")]
     titles = {r.id: r.title for r in conn.execute(sa.select(T.objects.c.id, T.objects.c.title).where(
         T.objects.c.workspace_id == ws, T.objects.c.id.in_(ids)))} if ids else {}
     values = {**given, "record": record, "by": by}
 
     def fill(m: re.Match) -> str:
         v = values.get(m[1])
+        if isinstance(v, list):
+            return ", ".join(titles.get(str(x), str(x)) for x in v)
         return "–" if v in (None, "") else {True: "yes", False: "no"}[v] if isinstance(v, bool) else titles.get(str(v), str(v))
     return SLOT.sub(fill, message)
 

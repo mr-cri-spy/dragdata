@@ -19,6 +19,7 @@ from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection, Engine
 
+from . import attached
 from . import db as T
 from . import detailed_links as DL
 from . import formats as FM
@@ -29,6 +30,7 @@ from . import link_limits
 from . import measures as M
 from . import modelling as MD
 from . import shared_properties as SP
+from . import together as TG
 from .actions import ActionError
 from .auth import ROLES, membership, require_role
 from .checked import Around
@@ -155,6 +157,8 @@ def _update_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
         raise ActionError("Unknown property")
     if "title_property" in values and View.load(conn, ws).hides(at, values["title_property"]):
         raise ActionError("Some people cannot see that property, so it cannot be the title")
+    if any(p["name"] == values.get("title_property") and p.get("type") == attached.KIND for p in t["properties"]):
+        raise ActionError(f"{values['title_property']} holds a file, and a record is not called by one")
     if values:
         if values.get("name", t["name"]) != t["name"]:
             FX.type_renamed(conn, ws, at, values["name"])
@@ -183,6 +187,16 @@ def _save_property(conn: Connection, ws: str, at: str, body: Any, by: By) -> dic
 
 def _delete_property(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
     MD.delete_property(conn, ws, at, body.name, by.user)
+    return {}
+
+
+def _save_group(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    TG.save(conn, ws, at, body, by.user)
+    return {}
+
+
+def _delete_group(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    TG.delete(conn, ws, at, body.name, by.user, body.was)
     return {}
 
 
@@ -317,6 +331,8 @@ OPS = {
     "delete_type": Op(Named, _delete_type, MD.type_now, "ontology.type_deleted", "object type"),
     "save_property": Op(MD.AnyProperty, _save_property, MD.property_now, "ontology.property_saved", "property"),
     "delete_property": Op(Named, _delete_property, MD.property_now, "ontology.property_deleted", "property"),
+    "save_property_group": Op(TG.PropertyGroup, _save_group, TG.now, "ontology.properties_grouped", "group"),
+    "delete_property_group": Op(TG.Ungroup, _delete_group, TG.now, "ontology.properties_ungrouped", "group"),
     "save_link": Op(MD.NewLink, _save_link, MD.link_now, "ontology.link_added", "link"),
     "delete_link": Op(Named, _delete_link, MD.link_now, "ontology.link_deleted", "link"),
     "update_mapping": Op(MappingPatch, _update_mapping, _mapping_now, "ontology.mapping_updated", "column"),
@@ -513,7 +529,7 @@ def _examples(conn: Connection, ws: str, at: str, formula: dict | None, user: di
 # --------------------------------------------------------------------------- in words
 _OP = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "lt": "is less than", "lte": "is at most",
        "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty",
-       "near": "is within", "inside": "is inside"}
+       "near": "is within", "inside": "is inside", "like": "looks like", "not_like": "does not look like"}
 _LABEL = {"object_type_id": "Counts", "aggregate": "Calculation", "group_by": "Split by", "over": "Divided by", "plus": "Plus", "minus": "Minus",
           "times": "Multiplied by",
           "implementations": "Covers", "used_by": "Used by", "property_name": "Property", "through": "Details on", "style": "Shown as", "compact": "Short, such as 1.2M", "place": "On the page", "colors": "Colours", "from_link": "Starts with", "to_link": "Leads to",

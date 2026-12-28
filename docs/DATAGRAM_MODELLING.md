@@ -77,6 +77,46 @@ the same text. What is no place stays as it was written, and the file's page say
 The map is an outline of the coasts that comes with DataGram ([Natural Earth](https://www.naturalearthdata.com/), public
 domain), so no map service learns what you look at. It has no streets, names or borders.
 
+## Properties that hold a file
+
+A property of the kind **Attached file** holds a document or a photo, such as a signed contract. On the page of a
+record, the pencil next to the property attaches a file, takes it off, and lists the earlier ones.
+
+- The file is kept as it is, in the same private storage as the files with data, and counts towards the same
+  limit. It is never read: nothing in it becomes a record, and the assistant does not answer from it.
+- The property holds the name of the file and a number: `contract.pdf [at_5f0c…]`. Filters, search, exports and
+  functions see that text. The number opens nothing by itself. A file is handed out only through the record that
+  it was attached to, or one that this record was merged into, to someone who sees the record and the property.
+  The link works for two minutes, and each one is in the audit log.
+- Only attaching writes a number, on the page of the record or with [an input for a file](DATAGRAM_ACTIONS.md#several-values-and-files) of an action. Any other edit can clear the property or put back a file that
+  the record had, and nothing else. If a file with data fills the property, its text is shown and there is
+  nothing to download.
+- Attaching is an edit like any other, so it can be undone and the earlier file comes back. For that, an earlier
+  file stays until an editor deletes it for good. Its name then stays in the history.
+- A member who sees only some records can download what those records hold now, and no earlier file.
+- If a security label covers a kind of content, such as email addresses, only owners can download attached files,
+  because nobody knows what an unread file holds.
+- A file never identifies a record and is never what a record is called.
+
+## Properties that belong together
+
+A street, a city and a PIN code are three properties of one address. On the Ontology page, **Group** on a type gives such
+properties a name and an order. Each stays a property of its own: a column fills it in, a filter can ask for the city, and an
+owner can hide only the street. The group adds three things.
+
+- **One source, or sources that agree.** Without a group, a record shows the latest value of each property. If one file says "MG
+  Road, Pune" and a later one only "Mumbai", that would make "MG Road, Mumbai", which nobody said. In a group, the record shows
+  Mumbai and no street, and its page says what was left out. A source that says nothing else about the city than what is known
+  adds to it instead. That the files disagree is still a conflict to review.
+- **One edit.** The page of a record shows the group together, and changes several of its values as one edit, undone as one.
+  What a person changes says nothing against the other values, which they saw. What was left out stays out: whoever changes
+  Mumbai to Delhi does not get the street in Pune back. The same holds for whoever says in the review queue which city is right.
+- **One meaning.** Agents are told the group of each property, and the OWL export has it as a SHACL property group.
+
+What was true [on an earlier day](DATAGRAM_VALID_TIME.md) follows the same rule. The property that identifies a record and the one it is called by cannot
+be in a group, and a property is in one group at most. Who may not see a part of a group cannot change the group, as it decides
+which values a record shows. Taking a group apart deletes nothing.
+
 ## Deleting
 
 A property, a type or a link can be deleted as long as it never held anything: no record has or had a value or a link, no
@@ -100,15 +140,29 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 | `DELETE /types/{id}` | Deletes one that never had a record |
 | `PUT /types/{id}/properties` | Adds a property, or changes the one with this name |
 | `DELETE /types/{id}/properties/{name}` | Deletes one that never had a value |
+| `PUT /types/{id}/property-groups` | Makes a group, or changes the one with this name: `name` and `properties`, in order. With `was`, what the group had when it was opened (`[]` for a new one), it is refused if someone changed it meanwhile |
+| `DELETE /types/{id}/property-groups/{name}` | Takes a group apart |
 | `PUT /links` | Adds a link: `name`, `source_type_id`, `target_type_id`, `description` and `column` |
 | `DELETE /links/{id}` | Deletes one that never joined two records |
+
+Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attachments`:
+
+| Call | Does |
+|---|---|
+| `POST ?property=…&filename=…&note=…` | Attaches the file in the body of the request, for editors |
+| `GET` | Lists the files that the record has and had |
+| `GET /{number}` | Gives a link that works for two minutes |
+| `DELETE /{number}` | Deletes one for good that the record no longer has, for editors |
 
 ## Limits
 
 - The key of a type cannot be changed to another property afterwards. It can be renamed.
 - A key has one property.
 - A person can add 200 properties to one type.
-- There is no kind for an attached file or a group of fields, and none for a line or an area on a map.
+- A group is not a value of its own: a record has one address, not a list of them (that is a type of its own, with a link), and a
+  function takes the street and the city, not the address.
+- There is no kind for a line or an area on a map.
+- An attached file has up to 10 MB, is not checked for viruses, and has no preview. A property holds one. A file is not deleted with its record, as a deletion can be undone.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.
-- The code is in `modelling.py`, `lists.py` and `places.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py` and `test_places.py`.
+- The code is in `modelling.py`, `lists.py`, `places.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_places.py` and `test_together.py`.

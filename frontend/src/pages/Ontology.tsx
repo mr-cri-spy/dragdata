@@ -15,6 +15,7 @@ import { UsageModal } from "../components/impact";
 import { SharedPropertiesPanel, type SharedProperty } from "../components/shared";
 import { DeleteLink, DeleteType, FIXED, NewLink, NewType, PropertyForm } from "../components/modelling";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
+import { GroupForm, groupsOf, type InGroup } from "../components/together";
 import { num, stamp } from "../format";
 import { useOnEvents, useSession } from "../state";
 import type { Format } from "../values";
@@ -27,7 +28,7 @@ const SEES: Record<Role, string> = { viewer: "Everyone", editor: "Editors and ow
 
 export interface ObjectType {
   id: string; name: string; concept: string; key_property: string | null; title_property: string | null; description: string | null;
-  status: string; origin: string; properties: { name: string; type: string; description?: string; declared?: boolean; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[]; format?: Format }[]; version: number; object_count: number; formulas: Formula[]; linked: LinkedName[];
+  status: string; origin: string; properties: { name: string; type: string; description?: string; declared?: boolean; sources?: string[]; semantic?: string | null; was?: { name: string; until: string }[]; visible_to: Role; labels: string[]; format?: Format; group?: InGroup }[]; version: number; object_count: number; formulas: Formula[]; linked: LinkedName[];
 }
 export interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; via_property: string | null; status: string; rationale: string | null; link_count: number; one_target: boolean; one_source: boolean; most_targets: number; most_sources: number; over_limit: number }
 interface OntologyData { object_types: ObjectType[]; interfaces: Interface[]; shared_properties: SharedProperty[]; formula_functions: FormulaFunction[]; detailed_links: DetailedLink[]; link_types: LinkType[]; mappings: Mapping[]; versions: { version: number; change: Record<string, unknown>; actor: string | null; created_at: string }[] }
@@ -40,6 +41,8 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
   const [property, setProperty] = useState<string | null>(null);
   const [showing, setShowing] = useState<ObjectType["properties"][number] | null>(null);
   const [describing, setDescribing] = useState<ObjectType["properties"][number] | "new" | null>(null);
+  const [grouping, setGrouping] = useState<string | null>(null);  // the name of a group, or nothing for a new one
+  const groups = groupsOf(t.properties);
   const own = canEdit && t.status !== "rejected" && !FIXED.includes(t.origin);
   const sharedAs = (name: string) => shared.find((s) => s.name === name && s.used_by.includes(t.id));
   const [asking, setAsking] = useState<"usage" | "reject" | null>(null);
@@ -89,6 +92,7 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
                     {p.description && <div className="xs muted">{p.description}</div>}
                     {!!p.semantic?.length && <> <Badge tone="prov">{([] as string[]).concat(p.semantic).map((x) => x.replace("holds:", "")).join(", ")}</Badge></>}
                     {sharedAs(p.name) && <span title={sharedAs(p.name)?.description || "Changed under Shared properties, for every type that has it"}> <Badge tone="info">shared</Badge></span>}
+                    {p.group && <span title={`Belongs together with ${groups.get(p.group.name)!.filter((x) => x !== p.name).join(", ")}`}> <Badge>{p.group.name}</Badge></span>}
                     {!!p.was?.length && <div className="xs muted">was {p.was[p.was.length - 1].name}</div>}
                   </td>
                   <td className="mono xs muted">{p.type}{p.format?.style && <div>{p.format.currency ?? (p.format.unit || STYLE[p.format.style])}</div>}{p.format?.colors && <div>coloured</div>}</td>
@@ -107,7 +111,9 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
             </tbody>
           </table>
         </div>
-        {own && <div><button className="btn sm ghost" onClick={() => setDescribing("new")}><Plus size={13} /> Property</button></div>}
+        {own && <div className="row wrap"><button className="btn sm ghost" onClick={() => setDescribing("new")}><Plus size={13} /> Property</button>
+          <button className="btn sm ghost" title="Properties that belong together, such as an address" onClick={() => setGrouping("")}><Plus size={13} /> Group</button>
+          {[...groups.keys()].map((g) => <button key={g} className="btn sm ghost" aria-label={`Change the group ${g}`} onClick={() => setGrouping(g)}><Pencil size={12} /> {g}</button>)}</div>}
         {t.object_count === 0 && t.origin === "by hand" && <p className="xs muted">No records yet. Upload a file about it, or make an action that adds one.</p>}
         {t.properties.some((p) => p.visible_to !== "viewer" || p.labels.length > 0) && (
           <p className="xs muted">Agents, AI services and webhooks never receive a limited property. Text inside uploaded documents is not covered.</p>
@@ -124,6 +130,7 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
         )}
         {property && <RenameProperty type={t} property={property} onClose={() => setProperty(null)} onRenamed={onChanged} />}
         {describing && <PropertyForm type={t} property={describing === "new" ? undefined : describing} onClose={() => setDescribing(null)} onSaved={() => { setDescribing(null); onChanged(); }} />}
+        {grouping !== null && <GroupForm type={t} name={grouping || undefined} onClose={() => setGrouping(null)} onSaved={() => { setGrouping(null); onChanged(); }} onRefused={onChanged} />}
         {showing && <FormatProperty type={t} property={showing} shared={!!sharedAs(showing.name)} onClose={() => setShowing(null)} onSaved={onChanged} />}
         {asking && <UsageModal type={t} onClose={() => setAsking(null)} onReject={asking === "reject" ? () => save({ status: "rejected" }, `${t.name} rejected`) : undefined} />}
       </div>

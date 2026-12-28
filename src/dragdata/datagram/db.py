@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 metadata = sa.MetaData()
 
 
@@ -691,6 +691,17 @@ knowledge_gaps = sa.Table(
     sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"), index=True),
     _ts("since"), _ts("until", True),
     sa.Column("lost", sa.Boolean, nullable=False, default=False))  # what it said then was overwritten
+
+attached_files = sa.Table(  # files on a record that are kept and never read; see attached.py
+    "attached_files", metadata, _id(), _ws(),
+    sa.Column("object_id", sa.String(40), nullable=False, index=True),  # the record it was attached to, which can be merged since
+    sa.Column("property", sa.String(120), nullable=False),
+    sa.Column("filename", sa.String(300), nullable=False),
+    sa.Column("size_bytes", sa.BigInteger, nullable=False),
+    sa.Column("sha256", sa.String(64), nullable=False),
+    sa.Column("storage_key", sa.String(500), nullable=False),
+    sa.Column("uploaded_by", sa.String(320)),
+    _ts("created_at"), _ts("deleted_at", True))
 
 link_states = sa.Table(  # what a link was until it changed; see link_history.py
     "link_states", metadata, _id(), _ws(),

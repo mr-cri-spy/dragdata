@@ -1,5 +1,7 @@
-/** How the two comparisons for places want their value. */
-export const PLACEHOLDER: Record<string, string> = { near: "5 km of 19.076, 72.8777", inside: "18.9, 72.7 to 19.3, 73.1" };
+/** How the comparisons with something that is typed in want it. */
+export const PLACEHOLDER: Record<string, string> = { near: "5 km of 19.076, 72.8777", inside: "18.9, 72.7 to 19.3, 73.1", like: "AAAAA9999A", not_like: "AAAAA9999A" };
+/** What the signs of "looks like" stand for. */
+export const SHAPE = "A is a letter, 9 a digit, X either of them, ? any sign and * any number of signs. The rest stands for itself, also a small a or x.";
 
 export function bytes(n: number | null | undefined): string {
   if (n == null) return "–";
@@ -57,7 +59,7 @@ export function show(v: unknown): string {
     return v.some((x) => signs.test(String(x))) || /^\s*\[/.test(String(v[0])) ? JSON.stringify(v) : v.join("; ") || "–";
   }
   if (typeof v === "object") return JSON.stringify(v);
-  return String(v);
+  return String(v).replace(/(.) \[at_[0-9a-f]{20}\]$/s, "$1"); // the number of an attached file, see attached.tsx
 }
 
 /** Hands the person a CSV file. The mark at its start tells Excel that it is UTF-8. */

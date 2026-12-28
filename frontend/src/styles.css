@@ -357,6 +357,9 @@ dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .prop-row { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); }
 .prop-row:last-child { border-bottom: 0; }
 .prop-row.conflict { background: color-mix(in srgb, var(--warn-soft) 70%, transparent); }
+.prop-group { border-bottom: 0; padding-bottom: 2px; }
+.prop-group .prop-name { color: var(--text); font-weight: 600; }
+.prop-row.in-group .prop-name { padding-left: 14px; }
 .prop-name { color: var(--text-2); font-size: var(--t-sm); }
 .prop-val { font-weight: 500; overflow-wrap: anywhere; }
 @media (max-width: 600px) { .prop-row { grid-template-columns: minmax(0, 1fr); gap: 2px; } }

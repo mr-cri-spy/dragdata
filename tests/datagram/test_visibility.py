@@ -62,7 +62,8 @@ class Seeded(Client):
                "lid": [lt["id"] for lt in self.get("ontology")["link_types"]],
                "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"], "sid": [self.source], "board": [self.board],
                "rid": [r["id"] for d in self.get("datasets")["items"] for r in self.get(f"datasets/{d['id']}/rows?size=100")["items"]],
-               "case_id": [c["id"] for c in self.get("cashflow/exceptions")["items"]]}
+               "case_id": [c["id"] for c in self.get("cashflow/exceptions")["items"]],
+               "aid": ["at_none"]}
         out = {}
         for path, methods in self.dg.app.openapi()["paths"].items():
             if "get" not in methods or "{ws}" not in path or path.endswith("/stream"):
@@ -108,7 +109,8 @@ def test_no_route_shows_a_hidden_value(s):
                                                                   "measures", "graph", "ontology", "dashboards"}
     seen = s.everything(viewer)
     assert _leaks(seen) == []
-    assert {status for status, _ in seen.values()} == {200, 403}
+    # Nothing is attached here, so that route finds nothing. test_attached looks at a file in a hidden property.
+    assert {status for u, (status, _) in seen.items() if not u.endswith("/at_none")} == {200, 403}
     closed = {u.split(s.ws + "/")[1].split("?")[0] for u, (status, _) in seen.items() if status == 403}
     assert {"graph/export", "ontology/export"} <= closed and "objects" not in closed
 

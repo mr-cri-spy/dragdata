@@ -66,6 +66,8 @@ def _load(conn: Connection, ws: str, measure_id: str, action_type_id: str, param
         raise AX.ActionError("This action looks something up with a saved query, so a person or an agent has to ask for it")
     if any(isinstance(x, AX.CodeEdit) for x in ad.edits):
         raise AX.ActionError("A function decides what this action changes, so a person or an agent has to ask for it")
+    if any(p.type == "file" for p in ad.parameters):
+        raise AX.ActionError("This action takes a file, so a person has to ask for it")
     _, own, _ = AX.per_type(conn, ws, ad)
     both = own.keys() & set(about.type_ids)
     if not both:
