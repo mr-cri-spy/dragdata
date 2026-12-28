@@ -367,9 +367,9 @@ class Said:
             self.kinds[r.concept] = {p["name"]: p["type"] for p in r.properties if p.get("declared")}
             if r.origin == ORIGIN and r.key_property:
                 self.keys[r.concept] = r.key_property
-        for r in conn.execute(sa.select(lk.id, lk.source_type_id, lk.target_type_id, lk.via_property).where(
+        for link in conn.execute(sa.select(lk.id, lk.source_type_id, lk.target_type_id, lk.via_property).where(
                 lk.workspace_id == ws, lk.status != "rejected", lk.via_property.startswith(COLUMN, autoescape=True))):
-            self.links[concept[r.source_type_id]][r.via_property.removeprefix(COLUMN)] = (concept[r.target_type_id], r.id)
+            self.links[concept[link.source_type_id]][link.via_property.removeprefix(COLUMN)] = (concept[link.target_type_id], link.id)
         self.target_keys = target_keys
         self.view = View.load(conn, ws) if self else None  # what not everyone may see
         self.ids = {c: i for i, c in concept.items()}
