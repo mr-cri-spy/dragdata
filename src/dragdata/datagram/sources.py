@@ -172,14 +172,14 @@ def host_of(c: Outside) -> str:
 
 # --------------------------------------------------------------------------- reading
 @contextmanager
-def _deadline(stop: Callable[[], None], seconds: float = MAX_SECONDS) -> Iterator[None]:
+def _deadline(stop: Callable[[], None], seconds: float | None = None) -> Iterator[None]:
     """Cut the connection if the other side stops answering or trickles data for ever."""
     fired = threading.Event()
 
     def fire() -> None:
         fired.set()
         stop()
-    timer = threading.Timer(seconds, fire)
+    timer = threading.Timer(MAX_SECONDS if seconds is None else seconds, fire)
     timer.daemon = True
     timer.start()
     try:
