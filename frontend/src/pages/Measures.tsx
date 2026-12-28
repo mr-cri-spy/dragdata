@@ -150,7 +150,9 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
   const placed = place === null || (Number.isInteger(place) && place >= 1 && place <= 99);
   const ofDate = f.aggregate !== "sum" && f.aggregate !== "count_distinct" && f.aggregate !== "count" && /^date/.test(props.find((p) => p.name === f.property)?.type ?? "");  // the result is a day
   const multiplies = !ofDate && ["sum", "avg", "min", "max", "median", "percentile"].includes(f.aggregate);
-  const bases = ofDate ? [] : metrics.filter((m) => !isDay(m.result?.value) && !m.over && !m.problem && (!f.groupBy || m.object_type_id === f.typeId));
+  // Told by the kind of the property, as one without records has no result to tell it by.
+  const isDated = (m: Measure) => !!m.aggregate && ["min", "max", "avg", "percentile"].includes(m.aggregate) && /^date/.test(types.find((t) => t.id === m.object_type_id)?.properties.find((p) => p.name === m.property)?.type ?? "");
+  const bases = ofDate ? [] : metrics.filter((m) => !isDated(m) && !m.over && !m.problem && (!f.groupBy || m.object_type_id === f.typeId));
   const name = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 60);
   const open = filled.some((r) => asksOf(r.subject).some((i) => (r.inputs?.[i.name]?.value ? isOpen(r.inputs[i.name]) : !i.blank)));
   const ready = !open && name.length >= 2 && f.title.length >= 3 && f.typeId && (isRule ? filled.length > 0 : !wrong && (!numeric || !f.width.trim() || !!width) && placed && (f.aggregate === "count" || f.property));

@@ -81,6 +81,9 @@ def between(names: Collection[str], every: str, starts: int = 1) -> list[str]:
     return sorted(names) if last - first >= MAX_FILLED else [_name(i, every, starts) for i in range(first, last + 1)]
 
 
+NARROWEST = 1e-30  # below it the two ends of a step can have more digits than are worked out, and then look the same
+
+
 def _starts(at: Sequence[int | float]) -> list[Decimal]:
     return [Decimal(str(x)) for x in at]
 

@@ -11,6 +11,7 @@ import { GraphPage } from "../pages/Graph";
 import { useSession } from "../state";
 import { Value, type Format } from "../values";
 import { Mark } from "./Mark";
+import { PasswordButton } from "./password";
 import { Reasons } from "./reasons";
 import { PageHead, useTheme } from "./Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
@@ -42,6 +43,7 @@ export function LimitedArea({ ws }: { ws: string }) {
         <span className="small muted truncate hide-sm">{user.email}</span>
         <Reasons key={ws} ws={ws} />
         <button className="btn icon ghost" onClick={toggle} aria-label="Toggle theme">{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button>
+        <PasswordButton className="btn sm" />
         <button className="btn sm" onClick={logout}>Sign out</button>
       </header>
       <main className="content" id="main" style={{ maxWidth: on("explore") || on("graph") || on("admin") || on("dashboards") ? 1400 : 1080, margin: "0 auto" }}>

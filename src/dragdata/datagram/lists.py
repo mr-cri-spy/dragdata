@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable, Iterator
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -87,7 +88,11 @@ def read(v: Any, kind: str, chosen: bool = False) -> list | None:
     are values already: "None" is then a word, not how a file says that there is nothing, and a number keeps all its digits."""
     one, held = element(kind) or "text", fields(kind)
     if isinstance(v, str):
-        v = [v] if one == "file" or one == places.KIND and places.point(v) else _split(v, held or one == places.KIND)
+        whole = one == "file" or one == places.KIND and places.point(v)
+        if not whole and (given := _decoded(v, held or one == places.KIND)) is not None:
+            v, chosen = given, True  # who writes JSON has a way to say that there is nothing
+        else:
+            v = [v] if whole else _split(v, held or one == places.KIND)
     found: dict[str, Any] = {}
     for x in each(v):
         x = _group(x, held, chosen) if held else _one(x, one, chosen)
@@ -113,7 +118,7 @@ def _group(x: Any, held: dict[str, str], chosen: bool) -> Any:
     given = x
     if isinstance(given, str) and given.lstrip().startswith("{"):
         try:
-            given = json.loads(given)
+            given, chosen = json.loads(given), True
         except (ValueError, RecursionError):
             pass
     if not isinstance(given, dict):
@@ -130,9 +135,30 @@ def _group(x: Any, held: dict[str, str], chosen: bool) -> Any:
 def misfit(v: Any, kind: str | None) -> str | None:
     """What is wrong with a value that a person or an action gives for groups. A file's is kept as it is and noted there."""
     held = fields(kind)
-    if held and v is not None and any(not isinstance(x, dict) for x in each(v)):
+    if not held or v is None:
+        return None
+    if any(not isinstance(x, dict) for x in each(v)):
         return f"holds groups with {', '.join(held)}, and what is given has something else"
-    return None
+    wrong = next(((n, k, x[n]) for x in each(v) for n, k in held.items() if n in x and not _fits(x[n], k)), None)
+    return wrong and f"has a group in which {wrong[0]} is {str(wrong[2])[:60]!r}, and that is not of the kind {wrong[1]}"
+
+
+def _fits(v: Any, kind: str) -> bool:
+    """Whether a value that was read for a field is of its kind. One that could not be read is still the text that was given."""
+    if kind == "boolean":
+        return isinstance(v, bool)
+    if kind == "integer":
+        return isinstance(v, int) and not isinstance(v, bool)
+    if kind == "decimal":
+        return isinstance(v, (int, float)) and not isinstance(v, bool) or isinstance(v, str) and re.fullmatch(r"-?\d+(\.\d+)?", v) is not None
+    if kind == "email":
+        return isinstance(v, str) and re.fullmatch(r"[^@\s]+@[^@\s]+", v) is not None
+    if kind in ("date", "datetime"):
+        try:
+            datetime.fromisoformat(str(v))
+        except ValueError:
+            return False
+    return True
 
 
 def meets(v: Any, tests: Iterable[tuple[str, Callable[[Any], bool]]]) -> bool:
@@ -148,20 +174,22 @@ def _exact(given: Any, kept: float) -> Any:
     return kept if n is None or Decimal(repr(kept)) == n else plain(n)
 
 
+def _decoded(s: str, groups: Any = None) -> list | None:
+    """The values of a text that is a JSON list, as a system that knows lists writes them, or one JSON object where groups are read."""
+    if s.lstrip().startswith("[") or groups and s.lstrip().startswith("{"):
+        try:
+            found = json.loads(s)
+            return found if isinstance(found, list) else [found]
+        except (ValueError, RecursionError):
+            pass
+    return None
+
+
 def _split(s: str, groups: Any = None) -> list:
     """With ``groups``, a comma or | is between the fields of one, and only a new line or ; between two of them. So it is with
     places, where a comma is between two numbers."""
-    if groups and s.lstrip().startswith("{"):
-        try:
-            return [json.loads(s)]
-        except (ValueError, RecursionError):
-            pass
-    if s.lstrip().startswith("["):  # as a system that knows lists writes them
-        try:
-            if isinstance(found := json.loads(s), list):
-                return found
-        except (ValueError, RecursionError):
-            pass
+    if (found := _decoded(s, groups)) is not None:
+        return found
     return s.split(next((b for b in (_BETWEEN[:2] if groups else _BETWEEN) if b in s), "\n"))
 
 

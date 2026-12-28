@@ -1,10 +1,12 @@
 """Metrics whose result is a date, splits per hour and in steps of one width, and splits by a value of a linked record."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
+from dragdata.datagram import formulas as F
 from dragdata.datagram import linked as L
 from dragdata.datagram import measures as M
 from dragdata.datagram import splits
@@ -167,3 +169,27 @@ def test_steps_of_long_numbers_keep_every_digit():
     long = 10**34 + 1
     names = [splits.step(Decimal(n), 1) for n in (long, long + 2)]
     assert names[0] == f"{long:,} to under {long + 1:,}" and len(splits.steps(names, 1)) == 3
+
+
+def test_a_step_that_is_too_narrow_to_be_told_apart_is_refused(b):
+    assert "too narrow" in str(_put(b, 422, aggregate="count", property=None, group_by="amount", group_width=1e-100))
+    assert splits.step(Decimal(10**29), splits.NARROWEST).count(" to under ") == 1
+    a, z = splits.step(Decimal(10**29), splits.NARROWEST).split(" to under ")
+    assert a != z
+
+
+def test_a_middle_in_the_last_second_of_all():
+    d = M.MeasureDefinition(kind="metric", name="ab", title="All of them", object_type_id="x", aggregate="avg", property="p")
+    last = Decimal((datetime.max - datetime.min) // timedelta(microseconds=1))
+    assert M._as_date(d, [last, last], "datetime") == "9999-12-31T23:59:59" and M._as_date(d, [last - 10**7], "datetime") == "9999-12-31T23:59:50"
+
+
+def test_only_single_values_are_told_apart(b):
+    code = 'def pair(x: number) -> list[number]:\n    """The number, twice."""\n    return [x, x]\n'
+    b.call("PUT", "functions", {"code": code, "examples": [{"given": [1], "gives": [1, 1]}], "replaces": 0})
+    for how in ("different", "values_of"):
+        assert "one value of each record" in str(_formula(b, b.cust, "found", f"{how}(Invoice, pair(amount))", 422))
+
+
+def test_a_long_number_in_a_text_keeps_its_digits():
+    assert F.say(Decimal("1234567890123456789012345678901234.50")) == "1234567890123456789012345678901234.5" and F.say(Decimal("100")) == "100"

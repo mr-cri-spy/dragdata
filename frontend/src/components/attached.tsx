@@ -17,7 +17,9 @@ export function fileOf(v: unknown): { name: string; id: string } | null {
 
 /** Whether a property of this kind holds files, one or several. */
 export const holdsFiles = (kind?: string | null) => kind === "file" || kind === "list of file";
-export const filesOf = (v: unknown) => (Array.isArray(v) ? v : [v]).map(fileOf).filter((f) => f !== null);
+/** What such a property holds: files, and names that a file wrote before the property held any. */
+export const entriesOf = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]).filter((x) => x !== null && x !== undefined && x !== "");
+export const filesOf = (v: unknown) => entriesOf(v).map(fileOf).filter((f) => f !== null);
 
 const open = (ws: string, oid: string, id: string) => get<{ url: string }>(`/workspaces/${ws}/objects/${oid}/attachments/${id}`).then((r) => { window.location.assign(r.url); return true; });
 
@@ -26,13 +28,13 @@ export function AttachedFile({ ws, oid, name, id }: { ws: string; oid: string; n
   return <button className="btn sm" disabled={busy} title="Download" onClick={() => run(() => open(ws, oid, id))}><Download size={13} /> <span className="file-name">{name}</span></button>;
 }
 
-const PICTURE = /\.(jpe?g|png|gif|webp)$/i;
-/** The file of a record. A picture is shown as well, if the server says that it is one, up to 5 MB. */
+const NO_PICTURE = /\.(pdf|docx?|xlsx?|pptx?|csv|tsv|txt|md|xml|json|html?|zip|eml|msg)$/i;  // not worth asking for
+/** The file of a record. A picture is shown as well, if the server says that it is one, up to 5 MB. Its name need not say so. */
 export function AttachedHere(p: { ws: string; oid: string; name: string; id: string }) {
   const [gone, setGone] = useState(false);
   useEffect(() => setGone(false), [p.id]);
   return <span className="stack tight">
-    {PICTURE.test(p.name) && !gone && <img className="attached-picture" src={`${API}/workspaces/${p.ws}/objects/${p.oid}/attachments/${p.id}/picture`} alt={p.name} loading="lazy" onError={() => setGone(true)} />}
+    {!NO_PICTURE.test(p.name) && !gone && <img className="attached-picture" src={`${API}/workspaces/${p.ws}/objects/${p.oid}/attachments/${p.id}/picture`} alt={p.name} loading="lazy" onError={() => setGone(true)} />}
     <span><AttachedFile {...p} /></span></span>;
 }
 
@@ -67,7 +69,7 @@ export function EditFile({ ws, oid, property, value, several, onDone, onClose }:
   const done = (r: unknown) => { if (r) { onDone(); onClose(); } };
   // One after the other, as each is added to those before it. When one is refused, the ones before it are there, so the page shows them.
   const attach = async () => { for (const f of files) try { await postFile(`${at}/attachments${qs({ property, filename: f.name, note })}`, f); } catch (e) { onDone(); setFiles((all) => all.slice(all.indexOf(f))); throw e; } return true; };
-  const off = (i: number) => run(() => post(`${at}/properties`, { property, value: several && values.length > 1 ? values.filter((_, n) => n !== i) : null, note }), "Taken off the record").then(done);
+  const off = (i: number) => run(() => post(`${at}/properties`, several ? { property, without: String(values[i]), note } : { property, value: null, note }), "Taken off the record").then(done);
   return (
     <Modal title={`The ${several ? "files" : "file"} in ${property}`} onClose={onClose} footer={<>
       {has && !several && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => off(0)}>Take off</button>}

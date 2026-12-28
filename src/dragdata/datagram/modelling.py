@@ -9,6 +9,7 @@ What is no longer wanted can be deleted while nothing holds a value for it and n
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Annotated, Any, Literal, get_args
 
@@ -38,6 +39,7 @@ from .shared_properties import types_with
 from .visibility import View
 
 ORIGIN = "by hand"
+GROUPS = re.compile(GROUPED)
 COLUMN = "column:"  # how a link says which column of a file fills it in
 NO_NAME = {FILE: "a file", MANY: "files", AREA: "an area"}  # what neither identifies a record nor names it
 MAX_PROPERTIES = 200  # that a person can add to one type
@@ -147,7 +149,7 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
     if t["status"] == "rejected":
         raise ActionError(f"{t['name']} was rejected. Approve it first", 409)
     old = next((p for p in t["properties"] if p["name"] == d.name), None)
-    if d.type not in get_args(Kind) and not fields(d.type) and d.type != (old or {}).get("type"):
+    if d.type not in get_args(Kind) and (problem(d.type) or not GROUPS.fullmatch(d.type)) and d.type != (old or {}).get("type"):
         raise ActionError(f"{d.type} is no kind that can be chosen. You can use {', '.join(get_args(Kind))}, or groups such as list of (name: text, since: date)")
     if (d.type in NO_NAME or fields(d.type)) and d.name == "name":
         raise ActionError(f"“name” is what a record is called, and a record is not called by {NO_NAME.get(d.type, 'groups of fields')}")
@@ -166,7 +168,8 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
             raise ActionError(f"A {t['name']} is called by its {d.name}, and a record is not called by {NO_NAME.get(d.type, 'groups of fields')}")
         if fields(d.type) and old.get("group"):
             raise ActionError(f"{d.name} is in the group {old['group']['name']}, so it cannot hold groups of fields itself")
-        more = (had := fields(old.get("type"))) and had.items() <= fields(d.type).items()  # what is there still fits
+        had = [*fields(old.get("type")).items()]  # new fields come after them, as a cell is read in their order
+        more = had and [*fields(d.type).items()][:len(had)] == had
         if d.type != old.get("type") and not more:
             _unfilled(conn, ws, t, d.name, "so its kind stays as it is")
             _unused(conn, ws, t, d.name, "so its kind stays as it is", user)

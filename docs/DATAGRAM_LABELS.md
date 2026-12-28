@@ -69,7 +69,7 @@ workspace, the one of [someone who sees only some records](DATAGRAM_ROW_LIMITS.m
 - A limit that an owner set for someone still holds. They see what both leave.
 
 Agents never hold a label, so they get the names and links of the other kinds, the search over records, single records and what is linked
-to them. Their other tools answer that a label is in the way. Webhooks tell nothing about closed records, an external AI service gets no summary while
+to them. Their other tools answer that a label is in the way. Webhooks tell nothing about closed records, also when a message was already waiting to be sent, an external AI service gets no summary while
 a kind is closed, and mails about notes are not sent to people who see only a part.
 
 With [keepers](#keeping-owners-out), an owner who does not hold the label gets the smaller workspace as well, and keeps Administration. To run the

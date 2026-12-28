@@ -71,12 +71,12 @@ contacts have a life of their own, say because other records are linked to them,
   `[{"person": "Asha", "role": "buyer"}]`, is read by the names. A group with more than there are fields for stays as it was
   written, and the file's page says how many there are and where the first one is.
 - **By hand.** The page of a record shows the groups as a table and changes them in one. An action takes the same text as a file.
-  What does not fit the fields is refused.
+  What does not fit the fields is refused, also a value of another kind, such as “soon” for a date.
 - **Conditions.** In Explore, metrics and rules, a condition is about one field or about any of them. Conditions on fields of the
   same property have to be true for one and the same group: "role is buyer" and "person is Ravi" finds the customers for whom Ravi
   buys, not those with Ravi in accounts and somebody else as the buyer. "Is not" and "is empty" are then also about one group: there is
   one with another role, or without a phone number.
-- **Later.** Fields can be added while records hold values. One can only be taken away, or read as another kind, while there are none.
+- **Later.** Fields can be added after the others while records hold values. One can only be taken away, or read as another kind, while there are none.
 
 A formula, SQL, a CSV file and a function read the groups as JSON text, which is read back as the same groups. In the checks of an action, a
 condition is about any of the fields. Nothing can be split by such a property or added up in it, and it has no chart. Hiding it or

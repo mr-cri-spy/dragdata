@@ -3,8 +3,16 @@ import { post } from "../api";
 import { useSession } from "../state";
 import { Field, Modal, useAction } from "./ui";
 
+/** The button for it. Someone who signs in through their organisation has no password here. */
+export function PasswordButton({ className }: { className?: string }) {
+  const { user } = useSession();
+  const [open, setOpen] = useState(false);
+  if (user.has_password === false) return null;
+  return <><button className={className} onClick={() => setOpen(true)}>Password</button>{open && <ChangePassword onClose={() => setOpen(false)} />}</>;
+}
+
 /** Someone's own password. The server asks for the old one, and signs every other browser out. */
-export function ChangePassword({ onClose }: { onClose: () => void }) {
+function ChangePassword({ onClose }: { onClose: () => void }) {
   const { user } = useSession();
   const [f, setF] = useState({ current: "", new: "", again: "" });
   const { run, busy } = useAction();

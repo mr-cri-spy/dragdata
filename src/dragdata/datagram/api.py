@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from . import EXTRACTION_VERSION
@@ -191,8 +191,15 @@ class UploadInit(BaseModel):
 class PropertyEdit(BaseModel):
     property: str = Field(min_length=1, max_length=120)
     # or the values of a list, or its groups, such as the contacts of a customer
-    value: str | float | int | bool | None | Annotated[list[dict[str, str | float | int | bool | None]], Field(max_length=500)] | Annotated[list[str], Field(max_length=500)]
+    value: str | float | int | bool | None | Annotated[list[dict[str, str | float | int | bool | None]], Field(max_length=500)] | Annotated[list[str], Field(max_length=500)] = None
+    without: str | None = Field(default=None, min_length=1, max_length=1000)  # instead of a value: one that is taken out of those that are there
     note: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _one_of_them(self) -> PropertyEdit:
+        if ("value" in self.model_fields_set) == (self.without is not None):
+            raise ValueError("Give a value, or say which one to take out")
+        return self
 
 
 class PropertiesEdit(BaseModel):
@@ -1572,7 +1579,7 @@ def build_router(rt: Runtime) -> APIRouter:
                     T.objects.c.id == oid, T.objects.c.workspace_id == ws)).scalar(), body.property):
                 raise HTTPException(403, HIDDEN)
             try:
-                effect = AX.set_property(conn, ws, oid, body.property, body.value, user["email"], body.note)
+                effect = AX.set_property(conn, ws, oid, body.property, body.value, user["email"], body.note, without=body.without)
             except AX.ActionError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
             run_id = AX.record_edit(conn, ws, oid, effect, user, body.note)

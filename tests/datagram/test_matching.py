@@ -198,11 +198,16 @@ def test_a_look_that_never_finished_is_done_again_and_a_change_meanwhile_wins(w,
     def slow(conn, tid):
         monkeypatch.setattr(pipeline, "comparable_rows", real)
         rows = real(conn, tid)
-        w.dg.other = matching.Matching(identify=["phone"])
+        w.call("PUT", w.at, {"identify": ["phone"]})
         return rows
     monkeypatch.setattr(pipeline, "comparable_rows", slow)
-    w.call("PUT", w.at, {"identify": ["phone"]})
-    assert _look(w)["identify"] == ["phone"]
+    older = {"ask": "sure", "ignore": ["phone", "address"]}
+    w.call("PUT", w.at, older)
+    told = _look(w)
+    assert (told["identify"], told["ask"], told["ignore"]) == (["phone"], "likely", [])
+    kept, still = told["looked"]["suggested"], set(_open(w))
+    w.call("PUT", w.at, older)
+    assert _look(w)["looked"]["suggested"] < kept and set(_open(w)) < still, "what the older look found was not kept"
 
 
 def test_a_large_type_is_compared_after_the_file_and_not_for_every_file(w, monkeypatch):
@@ -239,3 +244,56 @@ def test_a_hindi_ledger_meets_an_english_one(dg):
     dg.upload(s.ws, [("parties.csv", "party_id,label,town\n1,कोहिनूर प्लास्टिक्स,पुणे\n2,Kohinoor Plastics Pvt Ltd,Pune\n3,Royal Motors,Delhi\n".encode())])
     found = [t["payload"]["reasons"] for t in s.get("reviews")["items"] if t["kind"] == "duplicate" and "कोहिनूर" in t["title"]]
     assert found == [["Same name in another script", "Same town"]]
+
+
+def test_only_what_would_be_asked_counts_as_spared():
+    decided = [(3.3, ["name:same"], True) if i % 4 == 3 else (0.0, ["name:same"], False) for i in range(12)]
+    told = matching.lesson(decided, 0.9)
+    assert told["spared"] == 0 and not told["helps"]
+
+
+def test_decisions_about_another_type_leave_no_less_to_learn_from(w, monkeypatch):
+    _decide(w, sorted(_open(w).values(), key=lambda t: t["title"])[:12], _same_place)
+    w.dg.upload(w.ws, [("people.csv", b"person_id,person_name,phone\n1,Asha Verma,9123456780\n2,Asha Verma,9123456780\n3,Ravi Rao,9123456781\n4,Ravi Rao,9123456781\n")])
+    others = [t for t in w.get("reviews")["items"] if t["kind"] == "duplicate" and t["id"] not in _open(w)]
+    assert others
+    _decide(w, others, lambda t: False)
+    monkeypatch.setattr(matching, "LAST", 12)
+    lesson = w.get(w.at)["lesson"]
+    assert lesson["same"] + lesson["different"] == 12
+
+
+def _while_looking(w, monkeypatch, do):
+    real = pipeline.comparable_rows
+
+    def slow(conn, tid):
+        monkeypatch.setattr(pipeline, "comparable_rows", real)
+        rows = real(conn, tid)
+        do()
+        return rows
+    monkeypatch.setattr(pipeline, "comparable_rows", slow)
+
+
+def test_a_rename_during_a_look_is_followed_too(w, monkeypatch):
+    _decide(w, sorted(_open(w).values(), key=lambda t: t["title"])[:12], _same_place)
+    _while_looking(w, monkeypatch, lambda: w.call("POST", f"ontology/types/{w.outlet}/rename-property", {"property": "address", "to": "street"}))
+    w.call("PUT", w.at, {"learn": True})
+    _look(w)
+    with w.dg.rt.engine.connect() as conn:
+        learned = matching.tuning(conn, w.ws, w.outlet).learned
+    assert "different:street" in learned and not any("address" in x for x in learned)
+
+
+def test_a_question_about_a_record_that_changed_during_a_look_stays(w, monkeypatch):
+    task = next(iter(_open(w).values()))
+    a = task["payload"]["object_ids"][0]
+    w.call("PUT", w.at, {})
+    _look(w)
+
+    def fix():
+        with w.dg.rt.engine.begin() as conn:
+            conn.execute(T.objects.update().where(T.objects.c.id == a).values(updated_at=T.now()))
+    _while_looking(w, monkeypatch, fix)
+    w.call("PUT", w.at, {"ignore": ["phone", "address"], "ask": "sure"})
+    _look(w)
+    assert task["id"] in _open(w) and len(_open(w)) < 16

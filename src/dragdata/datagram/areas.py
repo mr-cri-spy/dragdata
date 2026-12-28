@@ -118,8 +118,8 @@ def _line(ring: Any, closed: bool, most: int) -> tuple[Point, ...] | None:
             out.append(p)
     if closed and out and out[0] != out[-1]:
         out.append(out[0])
-    if len(out) < (4 if closed else 2) or closed and not any(_across(out[0], out[1], p) for p in out[2:]):
-        return None  # too few corners, or all on one line
+    if len(out) > most or len(out) < (4 if closed else 2) or closed and not any(_across(out[0], out[1], p) for p in out[2:]):
+        return None  # too few corners or too many, or all on one line
     return tuple(out)
 
 

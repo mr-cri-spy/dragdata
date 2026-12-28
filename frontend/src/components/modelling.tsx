@@ -69,7 +69,7 @@ export function PropertyForm({ type, property, onClose, onSaved }: { type: Objec
   const at = `/workspaces/${ws}/ontology/types/${type.id}/properties`;
   // A kind that only files give, such as a web address, can stay but not be chosen.
   const other = !KINDS.some(([k]) => k === inMenu(f.type)), lacking = lacks(f.type);
-  const had = property ? fieldsOf(property.type) : [];  // records can hold values for these, so more can be added and none taken away
+  const had = property ? fieldsOf(property.type) : [];
   const deletable = property?.declared && ![type.key_property, type.title_property].includes(property.name);
   return (
     <Modal title={property ? property.name : `New property of ${type.name}`} onClose={onClose} footer={<>
@@ -80,10 +80,10 @@ export function PropertyForm({ type, property, onClose, onSaved }: { type: Objec
       {!property && <Field label="Name"><input className="input" maxLength={80} placeholder="Warranty until" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>}
       {!property && f.name && name !== f.name && <p className="xs muted">It will be called {name || "…"}</p>}
       <Field label="Kind of value"><select className="input" value={inMenu(f.type)} onChange={(e) => setF({ ...f, type: e.target.value === GROUPS && property && isGroups(property.type) ? property.type : e.target.value })}>{other && <option value={f.type}>{f.type}</option>}{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
-      {isGroups(f.type) && <div className="field"><span>Fields of each group</span><FieldsEditor kind={f.type} fixed={had.length} onChange={(type) => setF({ ...f, type })} /></div>}
+      {isGroups(f.type) && <div className="field"><span>Fields of each group</span><FieldsEditor kind={f.type} onChange={(type) => setF({ ...f, type })} /></div>}
       {isGroups(f.type) && lacking && <p className="small" style={{ color: "var(--warn)" }}>{lacking}</p>}
       <Field label="What it means (optional)"><input className="input" maxLength={1000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
-      <p className="xs muted">{property ? other ? "Files decided this kind." : `The kind can change only while no record has a value.${had.length ? " Fields can always be added." : ""}` : "A later file with a column of this name fills it in, and so can an action."}</p>
+      <p className="xs muted">{property ? other ? "Files decided this kind." : `The kind can change only while no record has a value.${had.length ? " Fields can always be added after the ones there are." : ""}` : "A later file with a column of this name fills it in, and so can an action."}</p>
     </Modal>
   );
 }

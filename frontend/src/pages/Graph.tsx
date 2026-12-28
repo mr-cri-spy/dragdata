@@ -162,10 +162,10 @@ export function GraphPage() {
     const c = cy.current;
     if (!c) return;
     try {
-      const r = await get<{ center: NodeView; nodes: NodeView[]; edges: EdgeView[] }>(`/workspaces/${ws}/graph/neighbors/${id}?depth=1`);
+      const r = await get<{ nodes: NodeView[]; edges: EdgeView[] }>(`/workspaces/${ws}/graph/neighbors/${id}?depth=1`);
       const before = c.elements().length;
       const existing = new Set(c.elements().map((e) => e.id()));
-      const allNodes = [...r.nodes, r.center].filter(Boolean);
+      const allNodes = r.nodes;
       const add = toElements(allNodes, r.edges).filter((e) => !existing.has(String(e.data.id)));
       // Edges may reference nodes already on the canvas.
       const nodeIds = new Set([...existing, ...allNodes.map((n) => n.id)]);

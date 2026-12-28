@@ -113,3 +113,15 @@ def test_places_on_a_map_and_in_a_condition(w):
     assert c["kind"] == "place" and {b["label"]: b["count"] for b in c["bars"]} == {MUMBAI: 1, PUNE: 2}
     for value, n in ((f"5 km of {MUMBAI}", 1), (f"5 km of {PUNE}", 2)):
         assert w.call("POST", "explore", {"steps": [{"object_type_id": w.t, "conditions": [{"property": "sites", "op": "near", "value": value}]}]})["total"] == n
+
+
+def test_taking_one_off_leaves_what_somebody_else_attached(w):
+    a, _ = w.add("a.pdf"), w.add("b.pdf")
+    first = w.now()["photos"][0]
+    w.add("c.pdf")  # after the page was loaded
+    at = f"objects/{w.d['D1']}/properties"
+    w.call("POST", at, {"property": "photos", "without": first})
+    assert _names(w) == ["b.pdf", "c.pdf"] and a["id"] in first
+    assert "Load the page again" in w.call("POST", at, {"property": "photos", "without": first}, 409)["detail"]
+    w.call("POST", at, {"property": "photos", "without": first, "value": None}, 422)
+    w.call("POST", at, {"property": "photos"}, 422)

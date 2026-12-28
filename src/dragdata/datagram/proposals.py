@@ -335,7 +335,8 @@ def _mapping_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
 
 
 def _dashboard_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
-    r = _row(conn, ws, T.dashboards, at) if at else None
+    d = T.dashboards  # locked, so that nobody saves it between this look and the change that relies on it
+    r = conn.execute(sa.select(d).where(d.c.id == at, d.c.workspace_id == ws).with_for_update()).mappings().first() if at else None
     return {"name": r["name"], **r["definition"]} if r else None
 
 

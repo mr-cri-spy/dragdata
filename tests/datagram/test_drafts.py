@@ -251,3 +251,14 @@ def test_an_action_on_a_property_that_only_the_draft_has(w):  # noqa: F811
     assert _show(w, d, w.c)["changes"][0]["title"] == "Retire action Settle it"
     w.call("POST", f"drafts/{d}/finish")
     assert w.get("action-types")["items"] == []
+
+
+def test_a_drafted_action_keeps_its_number_when_somebody_adds_the_same_property(w):  # noqa: F811
+    def action(name):
+        return {"name": name, "title": f"Say {name}", "object_type_id": w.inv, "edits": [{"op": "set_property", "property": "score", "parameter": "points"}],
+                "parameters": [{"name": "points", "type": "number"}]}
+    d = _start(w, client=w.c)
+    made = _in(w, d, "PUT", "action-types", action("later"), client=w.c)["id"]
+    w.call("PUT", "action-types", action("sooner"))
+    assert made in {a["id"] for a in _in(w, d, "GET", "action-types", client=w.c)["items"]}
+    _in(w, d, "DELETE", f"action-types/{made}", client=w.c)

@@ -312,10 +312,9 @@ class DataGramMCP:
 
     def neighbors(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            self._require(conn, a["object_id"])
-            rows = Rows.load(conn, self.ws, None, "viewer")
-            if not rows.among(conn, self.ws, {a["object_id"]}):
-                raise ToolError("Object not found in this workspace")
+            rows, o = Rows.load(conn, self.ws, None, "viewer"), T.objects.c
+            if conn.execute(sa.select(o.id).where(o.workspace_id == self.ws, o.id == a["object_id"], rows.where())).first() is None:
+                raise ToolError("Object not found in this workspace")  # the same for one that is there and closed
             return G.neighbors(conn, self.ws, a["object_id"], int(a.get("depth") or 1), limit=100, rows=rows)
 
     def path(self, a: dict) -> dict:

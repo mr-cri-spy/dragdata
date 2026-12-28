@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { put } from "../api";
 import { num, when } from "../format";
-import { Async, Badge, Field, Modal, useAction, useApi } from "./ui";
+import { Async, Badge, ErrorBox, Field, Modal, useAction, useApi } from "./ui";
 
 interface Settings { ask: "unsure" | "likely" | "sure"; ignore: string[]; identify: string[]; learn: boolean }
 interface Matching extends Settings {
@@ -78,7 +78,9 @@ export function MatchingForm({ type, onClose }: { type: { id: string; name: stri
   }, [looking, reload]);
   return (
     <Modal title={`Finding duplicates of ${type.name}`} onClose={onClose} footer={<button className="btn" onClick={onClose}>Close</button>}>
-      <Async state={state}>{(m) => <Form m={m} at={at} onSaved={state.reload} />}</Async>
+      {/* A look at how far it is can fail, and what was typed since must not go with it. */}
+      {state.data && state.error && <ErrorBox error={state.error} onRetry={state.reload} />}
+      {state.data ? <Form m={state.data} at={at} onSaved={state.reload} /> : <Async state={state}>{() => null}</Async>}
     </Modal>
   );
 }

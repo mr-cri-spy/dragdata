@@ -145,3 +145,32 @@ def test_the_order_of_the_groups_is_no_conflict_and_a_label_covers_what_is_in_th
     p = next(p for t in w.get("ontology")["object_types"] if t["name"] == "Client" for p in t["properties"] if p["name"] == "askers")
     assert "holds:email" in p["semantic"]
     assert "phone" in content.of({"name": "contacts", "type": KIND}) and "phone" not in content.of({"name": "contacts", "type": "list of text"})
+
+
+def test_a_person_cannot_write_a_field_of_another_kind(w):
+    oid = _of(w, "c3")["id"]
+    for wrong in ({"share": "nonsense"}, {"since": "tomorrowish"}, {"person": "Zoya", "share": True}):
+        assert "has a group in which" in str(w.call("POST", f"objects/{oid}/properties", {"property": "contacts", "value": [wrong], "note": ""}, 422))
+    assert "contacts" not in _of(w, "c3")["properties"] or _of(w, "c3")["properties"]["contacts"] is None
+
+
+@pytest.mark.parametrize("kind, good, bad", [("integer", ["7", -3], ["1.5", "x"]), ("boolean", ["yes", False], ["maybe"]), ("email", ["a@example.com"], ["a at b"]),
+                                             ("decimal", ["12345678901234567890.12", 1.5], ["1 kg"]), ("datetime", ["2026-01-05T10:00:00"], ["noon"])])
+def test_which_values_fit_a_field(kind, good, bad):
+    of = f"list of (v: {kind})"
+    assert all(lists.misfit(lists.read([{"v": v}], of, True), of) is None for v in good)
+    assert all(lists.misfit(lists.read([{"v": v}], of, True), of) for v in bad)
+
+
+def test_words_in_json_are_what_they_say():
+    kind = "list of (n: text)"
+    assert lists.read('[{"n": "None"}, {"n": null}]', kind) == lists.read('{"n": "None"}', kind) == [{"n": "None"}]
+    assert lists.read('["None", "N/A"]', "list of text") == ["None", "N/A"] and lists.read("None; a", "list of text") == ["a"]
+
+
+def test_a_new_field_comes_after_those_that_are_there(w):
+    def save(kind, status=200):
+        return w.call("PUT", f"ontology/types/{w.a}/properties", {"name": "contacts", "type": kind}, status)
+    save(KIND.replace("(", "(email: email, "), 409)
+    save(KIND.replace("person: text, phone: text", "phone: text, person: text"), 409)
+    assert "no kind that can be chosen" in str(w.call("PUT", f"ontology/types/{w.a}/properties", {"name": "more", "type": "(n: text)"}, 422))

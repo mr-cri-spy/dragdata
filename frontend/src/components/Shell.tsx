@@ -9,7 +9,7 @@ import { useEvents, useOnEvents, useSession, LAST_WS_KEY } from "../state";
 import { DraftBanner } from "./drafts";
 import { Bell } from "./notices";
 import { Mark } from "./Mark";
-import { ChangePassword } from "./password";
+import { PasswordButton } from "./password";
 import { Pip } from "./Pip";
 import { Reasons } from "./reasons";
 
@@ -40,7 +40,6 @@ export function Shell({ children }: { children: ReactNode }) {
   const { ws = "" } = useParams();
   const { user, workspaces, logout } = useSession();
   const [open, setOpen] = useState(false);
-  const [changing, setChanging] = useState(false);
   const [theme, toggleTheme] = useTheme();
   const [q, setQ] = useState("");
   const [counts, setCounts] = useState<{ pending_reviews: number; active_jobs: number; failed_jobs: number } | null>(null);
@@ -72,7 +71,6 @@ export function Shell({ children }: { children: ReactNode }) {
 
   return (
     <div className={`shell ${open ? "nav-open" : ""}`}>
-      {changing && <ChangePassword onClose={() => setChanging(false)} />}
       {open && <div className="scrim" onClick={() => setOpen(false)} aria-hidden />}
       <nav className="rail" aria-label="Main">
         <div className="brand">
@@ -131,7 +129,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </span>
           <span className="row" style={{ gap: 14 }}>
             <button onClick={() => nav("/workspaces")}>All workspaces</button>
-            {user.has_password !== false && <button onClick={() => setChanging(true)}>Password</button>}
+            <PasswordButton />
             <button onClick={logout}>Sign out</button>
           </span>
         </div>

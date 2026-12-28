@@ -11,6 +11,7 @@ from dragdata.datagram import ai, webhooks
 from dragdata.datagram import db as T
 from dragdata.datagram.mcp_server import PART_TOOLS, TOOLS, DataGramMCP
 
+from .test_combine import CUS, Work
 from .test_visibility import Seeded
 
 ANY = {t["name"]: {} for t in TOOLS}
@@ -176,3 +177,68 @@ def test_a_kind_that_was_made_by_hand_can_still_be_deleted_with_its_label(s):
     s.label(types=[tid])
     s.call("DELETE", f"ontology/types/{tid}")
     assert s.get("labels")["items"][0]["types"] == []
+
+
+def test_a_metric_that_was_given_is_not_named_once_a_label_closes_what_it_is_about(s):
+    uid = s.person("viewer@example.com")
+    s.call("PUT", "measures", {"kind": "metric", "name": "clients", "title": "Clients we have", "object_type_id": s.type_id, "aggregate": "count"})
+    s.call("PUT", "measures", {"kind": "metric", "name": "orders", "title": "Orders placed", "object_type_id": s.order, "aggregate": "count"})
+    every = {"sees": [{"object_type_id": t, "property": None, "values": []} for t in (s.type_id, s.order)]}
+    s.call("PUT", f"members/{uid}/limit", {**every, "measures": ["clients", "orders"]})
+    assert {m["name"] for m in s.get("measures", s.viewer)["items"]} == {"clients", "orders"}
+    s.label()
+    assert {m["name"] for m in s.get("measures", s.viewer)["items"]} == {"orders"}
+
+
+def test_a_metric_about_an_interface_counts_the_kinds_that_are_left(s):
+    party = s.call("PUT", "ontology/interfaces", {"name": "Thing", "properties": [{"name": "label", "type": "decimal"}], "implementations": [
+        {"object_type_id": s.type_id, "properties": {"label": "creditLimit"}}, {"object_type_id": s.order, "properties": {"label": "amount"}}]})["id"]
+    s.call("PUT", "measures", {"kind": "metric", "name": "things", "title": "Things", "object_type_id": party, "aggregate": "count"})
+    s.label()
+    n = s.get("objects?size=200", s.viewer)["total"]
+    assert [(m["name"], m["result"]["value"]) for m in s.get("measures", s.viewer)["items"]] == [("things", n)]
+
+
+def test_what_waits_to_be_sent_is_held_back_by_a_label_that_came_later(s):
+    sent = []
+
+    def send(answer=200):
+        with s.dg.rt.engine.begin() as conn:
+            conn.execute(T.webhook_deliveries.update().where(T.webhook_deliveries.c.status == "pending").values(next_attempt_at=T.now()))
+        mid = webhooks.deliver_one(s.dg.rt.engine, s.dg.settings, lambda url, body, headers: sent.append(json.loads(body)) or answer)
+        with s.dg.rt.engine.connect() as conn:
+            return conn.execute(sa.select(T.webhook_deliveries.c.status, T.webhook_deliveries.c.last_error).where(T.webhook_deliveries.c.id == mid)).one()
+    s.dg.rt.worker.stop()
+    s.call("POST", "webhooks", {"name": "CRM", "url": "https://hooks.example.com/in", "events": ["action.applied"]})
+    s.call("PUT", f"ontology/types/{s.type_id}/visibility", {"property": "creditLimit", "visible_to": "viewer"})
+    run = s.call("POST", "action-types/raise_limit/runs", {"object_id": s.ids["C3"], "parameters": {"limit": 48299}})
+    if run.get("review_task_id"):
+        s.call("POST", f"reviews/{run['review_task_id']}/resolve", {"decision": "approve"})
+    assert send(500).status == "pending" and sent[-1]["data"]["changes"][0]["value"] == 48299
+    s.call("PUT", f"ontology/types/{s.type_id}/visibility", {"property": "creditLimit", "visible_to": "owner"})
+    assert send(500).status == "pending" and sent[-1]["data"]["changes"] == [{"op": "set_property", "property": "creditLimit", "hidden": True}]
+    s.label()
+    assert send() == ("failed", webhooks.WITHHELD) and len(sent) == 2
+
+
+def test_what_an_owner_chose_is_still_told_when_the_whole_kind_is_covered(s):
+    lid = s.label(types=[], properties=[{"object_type_id": s.type_id, "property": "phone"}])["id"]
+    s.label(lid=lid, properties=[{"object_type_id": s.type_id, "property": "phone"}])
+    item = s.get("labels")["items"][0]
+    assert [(c["property"], c["chosen"]) for c in item["covers"] if c["type"] == "Customer"] == [("phone", True)] and "Customer" in item["whole"]
+
+
+def test_a_combined_table_that_names_its_records_after_them_is_closed_at_once(dg):
+    dg.rt.worker.stop()
+    w = Work(dg)
+    w.make({"op": "group", "by": ["name"], "totals": [{"column": "times", "how": "count"}]}, table=CUS, name="Buyer names")
+    w.make({"op": "group", "by": ["due"], "totals": [{"column": "times", "how": "count"}]}, name="Due days")
+    types = {t["name"]: t["id"] for t in w.call("GET", "ontology")["object_types"]}
+    viewer = dg.new_user("viewer@example.com")
+    w.call("POST", "members", {"email": "viewer@example.com", "role": "viewer"})
+    assert "Asha Traders" in json.dumps(w.call("GET", "objects?size=200", client=viewer))
+    w.call("PUT", "labels", {"id": None, "name": "Clients", "types": [types["Customer"]], "people": []})
+    whole = set(w.call("GET", "labels")["items"][0]["whole"])
+    seen = w.call("GET", "objects?size=200", client=viewer)
+    assert "Asha Traders" not in json.dumps(seen) and "Customer" in whole and len(whole) == 2
+    assert {"Invoice", "Receipt"} <= {o["type"] for o in seen["items"]}, "what only links to them stays"

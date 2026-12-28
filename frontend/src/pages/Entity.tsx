@@ -15,7 +15,7 @@ import { useSession } from "../state";
 import { Value, rank, type Format } from "../values";
 import { GroupsInput, GroupsTable, asRows, isGroups, type Filled } from "../components/groups";
 import { SeriesLine, isSeries } from "../components/series";
-import { AttachedHere, EditFile, filesOf, holdsFiles } from "../components/attached";
+import { AttachedHere, EditFile, entriesOf, fileOf, filesOf, holdsFiles } from "../components/attached";
 import { EditTogether, groupsOf, type InGroup } from "../components/together";
 
 interface PropSource { value: unknown; file_id: string | null; filename: string | null; location: unknown; column: string | null; transform: string | null; record_id: string | null; combined: boolean; active: boolean; asserted_at: string }
@@ -39,7 +39,7 @@ function EditProperty({ ws, oid, props, kinds, now, initial, onDone, onClose }: 
   const [rows, setRows] = useState<Record<string, Filled[]>>({});  // by property, so that nothing typed for one is saved for another
   const [note, setNote] = useState("");
   const { run, busy } = useAction();
-  const kind = kinds.get(prop), grouped = isGroups(kind), groups = rows[prop] ?? asRows(now[prop]);
+  const kind = kinds.get(prop), grouped = isGroups(kind), groups = Object.prototype.hasOwnProperty.call(rows, prop) ? rows[prop] : asRows(now[prop]);
   return (
     <Modal wide={grouped} title="Edit a property" onClose={onClose} footer={
       <>
@@ -176,7 +176,7 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
                       </div>
                       <div className="stack tight">
                         <div className="row between wrap">
-                          <span className="prop-val">{holdsFiles(kinds.get(p)) && filesOf(o.properties?.[p]).length > 0 ? <span className="attached-all">{filesOf(o.properties[p]).map((f) => <AttachedHere key={f.id} ws={ws} oid={oid} {...f} />)}</span> : isGroups(kinds.get(p)) ? <GroupsTable value={o.properties?.[p]} kind={kinds.get(p)!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}
+                          <span className="prop-val">{holdsFiles(kinds.get(p)) && filesOf(o.properties?.[p]).length > 0 ? <span className="attached-all">{entriesOf(o.properties[p]).map((x, i) => { const f = fileOf(x); return f ? <AttachedHere key={f.id} ws={ws} oid={oid} {...f} /> : <span key={i}>{show(x)}</span>; })}</span> : isGroups(kinds.get(p)) ? <GroupsTable value={o.properties?.[p]} kind={kinds.get(p)!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}
                             {kinds.get(p) === "area" && shapeOf(String(o.properties?.[p] ?? "")) && <span className="area-here"><PlaceMap marks={[{ at: String(o.properties[p]), count: 1 }]} /></span>}</span>
                           <span className="row">
                             {srcs.length > 0 && (

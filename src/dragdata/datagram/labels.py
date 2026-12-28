@@ -111,9 +111,20 @@ def whole(conn: Connection, ws: str) -> dict[str, set[str]]:
     if not chosen:
         return {}
     types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.key_property, OT.title_property).where(OT.workspace_id == ws))}
+    def names(tid: str, prop: str) -> bool:
+        return tid in types and prop in (types[tid].key_property, types[tid].title_property, "name")
     d = T.derived_properties.c
-    named_by = [(tid, by) for tid, prop, by in conn.execute(sa.select(d.object_type_id, d.property, d.from_type_id).where(d.workspace_id == ws))
-                if tid in types and prop in (types[tid].key_property, types[tid].title_property, "name")]
+    named_by = {(tid, by) for tid, prop, by in conn.execute(sa.select(d.object_type_id, d.property, d.from_type_id).where(d.workspace_id == ws))
+                if names(tid, prop)}
+    # What identifies the records of a combined table is not among those properties. Its columns say what they were worked out from.
+    m, ds, made = T.mappings.c, T.datasets.c, T.made_files.c
+    for kind, tid, column, columns, conditions in conn.execute(sa.select(
+            m.kind, m.object_type_id, m.source_column, made.columns, made.conditions).select_from(
+            T.mappings.join(T.datasets, ds.id == m.dataset_id).join(T.made_files, made.file_id == ds.file_id)).where(
+            m.workspace_id == ws, m.kind.in_(("key", "link")), m.object_type_id.is_not(None))):
+        reads = columns.get(column, {}).get("reads", ())
+        # A linked record is made with the name in the cell, if there is none yet. Which rows there are says nothing of it.
+        named_by |= {(tid, by) for by, prop in ([*reads, *conditions] if kind == "key" else reads) if by != tid and (kind == "key" or names(by, prop))}
     for lid, ids in chosen.items():
         ids |= set(types) if ALL in ids else set()
         while more := {tid for tid, by in named_by if by in ids} - ids:
@@ -511,8 +522,10 @@ def listed(conn: Connection, ws: str, by: str = "") -> dict:
     for r in conn.execute(sa.select(T.labels).where(L.workspace_id == ws).order_by(L.name)):
         covers, names = [], []
         for t in types:
-            for p in t.properties if t.id not in whole_types.get(r.id, ()) else ():  # said as one
+            for p in t.properties:
                 at = (t.id, p["name"])
+                if t.id in whole_types.get(r.id, ()) and at not in chosen[r.id]:  # said as one, but what an owner chose is still their choice
+                    continue
                 if at in pairs[r.id]:
                     covers.append({"object_type_id": t.id, "type": t.name, "property": p["name"], "chosen": at in chosen[r.id]})
                 elif content.of(p) & set(r.kinds) or at in named.get(r.id, ()):

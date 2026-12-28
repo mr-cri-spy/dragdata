@@ -25,16 +25,16 @@ export function lacks(kind: string): string | null {
 }
 
 /** The fields of such a kind. Those that records may have filled in already are `fixed`. */
-export function FieldsEditor({ kind, onChange, fixed = 0 }: { kind: string; onChange: (kind: string) => void; fixed?: number }) {
+export function FieldsEditor({ kind, onChange }: { kind: string; onChange: (kind: string) => void }) {
   const rows = kind.slice(9, -1).split(", ").map((f) => ({ name: f.split(": ")[0], kind: f.split(": ")[1] ?? "text" }));
   const set = (i: number, f: Partial<OneField>) => onChange(kindOf(rows.map((r, j) => (j === i ? { ...r, ...f } : r))));
   return (
     <div className="stack tight" role="group" aria-label="Fields of each group">
       {rows.map((r, i) => (
         <div key={i} className="row">
-          <input className="input" aria-label={`Field ${i + 1}`} maxLength={80} placeholder={["person", "phone", "role"][i] ?? ""} disabled={i < fixed} value={r.name} onChange={(e) => set(i, { name: e.target.value.replace(/[^A-Za-z0-9_]+/g, "_") })} />
-          <select className="input" style={{ width: 150 }} aria-label={`Kind of field ${i + 1}`} disabled={i < fixed} value={r.kind} onChange={(e) => set(i, { kind: e.target.value })}>{FIELD_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-          {rows.length > 1 && i >= fixed && <button type="button" className="btn sm ghost icon" aria-label={`Leave out field ${i + 1}`} onClick={() => onChange(kindOf(rows.filter((_, j) => j !== i)))}><Trash2 size={13} /></button>}
+          <input className="input" aria-label={`Field ${i + 1}`} maxLength={80} placeholder={["person", "phone", "role"][i] ?? ""} value={r.name} onChange={(e) => set(i, { name: e.target.value.replace(/[^A-Za-z0-9_]+/g, "_") })} />
+          <select className="input" style={{ width: 150 }} aria-label={`Kind of field ${i + 1}`} value={r.kind} onChange={(e) => set(i, { kind: e.target.value })}>{FIELD_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          {rows.length > 1 && <button type="button" className="btn sm ghost icon" aria-label={`Leave out field ${i + 1}`} onClick={() => onChange(kindOf(rows.filter((_, j) => j !== i)))}><Trash2 size={13} /></button>}
         </div>
       ))}
       {rows.length < MAX_FIELDS && <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => onChange(kindOf([...rows, { name: "", kind: "text" }]))}><Plus size={13} /> Field</button>}

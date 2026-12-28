@@ -190,3 +190,8 @@ def test_a_condition_that_cannot_be_answered(w, over):
 def test_the_export(w):
     out = w.dg.client.get(f"/api/dg/workspaces/{w.ws}/ontology/export?format=ttl&instances=true", headers=H).text
     assert f'"{SQUARE}"^^' in out and '"near the lake"^^' not in out and "wktLiteral" in out
+
+
+def test_the_point_that_closes_a_ring_counts():
+    ring = [[math.cos(i / 160), math.sin(i / 160)] for i in range(areas.MAX_POINTS)]
+    assert not areas.shape({"type": "Polygon", "coordinates": [ring]}) and areas.shape({"type": "Polygon", "coordinates": [ring[:-1]]})

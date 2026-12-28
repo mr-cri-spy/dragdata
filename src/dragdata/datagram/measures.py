@@ -142,6 +142,8 @@ class MeasureDefinition(_Strict):
             raise ValueError("only numbers can be multiplied, not a count of different values")
         if (self.aggregate == "percentile") != (self.percentile is not None):
             raise ValueError("a percentile needs its place from 1 to 99, such as 50 for the median, and nothing else has one")
+        if self.group_width and self.group_width < splits.NARROWEST:
+            raise ValueError("The steps are too narrow to tell one from the next")
         if (self.group_every or self.group_bands or self.group_width or self.then_by) and not self.group_by:
             raise ValueError("choose first what to split by")
         if self.then_by and self.then_by == self.group_by:
@@ -423,7 +425,11 @@ def _as_date(d: MeasureDefinition, values: list, kind: str) -> str | None:
     n = min(values) if d.aggregate == "min" else max(values) if d.aggregate == "max" else _percentile(values, d.percentile) if d.percentile \
         else sum(values, Decimal(0)) / len(values)
     unit = Decimal(timedelta(days=1) / MICRO if kind == "date" else 1 if d.aggregate in ("min", "max") else 1_000_000)
-    at = datetime.min + int(_rounded(n / unit, "1") * unit) * MICRO
+    at_most = (datetime.max - datetime.min) // MICRO
+    n = int(_rounded(n / unit, "1") * unit)
+    if n > at_most:  # a middle in the last second there is, which has no next one
+        n = at_most // 1_000_000 * 1_000_000
+    at = datetime.min + n * MICRO
     return at.date().isoformat() if kind == "date" else at.isoformat()
 
 
@@ -905,7 +911,8 @@ def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) 
         T.member_measures.join(T.measures, m.id == g.measure_id)).where(g.workspace_id == ws, g.user_id == user_id)
     for r in conn.execute(given.order_by(m.title)).all():
         d = MeasureDefinition.model_validate(r.definition)
-        if seen.whole and d.object_type_id not in seen.types:  # its title would tell of the others
+        about = I.target(conn, ws, d.object_type_id)  # an interface is about several kinds
+        if view.closed and (set(about.type_ids) if about else {d.object_type_id}) <= view.closed:  # its title would tell of them
             continue
         item: dict = {"name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "severity": d.severity,
                       **{k: v for k, v in d.split().items() if v or k == "group_by"}, "result": None, "problem": None}

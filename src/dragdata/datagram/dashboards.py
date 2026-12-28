@@ -308,8 +308,9 @@ def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], 
     if rows.limited:
         if not body.for_limited:
             raise ActionError("Dashboard not found", 404)
-        if day and day < T.now().date():  # what they see is decided by the values now
+        if day and day != T.now().date():  # what they see is decided by the values now
             raise ActionError("You see part of this workspace, and that is known for today only", 403)
+        day = None  # the way that reads a day back knows nothing of whose records these are
         some = [t for t in body.tiles if _fits(conn, ws, t, rows)]
         left_out = sum(t.page == page for t in body.tiles) - sum(t.page == page for t in some)
         body.tiles = [t.model_copy(update={"action": None, "trend": False}) for t in some]
@@ -328,6 +329,8 @@ def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], 
             try:
                 record = records.get(t.needs or "")
                 if t.needs and record is None:
+                    if rows.limited:  # what it is worked out from can reach beyond their records, and then they do not hear of it
+                        _work(conn, ws, t, view, chosen, None, None, rows)
                     out["waits_for"] = _followed(conn, ws, t.needs).name
                 elif t.kind == "query":
                     out |= _answer(conn, ws, t, view, chosen, day, record["id"] if record else None)

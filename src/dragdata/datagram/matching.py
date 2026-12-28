@@ -90,27 +90,30 @@ def _evidence(score: float) -> float:
     return math.log2(p / (1 - p))
 
 
+def _about(ws: str, tid: str) -> list[Any]:
+    """The conditions on review tasks that somebody decided about, for pairs of one type."""
+    r, o = T.review_tasks.c, T.objects.c
+    return [r.workspace_id == ws, r.kind == "duplicate", r.status.in_(("approved", "rejected")),
+            sa.exists().where(o.id == r.payload[("object_ids", 0)].as_string(), o.object_type_id == tid).correlate(T.review_tasks)]
+
+
 def decisions(conn: Connection, ws: str, t: Any, ignore: Iterable[str] = ()) -> list[tuple[float, list[str], bool]]:
     """What people decided about pairs of this type, oldest first."""
     r = T.review_tasks.c
-    rows = conn.execute(sa.select(r.payload, r.status).where(
-        r.workspace_id == ws, r.kind == "duplicate", r.status.in_(("approved", "rejected"))).order_by(r.resolved_at.desc(), r.id).limit(LAST)).all()
-    ids = sorted({row.payload["object_ids"][0] for row in rows})
-    mine: set[str] = set()
-    for i in range(0, len(ids), 500):
-        mine.update(conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id.in_(ids[i:i + 500]), T.objects.c.object_type_id == t["id"])).scalars())
+    rows = conn.execute(sa.select(r.payload, r.status).where(*_about(ws, t["id"])).order_by(r.resolved_at.desc(), r.id).limit(LAST)).all()
     names = {w["name"]: p["name"] for p in t["properties"] for w in p.get("was", ())}
     names = {old: new for old, new in names.items() if not any(p["name"] == old for p in t["properties"])}
     gone = set(ignore)
     return [(_bits(row.payload), _signs(row.payload, names, gone), row.status == "approved")
-            for row in reversed(rows) if row.payload["object_ids"][0] in mine]
+            for row in reversed(rows)]
 
 
 def lesson(decided: list[tuple[float, list[str], bool]], sure: float) -> dict:
     """What the decisions teach, and how that did on decisions it was not taught with.
 
     ``spared`` are pairs that people kept apart and would not have been asked about. ``missed`` are pairs they merged that
-    would not have been suggested. A missed one counts twice, since nobody notices it."""
+    would not have been suggested. A missed one counts twice, since nobody notices it. A pair that is not suggested anyway, as
+    after an owner asked for more certainty, is no gain and no loss."""
     same = sum(1 for *_, s in decided if s)
     out: dict[str, Any] = {"same": same, "different": len(decided) - same, "spared": 0, "missed": 0, "helps": False, "weights": {}}
     if len(decided) < ENOUGH or min(same, len(decided) - same) < EACH:
@@ -119,7 +122,7 @@ def lesson(decided: list[tuple[float, list[str], bool]], sure: float) -> dict:
     for part in range(PARTS):
         learned = fit([d for i, d in enumerate(decided) if i % PARTS != part])
         for bits, signs, was_same in decided[part::PARTS]:
-            if weigh(bits, signs, learned) < floor:
+            if weigh(bits, (), {}) >= floor > weigh(bits, signs, learned):
                 out["missed" if was_same else "spared"] += 1
     out["helps"], out["weights"] = out["spared"] > 2 * out["missed"], fit(decided)
     return out
@@ -133,7 +136,7 @@ def decided(conn: Connection, ws: str, object_id: str) -> None:
         return
     since = (row["learned"] or {}).get("at")
     r = T.review_tasks.c
-    new = sa.select(sa.func.count()).select_from(T.review_tasks).where(r.workspace_id == ws, r.kind == "duplicate", r.status.in_(("approved", "rejected")))
+    new = sa.select(sa.func.count()).select_from(T.review_tasks).where(*_about(ws, row["object_type_id"]))
     if since:
         new = new.where(r.resolved_at > datetime.fromisoformat(since))
     if (conn.execute(new).scalar() or 0) + 1 >= MORE:  # with this one, which is written after
@@ -192,7 +195,7 @@ def renamed(conn: Connection, tid: str, old: str, new: str) -> None:
     d = {**row.definition, **{k: sorted(new if p == old else p for p in row.definition.get(k, ())) for k in ("ignore", "identify")}}
     learned = row.learned and {**row.learned, "weights": {f"{how}:{new}" if prop == old and how != "name" else s: w for s, w in row.learned["weights"].items()
                                                           for how, _, prop in [s.partition(":")]}}
-    conn.execute(S.update().where(S.c.id == row.id).values(definition=d, learned=learned))
+    conn.execute(S.update().where(S.c.id == row.id).values(definition=d, learned=learned, updated_at=T.now()))  # a look under way then knows that it is out of date
 
 
 def look_soon(conn: Connection, ws: str, tid: str) -> None:
@@ -224,6 +227,8 @@ def look_one(engine: Engine) -> str | None:
         tasks = T.review_tasks.c
         waiting = conn.execute(sa.select(tasks.id, tasks.payload).where(
             tasks.workspace_id == ws, tasks.kind == "duplicate", tasks.status == "open")).all()
+        asked_about = sorted({i for task in waiting for i in task.payload["object_ids"]} & by_id.keys())
+        before = _changed_at(conn, asked_about)
     found = {(m.a, m.b): m for m in compared.matches()}
     gone = []
     for task in waiting:
@@ -233,22 +238,31 @@ def look_one(engine: Engine) -> str | None:
             if m is not None and m.probability >= compared.tuning.sure:
                 found[a, b] = m  # it shares nothing rare any more, and still holds
             else:
-                gone.append(task.id)
+                gone.append((task.id, a, b))
     with engine.begin() as conn:
         now_row = conn.execute(sa.select(S.c.definition, S.c.updated_at).where(S.c.id == row["id"]).with_for_update()).first()
         if now_row is None:
             return tid
-        if now_row.definition != row["definition"]:  # changed meanwhile: that look is still to come
+        if (now_row.definition, now_row.updated_at) != (row["definition"], row["updated_at"]):  # changed, or a property was renamed, meanwhile: that look is still to come
             conn.execute(S.update().where(S.c.id == row["id"]).values(lease_until=None, look_at=T.now()))
             return tid
         added = _tell(conn, ws, by_id, list(found.values()))
-        closed = 0
-        for i in range(0, len(gone), 500):
-            closed += conn.execute(T.review_tasks.update().where(tasks.id.in_(gone[i:i + 500]), tasks.status == "open").values(
+        # A record that changed since was compared by who changed it, and that answer is the newer one.
+        after, closed = _changed_at(conn, sorted({i for _, *pair in gone for i in pair})), 0
+        still = [task_id for task_id, a, b in gone if all(i in after and after[i] == before[i] for i in (a, b))]
+        for i in range(0, len(still), 500):
+            closed += conn.execute(T.review_tasks.update().where(tasks.id.in_(still[i:i + 500]), tasks.status == "open").values(
                 status="superseded", resolved_at=T.now(), resolution={"reason": LESS_LIKELY})).rowcount
         conn.execute(S.update().where(S.c.id == row["id"]).values(
             lease_until=None, learned=learned, looked={"at": T.now().isoformat(), "compared": len(by_id), "suggested": len(found), "added": added, "closed": closed}))
     return tid
+
+
+def _changed_at(conn: Connection, ids: list[str]) -> dict[str, datetime]:
+    o, out = T.objects.c, {}
+    for i in range(0, len(ids), 500):
+        out.update({r.id: r.updated_at for r in conn.execute(sa.select(o.id, o.updated_at).where(o.id.in_(ids[i:i + 500])))})
+    return out
 
 
 def _tell(conn: Connection, ws: str, by_id: dict[str, Compared], found: list[Match]) -> int:

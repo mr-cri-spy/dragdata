@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import pytest
+
+from dragdata.datagram import db as T
 
 from .test_row_limits import SECRETS, Limited
 
@@ -116,3 +119,23 @@ def test_a_label_on_a_kind_of_record_leaves_its_tiles_out(s):
     d = s.show(bid, viewer)
     assert [t["measure"] for t in d["tiles"]] == ["billed", None] and d["left_out"] == 1 and "ustomer" not in json.dumps(d["tiles"][0])
     assert d["tiles"][1]["columns"] == ["amount", "status"] and d["tiles"][0]["result"]["value"] == 7150
+
+
+def test_naming_today_shows_no_more_than_leaving_it_out(s):
+    s.see(s.both)
+    bid = s.make(_number("customers"), _number("billed"), {"kind": "list", "object_type_id": s.type_id})
+    today = T.now().date()
+    assert s.show(bid, on=str(today)) == s.show(bid)
+    for other in (today - timedelta(days=1), today + timedelta(days=1)):
+        assert "today only" in s.call("GET", f"dashboards/{bid}?on={other}", status=403, client=s.member_client)["detail"]
+
+
+def test_a_tile_that_waits_for_a_record_is_left_out_too_if_it_reaches_beyond_theirs(s):
+    s.see(s.both)
+    link = next(lt["id"] for lt in s.links.values() if {lt["source_type_id"], lt["target_type_id"]} == {s.type_id, s.bill})
+    s.call("PUT", "measures", {"kind": "metric", "name": "odd_bills", "title": "Bills of nobody", "object_type_id": s.bill,
+                               "conditions": [{"link_type_id": link, "op": "is_empty"}]})
+    bid = s.make({"kind": "list", "object_type_id": s.type_id, "columns": ["city"]}, _number("odd_bills", follows=s.type_id), _number("billed", follows=s.type_id))
+    d = s.show(bid)
+    assert d["left_out"] == 1 and "nobody" not in json.dumps(d) and [t["measure"] for t in d["tiles"]] == [None, "billed"]
+    assert d["tiles"][1]["waits_for"] == "Customer"

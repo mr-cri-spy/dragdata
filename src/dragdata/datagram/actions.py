@@ -85,10 +85,15 @@ def _check_property(conn: Connection, type_id: str, prop: str | None) -> str | N
 
 
 def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, actor: str, note: str = "",
-                 attaching: bool = False) -> dict:
-    """Assert a value by hand. Other values stay as inactive history."""
+                 attaching: bool = False, without: str | None = None) -> dict:
+    """Assert a value by hand. Other values stay as inactive history. ``without`` takes one value out of those that are there now."""
     obj = _object(conn, ws, oid)
     kind = _check_property(conn, obj.object_type_id, prop)
+    if without is not None:
+        had = [x for x in lists.each((obj.properties or {}).get(prop)) if x not in (None, "")]
+        if without not in had:
+            raise ActionError(f"{prop} does not hold that any more. Load the page again", 409)
+        value = [x for x in had if x != without] or None
     if attached.holds(kind) and not attaching and (why := attached.problem(conn, oid, prop, value)):
         raise ActionError(why, 409 if isinstance(value, attached.Held) else 422)
     if kind == attached.MANY and (attaching or isinstance(value, attached.Held)):  # one more, beside those that are there
@@ -795,7 +800,8 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
                 _suits(v, given, kinds[v.property], about.name)
         if not own:
             raise ActionError(f"No type of {about.name} can use this action: {next(iter(left_out.values()))}")
-    else:
+    fresh = T.new_id("act")  # before anything that may be there already: a draft makes it again, and it keeps this id
+    if not about.is_interface:
         add_properties(conn, ws, d.object_type_id, d.name, [e for e in d.edits if isinstance(e, SetEdit)], [*d.parameters, *d.lookups], user)
     old = conn.execute(sa.select(T.action_types).where(T.action_types.c.workspace_id == ws,
                                                        T.action_types.c.name == d.name)).first()
@@ -807,7 +813,7 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
             version=old.version + 1, **values))
         aid = old.id
     else:
-        aid = T.new_id("act")
+        aid = fresh
         conn.execute(T.action_types.insert().values(id=aid, workspace_id=ws, name=d.name, version=1,
                                                     created_by=user["id"], created_at=T.now(), **values))
     _record_ontology_change(conn, ws, {"op": "update_action_type" if old else "create_action_type", "type": about.name,

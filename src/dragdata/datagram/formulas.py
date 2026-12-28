@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal, DecimalException, localcontext, ROUND_HALF_UP
+from decimal import Context, Decimal, DecimalException, localcontext, ROUND_HALF_UP
 from typing import Any
 
 import sqlalchemy as sa
@@ -431,6 +431,8 @@ class _Parser:
             _need(how, [value], NUMBER)
         elif value and value.kind == EMPTY:
             raise FormulaError(f"{how} needs a value of each record")
+        elif value and how in ("different", "values_of") and value.kind.startswith("list of "):
+            raise FormulaError(f"{how} needs one value of each record, not a {value.kind}")
         elif value and how in ("total", "average", "smallest", "largest", "series") and value.kind not in (NUMBER, DATE):
             raise FormulaError(f"{how} needs a number or a date, not a {value.kind}")
         key = "\0" + repr((how, way.link_type_id, way.own, self.tokens[start:self.at]))  # the same words give the same value
@@ -462,7 +464,7 @@ def tokens(text: str) -> Iterable[tuple[str, str]]:
 
 
 def say(v: Any) -> str:
-    return format(v.normalize(), "f") if isinstance(v, Decimal) else v.isoformat() if isinstance(v, date) else \
+    return format(v.normalize(Context(prec=max(len(v.as_tuple().digits), 1))), "f") if isinstance(v, Decimal) else v.isoformat() if isinstance(v, date) else \
         ("yes" if v else "no") if isinstance(v, bool) else str(v)
 
 
