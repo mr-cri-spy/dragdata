@@ -286,15 +286,17 @@ def apply_proposal(conn: Connection, ws: str, task: dict, user: dict) -> dict:
 
 
 def record_edit(conn: Connection, ws: str, object_id: str, effect: dict, user: dict, note: str = "",
-                task: dict | None = None, submitted_by: str | None = None) -> str:
+                task: dict | None = None, submitted_by: str | None = None, also: Sequence[dict] = ()) -> str:
     """Store a one-off edit in the same history as configured actions, so it can be undone the same way."""
     rid = T.new_id("run")
     shown = {k: effect[k] for k in ("property", "value", "name", "target_id", "merged") if k in effect}
+    if also:  # several properties of one record
+        shown = {e["property"]: e["value"] for e in (effect, *also)}
     conn.execute(T.action_runs.insert().values(
         id=rid, workspace_id=ws, action_type_id=None, action_name=effect["op"], action_version=1, object_id=object_id,
         parameters=jsonable(shown), status="applied", submitted_by=(submitted_by or user["email"])[:320],
         submitted_by_id=None if task else user["id"], via="agent" if task else "app", decided_by=user["id"],
-        review_task_id=task["id"] if task else None, effects=jsonable([effect]), note=note,
+        review_task_id=task["id"] if task else None, effects=jsonable([effect, *also]), note=note,
         created_at=task["created_at"] if task else T.now(), decided_at=T.now()))
     W.run_changed(conn, ws, rid, "action.applied")
     return rid

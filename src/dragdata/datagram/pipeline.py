@@ -798,13 +798,16 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     ``withdrawn`` with no active assertion left is retired, and a retired one that has some is active again.
     One that a person deleted stays as it is.
     """
+    from . import together  # it builds on this module
     stats = {"objects_updated": 0, "conflicts": 0, "objects_retired": 0}
     leave: set[str] = set()
     back: set[str] = set()
     ids = sorted(object_ids)
-    type_props = {t: (key, title) for t, key, title in conn.execute(sa.select(
-        T.object_types.c.id, T.object_types.c.key_property, T.object_types.c.title_property)
-        .where(T.object_types.c.workspace_id == ws))}
+    type_props, groups = {}, {}
+    for t, key, title, defined in conn.execute(sa.select(
+            T.object_types.c.id, T.object_types.c.key_property, T.object_types.c.title_property, T.object_types.c.properties)
+            .where(T.object_types.c.workspace_id == ws)):
+        type_props[t], groups[t] = (key, title), [*together.of(defined).values()]
     open_conflicts: dict[str, list] = defaultdict(list)
     for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
             T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "conflict",
@@ -847,6 +850,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             props: dict = {}
             values: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
             files = set()
+            apart = {i for ps in groups.get(obj.object_type_id, ()) for i in together.left_out(by_obj.get(oid, []), ps)}
             for a in by_obj.get(oid, []):
                 location = {} if a["file_id"] else json.loads(a["location"]) or {}
                 source_ref = a["file_id"] or location.get("file") or location.get("source_file")
@@ -855,7 +859,10 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                 if a["value"] is None:
                     props.setdefault(a["property"], None)
                     continue
-                props[a["property"]] = a["value"]
+                if a["id"] in apart:  # it is of another address, say, than the latest values
+                    props.setdefault(a["property"], None)
+                else:
+                    props[a["property"]] = a["value"]
                 # The same values in another order are no conflict.
                 vkey = json.dumps(sorted(a["value"], key=str) if isinstance(a["value"], list) else a["value"], sort_keys=True, default=str)
                 values[a["property"]][vkey].append({"file_id": a["file_id"],

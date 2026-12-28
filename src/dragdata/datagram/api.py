@@ -10,7 +10,7 @@ import json
 import logging
 import re
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -173,6 +173,11 @@ class UploadInit(BaseModel):
 class PropertyEdit(BaseModel):
     property: str = Field(min_length=1, max_length=120)
     value: str | float | int | bool | None
+    note: str = Field(default="", max_length=500)
+
+
+class PropertiesEdit(BaseModel):
+    values: dict[Annotated[str, Field(min_length=1, max_length=120)], str | float | int | bool | None] = Field(min_length=1, max_length=20)
     note: str = Field(default="", max_length=500)
 
 
@@ -1229,6 +1234,15 @@ def build_router(rt: Runtime) -> APIRouter:
         """Take a property off a type that never had a value for it."""
         return P.ask(engine, ws, user, "delete_property", P.Named(name=name), tid, draft=draft)
 
+    @router.put("/workspaces/{ws}/ontology/types/{tid}/property-groups")
+    def group_properties(ws: str, tid: str, body: P.TG.PropertyGroup, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """Say which properties belong together, so that their values never come from sources that disagree."""
+        return P.ask(engine, ws, user, "save_property_group", body, tid, draft=draft)
+
+    @router.delete("/workspaces/{ws}/ontology/types/{tid}/property-groups/{name}")
+    def ungroup_properties(ws: str, tid: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        return P.ask(engine, ws, user, "delete_property_group", P.Named(name=name), tid, draft=draft)
+
     @router.put("/workspaces/{ws}/ontology/links")
     def add_link_type(ws: str, body: P.MD.NewLink, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Write down that records of two types can be linked, and which column of a file says so."""
@@ -1423,6 +1437,22 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(exc.status, str(exc)) from exc
             run_id = AX.record_edit(conn, ws, oid, effect, user, body.note)
             audit(conn, ws, user, "action.update_property", oid, {"property": body.property, "note": body.note})
+        return {"ok": True, "run_id": run_id}
+
+    @router.post("/workspaces/{ws}/objects/{oid}/properties/together")
+    def edit_properties(ws: str, oid: str, body: PropertiesEdit, user: dict = Depends(current_user)) -> dict:
+        """Change several properties of a record as one edit, which is undone as one too."""
+        with engine.begin() as conn:
+            view = View.load(conn, ws, ws_guard(conn, ws, user, "editor"), user["id"])
+            type_id = conn.execute(sa.select(T.objects.c.object_type_id).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).scalar()
+            if any(view.hides(type_id, p) for p in body.values):
+                raise HTTPException(403, HIDDEN)
+            try:
+                effects = [AX.set_property(conn, ws, oid, p, v, user["email"], body.note) for p, v in body.values.items()]
+            except AX.ActionError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            run_id = AX.record_edit(conn, ws, oid, effects[0], user, body.note, also=effects[1:])
+            audit(conn, ws, user, "action.update_property", oid, {"property": ", ".join(body.values), "note": body.note})
         return {"ok": True, "run_id": run_id}
 
     @router.post("/workspaces/{ws}/links")

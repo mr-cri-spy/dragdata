@@ -230,6 +230,7 @@ class DataGramMCP:
                                   "properties": [{"name": p["name"], "type": p.get("type"),
                                                   **({"description": p["description"]} if p.get("description") else {}),
                                                   **({"shared": True, "description": shared[t["id"], p["name"]]} if (t["id"], p["name"]) in shared else {}),
+                                                  **({"group": p["group"]["name"]} if p.get("group") else {}),
                                                   **({"unit": said} if (said := formats.in_words(p.get("format") or {})) else {})}
                                                  for p in view.described(t["id"], t["properties"])],
                                   "calculated_properties": [{k: f[k] for k in ("name", "type", "formula", "description")}

@@ -1,0 +1,160 @@
+"""Properties that belong together: the street, city and PIN code of one address.
+
+A group has a name and two or more properties of a type, in an order. Each stays a property of its own, so a column fills it
+in, a condition can ask for the city, and an owner can hide only the street. What the group adds is that its values are never
+mixed from sources that disagree. If one file says "MG Road, Pune" and a later one only "Mumbai", the record holds Mumbai
+without a street, because nobody ever said that there is an MG Road in Mumbai. Without a group, each value is the latest of
+its own property. The value that is left out stays on record as evidence.
+
+A group is kept in the entries of its properties, so it survives a rename and later files.
+"""
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+import sqlalchemy as sa
+from pydantic import Field, field_validator
+from sqlalchemy.engine import Connection
+
+from . import db as T
+from .actions import ActionError, PropName, _Strict
+from .auth import membership
+from .interfaces import _one_at_a_time
+from .pipeline import _record_ontology_change, recompute_objects
+from .renames import FIXED
+from .visibility import View
+
+MAX_GROUPS = 50  # on one type
+
+
+class PropertyGroup(_Strict):
+    name: str = Field(min_length=1, max_length=80)
+    properties: list[PropName] = Field(min_length=2, max_length=20)  # in the order they are shown
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not (v := " ".join(v.split())):
+            raise ValueError("Give the group a name")
+        return v
+
+    @field_validator("properties")
+    @classmethod
+    def _once(cls, v: list[str]) -> list[str]:
+        if len(set(v)) != len(v):
+            raise ValueError("A property is listed twice")
+        return v
+
+
+def of(properties: Iterable[Mapping]) -> dict[str, list[str]]:
+    """The groups among the properties of a type: name -> its properties, in order."""
+    found: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    for p in properties:
+        if g := p.get("group"):
+            found[g["name"]].append((g["at"], p["name"]))
+    return {name: [p for _, p in sorted(ps)] for name, ps in sorted(found.items(), key=lambda x: x[0].casefold())}
+
+
+# --------------------------------------------------------------------------- which values belong to one another
+def left_out(rows: Iterable[Mapping], properties: Iterable[str]) -> set[str]:
+    """The ids of the values that do not go with the latest ones. ``rows`` are those of one record, oldest first.
+
+    A source that repeats what is known adds to it. One that says something else starts again. What a person writes changes only
+    that one property, as they saw the others."""
+    mine = set(properties)
+    sources: dict[Any, dict[str, Mapping]] = {}  # in the order they first said something
+    for r in rows:
+        if r["property"] in mine and r["value"] is not None:
+            sources.setdefault(r["record_id"] or r["file_id"] or r["id"], {})[r["property"]] = r
+    now: dict[str, Any] = {}
+    kept: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    for said in sources.values():
+        seen.update(r["id"] for r in said.values())
+        by_hand = any(r["record_id"] is None and r["file_id"] is None for r in said.values())
+        if not by_hand and any(p in now and _same(now[p]) != _same(r["value"]) for p, r in said.items()):
+            now, kept = {}, {}
+        for p, r in said.items():
+            kept[p] = [r["id"]] if by_hand else [*kept.get(p, ()), r["id"]]
+            now[p] = r["value"]
+    return seen - {i for ids in kept.values() for i in ids}
+
+
+def _same(v: Any) -> str:
+    """Two sources that differ only in capitals and spaces, or in the order of a list, say the same."""
+    if isinstance(v, list):
+        return json.dumps(sorted(map(_same, v)))
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return " ".join(v.split()).casefold() if isinstance(v, str) else json.dumps(v, sort_keys=True, default=str)
+
+
+# --------------------------------------------------------------------------- choosing them
+def _type(conn: Connection, ws: str, type_id: str) -> dict:
+    t = T.object_types
+    row = conn.execute(sa.select(t).where(t.c.workspace_id == ws, t.c.id == type_id).with_for_update()).mappings().first()
+    if row is None:
+        raise ActionError("Object type not found", 404)
+    if row["origin"] in FIXED:
+        raise ActionError(f"DataGram fills in {row['name']} itself, so its properties are fixed", 409)
+    return dict(row)
+
+
+def _named(groups: dict[str, list[str]], name: str) -> str | None:
+    return next((g for g in groups if g.casefold() == name.casefold()), None)
+
+
+def save(conn: Connection, ws: str, type_id: str, d: PropertyGroup, user: dict) -> None:
+    """Make a group, or change which properties the one of this name has."""
+    _one_at_a_time(conn, ws)
+    t = _type(conn, ws, type_id)
+    groups = of(t["properties"])
+    old = _named(groups, d.name)
+    have = {p["name"] for p in t["properties"]}
+    for p in d.properties:
+        if p not in have:
+            raise ActionError(f"{t['name']} has no property {p}", 404)
+        if p in (t["key_property"], t["title_property"], "name"):
+            raise ActionError(f"{p} says {'which' if p == t['key_property'] else 'what'} {t['name']} it is, so it cannot be in a group")
+        if other := next((g for g, ps in groups.items() if p in ps and g != old), None):
+            raise ActionError(f"{p} is already in the group {other}", 409)
+    if old is None and len(groups) >= MAX_GROUPS:
+        raise ActionError(f"At most {MAX_GROUPS} groups of a type")
+    if old == d.name and groups[old] == d.properties:
+        return
+    _put(conn, ws, t, old, d.name, d.properties, user, {"op": "group_properties", "type": t["name"], "name": d.name, "properties": d.properties})
+
+
+def delete(conn: Connection, ws: str, type_id: str, name: str, user: dict) -> None:
+    """The properties stay, each with the latest of its own values."""
+    _one_at_a_time(conn, ws)
+    t = _type(conn, ws, type_id)
+    if (old := _named(of(t["properties"]), name)) is None:
+        raise ActionError(f"{t['name']} has no group {name}", 404)
+    _put(conn, ws, t, old, old, [], user, {"op": "ungroup_properties", "type": t["name"], "name": old})
+
+
+def _put(conn: Connection, ws: str, t: dict, old: str | None, name: str, properties: list[str], user: dict, change: dict) -> None:
+    before = of(t["properties"]).get(old or "", [])
+    view = View.load(conn, ws, membership(conn, ws, user) or "viewer", user["id"])
+    if gone := next((p for p in (*before, *properties) if view.hides(t["id"], p)), None):  # it decides which value a record shows
+        raise ActionError(f"You may not see {gone}, so an owner has to change its group", 403)
+    at = {p: i for i, p in enumerate(properties)}
+    props = [{**{k: v for k, v in p.items() if k != "group" or p["name"] not in (*before, *at)},
+              **({"group": {"name": name, "at": at[p["name"]]}} if p["name"] in at else {})} for p in t["properties"]]
+    conn.execute(T.object_types.update().where(T.object_types.c.id == t["id"]).values(properties=props, version=t["version"] + 1, updated_at=T.now()))
+    _record_ontology_change(conn, ws, change, actor=user["email"])
+    if set(before) != set(properties):
+        ids = set(conn.execute(sa.select(T.objects.c.id).where(T.objects.c.object_type_id == t["id"])).scalars())
+        recompute_objects(conn, ws, ids, None, f"group {name} changed")
+
+
+def now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    """How the group is, for a change that waits."""
+    props = conn.execute(sa.select(T.object_types.c.properties).where(T.object_types.c.workspace_id == ws, T.object_types.c.id == at)).scalar()
+    groups = of(props or [])
+    old = _named(groups, body.name)
+    return {"name": old, "properties": groups[old]} if old else None

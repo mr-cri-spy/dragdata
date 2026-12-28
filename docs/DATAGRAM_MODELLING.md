@@ -77,6 +77,24 @@ the same text. What is no place stays as it was written, and the file's page say
 The map is an outline of the coasts that comes with DataGram ([Natural Earth](https://www.naturalearthdata.com/), public
 domain), so no map service learns what you look at. It has no streets, names or borders.
 
+## Properties that belong together
+
+A street, a city and a PIN code are three properties of one address. On the Ontology page, **Group** on a type gives such
+properties a name and an order. Each stays a property of its own: a column fills it in, a filter can ask for the city, and an
+owner can hide only the street. The group adds three things.
+
+- **One source, or sources that agree.** Without a group, a record shows the latest value of each property. If one file says "MG
+  Road, Pune" and a later one only "Mumbai", that would make "MG Road, Mumbai", which nobody said. In a group, the record shows
+  Mumbai and no street, and its page says what was left out. A source that says nothing else about the city than what is known
+  adds to it instead. That the files disagree is still a conflict to review.
+- **One edit.** The page of a record shows the group together, and changes several of its values as one edit, undone as one.
+  What a person changes says nothing against the other values, which they saw.
+- **One meaning.** Agents are told the group of each property, and the OWL export has it as a SHACL property group.
+
+What was true [on an earlier day](DATAGRAM_VALID_TIME.md) follows the same rule. The property that identifies a record and the one it is called by cannot
+be in a group, and a property is in one group at most. Who may not see a part of a group cannot change the group, as it decides
+which values a record shows. Taking a group apart deletes nothing.
+
 ## Deleting
 
 A property, a type or a link can be deleted as long as it never held anything: no record has or had a value or a link, no
@@ -100,6 +118,8 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 | `DELETE /types/{id}` | Deletes one that never had a record |
 | `PUT /types/{id}/properties` | Adds a property, or changes the one with this name |
 | `DELETE /types/{id}/properties/{name}` | Deletes one that never had a value |
+| `PUT /types/{id}/property-groups` | Makes a group, or changes the one with this name: `name` and `properties`, in order |
+| `DELETE /types/{id}/property-groups/{name}` | Takes a group apart |
 | `PUT /links` | Adds a link: `name`, `source_type_id`, `target_type_id`, `description` and `column` |
 | `DELETE /links/{id}` | Deletes one that never joined two records |
 
@@ -108,7 +128,9 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 - The key of a type cannot be changed to another property afterwards. It can be renamed.
 - A key has one property.
 - A person can add 200 properties to one type.
-- There is no kind for an attached file or a group of fields, and none for a line or an area on a map.
+- A group is not a value of its own: a record has one address, not a list of them (that is a type of its own, with a link), and a
+  function takes the street and the city, not the address.
+- There is no kind for an attached file, and none for a line or an area on a map.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.
-- The code is in `modelling.py`, `lists.py` and `places.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py` and `test_places.py`.
+- The code is in `modelling.py`, `lists.py`, `places.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_places.py` and `test_together.py`.
