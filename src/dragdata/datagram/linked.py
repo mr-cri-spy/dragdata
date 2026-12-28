@@ -33,10 +33,15 @@ FUNCTIONS = {
     "smallest": ("smallest(Linked, value, condition)", "The smallest number or earliest date among linked records"),
     "list": ("list(Linked, value, condition)", "A value of each linked record as a list, for a function in code. The condition can be left out"),
     "largest": ("largest(Linked, value, condition)", "The biggest number or latest date among linked records"),
+    "value_of": ("value_of(Linked, value, condition)", "The value of the linked record, such as the region of the customer of an invoice. Empty if several say different things"),
+    "different": ("different(Linked, value, condition)", "How many different values linked records have"),
+    "values_of": ("values_of(Linked, value, condition)", "The different values of linked records as one text, such as Pune; Surat"),
     "latest": ("latest(Linked, date, value, condition)", "The value of the linked record with the latest date or time, such as the last reading"),
     "earliest": ("earliest(Linked, date, value, condition)", "The same for the earliest date or time"),
     "series": ("series(Linked, date, value, condition)", "The numbers of linked records over time, as a line on the page of the record"),
 }
+LATER = (*series.TIMED, "value_of", "different", "values_of")  # words that a workspace may have used for a function of its own before
+MAX_NAMED = 20  # different values that one text tells
 PLAIN = re.compile(r"[A-Za-z_]\w*")
 
 
@@ -69,7 +74,7 @@ class Linked:
     @property
     def none(self) -> Decimal | tuple | None:
         """The result where nothing is linked."""
-        return () if self.how == "list" else Decimal(0) if self.how in ("count", "total") else None
+        return () if self.how == "list" else Decimal(0) if self.how in ("count", "total", "different") else None
 
     @property
     def pairs(self) -> set[tuple[str, str]]:
@@ -208,10 +213,26 @@ def _together(how: str, values: list) -> Any:
         return None
     if how == "list":
         return tuple(v for v, in values)
+    if how == "value_of":
+        return values[0] if all(v == values[0] for v in values) else None
+    if how in ("different", "values_of"):
+        return _different(values, how == "values_of")
     if how in ("smallest", "largest"):
         return min(values) if how == "smallest" else max(values)
     total = sized(sum(values, Decimal(0)))
     return total / len(values) if how == "average" and total is not None else total
+
+
+def _different(values: list, named: bool) -> Decimal | str:
+    """How many different values there are, or their text. Capitals make no difference, as when texts are compared."""
+    from .formulas import say  # it builds on this module
+    found: dict[Any, Any] = {}
+    for v in sorted(values, key=lambda v: (str(v).casefold(), str(v)) if isinstance(v, str) else (v, "")):
+        found.setdefault(v.casefold() if isinstance(v, str) else v, v)
+    if not named:
+        return Decimal(len(found))
+    said = [say(v) for v in found.values()]
+    return "; ".join(said[:MAX_NAMED]) + (f"; and {len(said) - MAX_NAMED} more" if len(said) > MAX_NAMED else "")
 
 
 def _parts(ids: Iterable[str]) -> Iterator[list[str]]:

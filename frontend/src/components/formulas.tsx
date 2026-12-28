@@ -56,7 +56,7 @@ function EditFormula({ type, functions, old, onClose, onSaved }: { type: About; 
       </div>
       {type.linked.length > 0 && <div className="row wrap" role="group" aria-label="Linked records to use">
         <span className="xs muted">Linked records:</span>
-        {type.linked.map((l) => <button key={l.use} type="button" className="btn sm" title={`${l.type}, by the link ${l.link}. Use it in count, total, average, smallest, largest, latest, earliest or series, or in list for a function in code`} onClick={() => insert(l.use)}>{l.use}</button>)}
+        {type.linked.map((l) => <button key={l.use} type="button" className="btn sm" title={`${l.type}, by the link ${l.link}. Use it in count, total, average, smallest, largest, value_of, different, values_of, latest, earliest or series, or in list for a function in code`} onClick={() => insert(l.use)}>{l.use}</button>)}
       </div>}
       <div className="small" role="status" data-testid="formula-result">
         {result?.error && <p style={{ color: "var(--bad)" }}>{result.error}.</p>}

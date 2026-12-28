@@ -12,7 +12,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
 from itertools import pairwise
 from typing import Annotated, Any, Literal
@@ -29,6 +29,7 @@ from . import graphops as G
 from . import interfaces as I
 from . import linked as L
 from . import lists
+from . import series
 from . import splits
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _rounded, _Strict, compare
 from .conditions import WIDE, typed
@@ -40,6 +41,9 @@ from .visibility import EVERYTHING, View
 EVERY_ROW = Rows()
 CURRENCY = re.compile(r"currency(_?code)?", re.I)
 OF_AMOUNTS = ("sum", "avg", "min", "max", "percentile")  # the results that mixed currencies spoil
+OF_DATES = ("avg", "min", "max", "percentile")  # what can be asked of dates too
+DATED = ("date", "datetime")
+MICRO = timedelta(microseconds=1)
 MAX_GROUPS = 50
 MAX_COLUMNS = 12  # of the second split
 MANY = 2_000  # objects to follow links from
@@ -112,6 +116,7 @@ class MeasureDefinition(_Strict):
     group_every: splits.Every | None = None  # a date is split into days, weeks and so on
     year_starts: int | None = Field(default=None, ge=1, le=12)  # the month in which a year starts, for quarters and years
     group_bands: list[Annotated[int | float, Field(allow_inf_nan=False)]] = Field(default_factory=list, max_length=splits.MAX_BANDS)  # a number is split into bands that start at these
+    group_width: Annotated[int | float, Field(gt=0, allow_inf_nan=False)] | None = None  # or into steps of this width
     then_by: PropName | None = None  # each group is split again by this one
     plus: list[Name] = Field(default_factory=list, max_length=5)  # other saved metrics to add
     minus: list[Name] = Field(default_factory=list, max_length=5)  # and to take away
@@ -132,14 +137,14 @@ class MeasureDefinition(_Strict):
             raise ValueError("only numbers can be multiplied, not a count of different values")
         if (self.aggregate == "percentile") != (self.percentile is not None):
             raise ValueError("a percentile needs its place from 1 to 99, such as 50 for the median, and nothing else has one")
-        if (self.group_every or self.group_bands or self.then_by) and not self.group_by:
+        if (self.group_every or self.group_bands or self.group_width or self.then_by) and not self.group_by:
             raise ValueError("choose first what to split by")
         if self.then_by and self.then_by == self.group_by:
             raise ValueError("choose another property for the second split")
         if self.year_starts and self.group_every not in ("quarter", "year"):
             raise ValueError("only quarters and years depend on the month in which a year starts")
-        if self.group_bands and self.group_every:
-            raise ValueError("a split is by dates or by bands of a number, not both")
+        if [bool(self.group_every), bool(self.group_bands), bool(self.group_width)].count(True) > 1:
+            raise ValueError("a split is by dates, by bands of a number or by steps of one width, and not by two of them")
         if any(b <= a for a, b in pairwise(Decimal(str(x)) for x in self.group_bands)):  # as they are compared with the values
             raise ValueError("each band has to start at a higher number than the one before it")
         if self.name in (name for _, name in self.uses()):
@@ -159,7 +164,7 @@ class MeasureDefinition(_Strict):
     def split(self) -> dict[str, Any]:
         """How it is split, for the metrics that it is worked out from."""
         return {"group_by": self.group_by, "group_every": self.group_every, "year_starts": self.year_starts,
-                "group_bands": self.group_bands, "then_by": self.then_by}
+                "group_bands": self.group_bands, "group_width": self.group_width, "then_by": self.then_by}
 
     def uses(self) -> list[tuple[str, str]]:
         """The other metrics it is worked out from, each with what is done with it."""
@@ -180,10 +185,15 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
             raise ActionError(f"{p!r} is not a property of {t.name}")
         if t.hides(view, p):
             raise ActionError(f"It uses {p}, which is hidden from your role", 403)
-    if d.group_every and not any(p["name"] == d.group_by and (lists.element(p.get("type")) or p.get("type")) in ("date", "datetime") for p in t.properties):
+    split = next((lists.element(p.get("type")) or p.get("type") for p in t.properties if p["name"] == d.group_by), None)
+    if d.group_every and split not in DATED:
         raise ActionError(f"{d.group_by} of {t.name} is not a date, so it cannot be split by {d.group_every}")
-    if d.group_bands and not any(p["name"] == d.group_by and (lists.element(p.get("type")) or p.get("type")) in ("integer", "decimal") for p in t.properties):
-        raise ActionError(f"{d.group_by} of {t.name} is not a number, so it cannot be split into bands")
+    if d.group_every == "hour" and split != "datetime":
+        raise ActionError(f"{d.group_by} of {t.name} has no time of day, so it cannot be split by hour")
+    if (d.group_bands or d.group_width) and split not in ("integer", "decimal"):
+        raise ActionError(f"{d.group_by} of {t.name} is not a number, so it cannot be split into {'bands' if d.group_bands else 'steps'}")
+    if d.uses() and _dated(t, d):
+        raise ActionError(f"{d.title} gives a date, so it cannot be put together with other metrics")
     links = G._link_type_map(conn, ws)
     for c in d.conditions:
         lt = links.get(c.link_type_id or "")
@@ -200,6 +210,13 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
             every = G._type_map(conn, ws)
             asking.check_list(conn, ws, c.function, c.inputs, [every[tid]["name"] for tid in t.type_ids])
     return t
+
+
+def _dated(t: I.Target, d: MeasureDefinition) -> str | None:
+    """The kind of date that the result is, or None if it is a number. A date times a number is nothing."""
+    if d.aggregate not in OF_DATES or d.times:
+        return None
+    return next((p["type"] for p in t.properties if p["name"] == d.property and p.get("type") in DATED), None)
 
 
 Way = tuple[tuple[str, str], ...]  # from an object to the chosen one: link types, each with the end it is left from, "source" or "target"
@@ -270,7 +287,8 @@ def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: 
         if d.group_by and part.object_type_id != d.object_type_id:
             raise ActionError(f"{part.title} is about other objects, so the result cannot be split into groups")
         part = part.model_copy(update={**d.split(), "conditions": [*part.conditions, *(only or [])]})
-        _check_references(conn, ws, part, view)
+        if _dated(_check_references(conn, ws, part, view), part):
+            raise ActionError(f"{part.title} gives a date, so there is nothing to {DOES[role]}")
         parts.append((role, _formula(conn, ws, part, view, path, count, only, of)))
     return _Formula(d, parts, of(d) if of else None)
 
@@ -367,6 +385,23 @@ def _percentile(values: list[Decimal], place: int) -> Decimal:
         return ranked[whole]
     with localcontext(WIDE):  # the usual 28 digits are too few for a long number
         return ranked[whole] + (ranked[whole + 1] - ranked[whole]) * part / 100
+
+
+def _moment(v: Any) -> Decimal | None:
+    """A date as a number, to compare and average it: microseconds since the first day there is."""
+    at = series.moment(v)
+    return None if at is None else Decimal((at - datetime.min) // MICRO)
+
+
+def _as_date(d: MeasureDefinition, values: list, kind: str) -> str | None:
+    """The smallest, largest, average or middle date. One in between two is the nearest day, or the nearest second of a time."""
+    if not values:
+        return None
+    n = min(values) if d.aggregate == "min" else max(values) if d.aggregate == "max" else _percentile(values, d.percentile) if d.percentile \
+        else sum(values, Decimal(0)) / len(values)
+    unit = Decimal(timedelta(days=1) / MICRO if kind == "date" else 1 if d.aggregate in ("min", "max") else 1_000_000)
+    at = datetime.min + int(_rounded(n / unit, "1") * unit) * MICRO
+    return at.date().isoformat() if kind == "date" else at.isoformat()
 
 
 def _aggregate(d: MeasureDefinition, values: list) -> int | float | str | None:
@@ -472,7 +507,7 @@ def _show_groups(out: dict, found: dict[str, list[dict]], adds_up: bool, every: 
         have = {g["group"]: g for g in found["groups"]}
         names = splits.between([n for n in have if n is not None], d.group_every, d.year_starts or 1)
         rows = [have.get(n) or {"group": n, "value": nothing, "objects": 0} for n in names]
-        today = splits.period(out["as_of"][:10], d.group_every, d.year_starts or 1) or ""
+        today = splits.period(out["as_of"], d.group_every, d.year_starts or 1) or ""
         out["so_far"] = [g for g in rows if g["group"] <= today][-3:]  # not those still to come, as with a due date
         left = 0 if every else max(0, len(rows) - MAX_GROUPS)  # the latest ones are shown
         shown, out["groups_hidden"] = rows[left:] + ([have[None]] if None in have else []), left
@@ -481,6 +516,11 @@ def _show_groups(out: dict, found: dict[str, list[dict]], adds_up: bool, every: 
         shown = [have.get(n) or {"group": n, "value": nothing, "objects": 0} for n in splits.bands(d.group_bands)] + (
             [have[None]] if None in have else [])
         out["groups_hidden"] = 0
+    elif d.group_width:  # the lowest ones are shown
+        have = {g["group"]: g for g in found["groups"]}
+        rows = [have.get(n) or {"group": n, "value": nothing, "objects": 0} for n in splits.steps([n for n in have if n is not None], d.group_width)]
+        shown = (rows if every else rows[:MAX_GROUPS]) + ([have[None]] if None in have else [])
+        out["groups_hidden"] = 0 if every else max(0, len(rows) - MAX_GROUPS)
     else:
         rows = _ranked(found["groups"])
         shown = rows if every else rows[:MAX_GROUPS]
@@ -534,6 +574,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     columns: dict[str | None, list] = defaultdict(list)
     cells: dict[tuple[str | None, str | None], list] = defaultdict(list)
     values, currencies, nodes, several = [], set(), [], False
+    dated = _dated(t, d)
     currency = next((p["name"] for p in t.properties
                      if CURRENCY.fullmatch(p["name"])), None)
     for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen, of=of):
@@ -543,8 +584,8 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
             if v in (None, "") or by in (None, ""):
                 left_out["no_value"] += 1
                 continue
-            if d.aggregate != "count_distinct" and (v := _number(v)) is None:
-                left_out["not_a_number"] += 1
+            if d.aggregate != "count_distinct" and (v := _moment(v) if dated else _number(v)) is None:
+                left_out["not_a_date" if dated else "not_a_number"] += 1
                 continue
             if d.times:
                 if (by := _number(by)) is None:
@@ -556,7 +597,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
             currencies.add(str(props[currency]).strip().upper())
         if d.group_by:
             mine = {None if g in (None, "") else splits.period(g, d.group_every, d.year_starts or 1) if d.group_every
-                    else splits.band(_number(g), d.group_bands) if d.group_bands else str(g) for g in lists.each(props.get(d.group_by))}
+                    else splits.band(_number(g), d.group_bands) if d.group_bands else splits.step(_number(g), d.group_width) if d.group_width else str(g) for g in lists.each(props.get(d.group_by))}
             then = {None if g in (None, "") else str(g) for g in lists.each(props.get(d.then_by))} if d.then_by else set()
             several = several or len(mine) > 1 or len(then) > 1
             for g in mine:
@@ -567,19 +608,22 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
                     cells[g, h].append(v)
         if len(nodes) < sample:
             nodes.append({**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None})
-    out: dict = {"value": _aggregate(d, values), "objects_used": len(values), "left_out": dict(left_out),
+    def result(found: list) -> int | float | str | None:
+        return _as_date(d, found, dated) if dated else _aggregate(d, found)
+    amounts = d.aggregate in OF_AMOUNTS and not dated
+    out: dict = {"value": result(values), "objects_used": len(values), "left_out": dict(left_out),
                  "_d": d, "_adds_up": d.aggregate in ("count", "sum", "count_distinct"),
                  "_named": not (view and currency and t.hides(view, currency)), "_warning": None,
-                 "_currencies": currencies if d.aggregate in OF_AMOUNTS else set(),
+                 "_currencies": currencies if amounts else set(),
                  "warning": None, "as_of": (end_of(past[1]) if past else T.now()).isoformat()}
-    if len(currencies) > 1 and d.aggregate in OF_AMOUNTS and (d.group_by != currency or d.then_by):
+    if len(currencies) > 1 and amounts and (d.group_by != currency or d.then_by):
         out["warning"] = out["_warning"] = f"This mixes amounts in {_money(out)}" + (
             f". Group by {currency}, or filter to one" if out["_named"] else "")
     if several and not out["warning"]:
         out["warning"] = out["_warning"] = "Some objects are in more than one group, so the groups together are more than the whole"
     if d.group_by:
         found: dict[str, dict] = {"groups": groups, **({"columns": columns, "cells": cells} if d.then_by else {})}
-        _show_groups(out, {k: [{"group": g, "value": _aggregate(d, v), "objects": len(v)} for g, v in x.items()] for k, x in found.items()}, out["_adds_up"])
+        _show_groups(out, {k: [{"group": g, "value": result(v), "objects": len(v)} for g, v in x.items()] for k, x in found.items()}, out["_adds_up"])
     if sample:
         out["objects"] = nodes
     return out
@@ -741,7 +785,7 @@ def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View
 
 def stored(d: MeasureDefinition) -> dict:
     """As saved. A metric without the newer parts stays readable for a DataGram from before they existed."""
-    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus", "times", "percentile", "group_every", "year_starts", "group_bands", "then_by")}
+    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus", "times", "percentile", "group_every", "year_starts", "group_bands", "group_width", "then_by")}
 
 
 def asking(conn: Connection, ws: str, qid: str) -> list[str]:
@@ -954,7 +998,7 @@ def say(m: dict) -> str:
         text += f", each {m['property']} times {m['times']}." if m.get("times") else "."
     text += _say_periods(m)
     if skipped:
-        text += f" {skipped} were left out because their value is missing or not a number."
+        text += f" {skipped} were left out because their value is missing or not a {'date' if 'not_a_date' in r['left_out'] else 'number'}."
     return text + (f" {r['warning']}." if r["warning"] else "")
 
 

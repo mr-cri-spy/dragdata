@@ -355,7 +355,7 @@ class _Parser:
     def call(self, name: str) -> Expr:
         if name.lower() == "list":
             raise FormulaError("list(...) can only be handed to a function in code, as in late_fees(list(Invoice, amount))")
-        if name.lower() in series.TIMED and name.lower() in self.functions:  # one from before these words meant something
+        if name.lower() in L.LATER and name.lower() in self.functions:  # one from before these words meant something
             raise FormulaError(f"{name.lower()} is about linked records now, and a function in code here has the same name. Give that function another name")
         if name.lower() in L.FUNCTIONS:
             return self.over_linked(name.lower())
@@ -414,11 +414,13 @@ class _Parser:
             _need(how, [value], NUMBER)
         elif value and value.kind == EMPTY:
             raise FormulaError(f"{how} needs a value of each record")
-        elif value and how not in ("list", "latest", "earliest") and value.kind not in (NUMBER, DATE):
+        elif value and how in ("total", "average", "smallest", "largest", "series") and value.kind not in (NUMBER, DATE):
             raise FormulaError(f"{how} needs a number or a date, not a {value.kind}")
         key = "\0" + repr((how, way.link_type_id, way.own, self.tokens[start:self.at]))  # the same words give the same value
         self.linked.append(L.Linked(key, how, way, value, only, frozenset(names), at))
-        return Expr(series.KIND if how == "series" else CF.P.list_of(value.kind) if how == "list" and value else value.kind if value else NUMBER, lambda env: env[0](key))
+        gives = {"series": series.KIND, "different": NUMBER, "values_of": TEXT}.get(how) or (
+            NUMBER if value is None else CF.P.list_of(value.kind) if how == "list" else value.kind)
+        return Expr(gives, lambda env: env[0](key))
 
     def not_linked(self, name: str, way: L.Way) -> str:
         if name in way.calculated.problems:

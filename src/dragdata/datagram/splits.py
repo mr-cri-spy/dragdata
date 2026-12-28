@@ -1,21 +1,25 @@
-"""How a metric is split: by a date per day, week, month, quarter or year, and by a second property next to the first.
+"""How a metric is split: by a date per hour, day, week, month, quarter or year, and by a second property next to the first.
 
 A period is named so that names in order are periods in order: 2026-04, 2026-W14, 2026 Q2. Where a year starts in another
 month, as a financial year does, it is named after both years: 2026-27, and its first quarter 2026-27 Q1.
 
-A number is split into bands instead, such as days overdue under 0, 0 to under 30, and 30 or more.
+A number is split into bands instead, such as days overdue under 0, 0 to under 30, and 30 or more, or into steps of the
+same width, such as 0 to under 50 and 50 to under 100.
 """
 from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Collection, Sequence
 from datetime import date
-from decimal import Context, Decimal
+from decimal import ROUND_FLOOR, Context, Decimal, localcontext
 from itertools import pairwise
 from typing import Any, Literal
 
-Every = Literal["day", "week", "month", "quarter", "year"]
+from .conditions import WIDE
+
+Every = Literal["hour", "day", "week", "month", "quarter", "year"]
 MAX_FILLED = 400  # periods between the first and the last. With more, one of the dates is surely a mistake
+MAX_STEPS = 50  # of one width from the first to the last. With more, those with nothing in them are left out
 MAX_BANDS = 12  # numbers at which one starts, so a chart of them can still be read
 
 
@@ -25,7 +29,12 @@ def period(value: Any, every: str, starts: int = 1) -> str | None:
         d = date.fromisoformat(str(value)[:10])
     except ValueError:
         return None
-    return None if d.year < 2 or d.year > 9997 else _name(_index(d, every, starts), every, starts)
+    if d.year < 2 or d.year > 9997:
+        return None
+    if every == "hour":
+        said = str(value)[11:13]
+        return f"{d.isoformat()} {said if said.isdigit() else '00'}:00"
+    return _name(_index(d, every, starts), every, starts)
 
 
 def _index(d: date, every: str, starts: int) -> int:
@@ -36,6 +45,8 @@ def _index(d: date, every: str, starts: int) -> int:
 
 
 def _name(i: int, every: str, starts: int) -> str:
+    if every == "hour":
+        return f"{date.fromordinal(i // 24).isoformat()} {i % 24:02}:00"
     if every == "day":
         return date.fromordinal(i).isoformat()
     if every == "week":
@@ -51,6 +62,8 @@ def _name(i: int, every: str, starts: int) -> str:
 def _back(name: str, every: str) -> int:
     """The number of a period from its name."""
     year = int(name[:4])
+    if every == "hour":
+        return date.fromisoformat(name[:10]).toordinal() * 24 + int(name[11:13])
     if every == "day":
         return date.fromisoformat(name).toordinal()
     if every == "week":
@@ -72,12 +85,38 @@ def _starts(at: Sequence[int | float]) -> list[Decimal]:
     return [Decimal(str(x)) for x in at]
 
 
+def _said(x: Decimal) -> str:
+    """The number with every digit it has, and no zeros behind them."""
+    return f"{x.normalize(Context(prec=len(x.as_tuple().digits))):,f}"
+
+
 def bands(at: Sequence[int | float]) -> list[str]:
     """The names of the bands that start at these numbers, in order. The first one is everything below them."""
-    said = [f"{x.normalize(Context(prec=len(x.as_tuple().digits))):,f}" for x in _starts(at)]  # with every digit it has
+    said = [_said(x) for x in _starts(at)]
     return [f"under {said[0]}", *(f"{a} to under {b}" for a, b in pairwise(said)), f"{said[-1]} or more"]
 
 
 def band(value: Decimal | None, at: Sequence[int | float]) -> str | None:
     """The band that a number falls in, or None if it is no number."""
     return None if value is None else bands(at)[bisect_right(_starts(at), value)]
+
+
+def step(value: Decimal | None, width: int | float) -> str | None:
+    """The step of this width that a number falls in, counted from 0, or None if it is no number."""
+    if value is None:
+        return None
+    with localcontext(WIDE):  # the usual 28 digits are too few for a long number
+        return _step(int((value / Decimal(str(width))).to_integral_value(ROUND_FLOOR)), width)
+
+
+def _step(i: int, width: int | float) -> str:
+    with localcontext(WIDE):
+        a, b = (_said(n * Decimal(str(width))) for n in (i, i + 1))
+    return f"{a} to under {b}"
+
+
+def steps(names: Collection[str], width: int | float) -> list[str]:
+    """These steps in order, with the empty ones in between unless there are too many for a chart."""
+    with localcontext(WIDE):
+        at = sorted(int((Decimal(n.split(" to under ")[0].replace(",", "")) / Decimal(str(width))).to_integral_value()) for n in names)
+    return [_step(i, width) for i in (range(at[0], at[-1] + 1) if at and at[-1] - at[0] < MAX_STEPS else at)]
