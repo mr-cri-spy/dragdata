@@ -21,10 +21,12 @@ a [formula](DATAGRAM_FORMULAS.md), which is read by a small parser and never run
 |---|---|---|
 | `object_type_id` | required: a type or an [interface](DATAGRAM_INTERFACES.md) | required |
 | `conditions` | optional filter | at least one, and all must be true |
-| `aggregate` | `count`, `sum`, `avg`, `min`, `max`, `count_distinct` | not allowed |
+| `aggregate` | `count`, `sum`, `avg`, `min`, `max`, `count_distinct`, `percentile` | not allowed |
+| `percentile` | with that aggregate: a place from 1 to 99, where 50 is the median | not allowed |
 | `property` | required unless the aggregate is `count` | not allowed |
 | `group_by` | optional | not allowed |
 | `group_every`, `year_starts` | optional: `day`, `week`, `month`, `quarter` or `year`, for a date in `group_by` | not allowed |
+| `group_bands` | optional: up to 12 numbers at which a band starts, for a number in `group_by` | not allowed |
 | `then_by` | optional: a property that splits each group again | not allowed |
 | `times` | optional: a property to multiply by, on each object, before adding up | not allowed |
 | `plus`, `minus` | optional: names of up to five other metrics to add, and five to take away | not allowed |
@@ -101,10 +103,32 @@ On a dashboard the table is a tile like any other chart, but choosing a period d
 
 **Before going back to an older DataGram,** delete metrics that use `group_every` or `then_by`. It cannot read them.
 
+## The middle value, and percentiles
+
+One very large invoice pulls an average up. The **median** does not move: half of the values are at or below it. *Percentile* asks
+the same for another place, such as the days within which 90 of 100 invoices are paid: `{"aggregate": "percentile", "percentile": 90}`.
+
+- Between two values, the result is on the line from one to the other, as with `PERCENTILE.INC` in a spreadsheet. It is worked out
+  from every value, and is not an approximation. It is shown to four decimals.
+- It works with `times`, split into groups, and on a past day. Of no values there is no median, and not 0.
+
+## In bands of a number
+
+"What is owed by age" adds up `amount`, is split by `daysOverdue`, and has `"group_bands": [0, 30, 60, 90]`. That gives *under 0*,
+*0 to under 30*, *30 to under 60*, *60 to under 90* and *90 or more*, always in this order. A number that is exactly 30 is in the band
+that starts at 30.
+
+- A band with nothing in it is shown: 0 for a sum or a count, and no value for an average.
+- Objects without a number are a group of their own, at the end.
+- The property can be a [formula](DATAGRAM_FORMULAS.md), such as the days between a due date and today.
+- `then_by` splits each band again. On a dashboard, choosing a band does not filter the page.
+
+**Before going back to an older DataGram,** delete metrics that use `percentile` or `group_bands`. It cannot read them.
+
 ## Multiplying on each object
 
 "Value of stock" adds up `quantity` with `"times": "unitPrice"`: each object's quantity is multiplied by its
-own price, and the results are added. It works for adding up, average, smallest and largest. An object with
+own price, and the results are added. It works for adding up, average, median, percentile, smallest and largest. An object with
 either value missing is left out and counted, never treated as zero.
 
 ## Working one metric out from others

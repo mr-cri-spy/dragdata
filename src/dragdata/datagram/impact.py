@@ -146,7 +146,7 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
         pairs: list[tuple[str | None, str]] = []
         if d.property:
             pairs.append((d.property, {"sum": "adds it up", "avg": "averages it", "count_distinct": "counts its different values",
-                                       "min": "finds the smallest", "max": "finds the largest"}[d.aggregate]))
+                                       "min": "finds the smallest", "max": "finds the largest", "percentile": "finds the value at one place in it"}[d.aggregate]))
         if d.times:
             pairs.append((d.times, "multiplies by it"))
         if d.group_by:

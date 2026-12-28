@@ -2,15 +2,21 @@
 
 A period is named so that names in order are periods in order: 2026-04, 2026-W14, 2026 Q2. Where a year starts in another
 month, as a financial year does, it is named after both years: 2026-27, and its first quarter 2026-27 Q1.
+
+A number is split into bands instead, such as days overdue under 0, 0 to under 30, and 30 or more.
 """
 from __future__ import annotations
 
-from collections.abc import Collection
+from bisect import bisect_right
+from collections.abc import Collection, Sequence
 from datetime import date
+from decimal import Decimal
+from itertools import pairwise
 from typing import Any, Literal
 
 Every = Literal["day", "week", "month", "quarter", "year"]
 MAX_FILLED = 400  # periods between the first and the last. With more, one of the dates is surely a mistake
+MAX_BANDS = 12  # numbers at which one starts, so a chart of them can still be read
 
 
 def period(value: Any, every: str, starts: int = 1) -> str | None:
@@ -60,3 +66,18 @@ def between(names: Collection[str], every: str, starts: int = 1) -> list[str]:
         return []
     first, last = _back(min(names), every), _back(max(names), every)
     return sorted(names) if last - first >= MAX_FILLED else [_name(i, every, starts) for i in range(first, last + 1)]
+
+
+def _starts(at: Sequence[int | float]) -> list[Decimal]:
+    return [Decimal(str(x)) for x in at]
+
+
+def bands(at: Sequence[int | float]) -> list[str]:
+    """The names of the bands that start at these numbers, in order. The first one is everything below them."""
+    said = [f"{x.normalize():,f}" for x in _starts(at)]
+    return [f"under {said[0]}", *(f"{a} to under {b}" for a, b in pairwise(said)), f"{said[-1]} or more"]
+
+
+def band(value: Decimal | None, at: Sequence[int | float]) -> str | None:
+    """The band that a number falls in, or None if it is no number."""
+    return None if value is None else bands(at)[bisect_right(_starts(at), value)]

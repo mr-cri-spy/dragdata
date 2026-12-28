@@ -1,7 +1,7 @@
 """Metrics and rules a workspace defines as data, evaluated over the graph.
 
 A **metric** is a number: a count, sum, average, minimum, maximum or distinct count of one object
-type, optionally filtered and grouped. A **rule** lists the objects that need attention because all
+type, or the value at one place among them such as the median, optionally filtered and grouped. A **rule** lists the objects that need attention because all
 of its conditions hold. Both report exactly which objects they used and how many they left out, so
 a number can be traced to its objects, and from there to its source rows. Definitions are data, and no
 model is called. A property can be a formula, which ``formulas`` works out.
@@ -14,7 +14,8 @@ from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Any, Literal
+from itertools import pairwise
+from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
 from pydantic import Field, model_serializer, model_validator
@@ -38,7 +39,7 @@ from .visibility import EVERYTHING, View
 
 EVERY_ROW = Rows()
 CURRENCY = re.compile(r"currency(_?code)?", re.I)
-OF_AMOUNTS = ("sum", "avg", "min", "max")  # the results that mixed currencies spoil
+OF_AMOUNTS = ("sum", "avg", "min", "max", "percentile")  # the results that mixed currencies spoil
 MAX_GROUPS = 50
 MAX_COLUMNS = 12  # of the second split
 MANY = 2_000  # objects to follow links from
@@ -103,12 +104,14 @@ class MeasureDefinition(_Strict):
     description: str = Field(default="", max_length=1000)
     object_type_id: str = Field(max_length=40)
     conditions: list[Condition] = Field(default_factory=list, max_length=20)
-    aggregate: Literal["count", "sum", "avg", "min", "max", "count_distinct"] = "count"
+    aggregate: Literal["count", "sum", "avg", "min", "max", "count_distinct", "percentile"] = "count"
+    percentile: int | None = Field(default=None, ge=1, le=99)  # so many of a hundred values are at or below the result: 50 is the median
     property: PropName | None = None
     times: PropName | None = None  # each value is first multiplied by this property of the same object
     group_by: PropName | None = None
     group_every: splits.Every | None = None  # a date is split into days, weeks and so on
     year_starts: int | None = Field(default=None, ge=1, le=12)  # the month in which a year starts, for quarters and years
+    group_bands: list[Annotated[int | float, Field(allow_inf_nan=False)]] = Field(default_factory=list, max_length=splits.MAX_BANDS)  # a number is split into bands that start at these
     then_by: PropName | None = None  # each group is split again by this one
     plus: list[Name] = Field(default_factory=list, max_length=5)  # other saved metrics to add
     minus: list[Name] = Field(default_factory=list, max_length=5)  # and to take away
@@ -127,12 +130,18 @@ class MeasureDefinition(_Strict):
             raise ValueError("count takes no property, and every other calculation needs one")
         elif self.times and self.aggregate == "count_distinct":
             raise ValueError("only numbers can be multiplied, not a count of different values")
-        if (self.group_every or self.then_by) and not self.group_by:
+        if (self.aggregate == "percentile") != (self.percentile is not None):
+            raise ValueError("a percentile needs its place from 1 to 99, such as 50 for the median, and nothing else has one")
+        if (self.group_every or self.group_bands or self.then_by) and not self.group_by:
             raise ValueError("choose first what to split by")
         if self.then_by and self.then_by == self.group_by:
             raise ValueError("choose another property for the second split")
         if self.year_starts and self.group_every not in ("quarter", "year"):
             raise ValueError("only quarters and years depend on the month in which a year starts")
+        if self.group_bands and self.group_every:
+            raise ValueError("a split is by dates or by bands of a number, not both")
+        if any(b <= a for a, b in pairwise(self.group_bands)):
+            raise ValueError("each band has to start at a higher number than the one before it")
         if self.name in (name for _, name in self.uses()):
             raise ValueError("a metric cannot use itself")
         if self.times and self.property is None:
@@ -149,7 +158,8 @@ class MeasureDefinition(_Strict):
 
     def split(self) -> dict[str, Any]:
         """How it is split, for the metrics that it is worked out from."""
-        return {"group_by": self.group_by, "group_every": self.group_every, "year_starts": self.year_starts, "then_by": self.then_by}
+        return {"group_by": self.group_by, "group_every": self.group_every, "year_starts": self.year_starts,
+                "group_bands": self.group_bands, "then_by": self.then_by}
 
     def uses(self) -> list[tuple[str, str]]:
         """The other metrics it is worked out from, each with what is done with it."""
@@ -172,6 +182,8 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
             raise ActionError(f"It uses {p}, which is hidden from your role", 403)
     if d.group_every and not any(p["name"] == d.group_by and (lists.element(p.get("type")) or p.get("type")) in ("date", "datetime") for p in t.properties):
         raise ActionError(f"{d.group_by} of {t.name} is not a date, so it cannot be split by {d.group_every}")
+    if d.group_bands and not any(p["name"] == d.group_by and (lists.element(p.get("type")) or p.get("type")) in ("integer", "decimal") for p in t.properties):
+        raise ActionError(f"{d.group_by} of {t.name} is not a number, so it cannot be split into bands")
     links = G._link_type_map(conn, ws)
     for c in d.conditions:
         lt = links.get(c.link_type_id or "")
@@ -347,7 +359,15 @@ def _left(c: Condition, props: dict, degree: dict[tuple[str, str], Counter], o: 
     return None if n == 0 and c.op in ("is_set", "is_empty") else n  # "is empty" means "has no such link"
 
 
-def _aggregate(kind: str, values: list) -> int | float | str | None:
+def _percentile(values: list[Decimal], place: int) -> Decimal:
+    """The value that ``place`` of a hundred are at or below. Between two values it is on the line from one to the other, as in a spreadsheet."""
+    ranked = sorted(values)
+    whole, part = divmod((len(ranked) - 1) * place, 100)
+    return ranked[whole] if not part else ranked[whole] + (ranked[whole + 1] - ranked[whole]) * part / 100
+
+
+def _aggregate(d: MeasureDefinition, values: list) -> int | float | str | None:
+    kind = d.aggregate
     if kind == "count":
         return len(values)
     if kind == "count_distinct":
@@ -358,6 +378,8 @@ def _aggregate(kind: str, values: list) -> int | float | str | None:
         return _plain(sum(values, Decimal(0)))
     if kind == "avg":
         return _plain(_rounded(sum(values, Decimal(0)) / len(values), "0.0001"))
+    if d.percentile:
+        return _plain(_rounded(_percentile(values, d.percentile), "0.0001"))
     return _plain(min(values) if kind == "min" else max(values))
 
 
@@ -451,6 +473,11 @@ def _show_groups(out: dict, found: dict[str, list[dict]], adds_up: bool, every: 
         out["so_far"] = [g for g in rows if g["group"] <= today][-3:]  # not those still to come, as with a due date
         left = 0 if every else max(0, len(rows) - MAX_GROUPS)  # the latest ones are shown
         shown, out["groups_hidden"] = rows[left:] + ([have[None]] if None in have else []), left
+    elif d.group_bands:  # every one, in order, also those with nothing in them
+        have = {g["group"]: g for g in found["groups"]}
+        shown = [have.get(n) or {"group": n, "value": nothing, "objects": 0} for n in splits.bands(d.group_bands)] + (
+            [have[None]] if None in have else [])
+        out["groups_hidden"] = 0
     else:
         rows = _ranked(found["groups"])
         shown = rows if every else rows[:MAX_GROUPS]
@@ -525,8 +552,8 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
         if currency and props.get(currency):
             currencies.add(str(props[currency]).strip().upper())
         if d.group_by:
-            mine = {None if g in (None, "") else splits.period(g, d.group_every, d.year_starts or 1) if d.group_every else str(g)
-                    for g in lists.each(props.get(d.group_by))}
+            mine = {None if g in (None, "") else splits.period(g, d.group_every, d.year_starts or 1) if d.group_every
+                    else splits.band(_number(g), d.group_bands) if d.group_bands else str(g) for g in lists.each(props.get(d.group_by))}
             then = {None if g in (None, "") else str(g) for g in lists.each(props.get(d.then_by))} if d.then_by else set()
             several = several or len(mine) > 1 or len(then) > 1
             for g in mine:
@@ -537,7 +564,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
                     cells[g, h].append(v)
         if len(nodes) < sample:
             nodes.append({**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None})
-    out: dict = {"value": _aggregate(d.aggregate, values), "objects_used": len(values), "left_out": dict(left_out),
+    out: dict = {"value": _aggregate(d, values), "objects_used": len(values), "left_out": dict(left_out),
                  "_d": d, "_adds_up": d.aggregate in ("count", "sum", "count_distinct"),
                  "_named": not (view and currency and t.hides(view, currency)), "_warning": None,
                  "_currencies": currencies if d.aggregate in OF_AMOUNTS else set(),
@@ -549,7 +576,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
         out["warning"] = out["_warning"] = "Some objects are in more than one group, so the groups together are more than the whole"
     if d.group_by:
         found: dict[str, dict] = {"groups": groups, **({"columns": columns, "cells": cells} if d.then_by else {})}
-        _show_groups(out, {k: [{"group": g, "value": _aggregate(d.aggregate, v), "objects": len(v)} for g, v in x.items()] for k, x in found.items()}, out["_adds_up"])
+        _show_groups(out, {k: [{"group": g, "value": _aggregate(d, v), "objects": len(v)} for g, v in x.items()] for k, x in found.items()}, out["_adds_up"])
     if sample:
         out["objects"] = nodes
     return out
@@ -711,7 +738,7 @@ def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View
 
 def stored(d: MeasureDefinition) -> dict:
     """As saved. A metric without the newer parts stays readable for a DataGram from before they existed."""
-    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus", "times", "group_every", "year_starts", "then_by")}
+    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus", "times", "percentile", "group_every", "year_starts", "group_bands", "then_by")}
 
 
 def asking(conn: Connection, ws: str, qid: str) -> list[str]:
