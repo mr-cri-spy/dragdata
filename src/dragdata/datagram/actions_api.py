@@ -584,7 +584,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         """Ask it now and say whether the answer is as it should be. It changes nothing."""
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            return jsonable(CQ.ask_again(conn, ws, rt.settings, cid))
+            return jsonable({**CQ.ask_again(conn, ws, rt.settings, cid), "at": T.now().isoformat()})  # as a round notes it
 
     @router.post("/workspaces/{ws}/explore/actions/{name}/plan")
     def plan_many(ws: str, name: str, body: MA.Many, user: dict = Depends(current_user)) -> dict:

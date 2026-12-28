@@ -153,8 +153,8 @@ def read(raw: bytes, key: list[str]) -> Sent:
 
 # --------------------------------------------------------------------------- the table
 def _cost(text: str) -> int:
-    """The most bytes that it takes in the file: in quotes, with those inside it doubled, and a comma."""
-    return len(text.encode()) + text.count('"') + 3
+    """The bytes that it takes in the file: in quotes where it needs them, with those inside it doubled."""
+    return len(text.encode()) + (text.count('"') + 2 if any(ch in text for ch in '",\r\n;\t|') else 0)
 
 
 def _weight(row: dict[str, str]) -> int:
@@ -162,8 +162,8 @@ def _weight(row: dict[str, str]) -> int:
 
 
 def _as_file(size: int, rows: int, columns: list[str]) -> int:
-    """The most bytes that the table takes as a file, where a row also has a comma for each column that it left out."""
-    return size + (rows + 1) * (len(columns) + 1) + sum(_cost(n) for n in columns)
+    """The bytes that the table takes as a file, a few more at most: a row also has a comma for each column that it left out."""
+    return size + (rows + 1) * len(columns) + sum(_cost(n) + 2 for n in columns)
 
 
 def take(conn: Connection, settings: Settings, source, sent: Sent) -> dict:

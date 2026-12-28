@@ -259,17 +259,17 @@ def read_postgres(c: Postgres, password: str, max_rows: int, max_bytes: int, sam
 
 def as_csv(names: list[str], rows: list[list[str]]) -> bytes:
     """Sorted, because a database returns rows in any order and the same rows must give the same file."""
-    out = io.StringIO()
-    csv.writer(out, lineterminator="\n").writerows(sorted(rows))
-    return (first_line(names, out.getvalue()) + out.getvalue()).encode()
+    return as_written(names, sorted(rows)).encode()
 
 
-def first_line(names: list[str], rest: str) -> str:
-    """The first line of a file that DataGram writes. All in quotes, which says that a comma is between the values, where something
-    in the file could be taken for that instead. Not always, so that the same rows still give the file they gave before."""
+def as_written(names: list[str], rows: list[list[str]]) -> str:
+    """A table as a file that DataGram reads back as it was. The names are all in quotes, which says that a comma is between the
+    values, where something in the file could be taken for that instead. The values too if there is one column, as one name alone
+    could be a title. Not always, so that the same rows still give the file they gave before."""
+    unsure = any(ch in text for row in (names, *rows) for text in row for ch in ";\t|")
     out = io.StringIO()
-    unsure = any(ch in text for text in (rest, *names) for ch in ";\t|")
     csv.writer(out, lineterminator="\n", quoting=csv.QUOTE_ALL if unsure else csv.QUOTE_MINIMAL).writerow(names)
+    csv.writer(out, lineterminator="\n", quoting=csv.QUOTE_ALL if unsure and len(names) == 1 else csv.QUOTE_MINIMAL).writerows(rows)
     return out.getvalue()
 
 

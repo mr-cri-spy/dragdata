@@ -90,8 +90,10 @@ def decode_text(data: bytes) -> tuple[str, str]:
     raise ExtractionError("ENCODING", "Could not decode the text")
 
 
-# A first line with every name in quotes and a comma between them leaves nothing to guess.
-_ALL_QUOTED = re.compile(r'"(?:[^"]|"")*+"(?:,"(?:[^"]|"")*+")*+\r?(?:\n|\Z)')
+# A first line with every name in quotes and a comma between them leaves nothing to guess. One name alone can also be a title, so
+# then the line below it has to be one value in quotes too.
+_NAME = r'"(?:[^"]|"")*+"'
+_ALL_QUOTED = re.compile(rf'{_NAME}(?:(?:,{_NAME})++\r?(?:\n|\Z)|\r?(?:\n?\Z|\n{_NAME}\r?(?:\n|\Z)))')
 
 
 def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
@@ -100,13 +102,15 @@ def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:
         raise ExtractionError("CORRUPT_FILE", "The file contains binary data, not delimited text")
     sample = text[:20000]
     delimiter = "\t" if filename.lower().endswith(".tsv") else ","
-    if _ALL_QUOTED.match(text):
+    if not filename.lower().endswith(".tsv") and _ALL_QUOTED.match(text):
         delimiter = ","
     else:
-        try:
-            delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
-        except csv.Error:
-            pass
+        for part in (sample, sample.partition("\n")[2]):  # a title on the first line has no say
+            try:
+                delimiter = csv.Sniffer().sniff(part, delimiters=",;\t|").delimiter
+                break
+            except csv.Error:
+                pass
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     numbered = []
     start = 1  # the line a row starts on: a quoted value can run over several lines

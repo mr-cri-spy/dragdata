@@ -7,7 +7,7 @@ import { Async, Badge, Empty, Field, Modal, useAction, type Loaded } from "./ui"
 interface Check { question: string; says: string[]; finds: string[]; never: string[]; asked_as: "agent" | "owner" }
 export interface Kept extends Check { id: string; by: string; at: string; last: { passed: boolean | null; at: string } | null }
 export interface KeptList { items: Kept[]; every: string | null; last_at: string | null; asking: boolean }
-interface Tried { of: string; before?: string; passed: boolean; answer: string; problems: string[] }
+interface Tried { of: string; at: string; passed: boolean; answer: string; problems: string[] }
 export interface Questions { of: number; tried: number; items: { question: string; asked_as: string; before: boolean; after: boolean; answer_before: string; answer: string; problems: string[] }[] }
 
 const EVERY: [string, string][] = [["", "Only when you ask"], ["arrival", "Soon after new data"], ["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"]];
@@ -33,7 +33,7 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
       setAsking(x.id);
       const r = await run(() => post<Tried>(`${at}/${x.id}/ask`));
       if (r === undefined) break;
-      setGot((g) => ({ ...g, [x.id]: { ...r, of: content(x), before: x.last?.at } }));
+      setGot((g) => ({ ...g, [x.id]: { ...r, of: content(x) } }));
     }
     setAsking(null);
   };
@@ -55,10 +55,11 @@ export function CheckedQuestions({ ws, state, onNew }: { ws: string; state: Load
       </div>
       <Async state={state}>{({ items, every, last_at, asking: running }) => {
         // Nor when a round has asked it since.
-        const result = (x: Kept) => got[x.id]?.of === content(x) && got[x.id]?.before === x.last?.at ? got[x.id] : undefined;
-        const done = items.filter(result), wrong = done.filter((x) => !result(x)!.passed);
+        const result = (x: Kept) => got[x.id]?.of === content(x) && (x.last?.at ?? "") <= got[x.id].at ? got[x.id] : undefined;
+        const verdictOf = (x: Kept) => result(x)?.passed ?? x.last?.passed;  // the one that its row shows
+        const done = items.filter((x) => typeof verdictOf(x) === "boolean"), wrong = done.filter((x) => !verdictOf(x));
         return !items.length ? <Empty title="No checked questions yet">Ask something above and keep it with its right answer. DataGram can then ask it again after a change, and tells you what a change to a definition would break before you approve it.</Empty> : <div className="panel-body stack">
-          <p className="small" aria-live="polite">{done.length === items.length ? (wrong.length ? `${wrong.length} of ${items.length} are wrong.` : `All ${items.length} are right.`) : asking ? `${done.length} of ${items.length} asked.` : "Only owners see these. No AI model is called."}</p>
+          <p className="small" aria-live="polite">{asking ? `${items.filter(result).length} of ${items.length} asked.` : done.length === items.length ? (wrong.length ? `${wrong.length} of ${items.length} are wrong.` : `All ${items.length} are right.`) : "Only owners see these. No AI model is called."}</p>
           <div className="row wrap small">
             <label className="row">Ask them on their own <select className="input" style={{ width: "auto" }} disabled={busy} value={every ?? ""} onChange={(e) => void run(() => put(`/workspaces/${ws}/question-schedule`, { every: e.target.value || null }), "Saved").then((ok) => { if (ok) state.reload(); })}>{EVERY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
             <span className="muted">{running ? "They are being asked now." : every ? `${last_at ? `Last asked ${when(last_at)}. ` : ""}Owners get a note when one breaks.` : "Choose a time, and owners get a note when one breaks."}</span>
