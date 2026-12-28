@@ -45,8 +45,13 @@ jobs:
         run: python scripts/privacy_scan.py --tree
 
   # The hosted app runs on PostgreSQL, and the test job uses SQLite.
+  # It takes more than an hour in one go, so each of four jobs takes every fourth file, and together they run them all.
   postgres:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
     services:
       postgres:
         image: postgres:16-alpine
@@ -69,7 +74,11 @@ jobs:
       - name: DataGram tests on PostgreSQL
         env:
           DATAGRAM_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/datagram_test
-        run: pytest -q tests/datagram
+          PART: ${{ matrix.part }}
+        run: |
+          files=$(find tests/datagram -name 'test_*.py' | sort | awk -v part="$PART" 'NR % 4 == part')
+          test -n "$files"
+          pytest -q $files
 
   dependency-audit:
     runs-on: ubuntu-latest
