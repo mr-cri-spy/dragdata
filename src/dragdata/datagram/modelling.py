@@ -10,7 +10,7 @@ What is no longer wanted can be deleted while nothing holds a value for it and n
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, Literal
 
 import sqlalchemy as sa
 from pydantic import Field, model_validator
@@ -23,7 +23,8 @@ from .actions import ActionError, _Strict
 from .auth import membership
 from .discovery import ColumnMapping, TablePlan, _title_column, plan_table, property_name
 from .extract import Table
-from .interfaces import Kind, _one_at_a_time
+from .interfaces import _one_at_a_time
+from .lists import element, read
 from .pipeline import _record_ontology_change, ensure_link_type, ensure_object_type, jsonable, recompute_objects, type_id_for
 from .profiling import pascal, singular, table_concept, tokens
 from .renames import FIXED, current_names
@@ -34,6 +35,9 @@ ORIGIN = "by hand"
 COLUMN = "column:"  # how a link says which column of a file fills it in
 MAX_PROPERTIES = 200  # that a person can add to one type
 _NAME = r"^[A-Za-z][A-Za-z0-9_]{0,79}$"
+
+
+Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "list of text", "list of decimal", "list of date"]
 
 
 class NewProperty(_Strict):
@@ -56,6 +60,8 @@ class NewType(_Strict):
             raise ValueError("A property is listed twice")
         if self.title and self.title not in {self.key, *(p.name for p in self.properties)}:
             raise ValueError(f"{self.title} is not one of the properties")
+        if any(p.name.casefold() == self.key.casefold() and element(p.type) for p in self.properties):
+            raise ValueError(f"{self.key} identifies a record, so it holds one value")
         if any(p.name == "name" for p in self.properties) and self.title != "name":
             raise ValueError("“name” is what a record is called, so choose it as the title or call the property something else")
         return self
@@ -121,6 +127,8 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty, user:
         _may_see(conn, ws, t, d.name, user)
         if types_with(conn, ws, type_id, d.name):
             raise ActionError(f"{d.name} is a shared property. Change it under Shared properties", 409)
+        if element(d.type) and d.name == t["key_property"]:
+            raise ActionError(f"{d.name} identifies each {t['name']}, so it holds one value")
         if d.type != old.get("type"):
             _unfilled(conn, ws, t, d.name, "so its kind stays as it is")
             _unused(conn, ws, t, d.name, "so its kind stays as it is", user)
@@ -380,7 +388,9 @@ class Said:
             if m.kind in ("key", "property", "linked_property") and kind and kind != profiles[m.column]["type"]:
                 plan.kinds[m.column] = kind
                 if m.kind != "key":
-                    m.transform = "parse_number" if kind in ("integer", "decimal") else "parse_date" if kind in ("date", "datetime") else "trim"
+                    m.transform = "parse_number" if kind in ("integer", "decimal") else "parse_date" if kind in ("date", "datetime") else "split_list" if element(kind) else "trim"
+        if plan.title_column and element(plan.kinds.get(plan.title_column)):
+            plan.title_column = None  # a record is not called by a list
 
     def _own_key(self, m: ColumnMapping, plan: TablePlan) -> None:
         """asset_id in a file is the tag of an Asset, if a person said that its tag identifies it."""
@@ -405,8 +415,10 @@ def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:
     fits["datetime"] = fits["date"]
     words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses"}
     out = []
-    for column, kind in plan.kinds.items():
-        odd = [i for i, r in enumerate(rows, start=1) if kind in fits and (v := normal(r.get(column), column, kind)) is not None and not fits[kind](v)]
+    for column, said in plan.kinds.items():
+        kind = element(said) or said
+        odd = [i for i, r in enumerate(rows, start=1) if kind in fits and any(not fits[kind](v) for v in (
+            read(r.get(column), said) or () if element(said) else (normal(r.get(column), column, kind),)) if v is not None)]
         if odd:  # the value itself stays out, as everyone in the workspace reads this
             out.append({"severity": "warning", "column": column, "code": "NOT_AS_SAID",
                         "message": f"{_several(len(odd), 'value is', 'values are')} not {words[kind]}, which is what {column} was said to hold. The first is in row {odd[0]} of the table"})

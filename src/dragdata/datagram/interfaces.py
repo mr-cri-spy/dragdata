@@ -27,6 +27,7 @@ from . import conditions, link_limits
 from . import db as T
 from . import graphops as G
 from .actions import ActionError, PropName, _Strict
+from .lists import element
 from .pipeline import _record_ontology_change
 from .visibility import View
 
@@ -36,6 +37,11 @@ if TYPE_CHECKING:
 Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email"]
 _FITS = {"decimal": {"integer", "decimal"}, "integer": {"integer"}, "date": {"date", "datetime"},
          "datetime": {"date", "datetime"}, "boolean": {"boolean"}, "email": {"email"}}
+
+
+def fits(kind: str, have: str | None) -> bool:
+    """Whether a property that holds ``have`` can stand for one that is said to be a ``kind``. Several values are not one."""
+    return have in _FITS[kind] if kind in _FITS else element(have) is None or have == kind
 
 
 class InterfaceProperty(_Strict):
@@ -152,7 +158,7 @@ def _problem(shape: dict, types: dict[str, dict], links: dict[str, dict], shapes
                     return f"{t['name']} does not say which property is its {p['name']}"
             elif mine not in kinds:
                 return f"{t['name']} has no property {mine}"
-            elif kinds[mine] not in _FITS.get(p["type"], {kinds[mine]}):
+            elif not fits(p["type"], kinds[mine]):
                 return f"{p['name']} is a {p['type']}, but {mine} of {t['name']} is a {kinds[mine]}"
         for x in shape["links"]:
             own = i["links"].get(x["name"])
@@ -530,7 +536,7 @@ def suggest(conn: Connection, ws: str) -> dict | None:
         have = {}
         for label, kind, hints in _PARTY:
             p = next((p for p in props if _words(p["name"]) & hints
-                      and p.get("type") in _FITS.get(kind, {p.get("type")})), None)
+                      and fits(kind, p.get("type"))), None)
             if p:
                 have[label] = p["name"]
         if have.keys() & {"email", "phone", "address", "taxId"}:

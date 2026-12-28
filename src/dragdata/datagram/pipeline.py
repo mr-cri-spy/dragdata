@@ -21,9 +21,9 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import EXTRACTION_VERSION
-from . import bulk, carry
+from . import bulk, carry, content
 from . import db as T
-from . import knowledge, link_history
+from . import knowledge, link_history, lists
 from . import valid_time as V
 from .discovery import TablePlan, is_own_key, plan_table, property_name
 from .renames import current_names
@@ -388,6 +388,11 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     """``replaces`` is the older version of this file. Returns the objects that it no longer says something about."""
     conn, ws = w.conn, w.ws
     kinds = {c: p["type"] for c, p in kind_profiles.items()} | plan.kinds
+    # The table keeps such a cell as it is written. Only the property holds its values one by one.
+    several = {c: [lists.read(r.get(c), k) for r in table.rows] for c, k in plan.kinds.items() if lists.element(k)}
+    for c, held in several.items():
+        found = {f"holds:{k}" for k in content.by_values([v for v in held if v])}
+        kind_profiles = {**kind_profiles, c: {**kind_profiles[c], "semantic": sorted({*kind_profiles[c].get("semantic", []), *found})}}
     props = []
     for m in plan.mappings:
         if m.kind in ("key", "property"):
@@ -518,10 +523,11 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
         if oid:
             for m in plan.mappings:
                 if m.kind in ("key", "property"):
-                    _assert(w, oid, m.property_name, normalized.get(m.column), rec_id, m.column, m.transform, location)
+                    _assert(w, oid, m.property_name, several[m.column][idx - 1] if m.column in several else normalized.get(m.column), rec_id, m.column, m.transform, location)
         for m in plan.mappings:
             if m.kind == "linked_property" and m.concept in linked_objects:
-                _assert(w, linked_objects[m.concept], m.property_name, normalized.get(m.column), rec_id, m.column,
+                _assert(w, linked_objects[m.concept], m.property_name,
+                        several[m.column][idx - 1] if m.column in several else normalized.get(m.column), rec_id, m.column,
                         m.transform, location)
         if len(w.record_rows) >= 1000:
             w.flush(links=False)
@@ -849,7 +855,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                     props.setdefault(a["property"], None)
                     continue
                 props[a["property"]] = a["value"]
-                vkey = json.dumps(a["value"], sort_keys=True)
+                # The same values in another order are no conflict.
+                vkey = json.dumps(sorted(a["value"], key=str) if isinstance(a["value"], list) else a["value"], sort_keys=True, default=str)
                 values[a["property"]][vkey].append({"file_id": a["file_id"],
                                                     "filename": names.get(a["file_id"]) or location.get("file"),
                                                     "location": a["location"], "assertion_id": a["id"]})
@@ -867,7 +874,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
             title = obj.title
             tp = tprops[1]
             if tp and props.get(tp) not in (None, "") and not view.hides(obj.object_type_id, tp):
-                title = str(props[tp])
+                title = str(lists.text(props[tp]))
             elif not obj.is_stub and props.get("name") and not view.hides(obj.object_type_id, "name"):
                 title = str(props["name"])
             changed = {k: {"from": obj.properties.get(k), "to": v} for k, v in props.items()

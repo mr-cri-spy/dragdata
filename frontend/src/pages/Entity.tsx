@@ -46,7 +46,7 @@ function EditProperty({ ws, oid, props, initial, onDone, onClose }: { ws: string
       </Field>
       <Field label="New value"><input className="input" value={value} onChange={(e) => setValue(e.target.value)} /></Field>
       <Field label="Reason (recorded in the audit log)"><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></Field>
-      <p className="small muted">Your edit is added as a manual assertion. The values from source files stay on record and remain visible in lineage.</p>
+      <p className="small muted">Your edit is added as a manual assertion. The values from source files stay on record and remain visible in lineage. In a property that holds a list, write ; between the values.</p>
     </Modal>
   );
 }

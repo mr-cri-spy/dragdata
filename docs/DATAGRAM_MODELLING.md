@@ -16,7 +16,7 @@ On the Ontology page:
   has a column that says so, name it. Two links between the same types can each have their own column, and a link can
   lead back to the same type, such as an employee and their manager.
 
-The kinds are text, number, whole number, date, date and time, yes or no, and email.
+The kinds are text, number, whole number, date, date and time, yes or no, email, and a list of texts, numbers or dates.
 
 Records then come from a file, or from an [action](DATAGRAM_ACTIONS.md#creating-a-record-on-its-own) that creates
 one. All of this can be part of a [draft](DATAGRAM_DRAFTS.md), so that a whole model is seen before it is made, and
@@ -36,6 +36,26 @@ A value that does not fit its kind is kept as it is in the file, and the table s
 first one is. Every mapping gives its reason, as always.
 
 Files that are here already keep how they were read. **Reprocess** on the Uploads page reads one again.
+
+## Properties that hold a list
+
+An asset can have several uses, and a customer several contacts. The cell `Water; Spare` then gives two values, each kept
+once. The first of these that the cell has stands between its values: a new line, `;`, `|`, or a comma. So
+`1,200; 30` is two numbers, and `Water, Spare` is two words. A cell such as `["Water", "Spare"]` is read as well. DataGram never
+guesses that a column holds lists, so this has to be written down.
+
+| Place | What a list does |
+|---|---|
+| Filters, metrics, rules and the checks of actions | *is*, *is more than* and *is one of* are true when they are for one of the values. *is not* and *is none of* are true when they are for none |
+| Groups of a metric, and the charts of Explore | A record is counted under each of its values, and a metric says that the groups are then more than the whole |
+| Counting different values | Counts the values, not the lists |
+| `find` in a [function in code](DATAGRAM_CODE_FUNCTIONS.md) | Finds the records that have the value |
+| Two files | The same values in another order are no conflict |
+| OWL export | One statement for each value |
+| A formula, [SQL](DATAGRAM_SQL.md), a CSV file, and a function that reads a record | One text, `Water; Spare`. The text is read back as the same list when a person, an action or a function writes it |
+
+A list cannot identify a record, stand for a property of an interface or a shared property, or decide which records a member sees.
+Numbers in a list are not added up.
 
 ## Deleting
 
@@ -64,4 +84,6 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 - The key of a type cannot be changed to another property afterwards. It can be renamed.
 - A key has one property.
 - A person can add 200 properties to one type.
-- The code is in `src/dragdata/datagram/modelling.py`, and the tests in `tests/datagram/test_modelling.py`.
+- A value in a list that itself has `;` in it, as a JSON cell can, becomes two when somebody saves that list again by hand.
+- There is no kind for a place on a map, an attached file or a group of fields.
+- The code is in `modelling.py` and `lists.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py` and `test_lists.py`.

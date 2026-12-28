@@ -26,6 +26,7 @@ from . import formulas as F
 from . import graphops as G
 from . import link_limits
 from . import linked as L
+from . import lists
 from . import lookups as LU
 from . import small_python as P
 from .actions import ActionDefinition, ActionError, CodeEdit, CreateEdit, LinkedError, Lookup
@@ -159,7 +160,7 @@ class World:
         for p, v in want:
             if p["name"] == t["key_property"]:
                 where.append(o.key_value == normalize_key(CF.plain(v)))
-            elif F.kind_of(p) == F.TEXT:
+            elif F.kind_of(p) == F.TEXT and not lists.element(p.get("type")):
                 where.append(sa.cast(T.objects.c.properties[p["name"]].as_string(), sa.Text) == v)
         many = self.conn.execute(sa.select(sa.func.count()).select_from(sa.select(o.id).where(*where).limit(MAX_SEARCHED + 1).subquery())).scalar_one()
         if many > MAX_SEARCHED:
@@ -167,7 +168,7 @@ class World:
         self._went(many)
         found = []
         for r in self.conn.execute(sa.select(T.objects).where(*where).order_by(o.key_value, o.id)):
-            if all(p["name"] == t["key_property"] or F._typed(F.kind_of(p), (r.properties or {}).get(p["name"])) == v for p, v in want):
+            if all(p["name"] == t["key_property"] or v in (F._typed(F.kind_of(p), x) for x in lists.each((r.properties or {}).get(p["name"]))) for p, v in want):
                 found.append(r)
                 if len(found) > P.MAX_LIST:
                     raise CodeError(f"find gives more than {P.MAX_LIST:,} {t['name']}. Say more about which ones are meant")

@@ -22,7 +22,7 @@ from . import graphops as G
 from .actions import ActionError, PropName, _Strict
 from .auth import ROLES, membership
 from .combine import changed
-from .interfaces import _FITS, Kind, _one_at_a_time
+from .interfaces import Kind, _one_at_a_time, fits
 from .pipeline import _record_ontology_change
 from .renames import rename_property
 from .visibility import limit, no_title
@@ -85,7 +85,7 @@ def _unfit(t: dict | None, name: str, kind: str) -> str | None:
     p = next((p for p in t["properties"] if p["name"] == name), None)
     if p is None:
         return f"{t['name']} has no property {name}"
-    if p.get("type") not in _FITS.get(kind, {p.get("type")}):
+    if not fits(kind, p.get("type")):
         return f"{name} is a {kind}, but {name} of {t['name']} is a {p.get('type')}"
     return None
 

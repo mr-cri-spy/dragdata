@@ -4,9 +4,10 @@ import { useParams } from "react-router-dom";
 import { Plus, Trash2 } from "lucide-react";
 import { del, put } from "../api";
 import type { LinkType, ObjectType } from "../pages/Ontology";
-import { KINDS } from "./interfaces";
+import { KINDS as ONE } from "./interfaces";
 import { Field, Modal, useAction } from "./ui";
 
+const KINDS: [string, string][] = [...ONE, ["list of text", "List of texts"], ["list of decimal", "List of numbers"], ["list of date", "List of dates"]];
 const NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 /** "What we paid" becomes whatWePaid, as DataGram names the columns of a file. */
 const asName = (s: string) => s.trim().split(/[^A-Za-z0-9_]+/).filter(Boolean).map((w, i) => i ? w[0].toUpperCase() + w.slice(1) : w[0].toLowerCase() + w.slice(1)).join("");
@@ -52,7 +53,7 @@ export function NewType({ onClose, onSaved }: { onClose: () => void; onSaved: ()
       </table></div>
       <div><button className="btn sm" disabled={rows.length >= 100} onClick={() => setRows([...rows, { ...BLANK }])}><Plus size={13} /> Property</button></div>
       {name.trim() && problem && <p className="small" style={{ color: "var(--warn)" }}>{problem}</p>}
-      <p className="xs muted">Two records with the same value in the property that identifies them are one record. A file that comes later follows what you write here: its columns fill in the properties of the same name, and values are read as the kind you chose. An action can add records without a file.</p>
+      <p className="xs muted">Two records with the same value in the property that identifies them are one record. A file that comes later follows what you write here: its columns fill in the properties of the same name, and values are read as the kind you chose. A list is a cell such as “pump; spare”. An action can add records without a file.</p>
     </Modal>
   );
 }

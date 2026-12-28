@@ -48,6 +48,7 @@ export function stamp(ts: string | null | undefined): string {
 
 export function show(v: unknown): string {
   if (v === null || v === undefined || v === "") return "–";
+  if (Array.isArray(v) && v.every((x) => typeof x !== "object")) return v.join("; ") || "–";
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 }

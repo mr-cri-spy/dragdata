@@ -467,6 +467,7 @@ class Question(Sandbox):
         if c.kind not in _KINDS:
             for r in rows:
                 v = r[i]
+                v = (F._typed(F.TEXT, v) or v) if isinstance(v, list) else v
                 r[i] = None if v is None or v == "" else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
             return "TEXT"
         read = [F._typed(c.kind, r[i]) for r in rows]

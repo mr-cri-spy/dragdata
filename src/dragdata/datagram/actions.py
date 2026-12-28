@@ -28,7 +28,7 @@ from sqlalchemy.engine import Connection
 from . import conditions as C
 from . import db as T
 from . import graphops as G
-from . import knowledge, link_history, link_limits
+from . import knowledge, link_history, link_limits, lists
 from . import valid_time as V
 from . import notices as NT
 from . import webhooks as W
@@ -73,18 +73,21 @@ def _object(conn: Connection, ws: str, oid: str | None):
     return row
 
 
-def _check_property(conn: Connection, type_id: str, prop: str | None) -> None:
+def _check_property(conn: Connection, type_id: str, prop: str | None) -> str | None:
+    """The kind of value that the property holds."""
     t = conn.execute(sa.select(T.object_types).where(T.object_types.c.id == type_id)).mappings().one()
-    if prop not in {p["name"] for p in t["properties"]}:
+    kinds = {p["name"]: p.get("type") for p in t["properties"]}
+    if prop not in kinds:
         raise ActionError(f"{prop!r} is not a property of {t['name']}")
     if prop == t["key_property"]:
         raise ActionError("The identity key cannot be edited; merge objects instead")
+    return kinds[prop]
 
 
 def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, actor: str, note: str = "") -> dict:
     """Assert a value by hand. Other values stay as inactive history."""
     obj = _object(conn, ws, oid)
-    _check_property(conn, obj.object_type_id, prop)
+    value = lists.as_kept(value, _check_property(conn, obj.object_type_id, prop))
     replaced = knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop)
     aid = T.new_id("as")
     conn.execute(T.assertions.insert().values(

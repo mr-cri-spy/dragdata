@@ -49,9 +49,13 @@ _ISO = re.compile(r"\d{4}-\d{2}-\d{2}")
 def compare(left: Any, op: str, right: Any) -> bool:
     """Compare as numbers when both sides are numbers, else as text (ISO dates sort correctly)."""
     if op in ("is_set", "is_empty"):
-        return (left not in (None, "")) == (op == "is_set")
+        return (left not in (None, "", [])) == (op == "is_set")
     if op in ("in", "not_in"):
         return any(compare(left, "eq", x) for x in right) == (op == "in")
+    if isinstance(right, list):  # another property, which holds several values
+        return any(compare(left, "eq", x) for x in right) == (op == "eq") if op in ("eq", "ne") else any(compare(left, op, x) for x in right)
+    if isinstance(left, list):  # true for a list when it is for one of its values, and "is not" when none of them is it
+        return all(compare(x, op, right) for x in left) if op == "ne" else any(compare(x, op, right) for x in left)
     if left in (None, ""):
         return op == "ne"
     a, b = number(left), number(right)

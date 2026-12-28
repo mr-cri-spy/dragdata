@@ -25,6 +25,7 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
+from . import lists
 from .actions import ActionError, _number, _plain, _Strict
 from .pipeline import _record_ontology_change
 from .row_limits import Rows
@@ -426,6 +427,8 @@ def say(v: Any) -> str:
 # --------------------------------------------------------------------------- one object type
 def _typed(kind: str, v: Any) -> Any:
     """A stored value as the formula uses it, or None if it is not of the kind its property says."""
+    if isinstance(v, list) and kind == TEXT and not any(isinstance(x, (list, dict)) for x in v):
+        return lists.text(v) or None
     if v in (None, "") or isinstance(v, (list, dict)):
         return None
     if kind == NUMBER:

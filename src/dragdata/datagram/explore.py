@@ -23,6 +23,7 @@ from . import formats
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
+from . import lists
 from . import measures as M
 from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _Strict
 from .measures import _known, _order
@@ -220,6 +221,7 @@ def export(conn: Connection, ws: str, x: Exploration, view: View) -> tuple[str, 
 
 def _cell(v: Any) -> Any:
     """A text that a spreadsheet would run as a formula is kept a text."""
+    v = lists.text(v)
     return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
 
 
@@ -276,9 +278,9 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
     out = []
     found = [*{o.id: (o, v) for o, v in [*here, *(there or [])]}.values()]
     for p in seen:
-        values = [v[p["name"]] for _, v in found if _has(v.get(p["name"]))]
+        values = [*lists.flat(v[p["name"]] for _, v in found if _has(v.get(p["name"])))]
         different = len({str(v).casefold() for v in values})
-        kind = _kind(values, p.get("type"))
+        kind = "text" if lists.element(p.get("type")) else _kind(values, p.get("type"))
         if p["name"] in own or different < 2 or (kind == "text" and different > max(MAX_BARS, len(values) // 2)):
             continue
         if kind == "text" and (different == len(values) or any(str(v).startswith(("{", "[")) for v in values)):
@@ -296,21 +298,22 @@ def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict
 
 
 def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None, typed: str | None = None) -> dict | None:
-    """With ``there``, the same bars are counted for both sets."""
-    ours, theirs = ([v[name] for _, v in found if _has(v.get(name))] for found in (here, there or []))
+    """With ``there``, the same bars are counted for both sets. An object with a list is in the bar of each of its values."""
+    ours, theirs = ([*lists.flat(v[name] for _, v in found if _has(v.get(name)))] for found in (here, there or []))
+    without, others = (sum(not _has(v.get(name)) for _, v in found) for found in (here, there or []))
     values = [*ours, *theirs]
     if not values:
         return None
-    kind = _kind(values, typed)
+    kind = "text" if lists.element(typed) else _kind(values, typed)
     with localcontext(WIDE):
         bars, more = {"number": _numbers, "date": _dates, "text": _texts}[kind](values)
         if there is not None:
             bars = [{**b, "count": n, "other": m} for b, n, m in zip(bars, _count(kind, bars, ours), _count(kind, bars, theirs), strict=True)]
-        out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": len(here) - len(ours)}
+        out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": without}
         if kind == "number":
             out |= _sums(ours)
         if there is not None:
-            out["other"] = {"without": len(there) - len(theirs), **(_sums(theirs) if kind == "number" else {})}
+            out["other"] = {"without": others, **(_sums(theirs) if kind == "number" else {})}
     return out
 
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import lists
+
 KINDS = {
     "email": "Email addresses",
     "phone": "Phone numbers",
@@ -70,7 +72,7 @@ def by_name(name: str) -> set[str]:
 
 def by_values(values: list[Any]) -> set[str]:
     """Kinds that at least four in five of the filled cells have the form of."""
-    texts = [str(v).strip() for v in values[:2000] if v not in (None, "")]
+    texts = [str(v).strip() for v in lists.flat(values[:2000]) if v not in (None, "")]
     if not texts:
         return set()
     need = 0.8 * len(texts)
