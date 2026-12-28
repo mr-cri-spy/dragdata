@@ -510,9 +510,8 @@ def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str =
     return {"ok": True, "proposed": True, "review_id": rid}
 
 
-def asker(conn: Connection, ws: str, task: Any) -> tuple[dict, str]:
-    """The person who asked, if they may still make changes, and their role."""
-    p = task["payload"]
+def asker(conn: Connection, ws: str, p: dict) -> tuple[dict, str]:
+    """The person who asked for a change, if they may still make changes, and their role. ``p`` says who it was."""
     user = conn.execute(sa.select(T.users).where(T.users.c.id == p["by"], T.users.c.is_active.is_(True))).mappings().first()
     role = membership(conn, ws, dict(user)) if user else None
     if user is None or role is None or ROLES[role] < ROLES["editor"]:
@@ -522,6 +521,27 @@ def asker(conn: Connection, ws: str, task: Any) -> tuple[dict, str]:
 
 def steps(task: Any) -> list[dict]:
     return task["payload"]["steps"] if "steps" in task["payload"] else [task["payload"]]
+
+
+def told(step: dict, role: str, view: View | None = None) -> dict:
+    """A change of a draft as this reader may see it. What an action or an automatic request does is for owners, so others who
+    work in the same draft, or see it in the review queue, only learn that there is one. So it is with how a value is shown that is hidden from them."""
+    if step["op"] == "format_property" and view and view.hides(step["at"], step["body"]["property"]):
+        what = "how a property is shown"
+    elif role == "owner" or step["op"] not in _FOR_OWNERS:
+        return step
+    else:
+        what = f"an {OPS[step['op']].what}"
+    return {"id": step["id"], "op": step["op"], "title": f"A change to {what}", "rows": [], "by_email": step.get("by_email")}
+
+
+def told_all(task: dict, role: str) -> dict:
+    """A review task with ``told`` for each of its changes."""
+    p = task["payload"]
+    return {**task, "payload": {**p, "steps": [told(s, role) for s in p["steps"]]}} if task["kind"] == KIND and "steps" in p else task
+
+
+_FOR_OWNERS = {"save_action", "retire_action", "save_automation", "switch_automation", "delete_automation"}
 
 
 class StepError(ActionError):
@@ -534,13 +554,18 @@ class StepError(ActionError):
 _HELD = {"save_type", "delete_type", "save_property", "delete_property", "save_link", "delete_link"}
 
 
-def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None) -> list[dict]:
-    """Every change of the task in its order, as the person who asked may make it. Returns what each one did."""
-    user, role = asker(conn, ws, task)
+def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None, reader: str = "owner") -> list[dict]:
+    """Every change of the task in its order, as the person who asked for it may make it. Returns what each one did.
+    ``reader`` is the role of who is told what went wrong."""
+    known: dict[str, tuple[dict, str]] = {}
     out = []
     for s in steps(task):
+        p = s if "by" in s else task["payload"]  # several people can work in one draft
         op, at, body = s["op"], s["at"], OPS[s["op"]].body.model_validate(s["body"])
         try:
+            if p["by"] not in known:
+                known[p["by"]] = asker(conn, ws, p)
+            user, role = known[p["by"]]
             if op in _HELD:  # first, so that nobody changes it between this look and the end
                 MD.hold(conn, ws, at)
             if jsonable(OPS[op].now(conn, ws, at, body)) != s["was"]:
@@ -550,7 +575,8 @@ def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None)
                 out.append(_make(conn, ws, op, at, body, _by(conn, ws, user, role), approver))
         except (ActionError, RenameError, LookupError) as exc:
             if "id" in s:
-                raise StepError(f"{s['title']}: {exc}", s["id"]) from exc
+                seen = told(s, reader)
+                raise StepError(f"{s['title']}: {exc}" if seen is s else f"{seen['title']} can no longer be made", s["id"]) from exc
             raise
     return out
 
@@ -572,7 +598,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         task = _row(conn, ws, T.review_tasks, rid)
         if task is None or task["kind"] != KIND:
             raise HTTPException(404, "Review task not found")
-        if task["status"] in T.UNSUBMITTED and task["payload"]["by"] != user["id"]:
+        if task["status"] in T.UNSUBMITTED and task["payload"]["by"] != user["id"] and not (task["status"] == "draft" and task["payload"].get("shared")):
             raise HTTPException(404, "Review task not found")
         if task["status"] not in ("open", "draft"):
             raise HTTPException(409, "This task is already resolved")
@@ -583,7 +609,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         before, was = _values(conn, ws, user, role), tried()
         around = Around(conn, ws, settings) if role == "owner" and not View.load(conn, ws, role, user["id"]) else None
         try:
-            done = make_all(conn, ws, task)
+            done = make_all(conn, ws, task, reader=role)
         except (ActionError, RenameError, LookupError) as exc:
             return {"problem": str(exc), "measures": [], "examples": [], "notes": [], "questions": None}
         after = _values(conn, ws, user, role)

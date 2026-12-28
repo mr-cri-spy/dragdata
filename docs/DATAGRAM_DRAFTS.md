@@ -2,7 +2,7 @@
 
 Some changes only make sense together: a new formula, the metric that adds it up, and a clearer name for a column.
 In a draft you make them one after the other, look around as if they were made, and then make all of them in one go.
-Until then nobody else sees any difference. It is the same idea as a branch in Foundry, for definitions.
+Until then nobody else sees any difference, unless you share the draft. It is the same idea as a branch in Foundry, for definitions.
 
 ## Working in one
 
@@ -20,13 +20,26 @@ Until then nobody else sees any difference. It is the same idea as a branch in F
 **Leave** takes you back to the live workspace, and the draft stays. You can remove one change, take back a draft that
 waits for an owner, or discard it.
 
+## Several people in one
+
+Whoever started a draft can tick **Let the other editors and owners work in it too** under **See changes**. They then find it
+under **Work in a draft**.
+
+- Each change keeps the name of who made it, and is made with that person's rights.
+- Everyone who works in it can add and remove changes. Only the person who started it, or an owner, finishes or discards it.
+- If an editor started it and others added something, an owner has to approve it, also where changes are not reviewed
+  otherwise. So nobody makes with a colleague's rights what they could not make themselves.
+- What an owner adds about an action or an automatic request is shown to the others as "A change to an action", without details.
+- When two people save at the same moment, the second change is tried again on top of the first. Who has the draft open
+  is told within 15 seconds that somebody changed it.
+
 ## What it checks
 
 - A change is tried on top of the others before it is added, so what could never be made is refused at once.
 - A change that another one needs cannot be removed first. The message names the one that needs it.
 - If somebody else changes one of the same definitions meanwhile, the draft says which change can no longer be made.
   Remove it and make it again. Nothing of theirs is overwritten.
-- Changes are made with the rights of the person who made the draft, as they are on that day.
+- Changes are made with the rights of the person who made them, as they are on that day.
 - What cannot be part of a draft, such as a saved exploration or query, or who sees a property, is refused
   while you are in one. So is running an action, which would change data. It is never made live by mistake.
 
@@ -46,7 +59,6 @@ Where an owner approves drafts, a dashboard in one waits for them too, although 
 - It holds definitions, not data, sources or combined tables. What a new function would do to the rows of a table is not
   shown.
 - An action in a draft can be read, not tried. You run it after the draft is made. An automatic request in a draft asks for nothing until then.
-- One person works in a draft. Others cannot add to it.
 - A draft holds up to 30 changes, and a person up to 10 drafts.
 - Nothing is stored twice: each page makes the changes again and takes them back. On a type with many thousands of
   objects, a new property name in the draft therefore makes its pages slower.
@@ -56,4 +68,5 @@ Where an owner approves drafts, a dashboard in one waits for them too, although 
 
 `POST /workspaces/{ws}/drafts` starts one. Send its id in the header `X-DataGram-Draft` with any request about
 definitions, metrics or Explore. A change then answers `"drafted": true`. `GET /drafts/{id}` lists the changes,
-`POST /drafts/{id}/finish` makes them or asks an owner, and `GET /reviews/{id}/effect` says what would differ.
+`POST /drafts/{id}/finish` makes them or asks an owner,
+`POST /drafts/{id}/share` with `{"shared": true}` lets others work in it, and `GET /reviews/{id}/effect` says what would differ.

@@ -333,3 +333,74 @@ def test_an_editor_cannot_put_an_automatic_request_in_a_draft(w):  # noqa: F811
     _in(w, d, "GET", "automations", status=403)
     _in(w, d, "POST", "automations", {"rule": "a", "action": "b"}, 403)
     _in(w, d, "PATCH", "automations/aut_x", {"active": True}, 403)
+
+
+# --------------------------------------------------------------------------- several people in one draft
+def test_other_editors_work_in_a_shared_draft(w, d):  # noqa: F811
+    other, viewer = w.member("other@example.test", "editor"), w.member("v@example.test", "viewer")
+    w.call("POST", f"drafts/{d}/share", {"shared": True}, 404, other)
+    w.call("POST", f"drafts/{d}/share", {"shared": True}, client=w.ed)
+    assert [(x["mine"], x["by_email"]) for x in w.call("GET", "drafts", client=other)["items"]] == [(False, "ed@example.test")]
+    w.call("GET", f"drafts/{d}", None, 403, viewer)
+    assert _in(w, d, "GET", "measures/open", client=other)["result"]["value"] == 130
+    _in(w, d, "PUT", "measures", {**w.due, "name": "most", "title": "Largest", "aggregate": "max", "property": "balance"}, client=other)
+    shown = _show(w, d, other)
+    assert [c["by_email"] for c in shown["changes"]] == ["ed@example.test"] * 3 + ["other@example.test"]
+    assert (shown["mine"], shown["works"], shown["decides"], shown["shared"]) == (False, True, False, True)
+    w.call("GET", f"reviews/{d}/effect", client=other)
+    for method, path, body in (("DELETE", "", None), ("POST", "/finish", None), ("POST", "/take-back", None), ("POST", "/share", {"shared": False})):
+        assert "Only the person who made this draft" in w.call(method, f"drafts/{d}{path}", body, 403, other)["detail"]
+    metric = shown["changes"][1]["id"]
+    w.call("DELETE", f"drafts/{d}/changes/{metric}", client=other)
+    assert [c["by_email"] for c in _show(w, d)["changes"]] == ["ed@example.test"] * 2 + ["other@example.test"], "each keeps who made it"
+    w.call("POST", f"drafts/{d}/share", {"shared": False}, client=w.ed)
+    w.call("GET", f"drafts/{d}", None, 404, other)
+    w.call("POST", f"drafts/{d}/finish", client=w.ed)
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    asked = {a["detail"]["asked_by"] for a in w.get("audit")["items"] if (a["detail"] or {}).get("asked_by")}
+    assert asked == {"ed@example.test", "other@example.test"} and _measure(w, "most")["result"]["value"] == 70
+
+
+def test_an_editor_cannot_finish_what_an_owner_added(w):  # noqa: F811
+    w.call("PATCH", "", {"settings": {"review_definitions": False}})
+    d = _start(w)
+    w.call("POST", f"drafts/{d}/share", {"shared": True}, client=w.ed)
+    _in(w, d, "PUT", "measures", {**w.due, "aggregate": "max"})
+    assert not _show(w, d)["waits"]
+    settle = {"name": "settle", "title": "Settle it", "object_type_id": w.inv, "edits": [{"op": "set_property", "property": "paid", "parameter": "amount"}],
+              "parameters": [{"name": "amount", "type": "number"}]}
+    _in(w, d, "PUT", "action-types", settle, client=w.c)
+    mine, theirs = _show(w, d)["changes"]
+    assert mine["title"] == "Change metric Still to pay" and (theirs["title"], theirs["rows"]) == ("A change to an action", [])
+    assert _show(w, d, w.c)["changes"][1]["title"] == "Add action Settle it" and _show(w, d)["waits"]
+    assert w.call("POST", f"drafts/{d}/finish", client=w.ed) == {"proposed": True} and w.get("action-types")["items"] == []
+    assert "Settle" not in str(w.call("GET", "reviews", client=w.ed)) and "Settle it" in str(w.get("reviews"))
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"}, 403, w.ed)
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    assert w.get("action-types")["items"][0]["title"] == "Settle it"
+
+
+def test_an_owner_finishes_a_shared_draft_of_somebody_who_left(w, d):  # noqa: F811
+    w.call("POST", f"drafts/{d}/share", {"shared": True}, client=w.ed)
+    uid = next(m["id"] for m in w.get("members")["items"] if m["email"] == "ed@example.test")
+    w.call("DELETE", f"members/{uid}")
+    assert "no longer an editor" in _show(w, d, w.c)["problem"]
+    for c in _show(w, d, w.c)["changes"]:
+        w.call("DELETE", f"drafts/{d}/changes/{c['id']}")
+    _in(w, d, "PUT", "measures", {**w.due, "aggregate": "max"}, client=w.c)
+    assert w.call("POST", f"drafts/{d}/finish") == {"applied": True} and _measure(w)["result"]["value"] == 200
+
+
+def test_two_people_add_at_the_same_time(w, monkeypatch):  # noqa: F811
+    from dragdata.datagram import drafts as DR
+    d = _start(w)
+    w.call("POST", f"drafts/{d}/share", {"shared": True}, client=w.ed)
+    real, busy = DR._replace, [True]
+
+    def slow(*args):
+        if busy.pop() if busy else False:
+            _in(w, d, "PUT", "measures", {**w.due, "aggregate": "max"}, client=w.c)
+        real(*args)
+    monkeypatch.setattr(DR, "_replace", slow)
+    _in(w, d, "PUT", "measures", {**w.due, "name": "two", "aggregate": "avg"})
+    assert [c["by_email"] for c in _show(w, d)["changes"]][1] == "ed@example.test" and len(_show(w, d)["changes"]) == 2

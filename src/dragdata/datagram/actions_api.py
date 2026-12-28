@@ -344,6 +344,12 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         """Make every change at once, or ask an owner to."""
         return DR.finish(rt.engine, ws, user, rid)
 
+    @router.post("/workspaces/{ws}/drafts/{rid}/share")
+    def share_draft(ws: str, rid: str, body: DR.Shared, user: dict = Depends(current_user)) -> dict:
+        """Let the other editors and the owners work in it too, or stop that."""
+        DR.share(rt.engine, ws, user, rid, body.shared)
+        return {"ok": True}
+
     @router.post("/workspaces/{ws}/drafts/{rid}/take-back")
     def take_draft_back(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
         DR.take_back(rt.engine, ws, user, rid)

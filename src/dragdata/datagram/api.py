@@ -1932,7 +1932,8 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/reviews")
     def reviews(ws: str, status: str = "open", user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
+            role = ws_guard(conn, ws, user)
+            view = View.load(conn, ws, role, user["id"])
             q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == ws, T.review_tasks.c.status.notin_(T.UNSUBMITTED))
             if status != "all":
                 q = q.where(T.review_tasks.c.status == status)
@@ -1940,7 +1941,7 @@ def build_router(rt: Runtime) -> APIRouter:
             items = []
             types = G._type_map(conn, ws)
             for r in rows:
-                item = dict(r)
+                item = P.told_all(dict(r), role)
                 ids = r["payload"].get("object_ids") or ([r["payload"]["object_id"]] if r["payload"].get("object_id") else [])
                 ids = [*ids, *(x for part in r["payload"].get("linked") or [] for x in part), *filter(None, r["payload"].get("fits") or [])]
                 if ids:
