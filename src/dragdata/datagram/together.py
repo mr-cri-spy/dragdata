@@ -20,6 +20,7 @@ from pydantic import Field, field_validator
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import lists
 from .actions import ActionError, PropName, _Strict
 from .auth import membership
 from .interfaces import _one_at_a_time
@@ -181,6 +182,8 @@ def save(conn: Connection, ws: str, type_id: str, d: PropertyGroup, user: dict) 
             raise ActionError(f"{t['name']} has no property {p}", 404)
         if p in (t["key_property"], t["title_property"], "name"):
             raise ActionError(f"{p} says {'which' if p == t['key_property'] else 'what'} {t['name']} it is, so it cannot be in a group")
+        if lists.fields(next(x.get("type") for x in t["properties"] if x["name"] == p)):
+            raise ActionError(f"{p} holds groups of fields itself, so it cannot be in a group")
         if other := next((g for g, ps in groups.items() if p in ps and g != old), None):
             raise ActionError(f"{p} is already in the group {other}", 409)
     if old is None and len(groups) >= MAX_GROUPS:

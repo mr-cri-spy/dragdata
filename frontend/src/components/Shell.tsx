@@ -9,6 +9,7 @@ import { useEvents, useOnEvents, useSession, LAST_WS_KEY } from "../state";
 import { DraftBanner } from "./drafts";
 import { Bell } from "./notices";
 import { Mark } from "./Mark";
+import { PasswordButton } from "./password";
 import { Pip } from "./Pip";
 import { Reasons } from "./reasons";
 
@@ -128,6 +129,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </span>
           <span className="row" style={{ gap: 14 }}>
             <button onClick={() => nav("/workspaces")}>All workspaces</button>
+            <PasswordButton />
             <button onClick={logout}>Sign out</button>
           </span>
         </div>

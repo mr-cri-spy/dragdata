@@ -40,7 +40,7 @@ availability of a free-tier service.
 
 ## Residual risks (accepted for the demo, listed in the production gaps)
 
-- There is no MFA, SSO or password reset by email. The bootstrap admin password is shared out of band.
+- There is no MFA, SSO or password reset by email. The bootstrap admin password is shared out of band, and should be changed after the first sign-in.
 - No malware scanning of uploads. Files are parsed, never executed.
 - Single region, a free-tier database with no point-in-time-recovery guarantee, and no backups beyond Neon's defaults.
 - The rate limiter keys on the client address Render presents. It is not identity-aware.

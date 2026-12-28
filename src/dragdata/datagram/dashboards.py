@@ -6,6 +6,9 @@ that property. A tile that it cannot narrow says so, instead of showing a total 
 
 With several pages, and tiles that follow a record someone chose in a list, a dashboard becomes a small application:
 choose a customer, see that customer's invoices and totals, and act on them.
+
+An owner can open one to people who see only some records (``row_limits.py``). They get the same page over their own records. A
+tile that cannot be worked out from those alone is left out, because its title could tell of the others.
 """
 from __future__ import annotations
 
@@ -30,10 +33,11 @@ from . import saved_sql as SQ
 from .actions import ActionError, Name, PropName, Scalar, _Strict
 from .measures import _known, _order
 from .past import end_of
-from .row_limits import values_of
+from .row_limits import Rows, values_of
 from .visibility import View
 
 D = T.dashboards
+EVERY_ROW = Rows()
 MAX_TILES, MAX_PAGES, MAX_PER_WORKSPACE, MAX_ROWS = 16, 6, 50, 50  # tiles are counted on each page
 MAX_QUERIES, SECONDS = 4, 2.0  # on one page, functions included, and for each query
 
@@ -104,6 +108,7 @@ class DashboardBody(_Strict):
     pages: list[str] = Field(default_factory=list, max_length=MAX_PAGES)  # their names; none for a single page
     filters: list[PropName] = Field(default_factory=list, max_length=5)  # properties to choose a value of
     version: int | None = None  # the one this edit started from
+    for_limited: bool = False  # also for people who see only some records. Only an owner decides that
 
     @model_validator(mode="after")
     def _shape(self) -> DashboardBody:
@@ -130,6 +135,8 @@ class DashboardBody(_Strict):
         out = self.model_dump(mode="json", include={"tiles", "filters", "pages"})
         if not self.pages:
             del out["pages"]
+        if self.for_limited:
+            out["for_limited"] = True
         for t in out["tiles"]:
             for k in ("page", "follows", "link", "then", "opens", "query", "function", "inputs", "takes"):
                 if t[k] is None or (k in ("page", "inputs") and not t[k]):
@@ -147,9 +154,10 @@ class Chosen(_Strict):
 
 
 # --------------------------------------------------------------------------- saved dashboards
-def listed(conn: Connection, ws: str) -> list[dict]:
+def listed(conn: Connection, ws: str, rows: Rows = EVERY_ROW) -> list[dict]:
     return [{"id": r.id, "name": r.name} for r in conn.execute(
-        sa.select(D.c.id, D.c.name).where(D.c.workspace_id == ws).order_by(sa.func.lower(D.c.name), D.c.id))]
+        sa.select(D.c.id, D.c.name, D.c.definition).where(D.c.workspace_id == ws).order_by(sa.func.lower(D.c.name), D.c.id))
+        if not rows.limited or r.definition.get("for_limited")]
 
 
 def _row(conn: Connection, ws: str, did: str, change: bool = False) -> Any:
@@ -160,7 +168,9 @@ def _row(conn: Connection, ws: str, did: str, change: bool = False) -> Any:
     return row
 
 
-def save(conn: Connection, ws: str, did: str | None, body: DashboardBody, view: View, user: dict) -> str:
+def save(conn: Connection, ws: str, did: str | None, body: DashboardBody, view: View, user: dict, owner: bool = False) -> str:
+    if not owner and (body.for_limited or did and _row(conn, ws, did, change=True).definition.get("for_limited")):
+        raise ActionError("People who see only some records can open this dashboard, so only an owner can change it", 403)
     have = conn.execute(sa.select(D.c.id, D.c.name).where(D.c.workspace_id == ws)).all()
     if any(r.id != did and r.name.casefold() == body.name.casefold() for r in have):
         raise ActionError(f"There is already a dashboard called {body.name}", 409)
@@ -186,8 +196,10 @@ def save(conn: Connection, ws: str, did: str | None, body: DashboardBody, view: 
     return did
 
 
-def delete(conn: Connection, ws: str, did: str) -> str:
-    row = _row(conn, ws, did)
+def delete(conn: Connection, ws: str, did: str, owner: bool = False) -> str:
+    row = _row(conn, ws, did, change=True)
+    if not owner and row.definition.get("for_limited"):
+        raise ActionError("People who see only some records can open this dashboard, so only an owner can delete it", 403)
     conn.execute(D.delete().where(D.c.id == did))
     return row.name
 
@@ -285,18 +297,31 @@ def _check(conn: Connection, ws: str, t: Tile, view: View) -> set[str]:
 
 # --------------------------------------------------------------------------- what a reader sees
 def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], day: date | None,
-         page: int = 0, of: dict[str, str] | None = None) -> dict:
+         page: int = 0, of: dict[str, str] | None = None, rows: Rows = EVERY_ROW) -> dict:
     """One page of the dashboard, worked out for one reader. A tile that fails says why and the others still show.
 
     ``of`` holds the records that were chosen, by type."""
     row = _row(conn, ws, did)
     body = DashboardBody(name=row.name, **row.definition)
     page = page if page < len(body.pages) else 0
-    records = {tid: _chosen(conn, ws, tid, oid) for tid, oid in (of or {}).items() if tid in {t.needs for t in body.tiles}}
+    left_out = 0
+    if rows.limited:
+        if not body.for_limited:
+            raise ActionError("Dashboard not found", 404)
+        if day and day != T.now().date():  # what they see is decided by the values now
+            raise ActionError("You see part of this workspace, and that is known for today only", 403)
+        day = None  # the way that reads a day back knows nothing of whose records these are
+        some = [t for t in body.tiles if _fits(conn, ws, t, rows)]
+        left_out = sum(t.page == page for t in body.tiles) - sum(t.page == page for t in some)
+        body.tiles = [t.model_copy(update={"action": None, "trend": False}) for t in some]
+    theirs = rows.among(conn, ws, set((of or {}).values()))
+    records = {tid: _chosen(conn, ws, tid, oid) for tid, oid in (of or {}).items() if tid in {t.needs for t in body.tiles} and oid in theirs}
     # The query of a tile and what fills it in are told only to who may run it. Gone and hidden look the same.
     told = {s["id"] for s in SQ.listed(conn, ws, view, editor=False)} if view and any(t.query for t in body.tiles) else None
     tiles = []
     for t in body.tiles:
+        if rows.limited and t.page != page:  # it was not worked out, so nobody knows yet whether it may be shown
+            continue
         out = {**t.model_dump(mode="json"), "problem": None}
         if t.query and told is not None and t.query not in told:
             out |= {"query": None, "inputs": {}, "takes": None}
@@ -304,19 +329,36 @@ def show(conn: Connection, ws: str, did: str, view: View, chosen: list[Chosen], 
             try:
                 record = records.get(t.needs or "")
                 if t.needs and record is None:
+                    if rows.limited:  # what it is worked out from can reach beyond their records, and then they do not hear of it
+                        _work(conn, ws, t, view, chosen, None, None, rows)
                     out["waits_for"] = _followed(conn, ws, t.needs).name
                 elif t.kind == "query":
                     out |= _answer(conn, ws, t, view, chosen, day, record["id"] if record else None)
                 elif t.kind == "function":
                     out |= _asked(conn, ws, t, view, chosen, day, record["id"] if record else None)
                 else:
-                    out |= _work(conn, ws, t, view, chosen, day, record["id"] if record else None)
+                    out |= _work(conn, ws, t, view, chosen, day, record["id"] if record else None, rows)
             except ActionError as exc:
+                if rows.limited:
+                    left_out += 1
+                    continue
                 out["problem"] = str(exc)
         tiles.append(out)
     return {"id": row.id, "name": row.name, "version": row.version, "tiles": tiles, "pages": body.pages, "page": page,
             "to_choose": sorted({t.needs for t in body.tiles if t.needs}), "chosen": [r for r in records.values() if r],
-            "filters": [{"property": p, "values": _choices(conn, ws, body, p, view)} for p in body.filters]}
+            "filters": [{"property": p, "values": found} for p in body.filters if (found := _choices(conn, ws, body, p, view, rows)) or not rows.limited],
+            "for_limited": body.for_limited, "left_out": left_out}
+
+
+def _fits(conn: Connection, ws: str, t: Tile, rows: Rows) -> bool:
+    """If a tile is about records that someone sees, and is not worked out from others. What only shows then is caught by ``_work``."""
+    if t.kind == "note":
+        return True
+    if t.kind in ("query", "function") or t.then or t.needs and t.needs not in rows.types:  # the record in between may not be theirs
+        return False
+    tid = _about(conn, ws, t)
+    about = F.target(conn, ws, tid) if tid else None
+    return about is not None and set(about.type_ids) <= rows.types
 
 
 def _answer(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], day: date | None, record: str | None) -> dict:
@@ -368,7 +410,7 @@ def _flat(f: M._Formula) -> list[tuple[str, M._Formula]]:
 
 
 def _work(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], day: date | None,
-          record: str | None) -> dict:
+          record: str | None, rows: Rows = EVERY_ROW) -> dict:
     plain = _definition(conn, ws, t)
     M._check_references(conn, ws, plain, view)
     d, only, not_used = _narrowed(conn, ws, plain, view, [] if t.kind == "record" else chosen)
@@ -378,34 +420,41 @@ def _work(conn: Connection, ws: str, t: Tile, view: View, chosen: list[Chosen], 
     if day:
         past = M._History(conn, ws, d, view, M._formula(conn, ws, d, view, only=only, of=of if record else None), also=[*t.columns, *([t.sort] if t.sort else [])])
     out: dict = {"not_filtered_by": not_used, "about": None if t.object_type_id else {
-        "name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "group_by": d.group_by, "group_every": d.group_every, "group_bands": d.group_bands, "then_by": d.then_by, "severity": d.severity,
+        "name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "group_by": d.group_by, "group_every": d.group_every, "group_bands": d.group_bands, "group_width": d.group_width, "then_by": d.then_by, "severity": d.severity,
         "object_type_id": d.object_type_id, **({"format": fmt} if (fmt := formats.of_measure(d, formats.listed(conn, ws, view))) else {})}}
     if t.kind not in ("list", "record"):
-        return {**out, "result": past.on(day) if past and day else M.current(conn, ws, d, view, only=only, of=of if record else None)}
+        result = past.on(day) if past and day else M.current(conn, ws, d, view, only=only, of=of if record else None, seen=rows)
+        return {**out, "result": M.for_limited(result) if rows.limited else result}
     if past and day:
         past.on(day)  # says so when nothing is known of that day
-    return out | _list(conn, ws, t, d, view, (past.past, day) if past and day and day < T.now().date() else None, of(d) if record else None)
+    return out | _list(conn, ws, t, d, view, (past.past, day) if past and day and day < T.now().date() else None, of(d) if record else None, rows)
 
 
-def _list(conn: Connection, ws: str, t: Tile, d: M.MeasureDefinition, view: View, past: tuple | None, of: M.Of | None) -> dict:
+def _list(conn: Connection, ws: str, t: Tile, d: M.MeasureDefinition, view: View, past: tuple | None, of: M.Of | None,
+          rows: Rows = EVERY_ROW) -> dict:
     about = M._check_references(conn, ws, d, view)  # again, as a formula may have been edited since
     known = _known(about)
+    if rows.limited:
+        if any(c.link_type_id or c.by_list() for c in d.conditions):  # as for a number: they can lead to records that are not theirs
+            raise ActionError("It looks beyond their records")
+        if about.calculated:
+            known -= {p for p in (*t.columns, t.sort or "") if about.calculated.linked_of([p])}
     # A column can be hidden from this reader, or be gone, since the dashboard was made. The rest is still useful.
     may = [p for p in t.columns if p in known and not about.hides(view, p)]
     sort = t.sort if t.sort in known and not about.hides(view, t.sort) else None
     today = past[1] if past else T.now().date()
     found = []
-    for o, props in M._matching(conn, ws, d, about, Counter(), past=past, also=[*may, *([sort] if sort else [])], of=of):
+    for o, props in M._matching(conn, ws, d, about, Counter(), past=past, also=[*may, *([sort] if sort else [])], of=of, seen=rows):
         found.append((_order(props.get(sort)) if sort else (), o, props))
     if sort:
         full = sorted((x for x in found if x[0]), key=lambda x: x[0], reverse=t.descending)
         found = [*full, *(x for x in found if not x[0])]  # objects without a value come last either way
-    return {"columns": may, "columns_left_out": len(t.columns) - len(may), "total": len(found), "as_of": end_of(today).isoformat() if past else None,
+    return {"of_type": about.name, "columns": may, "columns_left_out": len(t.columns) - len(may), "total": len(found), "as_of": end_of(today).isoformat() if past else None,
             "objects": [{"id": o.id, "title": o.title, "type_id": o.object_type_id, "values": [props.get(p) for p in may]}
                         for _, o, props in found[:t.rows]]}
 
 
-def _choices(conn: Connection, ws: str, body: DashboardBody, prop: str, view: View) -> list[Any]:
+def _choices(conn: Connection, ws: str, body: DashboardBody, prop: str, view: View, rows: Rows = EVERY_ROW) -> list[Any]:
     """The values to filter by, the most common first. None at all when any type hides the property from this reader."""
     counts: Counter = Counter()
     for tid in {t for x in body.tiles if x.kind != "note" for t in [_about(conn, ws, x)] if t}:
@@ -418,15 +467,17 @@ def _choices(conn: Connection, ws: str, body: DashboardBody, prop: str, view: Vi
         if kind == "boolean":
             return [True, False]
         if about.calculated and prop in about.calculated.ready:
+            if rows.limited and about.calculated.linked_of([prop]):
+                continue
             d = M.MeasureDefinition(kind="metric", name="split", title="Split", object_type_id=tid, group_by=prop)
             try:
-                counts.update({g["group"]: g["objects"] for g in M.evaluate(conn, ws, d, view=view)["groups"] if g["group"]})
+                counts.update({g["group"]: g["objects"] for g in M.evaluate(conn, ws, d, view=view, seen=rows)["groups"] if g["group"]})
             except ActionError:  # the formula was edited just now, and uses something hidden
                 return []
             continue
         for own, names in about.maps.items():
             if stored := prop if names is None else names.get(prop):
-                counts.update({v["value"]: v["count"] for v in values_of(conn, ws, own, stored) if v["value"]})
+                counts.update({v["value"]: v["count"] for v in values_of(conn, ws, own, stored, rows) if v["value"]})
     return [v for v, _ in counts.most_common(200)]
 
 

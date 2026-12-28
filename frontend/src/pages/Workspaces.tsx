@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Moon, Plus, Sun } from "lucide-react";
 import { post } from "../api";
 import { Mark } from "../components/Mark";
+import { PasswordButton } from "../components/password";
 import { useTheme } from "../components/Shell";
 import { Pip } from "../components/Pip";
 import { Badge, Empty, Field, Modal, useAction } from "../components/ui";
@@ -72,6 +73,7 @@ export function Workspaces() {
         <span className="grow" />
         <span className="small muted truncate">{user.email}</span>
         <button className="btn icon ghost" onClick={toggle} aria-label="Toggle theme">{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button>
+        <PasswordButton className="btn sm" />
         <button className="btn sm" onClick={logout}>Sign out</button>
       </header>
       <main className="content" style={{ maxWidth: 1080, margin: "0 auto" }}>

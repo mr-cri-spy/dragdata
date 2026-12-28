@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal, DecimalException, localcontext, ROUND_HALF_UP
+from decimal import Context, Decimal, DecimalException, localcontext, ROUND_HALF_UP
 from typing import Any
 
 import sqlalchemy as sa
@@ -25,7 +25,7 @@ from . import db as T
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
-from . import lists, places, series
+from . import areas, lists, places, series
 from .actions import ActionError, _number, _plain, _Strict
 from .pipeline import _record_ontology_change
 from .row_limits import Rows
@@ -163,6 +163,20 @@ def _distance(a: str, b: str) -> Decimal | None:
     return Decimal(str(round(places.km(p, q), 3))) if p and q else None
 
 
+def _inside(a: str, b: str) -> bool | None:
+    return areas.inside(a, b)
+
+
+def _km2(a: str) -> Decimal | None:
+    s = areas.shape(a)
+    return Decimal(str(round(n, 6))) if s and (n := areas.km2(s)) is not None else None
+
+
+def _length(a: str) -> Decimal | None:
+    s = areas.shape(a)
+    return Decimal(str(round(areas.length(s), 3))) if s else None
+
+
 def _today(args: list[Expr]) -> Expr:
     _need("today", args)
     return Expr(DATE, lambda env: env[1])
@@ -178,6 +192,9 @@ FUNCTIONS: dict[str, tuple[Callable[[list[Expr]], Expr], str, str]] = {
     "max": (_pick("max", max), "max(a, b)", "The biggest number or the latest date"),
     "today": (_today, "today()", "The current day"),
     "distance": (_simple("distance", NUMBER, _distance, TEXT, TEXT), "distance(place, place)", "Kilometres between two places, such as 19.076, 72.8777"),
+    "inside": (_simple("inside", YESNO, _inside, TEXT, TEXT), "inside(place, area)", "Whether a place or an area is inside another area"),
+    "area_km2": (_simple("area_km2", NUMBER, _km2, TEXT), "area_km2(area)", "Square kilometres of an area"),
+    "length_km": (_simple("length_km", NUMBER, _length, TEXT), "length_km(line)", "Kilometres along a line, or around an area"),
     "days_between": (_simple("days_between", NUMBER, lambda a, b: Decimal((b - a).days), DATE, DATE),
                      "days_between(start, end)", "Days from the first date to the second"),
     "year": (_simple("year", NUMBER, lambda d: Decimal(d.year), DATE), "year(date)", "The year of a date"),
@@ -355,7 +372,7 @@ class _Parser:
     def call(self, name: str) -> Expr:
         if name.lower() == "list":
             raise FormulaError("list(...) can only be handed to a function in code, as in late_fees(list(Invoice, amount))")
-        if name.lower() in series.TIMED and name.lower() in self.functions:  # one from before these words meant something
+        if name.lower() in L.LATER and name.lower() in self.functions:  # one from before these words meant something
             raise FormulaError(f"{name.lower()} is about linked records now, and a function in code here has the same name. Give that function another name")
         if name.lower() in L.FUNCTIONS:
             return self.over_linked(name.lower())
@@ -414,11 +431,15 @@ class _Parser:
             _need(how, [value], NUMBER)
         elif value and value.kind == EMPTY:
             raise FormulaError(f"{how} needs a value of each record")
-        elif value and how not in ("list", "latest", "earliest") and value.kind not in (NUMBER, DATE):
+        elif value and how in ("different", "values_of") and value.kind.startswith("list of "):
+            raise FormulaError(f"{how} needs one value of each record, not a {value.kind}")
+        elif value and how in ("total", "average", "smallest", "largest", "series") and value.kind not in (NUMBER, DATE):
             raise FormulaError(f"{how} needs a number or a date, not a {value.kind}")
         key = "\0" + repr((how, way.link_type_id, way.own, self.tokens[start:self.at]))  # the same words give the same value
         self.linked.append(L.Linked(key, how, way, value, only, frozenset(names), at))
-        return Expr(series.KIND if how == "series" else CF.P.list_of(value.kind) if how == "list" and value else value.kind if value else NUMBER, lambda env: env[0](key))
+        gives = {"series": series.KIND, "different": NUMBER, "values_of": TEXT}.get(how) or (
+            NUMBER if value is None else CF.P.list_of(value.kind) if how == "list" else value.kind)
+        return Expr(gives, lambda env: env[0](key))
 
     def not_linked(self, name: str, way: L.Way) -> str:
         if name in way.calculated.problems:
@@ -443,14 +464,14 @@ def tokens(text: str) -> Iterable[tuple[str, str]]:
 
 
 def say(v: Any) -> str:
-    return format(v.normalize(), "f") if isinstance(v, Decimal) else v.isoformat() if isinstance(v, date) else \
+    return format(v.normalize(Context(prec=max(len(v.as_tuple().digits), 1))), "f") if isinstance(v, Decimal) else v.isoformat() if isinstance(v, date) else \
         ("yes" if v else "no") if isinstance(v, bool) else str(v)
 
 
 # --------------------------------------------------------------------------- one object type
 def _typed(kind: str, v: Any) -> Any:
     """A stored value as the formula uses it, or None if it is not of the kind its property says."""
-    if isinstance(v, list) and kind == TEXT and not any(isinstance(x, (list, dict)) for x in v):
+    if isinstance(v, list) and kind == TEXT and not any(isinstance(x, list) for x in v):
         return lists.text(v) or None
     if v in (None, "") or isinstance(v, (list, dict)):
         return None

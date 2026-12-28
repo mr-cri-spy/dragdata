@@ -5,6 +5,7 @@ import { ArrowUp, X } from "lucide-react";
 import { del, post, put } from "../api";
 import { show } from "../format";
 import type { ObjectType } from "../pages/Ontology";
+import { isGroups } from "./groups";
 import { Field, Modal, useAction } from "./ui";
 
 export interface InGroup { name: string; at: number }
@@ -23,7 +24,7 @@ export function GroupForm({ type, name: old, onClose, onSaved, onRefused }: { ty
   const [name, setName] = useState(old ?? ""), [chosen, setChosen] = useState<string[]>(old ? groupsOf(type.properties).get(old) ?? [] : []);
   const [was] = useState(chosen);  // so that nobody's change is lost that was saved while this is open
   const { run, busy } = useAction();
-  const free = type.properties.filter((p) => !chosen.includes(p.name) && (!p.group || p.group.name === old) && ![type.key_property, type.title_property, "name"].includes(p.name));
+  const free = type.properties.filter((p) => !chosen.includes(p.name) && !isGroups(p.type) && (!p.group || p.group.name === old) && ![type.key_property, type.title_property, "name"].includes(p.name));
   const at = `/workspaces/${ws}/ontology/types/${type.id}/property-groups`;
   const same = [...groupsOf(type.properties).keys()].find((g) => g !== old && g.toLowerCase() === name.trim().replace(/\s+/g, " ").toLowerCase());
   return (

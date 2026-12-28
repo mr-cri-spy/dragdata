@@ -52,6 +52,7 @@ from . import valid_time as V
 from .ai import ask_question
 from .config import Settings, load_settings
 from .pipeline import _h, _open_task, jsonable
+from .row_limits import Rows
 from .visibility import View
 
 # Since 2026-07-28 there is no handshake: every request carries its version and capabilities.
@@ -185,6 +186,8 @@ TOOLS: list[dict] = [
                      "openWorldHint": False}},
 ]
 
+PART_TOOLS = frozenset({"datagram_ontology", "datagram_search", "datagram_get_object", "datagram_neighbors"})
+PART = "A security label closes a kind of record here, so agents get the other kinds, one record at a time, and nothing worked out over all of them"
 WRITE_TOOLS = frozenset(t["name"] for t in TOOLS if not t["annotations"]["readOnlyHint"])
 
 
@@ -213,8 +216,24 @@ class DataGramMCP:
             "datagram_submit_action": self.submit_action}
 
     # ------------------------------------------------------------------ tools
+    def _part(self, conn, rows: Rows) -> dict:
+        """The types and links that are left when a label closes whole kinds of records. What is written about several types at once can
+        name a closed one, so it is left out."""
+        types, view = {t["id"]: t for t in G._type_map(conn, self.ws).values() if t["id"] in rows.types}, View.load(conn, self.ws)
+        counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
+            T.objects.c.workspace_id == self.ws, rows.where()).group_by(T.objects.c.object_type_id)).all())
+        return {"object_types": [{**{k: t[k] for k in ("id", "name", "key_property", "title_property", "status")}, "objects": counts.get(t["id"], 0),
+                                  "properties": [{"name": p["name"], "type": p.get("type")} for p in t["properties"] if not view.hides(t["id"], p["name"])]}
+                                 for t in types.values()],
+                "link_types": [{"name": lt["name"], "from": types[lt["source_type_id"]]["name"], "to": types[lt["target_type_id"]]["name"]}
+                               for lt in G._link_type_map(conn, self.ws).values()
+                               if lt["status"] != "rejected" and {lt["source_type_id"], lt["target_type_id"]} <= types.keys()],
+                "note": PART}
+
     def ontology(self, _: dict) -> dict:
         with self.engine.connect() as conn:
+            if (rows := Rows.load(conn, self.ws, None, "viewer")).limited:
+                return self._part(conn, rows)
             types, view = G._type_map(conn, self.ws), View.load(conn, self.ws)
             ltypes = G._link_type_map(conn, self.ws)
             shapes = I.list_interfaces(conn, self.ws)
@@ -254,13 +273,17 @@ class DataGramMCP:
     def search(self, a: dict) -> dict:
         with self.engine.connect() as conn:
             types, within = G._type_map(conn, self.ws), None
-            view = View.load(conn, self.ws)
+            view, seen = View.load(conn, self.ws), Rows.load(conn, self.ws, None, "viewer")
+            if seen.limited:
+                types = {i: t for i, t in types.items() if i in seen.types}
             if a.get("type"):
                 tid = next((t["id"] for t in types.values() if t["name"].lower() == str(a["type"]).lower()), None)
-                shape = None if tid else I.named(conn, self.ws, str(a["type"]))
+                shape = None if tid or seen.limited else I.named(conn, self.ws, str(a["type"]))
                 if tid is None and shape is None:
                     raise ToolError(f"Unknown object type {a['type']!r}; call datagram_ontology for the list")
                 within = T.objects.c.object_type_id.in_(shape.type_ids if shape else [tid])
+            elif seen.limited:
+                within = T.objects.c.object_type_id.in_(sorted(seen.types))
             rows = S.find(conn, self.ws, str(a["query"]), view, int(a.get("limit") or 20), within=within)
         return {"query": a["query"], "results": [
             {**G.node_view(r, types), "properties": view.props(r.object_type_id, r.properties)} for r in rows]}
@@ -273,12 +296,15 @@ class DataGramMCP:
                     raise ToolError(f"{x!r} is not a date")
             if known and not on:
                 raise ToolError("Give the day it is about in 'on' as well")
-            d = G.object_detail(conn, self.ws, a["object_id"], view)
+            rows = Rows.load(conn, self.ws, None, "viewer")
+            if rows.limited and known:  # it may have been merged with one that is closed now
+                raise ToolError(PART)
+            d = G.object_detail(conn, self.ws, a["object_id"], view, rows)
             if d is not None:
-                d["calculated"] = F.on_object(conn, self.ws, d, view)
-                d["detailed_links"] = detailed_links.on_object(conn, self.ws, a["object_id"], d["object"]["type_id"], view, G.ALL_ROWS)
+                d["calculated"] = F.on_object(conn, self.ws, d, view, rows)
+                d["detailed_links"] = detailed_links.on_object(conn, self.ws, a["object_id"], d["object"]["type_id"], view, rows)
             if d is not None and on:
-                d["on"] = (V.timeline(conn, self.ws, a["object_id"], on, view, known and date.fromisoformat(known)) or {}).get("on")
+                d["on"] = (V.timeline(conn, self.ws, a["object_id"], on, view, known and date.fromisoformat(known), rows) or {}).get("on")
         if d is None:
             raise ToolError("Object not found in this workspace")
         d.pop("versions", None)
@@ -286,8 +312,10 @@ class DataGramMCP:
 
     def neighbors(self, a: dict) -> dict:
         with self.engine.connect() as conn:
-            self._require(conn, a["object_id"])
-            return G.neighbors(conn, self.ws, a["object_id"], int(a.get("depth") or 1), limit=100)
+            rows, o = Rows.load(conn, self.ws, None, "viewer"), T.objects.c
+            if conn.execute(sa.select(o.id).where(o.workspace_id == self.ws, o.id == a["object_id"], rows.where())).first() is None:
+                raise ToolError("Object not found in this workspace")  # the same for one that is there and closed
+            return G.neighbors(conn, self.ws, a["object_id"], int(a.get("depth") or 1), limit=100, rows=rows)
 
     def path(self, a: dict) -> dict:
         with self.engine.connect() as conn:
@@ -546,6 +574,10 @@ class DataGramMCP:
             wrong = _invalid(value, spec["inputSchema"]["properties"][key])
             if wrong and value is not None:
                 return _tool_result({"error": f"{key} {wrong}"}, error=True)
+        if name not in PART_TOOLS:
+            with self.engine.connect() as conn:
+                if Rows.load(conn, self.ws, None, "viewer").limited:
+                    return _tool_result({"error": PART}, error=True)
         try:
             return _tool_result(handler(args))
         except ToolError as exc:

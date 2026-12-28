@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { del, get, post, put } from "../api";
+import { DraftButton } from "../components/drafts";
 import { RunAction, type ActionType } from "../components/actions";
 import { Answered, canAsk, isList, isPlain, plainInputs, type Answer as Said, type CodeFunction } from "../components/code";
 import type { Interface } from "../components/interfaces";
@@ -18,12 +19,12 @@ import type { LinkType, ObjectType } from "./Ontology";
 
 type Kind = "number" | "chart" | "list" | "note" | "record" | "query" | "function";
 interface Tile { kind: Kind; title: string; width: 1 | 2 | 3; measure: string | null; trend: boolean; object_type_id: string | null; columns: string[]; sort: string | null; descending: boolean; rows: number; action: string | null; text: string; page?: number; follows?: string | null; link?: string | null; then?: string | null; opens?: number | null; query?: string | null; function?: string | null; inputs?: Record<string, Value>; takes?: string | null }
-interface About { name: string; title: string; kind: "metric" | "rule"; percent: boolean; group_by: string | null; group_every?: string | null; group_bands?: number[]; severity: "low" | "medium" | "high"; object_type_id: string; format?: Format }
+interface About { name: string; title: string; kind: "metric" | "rule"; percent: boolean; group_by: string | null; group_every?: string | null; group_bands?: number[]; group_width?: number | null; severity: "low" | "medium" | "high"; object_type_id: string; format?: Format }
 interface Shown extends Omit<Tile, "columns"> {
-  columns: string[]; problem: string | null; about?: About | null; result?: Result; not_filtered_by?: string[]; asked?: string; answer?: Answer; said?: Said & { total: number };
+  columns: string[]; problem: string | null; about?: About | null; result?: Result; not_filtered_by?: string[]; of_type?: string; asked?: string; answer?: Answer; said?: Said & { total: number };
   columns_left_out?: number; waits_for?: string; total?: number; objects?: { id: string; title: string; type_id: string; values: unknown[] }[];
 }
-interface Dashboard { id: string; name: string; version: number; tiles: Shown[]; filters: { property: string; values: unknown[] }[]; pages: string[]; page: number; to_choose: string[]; chosen: Picked[] }
+interface Dashboard { id: string; name: string; version: number; tiles: Shown[]; filters: { property: string; values: unknown[] }[]; pages: string[]; page: number; to_choose: string[]; chosen: Picked[]; for_limited: boolean; left_out: number }
 interface Picked { id: string; title: string; type_id: string; type: string }
 type Scalar = string | number | boolean | null;
 interface Only { property: string; value: Scalar }
@@ -35,7 +36,7 @@ const said = (v: Scalar) => (v === null ? "no value" : show(v));
 function TileView({ ws, t, formatOf, d, only, day, actions, onPick, onChoose, onAct }: { ws: string; t: Shown; formatOf: ReturnType<typeof useFormats>; d: Dashboard; only: Only[]; day: string; actions: ActionType[]; onPick: (o: Only) => void; onChoose: (type: string, id: string, opens: number | null) => void; onAct: (a: ActionType, oid: string) => void }) {
   const plain = (v: unknown) => (typeof v === "number" ? num(v) : show(v));
   const f = (column: string) => formatOf(t.object_type_id ?? t.about?.object_type_id, column);
-  const title = t.title || t.about?.title || (t.kind === "note" ? "" : t.kind === "record" ? t.objects?.[0]?.title ?? "Chosen record" : t.kind === "query" ? t.asked ?? "Saved query" : t.kind === "function" ? t.asked ?? t.function ?? "Function" : "Objects");
+  const title = t.title || t.about?.title || (t.kind === "note" ? "" : t.kind === "record" ? t.objects?.[0]?.title ?? "Chosen record" : t.kind === "query" ? t.asked ?? "Saved query" : t.kind === "function" ? t.asked ?? t.function ?? "Function" : t.of_type ?? "Objects");
   const action = actions.find((a) => a.name === t.action);
   const unfiltered = t.not_filtered_by ?? [];
   const pickable = t.kind === "list" && t.objects?.some((o) => d.to_choose.includes(o.type_id) && o.type_id !== t.follows);
@@ -62,7 +63,7 @@ function TileView({ ws, t, formatOf, d, only, day, actions, onPick, onChoose, on
         {t.said && <Answered ws={ws} answer={t.said} total={t.said.total} />}
         {t.answer?.more && <p className="xs muted">Showing the first {num(t.answer.rows.length)}.</p>}
         {t.answer?.notes.map((n) => <p key={n} className="xs muted">{n}.</p>)}
-        {t.result && t.kind === "chart" && (t.result.groups?.length ? <Groups r={t.result} every={t.about?.group_every} bands={t.about?.group_bands} percent={t.about?.percent} format={t.about?.format} onPick={(g) => t.about?.group_by && onPick({ property: t.about.group_by, value: g })} /> : <p className="small muted">Nothing to show.</p>)}
+        {t.result && t.kind === "chart" && (t.result.groups?.length ? <Groups r={t.result} every={t.about?.group_every} bands={t.about?.group_bands} width={t.about?.group_width} percent={t.about?.percent} format={t.about?.format} onPick={(g) => t.about?.group_by && onPick({ property: t.about.group_by, value: g })} /> : <p className="small muted">Nothing to show.</p>)}
         {t.result?.warning && <p className="small" style={{ color: "var(--warn)" }}>{t.result.warning}.</p>}
         {t.kind === "list" && t.objects && (t.objects.length === 0 ? <p className="small muted">Nothing here.</p> : (
           <div className="table-wrap"><table className="data">
@@ -196,9 +197,9 @@ function EditTile({ tile, pages, from, onKeep, onClose }: { tile: Tile; pages: s
   );
 }
 
-interface Draft { id: string | null; name: string; version: number | null; tiles: Tile[]; filters: string[]; pages: string[] }
+interface Draft { id: string | null; name: string; version: number | null; tiles: Tile[]; filters: string[]; pages: string[]; for_limited: boolean }
 
-function Editor({ ws, start, from, onSaved, onClose }: { ws: string; start: Draft; from: Choices; onSaved: (id: string) => void; onClose: () => void }) {
+function Editor({ ws, start, from, owner, onSaved, onClose }: { ws: string; start: Draft; owner: boolean; from: Choices; onSaved: (id: string) => void; onClose: () => void }) {
   const [d, setD] = useState(start);
   const [at, setAt] = useState<number | null>(null); // the tile that is open; the length means a new one
   const { run, busy } = useAction();
@@ -212,7 +213,7 @@ function Editor({ ws, start, from, onSaved, onClose }: { ws: string; start: Draf
   const props = Array.from(new Set(d.tiles.flatMap((t) => typeOf(t)?.properties.map((p) => p.name) ?? []))).sort();
   const filters = d.filters.filter((f) => props.includes(f));
   const says = (t: Tile) => t.kind === "note" ? t.text : t.kind === "query" ? t.title || from.queries.find((s) => s.id === t.query)?.name || "A saved query that is gone" : t.kind === "function" ? t.title || from.functions.find((f) => f.name === t.function)?.use || `${t.function}, which cannot be asked here`: t.kind === "record" ? t.title || `The chosen ${typeOf(t)?.name}` : t.title || from.measures.find((m) => m.name === t.measure)?.title || typeOf(t)?.name || t.measure;
-  const save = () => { const body = { name: d.name.trim(), tiles: d.tiles, filters, pages: d.pages.map((p) => p.trim()), version: d.version }; run(() => (d.id ? put<{ id: string }>(`/workspaces/${ws}/dashboards/${d.id}`, body) : post<{ id: string }>(`/workspaces/${ws}/dashboards`, body)), "Dashboard saved").then((r) => { if (r) onSaved(r.id); }); };
+  const save = () => { const body = { name: d.name.trim(), tiles: d.tiles, filters, pages: d.pages.map((p) => p.trim()), version: d.version, for_limited: d.for_limited }; run(() => (d.id ? put<{ id: string }>(`/workspaces/${ws}/dashboards/${d.id}`, body) : post<{ id: string }>(`/workspaces/${ws}/dashboards`, body)), "Dashboard saved").then((r) => { if (r) onSaved(r.id); }); };
   return (
     <div className="stack">
       <div className="row between wrap">
@@ -250,6 +251,10 @@ function Editor({ ws, start, from, onSaved, onClose }: { ws: string; start: Draf
       </div>
       {here.length < 16 && <button className="btn" style={{ alignSelf: "flex-start" }} onClick={() => setAt(d.tiles.length)}><Plus size={14} /> Add a tile</button>}
       {props.length > 0 && <fieldset className="field choices"><legend className="small">People can filter by (up to 5)</legend><div className="row wrap">{props.map((p) => <label key={p} className="check small"><input type="checkbox" checked={filters.includes(p)} disabled={!filters.includes(p) && filters.length >= 5} onChange={(e) => setD({ ...d, filters: e.target.checked ? [...filters, p] : filters.filter((x) => x !== p) })} /> {p}</label>)}</div></fieldset>}
+      {owner && <div>
+        <label className="check small"><input type="checkbox" checked={d.for_limited} onChange={(e) => setD({ ...d, for_limited: e.target.checked })} /> People who see only some records can open it too</label>
+        {d.for_limited && <p className="xs muted">They get their own numbers, over the records they see. A tile that uses more than those is left out for them. The names of the pages and what you write in notes and titles, they read as it is. Only owners can change this dashboard then.</p>}
+      </div>}
       {at !== null && <EditTile tile={d.tiles[at] ?? { ...BLANK, page }} pages={d.pages} from={from} onClose={() => setAt(null)} onKeep={(t) => { setD({ ...d, tiles: at < d.tiles.length ? d.tiles.map((x, j) => (j === at ? t : x)) : [...d.tiles, t] }); setAt(null); }} />}
     </div>
   );
@@ -270,7 +275,8 @@ export function Dashboards() {
   const nav = useNavigate();
   const [q, setQ] = useSearchParams();
   const { workspaces } = useSession();
-  const canEdit = (workspaces.find((w) => w.id === ws)?.role ?? "viewer") !== "viewer";
+  const own = workspaces.find((w) => w.id === ws), limited = own?.limited ?? false, owner = own?.role === "owner";
+  const canEdit = (own?.role ?? "viewer") !== "viewer" && !limited;
   const all = useApi<{ items: { id: string; name: string }[] }>(`/workspaces/${ws}/dashboards`, [ws]);
   const id = did ?? all.data?.items[0]?.id;
   let only: Only[] = [];
@@ -301,22 +307,22 @@ export function Dashboards() {
   const forget = (type: string) => go(only, day, page, Object.fromEntries(Object.entries(of).filter(([k]) => k !== type)));
   const pick = (o: Only) => go([...only.filter((x) => x.property !== o.property), o]);
   const drop = (p: string) => go(only.filter((x) => x.property !== p));
-  const blank = (name: string, tiles: Tile[]): Draft => ({ id: null, name, version: null, tiles, filters: [], pages: [] });
+  const blank = (name: string, tiles: Tile[]): Draft => ({ id: null, name, version: null, tiles, filters: [], pages: [], for_limited: false });
   const ready = !!measures.data && !!onto.data && !!queries.data && !!written.data;
   const ideas = starter(from.measures);
   return (
     <>
-      <PageHead title={draft ? (draft.id ? "Edit dashboard" : "New dashboard") : state.data?.name ?? "Dashboards"} sub="Put your numbers, lists and notes on a page, or build a small application with several. Everyone sees their own numbers, worked out when they open it."
-        actions={!draft && <>
+      <PageHead title={draft ? (draft.id ? "Edit dashboard" : "New dashboard") : state.data?.name ?? "Dashboards"} sub={limited ? "Numbers and lists over the records you see." : "Put your numbers, lists and notes on a page, or build a small application with several. Everyone sees their own numbers, worked out when they open it."}
+        actions={!draft && <>{canEdit && <DraftButton ws={ws} />}
           {(all.data?.items.length ?? 0) > 1 && <select className="input" style={{ width: 200 }} aria-label="Dashboard" value={id} onChange={(e) => nav(`/w/${ws}/dashboards/${e.target.value}`)}>{all.data?.items.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>}
-          {canEdit && state.data && id && <button className="btn" disabled={!ready} onClick={() => { const d = state.data; if (d) setDraft({ id: d.id, name: d.name, version: d.version, tiles: d.tiles.map(stored), filters: d.filters.map((f) => f.property), pages: d.pages }); }}><Pencil /> Edit</button>}
-          {canEdit && state.data && id && <button className="btn icon ghost" aria-label={`Delete ${state.data.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/dashboards/${id}`), "Dashboard deleted").then((r) => { if (r) { nav(`/w/${ws}/dashboards`); all.reload(); } })}><Trash2 /></button>}
+          {canEdit && state.data && id && (owner || !state.data.for_limited) && <button className="btn" disabled={!ready} onClick={() => { const d = state.data; if (d) setDraft({ id: d.id, name: d.name, version: d.version, tiles: d.tiles.map(stored), filters: d.filters.map((f) => f.property), pages: d.pages, for_limited: d.for_limited }); }}><Pencil /> Edit</button>}
+          {canEdit && state.data && id && (owner || !state.data.for_limited) && <button className="btn icon ghost" aria-label={`Delete ${state.data.name}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/dashboards/${id}`), "Dashboard deleted").then((r) => { if (r) { nav(`/w/${ws}/dashboards`); all.reload(); } })}><Trash2 /></button>}
           {canEdit && <button className="btn primary" disabled={!ready} onClick={() => setDraft(blank("", []))}><Plus /> New dashboard</button>}
         </>} />
-      {draft ? <Editor ws={ws} start={draft} from={from} onClose={() => setDraft(null)} onSaved={(saved) => { setDraft(null); all.reload(); state.reload(); nav(`/w/${ws}/dashboards/${saved}`); }} /> : (
+      {draft ? <Editor ws={ws} start={draft} from={from} owner={owner} onClose={() => setDraft(null)} onSaved={(saved) => { setDraft(null); all.reload(); state.reload(); nav(`/w/${ws}/dashboards/${saved}`); }} /> : (
         <Async state={all}>{(list) => list.items.length === 0 ? (
           <div className="panel"><Empty title="No dashboards yet">
-            <p>{canEdit ? "A dashboard shows your metrics, the lists that need attention and your own notes on one page." : "An editor of this workspace can make one."}</p>
+            <p>{canEdit ? "A dashboard shows your metrics, the lists that need attention and your own notes on one page." : limited ? "An owner of this workspace can open one to you." : "An editor of this workspace can make one."}</p>
             {canEdit && ideas.length > 0 && <button className="btn primary" onClick={() => setDraft(blank("Our numbers", ideas))}><Sparkles size={14} /> Start from your {ideas.length} {ideas.length === 1 ? "metric" : "metrics and rules"}</button>}
             {canEdit && ready && ideas.length === 0 && <Link className="btn primary" to={`/w/${ws}/measures`}>Define a metric first</Link>}
           </Empty></div>
@@ -334,12 +340,13 @@ export function Dashboards() {
                     return <label key={f.property} className="row small"><span>{f.property}</span><select className="input" style={{ maxWidth: 200 }} value={i} onChange={(e) => (e.target.value === "" ? drop(f.property) : pick({ property: f.property, value: e.target.value === "none" ? null : f.values[Number(e.target.value)] as Scalar }))}><option value="">All</option>{f.values.map((v, k) => <option key={k} value={k}>{show(v)}</option>)}<option value="none">No value</option></select></label>;
                   })}
                   {loose.map((o) => <button key={o.property} className="btn sm" aria-label={`Stop filtering by ${o.property}`} onClick={() => drop(o.property)}>{o.property}: {said(o.value)} <X size={12} /></button>)}
-                  <label className="row small"><span>As known at the end of</span><input type="date" className="input" value={day} max={new Date().toISOString().slice(0, 10)} onChange={(e) => go(only, e.target.value)} /></label>
+                  {!limited && <label className="row small"><span>As known at the end of</span><input type="date" className="input" value={day} max={new Date().toISOString().slice(0, 10)} onChange={(e) => go(only, e.target.value)} /></label>}
                   {(only.length > 0 || day) && <button className="btn sm ghost" onClick={() => go([], "")}>Clear</button>}
                 </div>
-                {d.tiles.every((t) => (t.page ?? 0) !== d.page) ? <div className="panel"><Empty title="This page is empty"><p>Choose Edit to add a tile.</p></Empty></div> : (
+                {d.tiles.every((t) => (t.page ?? 0) !== d.page) ? <div className="panel"><Empty title="This page is empty">{canEdit && <p>Choose Edit to add a tile.</p>}</Empty></div> : (
                   <div className="tiles">{d.tiles.map((t, i) => (t.page ?? 0) === d.page && <TileView key={i} ws={ws} t={t} formatOf={formatOf} d={d} only={only} day={day} actions={from.actions} onPick={pick} onChoose={(type, oid, opens) => go(only, day, opens ?? d.page, { ...of, [type]: oid })} onAct={(a, oid) => setActing({ a, oid })} />)}</div>
                 )}
+                {d.left_out > 0 && <p className="small muted">{d.left_out === 1 ? "One tile is" : `${num(d.left_out)} tiles are`} left out here, because {d.left_out === 1 ? "it uses" : "they use"} more than the records you see.</p>}
               </div>
             );
           }}</Async>

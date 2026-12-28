@@ -110,7 +110,7 @@ def test_no_route_shows_a_hidden_value(s):
     seen = s.everything(viewer)
     assert _leaks(seen) == []
     # Nothing is attached here, so that route finds nothing. test_attached looks at a file in a hidden property.
-    assert {status for u, (status, _) in seen.items() if not u.endswith("/at_none")} == {200, 403}
+    assert {status for u, (status, _) in seen.items() if "/at_none" not in u} == {200, 403}
     closed = {u.split(s.ws + "/")[1].split("?")[0] for u, (status, _) in seen.items() if status == 403}
     assert {"graph/export", "ontology/export"} <= closed and "objects" not in closed
 

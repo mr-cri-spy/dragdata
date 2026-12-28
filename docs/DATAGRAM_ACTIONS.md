@@ -19,7 +19,7 @@ checks and history.
 | Approval | Whether a person's request waits for someone else. A request from an agent or from a [rule](DATAGRAM_AUTOMATIONS.md) always waits |
 
 Definitions are data. DataGram never evaluates code or expressions from them. Only owners can save
-or retire one, and each save makes a new version.
+or retire one, and each save makes a new version. They can do so in a [draft](DATAGRAM_DRAFTS.md) too.
 
 ## Life of a run
 

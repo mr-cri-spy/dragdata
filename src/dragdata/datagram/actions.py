@@ -85,15 +85,27 @@ def _check_property(conn: Connection, type_id: str, prop: str | None) -> str | N
 
 
 def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, actor: str, note: str = "",
-                 attaching: bool = False) -> dict:
-    """Assert a value by hand. Other values stay as inactive history."""
+                 attaching: bool = False, without: str | None = None) -> dict:
+    """Assert a value by hand. Other values stay as inactive history. ``without`` takes one value out of those that are there now."""
     obj = _object(conn, ws, oid)
     kind = _check_property(conn, obj.object_type_id, prop)
-    if kind == attached.KIND and not attaching and (why := attached.problem(conn, oid, prop, value)):
+    if without is not None:
+        had = [x for x in lists.each((obj.properties or {}).get(prop)) if x not in (None, "")]
+        if without not in had:
+            raise ActionError(f"{prop} does not hold that any more. Load the page again", 409)
+        value = [x for x in had if x != without] or None
+    if attached.holds(kind) and not attaching and (why := attached.problem(conn, oid, prop, value)):
         raise ActionError(why, 409 if isinstance(value, attached.Held) else 422)
+    if kind == attached.MANY and (attaching or isinstance(value, attached.Held)):  # one more, beside those that are there
+        try:
+            value = attached.among(value, (obj.properties or {}).get(prop))
+        except attached.AttachError as exc:
+            raise ActionError(str(exc), exc.status) from exc
     if isinstance(value, list) and not lists.element(kind):  # its kind can have been changed since an action was saved
         raise ActionError(f"{prop} holds one value, and got a list", 409)
     value = lists.as_kept(value, kind)
+    if why := lists.misfit(value, kind):
+        raise ActionError(f"{prop} {why}")
     from . import together  # it builds on this module
     beside = together.before_an_edit(conn, ws, obj, prop)
     replaced = knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop)
@@ -673,7 +685,7 @@ def _steps(e: LinkedEdit) -> list[LinkedEdit | Step]:
     return [e, e.then] if e.then else [e]
 
 
-def _stored(d: ActionDefinition) -> dict:
+def stored_action(d: ActionDefinition) -> dict:
     """``d`` as it is saved. ``then`` and lookups are left out where not used, so an older version can still read those."""
     out = d.model_dump(mode="json")
     for name in ("lookups", "notify"):
@@ -730,8 +742,8 @@ def _suits(e: _Sets, inputs: Mapping[str, Parameter | Lookup], kind: str | None,
     x = inputs.get(e.source or "")
     if isinstance(x, Parameter) and x.several and not lists.element(kind):
         raise ActionError(f"{x.label or x.name} takes several values, and {e.property} of {name} holds one. Choose a list as its kind under Ontology first")
-    if (isinstance(x, Parameter) and x.type == "file") != (kind == attached.KIND):
-        raise ActionError(f"{e.property} of {name} holds a file, so an input for a file has to fill it in" if kind == attached.KIND else
+    if (isinstance(x, Parameter) and x.type == "file") != attached.holds(kind):
+        raise ActionError(f"{e.property} of {name} holds a file, so an input for a file has to fill it in" if attached.holds(kind) else
                           f"{e.property} of {name} does not hold a file. Choose that kind for it under Ontology first")
 
 
@@ -788,19 +800,20 @@ def save_action_type(conn: Connection, ws: str, d: ActionDefinition, user: dict)
                 _suits(v, given, kinds[v.property], about.name)
         if not own:
             raise ActionError(f"No type of {about.name} can use this action: {next(iter(left_out.values()))}")
-    else:
+    fresh = T.new_id("act")  # before anything that may be there already: a draft makes it again, and it keeps this id
+    if not about.is_interface:
         add_properties(conn, ws, d.object_type_id, d.name, [e for e in d.edits if isinstance(e, SetEdit)], [*d.parameters, *d.lookups], user)
     old = conn.execute(sa.select(T.action_types).where(T.action_types.c.workspace_id == ws,
                                                        T.action_types.c.name == d.name)).first()
     # The column must name a real object type. For an interface it holds one of its types; the definition decides.
-    values = {"title": d.title, "object_type_id": next(iter(own)), "definition": _stored(d),
+    values = {"title": d.title, "object_type_id": next(iter(own)), "definition": stored_action(d),
               "status": "active", "updated_at": T.now()}
     if old:
         conn.execute(T.action_types.update().where(T.action_types.c.id == old.id).values(
             version=old.version + 1, **values))
         aid = old.id
     else:
-        aid = T.new_id("act")
+        aid = fresh
         conn.execute(T.action_types.insert().values(id=aid, workspace_id=ws, name=d.name, version=1,
                                                     created_by=user["id"], created_at=T.now(), **values))
     _record_ontology_change(conn, ws, {"op": "update_action_type" if old else "create_action_type", "type": about.name,
@@ -1035,6 +1048,13 @@ def _reads(conn: Connection, ws: str, d: ActionDefinition) -> list[list[str]]:
         if isinstance(e, CreateEdit):
             pairs |= {(e.object_type_id or "", v.property) for v in e.values}
     return [list(p) for p in sorted(pairs)]
+
+
+def retire_action_type(conn: Connection, ws: str, aid: str) -> None:
+    """Its history stays, and its applied runs can still be undone."""
+    a = T.action_types
+    if not conn.execute(a.update().where(a.c.workspace_id == ws, a.c.id == aid, a.c.status == "active").values(status="retired", updated_at=T.now())).rowcount:
+        raise ActionError("Action not found", 404)
 
 
 def list_action_types(conn: Connection, ws: str, view: View, object_type_id: str | None = None) -> list[dict]:

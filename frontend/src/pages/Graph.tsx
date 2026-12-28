@@ -6,7 +6,7 @@ import { API, get, qs, type EdgeView, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Badge, ErrorBox, Loading, TypeChip, useApi, useToast } from "../components/ui";
 import { num, typeColor } from "../format";
-import { useOnEvents } from "../state";
+import { useOnEvents, useSession } from "../state";
 import { Value, rank, type Format } from "../values";
 
 interface PathStep {
@@ -72,6 +72,7 @@ function toElements(nodes: NodeView[], edges: EdgeView[]): ElementDefinition[] {
 export function GraphPage() {
   const { ws = "" } = useParams();
   const [params, setParams] = useSearchParams();
+  const limited = useSession().workspaces.find((w) => w.id === ws)?.limited ?? false;  // sees only some records, as they are now
   const toast = useToast();
   const typesParam = params.get("types") ?? "";
   const focusParam = params.get("focus");
@@ -161,10 +162,10 @@ export function GraphPage() {
     const c = cy.current;
     if (!c) return;
     try {
-      const r = await get<{ center: NodeView; nodes: NodeView[]; edges: EdgeView[] }>(`/workspaces/${ws}/graph/neighbors/${id}?depth=1`);
+      const r = await get<{ nodes: NodeView[]; edges: EdgeView[] }>(`/workspaces/${ws}/graph/neighbors/${id}?depth=1`);
       const before = c.elements().length;
       const existing = new Set(c.elements().map((e) => e.id()));
-      const allNodes = [...r.nodes, r.center].filter(Boolean);
+      const allNodes = r.nodes;
       const add = toElements(allNodes, r.edges).filter((e) => !existing.has(String(e.data.id)));
       // Edges may reference nodes already on the canvas.
       const nodeIds = new Set([...existing, ...allNodes.map((n) => n.id)]);
@@ -234,7 +235,7 @@ export function GraphPage() {
       <PageHead
         title="Knowledge graph"
         sub="Objects and the links between them. Double-click a node to expand its neighbours; select one to inspect it."
-        actions={
+        actions={!limited &&
           <>
             <a className="btn" href={`${API}/workspaces/${ws}/graph/export?format=json`} download><Download /> JSON</a>
             <a className="btn" href={`${API}/workspaces/${ws}/graph/export?format=graphml`} download><Download /> GraphML</a>
@@ -256,12 +257,12 @@ export function GraphPage() {
             {[100, 300, 600].map((l) => <option key={l} value={l}>{l}</option>)}
           </select>
         </label>
-        <label className="row small muted" title="The links that dated files say were true on this day">True on
+        {!limited && <><label className="row small muted" title="The links that dated files say were true on this day">True on
           <input className="input" type="date" value={trueOn} onChange={(e) => { setTrueOn(e.target.value); setAsOf(""); }} aria-label="Show the links that were true on this day" />
         </label>
         <label className="row small muted" title="What DataGram knew at this time">Known at
           <input className="input" type="datetime-local" value={asOf} onChange={(e) => { setAsOf(e.target.value); setTrueOn(""); }} aria-label="Show the graph as of this time" />
-        </label>
+        </label></>}
         {(asOf || trueOn) && <button className="btn sm" onClick={() => { setAsOf(""); setTrueOn(""); }}>Now</button>}
       </div>
       {state.error && <div style={{ marginBottom: 12 }}><ErrorBox error={state.error} onRetry={state.reload} /></div>}
@@ -295,7 +296,7 @@ export function GraphPage() {
         </div>
         <aside className="inspector" aria-label="Inspector">
           <Inspector
-            ws={ws} selected={selected} pathStart={pathStart} pathInfo={pathInfo}
+            ws={ws} limited={limited} selected={selected} pathStart={pathStart} pathInfo={pathInfo}
             onExpand={(id) => expand(id)}
             onPathStart={(id, label) => { setPathStart({ id, label }); setPathInfo({ summary: `Start: ${label}. Now select a target object.`, steps: [] }); }}
             onPathTo={findPath}
@@ -306,8 +307,8 @@ export function GraphPage() {
   );
 }
 
-function Inspector({ ws, selected, pathStart, pathInfo, onExpand, onPathStart, onPathTo }: {
-  ws: string; selected: { kind: "node"; id: string } | { kind: "edge"; data: Record<string, unknown> } | null;
+function Inspector({ ws, limited, selected, pathStart, pathInfo, onExpand, onPathStart, onPathTo }: {
+  ws: string; limited: boolean; selected: { kind: "node"; id: string } | { kind: "edge"; data: Record<string, unknown> } | null;
   pathStart: { id: string; label: string } | null; pathInfo: PathInfo | null;
   onExpand: (id: string) => void; onPathStart: (id: string, label: string) => void; onPathTo: (id: string) => void;
 }) {
@@ -351,16 +352,16 @@ function Inspector({ ws, selected, pathStart, pathInfo, onExpand, onPathStart, o
             </dl>
             <div className="row wrap">
               <Link className="btn sm primary" to={`/w/${ws}/objects/${nodeId}`}><Table2 size={13} /> Details</Link>
-              <Link className="btn sm" to={`/w/${ws}/lineage/${nodeId}`}><GitBranch size={13} /> Lineage</Link>
+              {!limited && <Link className="btn sm" to={`/w/${ws}/lineage/${nodeId}`}><GitBranch size={13} /> Lineage</Link>}
               <button className="btn sm" onClick={() => onExpand(nodeId)}><Expand size={13} /> Expand</button>
             </div>
-            <div className="row wrap">
+            {!limited && <div className="row wrap">
               {!pathStart || pathStart.id === nodeId ? (
                 <button className="btn sm ghost" onClick={() => onPathStart(nodeId, detail.data!.object.title)}><Route size={13} /> Path from here</button>
               ) : (
                 <button className="btn sm" onClick={() => onPathTo(nodeId)}><Route size={13} /> Shortest path from {pathStart.label}</button>
               )}
-            </div>
+            </div>}
           </div>
         )
       )}

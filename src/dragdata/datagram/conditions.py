@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import places, shapes
+from . import areas, shapes
 
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,59}$")]
 PropName = Annotated[str, Field(min_length=1, max_length=120)]
@@ -21,8 +21,8 @@ Scalar = str | bool | int | float
 WIDE = Context(prec=100)  # digits enough for every number that ``number`` takes; the usual 28 are not
 SAID = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "lt": "is less than", "lte": "is at most",
         "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty",
-        "near": "is within", "inside": "is inside", "like": "looks like", "not_like": "does not look like"}
-TYPED = ("near", "inside", "like", "not_like")  # compared with something that a person writes, and nothing else
+        "near": "is within", "inside": "is inside", "touches": "touches", "like": "looks like", "not_like": "does not look like"}
+TYPED = ("near", "inside", "touches", "like", "not_like")  # compared with something that a person writes, and nothing else
 
 
 # --------------------------------------------------------------------------- values
@@ -58,12 +58,14 @@ def compare(left: Any, op: str, right: Any) -> bool:
         return any(compare(left, "eq", x) for x in right) == (op == "in")
     if isinstance(right, list):  # another property, which holds several values
         return any(compare(left, "eq", x) for x in right) == (op == "eq") if op in ("eq", "ne") else any(compare(left, op, x) for x in right)
+    if isinstance(left, dict):  # one of a list of groups: the condition is about any of its fields
+        left = [*left.values()]
     if isinstance(left, list):  # true for a list when it is for one of its values, and "is not" when none of them is it
         return all(compare(x, op, right) for x in left) if op in ("ne", "not_like") else any(compare(x, op, right) for x in left)
     if op in ("like", "not_like"):
         return shapes.like(left, right) == (op == "like")
-    if op in ("near", "inside"):
-        return places.holds(left, op, right)
+    if op in areas.OPS:
+        return areas.holds(left, op, right)
     if left in (None, ""):
         return op == "ne"
     a, b = number(left), number(right)
@@ -78,7 +80,7 @@ def typed(op: str, value: Any) -> None:
     """Refuse a comparison with something that could never be answered."""
     if op in ("like", "not_like"):
         shapes.check(value)
-    places.check(op, value)
+    areas.check(op, value)
 
 
 # --------------------------------------------------------------------------- conditions
@@ -87,7 +89,7 @@ class Strict(BaseModel):
 
 
 class Comparison(Strict):
-    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty", "near", "inside", "like", "not_like"]
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty", "near", "inside", "touches", "like", "not_like"]
     value: Scalar | list[Scalar] | None = None
 
     def _beside(self) -> bool:

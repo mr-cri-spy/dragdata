@@ -655,6 +655,15 @@ table.data th.num { text-align: right; }
 .placemap .land { fill: color-mix(in srgb, var(--text) 9%, var(--surface)); stroke: var(--line-strong); stroke-width: 1; }
 .placemap circle { fill: var(--accent); fill-opacity: 0.55; stroke: var(--accent); stroke-width: 1.5; cursor: pointer; }
 .placemap circle.other { fill: none; stroke: var(--line-strong); cursor: default; }
-.placemap circle:focus-visible { outline: none; stroke: var(--text); stroke-width: 3; }
+.placemap .shape { fill: var(--accent); fill-opacity: 0.25; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; cursor: pointer; }
+.placemap .shape.line { fill: none; stroke-width: 3; }
+.placemap .shape.other { fill: none; stroke: var(--line-strong); cursor: default; }
+.placemap .still { cursor: inherit; }
+.placemap .shape:hover:not(.other, .line) { fill-opacity: 0.4; }
+.placemap .shape:focus-visible, .placemap circle:focus-visible { outline: none; stroke: var(--text); stroke-width: 3; }
 .placemap .scale { fill: var(--text); font-size: 11px; pointer-events: none; }
 .placemap .scale path { fill: none; stroke: var(--text); }
+.attached-picture { display: block; max-width: 100%; max-height: 320px; border: 1px solid var(--line); border-radius: 6px; object-fit: contain; }
+.area-here { display: block; width: min(420px, 70vw); margin-top: var(--s2); }
+.attached-all { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; }
+.attached-all:has(> :nth-child(2)) .attached-picture { max-width: 220px; max-height: 160px; }

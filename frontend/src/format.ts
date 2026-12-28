@@ -1,7 +1,17 @@
 /** How the comparisons with something that is typed in want it. */
-export const PLACEHOLDER: Record<string, string> = { near: "5 km of 19.076, 72.8777", inside: "18.9, 72.7 to 19.3, 73.1", like: "AAAAA9999A", not_like: "AAAAA9999A" };
+export const PLACEHOLDER: Record<string, string> = { near: "5 km of 19.076, 72.8777", inside: "18.9, 72.7 to 19.3, 73.1", touches: "19.076, 72.8777", like: "AAAAA9999A", not_like: "AAAAA9999A" };
 /** What the signs of "looks like" stand for. */
 export const SHAPE = "A is a letter, 9 a digit, X either of them, ? any sign and * any number of signs. The rest stands for itself, also a small a or x.";
+
+/** An area or a line as the server keeps it, see areas.py: rings or lines of [latitude, longitude]. */
+export interface Drawn { filled: boolean; lines: [number, number][][] }
+const KEPT = /^(MULTI)?(POLYGON|LINESTRING) \(/;
+export function shapeOf(v: string): Drawn | null {
+  const m = KEPT.exec(v);
+  if (!m) return null;
+  const lines = [...v.matchAll(/\(([-\d][^()]*)\)/g)].map((x) => x[1].split(", ").map((c) => c.split(" ").map(Number).reverse() as [number, number]));
+  return lines.length > 0 && lines.every((l) => l.every((c) => c.length === 2 && c.every(Number.isFinite))) ? { filled: m[2] === "POLYGON", lines } : null;
+}
 
 export function bytes(n: number | null | undefined): string {
   if (n == null) return "–";
@@ -58,7 +68,11 @@ export function show(v: unknown): string {
     const signs = v.length > 1 ? /[\n;]/ : /[\n;|,]|^\s*\[/;
     return v.some((x) => signs.test(String(x))) || /^\s*\[/.test(String(v[0])) ? JSON.stringify(v) : v.join("; ") || "–";
   }
+  // Groups of fields in one line, as in "Asha, 98200; Ravi, 98111".
+  if (Array.isArray(v)) return v.map((x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.values(x).map(show).join(", ") : show(x))).join("; ");
   if (typeof v === "object") return JSON.stringify(v);
+  const s = typeof v === "string" && shapeOf(v);
+  if (s) return `${s.filled ? "Area" : "Line"} with ${num(s.lines.reduce((n, l) => n + l.length - (s.filled ? 1 : 0), 0))} corners`;
   return String(v).replace(/(.) \[at_[0-9a-f]{20}\]$/s, "$1"); // the number of an attached file, see attached.tsx
 }
 

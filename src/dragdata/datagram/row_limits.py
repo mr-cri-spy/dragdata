@@ -5,7 +5,10 @@ property has one of the chosen values. A type that is not on the list is not sho
 new type stays closed until the owner adds it.
 
 A limited member only reads: every workspace route is closed to them unless it is in ``OPEN``, and those
-routes ask ``Rows`` which objects to return. Owners cannot be limited.
+routes ask ``Rows`` which objects to return. Owners cannot be limited this way.
+
+A security label on a whole kind of record (``labels.py``) works the same way for everyone who does not hold it, owners it keeps out
+and agents included: they get what is left of the types, and only these routes.
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from . import db as T
+from . import labels
 from .lists import element
 
 CLOSED = "You see part of this workspace, and this page is not available for that. Ask a workspace owner"
@@ -23,21 +27,35 @@ OBJ = T.objects.c
 L = T.member_limits.c
 
 _WS = "/api/dg/workspaces/{ws}"
-OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline", "/objects/{oid}/attachments/{aid}", "/labels/mine")} | {
-    ("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close")}  # to say why they need what a label covers
+OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline", "/objects/{oid}/attachments/{aid}", "/objects/{oid}/attachments/{aid}/picture", "/labels/mine",
+                                    "/graph", "/graph/neighbors/{oid}", "/dashboards", "/dashboards/{board}")} | {
+    ("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close",  # to say why they need what a label covers
+                                "/explore")}
 
 
 class Rows:
     """The objects one reader may see. ``limited`` is False for someone who sees them all."""
 
-    def __init__(self, sees: list[dict] | None = None):
+    def __init__(self, sees: list[dict] | None = None, by_label: bool = False, whole: bool = False):
         self.limited, self.sees = sees is not None, sees or []
+        self.by_label = by_label  # a label closes a kind of record to them
+        self.whole = whole  # and nothing else limits them, so of the other kinds they see every record
+
+    @property
+    def types(self) -> set[str]:
+        """The object types they see something of."""
+        return {s["object_type_id"] for s in self.sees}
 
     @classmethod
-    def load(cls, conn: Connection, ws: str, user_id: str, role: str | None) -> Rows:
-        if role == "owner":
-            return cls()
-        return cls(conn.execute(sa.select(L.sees).where(L.workspace_id == ws, L.user_id == user_id)).scalar())
+    def load(cls, conn: Connection, ws: str, user_id: str | None, role: str | None) -> Rows:
+        """Without ``user_id``, as for an agent, no label is held."""
+        own = None if role == "owner" or user_id is None else conn.execute(
+            sa.select(L.sees).where(L.workspace_id == ws, L.user_id == user_id)).scalar()
+        left = labels.open_types(conn, ws, user_id, role or "viewer")
+        if left is None:
+            return cls(own)
+        return cls([s for s in own if s["object_type_id"] in left] if own is not None else [
+            {"object_type_id": t, "property": None, "values": []} for t in sorted(left)], True, own is None)
 
     def where(self) -> Any:
         """The condition an object must meet."""
@@ -66,12 +84,13 @@ def _one(s: dict) -> Any:
     return sa.and_(own, _text(s["property"]).in_(s["values"])) if s["property"] else own
 
 
-def values_of(conn: Connection, ws: str, type_id: str, prop: str) -> list[dict]:
+def values_of(conn: Connection, ws: str, type_id: str, prop: str, among: Rows | None = None) -> list[dict]:
     """The values a property has now, the most common first."""
     value = _text(prop).label("value")
     n = sa.func.count().label("n")
     rows = conn.execute(sa.select(value, n).where(
-        OBJ.workspace_id == ws, OBJ.status == "active", OBJ.object_type_id == type_id, _text(prop).is_not(None))
+        OBJ.workspace_id == ws, OBJ.status == "active", OBJ.object_type_id == type_id, _text(prop).is_not(None),
+        *([among.where()] if among else []))
         .group_by(value).order_by(n.desc(), value).limit(MAX_VALUES))
     return [{"value": r.value, "count": r.n} for r in rows]
 

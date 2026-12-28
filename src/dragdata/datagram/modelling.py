@@ -9,11 +9,12 @@ What is no longer wanted can be deleted while nothing holds a value for it and n
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
 import sqlalchemy as sa
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from sqlalchemy.engine import Connection
 
 from . import code_functions as CF
@@ -21,12 +22,15 @@ from . import db as T
 from . import graphops as G
 from . import labels
 from .actions import ActionError, _Strict
+from .areas import KIND as AREA
+from .areas import shape
 from .auth import membership
 from .attached import KIND as FILE
+from .attached import MANY
 from .discovery import ColumnMapping, TablePlan, _title_column, plan_table, property_name
 from .extract import Table
 from .interfaces import _one_at_a_time
-from .lists import element, read
+from .lists import GROUPED, element, fields, problem, read
 from .places import point
 from .pipeline import _record_ontology_change, ensure_link_type, ensure_object_type, jsonable, recompute_objects, type_id_for
 from .profiling import pascal, singular, table_concept, tokens
@@ -35,23 +39,32 @@ from .shared_properties import types_with
 from .visibility import View
 
 ORIGIN = "by hand"
+GROUPS = re.compile(GROUPED)
 COLUMN = "column:"  # how a link says which column of a file fills it in
+NO_NAME = {FILE: "a file", MANY: "files", AREA: "an area"}  # what neither identifies a record nor names it
 MAX_PROPERTIES = 200  # that a person can add to one type
 _NAME = r"^[A-Za-z][A-Za-z0-9_]{0,79}$"
 
 
-Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "place", "file", "list of text", "list of decimal", "list of date"]
+Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "place", "area", "file", "list of text", "list of decimal", "list of date", "list of place", "list of file"]
 
 
 class NewProperty(_Strict):
     name: str = Field(pattern=_NAME)
-    type: Kind = "text"
+    type: Kind | Annotated[str, Field(pattern=GROUPED, max_length=2_000)] = "text"
     description: str = Field(default="", max_length=1000)
+
+    @field_validator("type")
+    @classmethod
+    def _fields(cls, v: str) -> str:
+        if why := problem(v):
+            raise ValueError(why)
+        return v
 
 
 class AnyProperty(NewProperty):
     """One that may be there already, with a kind that only files give, such as a web address."""
-    type: str = Field(default="text", max_length=40)  # type: ignore[assignment]
+    type: str = Field(default="text", max_length=2_000)
 
 
 class NewType(_Strict):
@@ -68,10 +81,12 @@ class NewType(_Strict):
             raise ValueError("A property is listed twice")
         if self.title and self.title not in {self.key, *(p.name for p in self.properties)}:
             raise ValueError(f"{self.title} is not one of the properties")
-        if any(p.name.casefold() == self.key.casefold() and (element(p.type) or p.type == FILE) for p in self.properties):
+        if any(p.name.casefold() == self.key.casefold() and (element(p.type) or p.type in NO_NAME) for p in self.properties):
             raise ValueError(f"{self.key} identifies a record, so it holds one value")
-        if any(p.name == self.title and p.type == FILE for p in self.properties):
-            raise ValueError(f"{self.title} holds a file, and a record is not called by one")
+        if any(p.name == self.title and p.type in NO_NAME for p in self.properties):
+            raise ValueError(f"{self.title} holds a file or an area, and a record is not called by one")
+        if any(p.name == self.title and fields(p.type) for p in self.properties):
+            raise ValueError(f"{self.title} holds groups of fields, and a record is not called by those")
         if any(p.name == "name" for p in self.properties) and self.title != "name":
             raise ValueError("“name” is what a record is called, so choose it as the title or call the property something else")
         return self
@@ -134,10 +149,10 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
     if t["status"] == "rejected":
         raise ActionError(f"{t['name']} was rejected. Approve it first", 409)
     old = next((p for p in t["properties"] if p["name"] == d.name), None)
-    if d.type not in get_args(Kind) and d.type != (old or {}).get("type"):
-        raise ActionError(f"{d.type} is no kind that can be chosen. You can use {', '.join(get_args(Kind))}")
-    if d.type == FILE and d.name == "name":
-        raise ActionError("“name” is what a record is called, and a record is not called by a file")
+    if d.type not in get_args(Kind) and (problem(d.type) or not GROUPS.fullmatch(d.type)) and d.type != (old or {}).get("type"):
+        raise ActionError(f"{d.type} is no kind that can be chosen. You can use {', '.join(get_args(Kind))}, or groups such as list of (name: text, since: date)")
+    if (d.type in NO_NAME or fields(d.type)) and d.name == "name":
+        raise ActionError(f"“name” is what a record is called, and a record is not called by {NO_NAME.get(d.type, 'groups of fields')}")
     if old is None:
         _name_free(conn, t, d.name)
         if sum(bool(p.get("declared")) for p in t["properties"]) >= MAX_PROPERTIES:
@@ -147,11 +162,15 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
         _may_see(conn, ws, t, d.name, user)
         if types_with(conn, ws, type_id, d.name):
             raise ActionError(f"{d.name} is a shared property. Change it under Shared properties", 409)
-        if (element(d.type) or d.type == FILE) and d.name == t["key_property"]:
+        if (element(d.type) or d.type in NO_NAME) and d.name == t["key_property"]:
             raise ActionError(f"{d.name} identifies each {t['name']}, so it holds one value")
-        if d.type == FILE and d.name == t["title_property"]:
-            raise ActionError(f"A {t['name']} is called by its {d.name}, and a record is not called by a file")
-        if d.type != old.get("type"):
+        if (d.type in NO_NAME or fields(d.type)) and d.name == t["title_property"]:
+            raise ActionError(f"A {t['name']} is called by its {d.name}, and a record is not called by {NO_NAME.get(d.type, 'groups of fields')}")
+        if fields(d.type) and old.get("group"):
+            raise ActionError(f"{d.name} is in the group {old['group']['name']}, so it cannot hold groups of fields itself")
+        had = [*fields(old.get("type")).items()]  # new fields come after them, as a cell is read in their order
+        more = had and [*fields(d.type).items()][:len(had)] == had
+        if d.type != old.get("type") and not more:
             _unfilled(conn, ws, t, d.name, "so its kind stays as it is")
             _unused(conn, ws, t, d.name, "so its kind stays as it is", user)
         new = {k: v for k, v in old.items() if k != "description"} | {k: v for k, v in _stored(d).items() if k != "sources"}
@@ -288,17 +307,18 @@ def delete_type(conn: Connection, ws: str, type_id: str, user: dict) -> None:
     if conn.execute(sa.select(m.id).where(m.object_type_id == type_id).limit(1)).first() or \
             conn.execute(sa.select(d.id).where(d.object_type_id == type_id).limit(1)).first():
         raise ActionError(f"A file has columns for {t['name']}, {so}", 409)
-    if membership(conn, ws, user) != "owner" and any(conn.execute(sa.select(x.c.property).where(x.c.object_type_id == type_id).limit(1)).first()
-                                                     for x in (T.property_visibility, T.label_properties)):
+    if membership(conn, ws, user) != "owner" and any(conn.execute(sa.select(x.c.object_type_id).where(x.c.object_type_id == type_id).limit(1)).first()
+                                                     for x in (T.property_visibility, T.label_properties, T.label_types)):
         raise ActionError(f"An owner chose who sees a part of {t['name']}, so an owner has to delete it", 403)
-    keep = T.label_keepers.c
-    if conn.execute(sa.select(keep.label_id).join(T.label_properties, T.label_properties.c.label_id == keep.label_id).where(
-            T.label_properties.c.object_type_id == type_id, keep.label_id.in_(labels.of_others(conn, ws, user["id"]))).limit(1)).first():
+    others = labels.of_others(conn, ws, user["id"])
+    if any(conn.execute(sa.select(x.c.label_id).where(x.c.object_type_id == type_id, x.c.label_id.in_(others)).limit(1)).first()
+           for x in (T.label_properties, T.label_types)):
         raise ActionError(f"Others look after a label on {t['name']}, so one of them has to delete it", 403)
     _unused(conn, ws, t, None, "so it stays", user)
     for lt in G._link_type_map(conn, ws).values():
         if type_id in (lt["source_type_id"], lt["target_type_id"]):
             _link_unused(conn, ws, lt)
+    conn.execute(T.label_types.delete().where(T.label_types.c.object_type_id == type_id))
     conn.execute(T.object_types.delete().where(T.object_types.c.id == type_id))
     _record_ontology_change(conn, ws, {"op": "delete_object_type", "type": t["name"]}, actor=user["email"])
 
@@ -456,8 +476,8 @@ class Said:
                 plan.kinds[m.column] = kind
                 if m.kind != "key":
                     m.transform = "parse_number" if kind in ("integer", "decimal") else "parse_date" if kind in ("date", "datetime") else "split_list" if element(kind) else "trim"
-        if plan.title_column and (element(plan.kinds.get(plan.title_column)) or plan.kinds.get(plan.title_column) == FILE):
-            plan.title_column = None  # a record is not called by a list or a file
+        if plan.title_column and (element(plan.kinds.get(plan.title_column)) or plan.kinds.get(plan.title_column) in NO_NAME):
+            plan.title_column = None  # a record is not called by a list, a file or an area
 
     def _own_key(self, m: ColumnMapping, plan: TablePlan) -> None:
         """asset_id in a file is the tag of an Asset, if a person said that its tag identifies it."""
@@ -479,11 +499,20 @@ def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:
     """The columns with values that are not of the kind that was said. ``normal`` reads one value as a kind."""
     fits: dict[str, Any] = {"integer": lambda v: isinstance(v, int), "decimal": lambda v: isinstance(v, (int, float)), "boolean": lambda v: isinstance(v, bool),
                             "date": lambda v: isinstance(v, str) and v[:4].isdigit() and v[4:5] == "-", "email": lambda v: "@" in str(v),
-                            "place": lambda v: point(v) is not None, "file": lambda v: False}
+                            "place": lambda v: point(v) is not None, "area": lambda v: shape(v) is not None, "file": lambda v: False}
     fits["datetime"] = fits["date"]
-    words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses", "place": "places", "file": "attached files"}
+    words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses", "place": "places", "area": "areas or lines", "file": "attached files"}
     out = []
+    said_groups = {c: held for c, k in plan.kinds.items() if (held := fields(k))}
+    for column, held in said_groups.items():
+        odd = [i for i, r in enumerate(rows, start=1) if any(
+            not isinstance(g, dict) or any(k in fits and n in g and not fits[k](g[n]) for n, k in held.items()) for g in read(r.get(column), plan.kinds[column]) or ())]
+        if odd:
+            out.append({"severity": "warning", "column": column, "code": "NOT_AS_SAID",
+                        "message": f"{_several(len(odd), 'value does', 'values do')} not fit the fields {', '.join(held)} of {column}. The first is in row {odd[0]} of the table"})
     for column, said in {**plan.declared, **plan.kinds}.items():
+        if column in said_groups:
+            continue
         kind = element(said) or said
         odd = [i for i, r in enumerate(rows, start=1) if kind in fits and any(not fits[kind](v) for v in (
             read(r.get(column), said) or () if element(said) else (normal(r.get(column), column, kind),)) if v is not None)]

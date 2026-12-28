@@ -14,11 +14,12 @@ import hashlib
 import json
 import re
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, Engine
 
 from . import EXTRACTION_VERSION
@@ -28,7 +29,7 @@ from . import knowledge, labels, link_history, lists
 from . import valid_time as V
 from .discovery import TablePlan, is_own_key, plan_table, property_name
 from .renames import current_names
-from .duplicates import Matcher
+from .duplicates import Match, Matcher, Tuning, latin
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
 from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings, table_concept
 from .storage import ObjectStore
@@ -150,7 +151,7 @@ def ensure_object_type(conn: Connection, ws: str, concept: str, *, key_property:
     if key_property and not row["key_property"]:
         values["key_property"] = key_property
     if title_property and not row["title_property"] and not View.load(conn, ws).hides(tid, title_property) and not any(
-            p["name"] == title_property and p.get("type") == "file" for p in row["properties"]):
+            p["name"] == title_property and p.get("type") in ("file", "list of file", "area") for p in row["properties"]):
         values["title_property"] = title_property
     if added:
         values["version"] = row["version"] + 1
@@ -394,7 +395,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     # The table keeps such a cell as it is written. Only the property holds its values one by one.
     several = {c: [lists.read(r.get(c), k) for r in table.rows] for c, k in plan.kinds.items() if lists.element(k)}
     for c, held in several.items():
-        found = {f"holds:{k}" for k in content.by_values([v for v in held if v])}
+        found = {f"holds:{k}" for k in content.by_groups([v for v in held if v], plan.kinds[c])}
         kind_profiles = {**kind_profiles, c: {**kind_profiles[c], "semantic": sorted({*kind_profiles[c].get("semantic", []), *found})}}
     props = []
     for m in plan.mappings:
@@ -948,38 +949,105 @@ def _distinctive_title(title: str, key: str) -> bool:
     """A title worth fuzzy-matching: has real words and is not just the identifier."""
     if title.strip().casefold() == key:
         return False
+    title = latin(title)
     words = re.findall(r"[a-z]{3,}", title.casefold())
     letters = sum(ch.isalpha() for ch in title)
     return bool(words) and letters >= 0.5 * len(title.replace(" ", ""))
 
 
-MAX_COMPARED = 20_000  # newest objects of a type that are compared with each other
+COMPARED_AT_ONCE = 20_000  # a type with more objects than this is compared after the file is loaded, by ``matching.look_one``
+MAX_COMPARED = 100_000     # newest objects of a type that are compared with each other
 
 
-def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> int:
-    """Flag likely duplicates among the given objects for human review. Never merges automatically."""
-    if not candidate_ids:
-        return 0
-    o, t = T.objects, T.object_types
-    flagged = 0
-    for tid, key_property in conn.execute(sa.select(t.c.id, t.c.key_property).where(t.c.workspace_id == ws)).all():
-        if tid == type_id_for(ws, DOCUMENT_CONCEPT):
+LESS_LIKELY = "how duplicates of this type are found has changed"  # closes a suggestion that can come back
+
+
+@dataclass(slots=True)
+class Compared:
+    """What is told about a record in a suggestion. Not its properties: with 100,000 of them that would be a lot of memory."""
+    id: str
+    title: str
+    key_value: str
+
+
+def _comparable(type_id: str) -> Any:
+    o = T.objects.c
+    return sa.and_(o.object_type_id == type_id, o.status == "active", o.is_stub.is_(False))
+
+
+def comparable_rows(conn: Connection, type_id: str) -> Iterator[Any]:
+    o = T.objects
+    for r in conn.execute(sa.select(o.c.id, o.c.title, o.c.key_value, o.c.properties).where(_comparable(type_id))
+                          .order_by(o.c.updated_at.desc()).limit(MAX_COMPARED).execution_options(yield_per=2_000)):
+        if _distinctive_title(r.title, r.key_value):
+            yield r
+
+
+def matcher(conn: Connection, type_id: str, key_property: str | None, tuning: Tuning) -> tuple[dict[str, Compared], Matcher]:
+    """The records of a type, ready to be compared."""
+    by_id: dict[str, Compared] = {}
+
+    def read() -> Iterator[tuple[str, str, dict]]:
+        for r in comparable_rows(conn, type_id):
+            by_id[r.id] = Compared(r.id, r.title, r.key_value)
+            yield r.id, r.title, r.properties or {}
+    return by_id, Matcher(read(), ignore=[key_property] if key_property else [], tuning=tuning)
+
+
+def mark_of(a: str, b: str) -> str:
+    return f"duplicate:{a}:{b}"
+
+
+def questions(conn: Connection, ws: str, marks: list[str]) -> dict[str, Any]:
+    """The questions about these pairs that were asked before."""
+    r, out = T.review_tasks.c, {}
+    for i in range(0, len(marks), 500):
+        out.update({x.fingerprint: x for x in conn.execute(sa.select(r.id, r.fingerprint, r.status, r.resolution, r.payload).where(
+            r.workspace_id == ws, r.fingerprint.in_(marks[i:i + 500])))})
+    return out
+
+
+def ask_about(conn: Connection, ws: str, a: Any, b: Any, m: Match, again: bool = False, asked: dict[str, Any] | None = None) -> bool:
+    """Ask a person whether two records are the same thing, unless somebody answered that. ``again`` also corrects an open question.
+    ``asked`` holds what is there already, by ``mark_of``, for someone who asks about many pairs."""
+    r, mark, title = T.review_tasks, mark_of(a.id, b.id), f"Possible duplicate: {a.title} / {b.title}"[:400]
+    payload = jsonable({
+        "object_ids": [a.id, b.id], "score": round(m.probability, 3), "shared_properties": [x.removeprefix("same:") for x in m.signs if x.startswith("same:")],
+        "reasons": m.reasons, "method": "name and property evidence", "bits": round(m.bits, 2), "signs": m.signs,
+        "titles": {a.id: a.title, b.id: b.title}, "keys": {a.id: a.key_value, b.id: b.key_value}})
+    there = (questions(conn, ws, [mark]) if asked is None else asked).get(mark)
+    if there is None:
+        insert = postgresql.insert if conn.dialect.name == "postgresql" else sqlite.insert
+        return bool(conn.execute(insert(r).values(  # a file and a new look can find the same pair at the same time
+            id=T.new_id("rv"), workspace_id=ws, kind="duplicate", status="open", title=title, fingerprint=mark, payload=payload,
+            created_at=T.now()).on_conflict_do_nothing(index_elements=["workspace_id", "fingerprint"])).rowcount)
+    back = there.status == "superseded" and (there.resolution or {}).get("reason") == LESS_LIKELY
+    if back or again and there.status == "open" and there.payload != payload:
+        conn.execute(r.update().where(r.c.id == there.id, r.c.status == there.status).values(
+            status="open", title=title, payload=payload, resolution=None, resolved_at=None))
+    return back
+
+
+def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> tuple[int, int]:
+    """Flag likely duplicates among the given objects for human review. Never merges automatically.
+
+    How many were flagged, and how many types are so large that they are compared later."""
+    from .matching import look_soon, tuning  # it builds on this module
+    t, o, listed = T.object_types, T.objects, sorted(candidate_ids)
+    touched: set[str] = set()
+    for i in range(0, len(listed), 500):
+        touched.update(conn.execute(sa.select(o.c.object_type_id).distinct().where(o.c.id.in_(listed[i:i + 500]))).scalars())
+    flagged = later = 0
+    for tid, key_property in conn.execute(sa.select(t.c.id, t.c.key_property).where(t.c.workspace_id == ws).order_by(t.c.id)).all():
+        if tid == type_id_for(ws, DOCUMENT_CONCEPT) or tid not in touched:
             continue
-        rows = [r for r in conn.execute(sa.select(o.c.id, o.c.title, o.c.key_value, o.c.properties).where(
-            o.c.object_type_id == tid, o.c.status == "active", o.c.is_stub.is_(False))
-            .order_by(o.c.updated_at.desc()).limit(MAX_COMPARED)) if _distinctive_title(r.title, r.key_value)]
-        by_id = {r.id: r for r in rows}
-        if not candidate_ids & by_id.keys():
+        if conn.execute(sa.select(sa.func.count()).select_from(o).where(_comparable(tid))).scalar_one() > COMPARED_AT_ONCE:
+            look_soon(conn, ws, tid)
+            later += 1
             continue
-        matcher = Matcher(((r.id, r.title, r.properties or {}) for r in rows), ignore=[key_property] if key_property else [])
-        for m in matcher.matches(candidate_ids):
-            a, b = by_id[m.a], by_id[m.b]
-            shared = [x.removeprefix("Same ") for x in m.reasons[1:] if x.startswith("Same ")]
-            flagged += _open_task(conn, ws, "duplicate", f"duplicate:{a.id}:{b.id}", f"Possible duplicate: {a.title} / {b.title}", {
-                "object_ids": [a.id, b.id], "score": round(m.probability, 3), "shared_properties": shared,
-                "reasons": m.reasons, "method": "name and property evidence",
-                "titles": {a.id: a.title, b.id: b.title}, "keys": {a.id: a.key_value, b.id: b.key_value}})
-    return flagged
+        by_id, compared = matcher(conn, tid, key_property, tuning(conn, ws, tid))
+        flagged += sum(ask_about(conn, ws, by_id[m.a], by_id[m.b], m) for m in compared.matches(candidate_ids))
+    return flagged, later
 
 
 # ---------------------------------------------------------------------------
@@ -1253,8 +1321,7 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
 
         emit(engine, ws, job_id, fid, "VALIDATING", "Validating graph integrity and flagging duplicates")
         with engine.begin() as conn:
-            dupes = suggest_duplicates(conn, ws, w.touched)
-            w.stats["duplicates_flagged"] = dupes
+            w.stats["duplicates_flagged"], w.stats["duplicates_later"] = suggest_duplicates(conn, ws, w.touched)
             if extraction.needs_review:
                 _open_task(conn, ws, "extraction", f"extraction:{fid}", f"{file_row.filename}: needs review",
                            {"file_id": fid, "reason": extraction.needs_review})
@@ -1328,6 +1395,8 @@ def _summary(name: str, s: dict) -> str:
         parts.append(f"{s['conflicts']} conflicts")
     if s.get("duplicates_flagged"):
         parts.append(f"{s['duplicates_flagged']} possible duplicates for review")
+    if s.get("duplicates_later"):
+        parts.append("duplicates are looked for in the background")
     return f"{name}: " + ", ".join(parts)
 
 

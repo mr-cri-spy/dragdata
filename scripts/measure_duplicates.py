@@ -2,6 +2,7 @@
 
     python scripts/measure_duplicates.py                   # synthetic Indian trade data, made here
     python scripts/measure_duplicates.py --public DIR      # plus public benchmarks saved in DIR
+    python scripts/measure_duplicates.py --large 60000     # only one long ledger, with time and memory
 
 Two synthetic sets use different names and random seeds. Constants in ``duplicates.py`` may be
 changed while looking at ``trade-dev`` only; ``trade-test`` and the public sets are for reporting.
@@ -23,7 +24,8 @@ from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 
-from dragdata.datagram.duplicates import Matcher
+from dragdata.datagram.duplicates import Matcher, Tuning
+from dragdata.datagram.matching import lesson
 
 Pair = tuple[str, str]
 
@@ -76,10 +78,11 @@ def _rename(r: random.Random, name: str) -> str:
     return name
 
 
-def trade(split: str, n: int = 1500, seed: int = 7) -> Labelled:
+def trade(split: str, n: int = 1500, seed: int = 7, more: list[str] | None = None) -> Labelled:
     """Customers from two ledgers. Different businesses often share a name, a city or a phone exchange."""
     r = random.Random(f"{split}-{seed}")
     first, line = NAMES[split]
+    first = first + (more or [])
     records: list[tuple[str, str, dict]] = []
     truth: set[Pair] = set()
     for i in range(n):
@@ -108,6 +111,54 @@ def trade(split: str, n: int = 1500, seed: int = 7) -> Labelled:
             truth.add((f"a{i}", f"b{i}"))
     r.shuffle(records)
     return Labelled(f"trade-{split}", records, truth)
+
+
+SYLLABLES = "ra ma sha na vi ku la ti ga pa su de ja ka ni ha mo bha dha sa ri tu ve lo ke".split()
+
+
+def large(split: str, n: int) -> Labelled:
+    """``trade`` with more businesses. A longer list also has more names, though not as many more, so further ones are made up."""
+    r, more = random.Random(f"names-{split}"), set[str]()
+    while len(more) < int(20 * (n / 1500) ** 0.6) - 20:
+        more.add("".join(r.choices(SYLLABLES, k=r.choice([2, 3, 3, 4]))).capitalize())
+    d = trade(split, n, more=sorted(more))
+    return Labelled(f"large-{split}", d.records, d.truth)
+
+
+def outlets(split: str, n: int = 500, seed: int = 11) -> Labelled:
+    """A ledger where a shared phone misleads: a third of the businesses have two or three outlets with one phone and one
+    accountant. An outlet is not a duplicate of another. The real duplicates are at the same address."""
+    r = random.Random(f"outlets-{split}-{seed}")
+    first, line = NAMES[split]
+    records: list[tuple[str, str, dict]] = []
+    truth: set[Pair] = set()
+    for i in range(n):
+        name, phone = f"{r.choice(first)} {r.choice(first)} {r.choice(line)}", f"9{r.randrange(10**8, 10**9)}"
+        for k in range(r.choice([1, 1, 1, 1, 2, 3])):
+            city, pin = r.choice(CITIES)
+            props = {"city": city, "pincode": f"{pin}{r.randrange(1, 60):03d}", "phone": phone, "address": f"{r.randrange(1, 400)} {r.choice(STREETS)}"}
+            records.append((f"a{i}-{k}", name, props))
+            if r.random() < 0.15:
+                copy = dict(props)
+                if r.random() < 0.4:
+                    del copy["phone"]
+                if r.random() < 0.5:
+                    copy["address"] = copy["address"].replace("Road", "Rd").replace("Street", "St") + r.choice(["", ", 1st Floor"])
+                records.append((f"b{i}-{k}", _rename(r, name), copy))
+                truth.add((f"a{i}-{k}", f"b{i}-{k}"))
+    r.shuffle(records)
+    return Labelled(f"outlets-{split}", records, truth)
+
+
+def taught(d: Labelled, answers: int, seed: int = 3) -> list[dict]:
+    """Answer some suggestions at random as a person would, learn from them, and grade both ways on the other pairs only."""
+    found = Matcher(d.records).matches()
+    asked = random.Random(seed).sample(found, min(answers, len(found)))
+    done = {(m.a, m.b) for m in asked}
+    learned = lesson([(m.bits, m.signs, (m.a, m.b) in d.truth) for m in asked], 0.5)
+    after = Matcher(d.records, tuning=Tuning(learned=learned["weights"] if learned["helps"] else {})).matches()
+    return [{"set": d.name, "answers": len(asked), "learned": learned["helps"], "method": how, **grade({(m.a, m.b) for m in ms} - done, d.truth - done)}
+            for how, ms in (("before", found), ("after", after))]
 
 
 def public(folder: Path) -> list[Labelled]:
@@ -156,8 +207,18 @@ def grade(found: set[Pair], truth: set[Pair]) -> dict:
 def main(argv: list[str] | None = None) -> list[dict]:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--public", type=Path)
+    parser.add_argument("--large", type=int, metavar="N", help="businesses in the long ledger")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.large:
+        import resource  # not on Windows
+        long, start = large("test", args.large), time.perf_counter()
+        before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        found = {(m.a, m.b) for m in Matcher(long.records).matches()}
+        row = {"set": long.name, "records": len(long.records), "true pairs": len(long.truth), **grade(found, long.truth),
+               "seconds": round(time.perf_counter() - start, 1), "MB more": (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) // 1024}
+        print(json.dumps(row))
+        return [row]
     rows = []
     for d in [trade("dev"), trade("test"), *(public(args.public) if args.public else [])]:
         for method, run in (("titles only", lambda: titles_only(d.records)),
@@ -166,12 +227,17 @@ def main(argv: list[str] | None = None) -> list[dict]:
             found = run()
             rows.append({"set": d.name, "records": len(d.records), "true pairs": len(d.truth), "method": method,
                          **grade(found, d.truth), "seconds": round(time.perf_counter() - start, 1)})
+    lessons = [row for d in (outlets("dev"), outlets("test"), trade("test")) for n in (20, 60, 100) for row in taught(d, n)]
     if args.json:
+        rows += lessons
         print(json.dumps(rows, indent=1))
     else:
         print("| " + " | ".join(rows[0]) + " |\n|" + "---|" * len(rows[0]))
         for row in rows:
             print("| " + " | ".join(str(v) for v in row.values()) + " |")
+        print("\nLearning from answers, graded on the other pairs:")
+        for row in lessons:
+            print(row)
     return rows
 
 

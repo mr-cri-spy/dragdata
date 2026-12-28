@@ -76,13 +76,13 @@ def km(a: Point, b: Point) -> float:
 
 
 # --------------------------------------------------------------------------- conditions
-def _near(v: Any) -> tuple[float, Point] | None:
+def near(v: Any) -> tuple[float, Point] | None:
     m = _NEAR.match(_even(v)) if isinstance(v, str) else None
     p = point(m[3]) if m else None
     return (float(m[1]) / (1000 if m[2].lower() == "m" else 1), p) if m and p else None
 
 
-def _corners(v: Any) -> tuple[Point, Point] | None:
+def corners(v: Any) -> tuple[Point, Point] | None:
     a, to, b = v.partition(" to ") if isinstance(v, str) else ("", "", "")
     p, q = point(a), point(b) if to else None
     return (p, q) if p and q and p[0] <= q[0] else None
@@ -90,9 +90,9 @@ def _corners(v: Any) -> tuple[Point, Point] | None:
 
 def check(op: str, value: Any) -> None:
     """Refuse a condition that could never be answered."""
-    if op == "near" and _near(value) is None:
+    if op == "near" and near(value) is None:
         raise ValueError(f"write a distance and a place, as in {SAY_NEAR}")
-    if op == "inside" and _corners(value) is None:
+    if op == "inside" and corners(value) is None:
         raise ValueError(f"write the south-west and the north-east corner, as in {SAY_INSIDE}")
 
 
@@ -100,8 +100,8 @@ def holds(v: Any, op: str, value: Any) -> bool:
     if (p := point(v)) is None:
         return False
     if op == "near":
-        return (asked := _near(value)) is not None and km(p, asked[1]) <= asked[0] + 1e-9
-    return (box := _corners(value)) is not None and _in(p, *box)
+        return (asked := near(value)) is not None and km(p, asked[1]) <= asked[0] + 1e-9
+    return (box := corners(value)) is not None and _in(p, *box)
 
 
 def _in(p: Point, sw: Point, ne: Point) -> bool:

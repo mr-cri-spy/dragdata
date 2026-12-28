@@ -60,6 +60,29 @@ guesses that a column holds lists, so this has to be written down.
 A list cannot identify a record, stand for a property of an interface or a shared property, or decide which records a member sees.
 Numbers in a list are not added up.
 
+## Properties that hold a list of groups
+
+A customer has several contacts, each with a name, a phone number and a role. The kind **List of groups of fields** holds them in
+one property: you name up to 20 fields and say whether each is a text, a number, a date, yes or no, or an email address. If the
+contacts have a life of their own, say because other records are linked to them, make them a type with a link instead.
+
+- **From a file.** The cell `Asha, 98200, buyer; Ravi, 98111, accounts` gives two groups. A new line or `;` stands between
+  groups, and `|`, or else a comma, between the fields, in the order in which you named them. A cell with JSON, such as
+  `[{"person": "Asha", "role": "buyer"}]`, is read by the names. A group with more than there are fields for stays as it was
+  written, and the file's page says how many there are and where the first one is.
+- **By hand.** The page of a record shows the groups as a table and changes them in one. An action takes the same text as a file.
+  What does not fit the fields is refused, also a value of another kind, such as “soon” for a date.
+- **Conditions.** In Explore, metrics and rules, a condition is about one field or about any of them. Conditions on fields of the
+  same property have to be true for one and the same group: "role is buyer" and "person is Ravi" finds the customers for whom Ravi
+  buys, not those with Ravi in accounts and somebody else as the buyer. "Is not" and "is empty" are then also about one group: there is
+  one with another role, or without a phone number.
+- **Later.** Fields can be added after the others while records hold values. One can only be taken away, or read as another kind, while there are none.
+
+A formula, SQL, a CSV file and a function read the groups as JSON text, which is read back as the same groups. In the checks of an action, a
+condition is about any of the fields. Nothing can be split by such a property or added up in it, and it has no chart. Hiding it or
+putting a label on it covers all of its fields. A [label](DATAGRAM_LABELS.md) that covers salaries or phone numbers by itself also covers the
+property when one of its fields is called so or holds them.
+
 ## Properties that hold a place
 
 The kind "Place on a map" holds where something is, as the text `19.076, 72.8777` with the latitude first. A file, a person
@@ -73,21 +96,45 @@ the same text. What is no place stays as it was written, and the file's page say
 - **Two columns.** With a latitude and a longitude in columns of their own, the [formula](DATAGRAM_FORMULAS.md) `concat(lat, ", ", lon)`
   gives a place that works the same way. `distance(site, "19.076, 72.8777")` gives kilometres.
 - **OWL export.** A GeoSPARQL point.
+- **Several places.** The kind **List of places on a map** holds the stops of a route or the branches of a shop, with `;` or a new line between
+  them. A condition is true when it is for one of them, and the map counts the record at each.
 
 The map is an outline of the coasts that comes with DataGram ([Natural Earth](https://www.naturalearthdata.com/), public
 domain), so no map service learns what you look at. It has no streets, names or borders.
+
+## Properties that hold an area or a line
+
+The kind "Area or line on a map" holds a border or a route, such as a sales zone, a plot of land or a pipe. A file, a person or an
+action writes it as WKT, `POLYGON ((72.8 18.9, 72.9 18.9, 72.9 19, 72.8 18.9))`, or as GeoJSON, both with the longitude first. The
+corners of an area can also be written as places, `18.9, 72.8; 18.9, 72.9; 19, 72.9`. All are kept as WKT. An area can have holes and
+several parts. What is neither stays as it was written, and the file's page says how many there are.
+
+- **Conditions.** "touches" takes a place, two corners or another area, and finds the areas that cover the place or share a point with
+  the other one: `19.076, 72.8777`. "is inside" takes two corners or an area, and wants all of it inside. "is within" takes a distance to
+  a place, `5 km of 19.076, 72.8777`, and counts from the border. "is inside" with an area works for places too: the shops in a zone.
+- **Formulas.** `inside(site, border)` says whether a place or an area is inside an area, `area_km2(border)` gives square kilometres, and
+  `length_km(route)` the length of a line, or of the border of an area.
+- **On a map** on the page of the record, and in [Explore](DATAGRAM_EXPLORE.md), where a click keeps only the records with that area.
+- **OWL export.** A GeoSPARQL text.
+
+Borders belong to an area, and two that are closer than about 10 cm are one. Sides are straight on a flat map of degrees, as in
+GeoJSON, so an area over the line where the day changes has to be written in two parts.
 
 ## Properties that hold a file
 
 A property of the kind **Attached file** holds a document or a photo, such as a signed contract. On the page of a
 record, the pencil next to the property attaches a file, takes it off, and lists the earlier ones.
 
+- A picture (JPEG, PNG, GIF or WebP, up to 5 MB) is also shown on the page of the record. DataGram looks at its first bytes, not its name,
+  and only shows it to someone who may download it. Each time is in the audit log. SVG is not shown, as it can hold a program.
 - The file is kept as it is, in the same private storage as the files with data, and counts towards the same
   limit. Nothing in it becomes a record, and the assistant and agents do not answer from it.
 - [Search](DATAGRAM_SEARCH.md) finds the words in a PDF, Word, Markdown or plain text file, within a minute or so after it is attached,
   and leads to the record. Only the file that the record holds now is found, and only by someone who may download it. All
   words must be in one passage, such as a paragraph. The first million characters are read. A scan or a photo has no words
   to find, and the pencil next to the property says so.
+- **Several files.** The kind **Several attached files** holds up to 50, such as the photos of a visit. A new one goes beside those that are
+  there, also from an action, and each can be taken off by itself. All below is true for each of them.
 - The property holds the name of the file and a number: `contract.pdf [at_5f0c…]`. Filters, search, exports and
   functions see that text. The number opens nothing by itself. A file is handed out only through the record that
   it was attached to, or one that this record was merged into, to someone who sees the record and the property.
@@ -156,6 +203,7 @@ Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attac
 | `POST ?property=…&filename=…&note=…` | Attaches the file in the body of the request, for editors |
 | `GET` | Lists the files that the record has and had |
 | `GET /{number}` | Gives a link that works for two minutes |
+| `GET /{number}/picture` | Gives the picture itself, or 415 if it is none |
 | `DELETE /{number}` | Deletes one for good that the record no longer has, for editors |
 
 ## Limits
@@ -163,10 +211,11 @@ Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attac
 - The key of a type cannot be changed to another property afterwards. It can be renamed.
 - A key has one property.
 - A person can add 200 properties to one type.
-- A group is not a value of its own: a record has one address, not a list of them (that is a type of its own, with a link), and a
-  function takes the street and the city, not the address.
-- There is no kind for a line or an area on a map.
-- An attached file has up to 10 MB, is not checked for viruses, and has no preview. A property holds one. A file is not deleted with its record, as a deletion can be undone.
+- Properties that belong together are not a value of their own: a function takes the street and the city, not the address. For several
+  addresses, use a list of groups. A field of such a group holds one value, and no place, file or list.
+- An area or a line has up to 1,000 corners, and up to 200 in a condition. A property holds one, which can have several parts. Nothing is drawn by hand on the map, DataGram does
+  not check that a border does not cross itself, and "is within" is exact enough for some hundred kilometres. An area never identifies or names a record.
+- An attached file has up to 10 MB, is not checked for viruses, and only a picture is shown in place: no PDF, video or sound. A file is not deleted with its record, as a deletion can be undone.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.
-- The code is in `modelling.py`, `lists.py`, `places.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_places.py` and `test_together.py`.
+- The code is in `modelling.py`, `lists.py`, `places.py`, `areas.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_groups_of_fields.py`, `test_places.py`, `test_areas.py` and `test_together.py`.

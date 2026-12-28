@@ -165,6 +165,11 @@ def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
         T.object_types, T.object_types.c.id == T.objects.c.object_type_id).where(
         T.objects.c.id == run["object_id"])).first()
     view = View.load(conn, ws)  # another system sees what a viewer sees
+    if view.closed:  # and hears nothing of a change that touches a record which a label closes with its name
+        touched = {str(e[k]) for e in run["effects"] for k in ("object_id", "source_id", "target_id", "survivor", "merged") if e.get(k)}
+        if conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id.in_({*touched, run["object_id"]}),
+                                                        T.objects.c.object_type_id.in_(view.closed)).limit(1)).first():
+            return
     public = {"set_property": ("op", "property", "previous", "value"), "add_link": ("op", "link_id", "source_id", "target_id", "name"),
               "merge_objects": ("op", "survivor", "merged"), "remove_link": ("op", "link_id", "source_id", "target_id", "name"),
               "delete_object": ("op",)}
@@ -189,6 +194,31 @@ def run_changed(conn: Connection, ws: str, run_id: str, event: str) -> None:
         queue(conn, ws, h.id, event, data)
 
 
+WITHHELD = "Not sent, because a security label now covers a record that it is about"
+
+
+def _as_allowed(conn: Connection, ws: str, payload: dict) -> dict | None:
+    """What was queued, as another system may read it now: a label can have been put on it while it waited, or between two tries."""
+    view, data = View.load(conn, ws), payload.get("data") or {}
+    if not view or "changes" not in data:
+        return payload
+    own = (data.get("object") or {}).get("id")
+    ids = {str(i) for c in data["changes"] for i in (*(c.get(k) for k in ("source_id", "target_id", "survivor", "merged")), (c.get("object") or {}).get("id")) if i}
+    types = {i: t for i, t in conn.execute(sa.select(T.objects.c.id, T.objects.c.object_type_id).where(
+        T.objects.c.workspace_id == ws, T.objects.c.id.in_({*ids, *([own] if own else [])})))}
+    if view.closed and ((ids | ({own} if own else set())) - types.keys() or view.closed & set(types.values())):
+        return None
+
+    def now(c: dict) -> dict:
+        tid = types.get((c.get("object") or {}).get("id") or own or "")
+        if "values" in c:
+            return {**c, "values": [{"property": v["property"], "hidden": True} if view.hides(tid, v["property"]) else v for v in c["values"]]}
+        if c.get("property") and view.hides(tid, c["property"]):
+            return {k: c[k] for k in ("op", "property", "object") if k in c} | {"hidden": True}
+        return c
+    return {**payload, "data": {**data, "changes": [now(c) for c in data["changes"]]}}
+
+
 def deliver_one(engine: Engine, settings: Settings, sender: Callable[[str, bytes, dict[str, str]], int] | None = None) -> str | None:
     """Send the next due delivery. Returns its id, or None when nothing is due."""
     from .assistant import _fernet
@@ -203,9 +233,13 @@ def deliver_one(engine: Engine, settings: Settings, sender: Callable[[str, bytes
                 d.c.id == row["id"], d.c.status == "pending", d.c.attempts == row["attempts"]).values(
                 attempts=row["attempts"] + 1, next_attempt_at=now + LEASE)).rowcount:
             return None
+        payload = _as_allowed(conn, row["workspace_id"], row["payload"])
+        if payload is None:
+            conn.execute(d.update().where(d.c.id == row["id"]).values(status="failed", last_status=None, last_error=WITHHELD))
+            return row["id"]
     status, error = None, ""
     try:
-        body = json.dumps(row["payload"], ensure_ascii=False, separators=(",", ":")).encode()
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
         stamp = int(now.timestamp())
         secret = _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
         status = (sender or send)(row["url"], body, {

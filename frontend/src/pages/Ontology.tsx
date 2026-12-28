@@ -13,6 +13,7 @@ import { ActionTypesPanel, RunHistory } from "../components/actions";
 import { DraftButton } from "../components/drafts";
 import { UsageModal } from "../components/impact";
 import { SharedPropertiesPanel, type SharedProperty } from "../components/shared";
+import { MatchingForm } from "../components/matching";
 import { DeleteLink, DeleteType, FIXED, NewLink, NewType, PropertyForm } from "../components/modelling";
 import { InterfacesPanel, type Interface } from "../components/interfaces";
 import { GroupForm, groupsOf, type InGroup } from "../components/together";
@@ -41,6 +42,7 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
   const [property, setProperty] = useState<string | null>(null);
   const [showing, setShowing] = useState<ObjectType["properties"][number] | null>(null);
   const [describing, setDescribing] = useState<ObjectType["properties"][number] | "new" | null>(null);
+  const [matching, setMatching] = useState(false);
   const [grouping, setGrouping] = useState<string | null>(null);  // the name of a group, or nothing for a new one
   const groups = groupsOf(t.properties);
   const own = canEdit && t.status !== "rejected" && !FIXED.includes(t.origin);
@@ -122,6 +124,7 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
         {!renaming && (
           <div className="row wrap">
             <button className="btn sm" onClick={() => setAsking("usage")}>What uses this</button>
+            {isOwner && t.status !== "rejected" && t.key_property !== "filename" && <button className="btn sm" onClick={() => setMatching(true)}>Finding duplicates</button>}
             {canEdit && t.status !== "approved" && <button className="btn sm" disabled={busy} onClick={() => save({ status: "approved" }, `${t.name} approved`)}><Check size={13} /> Approve</button>}
             {canEdit && t.status !== "rejected" && <button className="btn sm" disabled={busy} onClick={() => setAsking("reject")}><X size={13} /> Reject</button>}
             {canEdit && <button className="btn sm ghost" onClick={() => { setName(t.name); setRenaming(true); }}><Pencil size={13} /> Rename</button>}
@@ -132,6 +135,7 @@ function TypeCard({ t, shared, functions, ws, canEdit, isOwner, onChanged }: { t
         {describing && <PropertyForm type={t} property={describing === "new" ? undefined : describing} onClose={() => setDescribing(null)} onSaved={() => { setDescribing(null); onChanged(); }} />}
         {grouping !== null && <GroupForm type={t} name={grouping || undefined} onClose={() => setGrouping(null)} onSaved={() => { setGrouping(null); onChanged(); }} onRefused={onChanged} />}
         {showing && <FormatProperty type={t} property={showing} shared={!!sharedAs(showing.name)} onClose={() => setShowing(null)} onSaved={onChanged} />}
+        {matching && <MatchingForm type={t} onClose={() => setMatching(false)} />}
         {asking && <UsageModal type={t} onClose={() => setAsking(null)} onReject={asking === "reject" ? () => save({ status: "rejected" }, `${t.name} rejected`) : undefined} />}
       </div>
     </section>

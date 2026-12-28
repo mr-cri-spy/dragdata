@@ -178,6 +178,8 @@ def test_a_limited_member_opens_what_the_record_has_now(w):
     w.call("PUT", f"members/{uid}/limit", {"sees": [{"object_type_id": w.t, "property": "city", "values": ["Pune"]}], "measures": []})
     assert _open(w, new["id"], client=viewer).content == PDF
     _open(w, old["id"], status=404, client=viewer)
+    _picture(w, new["id"], status=415, client=viewer)  # no picture, and the one before it is not there at all
+    _picture(w, old["id"], status=404, client=viewer)
     _open(w, other["id"], "D2", 404, client=viewer)
 
 
@@ -258,3 +260,39 @@ def test_an_upload_with_data_fits_when_it_is_finished_too(w, monkeypatch):
     assert f["status"] == "FAILED" and "full" in f["error"]
     root = w.dg.rt.store.root
     assert not [p for p in root.rglob("more.csv") if p.is_file()]
+
+
+PNG = b"\x89PNG\r\n\x1a\n made up"
+
+
+@pytest.mark.parametrize("body, kind", [(PNG, "image/png"), (b"\xff\xd8\xff\xe0 x", "image/jpeg"), (b"GIF89a x", "image/gif"), (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"),
+                                        (b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>", None), (b"<html>", None), (PDF, None), (b"RIFF\x00\x00\x00\x00WAVE", None), (b"", None)])
+def test_what_is_a_picture(body, kind):
+    assert attached.picture(body) == kind
+
+
+def _picture(c, aid, key="D1", status=200, client=None):
+    r = (client or c.c).get(f"{c.url}/{c.d[key]}/attachments/{aid}/picture")
+    assert r.status_code == status, r.text
+    return r
+
+
+def test_a_picture_is_shown_on_the_record(w, monkeypatch):
+    aid = attached.number(w.attach(prop="photo", name="site.png", body=PNG)["value"])
+    r = _picture(w, aid)
+    assert r.content == PNG and r.headers["content-type"] == "image/png" and "sandbox" in r.headers["content-security-policy"]
+    assert "no-store" in r.headers["cache-control"]
+    _picture(w, aid, key="D2", status=404)
+    assert _picture(w, attached.number(w.attach(name="page.png", body=b"<html><script>1</script>")["value"]), status=415).headers["content-type"] == "application/json"
+    assert any(e["action"] == "object.file_shown" for e in w.get("audit")["items"])
+    monkeypatch.setattr(attached, "MAX_SHOWN", 5)
+    _picture(w, aid, status=413)
+
+
+def test_a_picture_is_closed_to_whom_the_file_is(w):
+    aid = attached.number(w.attach(prop="photo", name="site.png", body=PNG)["value"])
+    viewer = w.member("v@example.com", "viewer")
+    _picture(w, aid, client=viewer)
+    hide(w, "Deal", "photo")
+    _picture(w, aid, status=404, client=viewer)
+    _picture(w, aid)

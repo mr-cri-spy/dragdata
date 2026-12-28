@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Database, Download, FolderOpen, Plus, Save, Trash2, X } from "lucide-react";
 import { del, draftOf, post, put } from "../api";
 import type { ActionType } from "../components/actions";
+import { PartOf, isGroups } from "../components/groups";
 import type { Interface } from "../components/interfaces";
 import { MAX_MANY, RunOnMany, runsOnMany } from "../components/many";
 import { PlaceMap } from "../components/placemap";
@@ -19,7 +20,7 @@ type Keep = "both" | "here" | "there" | "either";
 export interface Exploration { steps: Step[]; against?: Step[] | null; keep?: Keep | null; columns?: string[] | null; charts?: string[] | null; sort?: string | null; descending?: boolean; page?: number }
 interface Bar { label: unknown; to?: unknown; count: number; other?: number; only: { op: string; value: unknown }[] }
 interface Sums { sum?: unknown; avg?: unknown; min?: unknown; max?: unknown }
-interface Chart extends Sums { property: string; kind: "text" | "number" | "date" | "place"; bars: Bar[]; more: number; without: number; warning?: string; other?: Sums & { without: number } }
+interface Chart extends Sums { property: string; kind: "text" | "number" | "date" | "place" | "area"; bars: Bar[]; more: number; without: number; warning?: string; other?: Sums & { without: number } }
 interface Found {
   type: { id: string; name: string }; total: number; left_out: Record<string, number>; steps: { type: string; total: number; through?: { name: string; type: string; properties: Found["properties"] } | null }[]; against: { total: number; both: number; here: number; there: number; left_out: Record<string, number> } | null;
   properties: { name: string; type: string | null; formula: boolean }[]; columns: string[]; columns_left_out: number; charts: Chart[];
@@ -42,7 +43,7 @@ function fromHash(hash: string): Exploration | null {
 const said = (c: Condition) => {
   const op = OPS.find(([v]) => v === c.op)?.[1] ?? c.op.replace("_", " ");
   const value = c.days_from_today != null ? (c.days_from_today === 0 ? "today" : `today ${c.days_from_today > 0 ? "+" : "−"} ${Math.abs(c.days_from_today)} days`) : Array.isArray(c.value) ? c.value.map(show).join(", ") : c.value == null ? "" : number(c.value);
-  return `${c.property ?? "links"} ${op} ${value}`.trim();
+  return `${[c.property ?? "links", c.part].filter(Boolean).join(" ")} ${op} ${value}`.trim();
 };
 
 const Swatch = ({ other }: { other?: boolean }) => <i aria-hidden className={`explore-swatch${other ? " other" : ""}`} />;
@@ -64,7 +65,7 @@ function ChartCard({ c, f, total, others, onPick, onDrop }: { c: Chart; f?: Form
       <div className="panel-body stack tight">
         {c.kind === "number" && (two ? <><div className="row"><Swatch /><SumLine s={c} f={f} /></div><div className="row"><Swatch other /><SumLine s={c.other!} f={f} /></div></> : <SumLine s={c} f={f} />)}
         {c.warning && <p className="xs" style={{ color: "var(--warn)" }}>{c.warning}.</p>}
-        {c.kind === "place" ? <PlaceMap marks={c.bars.map((b) => ({ at: String(b.label), count: b.count, other: two ? b.other : undefined, pick: () => pick(b) }))} onView={(value) => onPick([{ property: c.property, op: "inside", value }])} /> : <div>{c.bars.map((b) => (
+        {c.kind === "place" || c.kind === "area" ? <PlaceMap marks={c.bars.map((b) => ({ at: String(b.label), count: b.count, other: two ? b.other : undefined, pick: () => pick(b) }))} onView={(value) => onPick([{ property: c.property, op: c.kind === "area" ? "touches" : "inside", value }])} /> : <div>{c.bars.map((b) => (
           <button key={String(b.label)} type="button" className="explore-bar" disabled={b.count === 0} title={`Show only these ${b.count}`} aria-label={`${label(b)}: ${b.count}${two ? `, and ${b.other} of the others` : ""}. Show only these`} onClick={() => pick(b)}>
             <span className="truncate">{label(b)}</span>
             {two ? <span className="explore-two">{track(b.count, total)}{track(b.other ?? 0, others, true)}</span> : track(b.count, total)}
@@ -72,7 +73,7 @@ function ChartCard({ c, f, total, others, onPick, onDrop }: { c: Chart; f?: Form
           </button>
         ))}</div>}
         {(c.more > 0 || c.without > 0 || (two && c.other!.without > 0)) && <p className="xs muted row wrap">
-          {c.more > 0 && <span>{c.kind === "place" ? `${num(c.more)} not written as a place` : `${num(c.more)} more ${c.kind === "date" ? "years" : "values"}`}</span>}
+          {c.more > 0 && <span>{c.kind === "place" ? `${num(c.more)} not written as a place` : c.kind === "area" ? `${num(c.more)} not drawn` : `${num(c.more)} more ${c.kind === "date" ? "years" : "values"}`}</span>}
           {c.without > 0 && <button type="button" className="btn sm ghost" onClick={() => onPick([{ property: c.property, op: "is_empty" }])}>{c.without === total ? "All" : num(c.without)} without a value</button>}
           {two && c.other!.without > 0 && <span>{num(c.other!.without)} of the others without a value</span>}
         </p>}
@@ -86,18 +87,19 @@ const numeric = (properties: Found["properties"], name: string) => ["integer", "
 const asNumber = (d: Found, i: number, v: unknown) => typeof v === "number" || (typeof v === "string" && numeric(d.properties, d.columns[i]) && /^-?\d{1,12}(\.\d+)?$/.test(v));
 
 function AddFilter({ properties, about, onAdd }: { properties: Found["properties"]; about?: string; onAdd: (c: Condition) => void }) {
-  const [c, setC] = useState({ property: "", op: "eq", value: "" });
+  const [c, setC] = useState({ property: "", part: "", op: "eq", value: "" });
   const bare = c.op.startsWith("is_"), typed = c.value.trim();
   const isNumber = numeric(properties, c.property);
   const add = (e: FormEvent) => {
     e.preventDefault();
-    onAdd({ property: c.property, op: c.op, ...(bare ? {} : { value: isNumber && !c.op.endsWith("like") && /^-?\d{1,15}(\.\d+)?$/.test(typed) ? Number(typed) : typed }) });
+    onAdd({ property: c.property, ...(c.part ? { part: c.part } : {}), op: c.op, ...(bare ? {} : { value: isNumber && !c.op.endsWith("like") && /^-?\d{1,15}(\.\d+)?$/.test(typed) ? Number(typed) : typed }) });
     setC({ ...c, value: "" });
   };
   return (
     <form className="row wrap" onSubmit={add} aria-label={about ? `Add a filter on the ${about}` : "Add a filter"}>
-      <select className="input" style={{ width: 170 }} aria-label="Property" value={c.property} onChange={(e) => setC({ ...c, property: e.target.value })}><option value="">{about ? `Filter by its ${about}…` : "Filter by…"}</option>{properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>
+      <select className="input" style={{ width: 170 }} aria-label="Property" value={c.property} onChange={(e) => setC({ ...c, property: e.target.value, part: "" })}><option value="">{about ? `Filter by its ${about}…` : "Filter by…"}</option>{properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>
       {c.property && <>
+        <PartOf kind={properties.find((p) => p.name === c.property)?.type} value={c.part} onChange={(part) => setC({ ...c, part })} />
         <select className="input" style={{ width: 130 }} aria-label="Comparison" value={c.op} onChange={(e) => setC({ ...c, op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         {!bare && <input className="input" style={{ width: PLACEHOLDER[c.op] ? 210 : 140 }} placeholder={PLACEHOLDER[c.op]} aria-label="Value" autoFocus value={c.value} onChange={(e) => setC({ ...c, value: e.target.value })} />}
         <button className="btn sm" disabled={!bare && !c.value.trim()}><Plus size={13} /> Add</button>
@@ -161,18 +163,19 @@ function SaveIt({ ws, step, explored, without, kept, onKept, onClose }: { ws: st
 export function Explore() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
-  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer", canEdit = role !== "viewer";
+  const own = workspaces.find((w) => w.id === ws), role = own?.role ?? "viewer", limited = own?.limited ?? false, canEdit = role !== "viewer" && !limited;
   const { hash } = useLocation();
   const nav = useNavigate();
   const { run, busy } = useAction();
   const toast = useToast();
   const [saving, setSaving] = useState<{ step: Step | null; explored: Exploration } | null>(null);
   const [listing, setListing] = useState(false);
-  const kept = useApi<{ items: Kept[] }>(`/workspaces/${ws}/explorations`, [ws]);
+  const kept = useApi<{ items: Kept[] }>(limited ? null : `/workspaces/${ws}/explorations`, [ws]);
   const items = kept.data?.items ?? [];
-  const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[] }>(`/workspaces/${ws}/ontology`, [ws]);
-  const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
-  const biggest = [...types].sort((a, b) => Number(a.name === EVIDENCE) - Number(b.name === EVIDENCE) || b.object_count - a.object_count)[0];
+  // Someone who sees only some records is told of the kinds they see, and of no other.
+  const onto = useApi<{ object_types?: ObjectType[]; interfaces?: Interface[]; sees?: { id: string; name: string }[] }>(limited ? `/workspaces/${ws}` : `/workspaces/${ws}/ontology`, [ws, limited]);
+  const types: { id: string; name: string; object_count?: number }[] = limited ? onto.data?.sees ?? [] : (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
+  const biggest = [...types].sort((a, b) => Number(a.name === EVIDENCE) - Number(b.name === EVIDENCE) || (b.object_count ?? 0) - (a.object_count ?? 0))[0];
   const x: Exploration | null = fromHash(hash) ?? (biggest ? { steps: [{ object_type_id: biggest.id, conditions: [] }] } : null);
   const last = x?.steps[x.steps.length - 1];
   // The set to compare with stays while you walk to another type. It counts only where both are of the same type.
@@ -197,7 +200,7 @@ export function Explore() {
   const offered = useApi<{ items: ActionType[] }>(canEdit && !draftOf(ws) ? `/workspaces/${ws}/action-types` : null, [ws]);
   const actions = (offered.data?.items ?? []).filter((a) => runsOnMany(a, last?.object_type_id ?? "", role));
   const [acting, setActing] = useState<{ action: ActionType; explored: Exploration } | null>(null);
-  const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? onto.data?.interfaces.find((i) => i.id === id)?.name ?? "Objects";
+  const nameOf = (id: string) => types.find((t) => t.id === id)?.name ?? onto.data?.interfaces?.find((i) => i.id === id)?.name ?? "Objects";
   const download = () => run(async () => {
     saveCsv(await post<string>(`/workspaces/${ws}/explore/export.csv`, { ...asked, size: SIZE }), nameOf(last?.object_type_id ?? ""));
     return true;
@@ -205,22 +208,22 @@ export function Explore() {
   return (
     <>
       <PageHead title="Explore" sub="Choose a kind of object, click a bar to narrow it down, and go on to what is linked. The address keeps your place, so you can share it. Everyone sees only what they may see."
-        actions={<><Link className="btn" to={`/w/${ws}/sql`}><Database /> SQL</Link>{items.length > 0 && <button className="btn" onClick={() => setListing(true)}><FolderOpen /> Saved ({items.length})</button>}{state.data && x && last && <>
+        actions={<>{!limited && <Link className="btn" to={`/w/${ws}/sql`}><Database /> SQL</Link>}{items.length > 0 && <button className="btn" onClick={() => setListing(true)}><FolderOpen /> Saved ({items.length})</button>}{state.data && x && last && <>
           {actions.length > 0 && state.data.total > 0 && <select className="input" style={{ width: 190 }} aria-label="Run an action on all of them" value="" disabled={old || state.data.total > MAX_MANY} title={state.data.total > MAX_MANY ? `One action can change ${MAX_MANY} objects at a time. Add a filter first.` : undefined}
             onChange={(e) => { const action = actions.find((a) => a.id === e.target.value); if (action) setActing({ action, explored: { steps: x.steps, against: asked?.against, keep: asked?.keep } }); }}><option value="">Run an action…</option>{actions.map((a) => <option key={a.id} value={a.id}>{a.title}</option>)}</select>}
           {!x.against && <button className="btn" disabled={old} title="Keep these to compare with, then change the filters" onClick={() => go({ against: x.steps })}><Columns2 /> Compare</button>}
-          <button className="btn" disabled={busy || !state.data.total} onClick={download}><Download /> Export CSV</button>
+          {!limited && <button className="btn" disabled={busy || !state.data.total} onClick={download}><Download /> Export CSV</button>}
           {canEdit && <button className="btn primary" disabled={old} onClick={() => setSaving({ step: x.steps.length === 1 && !asked?.keep ? last : null, explored: asked! })}><Save /> Save</button>}
         </>}</>} />
       {!onto.data && !x && <Async state={onto}>{() => null}</Async>}
-      {onto.data && !x && <div className="panel"><Empty title="Nothing to explore yet"><p>Upload files first.</p></Empty></div>}
+      {onto.data && !x && <div className="panel"><Empty title="Nothing to explore yet"><p>{limited ? "A workspace owner chooses which records you see." : "Upload files first."}</p></Empty></div>}
       {x && last && <div className="stack loose">
         <section className="panel" aria-label="What is shown"><div className="panel-body stack tight">
           {x.steps.map((s, i) => (
             <div key={i} className="row wrap" data-testid="step">
               {i === 0 ? <select className="input" style={{ width: 200 }} aria-label="Kind of object" value={s.object_type_id} onChange={(e) => move(start([{ object_type_id: e.target.value, conditions: [] }]))}>
                 {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                {!!onto.data?.interfaces.filter((f) => !f.problem).length && <optgroup label="Interfaces">{onto.data.interfaces.filter((f) => !f.problem).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</optgroup>}
+                {!!onto.data?.interfaces?.filter((f) => !f.problem).length && <optgroup label="Interfaces">{onto.data.interfaces.filter((f) => !f.problem).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</optgroup>}
               </select> : <span className="row"><ArrowRight size={14} aria-hidden /> {state.data?.steps[i]?.through && s.link?.startsWith("dl_") ? state.data.steps[i].through!.name : "linked"} <TypeChip name={nameOf(s.object_type_id)} /></span>}
               {(s.details ?? []).map((c, j) => <button key={`d${j}`} type="button" className="btn sm" title="Remove this filter" aria-label={`Remove the filter ${said(c)}`} onClick={() => move({ steps: x.steps.map((o, k) => (k === i ? { ...o, details: o.details!.filter((_, n) => n !== j) } : o)) })}>{state.data?.steps[i]?.through?.type} {said(c)} <X size={12} /></button>)}
               {s.conditions.map((c, j) => <button key={j} type="button" className="btn sm" title="Remove this filter" aria-label={`Remove the filter ${said(c)}`} onClick={() => move({ steps: x.steps.map((o, k) => (k === i ? { ...o, conditions: o.conditions.filter((_, n) => n !== j) } : o)) })}>{said(c)} <X size={12} /></button>)}
@@ -249,7 +252,7 @@ export function Explore() {
             </div>}
             {d.total === 0 && !d.against ? <div className="panel"><Empty title="Nothing fits"><p>Remove a filter to see more.{leftOut(d) && ` Left out: ${leftOut(d)}.`}</p></Empty></div> : <>
               <div className="tiles">{d.charts.map((c) => <ChartCard key={c.property} c={c} f={formatOf(d.type.id, c.property)} total={d.against ? d.against.both + d.against.here : d.total} others={d.against?.total} onPick={(cs) => !old && add(cs)} onDrop={() => go({ charts: d.charts.map((o) => o.property).filter((p) => p !== c.property), page: x.page })} />)}</div>
-              {d.charts.length < MAX_CHARTS && <select className="input" style={{ width: 200 }} aria-label="Add a chart" value="" onChange={(e) => go({ charts: [...d.charts.map((c) => c.property), e.target.value], page: x.page })}><option value="">Add a chart of…</option>{d.properties.filter((p) => !d.charts.some((c) => c.property === p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}
+              {d.charts.length < MAX_CHARTS && <select className="input" style={{ width: 200 }} aria-label="Add a chart" value="" onChange={(e) => go({ charts: [...d.charts.map((c) => c.property), e.target.value], page: x.page })}><option value="">Add a chart of…</option>{d.properties.filter((p) => !isGroups(p.type) && !d.charts.some((c) => c.property === p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}
               <section className="panel" aria-label="Objects">
                 <div className="panel-head"><h2>{num(d.total)} {d.total === 1 ? "object" : "objects"}</h2>
                   {d.columns.length < MAX_COLUMNS && <select className="input" style={{ width: 170 }} aria-label="Add a column" value="" onChange={(e) => go({ columns: [...d.columns, e.target.value], page: x.page })}><option value="">Add a column…</option>{d.properties.filter((p) => !d.columns.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}</div>

@@ -5,9 +5,11 @@ import { Plus, Trash2 } from "lucide-react";
 import { del, put } from "../api";
 import type { LinkType, ObjectType } from "../pages/Ontology";
 import { KINDS as ONE } from "./interfaces";
+import { FieldsEditor, GROUPS, fieldsOf, isGroups, lacks } from "./groups";
 import { Field, Modal, useAction } from "./ui";
 
-const KINDS: [string, string][] = [...ONE, ["place", "Place on a map"], ["file", "Attached file"], ["list of text", "List of texts"], ["list of decimal", "List of numbers"], ["list of date", "List of dates"]];
+const KINDS: [string, string][] = [...ONE, ["place", "Place on a map"], ["area", "Area or line on a map"], ["file", "Attached file"], ["list of file", "Several attached files"], ["list of text", "List of texts"], ["list of decimal", "List of numbers"], ["list of date", "List of dates"], ["list of place", "List of places on a map"], [GROUPS, "List of groups of fields"]];
+const inMenu = (kind: string) => (isGroups(kind) ? GROUPS : kind);
 const NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 /** "What we paid" becomes whatWePaid, as DataGram names the columns of a file. */
 const asName = (s: string) => s.trim().split(/[^A-Za-z0-9_]+/).filter(Boolean).map((w, i) => i ? w[0].toUpperCase() + w.slice(1) : w[0].toLowerCase() + w.slice(1)).join("");
@@ -27,13 +29,13 @@ export function NewType({ onClose, onSaved }: { onClose: () => void; onSaved: ()
   const filled = named.filter((r) => r.name);
   const twice = filled.find((r, i) => filled.findIndex((x) => x.name.toLowerCase() === r.name.toLowerCase()) !== i);
   const wrong = filled.find((r) => !NAME.test(r.name));
-  const problem = twice ? `${twice.name} is there twice` : wrong ? `${wrong.name} has to start with a letter` : !named[key]?.name ? "Say which property identifies a record" : null;
+  const problem = twice ? `${twice.name} is there twice` : wrong ? `${wrong.name} has to start with a letter` : !named[key]?.name ? "Say which property identifies a record" : filled.map((r) => lacks(r.type)).find(Boolean) ?? null;
   const save = () => run(() => put(`/workspaces/${ws}/ontology/types`, {
     name, description, key: named[key].name, title: title !== null && named[title]?.name ? named[title].name : null, properties: filled,
   }), "Object type added").then((r) => { if (r) onSaved(); });
   const drop = (i: number) => { setRows(rows.filter((_, j) => j !== i)); setKey(key === i ? 0 : key > i ? key - 1 : key); setTitle(title === null || title === i ? null : title > i ? title - 1 : title); };
   return (
-    <Modal title="New object type" onClose={onClose} footer={<>
+    <Modal wide={rows.some((r) => isGroups(r.type))} title="New object type" onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
       <button className="btn primary" disabled={busy || !name.trim() || !!problem} onClick={save}>Add</button>
     </>}>
@@ -44,7 +46,7 @@ export function NewType({ onClose, onSaved }: { onClose: () => void; onSaved: ()
         <tbody>{rows.map((r, i) => (
           <tr key={i}>
             <td><input className="input" aria-label={`Property ${i + 1}`} maxLength={80} placeholder={i === 0 ? "tag" : i === 1 ? "label" : ""} value={r.name} onChange={(e) => change(i, { name: e.target.value })} /></td>
-            <td><select className="input" aria-label={`Kind of property ${i + 1}`} value={r.type} onChange={(e) => change(i, { type: e.target.value })}>{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></td>
+            <td><select className="input" aria-label={`Kind of property ${i + 1}`} value={inMenu(r.type)} onChange={(e) => change(i, { type: e.target.value })}>{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>{isGroups(r.type) && <FieldsEditor kind={r.type} onChange={(type) => change(i, { type })} />}</td>
             <td><input type="radio" name="key" aria-label={`Property ${i + 1} identifies it`} checked={key === i} onChange={() => setKey(i)} /></td>
             <td><input type="radio" name="title" aria-label={`Property ${i + 1} is its title`} checked={title === i} onChange={() => setTitle(i)} /></td>
             <td>{rows.length > 1 && <button className="btn sm ghost icon" aria-label={`Leave out property ${i + 1}`} onClick={() => drop(i)}><Trash2 size={13} /></button>}</td>
@@ -53,7 +55,7 @@ export function NewType({ onClose, onSaved }: { onClose: () => void; onSaved: ()
       </table></div>
       <div><button className="btn sm" disabled={rows.length >= 100} onClick={() => setRows([...rows, { ...BLANK }])}><Plus size={13} /> Property</button></div>
       {name.trim() && problem && <p className="small" style={{ color: "var(--warn)" }}>{problem}</p>}
-      <p className="xs muted">Two records with the same value in the property that identifies them are one record. A file that comes later follows what you write here: its columns fill in the properties of the same name, and values are read as the kind you chose. A list is a cell such as “pump; spare”. An action can add records without a file.</p>
+      <p className="xs muted">Two records with the same value in the property that identifies them are one record. A file that comes later follows what you write here: its columns fill in the properties of the same name, and values are read as the kind you chose. A list is a cell such as “pump; spare”, and a list of groups one such as “Asha, 98200; Ravi, 98111”. An action can add records without a file.</p>
     </Modal>
   );
 }
@@ -66,19 +68,22 @@ export function PropertyForm({ type, property, onClose, onSaved }: { type: Objec
   const name = property ? property.name : asName(f.name);
   const at = `/workspaces/${ws}/ontology/types/${type.id}/properties`;
   // A kind that only files give, such as a web address, can stay but not be chosen.
-  const other = !KINDS.some(([k]) => k === f.type);
+  const other = !KINDS.some(([k]) => k === inMenu(f.type)), lacking = lacks(f.type);
+  const had = property ? fieldsOf(property.type) : [];
   const deletable = property?.declared && ![type.key_property, type.title_property].includes(property.name);
   return (
     <Modal title={property ? property.name : `New property of ${type.name}`} onClose={onClose} footer={<>
       {deletable && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => run(() => del(`${at}/${name}`), `${name} deleted`).then((r) => { if (r) onSaved(); })}><Trash2 size={13} /> Delete</button>}
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || !NAME.test(name)} onClick={() => run(() => put(at, { name, type: f.type, description: f.description }), property ? "Property saved" : `${name} added`).then((r) => { if (r) onSaved(); })}>{property ? "Save" : "Add"}</button>
+      <button className="btn primary" disabled={busy || !NAME.test(name) || !!lacking} onClick={() => run(() => put(at, { name, type: f.type, description: f.description }), property ? "Property saved" : `${name} added`).then((r) => { if (r) onSaved(); })}>{property ? "Save" : "Add"}</button>
     </>}>
       {!property && <Field label="Name"><input className="input" maxLength={80} placeholder="Warranty until" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>}
       {!property && f.name && name !== f.name && <p className="xs muted">It will be called {name || "…"}</p>}
-      <Field label="Kind of value"><select className="input" value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}>{other && <option value={f.type}>{f.type}</option>}{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+      <Field label="Kind of value"><select className="input" value={inMenu(f.type)} onChange={(e) => setF({ ...f, type: e.target.value === GROUPS && property && isGroups(property.type) ? property.type : e.target.value })}>{other && <option value={f.type}>{f.type}</option>}{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+      {isGroups(f.type) && <div className="field"><span>Fields of each group</span><FieldsEditor kind={f.type} onChange={(type) => setF({ ...f, type })} /></div>}
+      {isGroups(f.type) && lacking && <p className="small" style={{ color: "var(--warn)" }}>{lacking}</p>}
       <Field label="What it means (optional)"><input className="input" maxLength={1000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
-      <p className="xs muted">{property ? other ? "Files decided this kind." : "The kind can change only while no record has a value." : "A later file with a column of this name fills it in, and so can an action."}</p>
+      <p className="xs muted">{property ? other ? "Files decided this kind." : `The kind can change only while no record has a value.${had.length ? " Fields can always be added after the ones there are." : ""}` : "A later file with a column of this name fills it in, and so can an action."}</p>
     </Modal>
   );
 }

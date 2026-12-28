@@ -17,12 +17,16 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from . import db as T
+from . import lists
 from .storage import ObjectStore, StorageError
 
 log = logging.getLogger("dragdata.datagram")
 
 KIND = "file"
+MANY = lists.of(KIND)  # a property that holds several
+MOST = 50  # files in one property
 MAX_BYTES = 10 * 1024 * 1024  # it passes through the memory of the service
+MAX_SHOWN = 5 * 1024 * 1024  # a larger picture is only downloaded
 _VALUE = re.compile(r"(.+) \[(at_[0-9a-z]{4,40})\]", re.S)
 F, A = T.attached_files.c, T.assertions.c
 
@@ -50,6 +54,18 @@ class Held(str):
         return out
 
 
+def picture(body: bytes) -> str | None:
+    """The kind of a picture that a browser draws and never runs, by its first bytes: a name can say anything. SVG is left
+    out, as it can hold a program."""
+    if body.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if body.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if body[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/webp" if body[:4] == b"RIFF" and body[8:12] == b"WEBP" else None
+
+
 def value(name: str, aid: str) -> str:
     return f"{name} [{aid}]"
 
@@ -58,6 +74,24 @@ def number(v: Any) -> str | None:
     """The number of the file that a value names."""
     m = _VALUE.fullmatch(v) if isinstance(v, str) else None
     return m[2] if m else None
+
+
+def holds(kind: str | None) -> bool:
+    """Whether a property of this kind holds files."""
+    return kind in (KIND, MANY)
+
+
+def numbers(v: Any) -> list[str]:
+    """The number of each file in a property, which holds one or several."""
+    return [aid for x in lists.each(v) if (aid := number(x))]
+
+
+def among(v: Any, now: Any) -> list:
+    """What a property for several files holds once this one is added to those it has."""
+    before = [x for x in lists.each(now) if x not in (None, "")]
+    if len(before) >= MOST:
+        raise AttachError(f"A property holds up to {MOST} files. Take one off first", 409)
+    return [*before, v]
 
 
 def used(conn: Connection, ws: str) -> int:
@@ -79,16 +113,18 @@ def stored(conn: Connection, ws: str) -> int:
 
 def said(conn: Connection, oid: str, prop: str, v: Any) -> bool:
     """Whether the record said this in this property at some time, so that an edit may put it back."""
-    return any(x == v for x in conn.execute(sa.select(A.value).where(A.object_id == oid, A.property == prop)).scalars())
+    return any(v in lists.each(x) for x in conn.execute(sa.select(A.value).where(A.object_id == oid, A.property == prop)).scalars())
 
 
 def problem(conn: Connection, oid: str | None, prop: str, v: Any) -> str | None:
     """Why a value cannot be written by hand, by an action or by an agent. Taking a file off is always possible."""
     if isinstance(v, Held):
         return None if oid and _hand_over(conn, v, oid, prop) else f"The file for {prop} is not there any more"
+    if isinstance(v, list):
+        return next((why for x in v if (why := problem(conn, oid, prop, x))), None)
     if v is None or v == "" or (oid and said(conn, oid, prop, v)):
         return None
-    return f"{prop} holds an attached file. Attach one on the page of the record"
+    return f"{prop} holds attached files. Attach one on the page of the record"
 
 
 # A file for an action is uploaded before the action runs. Until then no record has it: ``object_id`` is blank. A run that
@@ -221,7 +257,7 @@ def of(conn: Connection, ws: str, oid: str) -> list[dict]:
     said_here: dict[tuple[str, str, str], bool] = {}
     for a in conn.execute(sa.select(A.property, A.value, A.original_object_id, A.active).where(
             A.workspace_id == ws, A.object_id == oid)):
-        if aid := number(a.value):
+        for aid in numbers(a.value):
             k = (aid, a.property, a.original_object_id)
             said_here[k] = said_here.get(k, False) or a.active
     out, ids = [], sorted({k[0] for k in said_here})

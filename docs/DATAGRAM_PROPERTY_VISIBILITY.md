@@ -46,4 +46,4 @@ A property keeps its limit when it is renamed, under its former names too, and f
 - **Names and keys** cannot be limited, because they label the object everywhere.
 - **Rows** are limited separately, for one member at a time: [who can see an object](DATAGRAM_ROW_LIMITS.md).
 - **CashFlow pages** close completely to someone who cannot see one of the fields they show.
-- **Past exports**, and webhook messages already sent, cannot be recalled.
+- **Past exports**, and webhook messages already sent, cannot be recalled. A message that still waits goes out without the value.

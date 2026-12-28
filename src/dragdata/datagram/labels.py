@@ -13,6 +13,10 @@ Owners see everything, since they decide who holds a label, unless the label has
 covers only by holding it, and only a keeper says who holds it, what it covers and who else keeps it. A label that has
 keepers always has one who is still an owner here. Agents, webhooks and external AI never hold a label.
 
+A label can also cover a **whole kind of record**, or all of them. Then the names go too: whoever does not hold it reads the other
+kinds and nothing else, as ``Rows`` of ``row_limits.py`` decides. A page that shows everything together cannot leave one kind
+out reliably, so it stays closed to them.
+
 A label can also ask for a **reason**. Then those who may see what it covers, owners too, do so only for some hours after they
 said why, and the people who change the label read what was said.
 """
@@ -30,7 +34,8 @@ from . import db as T
 
 L, ON, WHO, RULED, KEEP, FILE = (T.labels.c, T.label_properties.c, T.label_people.c, T.directory_labels.c, T.label_keepers.c,
                                 T.label_files.c)
-ASK, OP = T.label_asks.c, T.label_openings.c
+ASK, OP, KIND = T.label_asks.c, T.label_openings.c, T.label_types.c
+ALL = "*"  # every kind of record, also those that come later
 MOST_HOURS = 24
 SAY_WHY = "A security label asks for a reason before it shows a part of this. Say why with the key at the top of the page"
 KEPT_OUT = "A security label keeps you out of a part of this. The people who look after the label can let you in"
@@ -97,6 +102,68 @@ def _of_cashflow(ws: str) -> list[tuple[str, str]]:
     return [(type_id_for(ws, c), p[0]) for c, d in TYPE_DEFS.items() for p in d["properties"]]
 
 
+def whole(conn: Connection, ws: str) -> dict[str, set[str]]:
+    """The ids of the kinds of records that each label covers as a whole. A kind whose records take their key or name from one of them
+    shows those names, so it is covered too."""
+    chosen: dict[str, set[str]] = defaultdict(set)
+    for lid, tid in conn.execute(sa.select(KIND.label_id, KIND.object_type_id).join(T.labels, L.id == KIND.label_id).where(L.workspace_id == ws)):
+        chosen[lid].add(tid)
+    if not chosen:
+        return {}
+    types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.key_property, OT.title_property).where(OT.workspace_id == ws))}
+    def names(tid: str, prop: str) -> bool:
+        return tid in types and prop in (types[tid].key_property, types[tid].title_property, "name")
+    d = T.derived_properties.c
+    named_by = {(tid, by) for tid, prop, by in conn.execute(sa.select(d.object_type_id, d.property, d.from_type_id).where(d.workspace_id == ws))
+                if names(tid, prop)}
+    # What identifies the records of a combined table is not among those properties. Its columns say what they were worked out from.
+    m, ds, made = T.mappings.c, T.datasets.c, T.made_files.c
+    for kind, tid, column, columns, conditions in conn.execute(sa.select(
+            m.kind, m.object_type_id, m.source_column, made.columns, made.conditions).select_from(
+            T.mappings.join(T.datasets, ds.id == m.dataset_id).join(T.made_files, made.file_id == ds.file_id)).where(
+            m.workspace_id == ws, m.kind.in_(("key", "link")), m.object_type_id.is_not(None))):
+        reads = columns.get(column, {}).get("reads", ())
+        # A linked record is made with the name in the cell, if there is none yet. Which rows there are says nothing of it.
+        named_by |= {(tid, by) for by, prop in ([*reads, *conditions] if kind == "key" else reads) if by != tid and (kind == "key" or names(by, prop))}
+    for lid, ids in chosen.items():
+        ids |= set(types) if ALL in ids else set()
+        while more := {tid for tid, by in named_by if by in ids} - ids:
+            ids |= more
+    return dict(chosen)
+
+
+def closed_types(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
+    """The kinds of records that someone does not see at all, decided as in ``unseen``. With ``ALL`` in it, that is every one."""
+    if not (by_label := whole(conn, ws)):
+        return set()
+    shut = _shut(conn, ws, user_id, role)
+    return {tid for lid, ids in by_label.items() if lid in shut for tid in ids}
+
+
+def open_types(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str] | None:
+    """The kinds of records that are left, or None when no label closes one as a whole."""
+    if not (gone := closed_types(conn, ws, user_id, role)):
+        return None
+    return set() if ALL in gone else set(conn.execute(sa.select(OT.id).where(OT.workspace_id == ws, OT.status != "rejected")).scalars()) - gone
+
+
+def _of_whole(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
+    """The (type, property) pairs of those records, and of the values of other records that say which of them they are linked to.
+    Not what names a record: ``closed_types`` decides who reads those."""
+    if not (by_label := whole(conn, ws)):
+        return {}
+    types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.key_property, OT.title_property, OT.properties).where(OT.workspace_id == ws))}
+    lt = T.link_types.c
+    via = conn.execute(sa.select(lt.source_type_id, lt.via_property, lt.target_type_id).where(lt.workspace_id == ws, lt.via_property.is_not(None))).all()
+    out: dict[str, set[tuple[str, str]]] = {}
+    for lid, ids in by_label.items():
+        pairs = {(tid, p["name"]) for tid in ids if tid in types for p in types[tid].properties}
+        pairs |= {(tid, prop) for tid, prop, to in via if to in ids and tid in types}
+        out[lid] = {(tid, n) for tid, prop in pairs if prop not in (types[tid].key_property, types[tid].title_property, "name")
+                    for n in (prop, *_former(types[tid].properties).get(prop, ()))}
+    return out
+
+
 def covered(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
     """The (type, property) pairs behind each label, with the former names."""
     found = conn.execute(sa.select(L.id, L.kinds).where(L.workspace_id == ws)).all()
@@ -114,8 +181,9 @@ def covered(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
                     for r in found:
                         if holds & set(r.kinds):
                             out[r.id] |= {(t.id, n) for n in (p["name"], *former[p["name"]])}
-    for lid, pairs in _filled(conn, ws).items():
-        out[lid] |= pairs
+    for part in (_filled(conn, ws), _of_whole(conn, ws)):
+        for lid, pairs in part.items():
+            out[lid] |= pairs
     return out
 
 
@@ -228,10 +296,11 @@ def _may_change(conn: Connection, ws: str, lid: str, by: str) -> bool:
 
 
 def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str], properties: list[tuple[str, str]],
-         people: list[str], by: str = "", kept_by: list[str] | None = None, whole: list[str] | None = None, hours: int | None = None) -> str:
+         people: list[str], by: str = "", kept_by: list[str] | None = None, whole: list[str] | None = None, hours: int | None = None, whole_types: list[str] | None = None) -> str:
     """``kept_by`` are its keepers. None leaves them as they are, and an empty list opens the label to every owner. ``whole``
     are the names of files that it covers, which need not be there yet. None leaves those as they are too.
-    ``hours`` is for how long a reason opens the label, and 0 asks for none."""
+    ``hours`` is for how long a reason opens the label, and 0 asks for none. ``whole_types`` are the kinds of records that it covers
+    with their names, or ``ALL``."""
     if not name:
         raise ValueError("Give the label a name")
     if lid and not _may_change(conn, ws, lid, by):
@@ -242,7 +311,7 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
     if unknown := set(kinds) - content.KINDS.keys():
         raise ValueError(f"Unknown kind of content: {sorted(unknown)[0]}")
     # Held, so that a file that is being loaded is there before this or sees it. A kind of content can be in any type.
-    conn.execute(sa.select(OT.id).where(OT.workspace_id == ws, sa.true() if kinds else OT.id.in_({t for t, _ in properties}))
+    conn.execute(sa.select(OT.id).where(OT.workspace_id == ws, sa.true() if kinds else OT.id.in_({*(t for t, _ in properties), *(whole_types or ())}))
                  .order_by(OT.id).with_for_update()).all()
     types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.name, OT.key_property, OT.title_property, OT.properties)
                                            .where(OT.workspace_id == ws))}
@@ -256,6 +325,8 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
             raise ValueError(f"{prop} names each {t.name} everywhere, including on the graph, so it cannot have a label")
         not_shown_by_a_link(conn, ws, tid, {prop, *former[prop]})
         pairs |= {(tid, n) for n in (prop, *former[prop])}
+    if set(whole_types or ()) - types.keys() - {ALL}:
+        raise LookupError("That kind of record does not exist")
     m = T.memberships.c
     here = set(conn.execute(sa.select(m.user_id).where(m.workspace_id == ws)).scalars())
     if set(people) - here:
@@ -278,6 +349,10 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
         conn.execute(T.label_files.delete().where(FILE.label_id == lid))
         if named := {n.casefold(): n for n in whole}:
             conn.execute(T.label_files.insert(), [{"label_id": lid, "filename": n} for n in sorted(named.values())])
+    if whole_types is not None:
+        conn.execute(T.label_types.delete().where(KIND.label_id == lid))
+        if chosen := {ALL} if ALL in whole_types else set(whole_types):
+            conn.execute(T.label_types.insert(), [{"label_id": lid, "object_type_id": t} for t in sorted(chosen)])
     if hours is not None:
         conn.execute(T.label_asks.delete().where(ASK.label_id == lid))
         if hours:
@@ -298,7 +373,7 @@ def look(conn: Connection, ws: str) -> None:
             for k, v in (props or {}).items():
                 values[k].append(v)
         after = [{**p, "semantic": [*(p.get("semantic") or ()), *more]} if (more := sorted(
-            {f"holds:{k}" for k in content.by_values(values[p["name"]])} - {*(p.get("semantic") or ())})) else p for p in t.properties]
+            {f"holds:{k}" for k in content.by_groups(values[p["name"]], p.get("type") or "")} - {*(p.get("semantic") or ())})) else p for p in t.properties]
         if after != t.properties:
             conn.execute(T.object_types.update().where(OT.id == t.id).values(properties=after))
 
@@ -308,7 +383,7 @@ def delete(conn: Connection, ws: str, lid: str, by: str = "") -> str | None:
     name = conn.execute(sa.select(L.name).where(L.workspace_id == ws, L.id == lid)).scalar()
     if name is not None:
         conn.execute(T.label_properties.delete().where(ON.label_id == lid))
-        for table in (T.label_files, T.label_asks, T.label_openings):
+        for table in (T.label_files, T.label_types, T.label_asks, T.label_openings):
             conn.execute(table.delete().where(table.c.label_id == lid))
         conn.execute(T.label_people.delete().where(WHO.label_id == lid))
         conn.execute(T.directory_labels.delete().where(RULED.label_id == lid))
@@ -425,9 +500,12 @@ def listed(conn: Connection, ws: str, by: str = "") -> dict:
     for lid, uid in conn.execute(sa.select(WHO.label_id, WHO.user_id).select_from(T.label_people.join(T.memberships, sa.and_(
             m.user_id == WHO.user_id, m.workspace_id == ws))).where(WHO.label_id.in_(pairs))):
         people[lid].append(uid)
-    items, kept, whole = [], keepers(conn, ws), defaultdict(list)
+    items, kept, in_files = [], keepers(conn, ws), defaultdict(list)
     for lid, name in conn.execute(sa.select(FILE.label_id, FILE.filename).where(FILE.label_id.in_(pairs)).order_by(FILE.filename)):
-        whole[lid].append(name)
+        in_files[lid].append(name)
+    whole_types, asked = whole(conn, ws), defaultdict(set)
+    for lid, tid in conn.execute(sa.select(KIND.label_id, KIND.object_type_id).where(KIND.label_id.in_(pairs))):
+        asked[lid].add(tid)
     asks = _asking(conn, set(pairs))
     said: dict[str, list[dict]] = defaultdict(list)
     latest = sa.select(OP.label_id, OP.user_id, OP.reason, OP.opened_at, OP.until, sa.func.row_number().over(
@@ -446,11 +524,14 @@ def listed(conn: Connection, ws: str, by: str = "") -> dict:
         for t in types:
             for p in t.properties:
                 at = (t.id, p["name"])
+                if t.id in whole_types.get(r.id, ()) and at not in chosen[r.id]:  # said as one, but what an owner chose is still their choice
+                    continue
                 if at in pairs[r.id]:
                     covers.append({"object_type_id": t.id, "type": t.name, "property": p["name"], "chosen": at in chosen[r.id]})
                 elif content.of(p) & set(r.kinds) or at in named.get(r.id, ()):
                     names.append({"type": t.name, "property": p["name"]})
-        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "files": whole[r.id], "reason_hours": asks.get(r.id, 0), "reasons": said[r.id], "covers": covers, "not_covered": names,
+        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "files": in_files[r.id], "types": sorted(asked[r.id]),
+                      "whole": sorted(t.name for t in types if t.id in whole_types.get(r.id, ())), "reason_hours": asks.get(r.id, 0), "reasons": said[r.id], "covers": covers, "not_covered": names,
                       # Who holds it is for those who look after it. Who they are is not, since they are the ones to ask.
                       "people": people[r.id] if (may := by in kept.get(r.id, {by})) else [], "keepers": sorted(kept.get(r.id, ())), "may_change": may})
     return {"items": items, "kinds": [{"kind": k, "title": v} for k, v in content.KINDS.items()]}

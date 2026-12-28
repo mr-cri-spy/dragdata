@@ -3,6 +3,9 @@
 Nothing is stored. The objects are found by the same code as those of a metric, so an exploration that is saved as a
 metric has the same objects. A reader gets no chart, column or condition on a property that is hidden from them.
 Two sets of one type can be compared: how many are in both, how their values differ, and which are in only one of them.
+
+Someone who sees only some objects explores those and nothing else: every step, and every record between two steps, is one
+of theirs, so no count, bar or list tells of another one.
 """
 from __future__ import annotations
 
@@ -23,12 +26,14 @@ from . import formats
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
-from . import lists, places
+from . import areas, lists, places
 from . import measures as M
 from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _Strict
 from .measures import _known, _order
+from .row_limits import Rows
 from .visibility import View
 
+EVERY_ROW = Rows()
 NUMERIC = ("integer", "decimal", "number", "currency")
 MAX_STEPS, MAX_CHARTS, MAX_BARS, MAX_EXPORT = 4, 8, 12, 100_000
 COUNT_LINKS_UP_TO = 5_000  # objects; beyond that it would take longer than the page itself
@@ -103,18 +108,31 @@ def between(conn: Connection, ws: str, s: Step, before: str | None = None) -> tu
     return way, Step.model_construct(object_type_id=way.through, link=None, conditions=s.details, details=[], back=False)
 
 
-def _over(conn: Connection, ws: str, s: Step, before: str, found: set[str], view: View) -> tuple[set[str], dict]:
+def _only_theirs(x: Exploration, rows: Rows) -> None:
+    """Refuse what would tell someone who sees only some objects about the others."""
+    if not rows.limited:
+        return
+    for s in (*x.steps, *(x.against or [])):
+        if s.object_type_id not in rows.types:
+            raise ActionError("You do not see objects of this kind", 404)
+        if any(c.link_type_id for c in (*s.conditions, *s.details)):
+            raise ActionError("A filter that counts links is not available to you, because it would count objects that you do not see", 403)
+
+
+def _over(conn: Connection, ws: str, s: Step, before: str, found: set[str], view: View, rows: Rows) -> tuple[set[str], dict]:
     """Where a link with details leads from ``found``, and what is in between."""
     way, mid = between(conn, ws, s, before)
+    if rows.limited and way.through not in rows.types:
+        raise ActionError("This link goes through objects that you do not see", 404)
     d, about = _about(conn, ws, mid, view)
-    ids = M.Of._before(conn, ws, way.near, way.near_own, found, None)
+    ids = rows.among(conn, ws, M.Of._before(conn, ws, way.near, way.near_own, found, None))
     if s.details:
-        ids = {o.id for o, _ in M._matching(conn, ws, d, about, Counter(), also=[], of=_Given(ids))}
+        ids = {o.id for o, _ in M._matching(conn, ws, d, about, Counter(), also=[], of=_Given(ids), seen=rows)}
     return (M.Of._before(conn, ws, way.far, "target" if way.far_own == "source" else "source", ids, None),
-            {"name": way.name, "type": about.name, "properties": [{"name": p["name"], "type": p.get("type")} for p in _seen(about, view)]})
+            {"name": way.name, "type": about.name, "properties": [{"name": p["name"], "type": p.get("type")} for p in _seen(about, view, rows)]})
 
 
-def _walk(conn: Connection, ws: str, steps: list[Step], view: View, also: list[str] | None = None
+def _walk(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, also: list[str] | None = None
           ) -> tuple[I.Target, list[tuple[Any, dict]], Counter, list[dict]]:
     """The objects of the last step with their values, those left out, and how many each step found."""
     types, links = G._type_map(conn, ws), list(G._link_type_map(conn, ws).values())
@@ -127,7 +145,7 @@ def _walk(conn: Connection, ws: str, steps: list[Step], view: View, also: list[s
             raise ActionError(f"{about.name} is an interface. Choose one object type to follow its links")
         over = None
         if s.link and s.link.startswith("dl_"):
-            ids, over = _over(conn, ws, s, steps[i - 1].object_type_id, {o.id for o, _ in found}, view)
+            ids, over = _over(conn, ws, s, steps[i - 1].object_type_id, {o.id for o, _ in found}, view, rows)
             given = _Given(ids)
         elif s.link:
             before = steps[i - 1].object_type_id
@@ -138,7 +156,7 @@ def _walk(conn: Connection, ws: str, steps: list[Step], view: View, also: list[s
         last = i == len(steps) - 1
         left_out: Counter = Counter()
         want = [p for p in also or [] if p in _known(about)] if last else []
-        found = [*M._matching(conn, ws, d, about, left_out, also=want, of=given)]
+        found = [*M._matching(conn, ws, d, about, left_out, also=want, of=given, seen=rows)]
         trail.append({"type": about.name, "total": len(found), **({"through": over} if over else {})})
     return about, found, left_out, trail
 
@@ -155,28 +173,31 @@ def _kept(x: Exploration, here: list[tuple[Any, dict]], there: list[tuple[Any, d
     return sorted([*here, *rest], key=lambda r: ((r[0].title or "").casefold(), r[0].id)) if x.keep == "either" else here
 
 
-def _find(conn: Connection, ws: str, x: Exploration, view: View, also: list[str] | None = None) -> tuple[I.Target, list[tuple[Any, dict]]]:
+def _find(conn: Connection, ws: str, x: Exploration, view: View, also: list[str] | None = None, rows: Rows = EVERY_ROW) -> tuple[I.Target, list[tuple[Any, dict]]]:
     """The objects that are listed, which is what an export and an action take."""
-    about, here, _, _ = _walk(conn, ws, x.steps, view, also)
-    return about, _kept(x, here, _walk(conn, ws, x.against, view, also)[1]) if x.against and x.keep else here
+    about, here, _, _ = _walk(conn, ws, x.steps, view, rows, also)
+    return about, _kept(x, here, _walk(conn, ws, x.against, view, rows, also)[1]) if x.against and x.keep else here
 
 
-def _seen(about: I.Target, view: View) -> list[dict]:
+def _seen(about: I.Target, view: View, rows: Rows = EVERY_ROW) -> list[dict]:
     known = _known(about)
+    if rows.limited and (made := about.calculated):  # a formula over linked records counts also those they do not see
+        known -= {n for n in made.ready if made.linked_of([n])}
     return [p for p in about.properties if p["name"] in known and not about.hides(view, p["name"])]
 
 
-def run(conn: Connection, ws: str, x: Exploration, view: View) -> dict:
+def run(conn: Connection, ws: str, x: Exploration, view: View, rows: Rows = EVERY_ROW) -> dict:
+    _only_theirs(x, rows)
     _, last = _about(conn, ws, x.steps[-1], view)
-    seen = _seen(last, view)
+    seen = _seen(last, view, rows)
     names = {p["name"] for p in seen}
     formulas = [n for n in (last.calculated.ready if last.calculated else {}) if n in names]
     asked = {*(x.columns or []), *(x.charts or []), *([x.sort] if x.sort else [])}
     also = [n for n in formulas if n in asked or None in (x.columns, x.charts)]
-    about, here, left_out, trail = _walk(conn, ws, x.steps, view, also)
+    about, here, left_out, trail = _walk(conn, ws, x.steps, view, rows, also)
     there, compared = None, None
     if x.against:
-        _, there, there_left_out, there_trail = _walk(conn, ws, x.against, view, also)
+        _, there, there_left_out, there_trail = _walk(conn, ws, x.against, view, rows, also)
         both = len({o.id for o, _ in here} & {o.id for o, _ in there})
         compared = {"total": len(there), "both": both, "here": len(here) - both, "there": len(there) - both,
                     "left_out": dict(there_left_out), "steps": there_trail}
@@ -192,7 +213,7 @@ def run(conn: Connection, ws: str, x: Exploration, view: View) -> dict:
     return {"type": {"id": about.id, "name": about.name}, "total": len(found), "left_out": dict(left_out), "steps": trail, "against": compared,
             "properties": [{"name": p["name"], "type": p.get("type"), "formula": p["name"] in formulas} for p in seen],
             "columns": columns, "columns_left_out": len(x.columns or []) - len([n for n in x.columns or [] if n in names]),
-            "charts": charts, "links": [] if about.is_interface or x.keep else _links(conn, ws, about.id, found),
+            "charts": charts, "links": [] if about.is_interface or x.keep else _links(conn, ws, about.id, found, rows),
             "objects": [{"id": o.id, "title": o.title, "type_id": o.object_type_id, "values": [v.get(c) for c in columns]} for o, v in page]}
 
 
@@ -226,20 +247,20 @@ def _cell(v: Any) -> Any:
 
 
 # --------------------------------------------------------------------------- what is linked
-def _links(conn: Connection, ws: str, type_id: str, found: list[tuple[Any, dict]]) -> list[dict]:
+def _links(conn: Connection, ws: str, type_id: str, found: list[tuple[Any, dict]], rows: Rows) -> list[dict]:
     """Where the links of these objects lead, with how many objects are there."""
     ids = {o.id for o, _ in found} if len(found) <= COUNT_LINKS_UP_TO else None
     return [{"link": e.link_type_id, "name": e.link, "type_id": e.type_id, "type": e.type_name,
-             "count": None if ids is None else len(M.Of._before(conn, ws, e.link_type_id, "target" if e.own == "source" else "source", ids, None, known=True))}
-            for e in L.ends(G._type_map(conn, ws), list(G._link_type_map(conn, ws).values()), type_id)] + _detailed(conn, ws, type_id, ids)
+             "count": None if ids is None else len(rows.among(conn, ws, M.Of._before(conn, ws, e.link_type_id, "target" if e.own == "source" else "source", ids, None, known=True)))}
+            for e in L.ends(G._type_map(conn, ws), list(G._link_type_map(conn, ws).values()), type_id) if not rows.limited or e.type_id in rows.types] + _detailed(conn, ws, type_id, ids, rows)
 
 
-def _detailed(conn: Connection, ws: str, type_id: str, ids: set[str] | None) -> list[dict]:
+def _detailed(conn: Connection, ws: str, type_id: str, ids: set[str] | None, rows: Rows) -> list[dict]:
     types = G._type_map(conn, ws)
     return [{"link": w.id, "name": w.name, "type_id": w.to_type, "type": types[w.to_type]["name"], "through": types[w.through]["name"], "back": w.back,
-             "count": None if ids is None else len(M.Of._before(conn, ws, w.far, "target" if w.far_own == "source" else "source",
-                                                                M.Of._before(conn, ws, w.near, w.near_own, ids, None), None, known=True))}
-            for w in DL.ways(conn, ws, type_id)]
+             "count": None if ids is None else len(rows.among(conn, ws, M.Of._before(conn, ws, w.far, "target" if w.far_own == "source" else "source",
+                                                                rows.among(conn, ws, M.Of._before(conn, ws, w.near, w.near_own, ids, None)), None, known=True)))}
+            for w in DL.ways(conn, ws, type_id) if not rows.limited or {w.through, w.to_type} <= rows.types]
 
 
 # --------------------------------------------------------------------------- charts
@@ -249,14 +270,22 @@ def _has(v: Any) -> bool:
 
 def _kind(values: list[Any], typed: str | None = None) -> str:
     """``typed`` is the type of the property. An amount can be stored as text, "81066.00", so that no digit is lost."""
-    if typed == places.KIND and any(map(places.point, values)) or places.all_places(values):
+    if (lists.element(typed) or typed) == places.KIND and any(map(places.point, values)) or places.all_places(values):
         return "place"
+    if typed == areas.KIND and any(map(areas.shape, values)):
+        return "area"
     if any(isinstance(v, str) and not _exact(v) for v in values):
         typed = None
     plain = (int, float, Decimal, str) if typed in NUMERIC else (int, float, Decimal)
     if values and all(isinstance(v, plain) and _number(v) is not None for v in values):  # else a filter takes them as text
         return "number"
     return "date" if values and all(isinstance(v, str) and _is_day(v) for v in values) else "text"
+
+
+def _kind_of(values: list[Any], typed: str | None) -> str:
+    """The same for the values of all lists together. They are words, or places on a map."""
+    one = lists.element(typed)
+    return _kind(values, typed) if one in (None, places.KIND) else "text"
 
 
 def _exact(v: str) -> bool:
@@ -282,8 +311,8 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
     for p in seen:
         values = [*lists.flat(v[p["name"]] for _, v in found if _has(v.get(p["name"])))]
         different = len({str(v).casefold() for v in values})
-        kind = "text" if lists.element(p.get("type")) else _kind(values, p.get("type"))
-        if p["name"] in own or different < 2 or (kind == "text" and different > max(MAX_BARS, len(values) // 2)):
+        kind = _kind_of(values, p.get("type"))
+        if lists.fields(p.get("type")) or p["name"] in own or different < 2 or (kind == "text" and different > max(MAX_BARS, len(values) // 2)):
             continue
         if kind == "text" and (different == len(values) or any(str(v).startswith(("{", "[")) for v in values)):
             continue
@@ -302,13 +331,15 @@ def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict
 def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None, typed: str | None = None) -> dict | None:
     """With ``there``, the same bars are counted for both sets. An object with a list is in the bar of each of its values."""
     ours, theirs = ([x for _, v in found if _has(v.get(name)) for x in _once(v[name])] for found in (here, there or []))
+    if lists.fields(typed):  # each value has several fields, and a bar is about one thing
+        return None
     without, others = (sum(not _has(v.get(name)) for _, v in found) for found in (here, there or []))
     values = [*ours, *theirs]
     if not values:
         return None
-    kind = "text" if lists.element(typed) else _kind(values, typed)
+    kind = _kind_of(values, typed)
     with localcontext(WIDE):
-        bars, more = {"number": _numbers, "date": _dates, "place": lambda v: (places.marks(v), sum(not places.point(x) for x in v)), "text": _texts}[kind](values)
+        bars, more = {"number": _numbers, "date": _dates, "place": lambda v: (places.marks(v), sum(not places.point(x) for x in v)), "area": areas.marks, "text": _texts}[kind](values)
         if there is not None:
             bars = [{**b, "count": n, "other": m} for b, n, m in zip(bars, _count(kind, bars, ours), _count(kind, bars, theirs), strict=True)]
         out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": without}

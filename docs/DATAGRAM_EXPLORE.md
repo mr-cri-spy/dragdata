@@ -47,6 +47,7 @@ both sets are shown side by side: large invoices with open ones, or the customer
 | Numbers | Up to twelve ranges of the same round width. A range includes its first number and not its last | Total, average, smallest, largest |
 | Dates | Days, months or years, with the empty ones in between. Over 40 years or more, the twelve years with the most dates | |
 | [Places](DATAGRAM_MODELLING.md#properties-that-hold-a-place) | A map. Up to 250 marks, larger for more objects | How many are not written as a place |
+| [Areas and lines](DATAGRAM_MODELLING.md#properties-that-hold-an-area-or-a-line) | A map. Up to 250 different ones, the most common first, with 20,000 corners in all | How many are not drawn |
 
 A bar always filters to exactly the objects it counts: two spellings that a filter takes as equal are one bar. Keys and
 names get no chart by themselves, since each object has its own, and neither does text that a program wrote for another
@@ -63,11 +64,11 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
 - What is explored stays after the `#` of the address, which browsers do not send to a server. It does stay in the
   browser's history.
 - An export is written to the audit log with the number of rows.
-- A member who is limited to some objects cannot use Explore. They have the lists and metrics they were given.
+- A member who is limited to some objects [explores those](DATAGRAM_ROW_LIMITS.md#explore-and-the-graph) and gets no export, saved exploration or action.
 
 ## Limits
 
-- The map shows places only as marks. Foundry's can also draw shapes, routes and other layers.
+- A map shows one property. Foundry's can put several layers on one map, with streets below them.
 - Two sets are compared, not more. A list of what is in both or in only one cannot be saved as a metric, and its links
   cannot be followed.
 - Everything is as it is today. Metrics, once saved, also show past days.

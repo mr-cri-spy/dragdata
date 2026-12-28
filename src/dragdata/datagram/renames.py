@@ -84,6 +84,7 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
     from .dashboards import renamed as in_dashboards  # these read former names from here
     from .explorations import renamed as in_explorations
     from .formulas import renamed as in_formulas
+    from .matching import renamed as in_matching
     from .pipeline import _record_ontology_change
     from .saved_sql import renamed as in_queries
     t = conn.execute(sa.select(T.object_types).where(
@@ -110,6 +111,7 @@ def rename_property(conn: Connection, ws: str, type_id: str, old: str, new: str,
                  .values(property_name=new))
     rename_limit(conn, type_id, old, new)
     row_limits.renamed(conn, ws, type_id, old, new)
+    in_matching(conn, type_id, old, new)
     changed = _objects(conn, ws, type_id, old, new, now)
     _requests(conn, ws, type_id, old, new)
     f = T.calculated_properties.c  # where a formula has the old name too, everything else means that formula

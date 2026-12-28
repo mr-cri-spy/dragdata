@@ -25,8 +25,9 @@ a [formula](DATAGRAM_FORMULAS.md), which is read by a small parser and never run
 | `percentile` | with that aggregate: a place from 1 to 99, where 50 is the median | not allowed |
 | `property` | required unless the aggregate is `count` | not allowed |
 | `group_by` | optional | not allowed |
-| `group_every`, `year_starts` | optional: `day`, `week`, `month`, `quarter` or `year`, for a date in `group_by` | not allowed |
+| `group_every`, `year_starts` | optional: `hour`, `day`, `week`, `month`, `quarter` or `year`, for a date in `group_by` | not allowed |
 | `group_bands` | optional: up to 12 numbers at which a band starts, for a number in `group_by` | not allowed |
+| `group_width` | optional: or steps of this width, such as 50 | not allowed |
 | `then_by` | optional: a property that splits each group again | not allowed |
 | `times` | optional: a property to multiply by, on each object, before adding up | not allowed |
 | `plus`, `minus` | optional: names of up to five other metrics to add, and five to take away | not allowed |
@@ -82,7 +83,7 @@ Some lists need several steps, such as "the fewest customers who together owe ha
 ## Per month, and split by two things
 
 "Billed per month" adds up `amount`, is split by `billedOn`, and has `"group_every": "month"`. Choose a date under *Split by*
-in the form and it asks for each what: a day, week, month, quarter or year.
+in the form and it asks for each what: a day, week, month, quarter or year, and an hour when the dates have a time.
 
 - **Periods are in order, and an empty one is shown.** A month in which nothing was billed says 0. An average, smallest or largest
   value of nothing is empty, not 0.
@@ -123,7 +124,31 @@ that starts at 30.
 - The property can be a [formula](DATAGRAM_FORMULAS.md), such as the days between a due date and today.
 - `then_by` splits each band again. On a dashboard, choosing a band does not filter the page.
 
-**Before going back to an older DataGram,** delete metrics that use `percentile` or `group_bands`. It cannot read them.
+### In steps of one width
+
+With `"group_width": 50` in place of the bands, a number falls into *0 to under 50*, *50 to under 100* and so on, which shows how
+values are spread. Steps are counted from 0, and also go below it. The lowest 50 are shown. Empty ones in between are there too, unless
+the first and the last are more than 50 steps apart.
+
+**Before going back to an older DataGram,** delete metrics that use `percentile`, `group_bands`, `group_width` or an hour. It cannot
+read them.
+
+## A date as the result
+
+*Smallest*, *largest*, *average*, *median* and *percentile* also take a date: the earliest due date, the last payment of each customer,
+or the average day on which orders came in. The result is a day, or a day with its time when the property has one.
+
+- An average or middle date between two days is the nearest day, and with a time the nearest second.
+- It works for groups, on a past day and in the chart, which says how many days later or earlier it became.
+- A date is not added up or multiplied, and does not go into a metric that is worked out from others. Such a metric is refused.
+- Times with a zone are told in UTC.
+
+## Split by a value of a linked record
+
+"Billed per region of the customer" needs a value that is on the customer and not on the invoice. Give the invoice a formula
+`region = value_of(Customer, region)`, and split by it. The formula follows hidden properties, past days and renames like
+[any other over linked records](DATAGRAM_FORMULAS.md#adding-up-linked-records). An invoice with no customer, or with customers in several
+regions, is in the group without a value and is not guessed.
 
 ## Multiplying on each object
 

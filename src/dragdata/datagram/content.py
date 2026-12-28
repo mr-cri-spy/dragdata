@@ -80,9 +80,19 @@ def by_values(values: list[Any]) -> set[str]:
     return out | ({"identity"} if sum(map(_aadhaar, texts)) >= need else set())
 
 
+def by_groups(held: list[Any], kind: str) -> set[str]:
+    """What the values of a list hold. Each field of a group is looked at by itself: a name beside every email address does not hide them."""
+    fields = lists.fields(kind)
+    if not fields:
+        return by_values(held)
+    groups = [g for v in held for g in lists.each(v)]
+    loose = by_values([g for g in groups if not isinstance(g, dict)])
+    return loose.union(*(by_values([g.get(n) for g in groups if isinstance(g, dict)]) for n in fields))
+
+
 def of(prop: dict) -> set[str]:
     """What a property of the ontology holds. Its values were looked at when each file was read.
 
     A former name counts too, so that a new name uncovers nothing."""
-    return set().union(*(by_name(n) for n in (prop["name"], *(w["name"] for w in prop.get("was") or ())))) | {k[6:] for k in prop.get("semantic") or [] if k.startswith("holds:")} | (
-        {"email"} if prop.get("type") == "email" else set())
+    return set().union(*(by_name(n) for n in (prop["name"], *(w["name"] for w in prop.get("was") or ()), *lists.fields(prop.get("type"))))) | {k[6:] for k in prop.get("semantic") or [] if k.startswith("holds:")} | (
+        {"email"} if "email" in (prop.get("type"), *lists.fields(prop.get("type")).values()) else set())

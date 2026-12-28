@@ -23,6 +23,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import db as T
 from . import notices as NT
 from .config import Settings
+from .row_limits import Rows
 from .visibility import View
 
 log = logging.getLogger("datagram.emails")
@@ -112,7 +113,9 @@ def mail_one(engine: Engine, settings: Settings, sender: Callable[[Settings, Ema
             return row["id"]
         new = set(conn.execute(sa.select(n.id).where(n.workspace_id == ws, n.user_id == uid, n.read_at.is_(None),
                                                      n.created_at > row["told_until"], n.created_at <= until)).scalars())
-        notes = [x for x in NT.listed(conn, ws, View.load(conn, ws, role, uid), uid)["items"] if x["id"] in new]
+        # Someone who sees only some records, or whom a label keeps from a kind of record, has no page with notes either.
+        notes = [] if Rows.load(conn, ws, uid, role).limited else [
+            x for x in NT.listed(conn, ws, View.load(conn, ws, role, uid), uid)["items"] if x["id"] in new]
     mine = sa.and_(E.c.id == row["id"], E.c.next_at == now + LEASE)
     done = {"told_until": until, "attempts": 0, "last_error": ""}
     values: dict = {**done, "next_at": now}

@@ -231,11 +231,13 @@ def create(conn: Connection, ws: str, e: CreateEdit, about_id: str | None, given
             conn.execute(T.object_described.insert().values(id=T.new_id("od"), object_id=oid, since=now))
     kinds = {p["name"]: p.get("type") for p in t["properties"]}
     for p, v in values.items():
-        if kinds.get(p) == attached.KIND and (why := attached.problem(conn, oid, p, v)):
+        if attached.holds(kinds.get(p)) and (why := attached.problem(conn, oid, p, v)):
             raise ActionError(why, 409 if isinstance(v, attached.Held) else 422)
         if isinstance(v, list) and not lists.element(kinds.get(p)):
             raise ActionError(f"{p} holds one value, and got a list", 409)
     facts = {t["key_property"]: given, **{p: lists.as_kept(v, kinds.get(p)) for p, v in values.items()}}
+    if wrong := next((f"{p} {why}" for p, v in facts.items() if (why := lists.misfit(v, kinds.get(p)))), None):
+        raise ActionError(wrong)
     rows = [{"id": T.new_id("as"), "workspace_id": ws, "object_id": oid, "original_object_id": oid, "property": p,
              "value": jsonable(v), "record_id": None, "file_id": None, "source_column": None, "transform": "manual_edit",
              "location": {"actor": actor, "note": note}, "active": True, "created_at": now} for p, v in facts.items()]

@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from . import EXTRACTION_VERSION
@@ -29,7 +29,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import attached, attached_text, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits, shared_properties
+from . import attached, attached_text, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, matching, row_limits, shared_properties
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -72,6 +72,11 @@ class AssistantKey(BaseModel):
 class LoginBody(BaseModel):
     email: str = Field(max_length=320)
     password: str = Field(max_length=200)
+
+
+class PasswordBody(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(max_length=200)
 
 
 class SignupBody(LoginBody):
@@ -127,7 +132,8 @@ class LabelledProperty(BaseModel):
 class LabelBody(BaseModel):
     """``id`` null makes a new label. ``kinds`` are kinds of content that it covers by itself. With ``keepers``, only those
     owners can change it, and owners who are not among ``people`` do not see what it covers. ``files`` are the names of files
-    that it covers as a whole, in every version. With ``reason_hours`` it opens for that long to someone who says why."""
+    that it covers as a whole, in every version. ``types`` are ids of the kinds of records that it covers with their names, or
+    "*" for all of them. With ``reason_hours`` it opens for that long to someone who says why."""
     id: str | None = Field(default=None, max_length=40)
     name: str = Field(max_length=60)
     kinds: list[str] = Field(default=[], max_length=20)
@@ -136,6 +142,7 @@ class LabelBody(BaseModel):
     keepers: list[str] | None = Field(default=None, max_length=50)
     files: list[Annotated[str, Field(min_length=1, max_length=300)]] | None = Field(default=None, max_length=200)
     reason_hours: int | None = Field(default=None, ge=0, le=labels.MOST_HOURS)
+    types: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(default=None, max_length=500)
 
 
 class ReasonBody(BaseModel):
@@ -183,8 +190,16 @@ class UploadInit(BaseModel):
 
 class PropertyEdit(BaseModel):
     property: str = Field(min_length=1, max_length=120)
-    value: str | float | int | bool | None
+    # or the values of a list, or its groups, such as the contacts of a customer
+    value: str | float | int | bool | None | Annotated[list[dict[str, str | float | int | bool | None]], Field(max_length=500)] | Annotated[list[str], Field(max_length=500)] = None
+    without: str | None = Field(default=None, min_length=1, max_length=1000)  # instead of a value: one that is taken out of those that are there
     note: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _one_of_them(self) -> PropertyEdit:
+        if ("value" in self.model_fields_set) == (self.without is not None):
+            raise ValueError("Give a value, or say which one to take out")
+        return self
 
 
 class PropertiesEdit(BaseModel):
@@ -243,6 +258,9 @@ def build_router(rt: Runtime) -> APIRouter:
 
     def ws_guard(conn, ws: str, user: dict, minimum: str = "viewer") -> str:
         return require_role(conn, ws, user, minimum)
+
+    def may_use_password(u: dict) -> bool:
+        return bool(u["password_hash"]) and (u["is_admin"] or not settings.oidc_only)
 
     # ---------------------------------------------------------------- auth
     @router.post("/auth/login")
@@ -304,9 +322,38 @@ def build_router(rt: Runtime) -> APIRouter:
         response.delete_cookie(COOKIE, path="/")
         return {"ok": True}
 
+    @router.post("/auth/password")
+    def change_password(body: PasswordBody, request: Request, user: dict = Depends(current_user)) -> dict:
+        """Someone's own password. The old one is asked for, so an open browser is not enough, and every other sign-in ends."""
+        key, client = f"e:{user['email']}", f"c:{request.client.host if request.client else '?'}"
+        if throttle.blocked(key, client):
+            raise HTTPException(429, "Too many failed attempts; try again later")
+        if not may_use_password(user):
+            raise HTTPException(409, "This account signs in with a company account and has no password here")
+        try:
+            pw = hash_password(body.new)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if body.new == body.current:
+            raise HTTPException(422, "The new password is the same as the old one")
+        with engine.begin() as conn:
+            now = conn.execute(sa.select(T.users.c.password_hash).where(T.users.c.id == user["id"]).with_for_update()).scalar_one()
+            right = verify_password(body.current, now)
+            if right:
+                conn.execute(T.users.update().where(T.users.c.id == user["id"]).values(password_hash=pw))
+                ended = conn.execute(T.sessions.update().where(
+                    T.sessions.c.user_id == user["id"], T.sessions.c.revoked_at.is_(None), T.sessions.c.expires_at > T.now(),
+                    T.sessions.c.token_hash != token_digest(request.cookies.get(COOKIE, ""))).values(revoked_at=T.now())).rowcount
+            audit(conn, None, user, "auth.password_changed" if right else "auth.password_change_failed")
+        if not right:
+            throttle.fail(key, client)
+            raise HTTPException(403, "The current password is not right")
+        throttle.reset(key)
+        return {"ok": True, "others_signed_out": ended}
+
     @router.get("/auth/me")
     def me(user: dict = Depends(current_user)) -> dict:
-        return {"user": public_user(user), "signup_enabled": settings.signup_open}
+        return {"user": {**public_user(user), "has_password": may_use_password(user)}, "signup_enabled": settings.signup_open}
 
     @router.get("/auth/config")
     def auth_config() -> dict:
@@ -434,7 +481,8 @@ def build_router(rt: Runtime) -> APIRouter:
             for r in rows:
                 if Rows.load(conn, r["id"], user["id"], r["role"]).limited:
                     out.append({"id": r["id"], "name": r["name"], "description": r["description"], "role": r["role"], "limited": True,
-                                "created_at": r["created_at"], "settings": {}, "files": None, "objects": None, "links": None})
+                                "created_at": r["created_at"], "settings": r["settings"] if r["role"] == "owner" else {},  # Administration is still theirs
+                                "files": None, "objects": None, "links": None})
                     continue
                 counts = {
                     "files": conn.execute(sa.select(sa.func.count()).select_from(T.files).where(
@@ -542,7 +590,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def _may_choose_by(conn: Connection, ws: str, user: dict, sees: list[dict]) -> None:
         """How many objects someone sees would tell how many have a value that a label hides from this owner."""
         view = View.load(conn, ws, "owner", user["id"])
-        if any(view.hides(s["object_type_id"], s["property"]) for s in sees):
+        if any(view.hides_values(s["object_type_id"], s["property"]) for s in sees):
             raise HTTPException(403, labels.refusal(conn, ws, user["id"], "owner") or labels.KEPT_OUT)
 
     @router.put("/workspaces/{ws}/members/{uid}/limit")
@@ -618,7 +666,7 @@ def build_router(rt: Runtime) -> APIRouter:
             try:
                 lid = labels.save(conn, ws, body.id, body.name.strip(), body.kinds,
                                   shared_properties.with_shared(conn, ws, body.id, [(p.object_type_id, p.property) for p in body.properties]), body.people, user["id"], body.keepers,
-                                  None if body.files is None else [_safe_name(n) for n in body.files], body.reason_hours)
+                                  None if body.files is None else [_safe_name(n) for n in body.files], body.reason_hours, body.types)
             except PermissionError as exc:
                 raise HTTPException(403, str(exc)) from exc
             except LookupError as exc:
@@ -627,8 +675,9 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(422, str(exc)) from exc
             if body.kinds:
                 labels.look(conn, ws)
+            whole = labels.whole(conn, ws).get(lid, set())
             for tid, prop in sorted(labels.covered(conn, ws)[lid]):
-                no_title(conn, tid, prop)
+                no_title(conn, tid, prop, whole)
             changed(conn, ws)
             audit(conn, ws, user, "workspace.label_saved", lid, {**body.model_dump(exclude={"id"}), "keepers": labels.keepers_of(conn, ws, lid)})
         return {"id": lid}
@@ -679,7 +728,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def property_values(ws: str, tid: str, property: str = Query(max_length=120), user: dict = Depends(current_user)) -> dict:
         """The values a property has, to choose from when limiting a member."""
         with engine.connect() as conn:
-            if View.load(conn, ws, ws_guard(conn, ws, user, "owner"), user["id"]).hides(tid, property):
+            if View.load(conn, ws, ws_guard(conn, ws, user, "owner"), user["id"]).hides_values(tid, property):
                 raise HTTPException(403, labels.refusal(conn, ws, user["id"], "owner") or labels.KEPT_OUT)
             return {"items": row_limits.values_of(conn, ws, tid, property)}
 
@@ -1024,6 +1073,8 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(403, "Open this from the app")  # it holds locks for a while, so no other site may start it
         with engine.connect() as conn:
             view = View.load(conn, ws, ws_guard(conn, ws, user, "owner"), user["id"])
+            if view.closed:  # it names the records that would go
+                raise HTTPException(403, labels.refusal(conn, ws, user["id"], "owner") or labels.KEPT_OUT)
             _file(conn, ws, fid)
         try:
             return jsonable(impact.without_file(engine, ws, fid, view))
@@ -1394,6 +1445,22 @@ def build_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "ontology.visibility_set", tid, {**body.model_dump(), **({"also": also} if also else {})})
         return {"ok": True, **({"also": also} if also else {})}
 
+    @router.get("/workspaces/{ws}/ontology/types/{tid}/matching")
+    def how_matched(ws: str, tid: str, user: dict = Depends(current_user)) -> dict:
+        """How duplicates of this type are found, and what people's decisions would teach."""
+        with engine.connect() as conn, P.answering():
+            role = ws_guard(conn, ws, user, "owner")
+            return matching.shown(conn, ws, tid, View.load(conn, ws, role, user["id"]))
+
+    @router.put("/workspaces/{ws}/ontology/types/{tid}/matching")
+    def set_matching(ws: str, tid: str, body: matching.Matching, user: dict = Depends(current_user)) -> dict:
+        """Change how they are found, and compare all records again soon. Saving without a change only compares again."""
+        with engine.begin() as conn, P.answering():
+            role = ws_guard(conn, ws, user, "owner")
+            matching.save(conn, ws, tid, body, View.load(conn, ws, role, user["id"]), user)
+            audit(conn, ws, user, "ontology.matching_set", tid, {"ask": body.ask, "learn": body.learn})
+        return {"ok": True}
+
     @router.put("/workspaces/{ws}/ontology/links/{lid}/limit")
     def limit_link(ws: str, lid: str, body: P.LinkLimitBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Say that a record may have only one link of this type, at either end or both."""
@@ -1512,7 +1579,7 @@ def build_router(rt: Runtime) -> APIRouter:
                     T.objects.c.id == oid, T.objects.c.workspace_id == ws)).scalar(), body.property):
                 raise HTTPException(403, HIDDEN)
             try:
-                effect = AX.set_property(conn, ws, oid, body.property, body.value, user["email"], body.note)
+                effect = AX.set_property(conn, ws, oid, body.property, body.value, user["email"], body.note, without=body.without)
             except AX.ActionError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
             run_id = AX.record_edit(conn, ws, oid, effect, user, body.note)
@@ -1544,7 +1611,7 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(404, "Object not found")
         # A limited member sees what the record says now, and none of its history.
         return view, rows, [a for a in attached.of(conn, ws, oid) if not view.hides(o.object_type_id, a["property"]) and (
-            not rows.limited or attached.number((o.properties or {}).get(a["property"])) == a["id"])]
+            not rows.limited or a["id"] in attached.numbers((o.properties or {}).get(a["property"])))]
 
     def _one_attached(found: list[dict], aid: str) -> dict:
         a = next((a for a in found if a["id"] == aid), None)
@@ -1643,7 +1710,7 @@ def build_router(rt: Runtime) -> APIRouter:
             if view.hides(o.object_type_id, property):
                 raise HTTPException(403, HIDDEN)
             t = conn.execute(sa.select(T.object_types.c.properties).where(T.object_types.c.id == o.object_type_id)).scalar() or []
-            if not any(p["name"] == property and p.get("type") == attached.KIND for p in t):
+            if not any(p["name"] == property and attached.holds(p.get("type")) for p in t):
                 raise HTTPException(422, f"{property} does not hold a file. Choose that kind for it under Ontology first")
             try:
                 attached.room(conn, ws, size, settings.workspace_quota_bytes)
@@ -1693,6 +1760,27 @@ def build_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "object.file_downloaded", oid, {"property": a["property"], "attachment": aid})
         signed = store.presign_get(a["storage_key"], _safe_name(a["filename"]), 120)
         return {"url": signed.url, "expires_in": signed.expires_in}
+
+    @router.get("/workspaces/{ws}/objects/{oid}/attachments/{aid}/picture")
+    def attached_picture(ws: str, oid: str, aid: str, user: dict = Depends(current_user)) -> Response:
+        """A picture for the page of the record. Whoever cannot download the file cannot see it here either."""
+        with engine.begin() as conn:
+            role = ws_guard(conn, ws, user)
+            a = _one_attached(_attached(conn, ws, oid, user, role)[2], aid)
+            if labels.closes_unread(conn, ws, role, user["id"]):
+                raise HTTPException(403, HIDDEN)
+            if a["size_bytes"] > attached.MAX_SHOWN:
+                raise HTTPException(413, f"A picture is shown up to {attached.MAX_SHOWN // (1024 * 1024)} MB. Download this one")
+            audit(conn, ws, user, "object.file_shown", oid, {"property": a["property"], "attachment": aid})
+        try:
+            body = store.read(a["storage_key"], attached.MAX_SHOWN)
+        except (StorageError, OSError) as exc:
+            raise HTTPException(502, "The picture could not be read. Try again") from exc
+        if (kind := attached.picture(body)) is None:
+            raise HTTPException(415, "This file is not a picture that can be shown. Download it")
+        return Response(body, media_type=kind, headers={
+            "content-disposition": "inline", "cache-control": "private, no-store", "cross-origin-resource-policy": "same-origin",
+            "content-security-policy": "default-src 'none'; sandbox"})
 
     @router.delete("/workspaces/{ws}/objects/{oid}/attachments/{aid}")
     def delete_attached(ws: str, oid: str, aid: str, user: dict = Depends(current_user)) -> dict:
@@ -1789,16 +1877,18 @@ def build_router(rt: Runtime) -> APIRouter:
         if as_of and true_on:
             raise HTTPException(422, "Choose either what DataGram knew at a time, or what was true on a date")
         with engine.connect() as conn:
-            ws_guard(conn, ws, user)
-            return G.graph_view(conn, ws, [t for t in types.split(",") if t] or None, limit, as_of, true_on and true_on.isoformat())
+            rows = Rows.load(conn, ws, user["id"], ws_guard(conn, ws, user))
+            if rows.limited and (as_of or true_on):  # what they see is decided by the values now
+                raise HTTPException(403, row_limits.CLOSED)
+            return G.graph_view(conn, ws, [t for t in types.split(",") if t] or None, limit, as_of, true_on and true_on.isoformat(), rows)
 
     @router.get("/workspaces/{ws}/graph/neighbors/{oid}")
     def graph_neighbors(ws: str, oid: str, depth: int = Query(1, ge=1, le=3), user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            ws_guard(conn, ws, user)
-            if conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).first() is None:
+            rows = Rows.load(conn, ws, user["id"], ws_guard(conn, ws, user))
+            if conn.execute(sa.select(T.objects.c.id).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws, rows.where())).first() is None:
                 raise HTTPException(404, "Object not found")
-            return G.neighbors(conn, ws, oid, depth)
+            return G.neighbors(conn, ws, oid, depth, rows=rows)
 
     @router.get("/workspaces/{ws}/graph/path")
     def graph_path(ws: str, source: str, target: str, user: dict = Depends(current_user)) -> dict:
@@ -1885,6 +1975,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 if survivor not in (a, b):
                     raise HTTPException(422, "Survivor must be one of the two objects")
                 other = b if survivor == a else a
+                matching.decided(conn, ws, a)
                 try:
                     result["merge"] = G.merge_objects(conn, ws, survivor, other, user["id"], rid)
                 except (LookupError, ValueError) as exc:
@@ -1910,6 +2001,8 @@ def build_router(rt: Runtime) -> APIRouter:
                     created_at=T.now()))
                 recompute_objects(conn, ws, {oid}, None, f"conflict resolved by {user['email']}")
                 result["chosen"] = chosen["value"]
+            elif r["kind"] == "duplicate":
+                matching.decided(conn, ws, r["payload"]["object_ids"][0])
             elif r["kind"] in ("agent_proposal", "action_run", P.KIND):
                 # Claim the task first, so two people approving at once cannot apply it twice.
                 if not conn.execute(T.review_tasks.update().where(
@@ -2044,7 +2137,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(429, "Pip needs a short break: too many messages in the last few minutes")
             try:
                 out = A.chat(conn, settings, body.workspace_id, [m.model_dump() for m in body.messages], body.page,
-                             body.share_summary)
+                             # The summary names every kind of record, and nobody holds a label for an AI service.
+                             body.share_summary and not (body.workspace_id and labels.closed_types(conn, body.workspace_id, None)))
             except A.AssistantError as exc:
                 raise HTTPException(502, str(exc)) from exc
         if out["mode"] == "claude" and body.workspace_id:

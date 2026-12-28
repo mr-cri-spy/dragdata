@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from dragdata.datagram import db as T
+
 H = {"x-datagram-client": "web"}
 
 
@@ -101,6 +103,43 @@ def test_logout_revokes_session_and_bad_logins_are_throttled(dg):
     codes = [anon.post("/api/dg/auth/login", json={"email": "nobody@example.com", "password": "wrong-example-pw"},
                        headers=H).status_code for _ in range(10)]
     assert codes[:8] == [401] * 8 and codes[-1] == 429
+
+
+def _sign_in(dg, password, email="u@example.com"):
+    c = TestClient(dg.app)
+    return c, c.post("/api/dg/auth/login", json={"email": email, "password": password}, headers=H).status_code
+
+
+def test_someone_changes_their_own_password(dg):
+    here = dg.new_user("u@example.com")
+    old, new = "example-test-password", "another-example-password"
+    other, code = _sign_in(dg, old)
+    assert code == 200
+
+    def change(current, to, headers=H):
+        return here.post("/api/dg/auth/password", json={"current": current, "new": to}, headers=headers)
+    assert change("not-the-password", new).status_code == 403 and change(old, "short").status_code == 422
+    assert change(old, old).status_code == 422 and change(old, new, {}).status_code == 403
+    assert other.get("/api/dg/auth/me").json()["user"]["has_password"], "nothing was changed yet"
+    assert change(old, new).json() == {"ok": True, "others_signed_out": 1}
+    assert here.get("/api/dg/auth/me").status_code == 200 and other.get("/api/dg/auth/me").status_code == 401
+    assert _sign_in(dg, old)[1] == 401 and _sign_in(dg, new)[1] == 200
+    assert _sign_in(dg, old, "admin@example.com")[1] == 200, "someone else keeps theirs"
+    assert TestClient(dg.app).post("/api/dg/auth/password", json={"current": new, "new": old}, headers=H).status_code == 401
+
+
+def test_guesses_of_the_current_password_are_limited(dg):
+    c = dg.new_user("u@example.com")
+    codes = [c.post("/api/dg/auth/password", json={"current": f"wrong-guess-{i}", "new": "another-example-password"}, headers=H).status_code for i in range(9)]
+    assert codes == [403] * 8 + [429]
+
+
+def test_a_company_account_has_no_password_to_change(dg):
+    c = dg.new_user("u@example.com")
+    with dg.rt.engine.begin() as conn:
+        conn.execute(T.users.update().where(T.users.c.email == "u@example.com").values(password_hash=""))
+    assert c.get("/api/dg/auth/me").json()["user"]["has_password"] is False
+    assert c.post("/api/dg/auth/password", json={"current": "", "new": "another-example-password"}, headers=H).status_code == 409
 
 
 def test_session_cookie_flags(dg):
