@@ -221,7 +221,8 @@ class View:
 
         def keep(text: str) -> bool:
             return not any(f" {g} " in f" {' '.join(words(text))} " for g in gone)
-        return {**payload, "reasons": [r for r in payload.get("reasons", []) if keep(r)],
+        shown = {k: v for k, v in payload.items() if k not in ("signs", "bits")}
+        return {**shown, "reasons": [r for r in payload.get("reasons", []) if keep(r)],
                 "shared_properties": [s for s in payload.get("shared_properties", []) if keep(s)]}
 
 
@@ -377,8 +378,8 @@ CLEARED = {
 
 # Only owners reach these, and they show no property value that a label keeps from them. An owner whom a label keeps out needs them to run the workspace.
 FOR_OWNERS = {
-    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/ontology/types/{tid}/values", "/webhooks", "/agent-tokens", "/files/{fid}/impact")),
-    *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/assistant/key")),
+    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/webhooks", "/agent-tokens", "/files/{fid}/impact")),
+    *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/ontology/types/{tid}/matching", "/assistant/key")),
     *(("POST", _WS + p) for p in ("/members", "/webhooks", "/webhooks/{wid}/test", "/webhook-deliveries/{mid}/retry", "/agent-tokens",
                                   "/files/{fid}/load-anyway", "/ontology/types/{tid}/rename-property")),
     *(("DELETE", _WS + p) for p in ("", "/members/{uid}", "/groups/{gid}", "/labels/{lid}", "/webhooks/{wid}", "/agent-tokens/{tid}", "/files/{fid}",

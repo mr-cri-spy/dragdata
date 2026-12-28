@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 metadata = sa.MetaData()
 
 
@@ -651,6 +651,15 @@ link_limits = sa.Table(
     sa.Column("one_target", sa.Boolean, nullable=False),  # each source has at most one target
     sa.Column("one_source", sa.Boolean, nullable=False),
     _ts("created_at"))
+
+matching = sa.Table(  # how duplicates of one type are found, see ``matching``
+    "ontology_matching", metadata, _id(), _ws(),
+    sa.Column("object_type_id", sa.String(40), sa.ForeignKey("ontology_object_types.id", ondelete="CASCADE"), nullable=False, unique=True),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("learned", sa.JSON),  # from people's decisions
+    _ts("look_at", True), _ts("lease_until", True),  # when all its records are compared again, and by whom until when
+    sa.Column("looked", sa.JSON),  # what the last time found
+    sa.Column("updated_by", sa.String(320), nullable=False), _ts("updated_at"))
 
 detailed_links = sa.Table(  # a link read through the records in between, see ``detailed_links``
     "ontology_detailed_links", metadata, _id(), _ws(),

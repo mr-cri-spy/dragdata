@@ -37,8 +37,66 @@ GENERIC = frozenset("traders trading enterprises enterprise industries industry 
                     "pharma logistics retail builders restaurant cafe hotel global india associates sons brothers".split())
 
 
+# Every script of India names its letters alike in Unicode: DEVANAGARI LETTER KA, TELUGU LETTER KA. So one short table reads
+# them all, roughly as people write names in Latin letters. It is for comparing only and never shown.
+INDIC = frozenset("DEVANAGARI BENGALI GURMUKHI GUJARATI ORIYA TAMIL TELUGU KANNADA MALAYALAM".split())
+SILENT_END = frozenset("DEVANAGARI BENGALI GURMUKHI GUJARATI".split())  # a last "a" that is not written is not said either
+_VOWEL = {"A": "a", "AA": "a", "I": "i", "II": "i", "U": "u", "UU": "u", "E": "e", "EE": "e", "AI": "ai", "O": "o", "OO": "o", "AU": "au",
+          "VOCALIC R": "ri", "CANDRA E": "e", "CANDRA O": "o", "SHORT E": "e", "SHORT O": "o"}
+_CONSONANT = {"c": "ch", "ch": "ch", "tt": "t", "tth": "th", "dd": "d", "ddh": "dh", "nn": "n", "nnn": "n", "ss": "sh", "ll": "l", "lll": "l",
+              "rr": "r", "rrr": "r", "ddd": "r", "dddh": "rh", "ny": "n", "khh": "kh", "ghh": "g", "yy": "y"}
+_SIGN = {"ANUSVARA": "n", "CANDRABINDU": "n", "VISARGA": "h"}
+
+
+@functools.lru_cache(maxsize=2_000)
+def _letter(c: str) -> tuple[str, str, str] | None:
+    """The script of one Indian letter, what kind it is and how it reads."""
+    script, _, rest = unicodedata.name(c, "").partition(" ")
+    if script not in INDIC:
+        return None
+    what, _, name = rest.partition(" ")
+    if rest.startswith("VOWEL SIGN "):
+        return script, "sign", _VOWEL.get(rest[11:], "")
+    if what == "DIGIT":
+        return script, "other", str(unicodedata.digit(c, ""))
+    if what == "SIGN":
+        return script, "stop" if name == "VIRAMA" else "mark", _SIGN.get(name, "")
+    if what == "LETTER" and name in _VOWEL:
+        return script, "other", _VOWEL[name]
+    if what == "LETTER" and name.startswith("CHILLU "):
+        return script, "other", _CONSONANT.get(name[7:].lower(), name[7:].lower())
+    if what == "LETTER" and name.endswith("A") and name.isalpha():
+        return script, "consonant", _CONSONANT.get(name[:-1].lower(), name[:-1].lower())
+    return script, "mark", {"TIPPI": "n", "BINDI": "n"}.get(rest, "")
+
+
+def latin(text: str) -> str:
+    """Indian letters as Latin ones, and everything else as it is."""
+    if text.isascii():
+        return text
+    out: list[str] = []
+    said = ""  # the script of a consonant whose "a" is not written
+    for c in text:
+        found = _letter(c)
+        if found is None:
+            if said and (c.isalnum() or said not in SILENT_END):
+                out.append("a")
+            out.append(c)
+            said = ""
+            continue
+        script, kind, reads = found
+        if said and kind in ("consonant", "other") or said and kind == "mark" and reads:
+            out.append("a")
+        if kind != "mark" or reads:
+            said = script if kind == "consonant" else ""
+        out.append(reads)
+    if said and said not in SILENT_END:
+        out.append("a")
+    return "".join(out)
+
+
 def plain(value: Any) -> str:
-    text = unicodedata.normalize("NFKD", str(value).casefold())
+    text = unicodedata.normalize("NFKD", latin(unicodedata.normalize("NFC", str(value))).casefold())
     text = "".join(c for c in text if not unicodedata.combining(c))
     return re.sub(r"[\W_]+", " ", text).strip()
 
@@ -69,6 +127,25 @@ def alike(a: str, b: str) -> float:
     return _ratio(a, b)
 
 
+_SOUNDS = [(re.compile(p), r) for p, r in (("ph", "f"), ("sh", "s"), ("ch", "c"), ("([tdbkgj])h", r"\1"), ("w", "v"), ("ck|q|c(?![eiy])", "k"),
+                                           ("z", "j"), ("x", "ks"), ("(?<=.)[aeiouy]", ""), (r"(.)\1+", r"\1"))]
+
+
+@functools.lru_cache(maxsize=50_000)
+def sounds(word: str) -> str:
+    """The consonants of a word, however they are spelled: "kohinur" and "kohinoor" are both "khnr"."""
+    for p, r in _SOUNDS:
+        word = p.sub(r, word)
+    return word
+
+
+def across(a: str, b: str) -> float:
+    """``alike`` for a word that was written in an Indian script and one that was not. The vowels say little then."""
+    if (s := alike(a, b)) or sounds(a) != sounds(b):
+        return s
+    return 0.9 if len(sounds(a)) >= 3 or difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.75 else 0.0
+
+
 def comparable(value: Any) -> str | None:
     """The value in a form that can be compared, or None when equality would say nothing about identity."""
     if value is None or isinstance(value, (bool, float, dict, list)):
@@ -85,6 +162,7 @@ class Record:
     id: str
     title: str
     properties: dict[str, Any]
+    indian: bool  # the name is written in an Indian script
     words: list[str] = field(default_factory=list)
     values: dict[str, str] = field(default_factory=dict)
 
@@ -96,20 +174,77 @@ class Match:
     probability: float
     bits: float
     reasons: list[str]
+    signs: list[str]  # the same evidence for ``fit``: "name:same" or "name:part", then "same:", "similar:" and "different:" with a property
+
+
+@dataclass(frozen=True, slots=True)
+class Tuning:
+    """What the owners of a workspace know about one type, see ``matching``."""
+    sure: float = THRESHOLD
+    ignore: frozenset[str] = frozenset()    # says nothing about whether two records are the same thing
+    identify: frozenset[str] = frozenset()  # two records in which this clearly differs are two things
+    learned: dict[str, float] = field(default_factory=dict)  # what people's decisions add to a sign, from ``fit``
+
+
+USUAL = Tuning()
+ANY = "any"        # a sign that every pair has
+MOST_SURE = 4.0    # evidence beyond this counts no further once decisions are weighed in, so that they can speak against it
+HOLD = 1.0         # how strongly a sign stays at 0 until several decisions say otherwise
+
+
+def _chance(odds: float) -> float:
+    return 1 / (1 + math.exp(-max(-60.0, min(60.0, odds))))
+
+
+def weigh(bits: float, signs: Iterable[str], learned: dict[str, float]) -> float:
+    """The log odds (natural) of a pair with what was learned added."""
+    return max(-MOST_SURE, min(MOST_SURE, bits * math.log(2))) + learned.get(ANY, 0.0) + sum(learned.get(s, 0.0) for s in signs)
+
+
+def fit(decided: list[tuple[float, list[str], bool]]) -> dict[str, float]:
+    """What each sign is worth beyond what the model gives it, from pairs that people called the same thing or not.
+
+    Logistic regression with the model's own evidence as the start and a pull towards 0, one sign at a time until nothing
+    moves. A sign seen once is left out: it would only repeat that one decision."""
+    seen: dict[str, list[int]] = defaultdict(list)
+    for i, (_, signs, _same) in enumerate(decided):
+        for s in {ANY, *signs}:
+            seen[s].append(i)
+    odds = [weigh(bits, (), {}) for bits, _, _ in decided]
+    learned = {s: 0.0 for s, at in sorted(seen.items()) if len(at) > 1}
+    for _ in range(100):
+        moved = 0.0
+        for s, was in learned.items():
+            slope, bend = -HOLD * was, HOLD
+            for i in seen[s]:
+                p = _chance(odds[i])
+                slope += decided[i][2] - p
+                bend += p * (1 - p)
+            step = max(-1.0, min(1.0, slope / bend))
+            learned[s] = was + step
+            for i in seen[s]:
+                odds[i] += step
+            moved = max(moved, abs(step))
+        if moved < 0.001:
+            break
+    return {s: round(w, 3) for s, w in learned.items() if abs(w) >= 0.05}
 
 
 class Matcher:
     """Compares the records of one object type. Build it once, then ask for pairs."""
 
-    def __init__(self, records: Iterable[tuple[str, str, dict[str, Any]]], ignore: Iterable[str] = ()):
-        skip = set(ignore)
+    def __init__(self, records: Iterable[tuple[str, str, dict[str, Any]]], ignore: Iterable[str] = (), tuning: Tuning = USUAL):
+        self.tuning = tuning
+        skip = {*ignore, *tuning.ignore}
         self.records: dict[str, Record] = {}
         self.word_count: Counter[str] = Counter()
         self.name_count: Counter[str] = Counter()
         self.value_count: dict[str, Counter[str]] = defaultdict(Counter)
         blocks: dict[tuple[str, str], list[str]] = defaultdict(list)
-        for rid, title, props in records:
-            r = Record(rid, title, props, words(title))
+        listed = [(rid, title, props, latin(title) != title) for rid, title, props in records]
+        mixed = len({indian for *_, indian in listed}) > 1
+        for rid, title, props, indian in listed:
+            r = Record(rid, title, props, indian, words(title))
             r.values = {k: v for k, raw in props.items() if k not in skip and raw != title
                         and (v := comparable(raw)) is not None}
             self.records[rid] = r
@@ -117,6 +252,8 @@ class Matcher:
             self.name_count[" ".join(r.words)] += 1
             for w in {x[:4] for x in r.words}:
                 blocks["", w].append(rid)
+            for w in {sounds(x) for x in r.words} if mixed else ():
+                blocks["~", w].append(rid)
             for k, v in r.values.items():
                 self.value_count[k][v] += 1
                 blocks[k, v].append(rid)
@@ -141,11 +278,13 @@ class Matcher:
     def _word_bits(self, w: str) -> float:
         return math.log2(1 / self._rarity(self.word_count[w], 0.05 if w in GENERIC else 0.0))
 
-    def _title(self, a: Record, b: Record) -> tuple[float, str]:
+    def _title(self, a: Record, b: Record) -> tuple[float, str, bool]:
+        """The evidence of the names, in words, and whether it is the same name."""
         left, bits, hits = list(b.words), 0.0, 0
+        same = across if a.indian != b.indian else alike
         for w in a.words:
-            best = max(left, key=lambda x: alike(w, x), default=None)
-            s = alike(w, best) if best is not None else 0.0
+            best = max(left, key=lambda x: same(w, x), default=None)
+            s = same(w, best) if best is not None else 0.0
             if best is not None and s:
                 left.remove(best)
                 hits += 1
@@ -154,15 +293,17 @@ class Matcher:
                 bits -= 0.5 * self._word_bits(w)
         bits -= 0.5 * sum(self._word_bits(w) for w in left)
         if a.words == b.words:
-            return bits, "Same name"
-        return bits, f"{hits} of {max(len(a.words), len(b.words))} name words match"
+            return bits, "Same name", True
+        if a.indian != b.indian and hits == len(a.words) == len(b.words):
+            return bits, "Same name in another script", True
+        return bits, f"{hits} of {max(len(a.words), len(b.words))} name words match", False
 
     def compare(self, a: Record, b: Record, floor: float = -math.inf) -> Match | None:
         """The evidence for one pair, or None once it cannot reach ``floor`` bits."""
-        bits, first = self._title(a, b)
+        bits, first, same_name = self._title(a, b)
         bits += self.prior
-        same_name = a.words == b.words
         agree: list[str] = []
+        signs = ["name:same" if same_name else "name:part"]
         unsure: list[tuple[str, float]] = []
         for k in a.values.keys() & b.values.keys():
             x, y = a.values[k], b.values[k]
@@ -170,6 +311,7 @@ class Matcher:
             if x == y:
                 bits += weight
                 agree.append(f"Same {k}")
+                signs.append(f"same:{k}")
             else:
                 unsure.append((k, weight / 2))
         if bits + sum(w for _, w in unsure) < floor and not same_name:
@@ -180,15 +322,26 @@ class Matcher:
             if _similar(a.values[k], b.values[k]):
                 bits += half
                 agree.append(f"Similar {k}")
+                signs.append(f"similar:{k}")
             else:
+                if k in self.tuning.identify:
+                    return None
                 bits += self.differ[k]
+                signs.append(f"different:{k}")
                 clash = clash or k in self.unique
                 against.append(f"Different {k}")
-        if same_name and not clash and self.name_count[" ".join(a.words)] <= 3:
+        if same_name and not clash and max(self.name_count[" ".join(x.words)] for x in (a, b)) <= 3:
             bits = max(bits, 0.0)  # a rare name twice, and no number that says otherwise: worth asking
         bits = max(-60.0, min(60.0, bits))
         one, two = sorted((a.id, b.id))
-        return Match(one, two, 2 ** bits / (1 + 2 ** bits), bits, [first, *sorted(agree), *sorted(against)])
+        probability, reasons = 2 ** bits / (1 + 2 ** bits), [first, *sorted(agree), *sorted(against)]
+        # People only decide about pairs that were suggested, so what they say can take one away and never adds one.
+        if self.tuning.learned and probability >= self.tuning.sure:
+            probability = _chance(weigh(bits, signs, self.tuning.learned))
+            change = weigh(0.0, signs, self.tuning.learned)
+            if abs(change) >= 0.7:
+                reasons.append(f"Earlier decisions speak {'for' if change > 0 else 'against'} it")
+        return Match(one, two, probability, bits, reasons, signs)
 
     def candidates(self, ids: Iterable[str]) -> set[tuple[str, str]]:
         wanted = set(ids) & self.records.keys()
@@ -198,7 +351,8 @@ class Matcher:
                 out.update((min(x, y), max(x, y)) for y in members if y != x)
         return out
 
-    def matches(self, ids: Iterable[str] | None = None, threshold: float = THRESHOLD) -> list[Match]:
+    def matches(self, ids: Iterable[str] | None = None, threshold: float | None = None) -> list[Match]:
+        threshold = self.tuning.sure if threshold is None else threshold
         pairs = self.candidates(self.records if ids is None else ids)
         floor = math.log2(threshold / (1 - threshold))
         found = (self.compare(self.records[a], self.records[b], floor) for a, b in pairs)

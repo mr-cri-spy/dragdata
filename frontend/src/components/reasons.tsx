@@ -22,7 +22,13 @@ export function Reasons({ ws }: { ws: string }) {
   useEffect(() => {  // what is open closes on its own
     const next = Math.min(...items.flatMap((i) => i.open_until ? [parse(i.open_until).getTime()] : []));
     if (!Number.isFinite(next)) return;
-    const t = window.setTimeout(load, Math.max(1000, next - Date.now() + 500));
+    const left = next - Date.now();
+    const t = window.setTimeout(() => {
+      get<{ items: Asks[] }>(`/workspaces/${ws}/labels/mine`).then((d) => setItems(d.items)).catch(() => {
+        // The server did not answer, but it lets nobody in after that time: show it closed.
+        setItems((all) => all.map((i) => i.open_until && parse(i.open_until).getTime() <= Date.now() ? { ...i, open_until: null } : i));
+      });
+    }, left > 0 ? left + 500 : 30_000);  // still open for the server: this clock runs ahead of its
     return () => window.clearTimeout(t);
   }, [items]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!items.length) return null;

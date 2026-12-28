@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, Engine
 
 from . import EXTRACTION_VERSION
@@ -28,7 +29,7 @@ from . import knowledge, labels, link_history, lists
 from . import valid_time as V
 from .discovery import TablePlan, is_own_key, plan_table, property_name
 from .renames import current_names
-from .duplicates import Matcher
+from .duplicates import Match, Matcher, latin
 from .extract import Extraction, ExtractionError, Table, detect_format, extract
 from .profiling import normalize_key, normalize_value, pascal, profile_column, quality_findings, table_concept
 from .storage import ObjectStore
@@ -948,6 +949,7 @@ def _distinctive_title(title: str, key: str) -> bool:
     """A title worth fuzzy-matching: has real words and is not just the identifier."""
     if title.strip().casefold() == key:
         return False
+    title = latin(title)
     words = re.findall(r"[a-z]{3,}", title.casefold())
     letters = sum(ch.isalpha() for ch in title)
     return bool(words) and letters >= 0.5 * len(title.replace(" ", ""))
@@ -956,29 +958,52 @@ def _distinctive_title(title: str, key: str) -> bool:
 MAX_COMPARED = 20_000  # newest objects of a type that are compared with each other
 
 
+LESS_LIKELY = "how duplicates of this type are found has changed"  # closes a suggestion that can come back
+
+
+def comparable_rows(conn: Connection, type_id: str) -> list[Any]:
+    o = T.objects
+    return [r for r in conn.execute(sa.select(o.c.id, o.c.title, o.c.key_value, o.c.properties).where(
+        o.c.object_type_id == type_id, o.c.status == "active", o.c.is_stub.is_(False))
+        .order_by(o.c.updated_at.desc()).limit(MAX_COMPARED)) if _distinctive_title(r.title, r.key_value)]
+
+
+def ask_about(conn: Connection, ws: str, a: Any, b: Any, m: Match, again: bool = False) -> bool:
+    """Ask a person whether two records are the same thing, unless somebody answered that. ``again`` also corrects an open question."""
+    r, mark, title = T.review_tasks, f"duplicate:{a.id}:{b.id}", f"Possible duplicate: {a.title} / {b.title}"[:400]
+    payload = jsonable({
+        "object_ids": [a.id, b.id], "score": round(m.probability, 3), "shared_properties": [x.removeprefix("same:") for x in m.signs if x.startswith("same:")],
+        "reasons": m.reasons, "method": "name and property evidence", "bits": round(m.bits, 2), "signs": m.signs,
+        "titles": {a.id: a.title, b.id: b.title}, "keys": {a.id: a.key_value, b.id: b.key_value}})
+    there = conn.execute(sa.select(r.c.id, r.c.status, r.c.resolution).where(r.c.workspace_id == ws, r.c.fingerprint == mark)).first()
+    if there is None:
+        insert = postgresql.insert if conn.dialect.name == "postgresql" else sqlite.insert
+        return bool(conn.execute(insert(r).values(  # a file and a new look can find the same pair at the same time
+            id=T.new_id("rv"), workspace_id=ws, kind="duplicate", status="open", title=title, fingerprint=mark, payload=payload,
+            created_at=T.now()).on_conflict_do_nothing(index_elements=["workspace_id", "fingerprint"])).rowcount)
+    back = there.status == "superseded" and (there.resolution or {}).get("reason") == LESS_LIKELY
+    if back or again and there.status == "open":
+        conn.execute(r.update().where(r.c.id == there.id, r.c.status == there.status).values(
+            status="open", title=title, payload=payload, resolution=None, resolved_at=None))
+    return back
+
+
 def suggest_duplicates(conn: Connection, ws: str, candidate_ids: set[str]) -> int:
     """Flag likely duplicates among the given objects for human review. Never merges automatically."""
+    from .matching import tuning  # it builds on this module
     if not candidate_ids:
         return 0
-    o, t = T.objects, T.object_types
+    t = T.object_types
     flagged = 0
     for tid, key_property in conn.execute(sa.select(t.c.id, t.c.key_property).where(t.c.workspace_id == ws)).all():
         if tid == type_id_for(ws, DOCUMENT_CONCEPT):
             continue
-        rows = [r for r in conn.execute(sa.select(o.c.id, o.c.title, o.c.key_value, o.c.properties).where(
-            o.c.object_type_id == tid, o.c.status == "active", o.c.is_stub.is_(False))
-            .order_by(o.c.updated_at.desc()).limit(MAX_COMPARED)) if _distinctive_title(r.title, r.key_value)]
-        by_id = {r.id: r for r in rows}
+        by_id = {r.id: r for r in comparable_rows(conn, tid)}
         if not candidate_ids & by_id.keys():
             continue
-        matcher = Matcher(((r.id, r.title, r.properties or {}) for r in rows), ignore=[key_property] if key_property else [])
-        for m in matcher.matches(candidate_ids):
-            a, b = by_id[m.a], by_id[m.b]
-            shared = [x.removeprefix("Same ") for x in m.reasons[1:] if x.startswith("Same ")]
-            flagged += _open_task(conn, ws, "duplicate", f"duplicate:{a.id}:{b.id}", f"Possible duplicate: {a.title} / {b.title}", {
-                "object_ids": [a.id, b.id], "score": round(m.probability, 3), "shared_properties": shared,
-                "reasons": m.reasons, "method": "name and property evidence",
-                "titles": {a.id: a.title, b.id: b.title}, "keys": {a.id: a.key_value, b.id: b.key_value}})
+        matcher = Matcher(((r.id, r.title, r.properties or {}) for r in by_id.values()), ignore=[key_property] if key_property else [],
+                          tuning=tuning(conn, ws, tid))
+        flagged += sum(ask_about(conn, ws, by_id[m.a], by_id[m.b], m) for m in matcher.matches(candidate_ids))
     return flagged
 
 

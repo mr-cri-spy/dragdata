@@ -29,7 +29,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import attached, attached_text, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits, shared_properties
+from . import attached, attached_text, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, matching, row_limits, shared_properties
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -1432,6 +1432,22 @@ def build_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "ontology.visibility_set", tid, {**body.model_dump(), **({"also": also} if also else {})})
         return {"ok": True, **({"also": also} if also else {})}
 
+    @router.get("/workspaces/{ws}/ontology/types/{tid}/matching")
+    def how_matched(ws: str, tid: str, user: dict = Depends(current_user)) -> dict:
+        """How duplicates of this type are found, and what people's decisions would teach."""
+        with engine.connect() as conn, P.answering():
+            role = ws_guard(conn, ws, user, "owner")
+            return matching.shown(conn, ws, tid, View.load(conn, ws, role, user["id"]))
+
+    @router.put("/workspaces/{ws}/ontology/types/{tid}/matching")
+    def set_matching(ws: str, tid: str, body: matching.Matching, user: dict = Depends(current_user)) -> dict:
+        """Change how they are found, and compare all records again soon. Saving without a change only compares again."""
+        with engine.begin() as conn, P.answering():
+            role = ws_guard(conn, ws, user, "owner")
+            matching.save(conn, ws, tid, body, View.load(conn, ws, role, user["id"]), user)
+            audit(conn, ws, user, "ontology.matching_set", tid, {"ask": body.ask, "learn": body.learn})
+        return {"ok": True}
+
     @router.put("/workspaces/{ws}/ontology/links/{lid}/limit")
     def limit_link(ws: str, lid: str, body: P.LinkLimitBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Say that a record may have only one link of this type, at either end or both."""
@@ -1944,6 +1960,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 if survivor not in (a, b):
                     raise HTTPException(422, "Survivor must be one of the two objects")
                 other = b if survivor == a else a
+                matching.decided(conn, ws, a)
                 try:
                     result["merge"] = G.merge_objects(conn, ws, survivor, other, user["id"], rid)
                 except (LookupError, ValueError) as exc:
@@ -1969,6 +1986,8 @@ def build_router(rt: Runtime) -> APIRouter:
                     created_at=T.now()))
                 recompute_objects(conn, ws, {oid}, None, f"conflict resolved by {user['email']}")
                 result["chosen"] = chosen["value"]
+            elif r["kind"] == "duplicate":
+                matching.decided(conn, ws, r["payload"]["object_ids"][0])
             elif r["kind"] in ("agent_proposal", "action_run", P.KIND):
                 # Claim the task first, so two people approving at once cannot apply it twice.
                 if not conn.execute(T.review_tasks.update().where(
