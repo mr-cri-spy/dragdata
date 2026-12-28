@@ -210,13 +210,13 @@ def test_from_the_check_to_the_graph(dg, online):
     w = Work(dg)
     lines = [{**o, "lines": [{"line_id": f"{o['id']}-{i}", "sku": "S1"} for i in range(3)]} for o in ORDERS]
     now = {"rows": lines}
-    s = online(lambda q, h: {"data": now["rows"][(int(q.get("page", 1)) - 1) * 2:][:2]} if h.get("authorization") == "Bearer secret-key" else (401, {}, b""))
+    s = online(lambda q, h: {"data": now["rows"][(int(q.get("page", 1)) - 1) * 2:][:2]} if h.get("authorization") == "Bearer example-key" else (401, {}, b""))
     config = {"kind": "api", "url": URL, "pages": "page", "param": "page"}
     assert "Check the key" in w.call("POST", "sources/look", {"config": config, "secret": "wrong"}, 422)["detail"]
-    seen = w.call("POST", "sources/look", {"config": config, "secret": "secret-key"})
+    seen = w.call("POST", "sources/look", {"config": config, "secret": "example-key"})
     assert seen["columns"] == ["id", "amount", "customer.id", "customer.city"] and seen["pages"] == {"rows_at": "data", "first": 2, "second": 2}
     assert len(s.asked) == 3  # it does not read everything to show five rows
-    sid = w.call("POST", "sources", {"name": "Orders", "config": config, "secret": "secret-key"})["id"]
+    sid = w.call("POST", "sources", {"name": "Orders", "config": config, "secret": "example-key"})["id"]
 
     def pull():
         w.call("POST", f"sources/{sid}/pull", {})
@@ -230,7 +230,7 @@ def test_from_the_check_to_the_graph(dg, online):
     assert pull()["status"] == "unchanged"
     now["rows"] = lines[:1]
     assert pull()["status"] == "held"
-    assert "secret-key" not in json.dumps(w.call("GET", "sources")) and w.source(sid)["config"]["url"] == URL
+    assert "example-key" not in json.dumps(w.call("GET", "sources")) and w.source(sid)["config"]["url"] == URL
     now["rows"] = lines
     assert w.call("POST", f"sources/{sid}/reading/preview", {"steps": []})["before"] == 5  # the orders, although there are more lines
 
