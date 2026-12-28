@@ -163,7 +163,8 @@ def _weight(row: dict[str, str]) -> int:
 
 def _as_file(size: int, rows: int, columns: list[str]) -> int:
     """The bytes that the table takes as a file, a few more at most: a row also has a comma for each column that it left out."""
-    return size + (rows + 1) * len(columns) + sum(_cost(n) + 2 for n in columns)
+    quotes = 2 * rows if len(columns) == 1 else 0  # ``as_written`` can put every value of a single column in quotes
+    return size + quotes + (rows + 1) * len(columns) + sum(_cost(n) + 2 for n in columns)
 
 
 def take(conn: Connection, settings: Settings, source, sent: Sent) -> dict:

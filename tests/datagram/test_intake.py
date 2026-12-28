@@ -394,3 +394,15 @@ def test_deleting_the_source_deletes_what_was_sent_but_not_what_was_loaded(w):
     w.call("DELETE", f"sources/{w.sid}")
     assert w.table() == [] and "i1" in w.keys()
     w.send(rows=ROWS, expect=401)
+
+
+def test_the_size_of_one_column_counts_the_quotes_around_every_value():
+    for names in (["code"], ["order|line"], ["a", "b"]):
+        rows = [{n: v for n in names} for v in ("x", "a;b", 'say "x"', "long, one")] * 20
+        size = sum(I._weight(r) for r in rows)
+        assert len(S.as_csv(names, [list(r.values()) for r in rows])) <= I._as_file(size, len(rows), names)
+
+
+def test_one_name_in_quotes_that_needs_none_is_the_name_of_a_column():
+    got = extract_csv(b'"code"\na;b\nc;d\n', "t.csv", 100).tables[0]  # as earlier versions wrote it
+    assert got.columns == ["code"] and [r["code"] for r in got.rows] == ["a;b", "c;d"]

@@ -19,6 +19,7 @@ said why, and the people who change the label read what was said.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
 import sqlalchemy as sa
@@ -68,6 +69,10 @@ def _filled(conn: Connection, ws: str) -> dict[str, set[tuple[str, str]]]:
     for fid, tid, prop in conn.execute(sa.select(d.file_id, m.object_type_id, m.property_name).select_from(
             T.mappings.join(T.datasets, d.id == m.dataset_id)).where(m.workspace_id == ws, d.file_id.is_not(None),
                                                                      m.object_type_id.is_not(None), m.property_name.is_not(None))):
+        fed[fid].add((tid, prop))
+    was = T.former_mappings.c
+    for fid, tid, prop in conn.execute(sa.select(was.file_id, was.object_type_id, was.property).select_from(
+            T.former_mappings.join(T.files, T.files.c.id == was.file_id)).where(T.files.c.workspace_id == ws)):
         fed[fid].add((tid, prop))
     in_cashflow = {n.casefold() for n in conn.execute(sa.select(r.source_file).where(r.workspace_id == ws).distinct()).scalars()}
     types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.key_property, OT.title_property, OT.properties).where(OT.workspace_id == ws))}
@@ -158,6 +163,9 @@ def to_open(conn: Connection, ws: str, user_id: str, role: str) -> list[dict]:
 
 def say_why(conn: Connection, ws: str, user_id: str, role: str, lid: str, reason: str) -> tuple[str, datetime]:
     """Open a label for its hours. Returns its name and until when."""
+    m = T.memberships.c  # held, so that taking them out of the workspace waits for this and then ends it
+    if not conn.execute(sa.select(m.user_id).where(m.workspace_id == ws, m.user_id == user_id).with_for_update(read=True)).first():
+        raise LookupError("That label does not ask you for a reason")
     label = next((x for x in to_open(conn, ws, user_id, role) if x["id"] == lid), None)
     if label is None:
         raise LookupError("That label does not ask you for a reason")
@@ -351,14 +359,29 @@ def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
             conn.execute(T.label_properties.insert().values(label_id=lid, object_type_id=type_id, property=new))
 
 
-def moved(conn: Connection, ws: str, file_id: str | None, type_id: str, prop: str) -> None:
-    """Before a column of a file starts to fill another property. History keeps what it told under this one, so the labels on
-    the file stay on it."""
-    filled = _filled(conn, ws)
-    for lid, ids in files(conn, ws).items():
-        if file_id in ids and (type_id, prop) in filled[lid] and not conn.execute(sa.select(ON.label_id).where(
-                ON.label_id == lid, ON.object_type_id == type_id, ON.property == prop)).first():
-            conn.execute(T.label_properties.insert().values(label_id=lid, object_type_id=type_id, property=prop))
+def moved(conn: Connection, ws: str, file_id: str | None, pairs: Iterable[tuple[str, str]]) -> None:
+    """Before columns of a file stop filling these (type, property) pairs. History keeps what the file told there, so a label
+    on the file covers them for good, also one that is made later."""
+    was = T.former_mappings.c
+    if file_id is None or not (pairs := set(pairs)):
+        return
+    known = {(tid, prop) for tid, prop in conn.execute(sa.select(was.object_type_id, was.property).where(was.file_id == file_id))}
+    if new := sorted(pairs - known):
+        conn.execute(T.former_mappings.insert(), [{"file_id": file_id, "object_type_id": tid, "property": prop} for tid, prop in new])
+
+
+def audited(conn: Connection, ws: str, user_id: str, role: str) -> Callable[[str, str | None, dict | None], dict]:
+    """What someone may read of a line in the audit log. Who holds a label is only for the owners who look after it, now and when
+    the line was written."""
+    kept = keepers(conn, ws)
+
+    def told(action: str, ref: str | None, detail: dict | None) -> dict:
+        detail = detail or {}
+        if action != "workspace.label_saved" or "people" not in detail:
+            return detail
+        may = role == "owner" and all(user_id in who for who in (kept.get(ref or ""), detail.get("keepers")) if who)
+        return detail if may else {k: v for k, v in detail.items() if k != "people"}
+    return told
 
 
 def on_properties(conn: Connection, ws: str) -> dict[tuple[str, str], list[str]]:
@@ -403,6 +426,7 @@ def listed(conn: Connection, ws: str, by: str = "") -> dict:
                     covers.append({"object_type_id": t.id, "type": t.name, "property": p["name"], "chosen": at in chosen[r.id]})
                 elif content.of(p) & set(r.kinds) or at in named.get(r.id, ()):
                     names.append({"type": t.name, "property": p["name"]})
-        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "files": whole[r.id], "reason_hours": asks.get(r.id, 0), "reasons": said[r.id], "covers": covers, "not_covered": names, "people": people[r.id],
-                      "keepers": sorted(kept.get(r.id, ())), "may_change": by in kept.get(r.id, {by})})
+        items.append({"id": r.id, "name": r.name, "kinds": r.kinds, "files": whole[r.id], "reason_hours": asks.get(r.id, 0), "reasons": said[r.id], "covers": covers, "not_covered": names,
+                      # Who holds it is for those who look after it. Who they are is not, since they are the ones to ask.
+                      "people": people[r.id] if (may := by in kept.get(r.id, {by})) else [], "keepers": sorted(kept.get(r.id, ())), "may_change": may})
     return {"items": items, "kinds": [{"kind": k, "title": v} for k, v in content.KINDS.items()]}

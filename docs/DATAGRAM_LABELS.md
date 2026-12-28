@@ -47,7 +47,8 @@ A label can cover a file by its name. Whoever does not hold the label then sees 
 - CashFlow as a whole, when the file feeds it, because its checks weigh all records together.
 
 The name counts, without regard to capitals. So the next version of the file is covered before it is read, and a file can get its label before it is
-there. What a version filled stays covered when a later one leaves it out, when the file is deleted, and when a column is read as another property.
+there. What a version filled stays covered when a later one leaves it out, when the file is deleted, and when a column is read as another property,
+also if that happened before the file got its label. (DataGram notes such changes from version 33 on.)
 
 What stays visible: the name of the file, how many rows it has and what its columns are called, the names and keys of the records it describes and how
 they are linked, and the title, author and number of pages of a document. The same content under another name is another file.
@@ -58,6 +59,8 @@ Someone can look after a label: a data protection officer for "Payroll", for exa
 From then on:
 
 - **An owner sees what the label covers only by holding it.** This also counts for the people who look after it.
+- **Only the people who look after the label see who holds it**, also in the audit log. Every owner sees who looks after it, to know whom to ask.
+- Who may see only some records is shown to an owner without the values that a label hides from them.
 - **Only the people who look after the label change it**: who holds it, what it covers, who else looks after it, and whether it is there
   at all. A rule for a group of the company directory cannot start to give it without them.
 - They must be owners of the workspace, and one of them always stays. The last one can neither be removed nor get another role until

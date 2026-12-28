@@ -319,7 +319,8 @@ def _without(conn: Connection, ws: str, file_id: str, view: View) -> dict:
         if status != "active":
             continue
         now, left = after[oid]
-        what = "removed" if now != "active" else "changed" if left != props else "unchanged"
+        # Judged by what the reader sees, or the count would tell that a hidden value is among those of this file.
+        what = "removed" if now != "active" else "changed" if view.props(tid, left) != view.props(tid, props) else "unchanged"
         counts[tid][what] += 1
     new = {n: _value(conn, ws, n, view) for n in old}
     return {"measured": True, "note": None, "links_removed": max(0, had - links()),

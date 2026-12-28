@@ -112,3 +112,11 @@ def test_without_a_person_nobody_can_say_why(asks):
     s.open()
     with s.dg.rt.engine.connect() as conn:
         assert View.load(conn, s.ws, "owner", None).files and not View.load(conn, s.ws, "owner", s.me).files
+
+
+def test_a_reason_of_someone_who_was_just_taken_out_opens_nothing(asks):
+    s = asks  # noqa: F811
+    uid = s.person("viewer@example.com")
+    s.call("DELETE", f"members/{uid}")
+    with s.dg.rt.engine.begin() as conn, pytest.raises(LookupError):
+        labels.say_why(conn, s.ws, uid, "viewer", s.lid, WHY)

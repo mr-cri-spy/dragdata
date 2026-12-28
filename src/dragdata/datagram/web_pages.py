@@ -113,7 +113,8 @@ def _following(c: S.WebApi, url: str, doc: Any, link: str, rows: list[dict], rea
     if c.pages == "offset":
         return _with(url, c.param, str(_start(c.url, c.param, 0) + read))
     said = _link(link) if c.pages == "link" else at(rows[-1] if c.pages == "last" else doc, c.next)
-    if said in (None, "", False):
+    # A last row can have the id 0. As a mark, 0 is how several systems say that nothing follows.
+    if said is None or said is False or said == "" or (said == 0 and c.pages != "last"):
         if c.pages == "last":
             raise S.SourceError(f"The last row of a page has no {c.next}, so the next page cannot be asked for")
         return None
@@ -140,12 +141,14 @@ def _headers(c: S.WebApi, secret: str) -> dict[str, str]:
     return head
 
 
-def _ask(conn: http.client.HTTPConnection, target: str, head: dict[str, str], room: int) -> tuple[int, Any, bytes]:
+def _ask(conn: http.client.HTTPConnection, target: str, head: dict[str, str], room: int,
+         holds: Callable[[socket.socket | None], None] = lambda sock: None) -> tuple[int, Any, bytes]:
     """One answer. A connection that the other side closed between two pages is opened again, once."""
     for again in (True, False):
         used = conn.sock is not None
         try:
             conn.request("GET", target, headers=head)
+            holds(conn.sock)
             r = conn.getresponse()
             break
         except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
@@ -163,9 +166,14 @@ def pages(c: S.WebApi, secret: str, settings: Settings, opener: Opener | None = 
     conn = opener(host) if opener else _PinnedConnection(host, resolve(host))
     head, end = _headers(c, secret), time.monotonic() + S.MAX_SECONDS
 
+    wire: list[socket.socket | None] = [None]  # kept here, as ``conn`` lets go of it when the other side closes after its answer
+
     def cut() -> None:
-        if (sock := conn.sock) is not None:
+        if (sock := conn.sock or wire[0]) is not None:
             sock.shutdown(socket.SHUT_RDWR)
+
+    def holds(sock: socket.socket | None) -> None:
+        wire[0] = sock
     url: str | None = c.url
     path, room, read, waits, asked, before = c.rows, settings.max_file_bytes, 0, 0, set(), None
     page = 1
@@ -181,7 +189,7 @@ def pages(c: S.WebApi, secret: str, settings: Settings, opener: Opener | None = 
                 raise S.SourceError(f"The other system took longer than {S.MAX_SECONDS // 60} minutes")
             try:
                 with S._deadline(cut, max(0.1, end - time.monotonic())):
-                    status, answered, body = _ask(conn, target, head, room)
+                    status, answered, body = _ask(conn, target, head, room, holds)
             except (OSError, http.client.HTTPException) as exc:
                 raise S.SourceError("The server's certificate is not valid" if isinstance(exc, ssl.SSLCertVerificationError)
                                     else f"Could not connect ({type(exc).__name__})") from exc

@@ -44,7 +44,7 @@ from .pipeline import ACTIVE_STATES, TERMINAL, came_too_late, earlier_file, emit
 from .row_limits import Rows
 from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
-from .visibility import HIDDEN, View, guard, no_title
+from .visibility import EVERYTHING, HIDDEN, View, guard, no_title
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
 
@@ -510,10 +510,11 @@ def build_router(rt: Runtime) -> APIRouter:
             given = M.granted(conn, ws) if limits else {}
             groups = GP.of_members(conn, ws) if limits else {}
             ruled = DIR.members(conn, ws)
+            view = View.load(conn, ws, role, user["id"]) if limits else EVERYTHING
             rows = conn.execute(sa.select(T.users.c.id, T.users.c.email, T.users.c.name, T.memberships.c.role)
                                 .select_from(T.memberships.join(T.users, T.users.c.id == T.memberships.c.user_id))
                                 .where(T.memberships.c.workspace_id == ws)).mappings().all()
-        return {"items": [{**r, "sees": None if r["role"] == "owner" else limits.get(r["id"]),
+        return {"items": [{**r, "sees": None if r["role"] == "owner" else view.criteria(limits.get(r["id"])),
                            "measures": given.get(r["id"], []), "group": groups.get(r["id"]),
                            "from_directory": r["id"] in ruled} for r in rows]}
 
@@ -533,7 +534,7 @@ def build_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "workspace.directory_rules_saved", ws, {"rules": wanted})
             try:
                 DIR.save_rules(conn, settings.oidc_issuer, ws, wanted, lambda w, action, detail: audit(conn, w, user, action, detail["user"], detail),
-                               labels.of_others(conn, ws, user["id"]))
+                               user["id"])
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             return {"ok": True, "people": len(DIR.members(conn, ws))}
@@ -568,7 +569,8 @@ def build_router(rt: Runtime) -> APIRouter:
     def member_groups(ws: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
             ws_guard(conn, ws, user, "owner")
-            return {"items": GP.listed(conn, ws)}
+            view = View.load(conn, ws, "owner", user["id"])
+            return {"items": [{**g, "sees": view.criteria(g["sees"])} for g in GP.listed(conn, ws)]}
 
     @router.put("/workspaces/{ws}/groups")
     def save_group(ws: str, body: GroupBody, user: dict = Depends(current_user)) -> dict:
@@ -1993,11 +1995,13 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/audit")
     def audit_log(ws: str, user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
+            role = ws_guard(conn, ws, user)
+            view = View.load(conn, ws, role, user["id"])
             rows = conn.execute(sa.select(T.audit_events, T.users.c.email).select_from(
                 T.audit_events.outerjoin(T.users, T.users.c.id == T.audit_events.c.actor_id))
                 .where(T.audit_events.c.workspace_id == ws).order_by(T.audit_events.c.id.desc()).limit(300)).mappings().all()
-        return {"items": [{**r, "detail": {}} if view else dict(r) for r in rows]}
+            told = labels.audited(conn, ws, user["id"], role)
+        return {"items": [{**r, "detail": {} if view else told(r["action"], r["target"], r["detail"])} for r in rows]}
 
     @router.get("/domain-packs")
     def domain_packs(user: dict = Depends(current_user)) -> dict:

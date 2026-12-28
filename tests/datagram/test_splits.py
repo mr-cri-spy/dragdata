@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -153,3 +154,9 @@ def test_a_dashboard_shows_the_table(b):
     did = b.call("POST", "dashboards", {"name": "Money", "tiles": [{"kind": "chart", "measure": "billed"}]})["id"]
     tile = b.get(f"dashboards/{did}?only=[]")["tiles"][0]
     assert tile["about"]["group_every"] == "month" and tile["result"]["cells"][0] == [100, 50]
+
+
+def test_long_numbers_keep_every_digit():
+    long = 10**34 + 1
+    assert splits.bands([0, long]) == ["under 0", f"0 to under {long:,}", f"{long:,} or more"]
+    assert M._percentile([Decimal(long), Decimal(long + 1)], 50) == Decimal(f"{long}.5")

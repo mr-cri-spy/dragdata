@@ -2,11 +2,12 @@
 import { useEffect, useState } from "react";
 import { KeyRound } from "lucide-react";
 import { get, post } from "../api";
+import { parse } from "../format";
 import { useOnEvents } from "../state";
 import { Field, Modal, useAction } from "./ui";
 
 interface Asks { id: string; name: string; hours: number; open_until: string | null }
-const clock = (t: string) => new Date(t).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const clock = (t: string) => parse(t).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
 
 export function Reasons({ ws }: { ws: string }) {
   const [items, setItems] = useState<Asks[]>([]);
@@ -18,6 +19,12 @@ export function Reasons({ ws }: { ws: string }) {
     window.addEventListener("datagram:labels", load);
     return () => window.removeEventListener("datagram:labels", load);
   }, [ws]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {  // what is open closes on its own
+    const next = Math.min(...items.flatMap((i) => i.open_until ? [parse(i.open_until).getTime()] : []));
+    if (!Number.isFinite(next)) return;
+    const t = window.setTimeout(load, Math.max(1000, next - Date.now() + 500));
+    return () => window.clearTimeout(t);
+  }, [items]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!items.length) return null;
   const closed = items.filter((i) => !i.open_until).length;
   return (

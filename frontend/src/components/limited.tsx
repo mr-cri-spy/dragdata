@@ -11,7 +11,8 @@ import { Reasons } from "./reasons";
 import { PageHead, useTheme } from "./Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 
-export interface Sees { object_type_id: string; property: string | null; values: string[] }
+/** ``hidden`` when a label keeps the owner who looks from the values. */
+export interface Sees { object_type_id: string; property: string | null; values: string[]; hidden?: boolean }
 
 // ====================================================================== what a limited member gets
 /** A limited member has their records and nothing else, so they get their own small frame. */
@@ -131,7 +132,7 @@ function Records({ ws }: { ws: string }) {
 interface TypeRow { id: string; name: string; object_count: number; properties: { name: string }[] }
 
 type Close = { ws: string; onDone: () => void; onClose: () => void };
-const unfinished = (sees: Sees[] | null) => sees?.some((s) => s.property !== null && s.values.length === 0) ?? false;
+const unfinished = (sees: Sees[] | null) => sees?.some((s) => s.hidden) ? "A label hides from you what this was chosen by" : sees?.some((s) => s.property !== null && s.values.length === 0) ? "Choose at least one value" : false;
 const Foot = ({ why, busy, onClose, onSave }: { why: string | false; busy: boolean; onClose: () => void; onSave: () => void }) => (
   <>
     {why && <span className="small muted grow">{why}</span>}
@@ -146,7 +147,7 @@ export function MemberSees({ ws, member, onDone, onClose }: Close & { member: { 
   const { run, busy } = useAction();
   const save = () => run(() => put(`/workspaces/${ws}/members/${member.id}/limit`, { sees, measures: given }), "Saved").then((r) => { if (r) { onDone(); onClose(); } });
   return (
-    <Modal wide title={`What ${member.email} sees`} onClose={onClose} footer={<Foot why={unfinished(sees) && "Choose at least one value"} busy={busy} onClose={onClose} onSave={save} />}>
+    <Modal wide title={`What ${member.email} sees`} onClose={onClose} footer={<Foot why={unfinished(sees)} busy={busy} onClose={onClose} onSave={save} />}>
       <div className="stack">
         {member.group && <div className="note-box">They are in the group {member.group.name}. Saving here takes them out of it.</div>}
         <label className="check"><input type="radio" name="sees" checked={sees === null} onChange={() => setSees(null)} /> Everything their role allows</label>
@@ -169,7 +170,7 @@ export function GroupSees({ ws, group, people, onDone, onClose }: Close & { grou
   const done = (r: unknown) => { if (r) { onDone(); onClose(); } };
   const save = () => run(() => put(`/workspaces/${ws}/groups`, { id: group.id, name, sees, measures: given, members }), "Group saved").then(done);
   return (
-    <Modal wide title={group.id ? group.name : "New group"} onClose={onClose} footer={<Foot why={!name.trim() ? "Give the group a name" : unfinished(sees) && "Choose at least one value"} busy={busy} onClose={onClose} onSave={save} />}>
+    <Modal wide title={group.id ? group.name : "New group"} onClose={onClose} footer={<Foot why={!name.trim() ? "Give the group a name" : unfinished(sees)} busy={busy} onClose={onClose} onSave={save} />}>
       <div className="stack">
         <Field label="Name"><input className="input" value={name} maxLength={120} placeholder="Pune sales" onChange={(e) => setName(e.target.value)} /></Field>
         <div className="stack tight">
@@ -211,13 +212,14 @@ function Choose({ ws, sees, setSees, given, setGiven }: { ws: string; sees: Sees
                   <div className="row between wrap">
                     <label className="check"><input type="checkbox" checked={!!mine} onChange={(e) => set(t.id, e.target.checked ? {} : null)} /> <TypeChip name={t.name} /> <span className="xs faint">{num(t.object_count)}</span></label>
                     {mine && (
-                      <select className="input" value={mine.property ?? ""} aria-label={`Which ${t.name} objects`} onChange={(e) => set(t.id, { property: e.target.value || null, values: [] })}>
+                      <select className="input" value={mine.property ?? ""} aria-label={`Which ${t.name} objects`} onChange={(e) => set(t.id, { property: e.target.value || null, values: [], hidden: undefined })}>
                         <option value="">All of them</option>
                         {t.properties.map((p) => <option key={p.name} value={p.name}>By {p.name}</option>)}
                       </select>
                     )}
                   </div>
-                  {mine?.property && <Values ws={ws} type={t.id} property={mine.property} chosen={mine.values} onChange={(values) => set(t.id, { values })} />}
+                  {mine?.hidden && <p className="small muted">A label hides the chosen values from you. Someone who sees them can change this.</p>}
+                  {mine?.property && !mine.hidden && <Values ws={ws} type={t.id} property={mine.property} chosen={mine.values} onChange={(values) => set(t.id, { values })} />}
                 </div>
               );
             })}

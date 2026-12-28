@@ -46,6 +46,7 @@ say, without code:
 - A page is asked for again when the other system says it is busy (429 or 503), after the time it names, up to five times and a minute each.
 - The key goes only to the host you typed. A redirect, or a next page on another host, stops the pull.
 - If a row moves to the next page while the pages are read, both pages hold it. It counts once if it has a column whose name ends with id, number or code.
+  If the row itself changed in between, both are kept, and the load decides between them as between any two rows with one key.
   A row that moves to a page that was already read is missed until the next pull.
 - Details inside a row become columns, such as `customer.city`. A list inside a row, such as the lines of an order, becomes a table of its own that
   carries the IDs of its row. With cleaning steps, only the rows themselves are loaded.

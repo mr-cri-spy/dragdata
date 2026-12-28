@@ -90,10 +90,10 @@ def decode_text(data: bytes) -> tuple[str, str]:
     raise ExtractionError("ENCODING", "Could not decode the text")
 
 
-# A first line with every name in quotes and a comma between them leaves nothing to guess. One name alone can also be a title, so
-# then the line below it has to be one value in quotes too.
+# A first line with every name in quotes and a comma between them leaves nothing to guess. One name alone can also be a title.
+# It is a name if the line below is one value in quotes too, or if nothing in it needs quotes: who still wrote them, wrote them for a name.
 _NAME = r'"(?:[^"]|"")*+"'
-_ALL_QUOTED = re.compile(rf'{_NAME}(?:(?:,{_NAME})++\r?(?:\n|\Z)|\r?(?:\n?\Z|\n{_NAME}\r?(?:\n|\Z)))')
+_ALL_QUOTED = re.compile(rf'{_NAME}(?:(?:,{_NAME})++\r?(?:\n|\Z)|\r?(?:\n?\Z|\n{_NAME}\r?(?:\n|\Z)))|"[^",;\t|\r\n]*"\r?\n(?!")')
 
 
 def extract_csv(data: bytes, filename: str, max_rows: int) -> Extraction:

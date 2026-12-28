@@ -101,6 +101,11 @@ class View:
     def conflicts(self, type_id: str, found: list | None) -> list:
         return [c for c in found or [] if not self.hides(type_id, c["property"])]
 
+    def criteria(self, sees: list[dict] | None) -> list[dict] | None:
+        """What a member or a group was limited to. A value to choose by that is hidden is left out, and that there is one is said."""
+        return None if sees is None else [
+            {**s, "values": [], "hidden": True} if s["property"] and self.hides(s["object_type_id"], s["property"]) else s for s in sees]
+
     # ------------------------------------------------------------------ source tables
     def row(self, dataset_id: str | None, data: dict | None) -> dict:
         if dataset_id in self.tables:

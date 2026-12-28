@@ -158,3 +158,40 @@ def test_other_workspaces_are_not_touched(s):
     assert s.c.get(f"/api/dg/workspaces/{ws2}/labels", headers=H).json()["items"] == []
     with s.dg.rt.engine.connect() as conn:
         assert L.keepers(conn, ws2) == {} and L.unseen(conn, s.ws, s.them, "owner") and not L.unseen(conn, s.ws, s.me, "owner")
+
+
+def test_who_holds_the_label_is_for_those_who_look_after_it(s):
+    lid = s.label(people=(s.me, s.them))["id"]
+    theirs = s.get("labels", s.other)["items"][0]
+    assert theirs["people"] == [] and theirs["keepers"] == [s.me]  # whom to ask is no secret
+    assert set(s.get("labels")["items"][0]["people"]) == {s.me, s.them}
+
+    def said(client=None):
+        return [e["detail"] for e in s.get("audit", client)["items"] if e["action"] == "workspace.label_saved"]
+    assert "people" in said()[0] and "people" not in said(s.other)[0] and said(s.other)[0]["name"] == "Payroll"
+    s.label(lid=lid, keepers=(), people=())
+    assert ["people" in d for d in said(s.other)] == [True, False]  # the older line was written when others looked after it
+
+
+def test_what_someone_was_limited_to_does_not_tell_a_hidden_value(s):
+    s.member("viewer@example.com", "viewer")
+    uid = s.person("viewer@example.com")
+    sees = [{"object_type_id": s.type_id, "property": "phone", "values": ["5550199999"]}]
+    s.call("PUT", f"members/{uid}/limit", {"sees": sees})
+    s.call("PUT", "groups", {"name": "Some", "sees": sees})
+    s.label()
+    hidden = [{**sees[0], "values": [], "hidden": True}]
+    assert next(m["sees"] for m in s.get("members", s.other)["items"] if m["id"] == uid) == hidden
+    assert s.get("groups", s.other)["items"][0]["sees"] == hidden
+    assert next(m["sees"] for m in s.get("members")["items"] if m["id"] == uid) == sees == s.get("groups")["items"][0]["sees"]
+
+
+def test_deleting_a_file_does_not_tell_that_a_hidden_value_would_change(s):
+    s.dg.upload(s.ws, [("scores.csv", b"customer_id,name,score\nC1,Asha Traders,7\n")])
+    fid = next(f["id"] for f in s.get("files")["items"] if f["filename"] == "scores.csv")
+
+    def counts(client):
+        return [(o["changed"], o["unchanged"]) for o in s.get(f"files/{fid}/impact", client)["objects"]]
+    assert counts(s.other) == [(1, 0)]
+    s.label(props=("score",))
+    assert counts(s.c) == [(1, 0)] and counts(s.other) == [(0, 1)]

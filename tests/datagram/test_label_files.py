@@ -68,7 +68,7 @@ def test_the_file_can_come_after_the_label(s):
     assert item["files"] == ["PAY.csv"] and {c["property"] for c in item["covers"]} >= {"city", "gradePoints", "remarks"}
     assert not any(c["chosen"] for c in item["covers"]) and {c["property"] for c in item["not_covered"]} == {"employeeId", "employeeName"}
     s.label((), lid=lid, kinds=["pay"])
-    assert "hidden" not in str(s.named("Asha Rao", s.viewer)["object"]["hidden_properties"]) and _tells(s, s.viewer)
+    assert s.named("Asha Rao", s.viewer)["object"]["hidden_properties"] == [] and _tells(s, s.viewer)
 
 
 def test_what_another_file_says_of_the_same_records_stays_open(s):
@@ -126,3 +126,15 @@ def test_files_stay_when_a_request_does_not_name_them(s):
     s.label([""], lid=lid, status=422)
     s.label([], lid=lid)
     assert s.get("labels")["items"][0]["files"] == []
+
+
+def test_what_a_column_filled_before_the_file_got_its_label_is_covered_too(s):
+    s.load(("pay.csv", PAY), ("desks.csv", OTHER.replace(b"desk", b"notes")))
+    mapping = next(m for m in s.get("ontology")["mappings"] if m["source_column"] == "notes" and m["dataset"].startswith("pay"))
+    s.call("PATCH", f"ontology/mappings/{mapping['id']}", {"property_name": "remark"})
+    s.label(("pay.csv",))
+    assert {"notes", "remark"} <= set(s.named("Asha Rao", s.viewer)["object"]["hidden_properties"])
+    assert _tells(s, s.viewer) == []
+    s.call("POST", f"files/{s.fid('pay.csv')}/reprocess")
+    s.dg.drain()
+    assert {"notes", "remark"} <= set(s.named("Asha Rao", s.viewer)["object"]["hidden_properties"])

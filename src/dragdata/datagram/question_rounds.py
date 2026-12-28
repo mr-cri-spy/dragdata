@@ -122,11 +122,12 @@ def ask_one_round(engine: Engine, settings: Settings) -> str | None:
             break
         of, last = _of(r), before.get(r.id, {})
         told = last.get("of") == of and last["told"]
+        at = T.now().isoformat()  # before the data is read, so that of two verdicts the later one saw the newer data
         passed = _ask(engine, ws, settings, r)
         left.remove(r.id)
         if passed is False and not told:
             new.add(r.id)
-        found[r.id] = {"of": of, "passed": passed, "at": T.now().isoformat(), "told": told if passed is None else not passed}
+        found[r.id] = {"of": of, "passed": passed, "at": at, "told": told if passed is None else not passed}
     with engine.begin() as conn:
         # Nothing is said when the schedule was changed meanwhile, or the workspace was deleted.
         if not conn.execute(R.update().where(R.c.id == mine.id, R.c.lease_until == lease).values(

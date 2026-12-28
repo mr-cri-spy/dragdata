@@ -25,7 +25,7 @@ import secrets
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import Any
 
 import sqlalchemy as sa
@@ -230,11 +230,14 @@ def rules(conn: Connection, ws: str) -> list[dict]:
 
 
 def save_rules(conn: Connection, issuer: str, ws: str, wanted: list[dict], changed: Callable[[str, str, dict], None],
-               not_mine: Iterable[str] = ()) -> None:
+               by: str = "") -> None:
     """``issuer`` is the directory connected now, or empty. What another one said about someone lets them have nothing new.
-    ``not_mine`` are labels that others look after, so a rule may keep giving or stop giving one, but not start to."""
+    A rule may keep giving or stop giving a label that others than ``by`` look after, but not start to."""
     _one_at_a_time(conn)
     g, lb = T.member_groups.c, T.labels.c
+    # Held until the rules are there, so that nobody starts to look after one of them between the question and the answer.
+    conn.execute(sa.select(lb.id).where(lb.workspace_id == ws, lb.id.in_({x for r in wanted for x in r["labels"]})).order_by(lb.id).with_for_update()).all()
+    not_mine = labels.of_others(conn, ws, by) if by else set()
     groups = set(conn.execute(sa.select(g.id).where(g.workspace_id == ws)).scalars())
     known = set(conn.execute(sa.select(lb.id).where(lb.workspace_id == ws)).scalars())
     names = [r["directory_group"].casefold() for r in wanted]

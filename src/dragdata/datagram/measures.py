@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from itertools import pairwise
 from typing import Annotated, Any, Literal
 
@@ -31,7 +31,7 @@ from . import linked as L
 from . import lists
 from . import splits
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _rounded, _Strict, compare
-from .conditions import typed
+from .conditions import WIDE, typed
 from .past import Past, State, TooMuchHistory, end_of
 from .pipeline import _record_ontology_change
 from .row_limits import Rows
@@ -363,7 +363,10 @@ def _percentile(values: list[Decimal], place: int) -> Decimal:
     """The value that ``place`` of a hundred are at or below. Between two values it is on the line from one to the other, as in a spreadsheet."""
     ranked = sorted(values)
     whole, part = divmod((len(ranked) - 1) * place, 100)
-    return ranked[whole] if not part else ranked[whole] + (ranked[whole + 1] - ranked[whole]) * part / 100
+    if not part:
+        return ranked[whole]
+    with localcontext(WIDE):  # the usual 28 digits are too few for a long number
+        return ranked[whole] + (ranked[whole + 1] - ranked[whole]) * part / 100
 
 
 def _aggregate(d: MeasureDefinition, values: list) -> int | float | str | None:

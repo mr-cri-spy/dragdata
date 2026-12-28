@@ -26,7 +26,7 @@ export function pct(n: number | null | undefined): string {
   return `${(n * 100).toFixed(n < 0.1 && n > 0 ? 1 : 0)}%`;
 }
 
-function parse(ts: string): Date {
+export function parse(ts: string): Date {
   // Server timestamps are UTC; some come without a zone suffix.
   return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`);
 }

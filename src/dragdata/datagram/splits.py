@@ -10,7 +10,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Collection, Sequence
 from datetime import date
-from decimal import Decimal
+from decimal import Context, Decimal
 from itertools import pairwise
 from typing import Any, Literal
 
@@ -74,7 +74,7 @@ def _starts(at: Sequence[int | float]) -> list[Decimal]:
 
 def bands(at: Sequence[int | float]) -> list[str]:
     """The names of the bands that start at these numbers, in order. The first one is everything below them."""
-    said = [f"{x.normalize():,f}" for x in _starts(at)]
+    said = [f"{x.normalize(Context(prec=len(x.as_tuple().digits))):,f}" for x in _starts(at)]  # with every digit it has
     return [f"under {said[0]}", *(f"{a} to under {b}" for a, b in pairwise(said)), f"{said[-1]} or more"]
 
 

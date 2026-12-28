@@ -491,6 +491,13 @@ label_files = sa.Table(
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("filename", sa.String(300), primary_key=True))
 
+# What the columns of a file filled before they were read as something else. A label on the file covers that too.
+former_mappings = sa.Table(
+    "former_mappings", metadata,
+    sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("object_type_id", sa.String(40), primary_key=True),
+    sa.Column("property", sa.String(200), primary_key=True))
+
 label_people = sa.Table(
     "security_label_people", metadata,
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),

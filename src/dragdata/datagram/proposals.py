@@ -225,7 +225,7 @@ def _update_mapping(conn: Connection, ws: str, at: str, body: Any, by: By) -> di
         new = None
     if new:
         labels.moved(conn, ws, conn.execute(sa.select(T.datasets.c.file_id).where(T.datasets.c.id == m["dataset_id"])).scalar(),
-                     m["object_type_id"], m["property_name"])
+                     [(m["object_type_id"], m["property_name"])])
     conn.execute(T.mappings.update().where(T.mappings.c.id == at).values(**values))
     if new:
         # Another file feeds it too: only the evidence from this dataset moves to the other name.

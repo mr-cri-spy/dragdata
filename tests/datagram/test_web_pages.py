@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import threading
+import time
 import urllib.parse
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -231,3 +233,43 @@ def test_from_the_check_to_the_graph(dg, online):
     assert "secret-key" not in json.dumps(w.call("GET", "sources")) and w.source(sid)["config"]["url"] == URL
     now["rows"] = lines
     assert w.call("POST", f"sources/{sid}/reading/preview", {"steps": []})["before"] == 5  # the orders, although there are more lines
+
+
+def test_a_last_row_with_the_id_0_leads_to_the_next_page(dg, site):
+    rows = [{"id": 2}, {"id": 1}, {"id": 0}, {"id": -1}]
+    s = site(lambda q, h: rows[1:3] if "after" not in q else rows[3:] if q["after"] == "0" else [])
+    assert ids(dg.settings, api(pages="last", next="id", param="after"), s) == [-1, 0, 1]
+    s = site(lambda q, h: {"d": rows[:2] if "c" not in q else rows[2:], "n": 0 if "c" in q else 7})
+    assert ids(dg.settings, api(pages="cursor", next="n", param="c"), s) == [-1, 0, 1, 2]  # here 0 says that nothing follows
+
+
+def test_an_answer_that_trickles_is_cut_also_when_the_other_side_closes_after_it(dg, monkeypatch):
+    def trickle():
+        yield b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-type: application/json\r\n\r\n["
+        while True:
+            time.sleep(0.05)
+            yield b" "
+
+    def serve():
+        for _ in range(2):
+            c = listening.accept()[0]
+            c.recv(4096)
+            try:
+                for part in trickle():
+                    c.sendall(part)
+            except OSError:
+                c.close()
+    listening = socket.create_server(("127.0.0.1", 0))
+    threading.Thread(target=serve, daemon=True).start()
+    monkeypatch.setattr(S, "MAX_SECONDS", 0.5)
+    own = S._deadline
+    monkeypatch.setattr(S, "_deadline", lambda stop, seconds=0.5: own(stop, seconds))
+
+    def opened(host, address=None):
+        return http.client.HTTPConnection("127.0.0.1", listening.getsockname()[1], timeout=5)
+    for pull in (lambda: W.read(api(), "", dg.settings, opened), lambda: S.fetch(URL, "", 10**6, opened)):
+        began = time.monotonic()
+        with pytest.raises(S.SourceError, match="took longer"):
+            pull()
+        assert time.monotonic() - began < 4
+    listening.close()

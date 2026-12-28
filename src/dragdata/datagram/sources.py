@@ -319,15 +319,18 @@ def fetch(url: str, token: str, max_bytes: int, opener: Callable[[str], http.cli
             raise SourceError("Google asked for a sign-in. In the sheet, choose Share and set it to anyone with the link")
         conn = opener(host) if opener else _PinnedConnection(host, resolve(host))
 
-        def cut(c: http.client.HTTPConnection = conn) -> None:
-            if c.sock is not None:
-                c.sock.shutdown(socket.SHUT_RDWR)
+        wire: list[socket.socket | None] = [None]  # kept here, as ``conn`` lets go of it when the other side closes after its answer
+
+        def cut(c: http.client.HTTPConnection = conn, held: list[socket.socket | None] = wire) -> None:
+            if (sock := c.sock or held[0]) is not None:
+                sock.shutdown(socket.SHUT_RDWR)
         try:
             with _deadline(cut):
                 head = {"user-agent": "DataGram-Pull/1", "accept-encoding": "identity"}
                 if token and host == first:
                     head["authorization"] = f"Bearer {token}"
                 conn.request("GET", urllib.parse.urlunsplit(("", "", u.path or "/", u.query, "")), headers=head)
+                wire[0] = conn.sock
                 r = conn.getresponse()
                 if r.status in (301, 302, 303, 307, 308):
                     url = urllib.parse.urljoin(url, r.headers.get("location") or "")
