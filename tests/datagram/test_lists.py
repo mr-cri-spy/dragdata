@@ -150,7 +150,7 @@ def test_values_in_a_list_are_covered_by_a_label(w):
     assert "holds:email" in p["semantic"]
 
 
-@pytest.mark.parametrize("values", [["Pune, India"], ["a; b", "c"], ["a", "b"], ["a, b", "c"], ["x|y"], ["[draft]"], ["7"], ["[1]", "b"], [" a"]])
+@pytest.mark.parametrize("values", [["Pune, India"], ["a; b", "c"], ["a", "b"], ["a, b", "c"], ["x|y"], ["[draft]"], ["7"], ["[1]"], ["[1]", "b"], [" a"]])
 def test_a_list_as_one_text_is_read_back_as_the_same(values):
     assert lists.read(lists.text(values), "list of text") == [v.strip() for v in values]
     assert lists.text(["a", "b"]) == "a; b" and lists.text(["Pune, India"]) == '["Pune, India"]'

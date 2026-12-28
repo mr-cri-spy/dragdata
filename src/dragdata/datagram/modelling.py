@@ -371,7 +371,7 @@ class Said:
                 lk.workspace_id == ws, lk.status != "rejected", lk.via_property.startswith(COLUMN, autoescape=True))):
             self.links[concept[r.source_type_id]][r.via_property.removeprefix(COLUMN)] = (concept[r.target_type_id], r.id)
         self.target_keys = target_keys
-        self.view = View.load(conn, ws) if self.links else None  # what not everyone may see
+        self.view = View.load(conn, ws) if self else None  # what not everyone may see
         self.ids = {c: i for i, c in concept.items()}
 
     def __bool__(self) -> bool:
@@ -408,11 +408,15 @@ class Said:
         """Change how a table is read to what was said by hand."""
         named, own, now = self.links.get(plan.concept, {}), self.kinds.get(plan.concept, {}), self.names.get(plan.concept, {})
         for m in plan.mappings:
-            if m.kind == "link" and property_name(m.column) not in named and (p := now.get(property_name(m.column), property_name(m.column))) in own:
+            closed = m.kind in ("property", "link") and self._closed(plan.concept, m)
+            if closed and m.kind == "link":
+                m.kind, m.concept, m.property_name, m.transform = "property", plan.concept, property_name(m.column), "trim"
+                m.rationale = f"Not everyone may see '{m.column}', and as a link it would show what it holds, so it is a property of each {pascal(plan.concept)}"
+            elif m.kind == "link" and property_name(m.column) not in named and (p := now.get(property_name(m.column), property_name(m.column))) in own:
                 m.kind, m.concept, m.property_name, m.transform = "property", plan.concept, property_name(m.column), "trim"
                 m.rationale = f"'{m.column}' was written down as {p}, a property of each {pascal(plan.concept)}, so it is no link"
             elif m.kind in ("property", "link") and m.column not in plain and (to := named.get(property_name(m.column))) \
-                    and not (m.kind == "property" and self._closed(plan.concept, m)):
+                    and not closed:
                 m.kind, m.concept, m.transform = "link", to[0], "normalize_key"
                 m.property_name = self.target_keys.get(to[0]) or property_name(m.column)
                 m.rationale = f"'{m.column}' was named by hand as the column that links to {pascal(to[0])}"

@@ -238,6 +238,20 @@ def test_a_link_never_shows_what_was_limited(w):
     assert _all(w, "Asset")["a1"]["properties"]["room"] == "ann@x.test"
 
 
+@pytest.mark.parametrize("link", [True, False])
+def test_a_column_that_looks_like_a_link_stays_a_property_when_it_is_limited(w, link):
+    a = _asset(w, properties=[*ASSET["properties"], {"name": "roomId"}])["id"]
+    place = w.call("PUT", "ontology/types", {"name": "Room", "key": "code", "properties": []})["id"]
+    if link:
+        _link(w, a, place, "stands in", column="room_id")
+    w.call("PUT", f"ontology/types/{a}/visibility", {"property": "roomId", "visible_to": "owner"})
+    w.dg.upload(w.ws, [("assets.csv", b"tag,label,room_id,room_floor\nA1,Laptop,R-7,3\nA2,Desk,R-8,4\n")])
+    assert not _all(w, "Room"), "the key of a room would show what only owners may see"
+    assert _all(w, "Asset")["a1"]["properties"]["roomId"] == "R-7"
+    seen = w.get(f"objects/{next(o['id'] for o in w.get('objects?size=50')['items'] if o['key'] == 'a1')}", w.ed)
+    assert "R-7" not in str(seen)
+
+
 def test_a_type_is_found_by_its_whole_name(w):
     w.call("PUT", "ontology/types", {"name": "Service tickets", "key": "number", "title": "about", "properties": [{"name": "about"}, {"name": "code"}]})
     w.dg.upload(w.ws, [("service_tickets.csv", b"serial_id,number,about,code\nX1,7,Leak,007\nX2,8,Noise,008\n")])
@@ -246,6 +260,12 @@ def test_a_type_is_found_by_its_whole_name(w):
     # A column that names the key in another way fills it in, as for a type with a name of one word.
     w.dg.upload(w.ws, [("service_tickets_2026.csv", b"ticket_id,about\n9,Smell\n10,Rust\n")])
     assert set(_all(w, "ServiceTicket")) == {"7", "8", "9", "10"} and "Ticket" not in _types(w)
+
+
+def test_a_type_is_kept_when_only_another_number_is_unique(w):
+    w.call("PUT", "ontology/types", {"name": "Service tickets", "key": "number", "title": "about", "properties": [{"name": "about"}]})
+    w.dg.upload(w.ws, [("service_tickets.csv", b"serial_id,about\nX1,Leak\nX2,Noise\n")])
+    assert {v["title"] for v in _all(w, "ServiceTicket").values()} == {"Leak", "Noise"} and "Serial" not in _types(w)
 
 
 def test_a_linked_value_goes_to_the_record_its_column_links_to(w):

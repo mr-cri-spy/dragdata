@@ -38,7 +38,7 @@ def text(v: Any) -> Any:
         return v
     said = [_say(x) for x in v]
     out = "; ".join(said)
-    return out if [x.strip() for x in _split(out)] == said else json.dumps(v, ensure_ascii=False)  # one value is "Pune, India"
+    return out if [x.strip() if isinstance(x, str) else x for x in _split(out)] == said else json.dumps(v, ensure_ascii=False)  # one value is "Pune, India"
 
 
 def _say(v: Any) -> str:

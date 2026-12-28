@@ -147,7 +147,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         p = profiles[first]
         if p["count"] and p["null_rate"] == 0 and p["uniqueness"] == 1.0 and p["type"] in ("integer", "text", "mixed"):
             key, why = first, f"no identifier-named column; '{first}' is complete and unique"
-    concept = concept_of(key) if key and not own_key else tconcept
+    concept = concept_of(key) if key and not own_key and not about else tconcept
     if not key:
         why = "no complete, unique identifier: each row becomes its own object identified by its content"
         if chance:
