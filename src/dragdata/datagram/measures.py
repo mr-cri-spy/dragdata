@@ -889,12 +889,16 @@ def granted(conn: Connection, ws: str) -> dict[str, list[str]]:
 
 def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) -> list[dict]:
     """The metrics and rules a limited member was given, over their own objects. How each is defined is left out,
-    because a condition can name something they do not see."""
+    because a condition can name something they do not see. Someone whom only a label limits was given none: they get those that can be
+    worked out from the kinds of records they see."""
     m, g = T.measures.c, T.member_measures.c
     out, shown = [], formats.listed(conn, ws, view)
-    for r in conn.execute(sa.select(m.definition).select_from(T.member_measures.join(T.measures, m.id == g.measure_id)).where(
-            g.workspace_id == ws, g.user_id == user_id).order_by(m.title)).all():
+    given = sa.select(m.definition).where(m.workspace_id == ws) if seen.whole else sa.select(m.definition).select_from(
+        T.member_measures.join(T.measures, m.id == g.measure_id)).where(g.workspace_id == ws, g.user_id == user_id)
+    for r in conn.execute(given.order_by(m.title)).all():
         d = MeasureDefinition.model_validate(r.definition)
+        if seen.whole and d.object_type_id not in seen.types:  # its title would tell of the others
+            continue
         item: dict = {"name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "severity": d.severity,
                       **{k: v for k, v in d.split().items() if v or k == "group_by"}, "result": None, "problem": None}
         if fmt := formats.of_measure(d, shown):
@@ -904,6 +908,8 @@ def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) 
             now = current(conn, ws, d, view, sample=50, seen=seen)
             item["result"] = {k: now[k] for k in ("value", "objects_used", "left_out", "warning", "groups", "groups_hidden", "columns", "columns_hidden", "cells", "objects") if k in now}
         except ActionError:  # it may count links, or use something hidden from them, since it was given
+            if seen.whole:
+                continue
             item["problem"] = "This cannot be worked out for you. Ask a workspace owner"
         out.append(item)
     return out

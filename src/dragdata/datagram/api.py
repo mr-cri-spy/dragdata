@@ -132,7 +132,8 @@ class LabelledProperty(BaseModel):
 class LabelBody(BaseModel):
     """``id`` null makes a new label. ``kinds`` are kinds of content that it covers by itself. With ``keepers``, only those
     owners can change it, and owners who are not among ``people`` do not see what it covers. ``files`` are the names of files
-    that it covers as a whole, in every version. With ``reason_hours`` it opens for that long to someone who says why."""
+    that it covers as a whole, in every version. ``types`` are ids of the kinds of records that it covers with their names, or
+    "*" for all of them. With ``reason_hours`` it opens for that long to someone who says why."""
     id: str | None = Field(default=None, max_length=40)
     name: str = Field(max_length=60)
     kinds: list[str] = Field(default=[], max_length=20)
@@ -141,6 +142,7 @@ class LabelBody(BaseModel):
     keepers: list[str] | None = Field(default=None, max_length=50)
     files: list[Annotated[str, Field(min_length=1, max_length=300)]] | None = Field(default=None, max_length=200)
     reason_hours: int | None = Field(default=None, ge=0, le=labels.MOST_HOURS)
+    types: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(default=None, max_length=500)
 
 
 class ReasonBody(BaseModel):
@@ -472,7 +474,8 @@ def build_router(rt: Runtime) -> APIRouter:
             for r in rows:
                 if Rows.load(conn, r["id"], user["id"], r["role"]).limited:
                     out.append({"id": r["id"], "name": r["name"], "description": r["description"], "role": r["role"], "limited": True,
-                                "created_at": r["created_at"], "settings": {}, "files": None, "objects": None, "links": None})
+                                "created_at": r["created_at"], "settings": r["settings"] if r["role"] == "owner" else {},  # Administration is still theirs
+                                "files": None, "objects": None, "links": None})
                     continue
                 counts = {
                     "files": conn.execute(sa.select(sa.func.count()).select_from(T.files).where(
@@ -580,7 +583,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def _may_choose_by(conn: Connection, ws: str, user: dict, sees: list[dict]) -> None:
         """How many objects someone sees would tell how many have a value that a label hides from this owner."""
         view = View.load(conn, ws, "owner", user["id"])
-        if any(view.hides(s["object_type_id"], s["property"]) for s in sees):
+        if any(view.hides_values(s["object_type_id"], s["property"]) for s in sees):
             raise HTTPException(403, labels.refusal(conn, ws, user["id"], "owner") or labels.KEPT_OUT)
 
     @router.put("/workspaces/{ws}/members/{uid}/limit")
@@ -656,7 +659,7 @@ def build_router(rt: Runtime) -> APIRouter:
             try:
                 lid = labels.save(conn, ws, body.id, body.name.strip(), body.kinds,
                                   shared_properties.with_shared(conn, ws, body.id, [(p.object_type_id, p.property) for p in body.properties]), body.people, user["id"], body.keepers,
-                                  None if body.files is None else [_safe_name(n) for n in body.files], body.reason_hours)
+                                  None if body.files is None else [_safe_name(n) for n in body.files], body.reason_hours, body.types)
             except PermissionError as exc:
                 raise HTTPException(403, str(exc)) from exc
             except LookupError as exc:
@@ -665,8 +668,9 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(422, str(exc)) from exc
             if body.kinds:
                 labels.look(conn, ws)
+            whole = labels.whole(conn, ws).get(lid, set())
             for tid, prop in sorted(labels.covered(conn, ws)[lid]):
-                no_title(conn, tid, prop)
+                no_title(conn, tid, prop, whole)
             changed(conn, ws)
             audit(conn, ws, user, "workspace.label_saved", lid, {**body.model_dump(exclude={"id"}), "keepers": labels.keepers_of(conn, ws, lid)})
         return {"id": lid}
@@ -717,7 +721,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def property_values(ws: str, tid: str, property: str = Query(max_length=120), user: dict = Depends(current_user)) -> dict:
         """The values a property has, to choose from when limiting a member."""
         with engine.connect() as conn:
-            if View.load(conn, ws, ws_guard(conn, ws, user, "owner"), user["id"]).hides(tid, property):
+            if View.load(conn, ws, ws_guard(conn, ws, user, "owner"), user["id"]).hides_values(tid, property):
                 raise HTTPException(403, labels.refusal(conn, ws, user["id"], "owner") or labels.KEPT_OUT)
             return {"items": row_limits.values_of(conn, ws, tid, property)}
 
@@ -1062,6 +1066,8 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(403, "Open this from the app")  # it holds locks for a while, so no other site may start it
         with engine.connect() as conn:
             view = View.load(conn, ws, ws_guard(conn, ws, user, "owner"), user["id"])
+            if view.closed:  # it names the records that would go
+                raise HTTPException(403, labels.refusal(conn, ws, user["id"], "owner") or labels.KEPT_OUT)
             _file(conn, ws, fid)
         try:
             return jsonable(impact.without_file(engine, ws, fid, view))
@@ -2124,7 +2130,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(429, "Pip needs a short break: too many messages in the last few minutes")
             try:
                 out = A.chat(conn, settings, body.workspace_id, [m.model_dump() for m in body.messages], body.page,
-                             body.share_summary)
+                             # The summary names every kind of record, and nobody holds a label for an AI service.
+                             body.share_summary and not (body.workspace_id and labels.closed_types(conn, body.workspace_id, None)))
             except A.AssistantError as exc:
                 raise HTTPException(502, str(exc)) from exc
         if out["mode"] == "claude" and body.workspace_id:

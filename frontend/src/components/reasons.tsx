@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { KeyRound } from "lucide-react";
 import { get, post } from "../api";
 import { parse } from "../format";
-import { useOnEvents } from "../state";
+import { useOnEvents, useSession } from "../state";
 import { Field, Modal, useAction } from "./ui";
 
 interface Asks { id: string; name: string; hours: number; open_until: string | null }
@@ -12,19 +12,22 @@ const clock = (t: string) => parse(t).toLocaleString(undefined, { weekday: "shor
 export function Reasons({ ws }: { ws: string }) {
   const [items, setItems] = useState<Asks[]>([]);
   const [open, setOpen] = useState(false);
+  const { refreshWorkspaces } = useSession();
+  const seen = () => { refreshWorkspaces().catch(() => {}); };  // a label on whole kinds of records changes which pages there are
   const load = () => { get<{ items: Asks[] }>(`/workspaces/${ws}/labels/mine`).then((d) => setItems(d.items)).catch(() => {}); };  // the pages say what is closed
   useEffect(load, [ws]); // eslint-disable-line react-hooks/exhaustive-deps
   useOnEvents(load, 1500);
   useEffect(() => {  // a label was changed on this page
-    window.addEventListener("datagram:labels", load);
-    return () => window.removeEventListener("datagram:labels", load);
+    const changed = () => { load(); seen(); };
+    window.addEventListener("datagram:labels", changed);
+    return () => window.removeEventListener("datagram:labels", changed);
   }, [ws]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {  // what is open closes on its own
     const next = Math.min(...items.flatMap((i) => i.open_until ? [parse(i.open_until).getTime()] : []));
     if (!Number.isFinite(next)) return;
     const left = next - Date.now();
     const t = window.setTimeout(() => {
-      get<{ items: Asks[] }>(`/workspaces/${ws}/labels/mine`).then((d) => setItems(d.items)).catch(() => {
+      get<{ items: Asks[] }>(`/workspaces/${ws}/labels/mine`).then((d) => { setItems(d.items); seen(); }).catch(() => {
         // The server did not answer, but it lets nobody in after that time: show it closed.
         setItems((all) => all.map((i) => i.open_until && parse(i.open_until).getTime() <= Date.now() ? { ...i, open_until: null } : i));
       });

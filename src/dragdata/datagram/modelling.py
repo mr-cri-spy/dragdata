@@ -304,17 +304,18 @@ def delete_type(conn: Connection, ws: str, type_id: str, user: dict) -> None:
     if conn.execute(sa.select(m.id).where(m.object_type_id == type_id).limit(1)).first() or \
             conn.execute(sa.select(d.id).where(d.object_type_id == type_id).limit(1)).first():
         raise ActionError(f"A file has columns for {t['name']}, {so}", 409)
-    if membership(conn, ws, user) != "owner" and any(conn.execute(sa.select(x.c.property).where(x.c.object_type_id == type_id).limit(1)).first()
-                                                     for x in (T.property_visibility, T.label_properties)):
+    if membership(conn, ws, user) != "owner" and any(conn.execute(sa.select(x.c.object_type_id).where(x.c.object_type_id == type_id).limit(1)).first()
+                                                     for x in (T.property_visibility, T.label_properties, T.label_types)):
         raise ActionError(f"An owner chose who sees a part of {t['name']}, so an owner has to delete it", 403)
-    keep = T.label_keepers.c
-    if conn.execute(sa.select(keep.label_id).join(T.label_properties, T.label_properties.c.label_id == keep.label_id).where(
-            T.label_properties.c.object_type_id == type_id, keep.label_id.in_(labels.of_others(conn, ws, user["id"]))).limit(1)).first():
+    others = labels.of_others(conn, ws, user["id"])
+    if any(conn.execute(sa.select(x.c.label_id).where(x.c.object_type_id == type_id, x.c.label_id.in_(others)).limit(1)).first()
+           for x in (T.label_properties, T.label_types)):
         raise ActionError(f"Others look after a label on {t['name']}, so one of them has to delete it", 403)
     _unused(conn, ws, t, None, "so it stays", user)
     for lt in G._link_type_map(conn, ws).values():
         if type_id in (lt["source_type_id"], lt["target_type_id"]):
             _link_unused(conn, ws, lt)
+    conn.execute(T.label_types.delete().where(T.label_types.c.object_type_id == type_id))
     conn.execute(T.object_types.delete().where(T.object_types.c.id == type_id))
     _record_ontology_change(conn, ws, {"op": "delete_object_type", "type": t["name"]}, actor=user["email"])
 

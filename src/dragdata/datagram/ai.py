@@ -28,6 +28,7 @@ from . import search as S
 from . import valid_time as V
 from .actions import ActionError
 from .config import Settings
+from .labels import closed_types
 from .profiling import parse_date, tokens
 from .visibility import View
 
@@ -202,7 +203,8 @@ def ask_question(conn, ws: str, question: str, settings: Settings, allow_externa
         result["answer"] = "No stored object matches this question. Try a name, an identifier, or 'how many <type>'."
     result["sources"] = _sources(conn, ws, [n["id"] for n in result["nodes"]][:25])
 
-    if allow_external and provider_status(settings)["configured"] and result["nodes"]:
+    # The titles of records are sent, so nothing is when a label closes a kind of record with its names.
+    if allow_external and provider_status(settings)["configured"] and result["nodes"] and not closed_types(conn, ws, None):
         try:
             # What leaves is worked out again without any label or role, whoever asks.
             sent = ask_question(conn, ws, question, settings, False, View.load(conn, ws))

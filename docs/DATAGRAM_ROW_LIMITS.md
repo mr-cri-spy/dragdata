@@ -70,6 +70,11 @@ more than it does.
 Over the API: `GET` and `PUT /workspaces/{ws}/groups`, `DELETE /workspaces/{ws}/groups/{gid}`, and `group_id` when
 adding a member.
 
+## When a label closes a kind of record
+
+A [security label](DATAGRAM_LABELS.md#whole-kinds-of-records) can cover every Customer, or the whole workspace. Whoever does not hold it is
+treated as someone who sees only the other kinds, with all their records. The same `Rows` decides it, for owners who are kept out and for agents too.
+
 ## How it is built
 
 - `row_limits.py` holds one `Rows` per reader, and gives the database condition that an object must meet.
@@ -88,4 +93,4 @@ adding a member.
 - **A value is matched exactly** as it is stored.
 - **At most 200 values** for one property, and the choice offers the 200 most common.
 - **No past values of their numbers.** An undone merge leaves another object's values in the past, so only today is shown.
-- **Agents** cannot be limited this way. They see what a viewer sees.
+- **Agents** cannot be limited to some records. A [label on a whole kind of record](DATAGRAM_LABELS.md#whole-kinds-of-records) closes it to them.

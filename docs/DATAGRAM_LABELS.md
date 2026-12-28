@@ -6,8 +6,8 @@ reader's role. Only the people who hold the label, and the workspace owners, see
 Administration page, under "Security labels".
 
 `GET` and `PUT /api/dg/workspaces/{ws}/labels`, and `DELETE /api/dg/workspaces/{ws}/labels/{id}`, for owners. To save one, send
-`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"], "reason_hours": 0}`.
-Without `keepers`, `files` or `reason_hours` in the request, the ones there are stay.
+`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"], "types": ["object type id"], "reason_hours": 0}`.
+Without `keepers`, `files`, `types` or `reason_hours` in the request, the ones there are stay.
 
 ## What a label covers
 
@@ -17,6 +17,7 @@ Without `keepers`, `files` or `reason_hours` in the request, the ones there are 
   from another twelve-digit number by its check digit. No AI is used.
 - **Properties you choose** yourself.
 - **[Whole files](#whole-files)**, such as the minutes of a board meeting.
+- **[Whole kinds of records](#whole-kinds-of-records)**, such as every Customer with its name, or the whole workspace.
 
 **A file that comes later is covered when it is loaded.** Nobody has to remember to set it. A property that was once seen to
 hold bank codes stays covered, also when the next file has other text there.
@@ -53,6 +54,30 @@ also if that happened before the file got its label. (DataGram notes such change
 What stays visible: the name of the file, how many rows it has and what its columns are called, the names and keys of the records it describes and how
 they are linked, and the title, author and number of pages of a document. The same content under another name is another file.
 
+## Whole kinds of records
+
+A label can cover a kind of record as a whole. Whoever does not hold it is not shown that these records exist: not their names, their keys, their
+links or how many there are. "The whole workspace" covers every kind, also the ones that come later.
+
+A page that shows everything together cannot reliably leave one kind out. So a member who does not hold the label gets a smaller
+workspace, the one of [someone who sees only some records](DATAGRAM_ROW_LIMITS.md):
+
+- They read the other kinds, in lists, on their pages, in Explore and in the graph, with every saved metric that counts only those.
+- **They change nothing**, also as an editor, and files, tables, search over texts, Ask, dashboards, exports and actions are closed to them.
+- A property of another record that says which closed record it belongs to, such as the customer number on an order, is hidden.
+- A combined table that takes its keys or names from a closed kind is closed too.
+- A limit that an owner set for someone still holds. They see what both leave.
+
+Agents never hold a label, so they get the names and links of the other kinds, the search over records, single records and what is linked
+to them. Their other tools answer that a label is in the way. Webhooks tell nothing about closed records, an external AI service gets no summary while
+a kind is closed, and mails about notes are not sent to people who see only a part.
+
+With [keepers](#keeping-owners-out), an owner who does not hold the label gets the smaller workspace as well, and keeps Administration. To run the
+workspace, they still see **what the closed kind and its properties are called** there, but no record and no value. A label that
+[asks for a reason](#asking-for-a-reason) gives everything back for its hours.
+
+What this does not hide: the same name written in a record of another kind, for example in a note or a text column. Put a label on that property as well.
+
 ## Keeping owners out
 
 Someone can look after a label: a data protection officer for "Payroll", for example. Choose them under "Who looks after it".
@@ -77,7 +102,8 @@ calculations and combined tables, not what a person copies. Whoever runs the ser
 label leaves the company, whoever runs the server has to add another in the table `security_label_keepers`.
 
 This is the part of Palantir's [markings](https://www.palantir.com/docs/foundry/security/markings/) where the owner role does not open what is
-marked. Markings also cover folders and projects, and can hide that something exists. A label here covers properties and files, and their names stay visible.
+marked. Markings also cover folders and projects. A label here covers properties, files, kinds of records and a workspace. Only
+the last two hide that something exists, and whoever does not hold them loses the right to edit the rest, which a marking does not take.
 
 ## Asking for a reason
 
@@ -103,13 +129,13 @@ interaction, with prompts and answers an administrator designs. Here it is one q
 ## Limits
 
 - **Owners see everything**, unless somebody looks after the label.
-- **Names and keys cannot have a label**, since they name the record everywhere. If a PAN is the key of a table, the
-  label's page says so.
+- **Names and keys cannot have a label of their own**, since they name the record everywhere. If a PAN is the key of a table, the
+  label's page says so. A label on the whole kind of record hides them.
 - **Finding content is a rule, not a guarantee.** An account number in a column named "remarks" next to other text is not
   found. The label's page lists what it covers now, so check it.
-- Labels are for properties and files. For whole records, see [who can see an object](DATAGRAM_ROW_LIMITS.md). Text inside an
+- A label covers a kind of record, not some records of it. For those, see [who can see an object](DATAGRAM_ROW_LIMITS.md). Text inside an
   uploaded PDF or Word file is covered only by a label on that file.
-- Going back to an older version of DataGram ignores labels, or opens those that keep owners out to every owner and those that ask for a reason without one.
+- Going back to an older version of DataGram ignores labels, does not know those on whole kinds of records, or opens those that keep owners out to every owner and those that ask for a reason without one.
 
 ## How it is built
 

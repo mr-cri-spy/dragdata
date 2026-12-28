@@ -35,14 +35,16 @@ class View:
     """What one reader may see in one workspace. Falsy when nothing is hidden from them."""
 
     def __init__(self, hidden: dict[str, set[str]] | None = None, columns: dict[str, set[str]] | None = None,
-                 shared: dict[str, dict[str, dict[str, str]]] | None = None, files: Iterable[str] = (), tables: Iterable[str] = ()):
+                 shared: dict[str, dict[str, dict[str, str]]] | None = None, files: Iterable[str] = (), tables: Iterable[str] = (),
+                 closed: Iterable[str] = ()):
         self.hidden = hidden or {}  # object type id -> property names
         self.columns = columns or {}  # dataset id -> source columns that feed them
         self.files, self.tables = frozenset(files), frozenset(tables)  # files that a label closes as a whole, and their datasets
+        self.closed = frozenset(closed)  # types that a label closes with their names. ``Rows`` leaves out their records
         self.shared = shared or {}  # interface id -> object type id -> shared name -> the type's own
 
     def __bool__(self) -> bool:
-        return bool(self.hidden or self.files)
+        return bool(self.hidden or self.files or self.closed)
 
     @classmethod
     def load(cls, conn: Connection, ws: str, role: str = "viewer", user_id: str | None = None) -> View:
@@ -55,8 +57,9 @@ class View:
                 hidden[tid].add(prop)
         for tid, prop in labels.unseen(conn, ws, user_id, role):
             hidden[tid].add(prop)
-        if hidden:
-            _follow(conn, ws, hidden)
+        closed = labels.closed_types(conn, ws, user_id, role)
+        if hidden or closed:
+            _follow(conn, ws, hidden, closed)
         files = labels.closed_files(conn, ws, user_id, role)
         tables = set(conn.execute(sa.select(T.datasets.c.id).where(T.datasets.c.file_id.in_(files))).scalars()) if files else set()
         columns: dict[str, set[str]] = defaultdict(set)
@@ -76,7 +79,7 @@ class View:
         if hidden or files:
             from .interfaces import list_interfaces  # it builds on this module
             shared = {i["id"]: {t["object_type_id"]: t["properties"] for t in i["implementations"]} for i in list_interfaces(conn, ws)}
-        return cls(dict(hidden), dict(columns), shared, files, tables)
+        return cls(dict(hidden), dict(columns), shared, files, tables, closed)
 
     # ------------------------------------------------------------------ objects
     def hides(self, type_id: str | None, prop: str | None) -> bool:
@@ -104,7 +107,11 @@ class View:
     def criteria(self, sees: list[dict] | None) -> list[dict] | None:
         """What a member or a group was limited to. A value to choose by that is hidden is left out, and that there is one is said."""
         return None if sees is None else [
-            {**s, "values": [], "hidden": True} if s["property"] and self.hides(s["object_type_id"], s["property"]) else s for s in sees]
+            {**s, "values": [], "hidden": True} if s["property"] and self.hides_values(s["object_type_id"], s["property"]) else s for s in sees]
+
+    def hides_values(self, type_id: str, prop: str | None) -> bool:
+        """Like ``hides``, also for a property that names records which a label closes."""
+        return type_id in self.closed or self.hides(type_id, prop)
 
     # ------------------------------------------------------------------ source tables
     def row(self, dataset_id: str | None, data: dict | None) -> dict:
@@ -236,14 +243,16 @@ def hidden_columns(columns: dict[str, dict], conditions: Iterable[Any], view: Vi
     return sorted(n for n, c in columns.items() if any(view.hides(t, p) for t, p in c["reads"]))
 
 
-def _follow(conn: Connection, ws: str, hidden: dict[str, set[str]]) -> None:
-    """Hide also what a combined table worked out from something hidden, and what was worked out from that."""
+def _follow(conn: Connection, ws: str, hidden: dict[str, set[str]], whole: Iterable[str] = ()) -> None:
+    """Hide also what a combined table worked out from something hidden, and what was worked out from that. Of the types in ``whole``
+    the names are hidden too."""
     d = T.derived_properties.c
     follows: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
     for tid, prop, from_type, from_prop in conn.execute(sa.select(
             d.object_type_id, d.property, d.from_type_id, d.from_property).where(d.workspace_id == ws)):
         follows[(from_type, from_prop)].append((tid, prop))
-    todo = [(t, p) for t, props in hidden.items() for p in props] if follows else []
+    closed = set(whole)
+    todo = [(t, p) for t, props in hidden.items() for p in props] + [at for at in follows if at[0] in closed] if follows else []
     while todo:
         for tid, prop in follows.get(todo.pop(), ()):
             if prop not in hidden[tid]:
@@ -287,14 +296,15 @@ def limit(conn: Connection, ws: str, type_id: str, prop: str, visible_to: str) -
     no_title(conn, type_id, prop)
 
 
-def no_title(conn: Connection, type_id: str, prop: str) -> None:
+def no_title(conn: Connection, type_id: str, prop: str, whole: Iterable[str] = ()) -> None:
     """An object without a name of its own may still carry this value as its title, and so may one that a combined table
-    worked out from it. Building the title again skips what is hidden, so it does not come back."""
+    worked out from it. Building the title again skips what is hidden, so it does not come back.
+    Records of the types in ``whole`` keep their titles: who may not know them does not see those records."""
     ws = conn.execute(sa.select(T.object_types.c.workspace_id).where(T.object_types.c.id == type_id)).scalar()
     hidden: dict[str, set[str]] = defaultdict(set, {type_id: {prop}})
     _follow(conn, ws or "", hidden)
     for tid, props in hidden.items():
-        for name in props:
+        for name in props if tid not in whole else ():
             _untitle(conn, tid, name)
 
 
@@ -386,6 +396,8 @@ FOR_OWNERS = {
                                     "/action-types/{aid}", "/assistant/key")),
     ("PATCH", _WS),
 }
+# Open to every member, and an owner needs them for these pages also when a label closes a kind of record to them.
+WITH_THEM = {("GET", _WS + "/members"), ("GET", _WS + "/ontology")}
 
 
 def _hides_cashflow(view: View, ws: str) -> bool:
@@ -413,10 +425,10 @@ def guard(engine: Engine):
             role = membership(conn, ws, user)
             if role is None:
                 return  # the endpoint answers 404 to strangers
-            if role == "owner" and path in FOR_OWNERS:
+            if role == "owner" and (path in FOR_OWNERS or path in WITH_THEM):
                 return
-            if path not in OPEN and Rows.load(conn, ws, user["id"], role).limited:
-                raise HTTPException(403, CLOSED)
+            if path not in OPEN and (rows := Rows.load(conn, ws, user["id"], role)).limited:
+                raise HTTPException(403, (labels.refusal(conn, ws, user["id"], role) if rows.by_label else None) or CLOSED)
             if path in CLEARED:
                 return
             view = View.load(conn, ws, role, user["id"])

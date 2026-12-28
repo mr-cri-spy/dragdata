@@ -16,7 +16,7 @@ from itertools import count
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 metadata = sa.MetaData()
 
 
@@ -490,6 +490,12 @@ label_files = sa.Table(
     "security_label_files", metadata,
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("filename", sa.String(300), primary_key=True))
+
+# Whole kinds of records that a label covers, names included. "*" stands for all of them, also those that come later.
+label_types = sa.Table(
+    "security_label_types", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("object_type_id", sa.String(40), primary_key=True))
 
 # What the columns of a file filled before they were read as something else. A label on the file covers that too.
 former_mappings = sa.Table(
