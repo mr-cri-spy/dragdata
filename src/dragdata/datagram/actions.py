@@ -559,7 +559,7 @@ class ActionDefinition(_Strict):
         params = {p.name: p for p in self.parameters}
         if len(params) != len(self.parameters):
             raise ValueError("parameter names must be unique")
-        for c in (x for k in self.checks for x in (k, *k.either)):
+        for c in (x for k in self.checks for x in k.every()):
             if unknown := {c.parameter, c.with_parameter} - params.keys() - {None}:
                 raise ValueError(f"check reads unknown parameter {min(filter(None, unknown))!r}")
         self._lists_and_files(params)
@@ -568,7 +568,7 @@ class ActionDefinition(_Strict):
         found = {k.name for k in self.lookups}
         if len(found) != len(self.lookups) or found & params.keys():
             raise ValueError("each lookup needs a name of its own")
-        wanted = {x.lookup for c in self.checks for x in (c, *c.either)} | self.set_from_lookups()
+        wanted = {x.lookup for c in self.checks for x in c.every()} | self.set_from_lookups()
         handed: list[LookupInput] = [i for e in self.edits if isinstance(e, LinkedEdit) and e.each for i in e.each.inputs]
         handed += [i for e in self.edits if isinstance(e, CodeEdit) for i in e.inputs]
         wanted |= {i.lookup for i in handed}
@@ -623,7 +623,7 @@ class ActionDefinition(_Strict):
         for what, name in alone:
             if name in params and (params[name].several or params[name].type == "file"):
                 raise ValueError(f"{name!r} is {'a file' if params[name].type == 'file' else 'a list'}, and {what} takes one value")
-        for c in (*(x for k in self.checks for x in (k, *k.either)), *(x for p in self.parameters for x in (*p.asked_if, *p.only))):
+        for c in (*(x for k in self.checks for x in k.every()), *(x for p in self.parameters for x in (*p.asked_if, *p.only))):
             if c.with_parameter and c.with_parameter in params and params[c.with_parameter].several and c.op not in ("eq", "ne"):
                 raise ValueError(f"{c.with_parameter!r} is a list, so something can be one of it, but not more or less than it")
         saved = [v.parameter for e in self.edits for v in (e.values if isinstance(e, CreateEdit) else [e]) if isinstance(v, _Sets) and not isinstance(v, LinkedEdit)]
@@ -709,7 +709,7 @@ def _bare(part: Any, keep: tuple[str, ...] = ()) -> Any:
     """Without what is blank, but for the names in ``keep``, which a check has always held, and an empty list to compare with."""
     if isinstance(part, list):
         return [_bare(x) for x in part]
-    return {k: _bare(v) if k == "either" else v for k, v in part.items() if k in keep or v is not None and (v != [] or k == "value")}
+    return {k: _bare(v) if k in ("either", "also") else v for k, v in part.items() if k in keep or v is not None and (v != [] or k == "value")}
 
 
 _KINDS = {"number": "decimal", "date": "date", "boolean": "boolean", "file": attached.KIND}

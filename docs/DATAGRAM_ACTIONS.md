@@ -84,9 +84,33 @@ A check passes when its condition holds, or one of up to five alternatives: "the
 of who asks is owner". A condition can compare with a value, with another input ("the end is after the start") or with a
 property of the record. Next to a blank there is nothing to compare with, so it does not hold.
 
+Each alternative can hold up to six conditions that must all be true: "the discount is at most 10, **or** the role of who asks
+is owner **and** a reason is filled in". Any mix of "and" and "or" can be written this way, so there are no brackets within
+brackets.
+
+"Looks like" compares a text with [a shape](#what-a-text-looks-like).
+
 A condition on who asks reads their email address or their role in the workspace, as it is at that moment. On
 approval it is still about who asked, not who approves. An agent or a rule is not a person, so no such condition holds
 for it, "is not" neither.
+
+## What a text looks like
+
+"Looks like" and "does not look like" compare the whole text with a shape. It is written as an example, not as a regular
+expression, so that anyone can read it and none can slow the server down.
+
+| In the shape | Stands for |
+|---|---|
+| `A` | One letter |
+| `9` | One digit |
+| `X` | One letter or digit |
+| `?` | Any one sign |
+| `*` | Any number of signs, or none |
+| Anything else | Itself. A small `a` or `x` is that letter. `\` before a sign makes it stand for itself |
+
+A PAN is `AAAAA9999A`, a GSTIN `99AAAAA9999AXZX` and an invoice number perhaps `INV-*`. Capitals make no difference. It checks
+the look only, not whether such a PAN exists. A blank does not look like anything, so for an input that can be left out, add "or it is empty".
+The same two comparisons work in Explore, metrics and rules, for example to count the customers whose PAN looks wrong.
 
 ## Values that a saved query works out
 

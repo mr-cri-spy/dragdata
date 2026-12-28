@@ -526,7 +526,7 @@ def _examples(conn: Connection, ws: str, at: str, formula: dict | None, user: di
 # --------------------------------------------------------------------------- in words
 _OP = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "lt": "is less than", "lte": "is at most",
        "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty",
-       "near": "is within", "inside": "is inside"}
+       "near": "is within", "inside": "is inside", "like": "looks like", "not_like": "does not look like"}
 _LABEL = {"object_type_id": "Counts", "aggregate": "Calculation", "group_by": "Split by", "over": "Divided by", "plus": "Plus", "minus": "Minus",
           "times": "Multiplied by",
           "implementations": "Covers", "used_by": "Used by", "property_name": "Property", "through": "Details on", "style": "Shown as", "compact": "Short, such as 1.2M", "place": "On the page", "colors": "Colours", "from_link": "Starts with", "to_link": "Leads to",

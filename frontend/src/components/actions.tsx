@@ -7,14 +7,14 @@ import { show, stamp } from "../format";
 import { waysFrom } from "../ways";
 import type { Interface } from "./interfaces";
 import type { SavedQuery } from "./savedsql";
-import { condBody, condReady, ConditionFields, condWords, NONE, OPS, right, type Cond, type Condition, type Readable } from "./conditions";
+import { condBody, condReady, ConditionFields, condWords, NONE, OPS, right, type Case, type Cond, type Condition, type Readable } from "./conditions";
 import { PickFitting, useForm } from "./forms";
 import { fileOf, UploadFile, WaitingFile } from "./attached";
 
 type ParamType = "text" | "number" | "date" | "boolean" | "choice" | "object" | "file";
 export interface Parameter { name: string; label: string; type: ParamType; several?: boolean; required: boolean; choices: string[]; object_type_id: string | null;
   start?: { value?: unknown; property?: string; special?: "today" | "submitted_by" }; asked_if?: Condition[]; only?: Condition[] }
-interface CheckDef extends Condition { message: string; either?: Condition[] }
+interface CheckDef extends Case { message: string; either?: Case[] }
 interface Edit { op: "set_property" | "add_link" | "remove_link" | "set_linked" | "create_object" | "delete_object" | "by_function"; key?: string | null; if_exists?: "change" | null; values?: { property: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null }[]; link_type_id?: string; object_type_id?: string; only_if?: { property: string; op: string; value?: unknown } | null; property?: string; parameter?: string | null; lookup?: string | null; value?: unknown; special?: "today" | "submitted_by" | null; name?: string; each?: { function: string } | null }
 export interface ActionType {
   id: string; name: string; title: string; description: string; object_type_id: string; object_type: string | null; version: number;
@@ -350,7 +350,7 @@ interface LookRow { id: string; label: string; query: string; property: string; 
 /** The names that a formula uses, outside its texts and without its functions. */
 const namesIn = (formula: string) => new Set([...formula.replace(/"[^"]*"|'[^']*'/g, " ").matchAll(/\[([^\]]+)\]|([A-Za-z_]\w*)(?!\w*\s*\()/g)].map((m) => m[1]?.trim() ?? m[2]));
 const written = (name: string) => /^[A-Za-z_]\w*$/.test(name) && !/^(and|or|not|yes|no|true|false|empty)$/i.test(name) ? name : `[${name}]`;
-interface CheckRow { any: Cond[]; message: string }  // it passes when one of them holds
+interface CheckRow { any: Cond[][]; message: string }  // it passes when one of them holds, and that is when all of its conditions do
 
 function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: string; types: TypeInfo[]; links: LinkInfo[]; interfaces: Interface[]; onDone: () => void; onClose: () => void }) {
   const [title, setTitle] = useState("");
@@ -422,10 +422,12 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
     </select>
   );
   const patchRow = <T,>(rows: T[], set: (r: T[]) => void, i: number, change: Partial<T>) => set(rows.map((r, j) => (j === i ? { ...r, ...change } : r)));
+  /** Other conditions for one alternative of a check, or none to take it away. */
+  const alternative = (i: number, j: number, all: Cond[]) => patchRow(checks, setChecks, i, { any: checks[i].any.map((x, k) => (k === j ? all : x)).filter((x) => x.length) });
   const remove = <T,>(rows: T[], set: (r: T[]) => void, i: number) => <button type="button" className="btn sm ghost icon" aria-label="Remove this row" onClick={() => set(rows.filter((_, j) => j !== i))}><Trash2 size={13} /></button>;
   const lookName = (id: string) => slug(looks.find((k) => k.id === id)?.label ?? "");
   const dropLook = (id: string) => {  // and what used it
-    setLooks(looks.filter((k) => k.id !== id)); setChecks(checks.map((r) => ({ ...r, any: r.any.filter((c) => c.subject !== `look:${id}`) })).filter((r) => r.any.length));
+    setLooks(looks.filter((k) => k.id !== id)); setChecks(checks.map((r) => ({ ...r, any: r.any.map((all) => all.filter((c) => c.subject !== `look:${id}`)).filter((all) => all.length) })).filter((r) => r.any.length));
     setFixed(fixed.filter((f) => f.source !== `look:${id}`)); setLinked(linked.filter((l) => l.source !== `look:${id}` && !Object.values(l.gets ?? {}).includes(`look:${id}`)));
   };
   // The inputs that hold a record of a known type, whose properties can then be read.
@@ -519,9 +521,10 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
           ...(r.when ? { only_if: { property: r.when, op: r.op, ...(r.op.startsWith("is_") ? {} : { value: r.than }) } } : {}) })),
         ...(deletes ? [{ op: "delete_object" }] : []),
       ],
-      checks: checks.map((r) => ({ ...r, any: r.any.filter((c) => c.subject) })).filter((r) => r.any.length).map((r) => {
-        const [own, ...either] = r.any.map((c) => condBody(c, lookName));
-        return { ...own, ...(either.length ? { either } : {}), message: r.message || `Only allowed when ${r.any.map((c) => condWords(c, (id) => looks.find((k) => k.id === id)?.label ?? "")).join(" or ")}`.slice(0, 300) };
+      checks: checks.map((r) => ({ ...r, any: r.any.map((all) => all.filter((c) => c.subject)).filter((all) => all.length) })).filter((r) => r.any.length).map((r) => {
+        const [own, ...either] = r.any.map((all): Case => { const [c, ...also] = all.map((x) => condBody(x, lookName)); return { ...c, ...(also.length ? { also } : {}) }; });
+        const label = (id: string) => looks.find((k) => k.id === id)?.label ?? "";
+        return { ...own, ...(either.length ? { either } : {}), message: r.message || `Only allowed when ${r.any.map((all) => all.map((c) => condWords(c, label)).join(" and ")).join(", or ")}`.slice(0, 300) };
       }),
     };
     run(() => put(`/workspaces/${ws}/action-types`, body), "Action saved").then((r) => { if (r) { onDone(); onClose(); } });
@@ -691,19 +694,20 @@ function DefineAction({ ws, types, links, interfaces, onDone, onClose }: { ws: s
       <div className="field stack tight"><span>Only allow it when</span>
         {checks.map((r, i) => (
           <div key={i} className="stack tight" data-testid="check">
-            {r.any.map((c, j) => <div key={j} className="row wrap">
-              {j > 0 && <span className="small muted">or</span>}
-              <ConditionFields c={c} set={(change) => patchRow(checks, setChecks, i, { any: r.any.map((x, k) => (k === j ? { ...x, ...change } : x)) })} own={own} subjects={own} inputs={above()} looks={lookOptions} who first={alone ? "Value…" : "Property…"} about="Allow it when" />
-              {j > 0 && <button type="button" className="btn sm ghost icon" aria-label="Remove this alternative" onClick={() => patchRow(checks, setChecks, i, { any: r.any.filter((_, k) => k !== j) })}><Trash2 size={13} /></button>}
-            </div>)}
+            {r.any.map((all, j) => all.map((c, n) => <div key={`${j}.${n}`} className="row wrap" style={n > 0 ? { paddingLeft: 24 } : undefined}>
+              {(j > 0 || n > 0) && <span className="small muted">{n > 0 ? "and" : "or"}</span>}
+              <ConditionFields c={c} set={(change) => alternative(i, j, all.map((x, k) => (k === n ? { ...x, ...change } : x)))} own={own} subjects={own} inputs={above()} looks={lookOptions} who first={alone ? "Value…" : "Property…"} about="Allow it when" />
+              {n === all.length - 1 && n < 5 && <button type="button" className="btn sm ghost" onClick={() => alternative(i, j, [...all, NONE])}><Plus size={13} /> And</button>}
+              {(j > 0 || n > 0) && <button type="button" className="btn sm ghost icon" aria-label={n > 0 ? "Remove this condition" : "Remove this alternative"} onClick={() => alternative(i, j, n > 0 ? all.filter((_, k) => k !== n) : [])}><Trash2 size={13} /></button>}
+            </div>))}
             <div className="row wrap">
               <input className="input" style={{ width: 320 }} placeholder="Message when it is not allowed" aria-label="Message when it is not allowed" value={r.message} onChange={(e) => patchRow(checks, setChecks, i, { message: e.target.value })} />
-              {r.any.length < 6 && <button type="button" className="btn sm ghost" onClick={() => patchRow(checks, setChecks, i, { any: [...r.any, NONE] })}><Plus size={13} /> Or</button>}
+              {r.any.length < 6 && <button type="button" className="btn sm ghost" onClick={() => patchRow(checks, setChecks, i, { any: [...r.any, [NONE]] })}><Plus size={13} /> Or</button>}
               {remove(checks, setChecks, i)}
             </div>
           </div>
         ))}
-        <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setChecks([...checks, { any: [NONE], message: "" }])}><Plus size={13} /> Add a check</button>
+        <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setChecks([...checks, { any: [[NONE]], message: "" }])}><Plus size={13} /> Add a check</button>
       </div>
       <div className="field stack tight" data-testid="notify"><span>Tell people once it is applied</span>
         {notes.map((n, i) => (

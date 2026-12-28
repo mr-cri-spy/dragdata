@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import places
+from . import places, shapes
 
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,59}$")]
 PropName = Annotated[str, Field(min_length=1, max_length=120)]
@@ -21,7 +21,8 @@ Scalar = str | bool | int | float
 WIDE = Context(prec=100)  # digits enough for every number that ``number`` takes; the usual 28 are not
 SAID = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "lt": "is less than", "lte": "is at most",
         "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty",
-        "near": "is within", "inside": "is inside"}
+        "near": "is within", "inside": "is inside", "like": "looks like", "not_like": "does not look like"}
+TYPED = ("near", "inside", "like", "not_like")  # compared with something that a person writes, and nothing else
 
 
 # --------------------------------------------------------------------------- values
@@ -58,7 +59,9 @@ def compare(left: Any, op: str, right: Any) -> bool:
     if isinstance(right, list):  # another property, which holds several values
         return any(compare(left, "eq", x) for x in right) == (op == "eq") if op in ("eq", "ne") else any(compare(left, op, x) for x in right)
     if isinstance(left, list):  # true for a list when it is for one of its values, and "is not" when none of them is it
-        return all(compare(x, op, right) for x in left) if op == "ne" else any(compare(x, op, right) for x in left)
+        return all(compare(x, op, right) for x in left) if op in ("ne", "not_like") else any(compare(x, op, right) for x in left)
+    if op in ("like", "not_like"):
+        return shapes.like(left, right) == (op == "like")
     if op in ("near", "inside"):
         return places.holds(left, op, right)
     if left in (None, ""):
@@ -71,13 +74,20 @@ def compare(left: Any, op: str, right: Any) -> bool:
     return {"eq": a == b, "ne": a != b, "gt": a > b, "gte": a >= b, "lt": a < b, "lte": a <= b}[op]
 
 
+def typed(op: str, value: Any) -> None:
+    """Refuse a comparison with something that could never be answered."""
+    if op in ("like", "not_like"):
+        shapes.check(value)
+    places.check(op, value)
+
+
 # --------------------------------------------------------------------------- conditions
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
 class Comparison(Strict):
-    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty", "near", "inside"]
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty", "near", "inside", "like", "not_like"]
     value: Scalar | list[Scalar] | None = None
 
     def _beside(self) -> bool:
@@ -87,14 +97,14 @@ class Comparison(Strict):
     @model_validator(mode="after")
     def _right_side(self) -> Comparison:
         if self._beside():
-            if self.value is not None or self.op in ("in", "not_in", "is_set", "is_empty", "near", "inside"):
+            if self.value is not None or self.op in ("in", "not_in", "is_set", "is_empty", *TYPED):
                 raise ValueError("a condition compares with one thing: a value, an input or a property")
             return self
         if self.op in ("in", "not_in") and not isinstance(self.value, list):
             raise ValueError(f"{self.op} needs a list of values")
         if self.op in ("eq", "ne", "gt", "gte", "lt", "lte") and (self.value is None or isinstance(self.value, list)):
             raise ValueError(f"{self.op} needs one value")
-        places.check(self.op, self.value)
+        typed(self.op, self.value)
         return self
 
 
@@ -144,13 +154,26 @@ class Condition(_Beside):
         return all(self.holds(props, {**given, self.parameter: x}, who) for x in v)
 
 
-class Check(Condition):
-    """Passes when it holds, or one of ``either`` does; otherwise ``message`` is shown."""
+class Case(Condition):
+    """Holds when its own condition and all of ``also`` do."""
+    also: list[Condition] = Field(default_factory=list, max_length=5)
+
+    def _all(self, props: dict, given: dict, who: dict) -> bool:
+        return all(c._for_each(props, given, who) for c in (self, *self.also))
+
+
+class Check(Case):
+    """Passes when it holds, or one of ``either`` does; otherwise ``message`` is shown. Anything that "and" and "or" can say
+    in brackets within brackets can be written like this, so there is no need for more depth."""
     message: str = Field(min_length=3, max_length=300)
-    either: list[Condition] = Field(default_factory=list, max_length=5)
+    either: list[Case] = Field(default_factory=list, max_length=5)
 
     def passes(self, props: dict, given: dict, who: dict) -> bool:
-        return any(c._for_each(props, given, who) for c in (self, *self.either))
+        return any(c._all(props, given, who) for c in (self, *self.either))
+
+    def every(self) -> list[Condition]:
+        """All of its conditions."""
+        return [x for c in (self, *self.either) for x in (c, *c.also)]
 
 
 class Fit(_Beside):
@@ -175,9 +198,9 @@ class Start(Strict):
 def _parts(d: Mapping) -> Iterator[tuple[Mapping, str]]:
     """The conditions of an action definition, as stored, that are about its own object, and what each is for."""
     for c in d.get("checks") or ():
-        yield c, "a check"
-        for x in c.get("either") or ():
-            yield x, "a check"
+        for case in (c, *(c.get("either") or ())):
+            for x in (case, *(case.get("also") or ())):
+                yield x, "a check"
     for p in d.get("parameters") or ():
         for x in p.get("asked_if") or ():
             yield x, "decides what is asked"
@@ -206,7 +229,7 @@ def varies(d: Mapping) -> bool:
 def renamed(part: dict, names: Mapping[str, str]) -> dict:
     """A condition or a starting value under the new names of the properties of its own object."""
     out = {k: names.get(v, v) if k in ("property", "with_property") and v else v for k, v in part.items()}
-    return {**out, "either": [renamed(x, names) for x in out["either"]]} if out.get("either") else out
+    return {**out, **{k: [renamed(x, names) for x in out[k]] for k in ("either", "also") if out.get(k)}}
 
 
 def renamed_input(p: dict, names: Mapping[str, str], chosen: Mapping[str, str] | None = None) -> dict:
