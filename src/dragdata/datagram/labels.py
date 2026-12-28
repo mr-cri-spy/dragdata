@@ -298,7 +298,7 @@ def look(conn: Connection, ws: str) -> None:
             for k, v in (props or {}).items():
                 values[k].append(v)
         after = [{**p, "semantic": [*(p.get("semantic") or ()), *more]} if (more := sorted(
-            {f"holds:{k}" for k in content.by_values(values[p["name"]])} - {*(p.get("semantic") or ())})) else p for p in t.properties]
+            {f"holds:{k}" for k in content.by_groups(values[p["name"]], p.get("type") or "")} - {*(p.get("semantic") or ())})) else p for p in t.properties]
         if after != t.properties:
             conn.execute(T.object_types.update().where(OT.id == t.id).values(properties=after))
 

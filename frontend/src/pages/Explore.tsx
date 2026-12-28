@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Database, Download, FolderOpen, Plus, Save, Trash2, X } from "lucide-react";
 import { del, draftOf, post, put } from "../api";
 import type { ActionType } from "../components/actions";
+import { PartOf, isGroups } from "../components/groups";
 import type { Interface } from "../components/interfaces";
 import { MAX_MANY, RunOnMany, runsOnMany } from "../components/many";
 import { PlaceMap } from "../components/placemap";
@@ -42,7 +43,7 @@ function fromHash(hash: string): Exploration | null {
 const said = (c: Condition) => {
   const op = OPS.find(([v]) => v === c.op)?.[1] ?? c.op.replace("_", " ");
   const value = c.days_from_today != null ? (c.days_from_today === 0 ? "today" : `today ${c.days_from_today > 0 ? "+" : "−"} ${Math.abs(c.days_from_today)} days`) : Array.isArray(c.value) ? c.value.map(show).join(", ") : c.value == null ? "" : number(c.value);
-  return `${c.property ?? "links"} ${op} ${value}`.trim();
+  return `${[c.property ?? "links", c.part].filter(Boolean).join(" ")} ${op} ${value}`.trim();
 };
 
 const Swatch = ({ other }: { other?: boolean }) => <i aria-hidden className={`explore-swatch${other ? " other" : ""}`} />;
@@ -86,18 +87,19 @@ const numeric = (properties: Found["properties"], name: string) => ["integer", "
 const asNumber = (d: Found, i: number, v: unknown) => typeof v === "number" || (typeof v === "string" && numeric(d.properties, d.columns[i]) && /^-?\d{1,12}(\.\d+)?$/.test(v));
 
 function AddFilter({ properties, about, onAdd }: { properties: Found["properties"]; about?: string; onAdd: (c: Condition) => void }) {
-  const [c, setC] = useState({ property: "", op: "eq", value: "" });
+  const [c, setC] = useState({ property: "", part: "", op: "eq", value: "" });
   const bare = c.op.startsWith("is_"), typed = c.value.trim();
   const isNumber = numeric(properties, c.property);
   const add = (e: FormEvent) => {
     e.preventDefault();
-    onAdd({ property: c.property, op: c.op, ...(bare ? {} : { value: isNumber && !c.op.endsWith("like") && /^-?\d{1,15}(\.\d+)?$/.test(typed) ? Number(typed) : typed }) });
+    onAdd({ property: c.property, ...(c.part ? { part: c.part } : {}), op: c.op, ...(bare ? {} : { value: isNumber && !c.op.endsWith("like") && /^-?\d{1,15}(\.\d+)?$/.test(typed) ? Number(typed) : typed }) });
     setC({ ...c, value: "" });
   };
   return (
     <form className="row wrap" onSubmit={add} aria-label={about ? `Add a filter on the ${about}` : "Add a filter"}>
-      <select className="input" style={{ width: 170 }} aria-label="Property" value={c.property} onChange={(e) => setC({ ...c, property: e.target.value })}><option value="">{about ? `Filter by its ${about}…` : "Filter by…"}</option>{properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>
+      <select className="input" style={{ width: 170 }} aria-label="Property" value={c.property} onChange={(e) => setC({ ...c, property: e.target.value, part: "" })}><option value="">{about ? `Filter by its ${about}…` : "Filter by…"}</option>{properties.map((p) => <option key={p.name}>{p.name}</option>)}</select>
       {c.property && <>
+        <PartOf kind={properties.find((p) => p.name === c.property)?.type} value={c.part} onChange={(part) => setC({ ...c, part })} />
         <select className="input" style={{ width: 130 }} aria-label="Comparison" value={c.op} onChange={(e) => setC({ ...c, op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         {!bare && <input className="input" style={{ width: PLACEHOLDER[c.op] ? 210 : 140 }} placeholder={PLACEHOLDER[c.op]} aria-label="Value" autoFocus value={c.value} onChange={(e) => setC({ ...c, value: e.target.value })} />}
         <button className="btn sm" disabled={!bare && !c.value.trim()}><Plus size={13} /> Add</button>
@@ -249,7 +251,7 @@ export function Explore() {
             </div>}
             {d.total === 0 && !d.against ? <div className="panel"><Empty title="Nothing fits"><p>Remove a filter to see more.{leftOut(d) && ` Left out: ${leftOut(d)}.`}</p></Empty></div> : <>
               <div className="tiles">{d.charts.map((c) => <ChartCard key={c.property} c={c} f={formatOf(d.type.id, c.property)} total={d.against ? d.against.both + d.against.here : d.total} others={d.against?.total} onPick={(cs) => !old && add(cs)} onDrop={() => go({ charts: d.charts.map((o) => o.property).filter((p) => p !== c.property), page: x.page })} />)}</div>
-              {d.charts.length < MAX_CHARTS && <select className="input" style={{ width: 200 }} aria-label="Add a chart" value="" onChange={(e) => go({ charts: [...d.charts.map((c) => c.property), e.target.value], page: x.page })}><option value="">Add a chart of…</option>{d.properties.filter((p) => !d.charts.some((c) => c.property === p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}
+              {d.charts.length < MAX_CHARTS && <select className="input" style={{ width: 200 }} aria-label="Add a chart" value="" onChange={(e) => go({ charts: [...d.charts.map((c) => c.property), e.target.value], page: x.page })}><option value="">Add a chart of…</option>{d.properties.filter((p) => !isGroups(p.type) && !d.charts.some((c) => c.property === p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}
               <section className="panel" aria-label="Objects">
                 <div className="panel-head"><h2>{num(d.total)} {d.total === 1 ? "object" : "objects"}</h2>
                   {d.columns.length < MAX_COLUMNS && <select className="input" style={{ width: 170 }} aria-label="Add a column" value="" onChange={(e) => go({ columns: [...d.columns, e.target.value], page: x.page })}><option value="">Add a column…</option>{d.properties.filter((p) => !d.columns.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}</select>}</div>

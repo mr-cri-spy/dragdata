@@ -58,6 +58,8 @@ export function show(v: unknown): string {
     const signs = v.length > 1 ? /[\n;]/ : /[\n;|,]|^\s*\[/;
     return v.some((x) => signs.test(String(x))) || /^\s*\[/.test(String(v[0])) ? JSON.stringify(v) : v.join("; ") || "–";
   }
+  // Groups of fields in one line, as in "Asha, 98200; Ravi, 98111".
+  if (Array.isArray(v)) return v.map((x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.values(x).map(show).join(", ") : show(x))).join("; ");
   if (typeof v === "object") return JSON.stringify(v);
   return String(v).replace(/(.) \[at_[0-9a-f]{20}\]$/s, "$1"); // the number of an attached file, see attached.tsx
 }

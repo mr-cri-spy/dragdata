@@ -14,6 +14,7 @@ from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
+from functools import partial
 from itertools import pairwise
 from typing import Annotated, Any, Literal
 
@@ -58,6 +59,7 @@ MAX_READS = 300_000  # objects read for one trend, about two seconds; a bigger t
 class Condition(_Strict):
     """``property <op> value``, a comparison on how many links of one type the object has, or whether a saved query or a function lists it."""
     property: PropName | None = None
+    part: PropName | None = None  # a field, where the property holds groups of them. Conditions on the same property are then about one group
     link_type_id: str | None = Field(default=None, max_length=40)
     query: str | None = Field(default=None, min_length=1, max_length=40)  # the id of a saved query that lists objects by their ``_id``
     function: str | None = Field(default=None, min_length=1, max_length=80)  # a function in code that gives a list of records
@@ -70,6 +72,8 @@ class Condition(_Strict):
     def _shape(self) -> Condition:
         if [self.property, self.link_type_id, self.query, self.function].count(None) != 3:
             raise ValueError("a condition reads exactly one property, one link type, one saved query or one function")
+        if self.part and not self.property:
+            raise ValueError("only a property has parts")
         if self.by_list():
             if self.op not in ("in", "not_in") or self.value is not None or self.days_from_today is not None:
                 raise ValueError("a saved query or a function takes in or not_in, without a value")
@@ -94,7 +98,7 @@ class Condition(_Strict):
     @model_serializer(mode="wrap")
     def _said(self, plain: Any) -> dict:
         """Without what is not used, so that an older version can still read a saved one."""
-        return {k: v for k, v in plain(self).items() if v or k not in ("query", "function", "inputs")}
+        return {k: v for k, v in plain(self).items() if v or k not in ("part", "query", "function", "inputs")}
 
     def by_list(self) -> bool:
         """Whether something else lists the objects that it is true for, as they are today."""
@@ -194,8 +198,14 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
         raise ActionError(f"{d.group_by} of {t.name} is not a number, so it cannot be split into {'bands' if d.group_bands else 'steps'}")
     if d.uses() and _dated(t, d):
         raise ActionError(f"{d.title} gives a date, so it cannot be put together with other metrics")
+    grouped = {p["name"]: held for p in t.properties if (held := lists.fields(p.get("type")))}
+    if by := next((p for p in (d.group_by, d.then_by) if p in grouped), None):
+        raise ActionError(f"{by} of {t.name} holds groups of fields, so nothing can be split by it")
     links = G._link_type_map(conn, ws)
     for c in d.conditions:
+        if c.part and c.part not in grouped.get(c.property or "", {}):
+            has = ", ".join(grouped.get(c.property or "", {}))
+            raise ActionError(f"{c.property} of {t.name} has no field {c.part}" + (f". It has {has}" if has else ""))
         lt = links.get(c.link_type_id or "")
         if c.link_type_id and t.is_interface:
             if c.link_type_id not in t.link_names:
@@ -334,7 +344,12 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
         for lt in link_types(t, d) for way, end in (("out", T.links.c.source_id), ("in", T.links.c.target_id))}
     if past and any(c.by_list() for c in d.conditions):
         raise ActionError(f"Nothing is known before today: {ONLY_TODAY}", 404)
-    lists = [(_listed(conn, ws, c), c.op == "in") for c in d.conditions if c.by_list()]
+    of_parts: dict[str, list[tuple[str, Callable[[Any], bool]]]] = defaultdict(list)
+    for c, v in tests:
+        if c.part and c.property:
+            of_parts[c.property].append((c.part, partial(_holds, c.op, v)))
+    tests = [(c, v) for c, v in tests if not c.part]
+    listed_by = [(_listed(conn, ws, c), c.op == "in") for c in d.conditions if c.by_list()]
     rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(T.objects).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else []),
@@ -346,13 +361,18 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
         if o.is_stub:  # only referred to by another record, so its properties are unknown, not empty
             left_out["referenced_only"] += 1
             continue
-        if any((o.id in listed) != wanted_there for listed, wanted_there in lists):
+        if any((o.id in listed) != wanted_there for listed, wanted_there in listed_by):
             continue
         props = t.read(o.object_type_id, o.properties)
         if made and found:
             props = {**props, **made.values(props, formulas, today, found.of(o.id))}
-        if all(compare(_left(c, props, degree, o, t), c.op, v) for c, v in tests):
+        if all(compare(_left(c, props, degree, o, t), c.op, v) for c, v in tests) and all(
+                lists.meets(props.get(p), asked) for p, asked in of_parts.items()):
             yield o, props
+
+
+def _holds(op: str, right: Any, left: Any) -> bool:
+    return compare(left, op, right)
 
 
 def _listed(conn: Connection, ws: str, c: Condition) -> set[str]:

@@ -394,7 +394,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     # The table keeps such a cell as it is written. Only the property holds its values one by one.
     several = {c: [lists.read(r.get(c), k) for r in table.rows] for c, k in plan.kinds.items() if lists.element(k)}
     for c, held in several.items():
-        found = {f"holds:{k}" for k in content.by_values([v for v in held if v])}
+        found = {f"holds:{k}" for k in content.by_groups([v for v in held if v], plan.kinds[c])}
         kind_profiles = {**kind_profiles, c: {**kind_profiles[c], "semantic": sorted({*kind_profiles[c].get("semantic", []), *found})}}
     props = []
     for m in plan.mappings:

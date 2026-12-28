@@ -188,7 +188,8 @@ class UploadInit(BaseModel):
 
 class PropertyEdit(BaseModel):
     property: str = Field(min_length=1, max_length=120)
-    value: str | float | int | bool | None
+    # or the groups of a list of them, such as the contacts of a customer
+    value: str | float | int | bool | None | Annotated[list[dict[str, str | float | int | bool | None]], Field(max_length=500)]
     note: str = Field(default="", max_length=500)
 
 

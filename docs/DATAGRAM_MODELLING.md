@@ -60,6 +60,29 @@ guesses that a column holds lists, so this has to be written down.
 A list cannot identify a record, stand for a property of an interface or a shared property, or decide which records a member sees.
 Numbers in a list are not added up.
 
+## Properties that hold a list of groups
+
+A customer has several contacts, each with a name, a phone number and a role. The kind **List of groups of fields** holds them in
+one property: you name up to 20 fields and say whether each is a text, a number, a date, yes or no, or an email address. If the
+contacts have a life of their own, say because other records are linked to them, make them a type with a link instead.
+
+- **From a file.** The cell `Asha, 98200, buyer; Ravi, 98111, accounts` gives two groups. A new line or `;` stands between
+  groups, and `|`, or else a comma, between the fields, in the order in which you named them. A cell with JSON, such as
+  `[{"person": "Asha", "role": "buyer"}]`, is read by the names. A group with more than there are fields for stays as it was
+  written, and the file's page says how many there are and where the first one is.
+- **By hand.** The page of a record shows the groups as a table and changes them in one. An action takes the same text as a file.
+  What does not fit the fields is refused.
+- **Conditions.** In Explore, metrics and rules, a condition is about one field or about any of them. Conditions on fields of the
+  same property have to be true for one and the same group: "role is buyer" and "person is Ravi" finds the customers for whom Ravi
+  buys, not those with Ravi in accounts and somebody else as the buyer. "Is not" and "is empty" are then also about one group: there is
+  one with another role, or without a phone number.
+- **Later.** Fields can be added while records hold values. One can only be taken away, or read as another kind, while there are none.
+
+A formula, SQL, a CSV file and a function read the groups as JSON text, which is read back as the same groups. In the checks of an action, a
+condition is about any of the fields. Nothing can be split by such a property or added up in it, and it has no chart. Hiding it or
+putting a label on it covers all of its fields. A [label](DATAGRAM_LABELS.md) that covers salaries or phone numbers by itself also covers the
+property when one of its fields is called so or holds them.
+
 ## Properties that hold a place
 
 The kind "Place on a map" holds where something is, as the text `19.076, 72.8777` with the latitude first. A file, a person
@@ -163,10 +186,10 @@ Files attached to a record are under `/api/dg/workspaces/{ws}/objects/{id}/attac
 - The key of a type cannot be changed to another property afterwards. It can be renamed.
 - A key has one property.
 - A person can add 200 properties to one type.
-- A group is not a value of its own: a record has one address, not a list of them (that is a type of its own, with a link), and a
-  function takes the street and the city, not the address.
+- Properties that belong together are not a value of their own: a function takes the street and the city, not the address. For several
+  addresses, use a list of groups. A field of such a group holds one value, and no place, file or list.
 - There is no kind for a line or an area on a map.
 - An attached file has up to 10 MB, is not checked for viruses, and has no preview. A property holds one. A file is not deleted with its record, as a deletion can be undone.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.
-- The code is in `modelling.py`, `lists.py`, `places.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_places.py` and `test_together.py`.
+- The code is in `modelling.py`, `lists.py`, `places.py` and `together.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py`, `test_groups_of_fields.py`, `test_places.py` and `test_together.py`.

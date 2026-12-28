@@ -283,7 +283,7 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
         values = [*lists.flat(v[p["name"]] for _, v in found if _has(v.get(p["name"])))]
         different = len({str(v).casefold() for v in values})
         kind = "text" if lists.element(p.get("type")) else _kind(values, p.get("type"))
-        if p["name"] in own or different < 2 or (kind == "text" and different > max(MAX_BARS, len(values) // 2)):
+        if lists.fields(p.get("type")) or p["name"] in own or different < 2 or (kind == "text" and different > max(MAX_BARS, len(values) // 2)):
             continue
         if kind == "text" and (different == len(values) or any(str(v).startswith(("{", "[")) for v in values)):
             continue
@@ -302,6 +302,8 @@ def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict
 def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None, typed: str | None = None) -> dict | None:
     """With ``there``, the same bars are counted for both sets. An object with a list is in the bar of each of its values."""
     ours, theirs = ([x for _, v in found if _has(v.get(name)) for x in _once(v[name])] for found in (here, there or []))
+    if lists.fields(typed):  # each value has several fields, and a bar is about one thing
+        return None
     without, others = (sum(not _has(v.get(name)) for _, v in found) for found in (here, there or []))
     values = [*ours, *theirs]
     if not values:

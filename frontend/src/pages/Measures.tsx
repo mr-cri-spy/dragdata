@@ -10,13 +10,14 @@ import { Value, useFormats, type Format } from "../values";
 import { AutomationsPanel } from "../components/automations";
 import { canAsk, isList, isPlain, plainInputs, type CodeFunction } from "../components/code";
 import { DraftButton } from "../components/drafts";
+import { PartOf, isGroups } from "../components/groups";
 import { InputFields, isOpen, typed, type Inputs, type SavedQuery, type Scalar } from "../components/savedsql";
 import { Trend, dayName, isDay } from "../components/trend";
 import type { Interface } from "../components/interfaces";
 import { exploreLink } from "./Explore";
 import type { ObjectType } from "./Ontology";
 
-export interface Condition { property?: string | null; link_type_id?: string | null; query?: string; function?: string; inputs?: Record<string, Scalar>; op: string; value?: unknown; days_from_today?: number | null }
+export interface Condition { property?: string | null; part?: string | null; link_type_id?: string | null; query?: string; function?: string; inputs?: Record<string, Scalar>; op: string; value?: unknown; days_from_today?: number | null }
 interface Definition { kind: "metric" | "rule"; name: string; title: string; description?: string; object_type_id: string; conditions: Condition[]; aggregate: string; property?: string | null; times?: string | null; group_by?: string | null; group_every?: string | null; year_starts?: number | null; group_bands?: number[]; group_width?: number | null; percentile?: number | null; then_by?: string | null; plus?: string[]; minus?: string[]; over?: string | null; percent?: boolean; severity: "low" | "medium" | "high" }
 interface Part { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }
 interface Group { group: string | null; value: number | string | null; objects: number }
@@ -109,7 +110,7 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
 export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"], ["near", "is within"], ["inside", "is inside"], ["like", "looks like"], ["not_like", "does not look like"]];
 const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["median", "Middle value (median) of"], ["percentile", "Percentile of"], ["count_distinct", "Different values of"]];
 /** `inputs`: what is filled in for a saved query or a function. One that is left empty keeps the value that the query starts with. */
-interface Row { subject: string; op: string; value: string; today: boolean; inputs?: Inputs }
+interface Row { subject: string; part?: string; op: string; value: string; today: boolean; inputs?: Inputs }
 const EVERY: [string, string][] = [["hour", "Hour"], ["day", "Day"], ["week", "Week"], ["month", "Month"], ["quarter", "Quarter"], ["year", "Year"], ["", "Value as it is"]];
 const MONTHS = Array.from({ length: 12 }, (_, i) => new Date(2026, i, 1).toLocaleDateString(undefined, { month: "long" }));
 const QUERY = "query:", CODE = "function:";
@@ -160,7 +161,7 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
       ...(r.subject.startsWith(CODE) ? { function: r.subject.slice(CODE.length) } : { query: r.subject.slice(QUERY.length) }), op: r.op,
       inputs: Object.fromEntries(Object.entries(r.inputs ?? {}).filter(([, v]) => !isOpen(v)).map(([n, v]) => [n, typed(v)])),
     } : ({
-      ...(r.subject.startsWith("link:") ? { link_type_id: r.subject.slice(5) } : { property: r.subject }), op: r.op,
+      ...(r.subject.startsWith("link:") ? { link_type_id: r.subject.slice(5) } : { property: r.subject, ...(r.part ? { part: r.part } : {}) }), op: r.op,
       ...(r.op.startsWith("is_") ? {} : r.today ? { days_from_today: Number(r.value) || 0 } : { value: r.value }),
     })),
   }), "Saved").then((r) => { if (r) { onDone(); onClose(); } });
@@ -174,12 +175,12 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
         {f.aggregate !== "count" && <Field label="Of this property"><select className="input" value={f.property} onChange={(e) => setF({ ...f, property: e.target.value })}><option value="">Choose…</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>}
         {f.aggregate === "percentile" && <Field label="So many of 100 are at or below"><input className="input" style={{ width: 90 }} inputMode="numeric" value={f.place} onChange={(e) => setF({ ...f, place: e.target.value })} /></Field>}
         {multiplies && <Field label="Times (optional)"><select className="input" value={f.times} onChange={(e) => setF({ ...f, times: e.target.value })}><option value="">Nothing</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>}
-        <Field label="Split by (optional)"><select className="input" value={f.groupBy} onChange={(e) => { setF({ ...f, groupBy: e.target.value, every: /^(list of )?date/.test(props.find((p) => p.name === e.target.value)?.type ?? "") ? "month" : "", bands: "", width: "", thenBy: "", over: "" }); setTerms([]); }}><option value="">Do not split</option>{props.map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>
+        <Field label="Split by (optional)"><select className="input" value={f.groupBy} onChange={(e) => { setF({ ...f, groupBy: e.target.value, every: /^(list of )?date/.test(props.find((p) => p.name === e.target.value)?.type ?? "") ? "month" : "", bands: "", width: "", thenBy: "", over: "" }); setTerms([]); }}><option value="">Do not split</option>{props.filter((p) => !isGroups(p.type)).map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>
         {dated && <Field label="For each"><select className="input" value={f.every} onChange={(e) => setF({ ...f, every: e.target.value })}>{EVERY.filter(([v]) => v !== "hour" || timed).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>}
         {numeric && <Field label="In bands that start at (optional)"><input className="input" placeholder="0, 30, 60, 90" value={f.bands} onChange={(e) => setF({ ...f, bands: e.target.value, width: "" })} />{wrong && <span className="xs muted">Up to 12 numbers, from low to high, with commas in between</span>}</Field>}
         {numeric && <Field label="Or in steps of (optional)"><input className="input" style={{ width: 90 }} inputMode="decimal" placeholder="50" value={f.width} onChange={(e) => setF({ ...f, width: e.target.value, bands: "" })} />{f.width.trim() !== "" && !width && <span className="xs muted">A number above 0</span>}</Field>}
         {yearly && <Field label="The year starts in"><select className="input" value={f.starts} onChange={(e) => setF({ ...f, starts: e.target.value })}>{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</select></Field>}
-        {f.groupBy && <Field label="Then by (optional)"><select className="input" value={f.thenBy} onChange={(e) => setF({ ...f, thenBy: e.target.value })}><option value="">Nothing</option>{props.filter((p) => p.name !== f.groupBy).map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>}
+        {f.groupBy && <Field label="Then by (optional)"><select className="input" value={f.thenBy} onChange={(e) => setF({ ...f, thenBy: e.target.value })}><option value="">Nothing</option>{props.filter((p) => p.name !== f.groupBy && !isGroups(p.type)).map((p) => <option key={p.name}>{p.name}</option>)}</select></Field>}
       </div>}
       {!isRule && bases.length > 0 && <div className="field stack tight"><span>Add or take away other metrics (optional)</span>
         {terms.map((t, i) => (
@@ -201,7 +202,7 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
           <div key={i} className="row wrap">
             <select className="input" style={{ width: 170 }} aria-label="Condition on" value={r.subject} onChange={(e) => {
               const to = e.target.value, asks = asksOf(to);
-              change(i, { subject: to, inputs: Object.fromEntries(asks.map((x) => [x.name, { type: x.type, value: "" }])), ...(byList(to) ? { op: "in", today: false } : to.startsWith("link:") ? { op: "is_empty", today: false } : byList(r.subject) ? { op: "eq" } : {}) });
+              change(i, { subject: to, part: "", inputs: Object.fromEntries(asks.map((x) => [x.name, { type: x.type, value: "" }])), ...(byList(to) ? { op: "in", today: false } : to.startsWith("link:") ? { op: "is_empty", today: false } : byList(r.subject) ? { op: "eq" } : {}) });
             }}>
               <option value="">Choose…</option>
               <optgroup label="Property">{props.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</optgroup>
@@ -209,6 +210,7 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
               {queries.length > 0 && <optgroup label="Listed by a saved query">{queries.map((q) => <option key={q.id} value={QUERY + q.id}>{q.name}</option>)}</optgroup>}
               {listers.length > 0 && <optgroup label="Listed by a function">{listers.map((x) => <option key={x.name} value={CODE + x.name}>{x.name}</option>)}</optgroup>}
             </select>
+            <PartOf kind={props.find((p) => p.name === r.subject)?.type} value={r.part ?? ""} onChange={(part) => change(i, { part })} />
             <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => change(i, { op: e.target.value, ...(PLACEHOLDER[e.target.value] && r.today ? { today: false, value: "" } : {}) })}>{byList(r.subject) ? <><option value="in">lists it</option><option value="not_in">does not list it</option></> : OPS.filter(([v]) => !r.subject.startsWith("link:") || !PLACEHOLDER[v]).map(([v, l]) => <option key={v} value={v}>{r.subject.startsWith("link:") && v === "is_empty" ? "is none" : r.subject.startsWith("link:") && v === "is_set" ? "is one or more" : l}</option>)}</select>
             {!r.op.startsWith("is_") && !byList(r.subject) && <>
               <input className="input" style={{ width: PLACEHOLDER[r.op] ? 210 : 90 }} placeholder={PLACEHOLDER[r.op]} aria-label={r.today ? "Days from today" : "Value"} inputMode={r.today ? "numeric" : undefined} value={r.value} onChange={(e) => change(i, { value: e.target.value })} />

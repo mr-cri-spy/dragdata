@@ -94,6 +94,8 @@ def set_property(conn: Connection, ws: str, oid: str, prop: str, value: Any, act
     if isinstance(value, list) and not lists.element(kind):  # its kind can have been changed since an action was saved
         raise ActionError(f"{prop} holds one value, and got a list", 409)
     value = lists.as_kept(value, kind)
+    if why := lists.misfit(value, kind):
+        raise ActionError(f"{prop} {why}")
     from . import together  # it builds on this module
     beside = together.before_an_edit(conn, ws, obj, prop)
     replaced = knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop)

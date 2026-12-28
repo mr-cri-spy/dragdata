@@ -58,6 +58,8 @@ def compare(left: Any, op: str, right: Any) -> bool:
         return any(compare(left, "eq", x) for x in right) == (op == "in")
     if isinstance(right, list):  # another property, which holds several values
         return any(compare(left, "eq", x) for x in right) == (op == "eq") if op in ("eq", "ne") else any(compare(left, op, x) for x in right)
+    if isinstance(left, dict):  # one of a list of groups: the condition is about any of its fields
+        left = [*left.values()]
     if isinstance(left, list):  # true for a list when it is for one of its values, and "is not" when none of them is it
         return all(compare(x, op, right) for x in left) if op in ("ne", "not_like") else any(compare(x, op, right) for x in left)
     if op in ("like", "not_like"):

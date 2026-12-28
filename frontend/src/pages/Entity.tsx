@@ -12,6 +12,7 @@ import { OverTime, type Timeline } from "../components/timeline";
 import { num, show, stamp, when } from "../format";
 import { useSession } from "../state";
 import { Value, rank, type Format } from "../values";
+import { GroupsInput, GroupsTable, asRows, isGroups, type Filled } from "../components/groups";
 import { SeriesLine, isSeries } from "../components/series";
 import { AttachedFile, EditFile, fileOf } from "../components/attached";
 import { EditTogether, groupsOf, type InGroup } from "../components/together";
@@ -31,23 +32,25 @@ export interface ObjectDetail {
   merges: { id: string; survivor_id: string; merged_id: string; actor: string | null; created_at: string; undone_at?: string | null }[];
 }
 
-function EditProperty({ ws, oid, props, initial, onDone, onClose }: { ws: string; oid: string; props: string[]; initial?: string; onDone: () => void; onClose: () => void }) {
+function EditProperty({ ws, oid, props, kinds, now, initial, onDone, onClose }: { ws: string; oid: string; props: string[]; kinds: Map<string, string>; now: Record<string, unknown>; initial?: string; onDone: () => void; onClose: () => void }) {
   const [prop, setProp] = useState(initial ?? props[0] ?? "");
   const [value, setValue] = useState("");
+  const [rows, setRows] = useState<Record<string, Filled[]>>({});  // by property, so that nothing typed for one is saved for another
   const [note, setNote] = useState("");
   const { run, busy } = useAction();
+  const kind = kinds.get(prop), grouped = isGroups(kind), groups = rows[prop] ?? asRows(now[prop]);
   return (
-    <Modal title="Edit a property" onClose={onClose} footer={
+    <Modal wide={grouped} title="Edit a property" onClose={onClose} footer={
       <>
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={busy || !prop} onClick={() => run(() => post(`/workspaces/${ws}/objects/${oid}/properties`, { property: prop, value, note }), "Property updated").then((r) => { if (r) { onDone(); onClose(); } })}>Save</button>
+        <button className="btn primary" disabled={busy || !prop} onClick={() => run(() => post(`/workspaces/${ws}/objects/${oid}/properties`, { property: prop, value: grouped ? groups : value, note }), "Property updated").then((r) => { if (r) { onDone(); onClose(); } })}>Save</button>
       </>
     }>
       <Field label="Property">
         <input className="input" list="prop-names" value={prop} onChange={(e) => setProp(e.target.value)} />
         <datalist id="prop-names">{props.map((p) => <option key={p} value={p} />)}</datalist>
       </Field>
-      <Field label="New value"><input className="input" value={value} onChange={(e) => setValue(e.target.value)} /></Field>
+      {grouped ? <GroupsInput kind={kind!} rows={groups} onChange={(r) => setRows({ ...rows, [prop]: r })} left={asRows(now[prop]).length < (Array.isArray(now[prop]) ? now[prop].length : 0)} /> : <Field label="New value"><input className="input" value={value} onChange={(e) => setValue(e.target.value)} /></Field>}
       <Field label="Reason (recorded in the audit log)"><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       <p className="small muted">Your edit is added as a manual assertion. The values from source files stay on record and remain visible in lineage. In a property that holds a list, write ; between the values.</p>
     </Modal>
@@ -171,7 +174,7 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
                       </div>
                       <div className="stack tight">
                         <div className="row between wrap">
-                          <span className="prop-val">{kinds.get(p) === "file" && fileOf(o.properties?.[p]) ? <AttachedFile ws={ws} oid={oid} {...fileOf(o.properties[p])!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}</span>
+                          <span className="prop-val">{kinds.get(p) === "file" && fileOf(o.properties?.[p]) ? <AttachedFile ws={ws} oid={oid} {...fileOf(o.properties[p])!} /> : isGroups(kinds.get(p)) ? <GroupsTable value={o.properties?.[p]} kind={kinds.get(p)!} /> : <Value v={o.properties?.[p]} f={formats.get(p)} />}</span>
                           <span className="row">
                             {srcs.length > 0 && (
                               <button className="btn sm ghost" onClick={() => setOpenSources(openSources === p ? null : p)} aria-expanded={openSources === p}>
@@ -321,7 +324,7 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
             )}
             {action && <RunAction ws={ws} oid={oid} action={action} onDone={state.reload} onClose={() => setAction(null)} />}
             {editing && kinds.get(editing) === "file" && <EditFile ws={ws} oid={oid} property={editing} value={o.properties?.[editing]} onDone={state.reload} onClose={() => setEditing(undefined)} />}
-            {editing !== undefined && kinds.get(editing ?? "") !== "file" && <EditProperty ws={ws} oid={oid} props={propNames.filter((p) => kinds.get(p) !== "file")} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
+            {editing !== undefined && kinds.get(editing ?? "") !== "file" && <EditProperty ws={ws} oid={oid} kinds={kinds} now={o.properties ?? {}} props={propNames.filter((p) => kinds.get(p) !== "file")} initial={editing ?? undefined} onDone={state.reload} onClose={() => setEditing(undefined)} />}
             {changing && groups.has(changing) && <EditTogether ws={ws} oid={oid} name={changing} properties={d.type.properties.filter((p) => p.type !== "file" && groups.get(changing)!.includes(p.name)).sort((a, b) => a.group!.at - b.group!.at)} values={o.properties ?? {}} onDone={state.reload} onClose={() => setChanging(null)} />}
             {merging && (
               <Modal title={`Merge another ${o.type} into this one`} onClose={() => setMerging(false)}>
