@@ -24,6 +24,8 @@ a [formula](DATAGRAM_FORMULAS.md), which is read by a small parser and never run
 | `aggregate` | `count`, `sum`, `avg`, `min`, `max`, `count_distinct` | not allowed |
 | `property` | required unless the aggregate is `count` | not allowed |
 | `group_by` | optional | not allowed |
+| `group_every`, `year_starts` | optional: `day`, `week`, `month`, `quarter` or `year`, for a date in `group_by` | not allowed |
+| `then_by` | optional: a property that splits each group again | not allowed |
 | `times` | optional: a property to multiply by, on each object, before adding up | not allowed |
 | `plus`, `minus` | optional: names of up to five other metrics to add, and five to take away | not allowed |
 | `over` | optional: the name of another metric to divide by | not allowed |
@@ -74,6 +76,30 @@ Some lists need several steps, such as "the fewest customers who together owe ha
   that are filled in keep their names. An owner can still change what it does.
 
 **Before going back to an older DataGram,** delete metrics and rules that use a function. It cannot read them.
+
+## Per month, and split by two things
+
+"Billed per month" adds up `amount`, is split by `billedOn`, and has `"group_every": "month"`. Choose a date under *Split by*
+in the form and it asks for each what: a day, week, month, quarter or year.
+
+- **Periods are in order, and an empty one is shown.** A month in which nothing was billed says 0. An average, smallest or largest
+  value of nothing is empty, not 0.
+- **A year can start in any month.** With `"year_starts": 4` the quarters and years are those of a financial year from April:
+  `2026-27 Q1` is April to June 2026. Weeks start on Monday and are numbered as in ISO 8601.
+- Objects without a date are a group of their own, at the end.
+- The latest 50 periods are shown. When the first and the last are more than 400 periods apart, one of the dates is probably a
+  mistake, and the empty ones in between are left out.
+- A date with a time counts on the day that it was written with. It is not moved to another time zone.
+- The ask box and agents also tell the last three periods, without those still to come.
+
+`"then_by": "status"` splits each group again, and gives a table: a row for each month and a column for each status. *All* is
+worked out over all objects of the row, so an average there is a real average, and not one of averages. The 12 largest columns are
+shown, and the page says how many are not.
+
+Both also work for a metric that [is worked out from others](#working-one-metric-out-from-others): each part is split in the same way.
+On a dashboard the table is a tile like any other chart, but choosing a period does not filter the page.
+
+**Before going back to an older DataGram,** delete metrics that use `group_every` or `then_by`. It cannot read them.
 
 ## Multiplying on each object
 

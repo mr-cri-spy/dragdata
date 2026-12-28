@@ -87,7 +87,7 @@ def own_for_rows(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, st
             from .formulas import FormulaError
             raise FormulaError(f"{name} {_DATED}")
         return make
-    return {n: (never(n), *f[1:]) if _dated(all_of_them[n], all_of_them) else f for n, f in found.items()}
+    return {n: (never(n), *f[1:]) if dated(all_of_them[n], all_of_them) else f for n, f in found.items()}
 
 
 def offered_for_rows(conn: Connection, ws: str) -> list[dict]:
@@ -95,10 +95,11 @@ def offered_for_rows(conn: Connection, ws: str) -> list[dict]:
     lists = {P.list_of(k) for k in P.KINDS.values()}
     fs = ready(conn, ws)
     return [{"use": f.use, "what": f.about or _BY_AN_OWNER} for f in fs.values()
-            if not f.on_records and not _dated(f, fs) and not lists & {f.gives, *(k for _, k, _ in f.inputs)}]
+            if not f.on_records and not dated(f, fs) and not lists & {f.gives, *(k for _, k, _ in f.inputs)}]
 
 
-def _dated(f: P.Function, others: dict[str, P.Function]) -> bool:
+def dated(f: P.Function, others: dict[str, P.Function]) -> bool:
+    """Whether it asks for today, also through another."""
     return f.dated or any(others[n].dated for n in P.behind(f, others))
 
 
@@ -217,6 +218,8 @@ def attempt(conn: Connection, ws: str, body: TryBody | CodeBody) -> dict:
 
 def _strange(conn: Connection, ws: str, f: P.Function) -> str | None:
     """A type or property that a function on records names and that is not there."""
+    if f.on_tables:
+        return f"{f.name} works on whole tables. Write it as a step of a combined table"
     from .by_function import names_problem  # it builds on this module
     return names_problem(conn, ws, f)
 
@@ -317,7 +320,14 @@ def _unfilled(conn: Connection, ws: str, before: str, f: P.Function) -> tuple[st
 
 
 def _called_in(items: Iterable[dict]) -> set[str]:
-    return set().union(*(calls(x.get("formula") or "") for x in items))
+    return set().union(*(_calls_of_code(x["code"]) if x.get("op") == "code" else calls(x.get("formula") or "") for x in items))
+
+
+def _calls_of_code(code: str) -> set[str]:
+    try:
+        return {name for name, _, _ in P.parsed(code).calls}
+    except P.CodeError:  # written for a later version of this program
+        return set()
 
 
 def _tables(conn: Connection, ws: str) -> list[tuple[str, set[str], str | None]]:
@@ -363,7 +373,7 @@ def hold_for_rows(conn: Connection, ws: str, items: Iterable[Any]) -> None:
     for name in sorted(names):
         if name not in fs:
             raise ActionError(f"There is no function {name} here")
-        if _dated(fs[name], fs):
+        if dated(fs[name], fs):
             raise ActionError(f"{name} {_DATED}")
 
 
@@ -410,7 +420,7 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
         raise ActionError(f"{used[0]} uses {f.name}, so it cannot begin to read or change records. Make another function for that", 409)
     others[f.name] = f
     follow = {name for name, other in others.items() if name != f.name and f.name in P.behind(other, others)}
-    if old and _dated(f, others) and (rows_of := next((who for who, called, _ in _tables(conn, ws) if called & {f.name, *follow}), None)):
+    if old and dated(f, others) and (rows_of := next((who for who, called, _ in _tables(conn, ws) if called & {f.name, *follow}), None)):
         raise ActionError(f"{rows_of} uses {f.name}, where the same row has to give the same on every day. So it cannot use today()", 409)
     for name in sorted(follow):
         if wrong := _wrong(have[name].code, [Example(**e) for e in have[name].examples], others):

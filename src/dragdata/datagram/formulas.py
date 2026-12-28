@@ -849,7 +849,7 @@ def delete(conn: Connection, ws: str, type_id: str, name: str, user: dict) -> No
     m = T.measures.c
     for r in conn.execute(sa.select(m.title, m.definition).where(m.workspace_id == ws, m.object_type_id == type_id).order_by(m.title)):
         d = r.definition
-        if name in (d.get("property"), d.get("times"), d.get("group_by"), *(c.get("property") for c in d.get("conditions", []))):
+        if name in (d.get("property"), d.get("times"), d.get("group_by"), d.get("then_by"), *(c.get("property") for c in d.get("conditions", []))):
             raise FormulaError(f"{r.title} uses {name}. Change or delete that one first", 409)
     conn.execute(F.delete().where(F.c.workspace_id == ws, F.c.object_type_id == type_id, F.c.name == name))
     _record_ontology_change(conn, ws, {"op": "delete_formula", "type": t["name"], "name": name}, actor=user["email"])

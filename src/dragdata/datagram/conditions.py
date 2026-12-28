@@ -9,8 +9,6 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Mapping
 from decimal import Context, Decimal, InvalidOperation
-from itertools import product
-from math import prod
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -147,21 +145,10 @@ class Condition(_Beside):
             return bool(who.get(self.person)) and self.holds_for(who[self.person], props, given)
         return self.holds_for(props.get(self.property) if self.property else given.get(self.parameter or self.lookup or ""), props, given)
 
-    def _for_each(self, props: dict, given: dict, who: dict, one: Mapping[str, Any]) -> bool:
-        """The same, but for an input that takes several values every one of them has to meet it: a check that one good
-        value could satisfy would let any other through. ``one`` says which of them is looked at now."""
-        if not self.parameter:
-            return self.holds(props, given, who)
-        v = one.get(self.parameter, given.get(self.parameter))
-        return all(self.holds_for(x, props, given) for x in (v if isinstance(v, list) else [v]))
-
 
 class Case(Condition):
     """Holds when its own condition and all of ``also`` do."""
     also: list[Condition] = Field(default_factory=list, max_length=5)
-
-    def _all(self, props: dict, given: dict, who: dict, one: Mapping[str, Any]) -> bool:
-        return all(c._for_each(props, given, who, one) for c in (self, *self.also))
 
 
 class Check(Case):
@@ -171,15 +158,27 @@ class Check(Case):
     either: list[Case] = Field(default_factory=list, max_length=5)
 
     def passes(self, props: dict, given: dict, who: dict) -> bool:
-        # Each value of a list has to pass the check as a whole: "Pune or Goa" lets a list with both through.
-        several = {c.parameter: v for c in self.every() if c.parameter and isinstance(v := given.get(c.parameter), list)}
-        for name, values in several.items():  # those that meet the same conditions stand for each other
-            asks = [c for c in self.every() if c.parameter == name]
-            several[name] = [*{tuple(c.holds_for(v, props, given) for c in asks): v for v in values}.values()]
-        if prod(map(len, several.values())) > 10_000:  # then every condition has to hold for all of them, which is stricter
-            return any(c._all(props, given, who, {}) for c in (self, *self.either))
-        return all(any(c._all(props, given, who, dict(zip(several, vs, strict=True))) for c in (self, *self.either))
-                   for vs in product(*several.values()))
+        """Each value of a list has to pass the check as a whole: "Pune or Goa" lets a list with both through. So this looks
+        for one value of each list with which no case holds. Such values break a condition of every case, and going case by
+        case takes at most 6 to the power of 6 steps, however long the lists are and however many there are."""
+        lists = {c.parameter: v or [None] for c in self.every() if c.parameter and isinstance(v := given.get(c.parameter), list)}
+        cases: list[list[tuple[str, int]]] = []  # per case: a list, and which of its values break a condition (one bit each)
+        for case in (self, *self.either):
+            asks: list[tuple[str, int]] = []
+            for c in (case, *case.also):
+                if c.parameter in lists:
+                    asks.append((c.parameter, sum(1 << i for i, v in enumerate(lists[c.parameter]) if not c.holds_for(v, props, given))))
+                elif not c.holds(props, given, who):
+                    break  # this case does not hold whatever the values are
+            else:
+                cases.append(asks)
+
+        def fails(at: int, left: dict[str, int]) -> bool:
+            """``left`` says which values of each list can still be the one."""
+            return at == len(cases) or any(both and fails(at + 1, {**left, name: both})
+                                           for name, bad in cases[at] if (both := left[name] & bad))
+
+        return not fails(0, {name: (1 << len(vs)) - 1 for name, vs in lists.items()})
 
     def every(self) -> list[Condition]:
         """All of its conditions."""

@@ -28,7 +28,7 @@ hold bank codes stays covered, also when the next file has other text there.
 - A renamed property keeps its labels, also those found by its old name. Someone who is removed from the workspace gives theirs back.
 - A label can also come with a group of the [company directory](DATAGRAM_COMPANY_SIGN_IN.md).
 - If a file would name its records by a labelled property, they get their key as the name.
-- With a label on a kind of content, only owners can download a file that was not read yet.
+- With a label on a kind of content, only owners can download a file that was not read yet, or find words in one that is attached to a record.
 - Every change to a label is in the audit log.
 
 Everything in the table of [who can see a property](DATAGRAM_PROPERTY_VISIBILITY.md#what-a-limit-covers) holds for a

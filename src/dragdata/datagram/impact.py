@@ -151,6 +151,8 @@ def _uses(conn: Connection, ws: str, type_id: str, every: dict[str, list[dict]] 
             pairs.append((d.times, "multiplies by it"))
         if d.group_by:
             pairs.append((d.group_by, "groups by it"))
+        if d.then_by:
+            pairs.append((d.then_by, "groups by it"))
         pairs += [(c.property, "a condition") for c in d.conditions if c.property]
         got = reads(d.object_type_id, pairs or [(None, "counts these objects")])
         got += _asked({c.query for c in d.conditions if c.query})
@@ -330,7 +332,8 @@ def _without(conn: Connection, ws: str, file_id: str) -> dict:
 def _moved(old: dict, new: dict) -> dict:
     """One metric or rule before and after."""
     was, now = old["groups"], new["groups"]
-    changed = sum(was.get(g) != now.get(g) for g in was.keys() | now.keys())
+    differ = Counter(g[0] for g in was.keys() | now.keys() if was.get(g) != now.get(g))
+    changed = differ["cell"] or differ["groups"] or differ["columns"]  # a changed cell says it already for its row and column
     return {**{k: v for k, v in old.items() if k != "groups"}, "after": new["before"], "problem": new["problem"],
             "groups_changed": changed, "moved": old["before"] != new["before"] or changed > 0}
 
@@ -444,6 +447,10 @@ def _touched_measures(conn: Connection, ws: str, type_ids: set[str]) -> list[str
 
 def _value(conn: Connection, ws: str, name: str) -> dict:
     m = M.list_measures(conn, ws, EVERYTHING, name, every_group=True)[0]
+    r = m["result"] or {}
+    # Of a table also what each row and column comes to: an average of a row can move while each cell stays.
+    groups = {(k, g["group"]): g["value"] for k in ("groups", "columns") for g in r.get(k) or []} | {
+        ("cell", g, c): v for g, c, v in r.get("filled", [])}
     return {"name": name, "title": m["title"], "kind": m["kind"], "percent": m["percent"],
             "before": m["result"]["value"] if m["result"] else None, "problem": m["problem"],
-            "groups": {g["group"]: g["value"] for g in (m["result"] or {}).get("groups", [])}}
+            "groups": groups}

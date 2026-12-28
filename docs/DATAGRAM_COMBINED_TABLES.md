@@ -1,6 +1,6 @@
 # Combined tables
 
-An owner can make a new table from tables that are already loaded, from any file or source, without code. Set it up under
+An owner can make a new table from tables that are already loaded, from any file or source, without code or with a [step in code](#a-step-in-code). Set it up under
 Datasets, "Combine tables". A combined table can be made from another one, so several of them form a pipeline.
 
 ## The steps
@@ -11,6 +11,7 @@ Start with a table and add up to 30 steps. They run in order.
 |---|---|
 | Join another table | Brings in columns of another table, for rows whose values are the same in up to five pairs of columns. Keeps every row, only those with a match, or only those without one |
 | Add the rows of another table | Puts them below. Columns go by their name |
+| Work through whole tables in code | Rows that a [function](#a-step-in-code) makes of all the rows of one or more tables |
 | Work out totals | One row for each combination of values, with a sum, number, average, smallest, largest or number of different values |
 | The [cleaning steps](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in) | Keep rows, calculate, tidy, replace, fill, rename, leave out, keep one of each. A formula in them can call a [function in code](DATAGRAM_CODE_FUNCTIONS.md) |
 
@@ -20,6 +21,48 @@ Start with a table and add up to 30 steps. They run in order.
   so. Summing an invoice once for each of its receipts is the usual mistake. An owner can allow it for that step.
 - Capitals and extra spaces do not matter when values are matched. An empty value matches nothing.
 - Dates and percentages are used as DataGram read them: 2026-01-05, and 0.18 for 18%.
+
+## A step in code
+
+Some things need all rows at once and more than a join: paying the oldest invoices first, a running balance, giving each
+payment to the invoice that fits best. An owner writes that as a small function in Python, in a step of its own:
+
+```python
+def settle(invoices: rows, payments: rows) -> rows:
+    """Pays the oldest invoices of each customer first."""
+    of, left = {}, {}
+    for p in payments:
+        who = key(p.customer_id)
+        of[who] = of.get(who, []) + [p]
+        left[who] = left.get(who, 0) + p.amount
+    out = []
+    for i in sorted(invoices, key=lambda i: i.due):
+        who = key(i.customer_id)
+        part = min(left.get(who, 0), i.amount)
+        left[who] = left.get(who, 0) - part
+        out.append(copy_row(i, of.get(who, []), paid=part, open=i.amount - part))
+    return out
+```
+
+- The first input is the rows as they are at that step. A table is chosen for each of the others, up to nine. Steps before and
+  after it work as always, and so do the preview, the checks and making it again when a table changes.
+- `i.amount` or `i["Invoice number"]` reads a cell: a number, a date, a text or yes and no, as the table was read. A column
+  "Invoice number" can also be written `i.invoice_number`. An empty cell is `None`, and so is one that cannot be read, which the
+  preview counts.
+- `new_row(i, p, paid=5, ...)` makes a row, and `copy_row(i, p, paid=5)` one that keeps the columns of the first table.
+  Names with a space go in brackets, after the rows: `new_row(i, {"Paid in full": True})`.
+- `key(i.customer_id)` gives a text as a join compares it, so that "C1" and "c1 " are the same. Without it, texts are compared as
+  they are written.
+- **Every row says what it is made from.** Those are the first values, one row or a list of rows, and there has to be at least
+  one. They are what "Made from" shows. DataGram does not check that the code named all that it used.
+- The names of columns are written in the code and cannot be worked out by it, so DataGram knows which ones it read. Each column that it
+  writes counts as worked out from all of them, for [what is hidden](#what-is-hidden-stays-hidden).
+- The code is run by DataGram's own interpreter, with [the same small part of Python](DATAGRAM_CODE_FUNCTIONS.md#what-it-can-do). It can call the functions of the
+  workspace, and is made again when one of them changes. There is no library, no file, no network and no `today()`.
+- If it cannot go on, nothing is loaded, the earlier rows stay, and the message says which line. One step can take 10 million steps
+  of the interpreter, and 8,000 characters. A list can hold 150,000 values. Matching 50,000 invoices with 50,000 receipts by their number took 1.6 seconds on one 4-core
+  container. A loop inside a loop over that many rows does not fit: put the rows in a table by their number first.
+- A step has no versions or examples of its own, as the functions of the workspace have.
 
 ## Every row leads back to its source
 
@@ -62,7 +105,7 @@ also keep CashFlow up to date.
 - "Made from" lists the first 100 source rows of a row, and says how many there are.
 - The rows of one join may lead back to 2,000,000 source rows together. More is refused.
 - One is made at a time. Joining 50,000 invoices with their customers and loading nothing yet takes about 2 seconds.
-- Code only as a [function that works on one row](DATAGRAM_CODE_FUNCTIONS.md#in-the-steps-and-checks-of-a-table). No code over a whole table, no matching on nearly the same values, and no streaming.
+- Code is a small part of Python, without libraries. No matching on nearly the same values, and no streaming.
 - A table loaded from Word, PDF or a sheet can be used as well. Text of a document cannot.
 - An older version of DataGram does not know combined tables. After going back to one, they are not made again, and it does not
   hide what they worked out from hidden properties. Delete such results first.

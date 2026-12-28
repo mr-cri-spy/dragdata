@@ -169,6 +169,7 @@ and a rule among the [checks](DATAGRAM_CHECKS.md) call a function too, as in `ba
   table uses cannot start to use it.
 - Not with a list, as a row has no linked records.
 - If the code cannot go on for a row, the new cell is empty. That is not counted among the cells that could not be read.
+- What needs all rows at once is a [step in code](DATAGRAM_COMBINED_TABLES.md#a-step-in-code) of a combined table. It can call these functions too.
 - All rows of one table share the 20 million steps below. The function at the top of this page takes about 110 steps for a row,
   and 1.7 seconds for 50,000 rows on a 4-core container, where a plain formula takes 0.4. If the steps do not suffice, the step
   fails and the earlier rows stay.

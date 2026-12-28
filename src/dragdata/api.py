@@ -28,12 +28,14 @@ app = FastAPI(
 # after checking who sent it, get a larger, explicit cap.
 from .datagram.attached import MAX_BYTES as _ATTACHED  # noqa: E402
 from .datagram.config import load_settings as _dg_settings  # noqa: E402
+from .datagram import intake as _intake  # noqa: E402
 
 _DG = _dg_settings()
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes_from_env(),
                    path_limits={"/api/dg/local-store/": _DG.max_file_bytes, "/api/dg/tds/files/preview": _DG.max_file_bytes, **{
                        f"/api/dg/workspaces/*/{route}": _DG.max_file_bytes for route in (
                            "uploads/preview", "cashflow/files/preview", "cashflow/tally/preview", "cashflow/tds/files")},
+                       _intake.PATH: _intake.MAX_BODY,
                        "/api/dg/workspaces/*/objects/*/attachments": min(_DG.max_file_bytes, _ATTACHED),
                        "/api/dg/workspaces/*/action-files": min(_DG.max_file_bytes, _ATTACHED)}
                    if _DG.enabled else None)

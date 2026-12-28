@@ -26,6 +26,7 @@ LISTED = 50
 LONGEST = 1_000
 WAITS = "waiting:"  # how the subject of a note about requests to approve starts
 FILES = "file:"  # and of one about an uploaded file
+QUESTIONS = "questions"  # about checked questions whose answer is wrong
 SLOT = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 ALWAYS = {"record", "by"}  # what a message can name besides the inputs and lookups of its action
 N = T.notices
@@ -134,6 +135,14 @@ def file_checked(conn: Connection, ws: str, file: Any, message: str, held: bool)
          f"{message}.", None, None)
 
 
+def questions_wrong(conn: Connection, ws: str, some: list[str], count: int) -> None:
+    """Tell the owners which checked questions have a wrong answer now. What the answer should be is not repeated."""
+    more = f", and {count - len(some)} more" if count > len(some) else ""
+    _add(conn, ws, {uid for uid, (_, role) in _members(conn, ws).items() if role == "owner"}, QUESTIONS,
+         "A checked question has a wrong answer" if count == 1 else f"{count} checked questions have a wrong answer",
+         ", ".join(f"“{q}”" for q in some) + more, None, None)
+
+
 def listed(conn: Connection, ws: str, view: View, user_id: str) -> dict:
     """The latest notes of one member that they may see, and how many of those are unread.
 
@@ -155,9 +164,10 @@ def listed(conn: Connection, ws: str, view: View, user_id: str) -> dict:
     items = []
     for n in rows:
         about_file = n["about"].startswith(FILES) and role in ("owner", "editor")
-        if about_file or n["source_id"] in places:
+        about_questions = owner and n["about"] == QUESTIONS
+        if about_file or about_questions or n["source_id"] in places:
             items.append({**{k: n[k] for k in ("id", "title", "text", "object_id", "created_at", "count")}, "read": n["read_at"] is not None,
-                          "waits": False, "status": "", "place": "uploads" if about_file else places[n["source_id"]]})
+                          "waits": False, "status": "", "place": "uploads" if about_file else "search" if about_questions else places[n["source_id"]]})
             continue
         waits = n["about"].startswith(WAITS)
         if n["run_id"] in runs and (not waits or n["about"] in left):

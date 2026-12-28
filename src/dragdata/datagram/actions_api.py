@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 
 from . import actions as AX
 from . import automations as AU
@@ -26,6 +26,7 @@ from . import forms as FO
 from . import asking as ASK
 from . import code_functions as CF
 from . import formulas as FX
+from . import intake
 from . import interfaces as I
 from . import lookups as LU
 from . import many as MA
@@ -33,6 +34,7 @@ from . import measures as M
 from . import note_emails as NE
 from . import notices as NT
 from . import proposals as P
+from . import question_rounds as QR
 from . import source_reading as R
 from . import source_checks as K
 from . import sources as S
@@ -97,7 +99,22 @@ class SourceBody(LookBody):
 
 
 class ScheduleBody(BaseModel):
-    every: Literal["change", "hour", "day", "week"] | None  # change: only for a table made from others
+    # change: only for a table made from others. arrival: only for one that rows are sent to
+    every: Literal["change", "arrival", "hour", "day", "week"] | None
+
+
+class PushBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9 _-]*$")
+    key: list[str] = Field(min_length=1, max_length=3)  # the columns that tell rows apart
+    every: Literal["arrival", "hour", "day", "week"] | None = "arrival"
+
+    @field_validator("key")
+    @classmethod
+    def _names(cls, v: list[str]) -> list[str]:
+        v = [x.strip() for x in v]
+        if any(not x or len(x) > 200 or not x.isprintable() for x in v) or len(set(v)) < len(v):
+            raise ValueError("name one to three different columns")
+        return v
 
 
 class CombineBody(BaseModel):
@@ -528,7 +545,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def checked_questions(ws: str, user: dict = Depends(current_user)) -> dict:
         with rt.engine.connect() as conn:
             require_role(conn, ws, user, "owner")
-            return {"items": jsonable(CQ.listed(conn, ws))}
+            return jsonable(QR.overview(conn, ws))
 
     @router.post("/workspaces/{ws}/checked-questions")
     def new_checked_question(ws: str, body: CQ.Check, user: dict = Depends(current_user)) -> dict:
@@ -552,6 +569,14 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             CQ.delete(conn, ws, cid)
             audit(conn, ws, user, "checked_question.deleted", cid, {})
+        return {"ok": True}
+
+    @router.put("/workspaces/{ws}/question-schedule")
+    def schedule_questions(ws: str, body: QR.Schedule, user: dict = Depends(current_user)) -> dict:
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            QR.schedule(conn, ws, body.every, user)
+            audit(conn, ws, user, "checked_question.scheduled", ws, {"every": body.every})
         return {"ok": True}
 
     @router.post("/workspaces/{ws}/checked-questions/{cid}/ask")
@@ -741,11 +766,11 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             return {"id": W.queue_test(conn, ws, wid)}
 
     # ---------------------------------------------------------------- scheduled pulls (owners only)
-    def own_source(conn, ws: str, sid: str, made: bool | None = None) -> str:
-        """Its name. ``made`` says that it must be a table made from others, or must not be."""
+    def own_source(conn, ws: str, sid: str, made: bool | None = None, pushed: bool = False) -> str:
+        """Its name. ``made`` says that it must be a table made from others, or must not be. ``pushed``: rows are sent to it."""
         s = T.data_sources.c
         row = conn.execute(sa.select(s.name, s.config).where(s.workspace_id == ws, s.id == sid)).first()
-        if row is None or made not in (None, row.config["kind"] == "tables"):
+        if row is None or made not in (None, row.config["kind"] == "tables") or pushed and row.config["kind"] != "push":
             raise HTTPException(404, "Source not found")
         return row.name
 
@@ -774,11 +799,30 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             audit(conn, ws, user, "source.created", sid, {"name": body.name, "every": body.every})
         return {"id": sid}
 
+    @router.post("/workspaces/{ws}/sources/push")
+    def add_pushed(ws: str, body: PushBody, user: dict = Depends(current_user)) -> dict:
+        """A table that another system sends rows to. The token is returned here once and never again."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            made = intake.create(conn, rt.settings, ws, body.name.strip(), body.key, body.every, user)
+            audit(conn, ws, user, "source.created", made["id"], {"name": body.name, "every": body.every, "key": body.key})
+        return {**made, "path": intake.PATH}
+
+    @router.post("/workspaces/{ws}/sources/{sid}/token")
+    def renew_token(ws: str, sid: str, user: dict = Depends(current_user)) -> dict:
+        """A new token for the system that sends rows. The one before it stops at once."""
+        with change() as conn:
+            require_role(conn, ws, user, "owner")
+            name = own_source(conn, ws, sid, pushed=True)
+            token = intake.renew(conn, sid, user)
+            audit(conn, ws, user, "source.token_renewed", sid, {"name": name})
+        return {"id": sid, "token": token, "path": intake.PATH}
+
     @router.patch("/workspaces/{ws}/sources/{sid}")
     def schedule_source(ws: str, sid: str, body: ScheduleBody, user: dict = Depends(current_user)) -> dict:
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            name = own_source(conn, ws, sid, made=True if body.every == "change" else None)
+            name = own_source(conn, ws, sid, made=True if body.every == "change" else None, pushed=body.every == "arrival")
             S.schedule(conn, ws, sid, body.every)
             audit(conn, ws, user, "source.scheduled", sid, {"name": name, "every": body.every})
         return {"ok": True}

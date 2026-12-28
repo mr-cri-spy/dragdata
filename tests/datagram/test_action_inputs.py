@@ -266,6 +266,25 @@ def test_long_lists_pass_a_check_value_by_value_too():
     assert not check.passes({}, {"city": ["Pune", "Delhi"], "one": many, "two": many}, {})
 
 
+def test_many_lists_of_mixed_values_pass_a_check():
+    others = [f"input_{i}" for i in range(15)]
+    either = [{"parameter": "city", "op": "eq", "value": "Goa"},
+              *({"parameter": a, "op": "eq", "value": "yes", "also": [{"parameter": n, "op": "eq", "value": "yes"} for n in rest]}
+                for a, *rest in (others[i:i + 4] for i in range(0, 15, 4)))]
+    check = conditions.Check.model_validate({"parameter": "city", "op": "eq", "value": "Pune", "message": "Not these", "either": either})
+    given = {n: ["yes", "no"] for n in others}
+    assert check.passes({}, {"city": ["Pune", "Goa"], **given}, {})
+    assert not check.passes({}, {"city": ["Pune", "Delhi"], **given}, {})
+    assert check.passes({}, {"city": ["Pune", "Delhi"], **given, **{n: ["yes"] for n in others[:4]}}, {})
+
+
+def test_values_that_fail_only_together_fail_a_check():
+    check = conditions.Check.model_validate({"parameter": "aa", "op": "eq", "value": "x", "message": "Not these", "either": [
+        {"parameter": "bb", "op": "eq", "value": "x"}]})
+    assert check.passes({}, {"aa": ["x", "y"], "bb": ["x"]}, {}) and check.passes({}, {"aa": ["x"], "bb": ["x", "y"]}, {})
+    assert not check.passes({}, {"aa": ["x", "y"], "bb": ["x", "y"]}, {}) and not check.passes({}, {"aa": [], "bb": ["y"]}, {})
+
+
 def test_a_choice_in_a_list_is_checked_as_it_is_kept(w):
     _save(w, [{**TAGS, "type": "choice", "choices": [" blocked ", "a  b"]}], [_set("tags")], requires_approval=True,
           checks=[{"parameter": "tags", "op": "ne", "value": "blocked", "message": "Not that one"}])

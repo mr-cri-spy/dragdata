@@ -28,6 +28,7 @@ from . import graphops as G
 from . import interfaces as I
 from . import linked as L
 from . import lists
+from . import splits
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _rounded, _Strict, compare
 from .conditions import typed
 from .past import Past, State, TooMuchHistory, end_of
@@ -39,6 +40,7 @@ EVERY_ROW = Rows()
 CURRENCY = re.compile(r"currency(_?code)?", re.I)
 OF_AMOUNTS = ("sum", "avg", "min", "max")  # the results that mixed currencies spoil
 MAX_GROUPS = 50
+MAX_COLUMNS = 12  # of the second split
 MANY = 2_000  # objects to follow links from
 MAX_POINTS = 31
 MAX_PARTS = 10  # other metrics that one is worked out from, however deep
@@ -105,6 +107,9 @@ class MeasureDefinition(_Strict):
     property: PropName | None = None
     times: PropName | None = None  # each value is first multiplied by this property of the same object
     group_by: PropName | None = None
+    group_every: splits.Every | None = None  # a date is split into days, weeks and so on
+    year_starts: int | None = Field(default=None, ge=1, le=12)  # the month in which a year starts, for quarters and years
+    then_by: PropName | None = None  # each group is split again by this one
     plus: list[Name] = Field(default_factory=list, max_length=5)  # other saved metrics to add
     minus: list[Name] = Field(default_factory=list, max_length=5)  # and to take away
     over: Name | None = None  # then divide by another one
@@ -122,6 +127,12 @@ class MeasureDefinition(_Strict):
             raise ValueError("count takes no property, and every other calculation needs one")
         elif self.times and self.aggregate == "count_distinct":
             raise ValueError("only numbers can be multiplied, not a count of different values")
+        if (self.group_every or self.then_by) and not self.group_by:
+            raise ValueError("choose first what to split by")
+        if self.then_by and self.then_by == self.group_by:
+            raise ValueError("choose another property for the second split")
+        if self.year_starts and self.group_every not in ("quarter", "year"):
+            raise ValueError("only quarters and years depend on the month in which a year starts")
         if self.name in (name for _, name in self.uses()):
             raise ValueError("a metric cannot use itself")
         if self.times and self.property is None:
@@ -134,7 +145,11 @@ class MeasureDefinition(_Strict):
 
     def properties(self) -> list[str]:
         """Every property it reads."""
-        return [p for p in (self.property, self.times, self.group_by, *(c.property for c in self.conditions)) if p]
+        return [p for p in (self.property, self.times, self.group_by, self.then_by, *(c.property for c in self.conditions)) if p]
+
+    def split(self) -> dict[str, Any]:
+        """How it is split, for the metrics that it is worked out from."""
+        return {"group_by": self.group_by, "group_every": self.group_every, "year_starts": self.year_starts, "then_by": self.then_by}
 
     def uses(self) -> list[tuple[str, str]]:
         """The other metrics it is worked out from, each with what is done with it."""
@@ -155,6 +170,8 @@ def _check_references(conn: Connection, ws: str, d: MeasureDefinition, view: Vie
             raise ActionError(f"{p!r} is not a property of {t.name}")
         if t.hides(view, p):
             raise ActionError(f"It uses {p}, which is hidden from your role", 403)
+    if d.group_every and not any(p["name"] == d.group_by and (lists.element(p.get("type")) or p.get("type")) in ("date", "datetime") for p in t.properties):
+        raise ActionError(f"{d.group_by} of {t.name} is not a date, so it cannot be split by {d.group_every}")
     links = G._link_type_map(conn, ws)
     for c in d.conditions:
         lt = links.get(c.link_type_id or "")
@@ -240,7 +257,7 @@ def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: 
                               + ("nothing can be divided by it" if role == "over" else f"it is not an amount to {DOES[role]}"))
         if d.group_by and part.object_type_id != d.object_type_id:
             raise ActionError(f"{part.title} is about other objects, so the result cannot be split into groups")
-        part = part.model_copy(update={"group_by": d.group_by, "conditions": [*part.conditions, *(only or [])]})
+        part = part.model_copy(update={**d.split(), "conditions": [*part.conditions, *(only or [])]})
         _check_references(conn, ws, part, view)
         parts.append((role, _formula(conn, ws, part, view, path, count, only, of)))
     return _Formula(d, parts, of(d) if of else None)
@@ -251,7 +268,7 @@ def parts_of(d: MeasureDefinition, saved: dict[str, MeasureDefinition], seen: fr
     out: list[MeasureDefinition] = []
     for _, name in d.uses():
         if name in saved and name not in seen | {d.name}:
-            part = saved[name].model_copy(update={"group_by": d.group_by})
+            part = saved[name].model_copy(update=d.split())
             out += [part, *parts_of(part, saved, seen | {d.name})]
     return out
 
@@ -373,12 +390,13 @@ def _divide(top: dict, base: MeasureDefinition, bottom: dict) -> dict:
     elif not out["warning"] and a and b and a != b:
         out["warning"] = out["_warning"] = ("This divides amounts in one currency by amounts in another" if not out["_named"] else
                                             f"This divides amounts in {_money(top)} by amounts in {_money(bottom)}")
-    if "groups" in top:
-        parts = {g["group"]: g["value"] for g in bottom["_groups"]}
+    def split(over: list[dict], under: list[dict]) -> list[dict]:
+        parts = {g["group"]: g["value"] for g in under}
         # A group that only the second metric has is a real zero: none of its objects met the conditions.
-        rows = {**{g: {"group": g, "value": 0, "objects": 0} for g in parts}, **{g["group"]: g for g in top["_groups"]}} \
-            if top["_adds_up"] else {g["group"]: g for g in top["_groups"]}
-        _show_groups(out, [{**g, "value": ratio(g["value"], parts.get(k))} for k, g in rows.items()])
+        rows = {**({g: {"group": g, "value": 0, "objects": 0} for g in parts} if top["_adds_up"] else {}), **{g["group"]: g for g in over}}
+        return [{**g, "value": ratio(g["value"], parts.get(k))} for k, g in rows.items()]
+    if "_splits" in top:
+        _show_groups(out, {k: split(v, bottom["_splits"][k]) for k, v in top["_splits"].items()}, False)
     return out
 
 
@@ -401,11 +419,12 @@ def _add(own: dict, terms: list[tuple[str, MeasureDefinition, dict]]) -> dict:
                                                (None, None))
     if not out["warning"] and len(out["_currencies"]) > 1:
         out["warning"] = out["_warning"] = f"This puts together amounts in {_money(out)}"
-    if "groups" in own:
-        split = [{g["group"]: g for g in r["_groups"]} for r in results]
-        _show_groups(out, [{"group": k, "value": total([s[k]["value"] if k in s else None for s in split]),
-                            "objects": split[0][k]["objects"] if k in split[0] else 0}
-                           for k in dict.fromkeys(k for s in split for k in s)])
+    def together(name: str) -> list[dict]:
+        split = [{g["group"]: g for g in r["_splits"][name]} for r in results]
+        return [{"group": k, "value": total([s[k]["value"] if k in s else None for s in split]),
+                 "objects": split[0][k]["objects"] if k in split[0] else 0} for k in dict.fromkeys(k for s in split for k in s)]
+    if "_splits" in own:
+        _show_groups(out, {k: together(k) for k in own["_splits"]}, out["_adds_up"])
     return out
 
 
@@ -419,9 +438,34 @@ def _put_together(own: dict, parts: list[tuple[str, MeasureDefinition, dict]]) -
     return out
 
 
-def _show_groups(out: dict, groups: list[dict]) -> None:
-    out["_groups"] = ranked = _ranked(groups)
-    out["groups"], out["groups_hidden"] = ranked[:MAX_GROUPS], max(0, len(ranked) - MAX_GROUPS)
+def _show_groups(out: dict, found: dict[str, list[dict]], adds_up: bool, every: bool = False) -> None:
+    """Put the groups in order and show the first ones, or ``every`` one. A second split has its own totals, and a table with
+    a row for each group. ``adds_up`` says that nothing in a group is a zero, and not a value that is missing."""
+    d: MeasureDefinition = out["_d"]
+    out["_splits"], nothing = found, 0 if adds_up else None
+    if d.group_every:
+        have = {g["group"]: g for g in found["groups"]}
+        names = splits.between([n for n in have if n is not None], d.group_every, d.year_starts or 1)
+        rows = [have.get(n) or {"group": n, "value": nothing, "objects": 0} for n in names]
+        today = splits.period(out["as_of"][:10], d.group_every, d.year_starts or 1) or ""
+        out["so_far"] = [g for g in rows if g["group"] <= today][-3:]  # not those still to come, as with a due date
+        left = 0 if every else max(0, len(rows) - MAX_GROUPS)  # the latest ones are shown
+        shown, out["groups_hidden"] = rows[left:] + ([have[None]] if None in have else []), left
+    else:
+        rows = _ranked(found["groups"])
+        shown = rows if every else rows[:MAX_GROUPS]
+        out["groups_hidden"] = len(rows) - len(shown)
+    out["groups"] = shown
+    if d.then_by:
+        columns = _ranked(found["columns"])
+        out["columns"] = columns if every else columns[:MAX_COLUMNS]
+        out["columns_hidden"] = len(columns) - len(out["columns"])
+        cells = {g["group"]: g["value"] for g in found["cells"]}
+        if every:  # only those that hold something: with thousands of rows and columns nearly all are empty
+            out["filled"] = [[g, c, v] for (g, c), v in sorted(cells.items(), key=lambda x: str(x[0]))]
+            out.pop("cells", None)
+            return
+        out["cells"] = [[cells.get((g["group"], c["group"]), nothing) for c in out["columns"]] for g in shown]
 
 
 def _ranked(groups: list[dict]) -> list[dict]:
@@ -441,8 +485,8 @@ def current(conn: Connection, ws: str, d: MeasureDefinition, view: View, sample:
             raise ActionError("It uses a saved query or a function")
         return _put_together(_tally(conn, ws, f.d, sample, view=view, seen=seen, of=f.of), [(role, p.d, work(p, 0)) for role, p in f.parts])
     out = work(_formula(conn, ws, d, view, only=only, of=of), sample)
-    if every_group and "groups" in out:
-        out["groups"], out["groups_hidden"] = out["_groups"], 0
+    if every_group and "_splits" in out:
+        _show_groups(out, out["_splits"], out["_adds_up"] and not d.over, True)
     if seen.limited:  # without the title of a metric that they were not given
         out["warning"] = out["_warning"]
     return _public(out)
@@ -457,6 +501,8 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     t = _check_references(conn, ws, d, view or EVERYTHING)
     left_out: Counter = Counter()
     groups: dict[str | None, list] = defaultdict(list)
+    columns: dict[str | None, list] = defaultdict(list)
+    cells: dict[tuple[str | None, str | None], list] = defaultdict(list)
     values, currencies, nodes, several = [], set(), [], False
     currency = next((p["name"] for p in t.properties
                      if CURRENCY.fullmatch(p["name"])), None)
@@ -479,24 +525,31 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
         if currency and props.get(currency):
             currencies.add(str(props[currency]).strip().upper())
         if d.group_by:
-            mine = {None if g in (None, "") else str(g) for g in lists.each(props.get(d.group_by))}
-            several = several or len(mine) > 1
+            mine = {None if g in (None, "") else splits.period(g, d.group_every, d.year_starts or 1) if d.group_every else str(g)
+                    for g in lists.each(props.get(d.group_by))}
+            then = {None if g in (None, "") else str(g) for g in lists.each(props.get(d.then_by))} if d.then_by else set()
+            several = several or len(mine) > 1 or len(then) > 1
             for g in mine:
                 groups[g].append(v)
+            for h in then:
+                columns[h].append(v)
+                for g in mine:
+                    cells[g, h].append(v)
         if len(nodes) < sample:
             nodes.append({**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None})
     out: dict = {"value": _aggregate(d.aggregate, values), "objects_used": len(values), "left_out": dict(left_out),
-                 "_adds_up": d.aggregate in ("count", "sum", "count_distinct"),
+                 "_d": d, "_adds_up": d.aggregate in ("count", "sum", "count_distinct"),
                  "_named": not (view and currency and t.hides(view, currency)), "_warning": None,
                  "_currencies": currencies if d.aggregate in OF_AMOUNTS else set(),
                  "warning": None, "as_of": (end_of(past[1]) if past else T.now()).isoformat()}
-    if len(currencies) > 1 and d.aggregate in OF_AMOUNTS and d.group_by != currency:
+    if len(currencies) > 1 and d.aggregate in OF_AMOUNTS and (d.group_by != currency or d.then_by):
         out["warning"] = out["_warning"] = f"This mixes amounts in {_money(out)}" + (
             f". Group by {currency}, or filter to one" if out["_named"] else "")
     if several and not out["warning"]:
         out["warning"] = out["_warning"] = "Some objects are in more than one group, so the groups together are more than the whole"
     if d.group_by:
-        _show_groups(out, [{"group": g, "value": _aggregate(d.aggregate, v), "objects": len(v)} for g, v in groups.items()])
+        found: dict[str, dict] = {"groups": groups, **({"columns": columns, "cells": cells} if d.then_by else {})}
+        _show_groups(out, {k: [{"group": g, "value": _aggregate(d.aggregate, v), "objects": len(v)} for g, v in x.items()] for k, x in found.items()}, out["_adds_up"])
     if sample:
         out["objects"] = nodes
     return out
@@ -658,7 +711,7 @@ def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View
 
 def stored(d: MeasureDefinition) -> dict:
     """As saved. A metric without the newer parts stays readable for a DataGram from before they existed."""
-    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus", "times")}
+    return {k: v for k, v in d.model_dump(mode="json").items() if v or k not in ("plus", "minus", "times", "group_every", "year_starts", "then_by")}
 
 
 def asking(conn: Connection, ws: str, qid: str) -> list[str]:
@@ -746,13 +799,13 @@ def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) 
             g.workspace_id == ws, g.user_id == user_id).order_by(m.title)).all():
         d = MeasureDefinition.model_validate(r.definition)
         item: dict = {"name": d.name, "title": d.title, "kind": d.kind, "percent": d.percent, "severity": d.severity,
-                      "group_by": d.group_by, "result": None, "problem": None}
+                      **{k: v for k, v in d.split().items() if v or k == "group_by"}, "result": None, "problem": None}
         if fmt := formats.of_measure(d, shown):
             item["format"] = fmt
         try:
             _check_references(conn, ws, d, view)
             now = current(conn, ws, d, view, sample=50, seen=seen)
-            item["result"] = {k: now[k] for k in ("value", "objects_used", "left_out", "warning", "groups", "groups_hidden", "objects") if k in now}
+            item["result"] = {k: now[k] for k in ("value", "objects_used", "left_out", "warning", "groups", "groups_hidden", "columns", "columns_hidden", "cells", "objects") if k in now}
         except ActionError:  # it may count links, or use something hidden from them, since it was given
             item["problem"] = "This cannot be worked out for you. Ask a workspace owner"
         out.append(item)
@@ -788,6 +841,10 @@ def suggest(conn: Connection, ws: str, view: View, limit: int = 12) -> list[dict
             if p.get("type") in ("integer", "decimal") and words & {"amount", "total", "balance", "value", "outstanding"}:
                 ranked.append((0, {"kind": "metric", "title": f"{'' if 'total' in words else 'total '}{_words(p['name'])} of {label}s".capitalize(), "aggregate": "sum",
                                    "property": p["name"]}, t, "It adds up a money or amount column"))
+                if when := next((q["name"] for q in t["properties"] if q.get("type") in ("date", "datetime") and not view.hides(t["id"], q["name"])
+                                 and "due" not in _words(q["name"]).split()), None):
+                    ranked.append((2, {"kind": "metric", "title": f"{_words(p['name'])} of {label}s per month".capitalize(), "aggregate": "sum", "property": p["name"],
+                                       "group_by": when, "group_every": "month"}, t, f"It adds the column up for each month of {_words(when)}"))
             elif "due" in words and p.get("type") in ("date", "datetime"):
                 ranked.append((1, {"kind": "rule", "title": f"{label.capitalize()}s past their {_words(p['name'])}",
                                    "conditions": [{"property": p["name"], "op": "lt", "days_from_today": 0}]}, t,
@@ -833,6 +890,15 @@ def match_question(conn: Connection, ws: str, question: str, view: View, day: da
     return list_measures(conn, ws, view, best[1], sample=50, day=day)[0] if best else None
 
 
+def _say_periods(m: dict) -> str:
+    """The latest periods of a metric that is split by a date."""
+    if not m.get("group_every"):
+        return ""
+    past = m["result"].get("so_far", [])
+    said = ", ".join(f"{g['group']}: {_shown(g['value'], m['percent'])}" for g in past)
+    return f" By {m['group_every']}: {said}." if past else ""
+
+
 def say(m: dict) -> str:
     """One plain sentence for a measure's result."""
     r = m["result"]
@@ -845,7 +911,7 @@ def say(m: dict) -> str:
         text += (", all" if terms else "") + f" divided by {_shown(over['value'])} ({over['title']})" if over else ""
         value = "no value" if r["value"] is None else _shown(r["value"], m["percent"])
         lost = sum(v for x in (r, over or {"left_out": {}}, *terms) for k, v in x["left_out"].items() if k != "referenced_only")
-        return (f"{m['title']}: {value}, which is {text}."
+        return (f"{m['title']}: {value}, which is {text}." + _say_periods(m)
                 + (f" {lost} were left out because their value is missing or not a number." if lost else "")
                 + (f" {r['warning']}." if r["warning"] else ""))
     skipped = sum(v for k, v in r["left_out"].items() if k != "referenced_only")
@@ -856,6 +922,7 @@ def say(m: dict) -> str:
     else:
         text = f"{m['title']}: {_shown(r['value'])}, from {r['objects_used']} {m['object_type']} object(s)"
         text += f", each {m['property']} times {m['times']}." if m.get("times") else "."
+    text += _say_periods(m)
     if skipped:
         text += f" {skipped} were left out because their value is missing or not a number."
     return text + (f" {r['warning']}." if r["warning"] else "")

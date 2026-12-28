@@ -12,6 +12,8 @@ all use one function, `datagram/search.py`.
   Devanagari are found.
 - Property names are not searched, only values. The Ontology part of the search page finds types by
   their property names.
+- The search page also finds words in a PDF, Word or text file that is [attached to a record](DATAGRAM_MODELLING.md#properties-that-hold-a-file),
+  when all of them are in one passage. Object lists, the ask box and agents do not look there.
 - The ask box looks only at titles and keys when it works out which object a question names.
 
 ## Order

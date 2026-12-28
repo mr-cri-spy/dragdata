@@ -8,6 +8,7 @@
   the last pull is held until an owner says to load it.
 * **Checked before it replaces anything,** where an owner said what must be true: see ``source_checks``.
 * **Cleaned on the way in, and only what changed is read,** if an owner says so: see ``source_reading``.
+* **Or the other system sends its rows**, and the pull reads the table they change: see ``intake``.
 * **Public internet only**, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
   every redirect. Passwords and tokens are stored encrypted and never returned.
 """
@@ -36,7 +37,7 @@ import psycopg
 import sqlalchemy as sa
 from cryptography.fernet import InvalidToken
 from psycopg import sql
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 from sqlalchemy.engine import Connection, Engine
 
 from . import attached
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
     from .combine import Made, Tables
 
 log = logging.getLogger("datagram.sources")
+ARRIVAL = "arrival"  # soon after rows were sent
 EVERY = {"hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(days=7)}
 LEASE = timedelta(minutes=10)
 SOON = timedelta(seconds=10)
@@ -95,7 +97,25 @@ class WebFile(_Config):
         return self
 
 
+class Pushed(_Config):
+    """Rows that the other system sends (intake.py). There is nothing to fetch, only a table of our own to read."""
+    kind: Literal["push"]
+    key: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(min_length=1, max_length=3)
+    _table: tuple[list[str], list[list[str]]] | None = PrivateAttr(default=None)
+
+    @property
+    def table(self) -> tuple[list[str], list[list[str]]]:
+        if self._table is None:
+            raise SourceError("Nothing has been sent yet")
+        return self._table
+
+    @table.setter
+    def table(self, v: tuple[list[str], list[list[str]]]) -> None:
+        self._table = v
+
+
 Config = Annotated[Postgres | WebFile, Field(discriminator="kind")]
+Outside = Postgres | WebFile | Pushed
 
 
 def csv_link(url: str) -> str:
@@ -108,7 +128,9 @@ def csv_link(url: str) -> str:
     return f"https://docs.google.com/spreadsheets/d/{m[1]}/export?format=csv" + (f"&gid={gid}" if gid.isdigit() else "")
 
 
-def host_of(c: Postgres | WebFile) -> str:
+def host_of(c: Outside) -> str:
+    if isinstance(c, Pushed):
+        return ""
     return c.host if isinstance(c, Postgres) else urllib.parse.urlsplit(c.url).hostname or ""
 
 
@@ -238,10 +260,17 @@ def read_postgres(c: Postgres, password: str, max_rows: int, max_bytes: int, sam
 def as_csv(names: list[str], rows: list[list[str]]) -> bytes:
     """Sorted, because a database returns rows in any order and the same rows must give the same file."""
     out = io.StringIO()
-    w = csv.writer(out, lineterminator="\n")
-    w.writerow(names)
-    w.writerows(sorted(rows))
-    return out.getvalue().encode()
+    csv.writer(out, lineterminator="\n").writerows(sorted(rows))
+    return (first_line(names, out.getvalue()) + out.getvalue()).encode()
+
+
+def first_line(names: list[str], rest: str) -> str:
+    """The first line of a file that DataGram writes. All in quotes, which says that a comma is between the values, where something
+    in the file could be taken for that instead. Not always, so that the same rows still give the file they gave before."""
+    out = io.StringIO()
+    unsure = any(ch in text for text in (rest, *names) for ch in ";\t|")
+    csv.writer(out, lineterminator="\n", quoting=csv.QUOTE_ALL if unsure else csv.QUOTE_MINIMAL).writerow(names)
+    return out.getvalue()
 
 
 def fetch(url: str, token: str, max_bytes: int, opener: Callable[[str], http.client.HTTPConnection] | None = None) -> tuple[bytes, str]:
@@ -289,14 +318,16 @@ def fetch(url: str, token: str, max_bytes: int, opener: Callable[[str], http.cli
     raise SourceError("The address redirects too many times")
 
 
-def read(c: Postgres | WebFile, secret: str, settings: Settings) -> tuple[bytes, str]:
+def read(c: Outside, secret: str, settings: Settings) -> tuple[bytes, str]:
     if isinstance(c, WebFile):
         return fetch(c.url, secret, settings.max_file_bytes)
+    if isinstance(c, Pushed):
+        return as_csv(*c.table), "csv"
     names, rows = read_postgres(c, secret, settings.max_rows_per_file, settings.max_file_bytes)
     return as_csv(names, rows), "csv"
 
 
-def look(c: Postgres | WebFile, secret: str, settings: Settings) -> dict:
+def look(c: Outside, secret: str, settings: Settings) -> dict:
     """What an owner sees before saving: the tables, or the columns and a few rows."""
     if isinstance(c, Postgres):
         if not c.table:
@@ -319,17 +350,17 @@ def _table(body: bytes, fmt: str, settings: Settings):
 
 
 # --------------------------------------------------------------------------- definitions
-def _load(row, settings: Settings) -> tuple[Postgres | WebFile, str]:
+def _load(row, settings: Settings) -> tuple[Outside, str]:
     from .assistant import _fernet
     c = row["config"]
-    config = Postgres.model_validate(c) if c["kind"] == "postgres" else WebFile.model_validate(c)
+    config: Outside = {"postgres": Postgres, "push": Pushed}.get(c["kind"], WebFile).model_validate(c)
     try:
         return config, _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
     except InvalidToken as exc:
         raise SourceError("The saved password can no longer be read. Delete this source and add it again") from exc
 
 
-def create(conn: Connection, settings: Settings, ws: str, name: str, config: Postgres | WebFile | Tables, secret: str,
+def create(conn: Connection, settings: Settings, ws: str, name: str, config: Outside | Tables, secret: str,
            every: str | None, user: dict) -> str:
     from .assistant import _fernet
     s = T.data_sources
@@ -355,11 +386,11 @@ def pull_now(conn: Connection, ws: str, source_id: str, accept_changes: bool = F
 
 def schedule(conn: Connection, ws: str, source_id: str, every: str | None) -> None:
     conn.execute(T.data_sources.update().where(T.data_sources.c.workspace_id == ws, T.data_sources.c.id == source_id)
-                 .values(every=every, failures=0, next_run_at=_next(every)))
+                 .values(every=every, failures=0, next_run_at=T.now() if every == ARRIVAL else _next(every)))
 
 
 def _next(every: str | None, at: datetime | None = None) -> datetime | None:
-    """When to run again by itself. What follows a change is woken by the change."""
+    """When to run again by itself. What follows a change, or rows that are sent, is woken by them."""
     return (at or T.now()) + EVERY[every] if every in EVERY else None
 
 
@@ -378,10 +409,11 @@ def _suspicious(old: dict | None, columns: list[str], rows: int) -> str | None:
 
 
 def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
-             reader: Callable[[Postgres | WebFile, str, Settings], tuple[bytes, str]] | None = None) -> str | None:
+             reader: Callable[[Outside, str, Settings], tuple[bytes, str]] | None = None) -> str | None:
     """Run the next due pull. Returns the source id, or None when nothing is due."""
     from . import code_functions as CF
     from . import combine as X
+    from . import intake as I
     from . import notices as NT
     from . import source_checks as K
     from . import source_reading as R
@@ -412,6 +444,10 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             got = X.obtain(engine, settings, row, X.Tables.model_validate(row["config"]))
         else:
             config, secret = _load(row, settings)
+            if isinstance(config, Pushed):
+                with engine.connect() as conn:
+                    in_use(conn, row, f"{row['name']}.csv", wait=True)
+                    I.fill(conn, row["id"], config)
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
         body, fmt = got.body, got.fmt
         t = _table(body, fmt, settings)
@@ -495,6 +531,16 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                                .order_by(r.c.started_at.desc()).offset(KEEP_RUNS)).scalars().all()
             if gone:
                 conn.execute(r.delete().where(r.c.id.in_(gone)))
+            unwanted = I.not_kept(conn, row["id"]) if row["config"]["kind"] == "push" else []
+        else:
+            unwanted = []
+    for fid, key in unwanted:
+        try:
+            store.delete(key)
+            with engine.begin() as conn:
+                I.let_go(conn, fid)
+        except Exception:
+            log.warning("could not remove an old version of source %s", row["id"])
     if out["status"] == "failed":
         log.warning("pull %s failed: %s", row["id"], out["message"])
     return row["id"]
@@ -561,6 +607,7 @@ def last_pull(conn: Connection, store: ObjectStore, settings: Settings, ws: str,
 
 def overview(conn: Connection, ws: str) -> list[dict]:
     """Every source with its recent pulls. The password is never part of it."""
+    from . import intake  # it builds on this module
     s, r = T.data_sources, T.source_runs
     rows = conn.execute(sa.select(s).where(s.c.workspace_id == ws).order_by(s.c.created_at)).mappings().all()
     feeds = {f.source_id: f for f in conn.execute(sa.select(T.cashflow_feeds).where(T.cashflow_feeds.c.workspace_id == ws))}
@@ -568,6 +615,7 @@ def overview(conn: Connection, ws: str) -> list[dict]:
     readings = {x.source_id: x for x in conn.execute(sa.select(d.c.source_id, d.c.reading, d.c.whole_at).where(d.c.workspace_id == ws))
                 if x.reading["steps"] or x.reading["key"]}
     checks = {x.source_id: x for x in conn.execute(sa.select(T.source_checks).where(T.source_checks.c.workspace_id == ws))}
+    sent = intake.tables(conn, ws)
     out = []
     for x in rows:
         reading = readings.get(x["id"])
@@ -575,6 +623,7 @@ def overview(conn: Connection, ws: str) -> list[dict]:
         runs = conn.execute(sa.select(r).where(r.c.source_id == x["id"]).order_by(r.c.started_at.desc()).limit(10)).mappings().all()
         config = {k: v for k, v in x["config"].items() if k != "ca_certificate"}
         out.append({"id": x["id"], "name": x["name"], "config": config, "every": x["every"], "next_run_at": x["next_run_at"],
+                    "sent": sent.get(x["id"]),
                     "cashflow": {"record_type": feed.record_type, "mapping": feed.mapping} if feed else None,
                     "reading": {**reading.reading, "read_whole_at": reading.whole_at} if reading else None,
                     "checks": {"count": len(c.checks), "broken": sum(not y["ok"] for y in c.results or []), "checked_at": c.checked_at} if (c := checks.get(x["id"])) else None,

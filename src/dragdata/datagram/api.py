@@ -28,7 +28,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import attached, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits, shared_properties
+from . import attached, attached_text, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, row_limits, shared_properties
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -115,6 +115,7 @@ class MemberLimitBody(BaseModel):
 
 
 log = logging.getLogger("dragdata.datagram")
+NOT_KEPT = "The file of this old version was not kept. What it said is still in the history of the records"
 
 
 class LabelledProperty(BaseModel):
@@ -925,6 +926,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(409, f"Cannot {doing} a file that is {f.status}")
             if not f.sha256:
                 raise HTTPException(409, "The upload never completed; upload the file again")
+            if not f.storage_key:
+                raise HTTPException(409, NOT_KEPT)
             if came_too_late(conn, ws, f, on_its_way=True):
                 raise HTTPException(409, "A newer version of this file was uploaded since. To go back to this one, upload it again")
             jid = _queue(conn, ws, fid, kind)
@@ -946,7 +949,8 @@ def build_router(rt: Runtime) -> APIRouter:
             file_checks.forget_unused(conn, ws)
             changed(conn, ws, f.filename)
             audit(conn, ws, user, "file.deleted", fid, {"objects_affected": len(touched)})
-        store.delete(f.storage_key)
+        if f.storage_key:  # not for an old version whose file is gone already
+            store.delete(f.storage_key)
         return {"ok": True, "objects_affected": len(touched)}
 
     @router.get("/workspaces/{ws}/files/{fid}/impact")
@@ -1000,6 +1004,8 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(403, HIDDEN)
             if not f.sha256 or f.duplicate_of:
                 raise HTTPException(409, "No stored copy for this file")
+            if not f.storage_key:
+                raise HTTPException(409, NOT_KEPT)
             audit(conn, ws, user, "file.download_url", fid)
         signed = store.presign_get(f.storage_key, f.filename, 120)
         return {"url": signed.url, "expires_in": signed.expires_in}
@@ -1551,7 +1557,9 @@ def build_router(rt: Runtime) -> APIRouter:
         """The files that the record has, and those it had."""
         with engine.connect() as conn:
             _, _, found = _attached(conn, ws, oid, user, ws_guard(conn, ws, user))
-        return {"items": [{k: a[k] for k in ("id", "property", "filename", "size_bytes", "uploaded_by", "created_at", "deleted_at", "current")} for a in found],
+            words = attached_text.states(conn, [a["id"] for a in found])
+        return {"items": [{**{k: a[k] for k in ("id", "property", "filename", "size_bytes", "uploaded_by", "created_at", "deleted_at", "current")},
+                           "words": words.get(a["id"], "waiting")} for a in found],
                 "max_bytes": min(settings.max_file_bytes, attached.MAX_BYTES)}
 
     @router.post("/workspaces/{ws}/objects/{oid}/attachments")
@@ -1611,7 +1619,7 @@ def build_router(rt: Runtime) -> APIRouter:
         with engine.begin() as conn:
             role = ws_guard(conn, ws, user)
             a = _one_attached(_attached(conn, ws, oid, user, role)[2], aid)
-            if role != "owner" and labels.finds_content(conn, ws):  # nobody reads it, so nobody knows whether a label covers it
+            if role != "owner" and labels.finds_content(conn, ws):  # nobody looks for what a label covers in it
                 raise HTTPException(403, HIDDEN)
             audit(conn, ws, user, "object.file_downloaded", oid, {"property": a["property"], "attachment": aid})
         signed = store.presign_get(a["storage_key"], _safe_name(a["filename"]), 120)
@@ -1627,6 +1635,7 @@ def build_router(rt: Runtime) -> APIRouter:
             if a["current"]:
                 raise HTTPException(409, f"The record still has {a['filename']}. Take it off first")
             conn.execute(T.attached_files.update().where(T.attached_files.c.id == aid).values(deleted_at=T.now()))
+            attached_text.forget(conn, aid)
             audit(conn, ws, user, "object.file_deleted", oid, {"property": a["property"], "attachment": aid})
             try:
                 store.delete(a["storage_key"])  # before the commit: it says deleted only once it is
@@ -1860,21 +1869,23 @@ def build_router(rt: Runtime) -> APIRouter:
     def search(ws: str, q: str = Query(min_length=1, max_length=200), user: dict = Depends(current_user)) -> dict:
         words = S.terms(q)
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
+            role = ws_guard(conn, ws, user)
+            view = View.load(conn, ws, role, user["id"])
             types = G._type_map(conn, ws)
             objs = S.find(conn, ws, q, view, 50)
             dss = S.named(conn, T.datasets, T.datasets.c.name, q, 20, T.datasets.c.workspace_id == ws)
             fls = S.named(conn, T.files, T.files.c.filename, q, 20, T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None))
             onto = [t for t in types.values() if S.has(" ".join([t["name"], *(p["name"] for p in t["properties"])]), words)]
             blocks, recs = S.passages(conn, ws, q, 20), S.records(conn, ws, q, view, 20)
-            nothing = not (objs or dss or fls or onto or blocks or recs)
+            inside = attached_text.find(conn, ws, q, view, role, 20)
+            nothing = not (objs or dss or fls or onto or blocks or recs or inside)
             instead = S.did_you_mean(conn, ws, q) if nothing else None
         return {"query": q, "terms": words, "did_you_mean": instead,
                 "objects": [{**G.node_view(o, types), "properties": view.props(o.object_type_id, o.properties)} for o in objs],
                 "datasets": [{k: d[k] for k in ("id", "name", "row_count")} for d in dss],
                 "files": [{k: f[k] for k in ("id", "filename", "status")} for f in fls],
                 "ontology": [{"id": t["id"], "name": t["name"], "properties": [p["name"] for p in t["properties"]]} for t in onto],
-                "documents": blocks, "records": recs}
+                "documents": blocks, "attached": inside, "records": recs}
 
     @router.post("/workspaces/{ws}/ask")
     def ask(ws: str, body: AskBody, user: dict = Depends(current_user)) -> dict:

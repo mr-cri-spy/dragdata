@@ -10,7 +10,7 @@ Everyone in the workspace can open it, except members who may see only some obje
 | Tile | What it shows |
 |---|---|
 | One number | A metric or a rule's count, with what it left out. It can also draw the last 90 days |
-| Bars for each group | A metric that is split into groups. Choosing a bar's name filters the whole page by it |
+| Bars for each group | A metric that is split into groups, or a table when it is [split by two things](DATAGRAM_METRICS_AND_RULES.md#per-month-and-split-by-two-things). Choosing a bar's name filters the whole page by it |
 | A list of objects | What a rule found, what a metric used, or every object of a type or interface. Up to 8 columns and 50 rows, sorted by any property or formula, with an [action](DATAGRAM_ACTIONS.md) beside each row |
 | The record someone chose | Up to 8 properties of one object, with an action. It is empty until somebody chooses one |
 | The answer of a saved query | The rows of a [saved SQL query](DATAGRAM_SQL.md), or one large number when that is the whole answer. Its inputs can be filled in, and one of them can take the chosen record |

@@ -7,12 +7,14 @@ import { ChecksBadge, ChecksEditor, type ChecksOf } from "./checks";
 import { ReadingEditor, type Reading } from "./reading";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
-type Every = "hour" | "day" | "week" | null;
+type Every = "arrival" | "hour" | "day" | "week" | null;
 export interface Run { id: string; status: "loaded" | "unchanged" | "held" | "failed"; message: string; rows: number | null; started_at: string }
-export interface Source { id: string; name: string; config: { kind: "postgres" | "web"; host?: string; schema?: string; table?: string; url?: string }; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; checks: ChecksOf | null; runs: Run[] }
+export interface Source { id: string; name: string; config: { kind: "postgres" | "web" | "push"; host?: string; schema?: string; table?: string; url?: string; key?: string[] }; sent: { rows: number; last_at: string | null; hint: string } | null; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; checks: ChecksOf | null; runs: Run[] }
 export interface Feed { record_type: RecordType; mapping: Record<string, string> }
 interface Seen { tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
 const EVERY: [string, string][] = [["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
+const SENT: [string, string][] = [["arrival", "Within a minute"], ...EVERY];
+interface Door { id: string; token: string; path: string; key: string[] }
 export const TONE = { loaded: "ok", unchanged: "", held: "warn", failed: "bad" } as const;
 
 /** Owners connect a database table or a file on the web. Rendered for owners only; the API enforces it too. */
@@ -22,12 +24,13 @@ export function SourcesPanel({ ws }: { ws: string }) {
   const [feeding, setFeeding] = useState<Source | null>(null);
   const [checking, setChecking] = useState<Source | null>(null);
   const [reading, setReading] = useState<Source | null>(null);
+  const [door, setDoor] = useState<Door | null>(null);
   const { run, busy } = useAction();
   const pull = (s: Source, accept: boolean) => run(() => post(`/workspaces/${ws}/sources/${s.id}/pull`, { accept_changes: accept }), "Pull started. Refresh in a few seconds to see the result.").then(state.reload);
   return (
     <div className="panel" data-testid="sources">
       <div className="panel-head">
-        <div><h2>Scheduled pulls</h2><p className="small muted">Read a PostgreSQL table, a Google Sheet or a file on the web on a schedule. Each pull replaces the one before it.</p></div>
+        <div><h2>Scheduled pulls</h2><p className="small muted">Read a PostgreSQL table, a Google Sheet or a file on the web on a schedule, or let another system send its rows. Each pull replaces the one before it.</p></div>
         <span className="row"><button className="btn" onClick={state.reload}>Refresh</button><button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add source</button></span>
       </div>
       <Async state={state}>
@@ -39,13 +42,14 @@ export function SourcesPanel({ ws }: { ws: string }) {
               return (
                 <tr key={s.id}>
                   <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}{s.reading && <div className="xs muted">{[s.reading.steps.length > 0 && `${s.reading.steps.length} cleaning ${s.reading.steps.length === 1 ? "step" : "steps"}`, s.reading.key && "Reads only what changed"].filter(Boolean).join(". ")}</div>}<ChecksBadge of={s.checks} /></td>
-                  <td className="mono xs">{s.config.kind === "postgres" ? `${s.config.host} ${s.config.schema}.${s.config.table}` : new URL(s.config.url ?? "https://x").hostname}</td>
-                  <td><select className="input" aria-label={`Schedule of ${s.name}`} value={s.every ?? ""} disabled={busy} onChange={(e) => run(() => patch(`/workspaces/${ws}/sources/${s.id}`, { every: e.target.value || null }), "Schedule saved").then(state.reload)}>{EVERY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+                  <td className="mono xs">{s.config.kind === "push" ? <span className="small" style={{ fontFamily: "inherit" }}>Sent by another system. {s.sent?.last_at ? `${num(s.sent.rows)} ${s.sent.rows === 1 ? "row" : "rows"} now, last sent ${stamp(s.sent.last_at)}` : "Nothing has come yet"}</span> : s.config.kind === "postgres" ? `${s.config.host} ${s.config.schema}.${s.config.table}` : new URL(s.config.url ?? "https://x").hostname}</td>
+                  <td><select className="input" aria-label={`Schedule of ${s.name}`} value={s.every ?? ""} disabled={busy} onChange={(e) => run(() => patch(`/workspaces/${ws}/sources/${s.id}`, { every: e.target.value || null }), "Schedule saved").then(state.reload)}>{(s.config.kind === "push" ? SENT : EVERY).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                     {s.stopped && <div className="xs" style={{ color: "var(--bad)" }}>Stopped after 5 failures in a row</div>}</td>
-                  <td className="small">{last ? <><Badge tone={TONE[last.status]}>{last.status}</Badge> {last.rows != null && `${num(last.rows)} ${last.rows === 1 ? "row" : "rows"}, `}<span className="muted">{stamp(last.started_at)}</span>{last.message && <div>{last.message}{last.status === "held" && ". The earlier data is still in use."}</div>}</> : "Waiting for the first pull"}</td>
+                  <td className="small">{last ? <><Badge tone={TONE[last.status]}>{last.status}</Badge> {last.rows != null && `${num(last.rows)} ${last.rows === 1 ? "row" : "rows"}, `}<span className="muted">{stamp(last.started_at)}</span>{last.message && <div>{last.message}{last.status === "held" && ". The earlier data is still in use."}</div>}</> : s.config.kind === "push" ? "Waiting for the first rows" : "Waiting for the first pull"}</td>
                   <td><span className="row">
                     {last?.status === "held" && last.rows !== 0 && <button className="btn sm" disabled={busy} onClick={() => pull(s, true)}>Load it anyway</button>}
-                    <button className="btn sm" disabled={busy} onClick={() => pull(s, false)}><RefreshCw size={13} /> Pull now</button>
+                    <button className="btn sm" disabled={busy} onClick={() => pull(s, false)}><RefreshCw size={13} /> {s.config.kind === "push" ? "Load now" : "Pull now"}</button>
+                    {s.config.kind === "push" && <button className="btn sm" disabled={busy} onClick={() => run(() => post<Door>(`/workspaces/${ws}/sources/${s.id}/token`), "New token made. The old one has stopped working.").then((r) => { if (r) setDoor({ ...r, key: s.config.key ?? [] }); })}>New token</button>}
                     {s.runs.some((r) => r.rows) && <button className="btn sm" disabled={busy} onClick={() => setFeeding(s)}>CashFlow</button>}
                     <button className="btn sm" disabled={busy} onClick={() => setReading(s)}>Cleaning</button>
                     {s.runs.some((r) => r.rows) && <button className="btn sm" disabled={busy} onClick={() => setChecking(s)}>Checks</button>}
@@ -60,18 +64,44 @@ export function SourcesPanel({ ws }: { ws: string }) {
       {checking && <ChecksEditor ws={ws} source={checking} onClose={() => setChecking(null)} onSaved={() => { setChecking(null); state.reload(); }} />}
       {reading && <ReadingEditor ws={ws} source={reading} onClose={() => setReading(null)} onSaved={() => { setReading(null); state.reload(); }} />}
       {feeding && <CashFlowFeed ws={ws} source={feeding} onClose={() => setFeeding(null)} onSaved={() => { setFeeding(null); state.reload(); }} />}
-      {adding && <Add ws={ws} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); state.reload(); }} />}
+      {adding && <Add ws={ws} onClose={() => setAdding(false)} onSaved={(d) => { setAdding(false); if (d) setDoor(d); state.reload(); }} />}
+      {door && <HowToSend door={door} onClose={() => { setDoor(null); state.reload(); }} />}
     </div>
   );
 }
 
-function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSaved: () => void }) {
+/** The only time that the token can be read, with an example that works as it is. */
+function HowToSend({ door, onClose }: { door: Door; onClose: () => void }) {
+  const url = `${location.origin}${door.path}`;
+  const row = { ...(door.key.includes("amount") ? {} : { amount: 100 }), ...Object.fromEntries(door.key.map((k, i) => [k, i === 0 ? "A1" : "1"])) };
+  const example = `curl ${url} \\\n  -H "Authorization: Bearer ${door.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ rows: [row] }).replace(/'/g, "'\\''")}'`;
+  return (
+    <Modal title="How the other system sends rows" wide onClose={onClose} footer={<button className="btn primary" onClick={onClose}>Done</button>}>
+      <p className="note-box">Copy the token now. It is not shown again. Whoever has it can add, change and remove rows of this table, and nothing else.</p>
+      <Field label="Address"><input className="input mono xs" readOnly value={url} /></Field>
+      <Field label="Token"><input className="input mono xs" readOnly value={door.token} data-testid="push-token" onFocus={(e) => e.target.select()} /></Field>
+      <p className="small">An example that sends one row:</p>
+      <pre className="code small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }} data-testid="push-example">{example}</pre>
+      <ul className="small muted" style={{ paddingLeft: 18 }}>
+        <li>A row with the same {door.key.join(" and ")} replaces the one before it, so sending twice does no harm.</li>
+        <li><code>{`"remove": ${JSON.stringify([door.key.length > 1 ? Object.fromEntries(door.key.map((k, i) => [k, i === 0 ? "A1" : "1"])) : "A1"])}`}</code> takes rows out. <code>"whole": true</code> says that these rows are the entire table.</li>
+        <li>If one row is wrong, nothing of that request is kept, and the answer says which row it was.</li>
+      </ul>
+    </Modal>
+  );
+}
+
+function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSaved: (door?: Door) => void }) {
   const [f, setF] = useState({ kind: "web", url: "", host: "", port: "5432", database: "", user: "", ca: "", secret: "", at: "", name: "", every: "day" });
   const [seen, setSeen] = useState<Seen | null>(null);
   const [tables, setTables] = useState<{ schema: string; table: string }[]>([]);
   const [skip, setSkip] = useState<string[]>([]);
   const { run, busy } = useAction();
-  const web = f.kind === "web";
+  const web = f.kind === "web", push = f.kind === "push";
+  const [keys, setKeys] = useState("");
+  const key = keys.split(",").map((k) => k.trim()).filter(Boolean);
+  const open = () => run(() => post<Door>(`/workspaces/${ws}/sources/push`, { name: f.name, key, every: f.every || null }), "Table added. It waits for the first rows.")
+    .then((r) => { if (r) onSaved({ ...r, key }); });
   /** Any change to the connection makes the last check out of date. */
   const set = (c: Partial<typeof f>) => { setF({ ...f, ...c, ...("at" in c ? {} : { at: "" }) }); setSeen(null); setSkip([]); if (!("at" in c)) setTables([]); };
   const config = (at: string, columns: string[]) => {
@@ -88,11 +118,17 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
   return (
     <Modal title="Add source" wide onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn" disabled={busy || (web ? f.url.length < 9 : !f.host || !f.database || !f.user)} onClick={() => look(f.at)}>Check</button>
-      <button className="btn primary" disabled={busy || !seen || !f.name || seen.columns?.length === skip.length} onClick={save}>Save</button>
+      {!push && <button className="btn" disabled={busy || (web ? f.url.length < 9 : !f.host || !f.database || !f.user)} onClick={() => look(f.at)}>Check</button>}
+      {push ? <button className="btn primary" disabled={busy || !f.name || key.length === 0 || key.length > 3} onClick={open}>Save</button> :
+      <button className="btn primary" disabled={busy || !seen || !f.name || seen.columns?.length === skip.length} onClick={save}>Save</button>}
     </>}>
-      <Field label="Where the data is"><select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value, secret: "" })}><option value="web">Google Sheet or file on the web</option><option value="postgres">PostgreSQL database</option></select></Field>
-      {web ? <>
+      <Field label="Where the data is"><select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value, secret: "", every: e.target.value === "push" ? "arrival" : "day" })}><option value="web">Google Sheet or file on the web</option><option value="postgres">PostgreSQL database</option><option value="push">Another system sends the rows</option></select></Field>
+      {push ? <>
+        <p className="small muted">For a system that can call a web address, such as a shop, a form or your own program. You get an address and a token for it.</p>
+        <div className="grid-2"><Field label="What the rows are, such as Orders"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+          <Field label="Loaded"><select className="input" value={f.every} onChange={(e) => setF({ ...f, every: e.target.value })}>{SENT.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field></div>
+        <Field label="The column that is different for every row, such as order_id. If it takes two or three together, put commas between them"><input className="input" value={keys} onChange={(e) => setKeys(e.target.value)} /></Field>
+      </> : web ? <>
         <Field label="Link (CSV, JSON or Excel file, or a Google Sheet)"><input className="input" type="url" placeholder="https://" value={f.url} onChange={(e) => set({ url: e.target.value })} /></Field>
         <Field label="Access token, if the address needs one"><input className="input" type="password" autoComplete="off" value={f.secret} onChange={(e) => set({ secret: e.target.value })} /></Field>
         <p className="note-box">A Google Sheet must be shared with anyone who has the link, so do not use one that holds private data.</p>

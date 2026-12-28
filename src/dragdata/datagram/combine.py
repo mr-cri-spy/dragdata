@@ -1,4 +1,4 @@
-"""Combined tables: a new table made from tables that are already loaded, without code.
+"""Combined tables: a new table made from tables that are already loaded, without code or with a step in code.
 
 An owner picks a table and adds steps: the cleaning steps of ``cleaning.py``, plus joining another table, adding the rows
 of another one, and totals for each group. The result is saved as a file and loaded like a pull, so everything that works
@@ -19,6 +19,7 @@ import csv
 import gzip
 import io
 import json
+import re
 import threading
 from collections import defaultdict
 from collections.abc import Iterable
@@ -33,13 +34,14 @@ from sqlalchemy.engine import Connection, Engine
 from . import cleaning as C
 from . import db as T
 from . import profiling as P
+from . import small_python as SP
 from .actions import _Strict
 from .cleaning import Column
 from .config import Settings
 from .discovery import TablePlan, plan_table, property_name
 from .formulas import DATE, NUMBER, TEXT, YESNO, FormulaError, say
 from .pipeline import ACTIVE_STATES, type_id_for
-from .sources import SourceError
+from .sources import SourceError, first_line
 from .visibility import View, current_names, hidden_columns
 
 MAX_STEPS = 30
@@ -116,7 +118,14 @@ class Group(_Strict):
     totals: list[Total] = Field(min_length=1, max_length=50)
 
 
-Step = Annotated[C.Keep | C.Calculate | C.Tidy | C.Replace | C.Fill | C.Rename | C.Drop | C.Unique | Join | Append | Group,
+class InCode(_Strict):
+    """What the other steps cannot say: a function that takes whole tables and gives the rows of the result."""
+    op: Literal["code"]
+    code: str = Field(min_length=1, max_length=SP.MAX_TABLE_CODE)
+    tables: list[Ref] = Field(default_factory=list, max_length=SP.MAX_INPUTS - 1)  # for its inputs after the first, in their order
+
+
+Step = Annotated[C.Keep | C.Calculate | C.Tidy | C.Replace | C.Fill | C.Rename | C.Drop | C.Unique | Join | Append | Group | InCode,
                  Field(discriminator="op")]
 
 
@@ -127,7 +136,8 @@ class Tables(BaseModel):
     steps: list[Step] = Field(min_length=1, max_length=MAX_STEPS)
 
     def reads(self) -> list[Ref]:
-        return [self.table, *(s.table for s in self.steps if isinstance(s, (Join, Append)))]
+        return [self.table, *(s.table for s in self.steps if isinstance(s, (Join, Append))),
+                *(t for s in self.steps if isinstance(s, InCode) for t in s.tables)]
 
 
 # --------------------------------------------------------------------------- reading the tables
@@ -189,6 +199,11 @@ class _Reader:
         self.conn, self.ws = conn, ws
         self.records: list[str] = []
         self.file_ids: set[str] = set()
+
+    def keys(self) -> dict[str, str]:
+        """The property that tells the objects of each type apart."""
+        o = T.object_types.c
+        return {i: key for i, key in self.conn.execute(sa.select(o.id, o.key_property).where(o.workspace_id == self.ws)) if key}
 
     def read(self, ref: Ref) -> Loaded:
         t = find(self.conn, self.ws, ref)
@@ -392,8 +407,149 @@ def _clean(c: Combined, s: Any, own: C.Own) -> None:
             c.origins.pop(x, None)
 
 
+def by_name(name: str) -> str:
+    """How code writes a column: ``row.invoice_number`` for "Invoice number"."""
+    return re.sub(r"\W+", "_", name.casefold()).strip("_")
+
+
+class _Table:
+    """The columns of one table for the code, by their name as it is or as code writes it."""
+
+    def __init__(self, name: str, columns: list[str], kinds: dict[str, C.Kind]):
+        self.name, self.kinds, self.unread = name, kinds, set[tuple[int, str]]()
+        said: dict[str, list[str]] = defaultdict(list)
+        for x in columns:
+            said[by_name(x)].append(x)
+        self.columns = {**{n: xs[0] for n, xs in said.items() if len(xs) == 1}, **{x: x for x in columns}}
+
+    def read(self, row: SP.Row, name: str) -> Any:
+        if (x := self.columns.get(name)) is None:
+            raise SP.CodeError(f"{self.name} has no column {name!r}")
+        cell = row.cells[x]
+        out = self.kinds[x].read(cell)
+        if out is None and not P.is_null(cell):
+            self.unread.add((id(row), x))
+        return out
+
+
+def _code(c: Combined, s: InCode, others: list[Loaded], functions: dict[str, SP.Function], most: int, keys: dict[str, str]) -> None:
+    """Run it. Of a column that it copies, it is known where that comes from. Every other one, and which rows there are,
+    can depend on each column that the code names, so it counts as worked out from all of them. ``keys`` says which property
+    tells the objects of a type apart."""
+    from .code_functions import dated  # it builds on this module
+    f = SP.read(s.code, functions)
+    if not f.on_tables:
+        raise SP.CodeError("A step works on whole tables. Write it as in def settle(invoices: rows, payments: rows) -> rows:")
+    if name := next((n for n, _, _ in f.calls if dated(functions[n], functions)), None):
+        raise SP.CodeError(f"{name} uses today(), which would make old rows out of date")
+    if len(f.inputs) != len(others) + 1:
+        raise SP.CodeError(f"{f.name} takes {len(f.inputs)} tables, and the step has {len(others) + 1}, with the rows of the step before as the first")
+    first = Loaded(c.out.columns, c.out.rows, c.kinds, c.origins, c.conditions)
+    loaded = [first, *others]
+    tables = [_Table(n, t.columns, t.kinds) for (n, _, _), t in zip(f.inputs, loaded)]
+    for name, line in f.columns:
+        if not any(name in t.columns for t in tables):
+            raise SP.CodeError(f"No table has a column {name!r}", line)
+    names = [*(first.columns if f.copies else []), *(x for x in f.writes if not f.copies or x not in first.columns)]
+    if len({n.casefold() for n in names}) < len(names):
+        raise SP.CodeError("Two columns of the result have the same name")
+    if (wrong := next((n for n in f.writes if n == FROM or not 0 < len(n) <= 120 or any(ch < " " for ch in n)), None)) is not None:
+        raise SP.CodeError(f"{wrong[:120]!r} cannot be the name of a column")
+    given = [[SP.Row(t, r) for r in x.rows] for t, x in zip(tables, loaded)]
+    made = f.call_on_tables(given, T.now().date(), functions)
+    if len(made) > most:
+        raise SP.CodeError(f"It gives more than {most:,} rows")
+    if sum(len(r.cells[FROM]) for m in made for r in m.made_from) > MAX_SPREAD:
+        raise SP.CodeError("The rows it gives are made from too many others")
+    kinds: dict[str, C.Kind] = {}
+    rows: list[dict[str, Any]] = []
+    for m in made:
+        row: dict[str, Any] = dict.fromkeys(names, "")
+        if m.copied:
+            if m.made_from[0].table is not tables[0]:
+                raise SP.CodeError(f"copy_row copies a row of {tables[0].name}, the first table. Use new_row for the others")
+            row |= {x: m.made_from[0].cells[x] for x in first.columns}
+        for x, v in m.values.items():
+            row[x] = "" if v is None else say(v)
+            if v is None or v == "":
+                continue
+            kind = C.Kind.model_validate({"kind": SP._kind(v)})
+            if kinds.setdefault(x, kind) != kind:
+                raise SP.CodeError(f"{x} holds a {kinds[x].kind} in one row and a {kind.kind} in another")
+        row[FROM] = tuple(dict.fromkeys(o for r in m.made_from for o in r.cells[FROM]))
+        rows.append(row)
+    by = frozenset().union(*(t.origins[y].reads for t, k in zip(loaded, tables) for w in f.words if (y := k.columns.get(w)) is not None),
+                           *(t.conditions for t in others))
+    origins = {x: Origin(by) for x in names}
+    for x in (first.columns if f.copies else []):
+        if any(m.copied and x not in m.values for m in made) or x not in f.writes:  # some rows keep the cell as it was
+            origins[x] = Origin(first.origins[x].reads | by, None if x in f.writes else first.origins[x].same)
+        if x not in f.writes:
+            kinds[x] = first.kinds[x]
+        elif x not in kinds or kinds[x].kind == first.kinds[x].kind:
+            kinds[x] = first.kinds[x]
+        elif any(m.copied and x not in m.values for m in made):
+            kinds[x] = C.Kind()  # some rows keep the cell as it was, which is of another kind
+    passed = _PassedOn(made, rows, tables, loaded, keys, {x: o.same for x, o in origins.items() if x not in f.writes})
+    for x in f.writes:
+        origins[x] = Origin(origins[x].reads, passed.of(x))
+    _condition(c, by)
+    left = len({id(r.cells) for m in made for r in m.made_from if r.table is tables[0]})
+    before = len(c.out.rows)
+    c.kinds, c.origins = {x: kinds.get(x, C.Kind()) for x in names}, origins
+    c.out.columns, c.out.rows = names, rows
+    c.out.notes.append({"changed": 0, "left_out": 0, "unread": sum(len(t.unread) for t in tables), "made": len(rows), "unused": before - left, "columns": names})
+
+
+class _PassedOn:
+    """Which columns that the code writes still hold one property as it was, of the very objects that their rows are about."""
+
+    def __init__(self, made: list[SP.NewRow], rows: list[dict[str, Any]], tables: list[_Table], loaded: list[Loaded],
+                 keys: dict[str, str], copied: dict[str, Pair | None]):
+        self.made, self.rows, self.tables, self.loaded, self.keys = made, rows, tables, loaded, keys
+        self.known = {x: p for x, p in copied.items() if p and p[1] == keys.get(p[0])}  # the columns that hold a key
+        for x in {x for m in made for x in m.values}:
+            if found := next((p for k, t in zip(tables, loaded) if (p := self._pair(k, t, x)) and p[1] == keys.get(p[0]) and self._holds(k, t, x)), None):
+                self.known[x] = found
+
+    @staticmethod
+    def _pair(k: _Table, t: Loaded, column: str) -> Pair | None:
+        return t.origins[x].same if (x := k.columns.get(column)) is not None else None
+
+    def _holds(self, k: _Table, t: Loaded, column: str, keys: list[tuple[str, str]] | None = None) -> bool:
+        """Whether every value is that of a row its own row is made from. With ``keys``, pairs of a column of the result
+        and one of the table, only of a row about the same object: an amount moved from I2 to I1 is a new claim about I1."""
+        x = k.columns[column]
+        for m, row in zip(self.made, self.rows):
+            if column in m.values:
+                v = m.values[column]
+                if v is None:
+                    continue
+                source = [r for r in m.made_from if r.table is k and t.kinds[x].read(r.cells[x]) == v]
+            elif m.copied and column in self.loaded[0].columns:
+                source = [m.made_from[0]] if k is self.tables[0] else []
+            else:
+                continue
+            if not any(all(t.kinds[y].read(row[z]) == t.kinds[y].read(r.cells[y]) for z, y in keys or []) for r in source):
+                return False
+        return True
+
+    def of(self, column: str) -> Pair | None:
+        if column in self.known:
+            return self.known[column]
+        for k, t in zip(self.tables, self.loaded):
+            if (pair := self._pair(k, t, column)) is None:
+                continue
+            key = (pair[0], self.keys.get(pair[0]))
+            told = [y for y in t.columns if t.origins[y].same == key]
+            here = [z for z, p in self.known.items() if p == key]
+            if told and here and self._holds(k, t, column, [(z, told[0]) for z in here]):
+                return pair
+        return None
+
+
 def combine(read: _Reader, t: Tables, most: int) -> Combined:
-    from .code_functions import own_for_rows  # it builds on this module
+    from .code_functions import own_for_rows, ready  # it builds on this module
     own = own_for_rows(read.conn, read.ws)
     first = read.read(t.table)
     c = Combined(C.Cleaned(first.columns, first.rows), first.kinds, first.origins, before=len(first.rows))
@@ -406,9 +562,11 @@ def combine(read: _Reader, t: Tables, most: int) -> Combined:
                 _append(c, read.read(s.table), most)
             elif isinstance(s, Group):
                 _group(c, s)
+            elif isinstance(s, InCode):
+                _code(c, s, [read.read(t) for t in s.tables], ready(read.conn, read.ws), most, read.keys())
             else:
                 _clean(c, s, own)
-        except (C.CleaningError, FormulaError, CombineError, C.TooMuch) as exc:
+        except (C.CleaningError, FormulaError, CombineError, C.TooMuch, SP.CodeError) as exc:
             raise CombineError(f"Step {i}: {exc}") from exc
         c.out.notes[-1]["rows"] = len(c.out.rows)
     if not c.out.columns:
@@ -438,7 +596,6 @@ def _file(c: Combined, records: list[str]) -> tuple[bytes, Made]:
     rows: list[tuple[list[str], Any]] = sorted(([r.get(n, "") for n in names], r[FROM]) for r in c.out.rows)
     out = io.StringIO()
     w = csv.writer(out, lineterminator="\n")
-    w.writerow(names)
     lines: dict[int, tuple[int, ...]] = {}
     line = 1 + sum(_breaks(n) for n in names) + 1
     for values, origin in rows:
@@ -447,7 +604,7 @@ def _file(c: Combined, records: list[str]) -> tuple[bytes, Made]:
         line += 1 + sum(_breaks(x) for x in values)
     used = sorted({o for v in lines.values() for o in v})
     place = {o: i for i, o in enumerate(used)}
-    return out.getvalue().encode(), Made(
+    return (first_line(names, out.getvalue()) + out.getvalue()).encode(), Made(
         {k: tuple(place[o] for o in v) for k, v in lines.items()}, [records[o] for o in used],
         {n: {"reads": sorted(c.origins[n].reads), "same": c.origins[n].same} for n in names}, sorted(c.conditions), sorted(c.used))
 
@@ -566,13 +723,20 @@ def settle(conn: Connection, ws: str, file_id: str, plans: list[TablePlan]) -> N
     pairs: set[tuple[str, str, str, str]] = set()
     view = View.load(conn, ws)
     hidden, closed = set(hidden_columns(row.columns, row.conditions, view)), any(view.hides(*p) for p in row.conditions)
+
+    def names_its_own(key: str | None) -> bool:
+        """Whether a row is about the object whose row it was made from. A key that was worked out can name another one."""
+        t = types.get(own)
+        return bool(t and key in row.columns and tuple(row.columns[key]["same"] or ()) == (own, t.key_property))
+
     for x in plan.mappings:
         if x.column not in row.columns:
             continue
         tid, t = type_id_for(ws, x.concept), types.get(type_id_for(ws, x.concept))
         prop = current_names(t.properties).get(x.property_name, x.property_name) if t else x.property_name
         origin = row.columns[x.column]
-        if x.kind in ("property", "linked_property") and origin["same"] and tuple(origin["same"]) == (tid, prop) and not closed:
+        if x.kind in ("property", "linked_property") and origin["same"] and tuple(origin["same"]) == (tid, prop) and not closed and (
+                x.kind != "property" or names_its_own(plan.key_column)):
             x.kind, x.transform = "ignored", "none"
             x.rationale = f"'{x.column}' is passed on from the table it comes from, so it is not a second source for it"
             continue
@@ -655,7 +819,7 @@ def check(conn: Connection, ws: str, name: str, t: Tables, source_id: str | None
 
 
 def _refs(config: dict) -> list[dict]:
-    return [config["table"], *(s["table"] for s in config["steps"] if "table" in s)]
+    return [config["table"], *(s["table"] for s in config["steps"] if "table" in s), *(t for s in config["steps"] for t in s.get("tables", ()))]
 
 
 def read_by(conn: Connection, ws: str, filename: str) -> list[str]:

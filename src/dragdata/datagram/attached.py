@@ -1,7 +1,7 @@
 """Files attached to a record: a property that holds a signed contract or a photo, not a row of data.
 
-The file goes to private storage and is never read, so nothing in it becomes a record, a link or an answer. The
-property holds its name with a number, ``contract.pdf [at_...]``, so a filter, a search and an export show which
+The file goes to private storage. Its words can be searched (attached_text.py), and nothing in it becomes a record, a
+link or an answer. The property holds its name with a number, ``contract.pdf [at_...]``, so a filter, a search and an export show which
 file it is. The number alone opens nothing: a file is handed out only through a record that says it, to someone who
 may see that record and that property. A value written in any other way than by attaching names no file.
 """
@@ -61,9 +61,11 @@ def number(v: Any) -> str | None:
 
 
 def used(conn: Connection, ws: str) -> int:
-    """The bytes that attached files take of the storage of a workspace."""
-    return int(conn.execute(sa.select(sa.func.coalesce(sa.func.sum(F.size_bytes), 0)).where(
-        F.workspace_id == ws, F.deleted_at.is_(None))).scalar() or 0)
+    """The bytes that attached files, and tables that others send rows to, take of the storage of a workspace."""
+    p = T.pushed_tables.c
+    files = conn.execute(sa.select(sa.func.coalesce(sa.func.sum(F.size_bytes), 0)).where(
+        F.workspace_id == ws, F.deleted_at.is_(None))).scalar()
+    return int(files or 0) + int(conn.execute(sa.select(sa.func.coalesce(sa.func.sum(p.bytes), 0)).where(p.workspace_id == ws)).scalar() or 0)
 
 
 def stored(conn: Connection, ws: str) -> int:
@@ -158,7 +160,7 @@ def erase_workspaces(engine: Engine, store: ObjectStore, ws: str | None = None) 
         gone = list(conn.execute(sa.select(w.id).where(w.deleted_at.isnot(None), *([w.id == ws] if ws else []))).scalars())
     for x in gone:
         with engine.connect() as conn:
-            keys = [k for t in (T.files, T.attached_files) for k in conn.execute(sa.select(t.c.storage_key).where(t.c.workspace_id == x)).scalars()]
+            keys = [k for t in (T.files, T.attached_files) for k in conn.execute(sa.select(t.c.storage_key).where(t.c.workspace_id == x, t.c.storage_key != "")).scalars()]
         failed = 0
         for i, k in enumerate(keys):
             if failed >= 3:  # the storage does not answer
