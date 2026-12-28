@@ -33,8 +33,9 @@ export function UploadFile({ ws, value, set, hold }: { ws: string; value: unknow
   const now = fileOf(value);
   const release = useRef(hold);
   useEffect(() => { release.current = hold; });
-  useEffect(() => () => release.current(false), []);  // the input can go while its file is on the way
-  const send = (f?: File) => { set(undefined); if (!f) return; hold(true); run(() => postFile<{ value: string }>(`/workspaces/${ws}/action-files${qs({ filename: f.name })}`, f)).then((r) => { if (r) set(r.value); hold(false); }); };
+  const here = useRef(false);
+  useEffect(() => { here.current = true; return () => { here.current = false; release.current(false); }; }, []);  // the input can go while its file is on the way, and that file is then not taken
+  const send = (f?: File) => { set(undefined); if (!f) return; hold(true); run(() => postFile<{ value: string }>(`/workspaces/${ws}/action-files${qs({ filename: f.name })}`, f)).then((r) => { if (!here.current) return; if (r) set(r.value); hold(false); }); };
   return <><input type="file" className="input" disabled={busy} data-testid="action-file" onChange={(e) => send(e.target.files?.[0])} />
     <span className="small muted" aria-live="polite">{busy ? "Uploading…" : now ? `${now.name} is ready` : "It is kept as it is, and DataGram does not read it"}</span></>;
 }

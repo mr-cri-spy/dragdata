@@ -530,6 +530,7 @@ def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fm
         if made:  # the same rows, perhaps made from newer records
             keep(conn, ws, src["id"], before.id, made)
         return "unchanged", "Nothing has changed since the last pull" if made is None else "The result is the same as last time"
+    attached.in_turn(conn, ws)
     if attached.stored(conn, ws) + len(body) > settings.workspace_quota_bytes:
         raise SourceError("The workspace's storage is full. Delete old files to go on")
     now, jid = T.now(), T.new_id("job")

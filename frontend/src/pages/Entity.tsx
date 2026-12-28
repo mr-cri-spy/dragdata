@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeftRight, GitBranch, GitMerge, Link2, MessageCircleQuestion, Network, Pencil, Trash2, Undo2, X, Zap } from "lucide-react";
 import { post, type NodeView } from "../api";
@@ -55,8 +55,13 @@ function EditProperty({ ws, oid, props, initial, onDone, onClose }: { ws: string
 }
 
 type ETab = "properties" | "time" | "links" | "sources" | "history";
+/** Each record has a page of its own, so nothing that was opened or loaded for one is shown or saved for the next. */
 export function EntityPage() {
   const { ws = "", oid = "" } = useParams();
+  return <OneRecord key={`${ws}/${oid}`} ws={ws} oid={oid} />;
+}
+
+function OneRecord({ ws, oid }: { ws: string; oid: string }) {
   const nav = useNavigate();
   const { workspaces } = useSession();
   const own = workspaces.find((w) => w.id === ws);
@@ -74,12 +79,10 @@ export function EntityPage() {
   const [choosing, setChoosing] = useState(false);
   const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited ? null : `/workspaces/${ws}/action-types`, [ws]);
   const written = useApi<{ items: CodeFunction[] }>(limited ? null : `/workspaces/${ws}/functions`, [ws]);
-  const [asking, setAsking] = useState<string | null>(null);  // the record it was opened for: the page stays when the record changes
+  const [asking, setAsking] = useState<string | null>(null);
   const [more, setMore] = useState(false);
   const [linking, setLinking] = useState(false);
   const [linkName, setLinkName] = useState("related to");
-  // What was opened for one record is not for the next: the page stays when the record changes.
-  useEffect(() => { setEditing(undefined); setChanging(null); setAction(null); setChoosing(false); setMerging(false); setDeleting(false); setLinking(false); }, [oid]);
   const [origin, setOrigin] = useState<{ id: string; title: string } | null>(null);
   const [openSources, setOpenSources] = useState<string | null>(null);
   const { run, busy } = useAction();

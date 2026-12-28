@@ -145,9 +145,14 @@ def clear_away(engine: Engine, store: ObjectStore, ws: str | None = None) -> Non
             conn.execute(T.attached_files.update().where(F.id == aid).values(deleted_at=T.now()))
 
 
+def in_turn(conn: Connection, ws: str) -> None:
+    """One at a time until the end of the transaction, or two uploads could each find the last bit of room."""
+    conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == ws).with_for_update(key_share=True))
+
+
 def room(conn: Connection, ws: str, size: int, quota: int) -> None:
-    if size:  # one upload at a time, or two could each find the last bit of room
-        conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == ws).with_for_update(key_share=True))
+    if size:
+        in_turn(conn, ws)
     if stored(conn, ws) + size > quota:
         raise AttachError("The workspace's storage is full. Delete old files to go on", 409)
 

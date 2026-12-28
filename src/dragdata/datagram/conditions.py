@@ -173,6 +173,9 @@ class Check(Case):
     def passes(self, props: dict, given: dict, who: dict) -> bool:
         # Each value of a list has to pass the check as a whole: "Pune or Goa" lets a list with both through.
         several = {c.parameter: v for c in self.every() if c.parameter and isinstance(v := given.get(c.parameter), list)}
+        for name, values in several.items():  # those that meet the same conditions stand for each other
+            asks = [c for c in self.every() if c.parameter == name]
+            several[name] = [*{tuple(c.holds_for(v, props, given) for c in asks): v for v in values}.values()]
         if prod(map(len, several.values())) > 10_000:  # then every condition has to hold for all of them, which is stricter
             return any(c._all(props, given, who, {}) for c in (self, *self.either))
         return all(any(c._all(props, given, who, dict(zip(several, vs, strict=True))) for c in (self, *self.either))

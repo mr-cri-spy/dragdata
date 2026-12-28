@@ -1160,10 +1160,12 @@ def clean(p: Parameter, v: Any) -> Any:
         return _clean(p, v)
     found: dict[str, Any] = {}
     for x in lists.each(v):
-        if p.type == "text" and isinstance(x, str):
+        words = p.type in ("text", "choice") and isinstance(x, str)
+        if words:
             x = " ".join(x.split())  # as a list keeps it, so that the checks see what is written down
         if x not in (None, ""):
-            x = _clean(p, x)
+            x = _clean(p, next((c for c in p.choices if " ".join(c.split()) == x), x) if words else x)
+            x = " ".join(x.split()) if words else x
             found.setdefault(str(x).casefold(), x)
     if len(found) > MAX_SEVERAL:
         raise ActionError(f"{p.label or p.name} takes up to {MAX_SEVERAL} values")

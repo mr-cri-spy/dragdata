@@ -728,6 +728,7 @@ def build_router(rt: Runtime) -> APIRouter:
             if body.batch_id and conn.execute(sa.select(T.batches.c.id).where(
                     T.batches.c.id == body.batch_id, T.batches.c.workspace_id == ws)).first() is None:
                 raise HTTPException(404, "Batch not found")
+            attached.in_turn(conn, ws)
             used = attached.stored(conn, ws)
             for f in body.files:
                 name = _safe_name(f.filename)

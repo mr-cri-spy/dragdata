@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 import sqlalchemy as sa
 
-from dragdata.datagram import attached
+from dragdata.datagram import attached, conditions
 from dragdata.datagram import db as T
 
 from .conftest import H
@@ -254,6 +254,25 @@ def test_a_list_passes_a_check_with_alternatives_value_by_value(w):
         {"parameter": "tags", "op": "eq", "value": "Goa"}], "message": "Pune or Goa"}])
     _run(w, tags=["Pune", "Goa"])
     assert "Pune or Goa" in _run(w, 409, tags=["Pune", "Delhi"])["detail"]
+
+
+def test_long_lists_pass_a_check_value_by_value_too():
+    check = conditions.Check.model_validate({"parameter": "city", "op": "eq", "value": "Pune", "message": "Not these",
+                                             "also": [{"parameter": n, "op": "ne", "value": "no"} for n in ("one", "two")], "either": [
+                                                 {"parameter": "city", "op": "eq", "value": "Goa"}]})
+    many = [str(i) for i in range(200)]
+    assert check.passes({}, {"city": ["Pune", "Goa"], "one": many, "two": many}, {})
+    assert not check.passes({}, {"city": ["Pune", "Goa"], "one": [*many, "no"], "two": many}, {})
+    assert not check.passes({}, {"city": ["Pune", "Delhi"], "one": many, "two": many}, {})
+
+
+def test_a_choice_in_a_list_is_checked_as_it_is_kept(w):
+    _save(w, [{**TAGS, "type": "choice", "choices": [" blocked ", "a  b"]}], [_set("tags")], requires_approval=True,
+          checks=[{"parameter": "tags", "op": "ne", "value": "blocked", "message": "Not that one"}])
+    _run(w, 409, tags=[" blocked "])
+    run = _run(w, tags=["a  b"])
+    w.call("POST", f"reviews/{run['review_task_id']}/resolve", {"decision": "approve"})
+    assert w.props("D1")["tags"] == ["a b"]
 
 
 def test_a_check_sees_a_list_as_it_is_kept(w):
