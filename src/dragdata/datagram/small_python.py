@@ -8,6 +8,9 @@ function ends whatever it was asked to do.
 A function can also work on records: read their properties, follow their links, search for others and say what has to
 change. It reaches them only through a ``World`` that the caller hands over, see ``by_function``.
 
+A third kind works on whole tables, as a step of a combined table: it takes rows and gives rows, see ``combine``. Each row
+it makes says which rows it was made from, and the columns it reads are written in the code, so both can be followed.
+
 Numbers are exact decimals, also those written as 0.1. ``round`` rounds a half away from zero, as the formulas do.
 """
 from __future__ import annotations
@@ -31,6 +34,9 @@ FAR = 5  # functions that call each other, one inside the other
 STEPS = 20_000  # for one call
 STEPS_ON_RECORDS = 200_000  # the same for a function that works on records, which runs once and not for each object
 RECORD = " record"  # how the kind of an input or an answer ends that is a record of a type
+ROWS = "rows"  # what a function takes and gives that works on whole tables
+STEPS_ON_TABLES = 10_000_000  # for one that works on whole tables, once for all their rows
+MAX_TABLE_CODE, MAX_ROWS = 8_000, 150_000  # the same limits for it, where a list can hold a whole table
 CHANGES = "changes"  # what a function gives that says what has to change
 STEPS_TOGETHER = 20_000_000  # for everything that is worked out in one go
 BIGGEST = Decimal(10) ** 25
@@ -51,6 +57,26 @@ class Record:
     id: str
     type_id: str = field(compare=False)
     title: str = field(compare=False)
+
+
+class Reads(Protocol):
+    """The columns of one table, for the rows it has."""
+    def read(self, row: Row, name: str) -> Any: ...
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class Row:
+    """A row of a table that the function works on."""
+    table: Reads
+    cells: Mapping[str, Any]
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class NewRow:
+    """A row that the function made, from which ones, and which one it is a copy of."""
+    values: dict[str, Any]
+    made_from: tuple[Row, ...]
+    copied: bool
 
 
 class World(Protocol):
@@ -84,6 +110,18 @@ class _Run:
     others: Mapping[str, Function] = field(default_factory=dict)  # the functions it can call
     world: World | None = None
     most: int = STEPS
+    whole: bool = False  # it works on whole tables
+
+    @property
+    def longest(self) -> int:
+        """How many values a list can have."""
+        return MAX_ROWS if self.whole else MAX_LIST
+
+    def weigh(self, v: Any) -> Any:
+        """``v``, which was just made. With this many steps, long texts and lists that cost only one would fill the memory."""
+        if self.whole and isinstance(v, str | list):
+            self.spend(len(v) if isinstance(v, list) else len(v) >> 2)
+        return v
 
     def spend(self, n: int) -> None:
         self.left -= n
@@ -108,6 +146,11 @@ class Function:
     on_records: bool = False  # it reads or changes records, so no formula can call it
     names: tuple[tuple[str, tuple[str, ...], int], ...] = ()  # each type it names, the properties it uses with it, and the line. Without a type where only a run shows which
     links: frozenset[str] = frozenset()  # each link or linked type that it follows or changes. Empty for one that only a run shows
+    on_tables: bool = False  # it takes and gives whole tables, so only a step of a combined table can call it
+    columns: tuple[tuple[str, int], ...] = ()  # each column that it reads as ``row.column``, and the line
+    words: frozenset[str] = frozenset()  # every name in it that can be a column it reads
+    writes: tuple[str, ...] = ()  # the columns that its rows get, in the order of the code
+    copies: bool = False  # it makes rows that also have the columns of the first table
 
     @property
     def use(self) -> str:
@@ -121,6 +164,20 @@ class Function:
     def call_on(self, world: World, values: list[Any], today: date, others: Mapping[str, Function]) -> Any:
         """``call`` for a function that works on records. What it wants to change is then in ``world``."""
         return self._call(_Run({}, today, STEPS_ON_RECORDS, others, world, STEPS_ON_RECORDS), values, None)
+
+    def call_on_tables(self, tables: list[list[Row]], today: date, others: Mapping[str, Function]) -> list[NewRow]:
+        """The rows it makes of these tables, which are in the order of its inputs."""
+        run = _Run({n: rows for (n, _, _), rows in zip(self.inputs, tables)}, today, STEPS_ON_TABLES, others, None, STEPS_ON_TABLES, True)
+        try:
+            out = self.body(run)
+        except RecursionError as exc:
+            raise CodeError("There are too many parts inside each other") from exc
+        if not isinstance(out, list):
+            raise CodeError(f"It gave {_a(out)}, and it has to give a list of rows")
+        if (wrong := next((x for x in out if not isinstance(x, NewRow)), None)) is not None or None in out:
+            raise CodeError("Each row it gives has to be made with new_row(...) or copy_row(...)" + (
+                "" if isinstance(wrong, Row) else f", and there is {_a(wrong)} in the list"))
+        return out
 
     def _call(self, run: _Run, values: list[Any], meter: Meter | None) -> Any:
         try:
@@ -147,7 +204,7 @@ class Function:
                 raise CodeError(f"A text can have {MAX_TEXT:,} characters here")
         # A list is copied, so that the code can add to its own without changing it for the next one.
         mine = _Run({n: list(v) if isinstance(v, list | tuple) else v for (n, _, _), v in zip(self.inputs, values)},
-                    run.today, run.left, run.others, run.world, run.most)
+                    run.today, run.left, run.others, run.world, run.most, run.whole)
         try:
             mine.spend(sum(len(v) for v in values if isinstance(v, list | tuple)))
             out = self.body(mine)
@@ -175,7 +232,7 @@ def list_of(kind: str) -> str:
 
 def _kind(v: Any) -> str:
     return (YESNO if isinstance(v, bool) else NUMBER if isinstance(v, Decimal) else TEXT if isinstance(v, str) else DATE if isinstance(v, date)
-            else "nothing" if v is None else "record" if isinstance(v, Record) else "list" if isinstance(v, list | tuple) else "table of values")
+            else "nothing" if v is None else "record" if isinstance(v, Record) else "row" if isinstance(v, Row | NewRow) else "list" if isinstance(v, list | tuple) else "table of values")
 
 
 def record_of(type_name: str) -> str:
@@ -217,9 +274,9 @@ def _text(v: str) -> str:
     return v
 
 
-def _list(v: list) -> list:
-    if len(v) > MAX_LIST:
-        raise CodeError(f"A list can have {MAX_LIST:,} values")
+def _list(v: list, most: int = MAX_LIST) -> list:
+    if len(v) > most:
+        raise CodeError(f"A list can have {most:,} values")
     return v
 
 
@@ -251,7 +308,7 @@ def _divide(x: Decimal, y: Decimal) -> tuple[Decimal, Decimal]:
     return (times - 1, rest + y) if rest and (rest < 0) != (y < 0) else (times + 0, rest + 0)
 
 
-def _calc(op: str, x: Any, y: Any) -> Any:
+def _calc(op: str, x: Any, y: Any, most: int = MAX_LIST) -> Any:
     a, b = _kind(x), _kind(y)
     if a == b == NUMBER:
         if op == "/" and not y:
@@ -269,7 +326,7 @@ def _calc(op: str, x: Any, y: Any) -> Any:
     if a == b == TEXT and op == "+":
         return _text(x + y)
     if a == b == "list" and op == "+":
-        return _list([*x, *y])
+        return _list([*x, *y], most)
     raise CodeError(f"{op} does not work on {_a(x)} and {_a(y)}")
 
 
@@ -296,6 +353,8 @@ def _order(x: Any, y: Any) -> None:
 
 
 def _key(v: Any) -> Any:
+    if v is None:
+        raise CodeError("A blank cannot be a key. Look first whether there is a value")
     if _kind(v) not in (NUMBER, TEXT, DATE):
         raise CodeError(f"{_a(v)} cannot be a key".capitalize())
     return v
@@ -333,8 +392,8 @@ def _range(run: _Run, *args: Any) -> list:
     if len(numbers) == 3 and not numbers[2]:
         raise CodeError("The step of range cannot be zero")
     out = range(*numbers)
-    if len(out[:MAX_LIST + 1]) > MAX_LIST:  # its own length can be too long to ask for
-        raise CodeError(f"range can give {MAX_LIST:,} numbers")
+    if len(out[:run.longest + 1]) > run.longest:  # its own length can be too long to ask for
+        raise CodeError(f"range can give {run.longest:,} numbers")
     run.spend(len(out))
     return [Decimal(n) for n in out]
 
@@ -462,7 +521,7 @@ def _join(run: _Run, s: str, values: Any) -> str:
 
 def _append(run: _Run, values: Any, v: Any) -> None:
     values.append(v)
-    _list(values)
+    _list(values, run.longest)
 
 
 def _get(run: _Run, values: dict, key: Any, other: Any = None) -> Any:
@@ -479,6 +538,7 @@ METHODS: dict[str, tuple[type, Callable, int, int]] = {
 OF_A_DATE = ("year", "month", "day")
 # What a function that works on records can do besides: how many values each takes before those with a name.
 ON_RECORDS = {"find": (1, 2), "create": (1, 2), "change": (1, 2), "link": (2, 3), "unlink": (2, 3), "delete": (1, 1)}
+MAKES_A_ROW = ("new_row", "copy_row")  # what one that works on whole tables can do besides
 CHANGING = ON_RECORDS.keys() - {"find"}
 KNOWN = {*FUNCTIONS, *KINDS, "list"}  # a function or an input with such a name would hide what it means
 
@@ -499,9 +559,13 @@ def _weight(*nodes: ast.AST | None) -> int:
 class _Reader:
     """Turns the parsed text into functions that call each other. Everything it does not know, it refuses."""
 
-    def __init__(self, text: str, on_records: bool = False, changes: bool = False):
+    def __init__(self, text: str, on_records: bool = False, changes: bool = False, on_tables: bool = False):
         self.text, self.depth, self.loops = text, 0, 0
-        self.on_records, self.changes = on_records, changes
+        self.on_records, self.changes, self.on_tables = on_records, changes, on_tables
+        self.columns: list[tuple[str, int]] = []
+        self.words: set[str] = set()
+        self.writes: dict[str, None] = {}
+        self.copies = False
         self.types: list[tuple[str, tuple[str, ...], int]] = []
         self.names: set[str] = set()
         self.links: set[str] = set()
@@ -594,7 +658,7 @@ class _Reader:
 
         def run(r: _Run) -> None:
             r.spend(w)
-            r.names[name] = _calc(op, _read(r, name), work(r))
+            r.names[name] = r.weigh(_calc(op, _read(r, name), work(r), r.longest))
         return run
 
     def line_If(self, n: ast.If) -> Work:
@@ -614,7 +678,7 @@ class _Reader:
 
         def run(r: _Run) -> Any:
             r.spend(w)
-            for v in _each(over(r)):
+            for v in _each(r, over(r)):
                 r.spend(w)
                 put(r, v)
                 if (out := body(r)) is _BREAK:
@@ -676,15 +740,17 @@ class _Reader:
                 into, at = holder(r), index(r)
                 if isinstance(into, dict):
                     into[_key(at)] = v
-                    if len(into) > MAX_LIST:
-                        raise CodeError(f"A table can have {MAX_LIST:,} values")
+                    if len(into) > r.longest:
+                        raise CodeError(f"A table can have {r.longest:,} values")
                 elif isinstance(into, list):
                     into[_place(into, at)] = v
                 else:
-                    raise CodeError(_NOT_SET if isinstance(into, Record) else f"{_a(into)} cannot be changed in part".capitalize())
+                    raise CodeError(_NOT_SET if isinstance(into, Record) else _ROW_NOT_SET if isinstance(into, Row | NewRow) else f"{_a(into)} cannot be changed in part".capitalize())
             return set_item
         if self.on_records and isinstance(n, ast.Attribute):
             raise self.no(n, _NOT_SET)
+        if self.on_tables and isinstance(n, ast.Attribute):
+            raise self.no(n, _ROW_NOT_SET)
         raise self.no(n, "A value can only be given to a name")
 
     def new_name(self, n: ast.AST, name: str) -> str:
@@ -726,7 +792,7 @@ class _Reader:
         if type(n.op) not in _OPS:
             raise self.no(n, "This sign cannot be used in a function")
         a, b, op = self.value(n.left), self.value(n.right), _OPS[type(n.op)]
-        return lambda r: _calc(op, a(r), b(r))
+        return lambda r: r.weigh(_calc(op, a(r), b(r), r.longest))
 
     def value_UnaryOp(self, n: ast.UnaryOp) -> Work:
         a = self.value(n.operand)
@@ -812,13 +878,13 @@ class _Reader:
         def run(r: _Run) -> list:
             out: list = []
             kept = dict(r.names)
-            for v in _each(over(r)):
+            for v in _each(r, over(r)):
                 r.spend(w)
                 put(r, v)
                 if all(t(r) for t in tests):
                     out.append(each(r))
             r.names = {k: v for k, v in r.names.items() if k not in mine} | kept  # its names are its own
-            return _list(out)
+            return _list(out, r.longest)
         return run
 
     value_GeneratorExp = value_ListComp
@@ -835,16 +901,25 @@ class _Reader:
                 if not isinstance(v, str | list | tuple):
                     raise CodeError(f"{_a(v)} has no parts".capitalize())
                 a, b = (None if e is None else _whole(e(r), "[from:to]") for e in ends)
-                return v[a:b]
+                return r.weigh(v[a:b])
             return part
         index = self.value(n.slice)
+        written = isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str)
+        if isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str):
+            self.words.add(n.slice.value)
 
         def item(r: _Run) -> Any:
             v, at = holder(r), index(r)
+            if isinstance(v, Row | NewRow):
+                if not written:
+                    raise CodeError('Write the name of the column itself, as in row["Invoice number"]')
+                return _cell(r, v, at)
             if isinstance(v, Record):
                 return _property(r, v, _want(at, TEXT, "[...]"))
             if isinstance(v, dict):
                 if _key(at) not in v:
+                    if r.whole:  # what a table holds is not for everyone who reads why it could not be made
+                        raise CodeError("There is no such value in it. Use .get(...) for one that can be missing")
                     raise CodeError(f"There is no {_say(at)!r} in it. Use .get(...) for one that can be missing")
                 return v[at]
             if not isinstance(v, str | list | tuple):
@@ -854,6 +929,19 @@ class _Reader:
 
     def value_Attribute(self, n: ast.Attribute) -> Work:
         of, name = self.value(n.value), n.attr
+        if self.on_tables:
+            self.words.add(name)
+            if name not in OF_A_DATE:
+                self.columns.append((name, n.lineno))
+
+            def of_row(r: _Run) -> Any:
+                v = of(r)
+                if isinstance(v, Row | NewRow):
+                    return _cell(r, v, name)
+                if name not in OF_A_DATE:
+                    raise CodeError(f"{_a(v)} has no .{name}".capitalize())
+                return Decimal(getattr(_want(v, DATE, "." + name), name))
+            return of_row
         if self.on_records:
             if name not in OF_A_DATE:
                 self.types.append(("", (name,), n.lineno))
@@ -875,6 +963,11 @@ class _Reader:
             return self.sorted_by(n)
         if self.on_records and (word in ON_RECORDS if isinstance(n.func, ast.Name) else word == "linked"):
             return self.on_a_record(n, word)
+        if self.on_tables and word in MAKES_A_ROW and isinstance(n.func, ast.Name):
+            return self.a_row(n, word)
+        if self.on_tables and word == "key" and isinstance(n.func, ast.Name) and not n.keywords:
+            self.counted(n, word, 1, 1)
+            return _as_key(self.value(n.args[0]))
         if n.keywords or any(isinstance(a, ast.Starred) for a in n.args):
             raise self.no(n, "Give the values one after the other, without names or a star")
         args = [self.value(a) for a in n.args]
@@ -889,11 +982,14 @@ class _Reader:
                 v = of(r)
                 if not isinstance(v, kind):
                     raise CodeError(f"{_a(v)} has no .{name}()".capitalize())
-                return work(r, v, *(a(r) for a in args))
+                out = work(r, v, *(a(r) for a in args))
+                return r.weigh(out) if name != "get" else out
             return method
         if not isinstance(n.func, ast.Name):
             raise self.no(n, f"This {_NOT_CALLED}")
         self.dated |= n.func.id == "today"
+        if self.on_tables and n.func.id == "today":
+            raise self.no(n, "today() would make old rows out of date. Use it in a formula of the object type instead")
         if (name := n.func.id) not in FUNCTIONS:  # ``read`` looks whether there is such a function
             self.calls.append((name, len(args), n.lineno))
             return lambda r: _other(r, name, [a(r) for a in args])
@@ -988,6 +1084,41 @@ class _Reader:
             return out
         return run
 
+    def a_row(self, n: ast.Call, word: str) -> Work:
+        """``new_row(invoice, payment, paid=5, {"Paid on": payment.day})``: the rows it is made from, then its columns."""
+        args = list(n.args)
+        more = args.pop() if args and isinstance(args[-1], ast.Dict) else None
+        if not args or any(isinstance(a, ast.Starred | ast.Dict) for a in args) or any(k.arg is None for k in n.keywords):
+            raise self.no(n, f"Name the rows it is made from first, and then its columns, as in {word}(invoice, paid=5)")
+        keys = [k.value for k in more.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)] if isinstance(more, ast.Dict) else []
+        if isinstance(more, ast.Dict) and len(keys) < len(more.keys):
+            raise self.no(n, 'Write the names of the columns themselves, as in {"Paid on": payment.day}')
+        names = [*(str(k) for k in keys), *(str(k.arg) for k in n.keywords)]
+        if len(set(names)) < len(names):
+            raise self.no(n, "A column is given twice")
+        if word == "new_row" and not names:
+            raise self.no(n, "The row has no columns. Give it some, as in new_row(invoice, paid=5)")
+        self.writes |= dict.fromkeys(names)
+        self.copies |= word == "copy_row"
+        rows = [self.value(a) for a in args]
+        values = [self.value(v) for v in [*(more.values if isinstance(more, ast.Dict) else []), *(k.value for k in n.keywords)]]
+
+        def run(r: _Run) -> NewRow:
+            made_from: list[Row] = []
+            for i, work in enumerate(rows):
+                v = work(r)
+                if word == "copy_row" and i == 0 and not isinstance(v, Row):
+                    raise CodeError(f"copy_row needs the row to copy first, and got {_a(v)}")
+                made_from += v if isinstance(v, list) else [v]
+                r.spend(len(v) if isinstance(v, list) else 1)
+            if (wrong := next((x for x in made_from if not isinstance(x, Row)), None)) is not None or None in made_from:
+                raise CodeError("A row is made from rows of the tables" + (", and not from one that was just made" if isinstance(wrong, NewRow) else f", and got {_a(wrong)}"))
+            if not made_from:
+                raise CodeError("It says no row that this one is made from")
+            r.spend(5)
+            return NewRow({name: _cell_value(name, v(r)) for name, v in zip(names, values)}, tuple(made_from), word == "copy_row")
+        return run
+
     def said_name(self, n: ast.expr) -> str:
         """The name of a type or a link, written as it is or as a text."""
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value:
@@ -1012,11 +1143,12 @@ class _Reader:
             if p.format_spec and spec not in _SPECS:
                 raise self.no(n, "Write a number in a text as {x}, {x:.2f} or {x:,.2f}, with 0 to 4 decimals")
             parts.append(_formatted(self.value(p.value), spec))
-        return lambda r: _text("".join(p(r) for p in parts))
+        return lambda r: r.weigh(_text("".join(p(r) for p in parts)))
 
 
 _NAME_IT = 'Write the name of the type or link itself, as in Invoice or "Sales invoice"'
 _NOT_SET = "A record is changed with change(record, amount=5), and not by giving its property a value"
+_ROW_NOT_SET = "A row stays as it is. Make a new one, as in copy_row(row, paid=5)"
 _NOT_CALLED = f"cannot be called in a function. You can use {', '.join(FUNCTIONS)}, and the functions in code by their name"
 _SPECS = {f"{comma}.{n}f" for comma in ("", ",") for n in range(5)}
 
@@ -1045,6 +1177,30 @@ def _a_record(v: Any, word: str) -> Record:
     return v
 
 
+def _as_key(work: Work) -> Work:
+    """A text as a join compares it: capitals and spaces do not matter. The rest is compared as it is."""
+    from .profiling import normalize_key
+
+    def run(r: _Run) -> Any:
+        v = work(r)
+        return normalize_key(v) if isinstance(v, str) else v
+    return run
+
+
+def _cell(r: _Run, v: Row | NewRow, name: str) -> Any:
+    if isinstance(v, NewRow):
+        raise CodeError("A row that was just made cannot be read. Keep the value under a name of its own")
+    r.spend(8)
+    out = v.table.read(v, name)
+    return _number(out) if isinstance(out, Decimal) else out
+
+
+def _cell_value(name: str, v: Any) -> Any:
+    if v is not None and _kind(v) not in (NUMBER, TEXT, DATE, YESNO):
+        raise CodeError(f"{name} gets {_a(v)}, and a column holds a number, a text, a date or yes and no")
+    return v
+
+
 def _property(r: _Run, v: Record, name: str) -> Any:
     if r.world is None:
         raise CodeError("This function works on records, so it cannot be run here")
@@ -1053,8 +1209,10 @@ def _property(r: _Run, v: Record, name: str) -> Any:
     return _number(out) if isinstance(out, Decimal) else out
 
 
-def _each(v: Any) -> Any:
+def _each(run: _Run, v: Any) -> Any:
     if isinstance(v, str | list | tuple | dict):
+        if run.whole:
+            run.spend(len(v) >> 4)
         return list(v)  # as it is now, so that a loop over a list that it adds to ends
     raise CodeError(f"{_a(v)} cannot be gone through one by one".capitalize())
 
@@ -1088,6 +1246,10 @@ def _said_list(n: ast.expr | None) -> tuple[str, bool] | None:
 
 def _is_list(n: ast.expr | None) -> TypeGuard[ast.Subscript]:
     return isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == "list"
+
+
+def _is_rows(n: ast.expr | None) -> bool:
+    return isinstance(n, ast.Name) and n.id == ROWS
 
 
 def _said_record(n: ast.expr | None) -> tuple[str, bool] | None:
@@ -1146,7 +1308,7 @@ def _far(f: Function, others: Mapping[str, Function], known: dict[str, int] | No
 @lru_cache(maxsize=256)
 def parsed(text: str) -> Function:
     """The same without a look at the functions that it calls."""
-    if len(text) > MAX_CODE:
+    if len(text) > MAX_TABLE_CODE:
         raise CodeError(f"A function can have {MAX_CODE:,} characters")
     try:
         nodes = ast.parse(text).body
@@ -1156,9 +1318,14 @@ def parsed(text: str) -> Function:
         raise CodeError("Write one function, and nothing before or after it, as in: def fee(amount: number) -> number:")
     f = nodes[0]
     changes = isinstance(f.returns, ast.Name) and f.returns.id == CHANGES
+    on_tables = _is_rows(f.returns) or any(_is_rows(a.annotation) for a in f.args.args)
+    if len(text) > MAX_CODE and not on_tables:
+        raise CodeError(f"A function can have {MAX_CODE:,} characters")
+    if on_tables and not (_is_rows(f.returns) and all(_is_rows(a.annotation) for a in f.args.args)):
+        raise CodeError("One that works on whole tables takes rows and gives rows, as in def settle(invoices: rows, payments: rows) -> rows:", f.lineno)
     record = _said_record(f.returns.slice if _is_list(f.returns) else f.returns)
     reader = _Reader(text, changes or record is not None or any(_said_record(a.annotation) for a in f.args.args)
-                     or _searches(f), changes)
+                     or not on_tables and _searches(f), changes, on_tables)
     if f.decorator_list or f.args.vararg or f.args.kwarg or f.args.kwonlyargs or f.args.posonlyargs or f.args.defaults or getattr(f, "type_params", None):
         raise CodeError("A function here has plain inputs: no star, no value to start with and nothing above it", f.lineno)
     if f.name.startswith("_") or f.name in KNOWN or (reader.on_records and f.name in ON_RECORDS) or f.name != f.name.lower() or not f.name.isascii():
@@ -1169,6 +1336,9 @@ def parsed(text: str) -> Function:
         raise CodeError(f"A function has 1 to {MAX_INPUTS} inputs", f.lineno)
     inputs, gaps = [], set()
     for a in f.args.args:
+        if on_tables:
+            inputs.append((reader.new_name(a, a.arg), ROWS, False))
+            continue
         many = _said_list(a.annotation)
         if one := _said_record(a.annotation):
             inputs.append((reader.new_name(a, a.arg), record_of(one[0]), one[1]))
@@ -1181,7 +1351,7 @@ def parsed(text: str) -> Function:
         if many and kind[1]:
             gaps.add(a.arg)
     gives_many = (record_of(record[0]), record[1]) if record and _is_list(f.returns) else _said_list(f.returns)
-    if (gives := (CHANGES, False) if changes else gives_many or (record_of(record[0]), record[1]) if record else gives_many or _said_kind(f.returns)) is None:
+    if (gives := (CHANGES, False) if changes else (ROWS, False) if on_tables else gives_many or (record_of(record[0]), record[1]) if record else gives_many or _said_kind(f.returns)) is None:
         raise CodeError("Say what it gives: -> number, -> text, -> date, -> yesno, a list such as -> list[number], records such as -> list[Invoice], or -> changes", f.lineno)
     if record:
         reader.types.append((record[0], (), f.lineno))
@@ -1198,4 +1368,5 @@ def parsed(text: str) -> Function:
         out = body(r)
         return out[0] if out is not None else None
     return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), list_of(gives[0]) if gives_many else gives[0], work, frozenset(gaps),
-                    bool(gives_many and gives[1]), tuple(reader.calls), reader.dated, reader.on_records, tuple(reader.types), frozenset(reader.links))
+                    bool(gives_many and gives[1]), tuple(reader.calls), reader.dated, reader.on_records, tuple(reader.types), frozenset(reader.links),
+                    on_tables, tuple(reader.columns), frozenset(reader.words), tuple(reader.writes), reader.copies)

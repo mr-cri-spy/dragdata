@@ -78,7 +78,7 @@ def ask(conn: Connection, ws: str, name: str, given: dict[str, Any], view: View)
     def shown(r: Any) -> dict:
         return {"id": r.id, "title": r.title, "type": world.types[r.object_type_id]["name"]}
     value = None if records is not None else jsonable(CF.plain(out))
-    return {"use": f.use, "about": f.about, "gives": f.gives, "today": today.isoformat() if CF._dated(f, ready) else None,
+    return {"use": f.use, "about": f.about, "gives": f.gives, "today": today.isoformat() if CF.dated(f, ready) else None,
             "value": [AX.exact(v) for v in value] if isinstance(value, list) else AX.exact(value),
             "records": None if records is None else [shown(world.rows[r.id]) for r in records],
             "looked_at": {"count": len(world.rows), "records": [shown(r) for r in list(world.rows.values())[:MAX_SHOWN]]}}

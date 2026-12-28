@@ -15,17 +15,34 @@ interface Total { column: string; how: How; of: string }
 interface Join { op: "join"; table: Ref; on: { left: string; right: string }[]; keep: "all" | "matched" | "unmatched"; take: string[]; prefix: string; several: boolean }
 interface Append { op: "append"; table: Ref }
 interface Group { op: "group"; by: string[]; totals: Total[] }
-interface Config { kind: "tables"; table: Ref; steps: (Step | Join | Append | Group)[] }
+interface Coded { op: "code"; code: string; tables: Ref[] }
+interface Config { kind: "tables"; table: Ref; steps: (Step | Join | Append | Group | Coded)[] }
 interface Table extends Ref { name: string; rows: number; columns: { name: string; kind: string }[] }
 interface Made { id: string; name: string; config: Config; every: string | null; stopped: boolean; cashflow: Feed | null; checks: ChecksOf | null; runs: Run[] }
 interface Seen {
   before: number; after: number; hidden: string[]; columns: { name: string; kind: string }[]; rows: string[][];
-  steps: (Note & { rows: number; matched?: number; unmatched?: number; several?: number; added?: number; groups?: number })[];
+  steps: (Note & { rows: number; matched?: number; unmatched?: number; several?: number; added?: number; groups?: number; made?: number; unused?: number; columns?: string[] })[];
 }
-type Item = { id: number } & ({ is: "clean"; d: Draft } | { is: "join"; s: Join } | { is: "append"; s: Append } | { is: "group"; s: Group });
+type Item = { id: number } & ({ is: "clean"; d: Draft } | { is: "join"; s: Join } | { is: "append"; s: Append } | { is: "group"; s: Group } | { is: "code"; s: Coded; gives?: string[] });
 
 const EVERY: [string, string][] = [["change", "When a table changes"], ["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
 const HOW: [How, string][] = [["sum", "Sum of"], ["count", "Number of"], ["average", "Average of"], ["smallest", "Smallest"], ["largest", "Largest"], ["different", "Different values of"]];
+const START = `def settle(invoices: rows, payments: rows) -> rows:
+    """Pays each invoice from its payments."""
+    of = {}
+    for p in payments:
+        of[key(p.invoice_id)] = of.get(key(p.invoice_id), []) + [p]
+    out = []
+    for i in invoices:
+        mine = of.get(key(i.invoice_id), [])
+        paid = sum([p.amount for p in mine])
+        out.append(copy_row(i, mine, paid=paid, open=i.amount - paid))
+    return out
+`;
+/** Which columns code gives is known once it was tried. Until then, those that it seems to write. */
+const guessed = (s: Coded, now: string[]) =>
+  [...new Set([...(s.code.includes("copy_row(") ? now : []), ...[...s.code.matchAll(/[(,]\s*(\w+)=(?!=)|"([^"\n]+)"\s*:/g)].map((m) => m[1] ?? m[2])])];
+const inputsOf = (text: string) => (/def\s+\w+\s*\(([^)]*)\)/.exec(text)?.[1] ?? "").split(",").map((x) => x.split(":")[0].trim()).filter(Boolean);
 const NONE: Ref = { file: "", part: "" };
 /** The sheet is named only where it says more than the file does. */
 const label = (r: Ref) => (r.part && !r.file.startsWith(`${r.part}.`) ? `${r.file}, ${r.part}` : r.file);
@@ -45,7 +62,7 @@ export function CombinedPanel({ ws }: { ws: string }) {
   return (
     <div className="panel" data-testid="combined" style={{ marginBottom: 16 }}>
       <div className="panel-head">
-        <div><h2>Combined tables</h2><p className="small muted">Join tables, stack them or work out totals, without code. Each row leads back to the rows it was made from.</p></div>
+        <div><h2>Combined tables</h2><p className="small muted">Join tables, stack them or work out totals without code, or write a step in code. Each row leads back to the rows it was made from.</p></div>
         <button className="btn primary" disabled={!tables.data?.tables.length} onClick={() => setEditing("new")}><Combine size={14} /> Combine tables</button>
       </div>
       <Async state={state}>
@@ -54,7 +71,7 @@ export function CombinedPanel({ ws }: { ws: string }) {
             <thead><tr><th>Name</th><th>Made from</th><th>Made again</th><th>Last result</th><th /></tr></thead>
             <tbody>{items.map((s) => {
               const last = s.runs[0];
-              const from = [s.config.table, ...s.config.steps.flatMap((x) => ("table" in x ? [x.table] : []))].map(label);
+              const from = [s.config.table, ...s.config.steps.flatMap((x) => ("table" in x ? [x.table] : "tables" in x ? x.tables : []))].map(label);
               return (
                 <tr key={s.id}>
                   <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}<ChecksBadge of={s.checks} /></td>
@@ -84,16 +101,18 @@ export function CombinedPanel({ ws }: { ws: string }) {
 }
 
 const toItem = (s: Config["steps"][number], id: number): Item =>
-  s.op === "join" ? { id, is: "join", s } : s.op === "append" ? { id, is: "append", s } : s.op === "group" ? { id, is: "group", s } : { id, is: "clean", d: toDraft(s, id) };
+  s.op === "join" ? { id, is: "join", s } : s.op === "append" ? { id, is: "append", s } : s.op === "group" ? { id, is: "group", s } : s.op === "code" ? { id, is: "code", s } : { id, is: "clean", d: toDraft(s, id) };
 const toBody = (x: Item): Config["steps"][number] => (x.is === "clean" ? toStep(x.d) : x.is === "join" && x.s.keep === "unmatched" ? { ...x.s, take: [], several: false } : x.s);
 const complete = (x: Item) =>
   x.is === "clean" ? ready(x.d)
     : x.is === "append" ? !!x.s.table.file
+      : x.is === "code" ? !!x.s.code.trim() && x.s.tables.every((t) => t.file)
       : x.is === "group" ? x.s.totals.length > 0 && x.s.totals.every((t) => t.column.trim() && (t.how === "count" || t.of))
         : !!x.s.table.file && x.s.on.every((o) => o.left && o.right) && (x.s.keep !== "all" || x.s.take.length > 0);
 const note = (x: Item, n: Seen["steps"][number]) =>
   n.matched !== undefined ? `${rows(n.matched)} matched, ${num(n.unmatched)} did not${n.several ? `, ${num(n.several)} met several rows` : ""}. ${rows(n.rows)} now`
     : n.added !== undefined ? `${rows(n.added)} added. ${rows(n.rows)} now`
+      : n.made !== undefined ? `${rows(n.made)} made${n.unused ? `. ${rows(n.unused)} from before ${n.unused === 1 ? "is" : "are"} behind none of them` : ""}${n.unread ? `. ${num(n.unread)} cells could not be read` : ""}`
       : n.groups !== undefined ? `${rows(n.groups)} now${n.unread ? `. ${num(n.unread)} cells could not be read` : ""}`
         : x.is === "clean" && (x.d.op === "drop" || x.d.op === "rename") ? null : said(n);
 
@@ -120,6 +139,7 @@ function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string;
     op === "join" ? { id, is: "join", s: { op, table: NONE, on: [{ left: "", right: "" }], keep: "all", take: [], prefix: "", several: false } }
       : op === "append" ? { id, is: "append", s: { op, table: NONE } }
         : op === "group" ? { id, is: "group", s: { op, by: now.slice(0, 1), totals: [{ column: "Rows", how: "count", of: "" }] } }
+        : op === "code" ? { id, is: "code", s: { op, code: START, tables: [NONE] } }
           : { id, is: "clean", d: { id, op: op as Draft["op"], ...EMPTY } };
   let columns = columnsOf(table);
   const pickTable = (value: Ref, set: (r: Ref) => void, text: string) => (
@@ -131,7 +151,7 @@ function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string;
   return (
     <Modal title={made ? `How ${made.name} is made` : "Combine tables"} wide onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn" disabled={busy || !table.file || !items.length || !items.every(complete)} onClick={() => run(() => post<Seen>(`${base}/preview`, config())).then((r) => { if (r) setSeen(r); })}>Try it</button>
+      <button className="btn" disabled={busy || !table.file || !items.length || !items.every(complete)} onClick={() => run(() => post<Seen>(`${base}/preview`, config())).then((r) => { if (r) { setItems((list) => list.map((x, i) => (x.is === "code" ? { ...x, gives: r.steps[i]?.columns } : x))); setSeen(r); } })}>Try it</button>
       <button className="btn primary" disabled={busy || !seen || !fits} onClick={save}>Save</button>
     </>}>
       <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0, display: "contents" }}>
@@ -142,13 +162,14 @@ function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string;
           if (x.is === "join" && x.s.keep !== "unmatched") columns = [...now, ...x.s.take.map((c) => x.s.prefix + c)];
           if (x.is === "append") columns = [...now, ...columnsOf(x.s.table).filter((c) => !now.some((n) => n.toLowerCase() === c.toLowerCase()))];
           if (x.is === "group") columns = [...x.s.by, ...x.s.totals.map((t) => t.column.trim()).filter(Boolean)];
+          if (x.is === "code") columns = x.gives ?? guessed(x.s, now);
           const n = seen?.steps[i];
           const text = n && note(x, n);
           return (
             <div className="reading-step" key={x.id} data-testid="combine-step">
               <div className="row"><strong className="small">{i + 1}</strong>
                 <select className="input" aria-label={`Step ${i + 1}`} value={x.is === "clean" ? x.d.op : x.is} onChange={(e) => swap(fresh(x.id, e.target.value, now))}>
-                  <optgroup label="Combine"><option value="join">Join another table</option><option value="append">Add the rows of another table</option><option value="group">Work out totals</option></optgroup>
+                  <optgroup label="Combine"><option value="join">Join another table</option><option value="append">Add the rows of another table</option><option value="group">Work out totals</option><option value="code">Work through whole tables in code</option></optgroup>
                   <optgroup label="Clean">{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</optgroup>
                 </select>
                 <button className="btn sm ghost icon" aria-label={`Remove step ${i + 1}`} onClick={() => change(items.filter((y) => y.id !== x.id))}><Trash2 size={13} /></button></div>
@@ -161,6 +182,8 @@ function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string;
                   swap({ ...x, s: { ...x.s, table: t, on: [{ left: now.find((y) => y.toLowerCase() === shared.toLowerCase()) ?? "", right: shared }], take: there.filter((c) => c !== shared && !now.some((y) => y.toLowerCase() === c.toLowerCase())) } });
                 }, "Table")} />}
               {x.is === "group" && <GroupFields s={x.s} now={now} set={(c) => swap({ ...x, s: { ...x.s, ...c } })} />}
+              {x.is === "code" && <CodeFields s={x.s} now={now} functions={functions} set={(c) => swap({ id: x.id, is: "code", s: { ...x.s, ...c } })} there={x.s.tables.map(columnsOf)}
+                pick={(k, text) => pickTable(x.s.tables[k], (t) => swap({ id: x.id, is: "code", s: { ...x.s, tables: x.s.tables.map((y, j) => (j === k ? t : y)) } }), text)} />}
               {text && <p className="small muted">{text}</p>}
             </div>
           );
@@ -206,6 +229,27 @@ function JoinFields({ s, now, there, table, set }: { s: Join; now: string[]; the
           <label className="check small"><input type="checkbox" checked={s.several} onChange={(e) => set({ several: e.target.checked })} /> A row may match several rows. It is then repeated, so sums can count it more than once</label>
         </>}
       </>}
+    </>
+  );
+}
+
+/** How code writes a column, as by_name in combine.py. */
+const written = (c: string) => (/^[A-Za-z_]\w*$/.test(c) ? c : JSON.stringify(c));
+
+function CodeFields({ s, now, there, functions, pick, set }: { s: Coded; now: string[]; there: string[][]; functions: InCode[]; pick: (k: number, text: string) => ReactNode; set: (c: Partial<Coded>) => void }) {
+  const inputs = inputsOf(s.code);
+  const named = (k: number) => inputs[k] ?? `input ${k + 1}`;
+  return (
+    <>
+      <Field label="Code"><textarea className="input mono" rows={14} maxLength={8000} spellCheck={false} value={s.code} onChange={(e) => set({ code: e.target.value })} /></Field>
+      <p className="small muted">The first input, {named(0)}, is the rows as they are at this step: {now.map(written).join(", ") || "choose a table first"}.</p>
+      {s.tables.map((_, k) => (
+        <div key={k}>
+          <div className="row">{pick(k, `Table for ${named(k + 1)}`)}<button className="btn sm ghost icon" aria-label={`Remove table ${k + 1}`} onClick={() => set({ tables: s.tables.filter((_, j) => j !== k) })}><Trash2 size={13} /></button></div>
+          {there[k].length > 0 && <p className="small muted">{named(k + 1)} has {there[k].map(written).join(", ")}.</p>}
+        </div>))}
+      <div><button className="btn sm ghost" disabled={s.tables.length >= 9} onClick={() => set({ tables: [...s.tables, NONE] })}><Plus size={13} /> Another table</button></div>
+      <p className="small muted">Read a cell with <code>row.amount</code> or <code>row["Invoice number"]</code>. Make a row with <code>new_row(row, total=5)</code>, or with <code>copy_row(row, total=5)</code> to keep the columns of the first table. <code>key(row.id)</code> compares as a join does, whatever the capitals and spaces. Name every row that it is made from, so that it leads back to them.{functions.length > 0 && ` It can also call ${functions.map((f) => f.use).join(", ")}.`}</p>
     </>
   );
 }
