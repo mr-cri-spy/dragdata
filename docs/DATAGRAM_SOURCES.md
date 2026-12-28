@@ -7,6 +7,7 @@ Integrations, "Scheduled pulls". It uses no paid service.
 |---|---|
 | PostgreSQL | One table or view. The owner can leave columns out |
 | A file on the web | A CSV, JSON or Excel file at an HTTPS address, with an optional access token |
+| A web API | The rows that another system answers with as JSON, [page by page](#rows-from-a-web-api) |
 | Google Sheet | One tab, through its share link. The sheet must be open to anyone with the link |
 | Another system | The rows that it [sends itself](#rows-that-another-system-sends), loaded within a minute |
 
@@ -19,6 +20,38 @@ still leads to a file, a row and a column. Each pull replaces the one before it:
 - A row that points to another customer now has the new link only.
 - What another file, a document or a person said stays.
 - If nothing changed, no new file is made.
+
+## Rows from a web API
+
+For a shop, a CRM, a payment service or your own program that has an address which lists its rows as JSON. Choose "Web API of another system" and
+say, without code:
+
+- **How the key is sent**: as a bearer token, in a header with a name of its own, as `user:password`, or as a part of the address.
+- **How the next page is asked for.** The documentation of the other system says which of these it uses:
+
+| Way | Example |
+|---|---|
+| Number of the page | `?page=2`. Starts at 1, or at the number that is in the address |
+| Rows to skip | `?offset=100` |
+| A mark in the answer | `paging.next.after` goes into `?after=` |
+| An address in the answer | `links.next`, or `@odata.nextLink` |
+| A value of the last row | its `id` goes into `?starting_after=` |
+| A `Link` header | the address marked `rel="next"` |
+
+- **Where the rows are**, such as `data.items`. If the answer holds only one list of rows, DataGram finds it.
+
+"Check" reads the first two pages and shows where the rows were found. A pull reads all pages, and:
+
+- **All pages or nothing.** If one page fails, nothing is loaded and the earlier rows stay.
+- A page is asked for again when the other system says it is busy (429 or 503), after the time it names, up to five times and a minute each.
+- The key goes only to the host you typed. A redirect, or a next page on another host, stops the pull.
+- If a row moves to the next page while the pages are read, both pages hold it. It counts once if it has a column whose name ends with id, number or code.
+  A row that moves to a page that was already read is missed until the next pull.
+- Details inside a row become columns, such as `customer.city`. A list inside a row, such as the lines of an order, becomes a table of its own that
+  carries the IDs of its row. With cleaning steps, only the rows themselves are loaded.
+- At most 1,000 pages, and the limits of [one pull](#limits). Signing in with OAuth is not supported, and neither is asking with POST.
+
+These ways were tested against a small server made for the tests, not against a real shop or CRM.
 
 ## Rows that another system sends
 
@@ -181,7 +214,7 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
   minutes.
 - The table must fit in those limits, also when only changes are read. The pull is one
   whole file, but only its changed rows are loaded (see [below](#a-newer-version-of-a-file)).
-- A file on the web is always read whole.
+- A file on the web and a web API are always read whole.
 - An older version of DataGram ignores cleaning steps. After going back to one, a pull is held or loads the rows as they are.
 - Older versions stay in storage and count towards the workspace's quota.
 - A pull runs only while DataGram is running. On a free host that sleeps, it runs after the next visit.

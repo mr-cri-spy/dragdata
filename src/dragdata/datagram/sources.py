@@ -9,6 +9,7 @@
 * **Checked before it replaces anything,** where an owner said what must be true: see ``source_checks``.
 * **Cleaned on the way in, and only what changed is read,** if an owner says so: see ``source_reading``.
 * **Or the other system sends its rows**, and the pull reads the table they change: see ``intake``.
+* **Or a web API is asked for its rows**, page by page: see ``web_pages``.
 * **Public internet only**, with verified TLS. Addresses are checked and pinned as for webhooks, and again at
   every redirect. Passwords and tokens are stored encrypted and never returned.
 """
@@ -97,6 +98,41 @@ class WebFile(_Config):
         return self
 
 
+_NAME = r"^[^\x00-\x20\x7f-\uffff]*$"
+
+
+class WebApi(_Config):
+    """An address that answers with rows as JSON. ``rows`` and ``next`` are places in the answer, such as ``data.items``."""
+    kind: Literal["api"]
+    url: str = Field(min_length=9, max_length=2000)
+    rows: str = Field(default="", max_length=200)  # empty: the only list there is
+    secret_in: Literal["bearer", "basic", "header", "address"] = "bearer"
+    secret_name: str = Field(default="", max_length=80, pattern=_NAME)  # of the header, or of the part of the address
+    # link: a Link header. next: the answer holds the address. cursor: it holds a mark that goes into param. last: a value of the
+    # last row goes into param. page and offset: param counts pages or rows.
+    pages: Literal["one", "link", "next", "cursor", "last", "page", "offset"] = "one"
+    next: str = Field(default="", max_length=200)
+    param: str = Field(default="", max_length=80, pattern=_NAME)
+
+    @model_validator(mode="after")
+    def _complete(self) -> WebApi:
+        self.url = self.url.strip()
+        if check_url(self.url).fragment:
+            raise ValueError("Leave out what comes after # in the address")
+        if self.secret_in in ("header", "address") and not self.secret_name:
+            raise ValueError("Say what the key is called")
+        if self.secret_in == "header" and (not re.fullmatch(r"[A-Za-z0-9_-]+", self.secret_name) or self.secret_name.lower() in _OURS):
+            raise ValueError(f"A key cannot be sent as {self.secret_name}")
+        if self.pages in ("next", "cursor", "last") and not self.next:
+            raise ValueError("Say where the answer tells the next page")
+        if self.pages in ("cursor", "last", "page", "offset") and not self.param:
+            raise ValueError("Say what the part of the address is called that asks for the next page")
+        return self
+
+
+_OURS = {"host", "connection", "content-length", "transfer-encoding", "accept", "accept-encoding", "user-agent", "upgrade", "te", "expect"}
+
+
 class Pushed(_Config):
     """Rows that the other system sends (intake.py). There is nothing to fetch, only a table of our own to read."""
     kind: Literal["push"]
@@ -114,8 +150,8 @@ class Pushed(_Config):
         self._table = v
 
 
-Config = Annotated[Postgres | WebFile, Field(discriminator="kind")]
-Outside = Postgres | WebFile | Pushed
+Config = Annotated[Postgres | WebFile | WebApi, Field(discriminator="kind")]
+Outside = Postgres | WebFile | WebApi | Pushed
 
 
 def csv_link(url: str) -> str:
@@ -136,14 +172,14 @@ def host_of(c: Outside) -> str:
 
 # --------------------------------------------------------------------------- reading
 @contextmanager
-def _deadline(stop: Callable[[], None]) -> Iterator[None]:
+def _deadline(stop: Callable[[], None], seconds: float = MAX_SECONDS) -> Iterator[None]:
     """Cut the connection if the other side stops answering or trickles data for ever."""
     fired = threading.Event()
 
     def fire() -> None:
         fired.set()
         stop()
-    timer = threading.Timer(MAX_SECONDS, fire)
+    timer = threading.Timer(seconds, fire)
     timer.daemon = True
     timer.start()
     try:
@@ -321,6 +357,9 @@ def fetch(url: str, token: str, max_bytes: int, opener: Callable[[str], http.cli
 def read(c: Outside, secret: str, settings: Settings) -> tuple[bytes, str]:
     if isinstance(c, WebFile):
         return fetch(c.url, secret, settings.max_file_bytes)
+    if isinstance(c, WebApi):
+        from . import web_pages  # it builds on this module
+        return web_pages.read(c, secret, settings)
     if isinstance(c, Pushed):
         return as_csv(*c.table), "csv"
     names, rows = read_postgres(c, secret, settings.max_rows_per_file, settings.max_file_bytes)
@@ -334,9 +373,16 @@ def look(c: Outside, secret: str, settings: Settings) -> dict:
             return {"tables": tables(c, secret)}
         names, rows = read_postgres(c, secret, settings.max_rows_per_file, settings.max_file_bytes, sample=5)
         return {"columns": names, "rows": [[v[:200] for v in r] for r in rows]}
+    if isinstance(c, WebApi):
+        from . import web_pages  # it builds on this module
+        return web_pages.look(c, secret, settings)
     body, fmt = read(c, secret, settings)
     t = _table(body, fmt, settings)
-    return {"columns": t.columns, "rows": [[str(r.get(n) if r.get(n) is not None else "")[:200] for n in t.columns] for r in t.rows[:5]]}
+    return {"columns": t.columns, "rows": [[cell(r.get(n)) for n in t.columns] for r in t.rows[:5]]}
+
+
+def cell(value: object) -> str:
+    return "" if value is None else str(value)[:200]
 
 
 def _table(body: bytes, fmt: str, settings: Settings):
@@ -346,14 +392,15 @@ def _table(body: bytes, fmt: str, settings: Settings):
         raise SourceError(f"The file could not be read: {exc.message}") from exc
     if not found.tables:
         raise SourceError("The file holds no table")
-    return max(found.tables, key=lambda t: len(t.rows))
+    own = [t for t in found.tables if "[" not in t.part] if fmt == "json" else []  # not the lists inside its rows, such as order lines
+    return max(own or found.tables, key=lambda t: len(t.rows))
 
 
 # --------------------------------------------------------------------------- definitions
 def _load(row, settings: Settings) -> tuple[Outside, str]:
     from .assistant import _fernet
     c = row["config"]
-    config: Outside = {"postgres": Postgres, "push": Pushed}.get(c["kind"], WebFile).model_validate(c)
+    config: Outside = {"postgres": Postgres, "push": Pushed, "api": WebApi}.get(c["kind"], WebFile).model_validate(c)
     try:
         return config, _fernet(settings).decrypt(row["ciphertext"].encode()).decode()
     except InvalidToken as exc:
