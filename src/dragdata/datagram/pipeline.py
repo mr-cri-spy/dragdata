@@ -1317,6 +1317,8 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
                     raise  # the worker tries later
                 with engine.connect() as conn:
                     plans = plan_tables(conn, ws, extraction, profiles, fid)
+        if sum(len(t.rows) for t in extraction.tables) >= bulk.ENOUGH:
+            bulk.counted(engine, (T.objects, T.links, T.records, T.assertions, T.object_versions, T.value_periods))
         _check_cancel(engine, job_id)
 
         emit(engine, ws, job_id, fid, "VALIDATING", "Validating graph integrity and flagging duplicates")
