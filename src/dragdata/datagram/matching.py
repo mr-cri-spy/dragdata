@@ -212,12 +212,13 @@ def look_soon(conn: Connection, ws: str, tid: str) -> None:
 def look_one(engine: Engine) -> str | None:
     """Compare all records of the next type that is due. Returns its id, or None when nothing is due."""
     now = T.now()
+    lease = now + LEASE
     # A lease that ran out belongs to a look that never finished, since a finished one takes its lease away.
     due = sa.or_(sa.and_(S.c.look_at <= now, S.c.lease_until.is_(None)), S.c.lease_until < now)
     with engine.begin() as conn:
         row = conn.execute(sa.select(S).join(T.workspaces, T.workspaces.c.id == S.c.workspace_id).where(
             due, T.workspaces.c.deleted_at.is_(None)).order_by(S.c.look_at).limit(1)).mappings().first()
-        if row is None or not conn.execute(S.update().where(S.c.id == row["id"], due).values(lease_until=now + LEASE, look_at=None)).rowcount:
+        if row is None or not conn.execute(S.update().where(S.c.id == row["id"], due).values(lease_until=lease, look_at=None)).rowcount:
             return None
     ws, tid = row["workspace_id"], row["object_type_id"]
     with T.one_moment(engine) as conn:
@@ -240,8 +241,8 @@ def look_one(engine: Engine) -> str | None:
             else:
                 gone.append((task.id, a, b))
     with engine.begin() as conn:
-        now_row = conn.execute(sa.select(S.c.definition, S.c.updated_at).where(S.c.id == row["id"]).with_for_update()).first()
-        if now_row is None:
+        now_row = conn.execute(sa.select(S.c.definition, S.c.updated_at).where(S.c.id == row["id"], S.c.lease_until == lease).with_for_update()).first()
+        if now_row is None:  # it took longer than its lease, and another worker looks or has looked since: that answer is the newer one
             return tid
         if (now_row.definition, now_row.updated_at) != (row["definition"], row["updated_at"]):  # changed, or a property was renamed, meanwhile: that look is still to come
             conn.execute(S.update().where(S.c.id == row["id"]).values(lease_until=None, look_at=T.now()))

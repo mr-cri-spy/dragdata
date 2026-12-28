@@ -210,6 +210,26 @@ def test_a_look_that_never_finished_is_done_again_and_a_change_meanwhile_wins(w,
     assert _look(w)["looked"]["suggested"] < kept and set(_open(w)) < still, "what the older look found was not kept"
 
 
+def test_a_look_that_lost_its_turn_keeps_nothing(w, monkeypatch):
+    _look(w)
+    real = pipeline.comparable_rows
+
+    def slow(conn, tid):  # longer than its lease, so another worker does the same look and is done first
+        monkeypatch.setattr(pipeline, "comparable_rows", real)
+        rows = real(conn, tid)
+        with w.dg.rt.engine.begin() as other:
+            other.execute(T.matching.update().values(lease_until=T.now() - matching.LEASE))
+        assert matching.look_one(w.dg.rt.engine)
+        with w.dg.rt.engine.begin() as other:
+            other.execute(T.matching.update().values(looked={"at": T.now().isoformat(), "by": "the other"}))
+        return rows
+    monkeypatch.setattr(pipeline, "comparable_rows", slow)
+    w.call("PUT", w.at, {"ask": "sure"})
+    assert matching.look_one(w.dg.rt.engine)
+    with w.dg.rt.engine.connect() as conn:
+        assert conn.execute(sa.select(T.matching.c.looked)).scalar()["by"] == "the other"
+
+
 def test_a_large_type_is_compared_after_the_file_and_not_for_every_file(w, monkeypatch):
     monkeypatch.setattr(pipeline, "COMPARED_AT_ONCE", 1)
     was = set(_open(w))

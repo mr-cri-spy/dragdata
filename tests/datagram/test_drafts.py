@@ -404,3 +404,18 @@ def test_two_people_add_at_the_same_time(w, monkeypatch):  # noqa: F811
     monkeypatch.setattr(DR, "_replace", slow)
     _in(w, d, "PUT", "measures", {**w.due, "name": "two", "aggregate": "avg"})
     assert [c["by_email"] for c in _show(w, d)["changes"]][1] == "ed@example.test" and len(_show(w, d)["changes"]) == 2
+
+
+def test_an_owner_approves_what_they_looked_at(w, d):  # noqa: F811
+    w.call("POST", f"drafts/{d}/finish", client=w.ed)
+    (task,) = _open(w)
+    assert not any("seen" in x for x in w.get("reviews", w.ed)["items"]), "only an owner approves"
+    w.call("POST", f"drafts/{d}/take-back", client=w.ed)
+    _in(w, d, "PUT", "measures", {**w.due, "name": "more", "title": "Something else"})
+    w.call("POST", f"drafts/{d}/finish", client=w.ed)
+    assert "changed since you opened it" in str(w.call("POST", f"reviews/{d}/resolve", {"decision": "approve", "seen": task["seen"]}, 409))
+    assert "more" not in _live(w)[2]
+    (now,) = _open(w)
+    assert now["id"] == task["id"] and now["seen"] != task["seen"]
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve", "seen": now["seen"]})
+    assert {"open", "more"} <= _live(w)[2]

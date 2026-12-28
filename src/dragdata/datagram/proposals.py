@@ -382,7 +382,8 @@ def _dashboard_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None
 
 def _action_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
     a = T.action_types.c
-    return conn.execute(sa.select(a.definition).where(a.workspace_id == ws, a.id == at if at else a.name == body.name, a.status == "active")).scalar()
+    return conn.execute(sa.select(a.definition).where(  # held, so that nobody saves or retires it between this look and the end
+        a.workspace_id == ws, a.id == at if at else a.name == body.name, a.status == "active").with_for_update()).scalar()
 
 
 def _function_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
@@ -538,7 +539,16 @@ def told(step: dict, role: str, view: View | None = None) -> dict:
 def told_all(task: dict, role: str) -> dict:
     """A review task with ``told`` for each of its changes."""
     p = task["payload"]
-    return {**task, "payload": {**p, "steps": [told(s, role) for s in p["steps"]]}} if task["kind"] == KIND and "steps" in p else task
+    if task["kind"] != KIND or "steps" not in p:
+        return task
+    seen = {"seen": mark(task)} if role == "owner" else {}  # nobody else approves, and it is worked out from what they are not told
+    return {**task, "payload": {**p, "steps": [told(s, role) for s in p["steps"]]}, **seen}
+
+
+def mark(task: Any) -> str:
+    """What stands for the changes of a task as they are now. A draft can be taken back, changed and sent again under
+    the same id, so an owner who approves says which of them they looked at."""
+    return hashlib.sha256(json.dumps(steps(task), sort_keys=True, default=str).encode()).hexdigest()
 
 
 _FOR_OWNERS = {"save_action", "retire_action", "save_automation", "switch_automation", "delete_automation"}
