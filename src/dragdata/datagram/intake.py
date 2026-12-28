@@ -188,6 +188,8 @@ def take(conn: Connection, settings: Settings, source, sent: Sent) -> dict:
         raise Refused(f"The table would have {rows:,} rows. It can hold {settings.max_rows_per_file:,}")
     if size > settings.max_file_bytes:
         raise Refused(f"The table would be larger than {settings.max_file_bytes // (1024 * 1024)} MB")
+    if size > was.bytes:
+        attached.in_turn(conn, ws)
     if size > was.bytes and attached.stored(conn, ws) - was.bytes + size > settings.workspace_quota_bytes:
         raise HTTPException(507, "The workspace's storage is full. Nothing was kept")
     for i in range(0, len(new), _CHUNK):
