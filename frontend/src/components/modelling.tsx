@@ -65,20 +65,20 @@ export function PropertyForm({ type, property, onClose, onSaved }: { type: Objec
   const { run, busy } = useAction();
   const name = property ? property.name : asName(f.name);
   const at = `/workspaces/${ws}/ontology/types/${type.id}/properties`;
-  // A kind that only files give, such as a web address, can stay but not be chosen. Its words are all that can change then.
+  // A kind that only files give, such as a web address, can stay but not be chosen.
   const other = !KINDS.some(([k]) => k === f.type);
   const deletable = property?.declared && ![type.key_property, type.title_property].includes(property.name);
   return (
     <Modal title={property ? property.name : `New property of ${type.name}`} onClose={onClose} footer={<>
       {deletable && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => run(() => del(`${at}/${name}`), `${name} deleted`).then((r) => { if (r) onSaved(); })}><Trash2 size={13} /> Delete</button>}
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || other || !NAME.test(name)} onClick={() => run(() => put(at, { name, type: f.type, description: f.description }), property ? "Property saved" : `${name} added`).then((r) => { if (r) onSaved(); })}>{property ? "Save" : "Add"}</button>
+      <button className="btn primary" disabled={busy || !NAME.test(name)} onClick={() => run(() => put(at, { name, type: f.type, description: f.description }), property ? "Property saved" : `${name} added`).then((r) => { if (r) onSaved(); })}>{property ? "Save" : "Add"}</button>
     </>}>
       {!property && <Field label="Name"><input className="input" maxLength={80} placeholder="Warranty until" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>}
       {!property && f.name && name !== f.name && <p className="xs muted">It will be called {name || "…"}</p>}
       <Field label="Kind of value"><select className="input" value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}>{other && <option value={f.type}>{f.type}</option>}{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
       <Field label="What it means (optional)"><input className="input" maxLength={1000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
-      <p className="xs muted">{property ? other ? "Files decided this kind. Choose one from the list to describe the property." : "The kind can change only while no record has a value." : "A later file with a column of this name fills it in, and so can an action."}</p>
+      <p className="xs muted">{property ? other ? "Files decided this kind." : "The kind can change only while no record has a value." : "A later file with a column of this name fills it in, and so can an action."}</p>
     </Modal>
   );
 }

@@ -3,7 +3,8 @@
 Its kind is ``list of`` another one. The values are kept as a JSON list, each once and in the order they were given, and a
 property without values holds nothing, not an empty list. A condition is true for a list when it is true for one of its
 values, and "is not" when it is true for none. Where only one value fits, as in a formula or a spreadsheet, a list is the
-text of its values with ``; `` in between, and that text is read back as the same list.
+text of its values with ``; `` in between, or a JSON list if a value has such a sign itself. That text is read back as the
+same list.
 """
 from __future__ import annotations
 
@@ -32,8 +33,12 @@ def flat(values: Iterable[Any]) -> Iterator[Any]:
 
 
 def text(v: Any) -> Any:
-    """A list as one text. Anything else is given back as it is."""
-    return "; ".join(map(_say, v)) if isinstance(v, list) else v
+    """A list as one text, which ``read`` takes apart into the same values. Anything else is given back as it is."""
+    if not isinstance(v, list):
+        return v
+    said = [_say(x) for x in v]
+    out = "; ".join(said)
+    return out if [x.strip() for x in _split(out)] == said else json.dumps(v, ensure_ascii=False)  # one value is "Pune, India"
 
 
 def _say(v: Any) -> str:
@@ -58,7 +63,7 @@ def _split(s: str) -> list:
         try:
             if isinstance(found := json.loads(s), list):
                 return found
-        except ValueError:
+        except (ValueError, RecursionError):
             pass
     return s.split(next((b for b in _BETWEEN if b in s), "\n"))
 

@@ -216,3 +216,82 @@ def test_records_are_made_by_an_action(w):
     assert _all(w, "Asset")["a9"]["properties"] == {"tag": "A9", "price": 12.5}
     w.dg.upload(w.ws, [("assets.csv", b"tag,label\nA9,Chair\nA10,Table\n")])
     assert _all(w, "Asset")["a9"]["title"] == "Chair" and _all(w, "Asset")["a9"]["properties"]["price"] == 12.5
+
+
+# --------------------------------------------------------------------------- after the review of these
+def test_a_link_never_shows_what_was_limited(w):
+    a = _asset(w)["id"]
+    person = w.call("PUT", "ontology/types", {"name": "Employee", "key": "email", "properties": []})["id"]
+    w.dg.upload(w.ws, [("assets.csv", b"tag,label,room\nA1,Laptop,ann@x.test\nA2,Desk,bob@x.test\n")])
+    limit = {"property": "room", "visible_to": "owner"}
+    w.call("PUT", f"ontology/types/{a}/visibility", limit)
+    _link(w, a, person, status=409, column="Room")
+    w.call("PUT", "ontology/links", {"name": "held by", "source_type_id": a, "target_type_id": person, "column": "room"}, 409)  # nor by an owner
+    # Limited after the link was written down: the file that is read again keeps it as a property.
+    w.call("PUT", f"ontology/types/{a}/visibility", {**limit, "visible_to": "viewer"})
+    _link(w, a, person, column="room")
+    w.call("PUT", f"ontology/types/{a}/visibility", limit)
+    f = next(f for f in w.get("files")["items"] if f["filename"] == "assets.csv")
+    w.call("POST", f"files/{f['id']}/reprocess", {})
+    w.dg.drain()
+    assert not _all(w, "Employee") and _linked(w)["held by"]["link_count"] == 0
+    assert _all(w, "Asset")["a1"]["properties"]["room"] == "ann@x.test"
+
+
+def test_a_type_is_found_by_its_whole_name(w):
+    w.call("PUT", "ontology/types", {"name": "Service tickets", "key": "number", "title": "about", "properties": [{"name": "about"}, {"name": "code"}]})
+    w.dg.upload(w.ws, [("service_tickets.csv", b"serial_id,number,about,code\nX1,7,Leak,007\nX2,8,Noise,008\n")])
+    assert set(_types(w)) >= {"ServiceTicket"} and "Ticket" not in _types(w)
+    assert {k: v["title"] for k, v in _all(w, "ServiceTicket").items()} == {"7": "Leak", "8": "Noise"}
+    # A column that names the key in another way fills it in, as for a type with a name of one word.
+    w.dg.upload(w.ws, [("service_tickets_2026.csv", b"ticket_id,about\n9,Smell\n10,Rust\n")])
+    assert set(_all(w, "ServiceTicket")) == {"7", "8", "9", "10"} and "Ticket" not in _types(w)
+
+
+def test_a_linked_value_goes_to_the_record_its_column_links_to(w):
+    a = _asset(w)["id"]
+    _link(w, a, w.type_id, "billed to", column="billed")
+    w.dg.upload(w.ws, [("assets.csv", b"tag,billed,customer_id,customer_region\nA1,C1,C2,Pune\nA2,C2,C3,Goa\nA3,C1,,Delhi\n")])
+    assert w.props("C2")["region"] == "Pune" and w.props("C3")["region"] == "Goa"
+    assert "region" not in w.props("C1"), "the customer it is billed to is another one"
+    # The next version, of which most rows did not change.
+    w.dg.upload(w.ws, [("assets.csv", b"tag,billed,customer_id,customer_region\nA1,C1,C2,Pune\nA2,C2,C3,Nashik\nA3,C1,,Delhi\nA4,C1,C2,Pune\n")])
+    assert w.props("C2")["region"] == "Pune" and w.props("C3")["region"] == "Nashik"
+
+
+def test_the_words_of_a_kind_that_only_files_give(w):
+    from dragdata.datagram import db as T
+    at = f"ontology/types/{w.type_id}/properties"
+    with w.dg.rt.engine.begin() as conn:
+        props = conn.execute(T.object_types.select().where(T.object_types.c.id == w.type_id)).mappings().one()["properties"]
+        conn.execute(T.object_types.update().where(T.object_types.c.id == w.type_id).values(properties=[*props, {"name": "site", "type": "url", "sources": []}]))
+    w.call("PUT", at, {"name": "site", "type": "url", "description": "Their page"}, client=w.ed)
+    p = next(p for p in _types(w)["Customer"]["properties"] if p["name"] == "site")
+    assert (p["type"], p["description"]) == ("url", "Their page")
+    w.call("PUT", at, {"name": "other", "type": "url"}, 422, w.ed)
+    w.call("PUT", at, {"name": "name", "type": "url"}, 422, w.ed)
+
+
+def test_a_link_that_a_function_follows_stays(w):
+    a = _asset(w)["id"]
+    lid = _link(w, a, w.type_id)["id"]
+    w.call("PUT", "functions", {"code": 'def holders(asset: Asset) -> list[Customer]:\n    """Who has it."""\n    return asset.linked("held by")\n', "examples": [], "replaces": 0})
+    r = w.ed.delete(f"/api/dg/workspaces/{w.ws}/ontology/links/{lid}", headers={"x-datagram-client": "web"})
+    assert r.status_code == 409 and r.json()["detail"] == "The function holders may use held by, so it stays"
+    w.call("DELETE", f"ontology/types/{a}", status=409, client=w.ed)
+
+
+def test_a_kind_that_changes_while_a_file_is_loaded(w, monkeypatch):
+    from dragdata.datagram import pipeline
+    a, plan = _asset(w)["id"], pipeline.plan_tables
+    seen = []
+
+    def meanwhile(*args, **more):
+        out = plan(*args, **more)
+        if not seen:
+            w.call("PUT", f"ontology/types/{a}/properties", {"name": "room", "type": "integer"}, client=w.ed)
+        seen.append(out)
+        return out
+    monkeypatch.setattr(pipeline, "plan_tables", meanwhile)
+    w.dg.upload(w.ws, [("assets.csv", b"tag,label,room\nA1,Laptop,7\nA2,Desk,8\n")])
+    assert _all(w, "Asset")["a1"]["properties"]["room"] == 7 and len(seen) == 2

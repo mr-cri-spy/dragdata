@@ -18,11 +18,16 @@ Point = tuple[float, float]  # latitude, longitude
 MAX_CELLS = 250  # marks on one map
 EARTH_KM = 6371.0088
 _STEP = 1e-6  # about 11 cm, the last digit that is kept
-_N = r"([-+]?\d{1,3}(?:\.\d+)?)\s*°?\s*"
-_PAIR = re.compile(rf"^(?:geo:|\()?\s*{_N}([NS]?)\s*[,;\s]\s*{_N}([EW]?)\s*\)?$", re.I)
-_WKT = re.compile(r"^(?:SRID=4326;)?\s*POINT\s*\(\s*([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s*\)$", re.I)
-_NEAR = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(km|m)\s+of\s+(.+)$", re.I)
+# These read a text whose spaces are single ones (``_even``), so that no text can keep them busy.
+_N = r"([-+]?\d{1,3}(?:\.\d+)?) ?°? ?"
+_PAIR = re.compile(rf"^(?:geo:|\()? ?{_N}([NS]?) ?[,;]? ?(?<=[,; ]){_N}([EW]?) ?\)?$", re.I)
+_WKT = re.compile(r"^(?:SRID=4326;)? ?POINT ?\( ?([-+]?\d+(?:\.\d+)?) ([-+]?\d+(?:\.\d+)?) ?\)$", re.I)
+_NEAR = re.compile(r"^(\d+(?:\.\d+)?) ?(km|m) of (.+)$", re.I)
 SAY_NEAR, SAY_INSIDE = "5 km of 19.076, 72.8777", "18.9, 72.7 to 19.3, 73.1"
+
+
+def _even(s: str) -> str:
+    return " ".join(s.split())
 
 
 def point(v: Any) -> Point | None:
@@ -31,11 +36,11 @@ def point(v: Any) -> Point | None:
         if v.lstrip()[:1] == "{":
             try:
                 v = json.loads(v)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return None
-        elif m := _WKT.match(v.strip()):
+        elif m := _WKT.match(v := _even(v)):
             return _on_earth(float(m[2]), float(m[1]))
-        elif m := _PAIR.match(v.strip()):
+        elif m := _PAIR.match(v):
             return _on_earth(float(m[1]) * (-1 if m[2] in "Ss" and m[2] else 1), float(m[3]) * (-1 if m[4] in "Ww" and m[4] else 1))
     if isinstance(v, dict):
         at = {str(k).lower(): x for k, x in v.items()}
@@ -49,7 +54,7 @@ def point(v: Any) -> Point | None:
 def _on_earth(lat: Any, lon: Any) -> Point | None:
     try:
         lat, lon = round(float(lat), 6), round(float(lon), 6)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # a whole number can be too long for a float
         return None
     return (lat + 0.0, lon + 0.0) if abs(lat) <= 90 and abs(lon) <= 180 else None  # not for nan either
 
@@ -61,7 +66,7 @@ def text(p: Point) -> str:
 def read(v: Any) -> Any:
     """A value for a place, as it is stored. What is no place stays as it was written."""
     p = point(v)
-    return text(p) if p else re.sub(r"\s+", " ", v.strip()) if isinstance(v, str) else v
+    return text(p) if p else _even(v) if isinstance(v, str) else v
 
 
 def km(a: Point, b: Point) -> float:
@@ -72,7 +77,7 @@ def km(a: Point, b: Point) -> float:
 
 # --------------------------------------------------------------------------- conditions
 def _near(v: Any) -> tuple[float, Point] | None:
-    m = _NEAR.match(v) if isinstance(v, str) else None
+    m = _NEAR.match(_even(v)) if isinstance(v, str) else None
     p = point(m[3]) if m else None
     return (float(m[1]) / (1000 if m[2].lower() == "m" else 1), p) if m and p else None
 

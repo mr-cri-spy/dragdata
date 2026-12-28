@@ -115,3 +115,16 @@ def test_a_new_name_is_followed(w):
 def test_it_is_tried_before_it_is_saved(w):
     d = w.call("POST", f"ontology/types/{w.types['Pump']['id']}/formulas/preview", {"name": "line", "formula": "series(Reading, takenAt, pressure)"})
     assert d["type"] == "time series" and (d["looked_at"], d["empty"]) == (3, 1)
+
+
+def test_the_ends_of_the_calendar_and_long_numbers():
+    assert series.moment("0001-01-01T00:00:00+05:30") is None and series.moment("9999-12-31T23:59:00-05:30") is None
+    start, big = datetime(2026, 1, 1), Decimal("123456789012345678901234567890.25")
+    line = series.line([(start + timedelta(hours=n), big) for n in range(series.MAX_POINTS + 1)])
+    assert all(Decimal(str(p["value"])) == Decimal(str(p["high"])) for p in line["points"])
+
+
+def test_a_function_in_code_from_before_these_words():
+    from dragdata.datagram import formulas as F
+    got = F.build([{"name": "a", "type": "decimal"}], {"x": "latest(a)", "y": "a + 1"}, own={"latest": (lambda args: args[0], 1, 1)})
+    assert "Give that function another name" in got.problems["x"] and "y" in got.ready

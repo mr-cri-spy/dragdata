@@ -1220,7 +1220,7 @@ def build_router(rt: Runtime) -> APIRouter:
         return P.ask(engine, ws, user, "delete_type", P.Named(name=_called(ws, user, T.object_types, tid, draft)), tid, draft=draft)
 
     @router.put("/workspaces/{ws}/ontology/types/{tid}/properties")
-    def save_property(ws: str, tid: str, body: P.MD.NewProperty, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+    def save_property(ws: str, tid: str, body: P.MD.AnyProperty, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Add a property to a type, or change what it means."""
         return P.ask(engine, ws, user, "save_property", body, tid, draft=draft)
 

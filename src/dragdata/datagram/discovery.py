@@ -34,6 +34,7 @@ class ColumnMapping:
     transform: str
     rationale: str
     evidence: dict = field(default_factory=dict)
+    through: str | None = None  # for a linked property: the column that links to the record it is about
 
 
 @dataclass
@@ -46,6 +47,7 @@ class TablePlan:
     rationale: str
     linked_titles: dict[str, str] = field(default_factory=dict)  # concept -> column for its title
     period: tuple[str, str | None] | None = None  # the columns with a row's first and last day
+    said: dict = field(default_factory=dict)  # what people had written down when this was planned
     links: dict[str, str] = field(default_factory=dict)  # column -> the link type that a person named it for
     kinds: dict[str, str] = field(default_factory=dict)  # column -> the kind that a person said its values are
 
@@ -99,19 +101,22 @@ def is_own_key(column: str, table_name: str) -> bool:
 def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
                existing_concepts: set[str], document: bool = False, rows: list[dict] | None = None,
                repeats: set[str] | None = None, plain: set[str] | None = None, whole: bool = False,
-               own_key: str | None = None) -> TablePlan:
+               own_key: str | None = None, about: str | None = None) -> TablePlan:
     """``repeats`` names the columns that repeat in an earlier table with the same columns, and ``plain`` those that can
     only be a property, because some people may not see them. ``whole`` takes the whole name of the table for its type.
-    ``own_key`` is the column that a person chose to identify the records of this table."""
+    ``own_key`` is the column that a person chose to identify the records of this table, and ``about`` the type that a person wrote down for it."""
     plain = plain or set()
-    tconcept = table_concept(table_name, whole)
+    tconcept = about or table_concept(table_name, whole)
+    short = table_concept(table_name)  # ticket_id in service_tickets is the id of a service ticket, if no Ticket is known
+    same = {short} if about and short not in existing_concepts else set()
     id_cols = [c for c in columns if is_id_like(c) and c not in plain]
     complete_unique = [c for c in id_cols
                        if profiles[c]["count"] and profiles[c]["null_rate"] <= 0.05
                        and profiles[c]["uniqueness"] >= 0.98]
 
     def concept_of(col: str) -> str:
-        return id_concept(col) or tconcept
+        found = id_concept(col)
+        return tconcept if found is None or found in same else found
 
     by_chance = {c for c in repeats or () if not is_own_key(c, table_name)}
     chance = next((c for c in columns if c in by_chance and (c in complete_unique or c == columns[0])
@@ -156,7 +161,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
         if c == key:
             continue
         lc = id_concept(c)
-        if not lc or lc == concept:
+        if not lc or lc == concept or lc in same:
             continue
         link_cols[lc] = c
     linked_prefix = {norm_name(lc): lc for lc in link_cols}
@@ -195,7 +200,7 @@ def plan_table(table_name: str, columns: list[str], profiles: dict[str, dict],
             mappings.append(ColumnMapping(
                 c, "linked_property", owner, pname, "identity",
                 f"'{c}' is prefixed with '{owner}', so it describes the linked {pascal(owner)}, not the "
-                f"{pascal(concept)}", {"type": p["type"]}))
+                f"{pascal(concept)}", {"type": p["type"]}, through=link_cols[owner]))
             if pname in ("name", "fullName", "title") and owner not in linked_titles:
                 linked_titles[owner] = pname
             continue

@@ -530,7 +530,8 @@ def suggest(conn: Connection, ws: str) -> dict | None:
         if t["status"] == "rejected":
             continue
         props = [p for p in t["properties"] if p["name"] != t["key_property"]]
-        name = next((p["name"] for p in props if p["name"] == t["title_property"] or p["name"] == "name"), None)
+        name = next((p["name"] for p in props if (p["name"] == t["title_property"] or p["name"] == "name")
+                     and fits("text", p.get("type"))), None)
         if name is None:
             continue
         have = {}

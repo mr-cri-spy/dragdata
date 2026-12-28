@@ -355,6 +355,8 @@ class _Parser:
     def call(self, name: str) -> Expr:
         if name.lower() == "list":
             raise FormulaError("list(...) can only be handed to a function in code, as in late_fees(list(Invoice, amount))")
+        if name.lower() in series.TIMED and name.lower() in self.functions:  # one from before these words meant something
+            raise FormulaError(f"{name.lower()} is about linked records now, and a function in code here has the same name. Give that function another name")
         if name.lower() in L.FUNCTIONS:
             return self.over_linked(name.lower())
         found = self.functions.get(name.lower())

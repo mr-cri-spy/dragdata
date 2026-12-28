@@ -49,6 +49,11 @@ class Hidden(CodeError):
     """The function reads a property that the reader may not see."""
 
 
+def _one(p: dict) -> dict:
+    """One value of a property that holds a list. Any other one as it is."""
+    return {**p, "type": kind} if (kind := lists.element(p.get("type"))) else p
+
+
 class World:
     """What one run of a function sees and wants to change. Nothing is written here."""
 
@@ -153,7 +158,7 @@ class World:
         t, o = self.type_named(type_name), T.objects.c
         want = [(self.property_of(t["id"], name), v) for name, v in values.items()]
         for p, v in want:
-            self._fits(t, p, v)
+            self._fits(t, _one(p), v)
             self.behind.add((t["id"], p["name"]))
         self._question()
         where = [o.workspace_id == self.ws, o.status == "active", o.object_type_id == t["id"]]
@@ -168,7 +173,7 @@ class World:
         self._went(many)
         found = []
         for r in self.conn.execute(sa.select(T.objects).where(*where).order_by(o.key_value, o.id)):
-            if all(p["name"] == t["key_property"] or v in (F._typed(F.kind_of(p), x) for x in lists.each((r.properties or {}).get(p["name"]))) for p, v in want):
+            if all(p["name"] == t["key_property"] or v in (F._typed(F.kind_of(_one(p)), x) for x in lists.each((r.properties or {}).get(p["name"]))) for p, v in want):
                 found.append(r)
                 if len(found) > P.MAX_LIST:
                     raise CodeError(f"find gives more than {P.MAX_LIST:,} {t['name']}. Say more about which ones are meant")

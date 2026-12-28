@@ -148,3 +148,21 @@ def test_values_in_a_list_are_covered_by_a_label(w):
     w.dg.upload(w.ws, [("assets.csv", b"tag,label,askers\nA1,Pump one,a@x.test; b@x.test\nA2,Pump two,c@x.test\n")])
     p = next(p for t in w.get("ontology")["object_types"] if t["name"] == "Asset" for p in t["properties"] if p["name"] == "askers")
     assert "holds:email" in p["semantic"]
+
+
+@pytest.mark.parametrize("values", [["Pune, India"], ["a; b", "c"], ["a", "b"], ["a, b", "c"], ["x|y"], ["[draft]"], ["7"], ["[1]", "b"], [" a"]])
+def test_a_list_as_one_text_is_read_back_as_the_same(values):
+    assert lists.read(lists.text(values), "list of text") == [v.strip() for v in values]
+    assert lists.text(["a", "b"]) == "a; b" and lists.text(["Pune, India"]) == '["Pune, India"]'
+
+
+def test_a_record_counts_once_in_a_bar(w):
+    from dragdata.datagram.explore import _chart
+    chart = _chart("n", [("a", {"n": ["1", "1.0", "x"]}), ("b", {"n": ["1"]})], None, "list of text")
+    assert {b["label"]: b["count"] for b in chart["bars"]} == {"1": 2, "x": 1}
+
+
+def test_a_function_finds_by_a_number_in_a_list(w):
+    w.call("PUT", "functions", {"code": 'def read_at(level: number) -> list[Asset]:\n    """With this reading."""\n    return find(Asset, readings=level)\n', "examples": [], "replaces": 0})
+    out = w.call("POST", "functions/read_at/ask", {"inputs": {"level": 30}})
+    assert [r["title"] for r in out["records"]] == ["Pump one"]

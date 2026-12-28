@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, time
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 KIND = "line of values over time"  # as a formula says what it got
@@ -27,7 +27,10 @@ def moment(v: Any) -> datetime | None:
         at = v if isinstance(v, datetime) else datetime.fromisoformat(str(v))
     except ValueError:
         return None
-    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+    try:
+        return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+    except OverflowError:  # the first or the last day there is, which is another one in UTC
+        return None
 
 
 def at_end(how: str, points: Iterable[Point]) -> Any:
@@ -57,8 +60,15 @@ def line(points: Iterable[Point]) -> dict | None:
     parts: dict[int, list[tuple[datetime, Decimal]]] = {}
     for at, v in usable:
         parts.setdefault(min(STRETCHES - 1, int((at - start) / width)) if width else 0, []).append((at, v))
-    return {**out, "points": [{"at": _say(p[0][0]), "value": _plain(round(sum(v for _, v in p) / len(p), 10)),
+    return {**out, "points": [{"at": _say(p[0][0]), "value": _plain(_average([v for _, v in p])),
                                "low": _plain(min(v for _, v in p)), "high": _plain(max(v for _, v in p))} for p in parts.values()]}
+
+
+def _average(values: list[Decimal]) -> Decimal:
+    """Rounded to ten places. Numbers of any length keep their digits, as the usual 28 can be too few for them."""
+    longest = max(v.adjusted() for v in values) - min(int(v.as_tuple().exponent) for v in values)
+    with localcontext(prec=max(28, longest + 40)):
+        return round(sum(values, Decimal(0)) / len(values), 10)
 
 
 def _say(at: datetime) -> str:

@@ -116,3 +116,18 @@ def test_what_looks_like_places(values, yes):
 
 def test_the_export_says_where(w):
     assert "POINT(72.8777 19.076)" in w.dg.client.get(f"/api/dg/workspaces/{w.ws}/ontology/export?format=ttl&instances=true", headers=H).text
+
+
+def test_no_text_keeps_it_busy():
+    from time import perf_counter
+    start = perf_counter()
+    for text in ("1" + " " * 40_000 + "x", "1" + "\t" * 40_000 + "2" + " " * 40_000 + "x", "POINT(" + " " * 40_000 + "x", "5 km" + " " * 40_000 + "of"):
+        assert places.point(text) is None and not places.holds("1, 2", "near", text)
+    assert perf_counter() - start < 1
+    assert places.point("19.076 ,   72.8777") == places.point("19.076;72.8777") == places.point("19.076 72.8777") == (19.076, 72.8777)
+    assert places.point("19.0 ° N  72.5°E") == (19.0, 72.5) and places.point("19.07672.8777") is None
+
+
+def test_a_number_too_long_for_a_place_stays_as_it_is():
+    long = '{"lat": 1' + "0" * 400 + ', "lng": 2}'
+    assert places.point(long) is None and places.read(long) == long and places.point("{" * 100_000) is None

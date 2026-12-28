@@ -301,7 +301,7 @@ def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict
 
 def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None, typed: str | None = None) -> dict | None:
     """With ``there``, the same bars are counted for both sets. An object with a list is in the bar of each of its values."""
-    ours, theirs = ([*lists.flat(v[name] for _, v in found if _has(v.get(name)))] for found in (here, there or []))
+    ours, theirs = ([x for _, v in found if _has(v.get(name)) for x in _once(v[name])] for found in (here, there or []))
     without, others = (sum(not _has(v.get(name)) for _, v in found) for found in (here, there or []))
     values = [*ours, *theirs]
     if not values:
@@ -317,6 +317,11 @@ def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]
         if there is not None:
             out["other"] = {"without": others, **(_sums(theirs) if kind == "number" else {})}
     return out
+
+
+def _once(v: Any) -> list:
+    """The values of one object, each bar once: a list can hold "1" and "1.0", which a filter takes as equal."""
+    return [*{_key(x): x for x in reversed(v)}.values()][::-1] if isinstance(v, list) else [v]
 
 
 def _sums(values: list[Any]) -> dict:

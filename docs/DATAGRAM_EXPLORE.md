@@ -67,7 +67,7 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
 
 ## Limits
 
-- Foundry's page can also show objects on a map. This one cannot.
+- The map shows places only as marks. Foundry's can also draw shapes, routes and other layers.
 - Two sets are compared, not more. A list of what is in both or in only one cannot be saved as a metric, and its links
   cannot be followed.
 - Everything is as it is today. Metrics, once saved, also show past days.

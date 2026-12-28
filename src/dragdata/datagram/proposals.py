@@ -315,7 +315,7 @@ OPS = {
     "delete_detailed_link": Op(Named, _delete_detailed, _detailed_now, "ontology.detailed_link_deleted", "link with details"),
     "save_type": Op(MD.NewType, _save_type, MD.type_now, "ontology.type_added", "object type"),
     "delete_type": Op(Named, _delete_type, MD.type_now, "ontology.type_deleted", "object type"),
-    "save_property": Op(MD.NewProperty, _save_property, MD.property_now, "ontology.property_saved", "property"),
+    "save_property": Op(MD.AnyProperty, _save_property, MD.property_now, "ontology.property_saved", "property"),
     "delete_property": Op(Named, _delete_property, MD.property_now, "ontology.property_deleted", "property"),
     "save_link": Op(MD.NewLink, _save_link, MD.link_now, "ontology.link_added", "link"),
     "delete_link": Op(Named, _delete_link, MD.link_now, "ontology.link_deleted", "link"),
@@ -416,6 +416,9 @@ class StepError(ActionError):
         self.step = step
 
 
+_HELD = {"save_type", "delete_type", "save_property", "delete_property", "save_link", "delete_link"}
+
+
 def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None) -> list[dict]:
     """Every change of the task in its order, as the person who asked may make it. Returns what each one did."""
     user, role = asker(conn, ws, task)
@@ -423,6 +426,8 @@ def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None)
     for s in steps(task):
         op, at, body = s["op"], s["at"], OPS[s["op"]].body.model_validate(s["body"])
         try:
+            if op in _HELD:  # first, so that nobody changes it between this look and the end
+                MD.hold(conn, ws, at)
             if jsonable(OPS[op].now(conn, ws, at, body)) != s["was"]:
                 raise ActionError("This definition has changed since. Reject this and ask for the change again" if s is task["payload"]
                                   else "this definition has changed since", 409)

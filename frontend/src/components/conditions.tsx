@@ -47,8 +47,8 @@ export function ConditionFields({ c, set, own, subjects, inputs, looks, who, fir
         {looks}
         {who && <><option value="who:role">The role of who asks</option><option value="who:email">The email of who asks</option></>}
       </select>
-      {c.subject && <select className="input" style={{ width: 130 }} aria-label={`${about}: comparison`} value={c.op} onChange={(e) => set({ op: e.target.value })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}
-      {c.subject && !blank(c.op) && (inputs.length > 0 || own.length > 0) && c.subject !== "who:role" && <select className="input" style={{ width: 150 }} aria-label={`${about}: compared with`} value={c.beside} onChange={(e) => set({ beside: e.target.value })}>
+      {c.subject && <select className="input" style={{ width: 130 }} aria-label={`${about}: comparison`} value={c.op} onChange={(e) => set({ op: e.target.value, ...(PLACEHOLDER[e.target.value] ? { beside: "" } : {}) })}>{OPS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}
+      {c.subject && !blank(c.op) && !PLACEHOLDER[c.op] && (inputs.length > 0 || own.length > 0) && c.subject !== "who:role" && <select className="input" style={{ width: 150 }} aria-label={`${about}: compared with`} value={c.beside} onChange={(e) => set({ beside: e.target.value })}>
         <option value="">This value</option>
         {inputs.filter((x) => `input:${x.name}` !== c.subject).map((x) => <option key={x.name} value={`input:${x.name}`}>The {x.label} filled in</option>)}
         {own.filter((p) => first === "Its property…" || `prop:${p}` !== c.subject).map((p) => <option key={p} value={`prop:${p}`}>The record's {p}</option>)}

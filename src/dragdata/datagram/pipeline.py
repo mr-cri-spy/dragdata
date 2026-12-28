@@ -506,7 +506,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
             start, end = (V.day(normalized.get(c)) if c else None for c in plan.period)
             w.period_rows.append({"record_id": rec_id, "workspace_id": ws, "file_id": w.file_id, "object_id": oid,
                                   "valid_from": start, "valid_to": end, "due": V.next_change(start, end, V.today())})
-        linked_objects: dict[str, str] = {}
+        linked_objects: dict[str | None, str] = {}  # by the column that links to it
         for m in plan.mappings:
             if m.kind == "link":
                 tkey = normalize_key(row.get(m.column))
@@ -514,7 +514,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                     continue
                 tgt_type, lt = link_targets[m.column]
                 tid = w.object(tgt_type, tkey, str(row.get(m.column)).strip(), stub=True)
-                linked_objects.setdefault(m.concept, tid)
+                linked_objects[m.column] = tid
                 _assert(w, tid, m.property_name, normalize_value(row.get(m.column), "text"), rec_id, m.column,
                         "normalize_key", location)
                 if oid:
@@ -525,8 +525,8 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                 if m.kind in ("key", "property"):
                     _assert(w, oid, m.property_name, several[m.column][idx - 1] if m.column in several else normalized.get(m.column), rec_id, m.column, m.transform, location)
         for m in plan.mappings:
-            if m.kind == "linked_property" and m.concept in linked_objects:
-                _assert(w, linked_objects[m.concept], m.property_name,
+            if m.kind == "linked_property" and m.through in linked_objects:
+                _assert(w, linked_objects[m.through], m.property_name,
                         several[m.column][idx - 1] if m.column in several else normalized.get(m.column), rec_id, m.column,
                         m.transform, location)
         if len(w.record_rows) >= 1000:
@@ -1047,13 +1047,29 @@ def plan_tables(conn: Connection, ws: str, extraction: Extraction, profiles: lis
         plan = plan_table(t.name, t.columns, prof, concepts, rows=t.rows, repeats=repeats) if plain is None \
             else plan_made(t, prof, concepts, repeats, plain)
         if said:  # what a person wrote down counts more than what the table looks like
-            if plain is None and (key := said.key_column(t, prof)):
-                plan = plan_own(t, prof, concepts, key)
+            about = said.concept_of(t.name)
+            if plain is None and ((key := said.key_column(t, prof)) or about != table_concept(t.name)):
+                plan = plan_own(t, prof, concepts, about, key, repeats)
             said.follow(plan, prof, plain or set())
+        plan.said = said.about({plan.concept, *plan.link_concepts(), *said.names_of(t.name)})
         concepts.add(plan.concept)
         concepts.update(plan.link_concepts())
         plans.append(plan)
     return plans
+
+
+TRIES = 3  # times that a file is planned again because of what somebody changed meanwhile
+
+
+class _SaidAnew(Exception):
+    """Somebody wrote down something else about these types while the file was being loaded."""
+
+
+def said_anew(conn: Connection, ws: str, plans: list[TablePlan]) -> bool:
+    """Asked once the types are held, so that a kind cannot change between this and the end of the load."""
+    from .modelling import Said
+    now = Said(conn, ws)
+    return any(now.about(set(p.said)) != p.said for p in plans)
 
 
 def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extraction: Extraction,
@@ -1201,8 +1217,16 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
         emit(engine, ws, job_id, fid, "ENTITY_RESOLUTION", "Resolving identities against the existing graph")
         _check_cancel(engine, job_id)
         emit(engine, ws, job_id, fid, "GRAPH_UPDATING", "Writing objects, links and evidence")
-        with engine.begin() as conn:
-            w = write_extraction(conn, ws, job_id, file_row, extraction, profiles, plans)
+        for again in range(TRIES, -1, -1):
+            try:
+                with engine.begin() as conn:
+                    w = write_extraction(conn, ws, job_id, file_row, extraction, profiles, plans)
+                    if again and said_anew(conn, ws, plans):
+                        raise _SaidAnew
+                break
+            except _SaidAnew:  # nothing of it was kept
+                with engine.connect() as conn:
+                    plans = plan_tables(conn, ws, extraction, profiles, fid)
         _check_cancel(engine, job_id)
 
         emit(engine, ws, job_id, fid, "VALIDATING", "Validating graph integrity and flagging duplicates")

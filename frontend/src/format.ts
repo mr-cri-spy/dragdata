@@ -51,7 +51,11 @@ export function stamp(ts: string | null | undefined): string {
 
 export function show(v: unknown): string {
   if (v === null || v === undefined || v === "") return "–";
-  if (Array.isArray(v) && v.every((x) => typeof x !== "object")) return v.join("; ") || "–";
+  if (Array.isArray(v) && v.every((x) => typeof x !== "object")) {
+    // As the server writes a list as one text: a value with such a sign itself, as in "Pune, India", is not two values.
+    const signs = v.length > 1 ? /[\n;]/ : /[\n;|,]|^\s*\[/;
+    return v.some((x) => signs.test(String(x))) || /^\s*\[/.test(String(v[0])) ? JSON.stringify(v) : v.join("; ") || "–";
+  }
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 }

@@ -26,10 +26,10 @@ const STEPS = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10
 
 export function PlaceMap({ marks, onView }: { marks: Mark[]; onView: (corners: string) => void }) {
   const points = marks.map((m) => m.at.split(",").map(Number) as [number, number]);
-  const all = marks.map((m) => m.at).join(";");
+  const all = marks.map((m) => m.at).sort().join(";");  // the same places in another order are the same places
   const [view, setView] = useState<View>(() => around(points));
   const [path, setPath] = useState("");
-  const drag = useRef<{ x: number; y: number; from: View; moved: boolean } | null>(null), box = useRef<SVGSVGElement>(null);
+  const drag = useRef<{ x: number; y: number; from: View; sx: number; sy: number; moved: boolean } | null>(null), box = useRef<SVGSVGElement>(null);
   useEffect(() => { let on = true; void outline().then((d) => { if (on) setPath(d); }); return () => { on = false; }; }, []);
   // Only new places move the map: it stays where somebody put it when the page is drawn again.
   useEffect(() => { setView(around(points)); }, [all]);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -38,7 +38,7 @@ export function PlaceMap({ marks, onView }: { marks: Mark[]; onView: (corners: s
   const top = Math.max(1, ...marks.map((m) => m.count + (m.other ?? 0)));
   const zoom = (by: number) => setView((v) => kept({ ...v, w: v.w * by }));
   const size = () => box.current?.getBoundingClientRect().width || W;
-  const down = (e: PointerEvent) => { drag.current = { x: e.clientX, y: e.clientY, from: view, moved: false }; };
+  const down = (e: PointerEvent) => { drag.current = { x: e.clientX, y: e.clientY, from: view, sx, sy, moved: false }; };
   const move = (e: PointerEvent<SVGSVGElement>) => {
     const d = drag.current;
     if (!d || !e.buttons) return;
@@ -46,10 +46,12 @@ export function PlaceMap({ marks, onView }: { marks: Mark[]; onView: (corners: s
     if (!d.moved && Math.hypot(dx, dy) < 4) return;
     if (!d.moved) e.currentTarget.setPointerCapture(e.pointerId);
     d.moved = true;
-    setView(kept({ ...d.from, x: d.from.x - dx / sx, y: d.from.y - dy / sy }));
+    setView(kept({ ...d.from, x: d.from.x - dx / d.sx, y: d.from.y - dy / d.sy }));
   };
-  const corner = (lat: number, lon: number) => `${+clamp(lat, -90, 90).toFixed(5)}, ${+clamp(lon, -180, 180).toFixed(5)}`;
-  const corners = `${corner(-(view.y + H / 2 / sy), view.x - view.w / 2)} to ${corner(-(view.y - H / 2 / sy), view.x + view.w / 2)}`;
+  // Places have six digits. Rounded outwards, so that a mark on the edge stays in.
+  const out = (v: number, to: number, end: number) => +clamp((to < 0 ? Math.floor(v * 1e6) : Math.ceil(v * 1e6)) / 1e6, -end, end).toFixed(6);
+  const corner = (lat: number, lon: number, to: number) => `${out(lat, to, 90)}, ${out(lon, to, 180)}`;
+  const corners = `${corner(-(view.y + H / 2 / sy), view.x - view.w / 2, -1)} to ${corner(-(view.y - H / 2 / sy), view.x + view.w / 2, 1)}`;
   const km = STEPS.filter((s) => s <= (view.w * 111.2 * (sx / sy)) / 4).pop() ?? STEPS[0], long = (km / 111.2) * sy;
   return (
     <div className="placemap">

@@ -30,10 +30,13 @@ What a person wrote counts more than what the file looks like:
 |---|---|
 | The key | A column of that name identifies the rows, if its values are complete and different. If there is none, the column that DataGram takes for the key fills it in: `asset_id` becomes the tag. The same goes for `asset_id` in a file about repairs |
 | A property and its kind | A column of the same name fills it in. Its values are read as that kind, so a room number written down as text stays `007`. A column such as `vat_number` is then a property, and not a link to a type Vat |
-| A link and its column | The column joins the two records. What it holds has to be what identifies the other one |
+| A link and its column | The column joins the two records. What it holds has to be what identifies the other one. A column that feeds a property which not everyone may see stays a property, because a link shows its value to everyone |
 
 A value that does not fit its kind is kept as it is in the file, and the table says how many there are and in which row the
 first one is. Every mapping gives its reason, as always.
+
+A table is about the type with its whole name, if there is one: `service_tickets` is about Service tickets, and about Ticket only
+if nobody wrote that down.
 
 Files that are here already keep how they were read. **Reprocess** on the Uploads page reads one again.
 
@@ -52,7 +55,7 @@ guesses that a column holds lists, so this has to be written down.
 | `find` in a [function in code](DATAGRAM_CODE_FUNCTIONS.md) | Finds the records that have the value |
 | Two files | The same values in another order are no conflict |
 | OWL export | One statement for each value |
-| A formula, [SQL](DATAGRAM_SQL.md), a CSV file, and a function that reads a record | One text, `Water; Spare`. The text is read back as the same list when a person, an action or a function writes it |
+| A formula, [SQL](DATAGRAM_SQL.md), a CSV file, and a function that reads a record | One text, `Water; Spare`, or `["Pune, India"]` if a value has such a sign itself. The text is read back as the same list when a person, an action or a function writes it |
 
 A list cannot identify a record, stand for a property of an interface or a shared property, or decide which records a member sees.
 Numbers in a list are not added up.
@@ -101,7 +104,6 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 - The key of a type cannot be changed to another property afterwards. It can be renamed.
 - A key has one property.
 - A person can add 200 properties to one type.
-- A value in a list that itself has `;` in it, as a JSON cell can, becomes two when somebody saves that list again by hand.
 - There is no kind for an attached file or a group of fields, and none for a line or an area on a map.
 - An address is not turned into a place. Distances are along a round earth, up to half a percent off.
 - A saved query in SQL cannot compare distances.

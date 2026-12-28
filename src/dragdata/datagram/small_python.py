@@ -107,6 +107,7 @@ class Function:
     dated: bool = False  # whether it asks for today itself
     on_records: bool = False  # it reads or changes records, so no formula can call it
     names: tuple[tuple[str, tuple[str, ...], int], ...] = ()  # each type it names, the properties it uses with it, and the line. Without a type where only a run shows which
+    links: frozenset[str] = frozenset()  # each link or linked type that it follows or changes. Empty for one that only a run shows
 
     @property
     def use(self) -> str:
@@ -503,6 +504,7 @@ class _Reader:
         self.on_records, self.changes = on_records, changes
         self.types: list[tuple[str, tuple[str, ...], int]] = []
         self.names: set[str] = set()
+        self.links: set[str] = set()
         self.calls: list[tuple[str, int, int]] = []
         self.dated = False
 
@@ -950,6 +952,8 @@ class _Reader:
             fixed = self.said_name(args.pop(0))
         if word in ("link", "unlink") and len(args) == 3:
             fixed = self.said_name(args.pop())
+        if word in ("linked", "link", "unlink"):
+            self.links.add(fixed)
         more = args.pop() if word in ("find", "create", "change") and len(args) == (2 if word == "change" else 1) else None
         if more is not None and not isinstance(more, ast.Dict):
             raise self.no(n, f'Name the properties, as in {word}(..., amount=5) or {word}(..., {{"amount": 5}})')
@@ -1194,4 +1198,4 @@ def parsed(text: str) -> Function:
         out = body(r)
         return out[0] if out is not None else None
     return Function(f.name, " ".join((ast.get_docstring(f) or "").split())[:300], tuple(inputs), list_of(gives[0]) if gives_many else gives[0], work, frozenset(gaps),
-                    bool(gives_many and gives[1]), tuple(reader.calls), reader.dated, reader.on_records, tuple(reader.types))
+                    bool(gives_many and gives[1]), tuple(reader.calls), reader.dated, reader.on_records, tuple(reader.types), frozenset(reader.links))

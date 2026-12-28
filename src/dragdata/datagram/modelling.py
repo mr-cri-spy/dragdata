@@ -10,7 +10,7 @@ What is no longer wanted can be deleted while nothing holds a value for it and n
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import sqlalchemy as sa
 from pydantic import Field, model_validator
@@ -47,6 +47,11 @@ class NewProperty(_Strict):
     description: str = Field(default="", max_length=1000)
 
 
+class AnyProperty(NewProperty):
+    """One that may be there already, with a kind that only files give, such as a web address."""
+    type: str = Field(default="text", max_length=40)  # type: ignore[assignment]
+
+
 class NewType(_Strict):
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(default="", max_length=2000)
@@ -77,6 +82,12 @@ class NewLink(_Strict):
 
 
 # --------------------------------------------------------------------------- saying it
+def hold(conn: Connection, ws: str, type_id: str) -> None:
+    """Until the end of the transaction nobody else writes down something here, and no file adds to this type."""
+    _one_at_a_time(conn, ws)
+    conn.execute(sa.select(T.object_types.c.id).where(T.object_types.c.workspace_id == ws, T.object_types.c.id == type_id).with_for_update()).all()
+
+
 def _type(conn: Connection, ws: str, type_id: str) -> dict:
     """The type, held so that no file adds to it meanwhile."""
     t = T.object_types
@@ -106,11 +117,11 @@ def add_type(conn: Connection, ws: str, d: NewType, user: dict) -> dict:
     return {"id": tid, "name": name}
 
 
-def _stored(p: NewProperty) -> dict:
+def _stored(p: NewProperty | AnyProperty) -> dict:
     return {"name": p.name, "type": p.type, "sources": [], "declared": True, **({"description": d} if (d := p.description.strip()) else {})}
 
 
-def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty, user: dict) -> dict:
+def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyProperty, user: dict) -> dict:
     """Add a property, or change what it means and, while it has no values, its kind."""
     _one_at_a_time(conn, ws)
     t = _type(conn, ws, type_id)
@@ -119,6 +130,8 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty, user:
     if t["status"] == "rejected":
         raise ActionError(f"{t['name']} was rejected. Approve it first", 409)
     old = next((p for p in t["properties"] if p["name"] == d.name), None)
+    if d.type not in get_args(Kind) and d.type != (old or {}).get("type"):
+        raise ActionError(f"{d.type} is no kind that can be chosen. You can use {', '.join(get_args(Kind))}")
     if old is None:
         _name_free(conn, t, d.name)
         if sum(bool(p.get("declared")) for p in t["properties"]) >= MAX_PROPERTIES:
@@ -191,6 +204,9 @@ def add_link(conn: Connection, ws: str, d: NewLink, user: dict) -> dict:
             raise ActionError(f"The column {d.column} already fills in the link {old['name']}", 409)
         if property_name(d.column) in {source["key_property"], *(k for k, v in current_names(source["properties"]).items() if v == source["key_property"])}:
             raise ActionError(f"{d.column} says which {source['name']} it is, so it cannot be a link too")
+        held = current_names(source["properties"]).get(property_name(d.column), property_name(d.column))
+        if View.load(conn, ws).hides(source["id"], held):  # a link shows the value to everyone, as the key of a record
+            raise ActionError(f"Not everyone may see {held}, and a link would show it, so {d.column} cannot fill in a link", 409)
     lid = ensure_link_type(conn, ws, source["id"], target["id"], via[:120], name, d.description.strip() or "Added by hand", status="approved")
     return {"id": lid}
 
@@ -293,6 +309,10 @@ def _link_unused(conn: Connection, ws: str, lt: dict) -> None:
     from . import formulas, saved_sql  # they build on what is defined here
     types = {k: t["name"] for k, t in G._type_map(conn, ws).items()}
     ends = (lt["source_type_id"], lt["target_type_id"])
+    words, at_ends = {w.casefold() for w in (lt["name"], *(types[e] for e in ends))}, {types[e].casefold() for e in ends}
+    for n, code in CF.ready(conn, ws).items():  # which records it is about shows only when it runs
+        if words & {w.casefold() for w in code.links} or "" in code.links and at_ends & {w.casefold() for w, *_ in code.names}:
+            raise ActionError(f"The function {n} may use {lt['name']}, {so}", 409)
     for tid, fs in formulas.listed(conn, ws).items():
         for f in fs:
             if (tid in ends and any(x["type_id"] in ends for x in f["linked"])) or \
@@ -351,13 +371,34 @@ class Said:
                 lk.workspace_id == ws, lk.status != "rejected", lk.via_property.startswith(COLUMN, autoescape=True))):
             self.links[concept[r.source_type_id]][r.via_property.removeprefix(COLUMN)] = (concept[r.target_type_id], r.id)
         self.target_keys = target_keys
+        self.view = View.load(conn, ws) if self.links else None  # what not everyone may see
+        self.ids = {c: i for i, c in concept.items()}
 
     def __bool__(self) -> bool:
         return bool(self.keys or self.links or any(self.kinds.values()))
 
+    @staticmethod
+    def names_of(table: str) -> list[str]:
+        """What the rows of a table can be, the most exact first: every word of its name, those that say something, the last."""
+        return [singular(" ".join(tokens(table))), table_concept(table, whole=True), table_concept(table)]
+
+    def concept_of(self, table: str) -> str:
+        """The type that a table is about. One that was written down with the whole name comes before one with its last word."""
+        names = self.names_of(table)
+        return next((c for c in names if c in self.keys), names[-1])
+
+    def about(self, concepts: set[str]) -> dict[str, tuple]:
+        """What was said about these types, to see whether it is still the same."""
+        return {c: (self.keys.get(c), self.kinds.get(c) or {}, self.links.get(c) or {}) for c in concepts}
+
+    def _closed(self, concept: str, m: ColumnMapping) -> bool:
+        """Whether some people may not see what the column holds. As a link it would show it to them."""
+        now, own = self.names.get(concept, {}), {property_name(m.column), m.property_name}
+        return self.view is not None and any(self.view.hides(self.ids.get(concept, ""), n) for p in own for n in (p, now.get(p, p)))
+
     def key_column(self, t: Table, profiles: dict[str, dict]) -> str | None:
         """The column that holds the key a person chose for the type this table is about."""
-        concept = table_concept(t.name)
+        concept = self.concept_of(t.name)
         if (key := self.keys.get(concept)) is None:
             return None
         return next((c for c in t.columns if self.names[concept].get(property_name(c), property_name(c)) == key and profiles[c]["count"]
@@ -370,14 +411,15 @@ class Said:
             if m.kind == "link" and property_name(m.column) not in named and (p := now.get(property_name(m.column), property_name(m.column))) in own:
                 m.kind, m.concept, m.property_name, m.transform = "property", plan.concept, property_name(m.column), "trim"
                 m.rationale = f"'{m.column}' was written down as {p}, a property of each {pascal(plan.concept)}, so it is no link"
-            elif m.kind in ("property", "link") and m.column not in plain and (to := named.get(property_name(m.column))):
+            elif m.kind in ("property", "link") and m.column not in plain and (to := named.get(property_name(m.column))) \
+                    and not (m.kind == "property" and self._closed(plan.concept, m)):
                 m.kind, m.concept, m.transform = "link", to[0], "normalize_key"
                 m.property_name = self.target_keys.get(to[0]) or property_name(m.column)
                 m.rationale = f"'{m.column}' was named by hand as the column that links to {pascal(to[0])}"
                 plan.links[m.column] = to[1]
-        linked = {m.concept for m in plan.mappings if m.kind == "link"}
+        linked = {(m.column, m.concept) for m in plan.mappings if m.kind == "link"}
         for m in plan.mappings:
-            if m.kind == "linked_property" and m.concept not in linked:  # the column it described leads elsewhere now
+            if m.kind == "linked_property" and (m.through, m.concept) not in linked:  # the column it described leads elsewhere now
                 m.kind, m.concept, m.property_name = "property", plan.concept, property_name(m.column)
                 m.rationale = f"'{m.column}' is an attribute of each {pascal(plan.concept)}"
         if plan.title_column in plan.links:
@@ -405,8 +447,8 @@ class Said:
             m.property_name = key
 
 
-def plan_own(t: Table, profiles: dict[str, dict], concepts: set[str], key: str) -> TablePlan:
-    return plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, own_key=key)
+def plan_own(t: Table, profiles: dict[str, dict], concepts: set[str], about: str, key: str | None, repeats: set[str] | None = None) -> TablePlan:
+    return plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, own_key=key, about=about)
 
 
 def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:
