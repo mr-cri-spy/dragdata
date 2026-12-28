@@ -28,7 +28,7 @@ export function GroupForm({ type, name: old, onClose, onSaved, onRefused }: { ty
   const same = [...groupsOf(type.properties).keys()].find((g) => g !== old && g.toLowerCase() === name.trim().replace(/\s+/g, " ").toLowerCase());
   return (
     <Modal title={old ? `The group ${old}` : `Properties of ${type.name} that belong together`} onClose={onClose} footer={<>
-      {old && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => run(() => del(`${at}/${encodeURIComponent(old)}`), `${old} is no longer a group`).then((r) => { if (r) onSaved(); })}>Take apart</button>}
+      {old && <button className="btn" style={{ marginRight: "auto" }} disabled={busy} onClick={() => run(() => del(`${at}/${encodeURIComponent(old)}?${was.map((p) => `was=${encodeURIComponent(p)}`).join("&")}`), `${old} is no longer a group`).then((r) => (r ? onSaved() : onRefused()))}>Take apart</button>}
       <button className="btn" onClick={onClose}>Cancel</button>
       <button className="btn primary" disabled={busy || !name.trim() || !!same || chosen.length < 2} onClick={() => run(() => put(at, { name, properties: chosen, was }), "Group saved").then((r) => (r ? onSaved() : onRefused()))}>Save</button>
     </>}>
@@ -46,14 +46,21 @@ export function GroupForm({ type, name: old, onClose, onSaved, onRefused }: { ty
   );
 }
 
-/** Changes several properties of a record as one edit. Only what differs is sent. */
+/** The number that a text says, or the text itself where a number would lose some of its digits. */
+function exactly(v: string): number | string {
+  const plain = v.replace(/^(-?)0+(?=\d)/, "$1").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  return String(Number(v)) === plain ? Number(v) : v;
+}
+
+/** Changes several properties of a record as one edit. Only what the person changed is sent, also if the record changed meanwhile. */
 export function EditTogether({ ws, oid, name, properties, values, onDone, onClose }: { ws: string; oid: string; name: string; properties: { name: string; type: string }[]; values: Record<string, unknown>; onDone: () => void; onClose: () => void }) {
   const text = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "object" ? show(v) : String(v));
   const [now, setNow] = useState<Record<string, string>>(() => Object.fromEntries(properties.map((p) => [p.name, text(values[p.name])])));
+  const [opened] = useState(now);
   const [note, setNote] = useState("");
   const { run, busy } = useAction();
-  const changed = properties.filter((p) => now[p.name] !== text(values[p.name]));
-  const typed = (p: { name: string; type: string }) => { const v = now[p.name].trim(); return !v ? null : ["integer", "decimal"].includes(p.type) && /^-?\d{1,15}(\.\d+)?$/.test(v) ? Number(v) : v; };
+  const changed = properties.filter((p) => now[p.name] !== opened[p.name]);
+  const typed = (p: { name: string; type: string }) => { const v = now[p.name].trim(); return !v ? null : ["integer", "decimal"].includes(p.type) && /^-?\d{1,15}(\.\d+)?$/.test(v) ? exactly(v) : v; };
   return (
     <Modal title={`Edit ${name}`} onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>

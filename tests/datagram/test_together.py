@@ -179,6 +179,35 @@ def test_a_group_that_someone_changed_meanwhile(w):
     assert together.of(_type(w)["properties"]) == {"Address": ["street", "city", "pin", "phone"]}
 
 
+def test_a_group_that_someone_added_to_is_not_taken_apart(w):
+    w.group()
+    w.group({**ADDRESS, "properties": ["street", "city", "pin", "phone"]})
+    at = f"ontology/types/{w.t}/property-groups/Address"
+    assert "meanwhile" in w.call("DELETE", f"{at}?was=street&was=city&was=pin", status=409)["detail"]
+    w.call("DELETE", f"{at}?was=street&was=city&was=pin&was=phone")
+    assert together.of(_type(w)["properties"]) == {}
+
+
+def test_what_leaves_a_group_shows_its_own_value_again(w):
+    w.group()
+    w.up("moves.csv", "shop_id,city\nS1,Mumbai\n")
+    w.call("POST", f"objects/{_one(w, 's1')[0]}/properties", {"property": "city", "value": "Delhi"})
+    assert _at(w, "s1") == [None, "Delhi", None]
+    w.group({"name": "Address", "properties": ["street", "city"]})
+    assert _at(w, "s1") == [None, "Delhi", 411001]
+
+
+def test_who_may_not_see_a_part_does_not_decide_about_it(w):
+    w.group()
+    w.up("moves.csv", "shop_id,city,pin\nS1,Mumbai,400001\n")
+    hide(w, "Shop", "street", "owner")
+    task = next(r for r in w.get("reviews")["items"] if r["kind"] == "conflict" and r["payload"]["property"] == "city")
+    body = {"decision": "approve", "value_index": 0}
+    said = w.call("POST", f"reviews/{task['id']}/resolve", body, 403, client=w.member("e@example.com", "editor"))
+    assert "may not see" in said["detail"] and "street" not in said["detail"]
+    w.call("POST", f"reviews/{task['id']}/resolve", body)
+
+
 def test_a_group_with_a_slash_in_its_name_can_be_taken_apart(w):
     w.group({**ADDRESS, "name": "Street / City"})
     hide(w, "Shop", "phone", "owner")

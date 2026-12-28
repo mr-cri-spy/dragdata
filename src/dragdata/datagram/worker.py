@@ -198,12 +198,16 @@ class Worker:
                     self._stop.wait(max(self.poll, wait))
         threading.Thread(target=loop, name=f"datagram-{what}", daemon=True).start()
 
+    def _erase(self) -> None:
+        attached.erase_workspaces(self.engine, self.store)
+
     def _run(self) -> None:
         settings = self.settings
         if settings is not None:
             self._beside("webhooks", lambda: deliver_one(self.engine, settings))
             self._beside("sources", lambda: pull_one(self.engine, self.store, settings))
             self._beside("left-over files", lambda: attached.clear_away(self.engine, self.store), 3600)
+            self._beside("deleted workspaces", self._erase, 3600)
             if settings.emails:
                 self._beside("emails", lambda: mail_one(self.engine, settings))
         while not self._stop.is_set():

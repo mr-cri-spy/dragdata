@@ -1,6 +1,8 @@
 """Files attached to a record: who can add, open and delete one, and that a number alone opens nothing."""
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 import sqlalchemy as sa
 
@@ -134,7 +136,7 @@ def test_size_and_storage(w, monkeypatch):
 def test_a_file_that_cannot_be_recorded_is_not_left_behind(w, monkeypatch):
     def fails(*a, **k):
         raise RuntimeError("no")
-    monkeypatch.setattr(attached, "keep", fails)
+    monkeypatch.setattr(attached, "put_on", fails)
     with pytest.raises(RuntimeError):
         w.attach()
     assert _kept(w) == [] and w.now().get("contract") is None
@@ -217,3 +219,42 @@ def test_deleting_the_workspace_deletes_its_files(w):
     assert len(_kept(w)) == 1
     assert w.c.delete(f"/api/dg/workspaces/{w.ws}", headers=H).status_code == 200
     assert _kept(w) == [] and w.dg.count(T.attached_files) == 0
+
+
+def test_a_deleted_workspace_is_gone_only_once_its_files_are(w, monkeypatch):
+    w.attach()
+    store, engine = w.dg.rt.store, w.dg.rt.engine
+    files = w.dg.count(T.files, workspace_id=w.ws) + 1
+    with monkeypatch.context() as m:
+        m.setattr(store, "delete", lambda key: (_ for _ in ()).throw(StorageError("down")))
+        said = w.c.delete(f"/api/dg/workspaces/{w.ws}", headers=H).json()
+        assert said["files_left"] == files and attached.erase_workspaces(engine, store) == files
+    w.call("GET", "overview", status=404)
+    assert len(_kept(w)) == 1 and w.dg.count(T.attached_files) == 1
+    assert attached.erase_workspaces(engine, store) == 0
+    assert _kept(w) == [] and w.dg.count(T.workspaces, id=w.ws) == 0
+
+
+def test_a_file_that_the_storage_refuses_is_forgotten(w, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(w.dg.rt.store, "write", lambda *a: (_ for _ in ()).throw(StorageError("down")))
+        w.attach(status=502)
+    attached.clear_away(w.dg.rt.engine, w.dg.rt.store)
+    with w.dg.rt.engine.connect() as conn:
+        assert attached.used(conn, w.ws) == 0
+    assert w.now().get("contract") is None
+
+
+def test_an_upload_with_data_fits_when_it_is_finished_too(w, monkeypatch):
+    body = b"deal_id,label\nD9,Zoya\n"
+    meta = {"filename": "more.csv", "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    item = w.call("POST", "uploads", {"files": [meta]})["items"][0]
+    w.c.put(item["upload"]["url"], content=body)
+    w.attach()
+    with monkeypatch.context() as m:
+        m.setattr(attached, "stored", lambda *a: 10 ** 15)
+        assert "full" in w.call("POST", f"files/{item['file_id']}/finalize", {}, 409)["detail"]
+    f = next(f for f in w.get("files")["items"] if f["id"] == item["file_id"])
+    assert f["status"] == "FAILED" and "full" in f["error"]
+    root = w.dg.rt.store.root
+    assert not [p for p in root.rglob("more.csv") if p.is_file()]

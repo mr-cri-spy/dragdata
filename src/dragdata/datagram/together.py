@@ -51,6 +51,11 @@ class PropertyGroup(_Strict):
         return v
 
 
+class Ungroup(_Strict):
+    name: str = Field(min_length=1, max_length=200)
+    was: list[PropName] | None = Field(default=None, max_length=20, exclude=True)  # as above
+
+
 def of(properties: Iterable[Mapping]) -> dict[str, list[str]]:
     """The groups among the properties of a type: name -> its properties, in order."""
     found: dict[str, list[tuple[int, str]]] = defaultdict(list)
@@ -85,7 +90,8 @@ def left_out(rows: Iterable[Mapping], properties: Iterable[str]) -> set[str]:
         for p, r in said.items():
             kept[p] = [*(() if by_hand else kept.get(p, ())), *(x["id"] for x in rows_of if x["property"] == p)]
             now[p] = r["value"]
-    return out | seen - {i for ids in kept.values() for i in ids}
+    # What was left out beside a value counts for the properties that are in the group now, not for one that has left it.
+    return out & {r["id"] for r in ours} | seen - {i for ids in kept.values() for i in ids}
 
 
 WITHOUT = "without"  # in the location of a value written by hand: the ids of the values that do not go with it
@@ -123,9 +129,12 @@ def before_an_edit(conn: Connection, ws: str, obj: Any, prop: str) -> dict:
     return {WITHOUT: ids} if ids else {}
 
 
-def before_a_choice(conn: Connection, ws: str, obj: Any, prop: str, value: Any) -> dict:
-    """The same where a person says which of the values is right: the rest of a source that said another one stays out."""
-    rows, _ = _others(conn, ws, obj, prop)
+def before_a_choice(conn: Connection, ws: str, obj: Any, prop: str, value: Any, view: View) -> dict:
+    """The same where a person says which of the values is right: the rest of a source that said another one stays out. So the
+    choice is about the whole group, and somebody who may not see all of it cannot make it."""
+    rows, group = _others(conn, ws, obj, prop)
+    if any(view.hides(obj.object_type_id, p) for p in group):
+        raise ActionError("This also decides about a property that you may not see, so somebody who may has to choose", 403)
     said: dict[Any, set[str]] = defaultdict(set)
     ids: set[str] = set()
     for r in rows:
@@ -181,13 +190,13 @@ def save(conn: Connection, ws: str, type_id: str, d: PropertyGroup, user: dict) 
     _put(conn, ws, t, old, d.name, d.properties, user, {"op": "group_properties", "type": t["name"], "name": d.name, "properties": d.properties}, d.was)
 
 
-def delete(conn: Connection, ws: str, type_id: str, name: str, user: dict) -> None:
+def delete(conn: Connection, ws: str, type_id: str, name: str, user: dict, was: list[str] | None = None) -> None:
     """The properties stay, each with the latest of its own values."""
     _one_at_a_time(conn, ws)
     t = _type(conn, ws, type_id)
     if (old := _named(of(t["properties"]), name)) is None:
         raise ActionError(f"{t['name']} has no group {name}", 404)
-    _put(conn, ws, t, old, old, [], user, {"op": "ungroup_properties", "type": t["name"], "name": old})
+    _put(conn, ws, t, old, old, [], user, {"op": "ungroup_properties", "type": t["name"], "name": old}, was)
 
 
 def _put(conn: Connection, ws: str, t: dict, old: str | None, name: str, properties: list[str], user: dict, change: dict,

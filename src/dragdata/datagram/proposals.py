@@ -196,7 +196,7 @@ def _save_group(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
 
 
 def _delete_group(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    TG.delete(conn, ws, at, body.name, by.user)
+    TG.delete(conn, ws, at, body.name, by.user, body.was)
     return {}
 
 
@@ -332,7 +332,7 @@ OPS = {
     "save_property": Op(MD.AnyProperty, _save_property, MD.property_now, "ontology.property_saved", "property"),
     "delete_property": Op(Named, _delete_property, MD.property_now, "ontology.property_deleted", "property"),
     "save_property_group": Op(TG.PropertyGroup, _save_group, TG.now, "ontology.properties_grouped", "group"),
-    "delete_property_group": Op(Named, _delete_group, TG.now, "ontology.properties_ungrouped", "group"),
+    "delete_property_group": Op(TG.Ungroup, _delete_group, TG.now, "ontology.properties_ungrouped", "group"),
     "save_link": Op(MD.NewLink, _save_link, MD.link_now, "ontology.link_added", "link"),
     "delete_link": Op(Named, _delete_link, MD.link_now, "ontology.link_deleted", "link"),
     "update_mapping": Op(MappingPatch, _update_mapping, _mapping_now, "ontology.mapping_updated", "column"),

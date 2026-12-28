@@ -100,8 +100,10 @@ def hold(conn: Connection, ws: str, v: str, run_id: str, name: str, by: str) -> 
         F.workspace_id == ws, F.id == number(v), F.object_id == "", F.deleted_at.is_(None)).with_for_update()).mappings().first()
     if row is None or row["uploaded_by"] != by or value(row["filename"], row["id"]) != v:
         return "this file was used already or is not there any more. Choose it again"
-    conn.execute(T.attached_files.update().where(F.id == row["id"]).values(object_id=run_id, property=name))
-    return None
+    # Asked again in the update: SQLite has no locks on rows, and the file could be cleared away since it was read.
+    took = conn.execute(T.attached_files.update().where(
+        F.id == row["id"], F.object_id == "", F.uploaded_by == by, F.deleted_at.is_(None)).values(object_id=run_id, property=name)).rowcount
+    return None if took == 1 else "this file was used already or is not there any more. Choose it again"
 
 
 def let_go(conn: Connection, run_id: str) -> None:
@@ -124,25 +126,55 @@ def held(conn: Connection, ws: str, run_id: str, aid: str) -> dict | None:
 def clear_away(engine: Engine, store: ObjectStore, ws: str | None = None) -> None:
     """Delete the files that no run holds: at once if the run was refused, else a day after the upload. One that cannot be
     deleted now stays on the list, and counts for the storage, until it can."""
-    nobody = sa.and_(F.object_id == "", F.deleted_at.is_(None), sa.or_(F.uploaded_by.is_(None), F.created_at < T.now() - WAITS),
+    refused = sa.select(T.action_runs.c.id).where(T.action_runs.c.status == "rejected")
+    nobody = sa.and_(F.deleted_at.is_(None), sa.or_(
+        sa.and_(F.object_id == "", sa.or_(F.uploaded_by.is_(None), F.created_at < T.now() - WAITS)), F.object_id.in_(refused)),
                      *([F.workspace_id == ws] if ws else []))
     with engine.connect() as conn:
         ids = list(conn.execute(sa.select(F.id).where(nobody).order_by(sa.func.random()).limit(100)).scalars())
     failed = 0
     for aid in ids:
-        with engine.begin() as conn:  # one at a time, and held, so that no run takes it meanwhile
-            key = conn.execute(sa.select(F.storage_key).where(nobody, F.id == aid).with_for_update(skip_locked=True)).scalar()
-            if key is None:
+        with engine.begin() as conn:  # first it is nobody's, in one step, so that no run takes it meanwhile
+            if conn.execute(T.attached_files.update().where(nobody, F.id == aid).values(object_id="", uploaded_by=None)).rowcount != 1:
                 continue
-            try:
-                store.delete(key)
-            except (StorageError, OSError):
-                log.warning("a file that no action took could not be deleted yet")
-                failed += 1
-                if failed == 3:  # the storage does not answer, and somebody may be waiting for this
-                    return
-                continue
+            key = conn.execute(sa.select(F.storage_key).where(F.id == aid)).scalar_one()
+        try:
+            store.delete(key)
+        except (StorageError, OSError):
+            log.warning("a file that no action took could not be deleted yet")
+            failed += 1
+            if failed == 3:  # the storage does not answer, and somebody may be waiting for this
+                return
+            continue
+        with engine.begin() as conn:
             conn.execute(T.attached_files.update().where(F.id == aid).values(deleted_at=T.now()))
+
+
+def erase_workspaces(engine: Engine, store: ObjectStore, ws: str | None = None) -> int:
+    """Finish the deletion of workspaces: their files first, and what lists them only once the storage has deleted them all.
+    Until then the workspace is closed to everybody, and this is tried again every hour. Returns how many files are left."""
+    w, left = T.workspaces.c, 0
+    with engine.connect() as conn:
+        gone = list(conn.execute(sa.select(w.id).where(w.deleted_at.isnot(None), *([w.id == ws] if ws else []))).scalars())
+    for x in gone:
+        with engine.connect() as conn:
+            keys = [k for t in (T.files, T.attached_files) for k in conn.execute(sa.select(t.c.storage_key).where(t.c.workspace_id == x)).scalars()]
+        failed = 0
+        for i, k in enumerate(keys):
+            if failed >= 3:  # the storage does not answer
+                failed += len(keys) - i
+                break
+            try:
+                store.delete(k)
+            except (StorageError, OSError):
+                failed += 1
+        if failed:
+            log.warning("the files of a deleted workspace could not all be deleted yet")
+            left += failed
+            continue
+        with engine.begin() as conn:
+            conn.execute(T.workspaces.delete().where(w.id == x))
+    return left
 
 
 def in_turn(conn: Connection, ws: str) -> None:
@@ -161,6 +193,18 @@ def keep(conn: Connection, ws: str, aid: str, oid: str, prop: str, name: str, bo
     conn.execute(T.attached_files.insert().values(
         id=aid, workspace_id=ws, object_id=oid, property=prop, filename=name, size_bytes=len(body),
         sha256=hashlib.sha256(body).hexdigest(), storage_key=key, uploaded_by=by, created_at=T.now()))
+
+
+def put_on(conn: Connection, aid: str, oid: str, prop: str) -> bool:
+    """Give a file that is stored now to its record."""
+    return conn.execute(T.attached_files.update().where(F.id == aid, F.object_id == "", F.uploaded_by.isnot(None), F.deleted_at.is_(None)).values(
+        object_id=oid, property=prop)).rowcount == 1
+
+
+def give_up(engine: Engine, aid: str) -> None:
+    """A file that nothing says after all is deleted with the next clearing away."""
+    with engine.begin() as conn:
+        conn.execute(T.attached_files.update().where(F.id == aid, F.object_id == "").values(uploaded_by=None))
 
 
 def renamed(conn: Connection, object_ids: list[str], old: str, new: str) -> None:

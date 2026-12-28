@@ -6,7 +6,7 @@ import { DirectoryPanel } from "../components/directory";
 import { LabelsPanel } from "../components/labels";
 import { GroupSees, MemberSees, type Group, type Sees } from "../components/limited";
 import { PageHead } from "../components/Shell";
-import { Async, Badge, Field, Modal, Tabs, useAction, useApi } from "../components/ui";
+import { Async, Badge, Field, Modal, Tabs, useAction, useApi, useToast } from "../components/ui";
 import { stamp, when } from "../format";
 import { useSession } from "../state";
 import { AuditTable } from "./Activity";
@@ -75,6 +75,7 @@ function WorkspaceSettings({ ws }: { ws: string }) {
   const [memEmail, setMemEmail] = useState("");
   const [memRole, setMemRole] = useState("editor");
   const [deleting, setDeleting] = useState(false);
+  const toast = useToast();
   const [confirmName, setConfirmName] = useState("");
   const { run, busy } = useAction();
   const nav = useNavigate();
@@ -165,7 +166,7 @@ function WorkspaceSettings({ ws }: { ws: string }) {
         <Modal title="Delete this workspace?" onClose={() => setDeleting(false)} footer={
           <>
             <button className="btn" onClick={() => setDeleting(false)}>Cancel</button>
-            <button className="btn danger solid" disabled={busy || confirmName !== w.name} onClick={() => run(() => del(`/workspaces/${ws}`), "Workspace deleted").then(async (r) => { if (r) { await refreshWorkspaces(); nav("/workspaces"); } })}>Delete permanently</button>
+            <button className="btn danger solid" disabled={busy || confirmName !== w.name} onClick={() => run(() => del<{ files_left: number }>(`/workspaces/${ws}`)).then(async (r) => { if (r) { toast(r.files_left ? "Workspace closed. The storage did not answer for some files, so they are deleted later" : "Workspace deleted"); await refreshWorkspaces(); nav("/workspaces"); } })}>Delete permanently</button>
           </>
         }>
           <p className="small">Type <strong>{w.name}</strong> to confirm.</p>

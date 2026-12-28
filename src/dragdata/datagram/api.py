@@ -477,7 +477,7 @@ def build_router(rt: Runtime) -> APIRouter:
     def delete_workspace(ws: str, user: dict = Depends(current_user)) -> dict:
         with engine.begin() as conn:
             ws_guard(conn, ws, user, "owner")
-            keys = [k for t in (T.files, T.attached_files) for k in conn.execute(sa.select(t.c.storage_key).where(t.c.workspace_id == ws)).scalars()]
+            files = sum(conn.execute(sa.select(sa.func.count()).select_from(t).where(t.c.workspace_id == ws)).scalar_one() for t in (T.files, T.attached_files))
             conn.execute(T.source_runs.delete().where(T.source_runs.c.workspace_id == ws))
             conn.execute(T.cashflow_feeds.delete().where(T.cashflow_feeds.c.workspace_id == ws))
             conn.execute(T.source_readings.delete().where(T.source_readings.c.workspace_id == ws))
@@ -487,15 +487,9 @@ def build_router(rt: Runtime) -> APIRouter:
             conn.execute(T.note_emails.delete().where(T.note_emails.c.workspace_id == ws))
             conn.execute(T.data_sources.delete().where(T.data_sources.c.workspace_id == ws))  # and their passwords
             conn.execute(T.workspaces.update().where(T.workspaces.c.id == ws).values(deleted_at=T.now()))
-            audit(conn, ws, user, "workspace.deleted", ws, {"files": len(keys)})
-        for k in keys:
-            try:
-                store.delete(k)
-            except StorageError:
-                pass
-        with engine.begin() as conn:
-            conn.execute(T.workspaces.delete().where(T.workspaces.c.id == ws))
-        return {"ok": True, "deleted_files": len(keys)}
+            audit(conn, ws, user, "workspace.deleted", ws, {"files": files})
+        left = attached.erase_workspaces(engine, store, ws)  # the worker goes on with those that the storage did not delete
+        return {"ok": True, "deleted_files": files - left, "files_left": left}
 
     @router.get("/workspaces/{ws}/members")
     def members(ws: str, user: dict = Depends(current_user)) -> dict:
@@ -855,18 +849,28 @@ def build_router(rt: Runtime) -> APIRouter:
                     status="FAILED", error="Size or checksum mismatch: the stored object was discarded"))
             emit(engine, ws, None, fid, "FAILED", f"{f.filename}: size or checksum mismatch", job_state=False)
             raise HTTPException(422, "Size or checksum mismatch")
+        full = "The workspace's storage is full. Delete old files to go on"
         with engine.begin() as conn:
+            attached.in_turn(conn, ws)  # what was free when the upload was allowed can be taken since
             conn.execute(T.files.update().where(T.files.c.id == fid).values(sha256=digest, status="STORED",
                                                                            updated_at=T.now()))
-            conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, state="STORED", created_at=T.now(),
-                                                      message=f"{f.filename}: stored privately (sha256 {digest[:12]}…)",
-                                                      detail={"sha256": digest, "bytes": len(data)}))
-            jid = _queue(conn, ws, fid)
-            conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED"))
-            conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED",
-                                                      created_at=T.now(), message=f"{f.filename}: queued for processing",
-                                                      detail={}))
-            audit(conn, ws, user, "upload.finalized", fid, {"sha256": digest})
+            fits = attached.stored(conn, ws) <= settings.workspace_quota_bytes
+            if fits:
+                conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, state="STORED", created_at=T.now(),
+                                                          message=f"{f.filename}: stored privately (sha256 {digest[:12]}…)",
+                                                          detail={"sha256": digest, "bytes": len(data)}))
+                jid = _queue(conn, ws, fid)
+                conn.execute(T.files.update().where(T.files.c.id == fid).values(status="QUEUED"))
+                conn.execute(T.job_events.insert().values(workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED",
+                                                          created_at=T.now(), message=f"{f.filename}: queued for processing",
+                                                          detail={}))
+                audit(conn, ws, user, "upload.finalized", fid, {"sha256": digest})
+            else:
+                conn.execute(T.files.update().where(T.files.c.id == fid).values(status="FAILED", error=full))
+        if not fits:
+            store.delete(f.storage_key)
+            emit(engine, ws, None, fid, "FAILED", f"{f.filename}: {full}", job_state=False)
+            raise HTTPException(409, full)
         if rt.worker:
             rt.worker.notify()
         return {"file_id": fid, "job_id": jid, "status": "QUEUED", "sha256": digest}
@@ -1239,8 +1243,10 @@ def build_router(rt: Runtime) -> APIRouter:
         return P.ask(engine, ws, user, "save_property_group", body, tid, draft=draft)
 
     @router.delete("/workspaces/{ws}/ontology/types/{tid}/property-groups/{name:path}")
-    def ungroup_properties(ws: str, tid: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
-        return P.ask(engine, ws, user, "delete_property_group", P.Named(name=name), tid, draft=draft)
+    def ungroup_properties(ws: str, tid: str, name: str, was: list[str] | None = Query(default=None, max_length=20),
+                           user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """``was`` is what the group had when the person opened it, so that nobody's later change is lost."""
+        return P.ask(engine, ws, user, "delete_property_group", P.TG.Ungroup(name=name, was=was), tid, draft=draft)
 
     @router.put("/workspaces/{ws}/ontology/links")
     def add_link_type(ws: str, body: P.MD.NewLink, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -1483,6 +1489,14 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(422, "The file is empty")
         return bytes(buf)
 
+    def _store(aid: str, key: str, body: bytes) -> None:
+        """It is on the list by now, so whatever stops this, nothing is stored that no list knows."""
+        try:
+            store.write(key, body, "application/octet-stream")
+        except (StorageError, OSError) as exc:
+            attached.give_up(engine, aid)
+            raise HTTPException(502, "The file could not be stored. Try again") from exc
+
     def _clear_away(ws: str) -> None:
         attached.clear_away(engine, store, ws)
 
@@ -1508,15 +1522,12 @@ def build_router(rt: Runtime) -> APIRouter:
         def save() -> dict:
             aid = T.new_id("at")
             key = f"ws/{ws}/attached/{aid}/{_safe_name(name)}"
-            with engine.begin() as conn:  # on the list before it is stored, so that nothing is stored that no list knows
+            with engine.begin() as conn:
                 ws_guard(conn, ws, user, "editor")
                 allowed(conn, len(body))
                 attached.keep(conn, ws, aid, "", "", name, body, key, user["email"])
                 audit(conn, ws, user, "action.file_uploaded", aid, {"size": len(body)})
-                try:
-                    store.write(key, body, "application/octet-stream")
-                except StorageError as exc:
-                    raise HTTPException(502, "The file could not be stored. Try again") from exc
+            _store(aid, key, body)
             return {"value": attached.value(name, aid), "filename": name, "size_bytes": len(body)}
         return await run_in_threadpool(save)
 
@@ -1572,27 +1583,24 @@ def build_router(rt: Runtime) -> APIRouter:
         def save() -> dict:
             aid = T.new_id("at")
             key = f"ws/{ws}/attached/{aid}/{_safe_name(name)}"
-            with engine.connect() as conn:  # again, now that its size is known, and before anything is stored
+            with engine.begin() as conn:  # again, now that its size is known, and before anything is stored
                 allowed(conn, len(body))
-            try:
-                store.write(key, body, "application/octet-stream")
-            except StorageError as exc:
-                raise HTTPException(502, "The file could not be stored. Try again") from exc
+                attached.keep(conn, ws, aid, "", "", name, body, key, user["email"])
+            _store(aid, key, body)
             try:
                 with engine.begin() as conn:
-                    allowed(conn, len(body))
+                    allowed(conn, 0)
                     try:
                         effect = AX.set_property(conn, ws, oid, property, attached.value(name, aid), user["email"], note, attaching=True)
                     except AX.ActionError as exc:
                         raise HTTPException(exc.status, str(exc)) from exc
-                    attached.keep(conn, ws, aid, oid, property, name, body, key, user["email"])
+                    if not attached.put_on(conn, aid, oid, property):
+                        raise HTTPException(409, "The upload took too long. Try again")
                     run_id = AX.record_edit(conn, ws, oid, effect, user, note)
                     audit(conn, ws, user, "object.file_attached", oid, {"property": property, "attachment": aid, "size": len(body)})
             except BaseException:  # nothing says this file, so it is not kept
-                try:
-                    store.delete(key)
-                except (StorageError, OSError):
-                    pass
+                attached.give_up(engine, aid)
+                _clear_away(ws)
                 raise
             return {"id": aid, "value": effect["value"], "run_id": run_id}
         return await run_in_threadpool(save)
@@ -1811,7 +1819,10 @@ def build_router(rt: Runtime) -> APIRouter:
                 keep = {s["assertion_id"] for s in chosen["sources"]}
                 oid, prop = r["payload"]["object_id"], r["payload"]["property"]
                 obj = conn.execute(sa.select(T.objects).where(T.objects.c.id == oid, T.objects.c.workspace_id == ws)).one()
-                beside = P.TG.before_a_choice(conn, ws, obj, prop, chosen["value"])
+                try:
+                    beside = P.TG.before_a_choice(conn, ws, obj, prop, chosen["value"], View.load(conn, ws, role, user["id"]))
+                except AX.ActionError as exc:
+                    raise HTTPException(exc.status, str(exc)) from exc
                 knowledge.stop(conn, ws, T.assertions.c.object_id == oid, T.assertions.c.property == prop,
                                T.assertions.c.id.notin_(keep))
                 conn.execute(T.assertions.insert().values(

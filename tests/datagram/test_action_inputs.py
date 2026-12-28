@@ -310,6 +310,22 @@ def test_a_file_goes_after_a_day_without_another_upload(w, monkeypatch):
     assert used() == 0 and _kept(w) == []
 
 
+def test_a_file_is_not_taken_and_cleared_away_at_once(w, monkeypatch):
+    """SQLite has no locks on rows, so each side asks again as it writes."""
+    v, f, store, engine = _upload(w), T.attached_files, w.dg.rt.store, w.dg.rt.engine
+    with engine.begin() as conn:
+        conn.execute(f.update().values(created_at=T.now() - timedelta(days=2)))
+    said = []
+
+    def late(key, was=store.delete):  # an action asks for it while the storage deletes it
+        with engine.begin() as conn:
+            said.append(attached.hold(conn, w.ws, v, "run_x", "contract", "admin@example.com"))
+        was(key)
+    monkeypatch.setattr(store, "delete", late)
+    attached.clear_away(engine, store)
+    assert len(said) == 1 and "not there any more" in said[0] and _kept(w) == []
+
+
 def test_an_old_file_makes_room_for_a_new_one(w, monkeypatch):
     old, f = _upload(w, "old.pdf", b"x" * 5000), T.attached_files
     with w.dg.rt.engine.begin() as conn:
