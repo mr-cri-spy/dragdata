@@ -27,7 +27,7 @@ from . import formulas as F
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
-from . import lists
+from . import lists, places
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _rounded, _Strict, compare
 from .past import Past, State, TooMuchHistory, end_of
 from .pipeline import _record_ontology_change
@@ -54,7 +54,7 @@ class Condition(_Strict):
     query: str | None = Field(default=None, min_length=1, max_length=40)  # the id of a saved query that lists objects by their ``_id``
     function: str | None = Field(default=None, min_length=1, max_length=80)  # a function in code that gives a list of records
     inputs: dict[str, Scalar] = Field(default_factory=dict, max_length=10)  # values for either, for a query instead of its own first ones
-    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty"]
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty", "near", "inside"]
     value: Scalar | list[Scalar] | None = None
     days_from_today: int | None = Field(default=None, ge=-36500, le=36500)
 
@@ -76,6 +76,9 @@ class Condition(_Strict):
             raise ValueError(f"{self.op} needs either value or days_from_today")
         if (self.op in ("in", "not_in")) != isinstance(self.value, list):
             raise ValueError("in and not_in take a list, other comparisons take one value")
+        if self.op in ("near", "inside") and (self.link_type_id or self.days_from_today is not None):
+            raise ValueError("only a property can be a place")
+        places.check(self.op, self.value)
         return self
 
     @model_serializer(mode="wrap")

@@ -25,6 +25,7 @@ from .discovery import ColumnMapping, TablePlan, _title_column, plan_table, prop
 from .extract import Table
 from .interfaces import _one_at_a_time
 from .lists import element, read
+from .places import point
 from .pipeline import _record_ontology_change, ensure_link_type, ensure_object_type, jsonable, recompute_objects, type_id_for
 from .profiling import pascal, singular, table_concept, tokens
 from .renames import FIXED, current_names
@@ -37,7 +38,7 @@ MAX_PROPERTIES = 200  # that a person can add to one type
 _NAME = r"^[A-Za-z][A-Za-z0-9_]{0,79}$"
 
 
-Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "list of text", "list of decimal", "list of date"]
+Kind = Literal["text", "integer", "decimal", "date", "datetime", "boolean", "email", "place", "list of text", "list of decimal", "list of date"]
 
 
 class NewProperty(_Strict):
@@ -411,9 +412,10 @@ def plan_own(t: Table, profiles: dict[str, dict], concepts: set[str], key: str) 
 def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:
     """The columns with values that are not of the kind that was said. ``normal`` reads one value as a kind."""
     fits: dict[str, Any] = {"integer": lambda v: isinstance(v, int), "decimal": lambda v: isinstance(v, (int, float)), "boolean": lambda v: isinstance(v, bool),
-                            "date": lambda v: isinstance(v, str) and v[:4].isdigit() and v[4:5] == "-", "email": lambda v: "@" in str(v)}
+                            "date": lambda v: isinstance(v, str) and v[:4].isdigit() and v[4:5] == "-", "email": lambda v: "@" in str(v),
+                            "place": lambda v: point(v) is not None}
     fits["datetime"] = fits["date"]
-    words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses"}
+    words = {"integer": "whole numbers", "decimal": "numbers", "boolean": "yes or no", "date": "dates", "datetime": "dates", "email": "email addresses", "place": "places"}
     out = []
     for column, said in plan.kinds.items():
         kind = element(said) or said

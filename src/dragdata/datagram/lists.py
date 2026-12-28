@@ -11,6 +11,8 @@ import json
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from . import places
+
 _OF = "list of "
 _BETWEEN = ("\n", ";", "|", ",")  # the first of these that a text has is what stands between its values
 
@@ -63,4 +65,4 @@ def _split(s: str) -> list:
 
 def as_kept(v: Any, kind: str | None) -> Any:
     """A value for a property of this kind, as it is stored."""
-    return read(v, kind) if kind and element(kind) else v
+    return read(v, kind) if kind and element(kind) else places.read(v) if kind == places.KIND else v

@@ -26,7 +26,7 @@ objects shows while you type, with how many of them have no value.
 | Texts | in `"double"` or `'single'` quotes |
 | Names | as on the type. A name with a space, or one of the words above, goes in brackets: `[net pay]` |
 
-Functions: `if`, `first`, `is_empty`, `round`, `abs`, `min`, `max`, `today`, `days_between`, `year`, `month`, `concat`,
+Functions: `if`, `first`, `is_empty`, `round`, `abs`, `min`, `max`, `today`, `days_between`, `distance`, `year`, `month`, `concat`,
 `lower`, `upper` and `contains`. The form explains each one. An owner can add others by writing
 [functions in code](DATAGRAM_CODE_FUNCTIONS.md).
 

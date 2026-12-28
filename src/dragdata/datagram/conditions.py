@@ -13,12 +13,15 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import places
+
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,59}$")]
 PropName = Annotated[str, Field(min_length=1, max_length=120)]
 Scalar = str | bool | int | float
 WIDE = Context(prec=100)  # digits enough for every number that ``number`` takes; the usual 28 are not
 SAID = {"eq": "is", "ne": "is not", "gt": "is more than", "gte": "is at least", "lt": "is less than", "lte": "is at most",
-        "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty"}
+        "in": "is one of", "not_in": "is none of", "is_set": "has a value", "is_empty": "is empty",
+        "near": "is within", "inside": "is inside"}
 
 
 # --------------------------------------------------------------------------- values
@@ -56,6 +59,8 @@ def compare(left: Any, op: str, right: Any) -> bool:
         return any(compare(left, "eq", x) for x in right) == (op == "eq") if op in ("eq", "ne") else any(compare(left, op, x) for x in right)
     if isinstance(left, list):  # true for a list when it is for one of its values, and "is not" when none of them is it
         return all(compare(x, op, right) for x in left) if op == "ne" else any(compare(x, op, right) for x in left)
+    if op in ("near", "inside"):
+        return places.holds(left, op, right)
     if left in (None, ""):
         return op == "ne"
     a, b = number(left), number(right)
@@ -72,7 +77,7 @@ class Strict(BaseModel):
 
 
 class Comparison(Strict):
-    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty"]
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_set", "is_empty", "near", "inside"]
     value: Scalar | list[Scalar] | None = None
 
     def _beside(self) -> bool:
@@ -82,13 +87,14 @@ class Comparison(Strict):
     @model_validator(mode="after")
     def _right_side(self) -> Comparison:
         if self._beside():
-            if self.value is not None or self.op in ("in", "not_in", "is_set", "is_empty"):
+            if self.value is not None or self.op in ("in", "not_in", "is_set", "is_empty", "near", "inside"):
                 raise ValueError("a condition compares with one thing: a value, an input or a property")
             return self
         if self.op in ("in", "not_in") and not isinstance(self.value, list):
             raise ValueError(f"{self.op} needs a list of values")
         if self.op in ("eq", "ne", "gt", "gte", "lt", "lte") and (self.value is None or isinstance(self.value, list)):
             raise ValueError(f"{self.op} needs one value")
+        places.check(self.op, self.value)
         return self
 
 

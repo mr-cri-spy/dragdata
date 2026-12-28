@@ -1,3 +1,6 @@
+/** How the two comparisons for places want their value. */
+export const PLACEHOLDER: Record<string, string> = { near: "5 km of 19.076, 72.8777", inside: "18.9, 72.7 to 19.3, 73.1" };
+
 export function bytes(n: number | null | undefined): string {
   if (n == null) return "–";
   if (n < 1024) return `${n} B`;

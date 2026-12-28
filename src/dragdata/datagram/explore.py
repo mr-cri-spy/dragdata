@@ -23,7 +23,7 @@ from . import formats
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
-from . import lists
+from . import lists, places
 from . import measures as M
 from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _Strict
 from .measures import _known, _order
@@ -249,6 +249,8 @@ def _has(v: Any) -> bool:
 
 def _kind(values: list[Any], typed: str | None = None) -> str:
     """``typed`` is the type of the property. An amount can be stored as text, "81066.00", so that no digit is lost."""
+    if typed == places.KIND and any(map(places.point, values)) or places.all_places(values):
+        return "place"
     if any(isinstance(v, str) and not _exact(v) for v in values):
         typed = None
     plain = (int, float, Decimal, str) if typed in NUMERIC else (int, float, Decimal)
@@ -306,7 +308,7 @@ def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]
         return None
     kind = "text" if lists.element(typed) else _kind(values, typed)
     with localcontext(WIDE):
-        bars, more = {"number": _numbers, "date": _dates, "text": _texts}[kind](values)
+        bars, more = {"number": _numbers, "date": _dates, "place": lambda v: (places.marks(v), sum(not places.point(x) for x in v)), "text": _texts}[kind](values)
         if there is not None:
             bars = [{**b, "count": n, "other": m} for b, n, m in zip(bars, _count(kind, bars, ours), _count(kind, bars, theirs), strict=True)]
         out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": without}
@@ -335,6 +337,8 @@ def _count(kind: str, bars: list[dict], values: list[Any]) -> list[int]:
         size = len(bars[0]["label"])
         of = Counter(v[:size] for v in values)
         return [of[b["label"]] for b in bars]
+    if kind == "place":
+        return [sum(M.compare(v, o["op"], o["value"]) for v in values for o in b["only"]) for b in bars]
     same = Counter(_key(v) for v in values)
     return [same[_key(b["label"])] for b in bars]
 

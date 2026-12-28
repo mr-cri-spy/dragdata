@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
+import { PLACEHOLDER } from "../format";
 
-export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"]];
+export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"], ["near", "is within"], ["inside", "is inside"]];
 
 /** A condition as the server keeps it. */
 export interface Condition { property?: string | null; parameter?: string | null; lookup?: string | null; person?: "email" | "role" | null; op: string; value?: unknown; with_parameter?: string | null; with_property?: string | null }
@@ -53,7 +54,7 @@ export function ConditionFields({ c, set, own, subjects, inputs, looks, who, fir
         {own.filter((p) => first === "Its property…" || `prop:${p}` !== c.subject).map((p) => <option key={p} value={`prop:${p}`}>The record's {p}</option>)}
       </select>}
       {c.subject && !blank(c.op) && !c.beside && (choices ? <select className="input" style={{ width: 120 }} aria-label={`${about}: value`} value={c.value} onChange={(e) => set({ value: e.target.value })}><option value="">Choose…</option>{choices.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-        : <input className="input" style={{ width: 110 }} aria-label={`${about}: value`} value={c.value} onChange={(e) => set({ value: e.target.value })} />)}
+        : <input className="input" style={{ width: PLACEHOLDER[c.op] ? 210 : 110 }} placeholder={PLACEHOLDER[c.op]} aria-label={`${about}: value`} value={c.value} onChange={(e) => set({ value: e.target.value })} />)}
     </>
   );
 }

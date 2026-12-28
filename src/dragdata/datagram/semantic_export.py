@@ -29,6 +29,7 @@ from sqlalchemy.engine import Connection
 
 from .. import __version__
 from . import db as T
+from . import places
 from .detailed_links import listed as detailed
 from .shared_properties import listed as shared_properties
 from .interfaces import list_interfaces
@@ -46,7 +47,8 @@ MAX_INSTANCES = 5000
 
 # Profiled column kinds -> XSD datatypes. Anything not listed is a string.
 XSD_FOR_KIND = {"integer": XSD.integer, "decimal": XSD.decimal, "boolean": XSD.boolean,
-                "date": XSD.date, "datetime": XSD.dateTime, "url": XSD.anyURI}
+                "date": XSD.date, "datetime": XSD.dateTime, "url": XSD.anyURI,
+                "place": URIRef("http://www.opengis.net/ont/geosparql#wktLiteral")}
 # DataGram type status -> OKF lifecycle status. Rejected types are not exported at all.
 OKF_STATUS = {"approved": "stable", "auto_approved": "draft", "proposed": "draft"}
 
@@ -112,6 +114,9 @@ def _literal(value, kind: str | None) -> Literal:
     if dtype is None:
         return Literal(value if isinstance(value, str) else json.dumps(value, default=str))
     try:
+        if kind == places.KIND:  # GeoSPARQL puts the longitude first
+            at = places.point(value)
+            return Literal(f"POINT({at[1]} {at[0]})", datatype=dtype) if at else Literal(value)
         if dtype == XSD.integer:
             return Literal(int(value), datatype=XSD.integer)
         if dtype == XSD.decimal:

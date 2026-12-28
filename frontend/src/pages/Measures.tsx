@@ -4,7 +4,7 @@ import { Plus, Sparkles, Trash2 } from "lucide-react";
 import { del, put, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
-import { show } from "../format";
+import { PLACEHOLDER, show } from "../format";
 import { useOnEvents, useSession } from "../state";
 import { Value, useFormats, type Format } from "../values";
 import { AutomationsPanel } from "../components/automations";
@@ -82,7 +82,7 @@ function Behind({ ws, m: about, day: first, days, onClose }: { ws: string; m: Me
   );
 }
 
-export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"]];
+export const OPS: [string, string][] = [["eq", "is"], ["ne", "is not"], ["gt", "is more than"], ["gte", "is at least"], ["lt", "is less than"], ["lte", "is at most"], ["is_set", "has a value"], ["is_empty", "is empty"], ["near", "is within"], ["inside", "is inside"]];
 const AGG: [string, string][] = [["count", "Count them"], ["sum", "Add up"], ["avg", "Average of"], ["min", "Smallest"], ["max", "Largest"], ["count_distinct", "Different values of"]];
 /** `inputs`: what is filled in for a saved query or a function. One that is left empty keeps the value that the query starts with. */
 interface Row { subject: string; op: string; value: string; today: boolean; inputs?: Inputs }
@@ -167,9 +167,9 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
               {queries.length > 0 && <optgroup label="Listed by a saved query">{queries.map((q) => <option key={q.id} value={QUERY + q.id}>{q.name}</option>)}</optgroup>}
               {listers.length > 0 && <optgroup label="Listed by a function">{listers.map((x) => <option key={x.name} value={CODE + x.name}>{x.name}</option>)}</optgroup>}
             </select>
-            <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => change(i, { op: e.target.value })}>{byList(r.subject) ? <><option value="in">lists it</option><option value="not_in">does not list it</option></> : OPS.map(([v, l]) => <option key={v} value={v}>{r.subject.startsWith("link:") && v === "is_empty" ? "is none" : r.subject.startsWith("link:") && v === "is_set" ? "is one or more" : l}</option>)}</select>
+            <select className="input" style={{ width: 130 }} aria-label="Comparison" value={r.op} onChange={(e) => change(i, { op: e.target.value })}>{byList(r.subject) ? <><option value="in">lists it</option><option value="not_in">does not list it</option></> : OPS.filter(([v]) => !r.subject.startsWith("link:") || !PLACEHOLDER[v]).map(([v, l]) => <option key={v} value={v}>{r.subject.startsWith("link:") && v === "is_empty" ? "is none" : r.subject.startsWith("link:") && v === "is_set" ? "is one or more" : l}</option>)}</select>
             {!r.op.startsWith("is_") && !byList(r.subject) && <>
-              <input className="input" style={{ width: 90 }} aria-label={r.today ? "Days from today" : "Value"} inputMode={r.today ? "numeric" : undefined} value={r.value} onChange={(e) => change(i, { value: e.target.value })} />
+              <input className="input" style={{ width: PLACEHOLDER[r.op] ? 210 : 90 }} placeholder={PLACEHOLDER[r.op]} aria-label={r.today ? "Days from today" : "Value"} inputMode={r.today ? "numeric" : undefined} value={r.value} onChange={(e) => change(i, { value: e.target.value })} />
               {!r.subject.startsWith("link:") && <label className="check xs"><input type="checkbox" checked={r.today} onChange={(e) => change(i, { today: e.target.checked, value: e.target.checked ? "0" : "" })} /> days from today</label>}
             </>}
             <button type="button" className="btn sm ghost icon" aria-label="Remove this condition" onClick={() => setRows(rows.filter((_, j) => j !== i))}><Trash2 size={13} /></button>

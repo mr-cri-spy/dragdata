@@ -57,6 +57,23 @@ guesses that a column holds lists, so this has to be written down.
 A list cannot identify a record, stand for a property of an interface or a shared property, or decide which records a member sees.
 Numbers in a list are not added up.
 
+## Properties that hold a place
+
+The kind "Place on a map" holds where something is, as the text `19.076, 72.8777` with the latitude first. A file, a person
+or an action can also write `19.076 N, 72.8777 E`, `POINT(72.8777 19.076)`, GeoJSON or `{"lat": …, "lng": …}`. All are kept as
+the same text. What is no place stays as it was written, and the file's page says how many there are.
+
+- **Conditions.** "is within" takes a distance, `5 km of 19.076, 72.8777` or `500 m of …`. "is inside" takes the south-west and
+  the north-east corner, `18.9, 72.7 to 19.3, 73.1`. Both work in Explore, metrics, rules and the checks of an action.
+- **A map in [Explore](DATAGRAM_EXPLORE.md).** Drag it, come closer, click a mark to keep only those records, or keep only what the
+  map shows. Above 250 different places, those close to each other share a mark.
+- **Two columns.** With a latitude and a longitude in columns of their own, the [formula](DATAGRAM_FORMULAS.md) `concat(lat, ", ", lon)`
+  gives a place that works the same way. `distance(site, "19.076, 72.8777")` gives kilometres.
+- **OWL export.** A GeoSPARQL point.
+
+The map is an outline of the coasts that comes with DataGram ([Natural Earth](https://www.naturalearthdata.com/), public
+domain), so no map service learns what you look at. It has no streets, names or borders.
+
 ## Deleting
 
 A property, a type or a link can be deleted as long as it never held anything: no record has or had a value or a link, no
@@ -85,5 +102,7 @@ All paths start with `/api/dg/workspaces/{ws}/ontology` and need an editor.
 - A key has one property.
 - A person can add 200 properties to one type.
 - A value in a list that itself has `;` in it, as a JSON cell can, becomes two when somebody saves that list again by hand.
-- There is no kind for a place on a map, an attached file or a group of fields.
-- The code is in `modelling.py` and `lists.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py` and `test_lists.py`.
+- There is no kind for an attached file or a group of fields, and none for a line or an area on a map.
+- An address is not turned into a place. Distances are along a round earth, up to half a percent off.
+- A saved query in SQL cannot compare distances.
+- The code is in `modelling.py`, `lists.py` and `places.py` of `src/dragdata/datagram`, and the tests in `test_modelling.py`, `test_lists.py` and `test_places.py`.

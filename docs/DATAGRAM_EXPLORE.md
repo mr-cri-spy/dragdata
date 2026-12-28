@@ -46,6 +46,7 @@ both sets are shown side by side: large invoices with open ones, or the customer
 | Text, yes or no | The twelve most common values, and how many more there are | How many objects have no value |
 | Numbers | Up to twelve ranges of the same round width. A range includes its first number and not its last | Total, average, smallest, largest |
 | Dates | Days, months or years, with the empty ones in between. Over 40 years or more, the twelve years with the most dates | |
+| [Places](DATAGRAM_MODELLING.md#properties-that-hold-a-place) | A map. Up to 250 marks, larger for more objects | How many are not written as a place |
 
 A bar always filters to exactly the objects it counts: two spellings that a filter takes as equal are one bar. Keys and
 names get no chart by themselves, since each object has its own, and neither does text that a program wrote for another
