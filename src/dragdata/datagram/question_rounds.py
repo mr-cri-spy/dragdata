@@ -32,6 +32,7 @@ LEASE = timedelta(minutes=10)
 ONE_SECONDS = 15.0
 ROUND_SECONDS = 300.0  # well within the lease. What is left comes first in the next round
 NAMED = 3
+LEFT = "left"  # in ``found``: the questions that a round after new data had no time for
 
 
 class Schedule(_Strict):
@@ -47,13 +48,21 @@ def schedule(conn: Connection, ws: str, every: str | None, user: dict) -> None:
     """The first round starts at once, so that an owner sees that it works."""
     values = {"every": every, "next_at": T.now() if every else None, "lease_until": None, "updated_by": user["email"], "updated_at": T.now()}
     conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == ws).with_for_update())  # two owners at the same time
-    if not conn.execute(R.update().where(R.c.workspace_id == ws).values(**values)).rowcount:
+    if not conn.execute(R.update().where(R.c.workspace_id == ws).values(
+            found=_whole(conn.execute(sa.select(R.c.found).where(R.c.workspace_id == ws)).scalar() or {}), **values)).rowcount:
         conn.execute(R.insert().values(id=T.new_id("qr"), workspace_id=ws, last_at=None, found={}, **values))
 
 
 def wake(conn: Connection, ws: str) -> None:
     """New data was loaded."""
-    conn.execute(R.update().where(R.c.workspace_id == ws, R.c.every == ARRIVAL, R.c.next_at.is_(None)).values(next_at=T.now() + SETTLE))
+    mine = R.c.workspace_id == ws, R.c.every == ARRIVAL
+    if row := conn.execute(sa.select(R.c.next_at, R.c.found).where(*mine).with_for_update()).first():
+        if row.next_at is None or LEFT in row.found:  # the rest of a round becomes a whole one, as every answer can be another now
+            conn.execute(R.update().where(*mine).values(next_at=T.now() + SETTLE, found=_whole(row.found)))
+
+
+def _whole(found: dict) -> dict:
+    return {k: v for k, v in found.items() if k != LEFT}
 
 
 def overview(conn: Connection, ws: str) -> dict:
@@ -72,6 +81,8 @@ def _ask(engine: Engine, ws: str, settings: Settings, row: Any) -> bool | None:
     """Whether the answer is right. None when that could not be found out, which is not the same as wrong."""
     try:
         with engine.connect() as conn:
+            if conn.dialect.name == "postgresql":  # what is not a loop here can still be one slow statement there
+                conn.execute(sa.text("SELECT set_config('statement_timeout', :to, true)"), {"to": str(int(ONE_SECONDS * 1000))})
             return CQ.tried(conn, ws, settings, CQ._check(row), monotonic() + ONE_SECONDS)["passed"]
     except OutOfTime:
         return None
@@ -96,25 +107,34 @@ def ask_one_round(engine: Engine, settings: Settings) -> str | None:
                 lease_until=lease, next_at=now + step if step else None)).rowcount:
             return None
         rows = CQ._all(conn, ws)
-    before = mine.found
+    before = _whole(mine.found)
+    if (rest := mine.found.get(LEFT)) and mine.every == ARRIVAL:
+        asked = [r for r in rows if r.id in rest]
+    else:
+        asked = list(rows)
     # The ones that were asked longest ago come first, so that a round that ends early leaves none out for ever.
-    rows.sort(key=lambda r: before.get(r.id, {}).get("at", ""))
-    found, new = {r.id: before[r.id] for r in rows if r.id in before}, 0
+    asked.sort(key=lambda r: before.get(r.id, {}).get("at", ""))
+    found, new = {r.id: before[r.id] for r in rows if r.id in before}, set[str]()
+    left = [r.id for r in asked]
     until = monotonic() + ROUND_SECONDS
-    for r in rows:
+    for r in asked:
         if monotonic() > until:
             break
         of, last = _of(r), before.get(r.id, {})
         told = last.get("of") == of and last["told"]
         passed = _ask(engine, ws, settings, r)
-        new += passed is False and not told
+        left.remove(r.id)
+        if passed is False and not told:
+            new.add(r.id)
         found[r.id] = {"of": of, "passed": passed, "at": T.now().isoformat(), "told": told if passed is None else not passed}
     with engine.begin() as conn:
         # Nothing is said when the schedule was changed meanwhile, or the workspace was deleted.
         if not conn.execute(R.update().where(R.c.id == mine.id, R.c.lease_until == lease).values(
                 lease_until=None, last_at=T.now(), found=found)).rowcount:
             return ws
-        wrong = [r.question for r in CQ._all(conn, ws) if (f := found.get(r.id)) and f["of"] == _of(r) and f["passed"] is False]
-        if new and wrong:
-            NT.questions_wrong(conn, ws, wrong[:NAMED], len(wrong))
+        if left and mine.every == ARRIVAL:  # it has no next time of its own, unless data came meanwhile, which asks them all
+            conn.execute(R.update().where(R.c.id == mine.id, R.c.next_at.is_(None)).values(next_at=T.now(), found={**found, LEFT: left}))
+        wrong = {r.id: r.question for r in CQ._all(conn, ws) if (f := found.get(r.id)) and f["of"] == _of(r) and f["passed"] is False}
+        if new & wrong.keys():
+            NT.questions_wrong(conn, ws, list(wrong.values())[:NAMED], len(wrong))
     return ws

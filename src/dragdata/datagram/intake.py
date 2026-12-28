@@ -152,8 +152,18 @@ def read(raw: bytes, key: list[str]) -> Sent:
 
 
 # --------------------------------------------------------------------------- the table
+def _cost(text: str) -> int:
+    """The most bytes that it takes in the file: in quotes, with those inside it doubled, and a comma."""
+    return len(text.encode()) + text.count('"') + 3
+
+
 def _weight(row: dict[str, str]) -> int:
-    return sum(len(n.encode()) + len(v.encode()) + 2 for n, v in row.items())
+    return sum(_cost(v) for v in row.values())
+
+
+def _as_file(size: int, rows: int, columns: list[str]) -> int:
+    """The most bytes that the table takes as a file, where a row also has a comma for each column that it left out."""
+    return size + (rows + 1) * (len(columns) + 1) + sum(_cost(n) for n in columns)
 
 
 def take(conn: Connection, settings: Settings, source, sent: Sent) -> dict:
@@ -186,7 +196,7 @@ def take(conn: Connection, settings: Settings, source, sent: Sent) -> dict:
         raise Refused(f"The table would have more than {MAX_COLUMNS} columns")
     if rows > settings.max_rows_per_file:
         raise Refused(f"The table would have {rows:,} rows. It can hold {settings.max_rows_per_file:,}")
-    if size > settings.max_file_bytes:
+    if _as_file(size, rows, columns) > settings.max_file_bytes:
         raise Refused(f"The table would be larger than {settings.max_file_bytes // (1024 * 1024)} MB")
     if size > was.bytes:
         attached.in_turn(conn, ws)
@@ -250,18 +260,20 @@ def tables(conn: Connection, ws: str) -> dict[str, dict]:
             conn.execute(sa.select(P).where(P.c.workspace_id == ws))}
 
 
-def let_go(conn: Connection, source_id: str) -> list[str]:
-    """Stop keeping the files of old versions. Returns their places in the storage, to be emptied after the commit."""
+def not_kept(conn: Connection, source_id: str) -> list[tuple[str, str]]:
+    """The files of old versions that can go, each with its place in the storage. They count until ``let_go``."""
     f, r = T.files, T.source_runs
     old = conn.execute(sa.select(f.c.id, f.c.storage_key).join(r, r.c.file_id == f.c.id).where(
         r.c.source_id == source_id, r.c.status == "loaded", f.c.storage_key != "", f.c.deleted_at.is_(None))
         .order_by(r.c.started_at.desc()).offset(KEEP_FILES)).all()
     # The newest that finished stays too, should every later one have failed to load.
     current = set(conn.execute(sa.select(f.c.id).where(f.c.id.in_([x.id for x in old]), f.c.status != "SUPERSEDED")).scalars())
-    gone = [x for x in old if x.id not in current]
-    if gone:
-        conn.execute(f.update().where(f.c.id.in_([x.id for x in gone])).values(storage_key="", size_bytes=0))
-    return [x.storage_key for x in gone]
+    return [(x.id, x.storage_key) for x in old if x.id not in current]
+
+
+def let_go(conn: Connection, file_id: str) -> None:
+    """The storage no longer has it. Said only then, so that one that could not be deleted is tried again after the next pull."""
+    conn.execute(T.files.update().where(T.files.c.id == file_id).values(storage_key="", size_bytes=0))
 
 
 # --------------------------------------------------------------------------- the door

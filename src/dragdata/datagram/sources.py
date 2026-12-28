@@ -260,10 +260,17 @@ def read_postgres(c: Postgres, password: str, max_rows: int, max_bytes: int, sam
 def as_csv(names: list[str], rows: list[list[str]]) -> bytes:
     """Sorted, because a database returns rows in any order and the same rows must give the same file."""
     out = io.StringIO()
-    w = csv.writer(out, lineterminator="\n")
-    w.writerow(names)
-    w.writerows(sorted(rows))
-    return out.getvalue().encode()
+    csv.writer(out, lineterminator="\n").writerows(sorted(rows))
+    return (first_line(names, out.getvalue()) + out.getvalue()).encode()
+
+
+def first_line(names: list[str], rest: str) -> str:
+    """The first line of a file that DataGram writes. All in quotes, which says that a comma is between the values, where something
+    in the file could be taken for that instead. Not always, so that the same rows still give the file they gave before."""
+    out = io.StringIO()
+    unsure = any(ch in text for text in (rest, *names) for ch in ";\t|")
+    csv.writer(out, lineterminator="\n", quoting=csv.QUOTE_ALL if unsure else csv.QUOTE_MINIMAL).writerow(names)
+    return out.getvalue()
 
 
 def fetch(url: str, token: str, max_bytes: int, opener: Callable[[str], http.client.HTTPConnection] | None = None) -> tuple[bytes, str]:
@@ -524,12 +531,14 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                                .order_by(r.c.started_at.desc()).offset(KEEP_RUNS)).scalars().all()
             if gone:
                 conn.execute(r.delete().where(r.c.id.in_(gone)))
-            unwanted = I.let_go(conn, row["id"]) if row["config"]["kind"] == "push" else []
+            unwanted = I.not_kept(conn, row["id"]) if row["config"]["kind"] == "push" else []
         else:
             unwanted = []
-    for key in unwanted:
+    for fid, key in unwanted:
         try:
             store.delete(key)
+            with engine.begin() as conn:
+                I.let_go(conn, fid)
         except Exception:
             log.warning("could not remove an old version of source %s", row["id"])
     if out["status"] == "failed":

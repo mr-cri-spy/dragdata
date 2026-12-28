@@ -211,7 +211,8 @@ def _word_rows(table) -> tuple[list[tuple[int, list[str]]], int]:
     return rows, merged
 
 
-def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
+def extract_docx(data: bytes, filename: str, max_rows: int, every_row: bool = False) -> Extraction:
+    """``every_row`` keeps a table of one row and rows that add up others, for who looks for words and adds nothing up."""
     check_zip_safety(data)
     import docx
 
@@ -231,6 +232,9 @@ def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
     stem = filename.rsplit(".", 1)[0]
     for t_index, table in enumerate(document.tables, start=1):
         numbered, merged = _word_rows(table)
+        if every_row:
+            out.blocks += [Block({"table": t_index, "row": n}, said) for n, r in numbered if (said := " | ".join(x for x in r if x))]
+            continue
         if len(numbered) < 2:
             continue
         cells = [r for _, r in numbered]
@@ -252,7 +256,7 @@ def extract_docx(data: bytes, filename: str, max_rows: int) -> Extraction:
 _MD_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
-def _markdown_tables(lines: list[str], stem: str) -> tuple[list[Table], set[int]]:
+def _markdown_tables(lines: list[str], stem: str, every_row: bool = False) -> tuple[list[Table], set[int]]:
     tables, used = [], set()
     i = 0
     while i < len(lines) - 1:
@@ -266,15 +270,15 @@ def _markdown_tables(lines: list[str], stem: str) -> tuple[list[Table], set[int]
                 locs.append({"line": j + 1})
                 j += 1
             used.update(range(i, j))
-            tables.append(leave_out_totals(Table(name=f"{stem} / table {len(tables) + 1}", part=f"table {len(tables) + 1}",
-                                                 columns=header, rows=rows, locations=locs)))
+            table = Table(name=f"{stem} / table {len(tables) + 1}", part=f"table {len(tables) + 1}", columns=header, rows=rows, locations=locs)
+            tables.append(table if every_row else leave_out_totals(table))
             i = j
         else:
             i += 1
     return tables, used
 
 
-def extract_text(data: bytes, filename: str, max_rows: int) -> Extraction:
+def extract_text(data: bytes, filename: str, max_rows: int, every_row: bool = False) -> Extraction:
     text, encoding = decode_text(data)
     if "\x00" in text:
         raise ExtractionError("CORRUPT_FILE", "The file contains binary data")
@@ -283,7 +287,7 @@ def extract_text(data: bytes, filename: str, max_rows: int) -> Extraction:
     out = Extraction(metadata={"encoding": encoding})
     lines = text.splitlines()
     stem = filename.rsplit(".", 1)[0]
-    tables, used = _markdown_tables(lines, stem)
+    tables, used = _markdown_tables(lines, stem, every_row)
     out.tables = tables
     para: list[str] = []
     start = 1

@@ -511,7 +511,7 @@ def _values(conn: Connection, ws: str, user: dict, role: str) -> dict[str, tuple
     for m in M.list_measures(conn, ws, View.load(conn, ws, role, user["id"]), every_group=True):
         r = m["result"]
         out[m["id"]] = (m["title"], M._shown(r["value"], m["percent"]) if r else f"cannot be calculated: {m['problem']}",
-                        [[(g["group"], g["value"]) for g in r.get(k) or []] for k in ("groups", "columns")] + [r.get("cells")] if r else None)
+                        [[(g["group"], g["value"]) for g in r.get(k) or []] for k in ("groups", "columns")] + [r.get("filled")] if r else None)
     return out
 
 

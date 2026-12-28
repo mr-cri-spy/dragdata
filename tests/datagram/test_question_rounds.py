@@ -149,6 +149,57 @@ def test_a_round_that_ends_early_goes_on_with_the_rest(w, clock, monkeypatch):  
     assert _round(w) and all(x["last"] for x in w.get("checked-questions")["items"])
 
 
+def _short(monkeypatch, asks):
+    """Rounds in which there is time for so many questions."""
+    n = iter(range(10_000))
+    monkeypatch.setattr(QR, "ROUND_SECONDS", asks * 2 - 0.5)  # the clock is read twice for each question
+    monkeypatch.setattr(QR, "monotonic", lambda: float(next(n)))
+
+
+def test_after_new_data_the_rest_is_asked_at_once(w, clock, monkeypatch):  # noqa: F811
+    for q in ("how many invoices", "invoices of C1", "invoices of C2"):
+        _new(w, question=q, finds=["I1"])
+    _short(monkeypatch, 1)
+    asked, tried = [], CQ.tried
+    monkeypatch.setattr(QR.CQ, "tried", lambda *a: asked.append(a[3].question) or tried(*a))
+    _every(w, "arrival")
+    assert _round(w) and w.get("checked-questions")["asking"]
+    assert _round(w) and _round(w) and _round(w) is None and len(set(asked)) == len(asked) == 3
+    assert not w.get("checked-questions")["asking"]
+
+
+def test_new_data_during_the_rest_asks_them_all(w, clock, monkeypatch):  # noqa: F811
+    for q in ("how many invoices", "invoices of C1"):
+        _new(w, question=q, finds=["I1"])
+    _short(monkeypatch, 1)
+    _every(w, "arrival")
+    assert _round(w)
+    with w.dg.rt.engine.begin() as conn:
+        QR.wake(conn, w.ws)
+    monkeypatch.setattr(QR, "ROUND_SECONDS", 1000.0)
+    asked, tried = [], CQ.tried
+    monkeypatch.setattr(QR.CQ, "tried", lambda *a: asked.append(a[3].question) or tried(*a))
+    clock(minutes=2)
+    assert _round(w) and len(asked) == 2 and _round(w) is None
+
+
+def test_one_that_was_changed_meanwhile_is_not_told_as_another(w, clock, monkeypatch):  # noqa: F811
+    _new(w, question="invoices of C1", finds=["never there"])
+    _every(w, "hour")
+    assert _round(w) and len(_notes(w)) == 1
+    other = _new(w, question="how many invoices", finds=["nor this"])
+    tried = CQ.tried
+
+    def meanwhile(conn, ws, settings, check, *a):
+        if check.question == "how many invoices":
+            with w.dg.rt.engine.begin() as c2:
+                c2.execute(CQ.C.update().where(CQ.C.c.question == check.question).values(question="how many invoices are there"))
+        return tried(conn, ws, settings, check, *a)
+    monkeypatch.setattr(QR.CQ, "tried", meanwhile)
+    clock(hours=1)
+    assert other and _round(w) and len(_notes(w)) == 1
+
+
 def test_a_round_that_never_ended_is_asked_again(w, clock, monkeypatch):  # noqa: F811
     _new(w, **HOW_MANY)
     _every(w, "week")

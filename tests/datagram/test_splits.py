@@ -127,9 +127,18 @@ def test_an_older_datagram_can_read_a_metric_without_them(b):
 def test_asking_tells_the_latest_periods_but_none_to_come(b):
     _put(b, group_every="year")
     this = date.today().year
-    b.dg.upload(b.ws, [("next.csv", f"invoice_id,customer_id,amount,status,billed\nI8,C1,1,open,{this + 3}-01-01\n".encode())])
+    far = "".join(f"J{i},C1,1,open,{this + 3 + i}-01-01\n" for i in range(M.MAX_GROUPS + 5))  # more than are shown
+    b.dg.upload(b.ws, [("next.csv", f"invoice_id,customer_id,amount,status,billed\nI8,C1,3,open,{this}-01-01\n{far}".encode())])
     said = b.call("POST", "ask", {"question": "billed amount"})["answer"]
-    assert " By year: " in said and str(this + 3) not in said and "2026: 187" in said
+    assert " By year: " in said and f" {this}: " in said and str(this + 3) not in said
+
+
+def test_every_cell_is_given_without_the_empty_ones(b):
+    _put(b, group_by="status", then_by="billed")
+    with b.dg.rt.engine.connect() as conn:
+        r = M.list_measures(conn, b.ws, M.EVERYTHING, "billed", every_group=True)[0]["result"]
+    assert "cells" not in r and len(r["filled"]) == 5 < len(r["groups"]) * len(r["columns"])
+    assert ["open", "2026-01-31", 100] in r["filled"] and ["paid", None, 5] in r["filled"]
 
 
 def test_an_idea_per_month(b):

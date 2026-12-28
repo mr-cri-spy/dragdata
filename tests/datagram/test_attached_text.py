@@ -62,6 +62,30 @@ def test_word_text_and_tables(w):  # noqa: F811
     assert _find(w, "guard") == [("Ravi", "contract", "note.txt")]
 
 
+def test_a_table_of_one_row_and_a_total_are_words_too(w):  # noqa: F811
+    d, out = docx.Document(), io.BytesIO()
+    d.add_table(1, 1).rows[0].cells[0].text = "Possession in June"
+    t = d.add_table(4, 2)
+    for cell, text in zip([c for r in t.rows for c in r.cells], ["Item", "Rate", "Teak", "100", "Pine", "50", "Total", "150"]):
+        cell.text = text
+    d.save(out)
+    w.attach(name="terms.docx", body=out.getvalue())
+    w.attach("D2", name="terms.md", body=b"| Item | Rate |\n|---|---|\n| Teak | 100 |\n| Pine | 60 |\n| Total | 160 |\n")
+    _read(w)
+    assert _find(w, "possession") == _find(w, "total 150") == [("Asha", "contract", "terms.docx")]
+    assert _find(w, "total 160") == [("Ravi", "contract", "terms.md")]
+
+
+def test_files_that_no_record_holds_do_not_crowd_out_the_one_it_holds(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(X, "MOST_FILES", 1)
+    first = w.attach(name="first.txt", body=b"penalty one")
+    for n in range(3):
+        w.attach(name=f"later{n}.txt", body=b"penalty %d" % n)
+    _set(w, first["value"])
+    _read(w)
+    assert _find(w) == [("Asha", "contract", "first.txt")]
+
+
 @pytest.mark.parametrize("name, body, state", [
     ("photo.jpg", b"\xff\xd8", "other"), ("broken.pdf", b"nothing", "failed"), ("empty.txt", b" ", "no words"), ("bad.docx", b"PK\x03\x04", "failed")])
 def test_what_has_no_words(w, name, body, state):  # noqa: F811

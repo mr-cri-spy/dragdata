@@ -87,6 +87,7 @@ def test_what_it_only_passes_on_is_no_second_source(w):
 
 @pytest.mark.parametrize("text, why", [
     ("def f(a: rows) -> rows:\n    return [new_row(x, y=x.nothing) for x in a]", "Line 2: No table has a column 'nothing'"),
+    ("def f(a: rows) -> rows:\n    return [new_row(x, {'': 1}) for x in a]", "'' cannot be the name of a column"),
     ("def f(a: rows, b: rows) -> rows:\n    return []", "f takes 2 tables, and the step has 1"),
     ("def f(a: number) -> number:\n    return a", "A step works on whole tables"),
     ("def f(a: rows, n: number) -> rows:\n    return []", "takes rows and gives rows"),
@@ -159,6 +160,27 @@ def test_what_it_reads_that_is_hidden_covers_all_it_makes(w):
     assert w.look(code("def f(a: rows, b: rows) -> rows:\n    return [new_row(x, invoice=x.invoice) for x in b]", REC))["hidden"] == []
     hide(w, "Invoice", "due")
     assert w.look(code("def f(a: rows) -> rows:\n    return [copy_row(x, n=1) for x in a]"))["hidden"] == ["due"]
+
+
+def test_a_column_that_only_some_rows_change_stays_covered(w):
+    hide(w, "Invoice", "amount")
+    some = code("""def f(a: rows) -> rows:
+    return [copy_row(a[0], amount=0)] + [copy_row(x) for x in a[1:]]
+""")
+    on = code("def g(a: rows) -> rows:\n    return [new_row(x, id=x.invoice_id, carried=x.amount) for x in a]")
+    assert w.look(some)["hidden"] == ["amount"] and "carried" in w.look(some, on)["hidden"]
+    every = code("def f(a: rows) -> rows:\n    return [copy_row(x, amount=0) for x in a]")
+    assert w.look(every)["hidden"] == [], "nothing of it is left"
+
+
+@pytest.mark.parametrize("made", ["copy_row(a[0], a[1], amount=a[1].amount)", "new_row(a[1], invoice_id='I1', amount=a[1].amount)",
+                                  "new_row(a[1], invoice_id='I1', amount=a[1].amount, before=a[1].invoice_id)",
+                                  "new_row(a[0], a[1], invoice_id=a[0].invoice_id, amount=a[1].amount)"])
+def test_a_value_of_another_record_is_a_new_one(w, made):
+    w.make(code(f"def move(a: rows) -> rows:\n    return [{made}]"), name="Invoice moves")
+    i1 = next(o for o in w.objects("Invoice") if o["key"] == "i1")
+    found = {(c["property"], c["file"]["filename"]) for c in w.call("GET", f"objects/{i1['id']}/lineage")["chains"]}
+    assert ("amount", "Invoice moves.csv") in found
 
 
 def test_the_row_limit_holds(w):

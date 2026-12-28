@@ -178,3 +178,11 @@ def test_a_group_beyond_the_ones_shown_still_counts_as_moved(w, monkeypatch):
     monkeypatch.setattr(M, "MAX_GROUPS", 1)
     seen = next(m for m in w.get(f"files/{fid}/impact")["measures"] if m["name"] == "by_city")
     assert seen["groups_changed"] == 2 and seen["moved"]
+
+
+def test_a_row_of_a_table_can_move_while_its_cells_stay():
+    from dragdata.datagram.impact import _moved
+    def of(row):
+        return {"name": "m", "title": "m", "before": 5, "problem": None, "groups": {("groups", "A"): row, ("columns", "X"): 0, ("cell", "A", "X"): 0}}
+    got = _moved(of(5), of(3))
+    assert got["moved"] and got["groups_changed"] == 1 and not _moved(of(5), of(5))["moved"]

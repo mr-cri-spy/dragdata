@@ -26,6 +26,7 @@ log = logging.getLogger("dragdata.datagram")
 FORMATS = {"pdf", "docx", "txt", "md"}
 MAX_CHARS = 1_000_000  # of one file, about 400 pages
 PASSAGE = 2000  # characters
+MOST_FILES = 1000  # that one search looks into
 TRIES = 3  # a file that stops the program is not read for ever
 AGAIN = timedelta(minutes=10)
 F, P, R, A = T.attached_files.c, T.attached_passages.c, T.attached_readings.c, T.assertions.c
@@ -93,9 +94,9 @@ def passages(fmt: str, data: bytes, filename: str) -> list[tuple[dict, str]]:
     if not data:
         return []
     read = {"pdf": documents.extract_pdf, "docx": documents.extract_docx}.get(fmt, documents.extract_text)
-    x = read(data, filename, 100_000, **({"tables": False} if fmt == "pdf" else {}))
+    x = read(data, filename, 100_000, **({"tables": False} if fmt == "pdf" else {"every_row": True}))
     parts = [(b.location, b.text) for b in x.blocks]
-    for t in x.tables:  # in Word and Markdown the words in a table are nowhere else
+    for t in x.tables:  # in Markdown the words in a table are nowhere else
         parts += [(t.locations[0] if t.locations else {}, " | ".join(t.columns))] if t.columns else []
         parts += [(loc, " | ".join(str(v) for v in r.values() if v is not None)) for loc, r in zip(t.locations, t.rows)]
     out, room = [], MAX_CHARS
@@ -136,11 +137,13 @@ def find(conn: Connection, ws: str, q: str, view: View, role: str, limit: int) -
         return []
     words = terms(q)
     says = sa.and_(P.workspace_id == ws, *(_like(P.text, w) for w in words))
-    files = conn.execute(sa.select(T.attached_files).where(
+    files = conn.execute(sa.select(F.id, F.object_id, F.property, F.filename).where(
         F.workspace_id == ws, F.deleted_at.is_(None), F.id.in_(sa.select(P.attached_id).where(says)))
-        .order_by(F.created_at.desc(), F.id).limit(1000)).mappings().all()
+        .order_by(F.created_at.desc(), F.id)).mappings().all()
     holder: dict[str, Any] = {}
     for i in range(0, len(files), 500):
+        if len(holder) >= MOST_FILES:  # counted after leaving out what they may not open, so that nothing hidden crowds the rest out
+            break
         part = {f["id"]: f for f in files[i:i + 500]}
         o = T.objects.c
         for a in conn.execute(sa.select(A.value, A.property, A.original_object_id, o.id, o.title, o.object_type_id, o.properties)

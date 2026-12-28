@@ -73,7 +73,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
 /** The only time that the token can be read, with an example that works as it is. */
 function HowToSend({ door, onClose }: { door: Door; onClose: () => void }) {
   const url = `${location.origin}${door.path}`;
-  const row = Object.fromEntries([...door.key.map((k, i) => [k, i === 0 ? "A1" : "1"]), ["amount", 100]]);
+  const row = { ...(door.key.includes("amount") ? {} : { amount: 100 }), ...Object.fromEntries(door.key.map((k, i) => [k, i === 0 ? "A1" : "1"])) };
   const example = `curl ${url} \\\n  -H "Authorization: Bearer ${door.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ rows: [row] }).replace(/'/g, "'\\''")}'`;
   return (
     <Modal title="How the other system sends rows" wide onClose={onClose} footer={<button className="btn primary" onClick={onClose}>Done</button>}>

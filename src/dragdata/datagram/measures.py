@@ -447,6 +447,8 @@ def _show_groups(out: dict, found: dict[str, list[dict]], adds_up: bool, every: 
         have = {g["group"]: g for g in found["groups"]}
         names = splits.between([n for n in have if n is not None], d.group_every, d.year_starts or 1)
         rows = [have.get(n) or {"group": n, "value": nothing, "objects": 0} for n in names]
+        today = splits.period(out["as_of"][:10], d.group_every, d.year_starts or 1) or ""
+        out["so_far"] = [g for g in rows if g["group"] <= today][-3:]  # not those still to come, as with a due date
         left = 0 if every else max(0, len(rows) - MAX_GROUPS)  # the latest ones are shown
         shown, out["groups_hidden"] = rows[left:] + ([have[None]] if None in have else []), left
     else:
@@ -459,6 +461,10 @@ def _show_groups(out: dict, found: dict[str, list[dict]], adds_up: bool, every: 
         out["columns"] = columns if every else columns[:MAX_COLUMNS]
         out["columns_hidden"] = len(columns) - len(out["columns"])
         cells = {g["group"]: g["value"] for g in found["cells"]}
+        if every:  # only those that hold something: with thousands of rows and columns nearly all are empty
+            out["filled"] = [[g, c, v] for (g, c), v in sorted(cells.items(), key=lambda x: str(x[0]))]
+            out.pop("cells", None)
+            return
         out["cells"] = [[cells.get((g["group"], c["group"]), nothing) for c in out["columns"]] for g in shown]
 
 
@@ -885,11 +891,10 @@ def match_question(conn: Connection, ws: str, question: str, view: View, day: da
 
 
 def _say_periods(m: dict) -> str:
-    """The latest periods of a metric that is split by a date. Those still to come, as with a due date, are not the latest."""
+    """The latest periods of a metric that is split by a date."""
     if not m.get("group_every"):
         return ""
-    now = splits.period(T.now().date(), m["group_every"], m.get("year_starts") or 1) or ""
-    past = [g for g in m["result"].get("groups", []) if g["group"] and g["group"] <= now][-3:]
+    past = m["result"].get("so_far", [])
     said = ", ".join(f"{g['group']}: {_shown(g['value'], m['percent'])}" for g in past)
     return f" By {m['group_every']}: {said}." if past else ""
 

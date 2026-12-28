@@ -37,7 +37,7 @@ curl https://your-datagram.example.com/api/dg/rows \
 |---|---|
 | `rows` | Adds these rows. One with the same key replaces the row before it, all of it: a column that is left out becomes empty |
 | `remove` | Takes rows out, by key: `["A1"]`, or `[{"order": "A", "line": 2}]` when the key has several columns |
-| `whole: true` | Says that `rows` is the entire table, so every other row leaves |
+| `whole: true` | Says that `rows` is the entire table, so every other row leaves. There must be at least one row, and no `remove`. An empty list is refused, as it is more often a fault than a wish |
 
 - **The answer** says how many rows were received, replaced and removed, how many there are now, and when they are loaded.
 - **All or nothing.** If one row is wrong, nothing of the request is kept, and the answer (`422`) says which row it was.

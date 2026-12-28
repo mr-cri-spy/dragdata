@@ -246,6 +246,23 @@ def test_the_limits_of_a_table(w, monkeypatch):
     w.send(rows=[{"id": 1, "a": "x" * 100}], expect=413)
 
 
+def test_the_limit_is_that_of_the_file_it_becomes(dg_with):
+    w = Pushing(dg_with(max_file_bytes=1500))
+    w.new(key=["id"])
+    assert "larger than" in w.send(rows=[{"id": "1", "note": '"' * 1000}], expect=422)["detail"], "each quote is written twice"
+    w.send(rows=[{"id": "1", "note": "x" * 1000}])
+    w.send(rows=[{"id": "1"} | {f"column {i}": "" for i in range(40)}])
+    assert "larger than" in w.send(rows=[{"id": str(i)} for i in range(2, 40)], expect=422)["detail"], "a comma for each empty cell"
+
+
+def test_a_name_with_a_bar_in_it_is_one_column(w):
+    w.new(key=["order|line"])
+    w.send(rows=[{"order|line": "a|b"}, {"order|line": "c;d"}])
+    w.load()
+    data = next(d for d in w.call("GET", "datasets")["items"])
+    assert [c["name"] for c in data["columns"]] == ["order|line"]
+
+
 def test_a_table_holds_as_many_rows_as_a_file(dg_with):
     w = Pushing(dg_with(max_rows_per_file=3))
     w.new()
@@ -328,6 +345,30 @@ def test_only_the_newest_versions_keep_their_file(w, monkeypatch):
     assert r.status_code == 409 and "not kept" in r.json()["detail"]
     assert w.dg.client.get(f"/api/dg/workspaces/{w.ws}/files/{files[0]['id']}/download", headers=H).status_code == 200
     assert float(w.values("i1", "amount")) == 103
+    w.call("DELETE", f"files/{files[-1]['id']}")  # its file is gone already
+    w.call("DELETE", "")
+    with w.dg.rt.engine.connect() as conn:
+        assert not conn.execute(sa.select(T.workspaces).where(T.workspaces.c.id == w.ws)).all()
+
+
+def test_an_old_file_that_could_not_be_deleted_is_tried_again(w, monkeypatch):
+    monkeypatch.setattr(I, "KEEP_FILES", 1)
+    w.new()
+    w.send(rows=ROWS)
+    store, delete, tried = w.dg.rt.store, w.dg.rt.store.delete, []
+
+    def fails(key):
+        tried.append(key)
+        raise OSError("no answer")
+    monkeypatch.setattr(store, "delete", fails)
+    for n in range(3):
+        w.send(rows=[ROWS[0] | {"amount": 100 + n}])
+        w.load()
+    assert tried and all(f["size_bytes"] for f in w.call("GET", "files")["items"]), "still there, so it still counts"
+    monkeypatch.setattr(store, "delete", delete)
+    w.send(rows=[ROWS[0] | {"amount": 7}])
+    w.load()
+    assert sum(f["size_bytes"] > 0 for f in w.call("GET", "files")["items"]) == 2, "the new one, and the one in use while it was pulled"
 
 
 def test_deleting_the_source_deletes_what_was_sent_but_not_what_was_loaded(w):

@@ -127,7 +127,12 @@ function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string;
   // Its own result cannot be one of the tables it is made from.
   const others = tables.filter((t) => !made || t.file !== `${made.name}.csv`);
   const columnsOf = (r: Ref) => others.find((t) => same(t, r))?.columns.map((c) => c.name) ?? [];
-  const change = (list: Item[]) => { setItems(list); setSeen(null); };
+  // What code after a change gives has to be tried again, as it can hand on columns from before it.
+  const change = (list: Item[]) => {
+    const from = list.findIndex((x, i) => x !== items[i]);
+    setItems(from < 0 ? list : list.map((x, i) => (i >= from && x.is === "code" ? { ...x, gives: undefined } : x)));
+    setSeen(null);
+  };
   const swap = (x: Item) => change(items.map((y) => (y.id === x.id ? x : y)));
   const config = (): Config => ({ kind: "tables", table, steps: items.map(toBody) });
   const base = `/workspaces/${ws}/combined`;
@@ -155,7 +160,7 @@ function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string;
       <button className="btn primary" disabled={busy || !seen || !fits} onClick={save}>Save</button>
     </>}>
       <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0, display: "contents" }}>
-        {pickTable(table, (r) => { setTable(r); setSeen(null); }, "Start with")}
+        {pickTable(table, (r) => { setTable(r); change(items.map((x) => ({ ...x }))); }, "Start with")}
         {items.map((x, i) => {
           const now = columns;
           if (x.is === "clean") columns = after(now, x.d);

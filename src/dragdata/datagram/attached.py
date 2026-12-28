@@ -160,7 +160,7 @@ def erase_workspaces(engine: Engine, store: ObjectStore, ws: str | None = None) 
         gone = list(conn.execute(sa.select(w.id).where(w.deleted_at.isnot(None), *([w.id == ws] if ws else []))).scalars())
     for x in gone:
         with engine.connect() as conn:
-            keys = [k for t in (T.files, T.attached_files) for k in conn.execute(sa.select(t.c.storage_key).where(t.c.workspace_id == x)).scalars()]
+            keys = [k for t in (T.files, T.attached_files) for k in conn.execute(sa.select(t.c.storage_key).where(t.c.workspace_id == x, t.c.storage_key != "")).scalars()]
         failed = 0
         for i, k in enumerate(keys):
             if failed >= 3:  # the storage does not answer

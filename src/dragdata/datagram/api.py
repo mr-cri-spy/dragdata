@@ -949,7 +949,8 @@ def build_router(rt: Runtime) -> APIRouter:
             file_checks.forget_unused(conn, ws)
             changed(conn, ws, f.filename)
             audit(conn, ws, user, "file.deleted", fid, {"objects_affected": len(touched)})
-        store.delete(f.storage_key)
+        if f.storage_key:  # not for an old version whose file is gone already
+            store.delete(f.storage_key)
         return {"ok": True, "objects_affected": len(touched)}
 
     @router.get("/workspaces/{ws}/files/{fid}/impact")
