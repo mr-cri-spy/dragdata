@@ -7,6 +7,7 @@ unless the definition has changed since. A task can also hold several changes, o
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 from collections.abc import Callable, Iterator
@@ -20,6 +21,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection, Engine
 
 from . import areas, attached
+from . import automations as AU
+from . import code_functions as CF
 from . import db as T
 from . import detailed_links as DL
 from . import formats as FM
@@ -71,6 +74,11 @@ class LinkLimitBody(BaseModel):
 class Named(BaseModel):
     """For what is deleted by its name."""
     name: str
+
+
+class OneVersion(Named):
+    """For what is deleted as it was when the page was opened."""
+    version: int
 
 
 class By(NamedTuple):
@@ -262,20 +270,52 @@ def _delete_dashboard(conn: Connection, ws: str, at: str, body: Any, by: By) -> 
     return {}
 
 
-def _owner_only(by: By) -> None:
+def _owner_only(by: By, what: str) -> None:
     if by.role != "owner":
-        raise ActionError("Only an owner can change an action", 403)
+        raise ActionError(f"Only an owner can change {what}", 403)
 
 
 def _save_action(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    _owner_only(by)
+    _owner_only(by, "an action")
     return {"id": save_action_type(conn, ws, body, by.user)}
 
 
 def _retire_action(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    _owner_only(by)
+    _owner_only(by, "an action")
     retire_action_type(conn, ws, at)
     return {}
+
+
+def _save_function(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, "a function in code")
+    CF.save(conn, ws, body, by.user)
+    return {}
+
+
+def _delete_function(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, "a function in code")
+    CF.delete(conn, ws, body.name, body.version, by.user)
+    return {}
+
+
+def _save_automation(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, _ASKS)
+    return {"id": AU.create(conn, ws, body.rule, body.action, body.parameters, by.user)}
+
+
+def _switch_automation(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, _ASKS)
+    AU.switch(conn, ws, at, body.active)
+    return {}
+
+
+def _delete_automation(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, _ASKS)
+    AU.delete(conn, ws, at)
+    return {}
+
+
+_ASKS = "what is asked for automatically"
 
 
 # --------------------------------------------------------------------------- how a definition is now
@@ -345,6 +385,14 @@ def _action_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
     return conn.execute(sa.select(a.definition).where(a.workspace_id == ws, a.id == at if at else a.name == body.name, a.status == "active")).scalar()
 
 
+def _function_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    return CF.now(conn, ws, body.name)
+
+
+def _automation_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    return AU.now(conn, ws, at) if at else None  # a second one for the same pair is refused when it is made
+
+
 class Op(NamedTuple):
     body: type[BaseModel]
     make: Callable[[Connection, str, str, Any, By], dict]
@@ -382,6 +430,11 @@ OPS = {
     "delete_dashboard": Op(Named, _delete_dashboard, _dashboard_now, "dashboard.deleted", "dashboard"),
     "save_action": Op(ActionDefinition, _save_action, _action_now, "action_type.saved", "action"),
     "retire_action": Op(Named, _retire_action, _action_now, "action_type.retired", "action"),
+    "save_function": Op(CF.CodeBody, _save_function, _function_now, "function.saved", "function"),
+    "delete_function": Op(OneVersion, _delete_function, _function_now, "function.deleted", "function"),
+    "save_automation": Op(AU.AutomationBody, _save_automation, _automation_now, "automation.created", "automatic request"),
+    "switch_automation": Op(AU.ActiveBody, _switch_automation, _automation_now, "automation.{kind}", "automatic request"),
+    "delete_automation": Op(Named, _delete_automation, _automation_now, "automation.deleted", "automatic request"),
 }
 
 
@@ -624,6 +677,32 @@ def _action_part(k: str, v: Any, names: dict[str, str]) -> str:
     return _say(v, names)
 
 
+def _function_words(op: str, body: Any, was: dict | None) -> tuple[str, list[list[str]]]:
+    """The lines of code that go and those that come, so that an owner reads what differs and not two whole texts."""
+    if op == "delete_function":
+        return f"Delete function {body.name}", [["Code", (was or {}).get("code", ""), ""]]
+    old, new = (was or {}).get("code", "").strip().splitlines(), body.code.strip().splitlines()
+    diff = [x for x in difflib.ndiff(old, new) if x[0] in "+-"]
+    rows = [["Code", "\n".join(x[2:] for x in diff if x[0] == "-"), "\n".join(x[2:] for x in diff if x[0] == "+")]] if diff else []
+    before, then = (len((was or {}).get("examples", [])), len(body.examples))
+    if (was or {}).get("examples", []) != [e.model_dump(mode="json") for e in body.examples]:
+        rows.append(["Examples", str(before or ""), f"{then}, with other details" if before == then else str(then or "")])
+    return f"{'Change' if was else 'Add'} function {body.name}", rows
+
+
+def _automation_words(conn: Connection, ws: str, op: str, body: Any, was: dict | None) -> tuple[str, list[list[str]]]:
+    if op != "save_automation":
+        w = was or {}
+        called = f"{w.get('rule') or 'Deleted rule'}: {w.get('action') or 'deleted action'}"
+        verb = "Delete" if op == "delete_automation" else "Resume" if body.active else "Pause"
+        return f"{verb} automatic request {called}", [["Runs", _say(w.get("active"), {}), "" if op == "delete_automation" else _say(body.active, {})]]
+    m, a = T.measures.c, T.action_types.c
+    rule = conn.execute(sa.select(m.title).where(m.workspace_id == ws, m.name == body.rule)).scalar() or body.rule
+    action = conn.execute(sa.select(a.title).where(a.workspace_id == ws, a.name == body.action, a.status == "active")).scalar() or body.action
+    return f"Add automatic request {rule}: {action}", [
+        ["When this matches", "", rule], ["Ask for", "", action], *([["Inputs", "", _say(body.parameters, {})]] if body.parameters else [])]
+
+
 _PART = {"for_limited": "For people who see only some records", "object_type_id": "Works on", "edits": "What it does", "parameters": "Inputs", "lookups": "Looks up",
          "notify": "Tells", "required_role": "Who may run it", "requires_approval": "Needs approval"}
 
@@ -649,6 +728,10 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
     names |= {r.id: r.name for r in conn.execute(sa.select(T.saved_queries.c.id, T.saved_queries.c.name).where(T.saved_queries.c.workspace_id == ws))}
     of = f" of {names[at]}" if at in types and op not in ("update_type", "delete_type") else ""
     what = OPS[op].what.format(kind=getattr(body, "kind", None) or (was or {}).get("kind", "metric"))
+    if what == "function":
+        return _function_words(op, body, was)
+    if what == "automatic request":
+        return _automation_words(conn, ws, op, body, was)
     if what in ("dashboard", "action"):
         new = {} if op in ("delete_dashboard", "retire_action") else {"name": body.name, **body.stored()} if what == "dashboard" else stored_action(body)
         verb = "Add" if was is None else "Retire" if op == "retire_action" else "Change" if new else "Delete"

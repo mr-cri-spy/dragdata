@@ -184,6 +184,8 @@ and a rule among the [checks](DATAGRAM_CHECKS.md) call a function too, as in `ba
 - **What uses it keeps working.** While a formula, an action, a table, a dashboard or another function calls a function, its inputs and what it gives have to
   stay of the same kind, and it cannot be deleted. A new version counts at once, for everything that calls it and for
   past days too.
+- **It can be tried in place first.** In a [draft](DATAGRAM_DRAFTS.md) an owner changes a function and sees the metrics that move,
+  before anybody else does.
 - Only an owner writes, tries or deletes one. Every member can read the code.
 
 ## What it can do
@@ -222,7 +224,6 @@ that the formula hands it and nothing else (one that works on records asks DataG
 ## What it cannot do
 
 Read records for a formula, which hands it values instead, or give a metric its number: it can only list the objects that the
-metric is about. Call a web service, use a library, or merge records. Foundry's functions can do these. Changes to
-a function do not go through a [draft](DATAGRAM_DRAFTS.md).
+metric is about. Call a web service, use a library, or merge records. Foundry's functions can do these.
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

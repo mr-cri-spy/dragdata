@@ -58,6 +58,10 @@ class CodeBody(_Strict):
     examples: list[Example] = Field(default_factory=list, max_length=MAX_EXAMPLES)
     replaces: int = Field(default=0, ge=0)  # the version that was open, or 0 for a new one
 
+    @property
+    def name(self) -> str:
+        return P.parsed(self.code).name
+
 
 class TryBody(_Strict):
     code: str = Field(min_length=1, max_length=P.MAX_CODE)
@@ -206,6 +210,11 @@ def _same(a: Any, b: Any) -> bool:
         return len(a) == len(b) and all(_same(None if x == "" else x, y) for x, y in zip(a, b))
     with localcontext(prec=60):  # the usual 28 digits are too few for a long number with ten decimals
         return round(a, 10) == round(b, 10) if isinstance(a, Decimal) and isinstance(b, Decimal) else a == b
+
+
+def now(conn: Connection, ws: str, name: str) -> dict | None:
+    """How a function is at the moment, for a draft to compare with."""
+    return next(({"name": r.name, "version": r.version, "code": r.code, "examples": r.examples} for r in _current(conn, ws) if r.name == name), None)
 
 
 def attempt(conn: Connection, ws: str, body: TryBody | CodeBody) -> dict:

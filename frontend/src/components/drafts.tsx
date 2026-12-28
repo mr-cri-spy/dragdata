@@ -21,7 +21,7 @@ export function enter(ws: string, id: string | null) {
 export function Parts({ rows, after }: { rows: Part[]; after: string }) {
   if (!rows.length) return null;
   return <div className="table-wrap"><table className="data"><thead><tr><th>Part</th><th>Now</th><th>{after}</th></tr></thead>
-    <tbody>{rows.map(([k, a, b]) => <tr key={k}><td>{k}</td><td className="muted">{a || "–"}</td><td style={{ fontWeight: 500 }}>{b || "–"}</td></tr>)}</tbody></table></div>;
+    <tbody>{rows.map(([k, a, b]) => <tr key={k}><td>{k}</td><td className={k === "Code" ? "muted mono xs" : "muted"} style={{ whiteSpace: "pre-wrap" }}>{a || "–"}</td><td className={k === "Code" ? "mono xs" : ""} style={{ fontWeight: 500, whiteSpace: "pre-wrap" }}>{b || "–"}</td></tr>)}</tbody></table></div>;
 }
 
 export function EffectView({ effect, after }: { effect: Effect; after: string }) {

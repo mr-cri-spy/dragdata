@@ -262,3 +262,74 @@ def test_a_drafted_action_keeps_its_number_when_somebody_adds_the_same_property(
     w.call("PUT", "action-types", action("sooner"))
     assert made in {a["id"] for a in _in(w, d, "GET", "action-types", client=w.c)["items"]}
     _in(w, d, "DELETE", f"action-types/{made}", client=w.c)
+
+
+# --------------------------------------------------------------------------- functions in code and automatic requests
+FEE = 'def fee(amount: number) -> number:\n    """What a late payer owes on top."""\n    return round(amount * {}, 2)'
+
+
+def _fee(rate, gives, replaces=0):
+    return {"code": FEE.format(rate), "examples": [{"given": [100], "gives": gives}], "replaces": replaces}
+
+
+def test_a_function_and_what_calls_it_are_worked_out_in_a_draft(w):  # noqa: F811
+    w.call("PUT", "functions", _fee(0.1, 10))
+    w.call("PUT", f"ontology/types/{w.inv}/formulas", {"name": "extra", "formula": "fee(amount)"})
+    w.call("PUT", "measures", {**w.due, "name": "extra", "title": "On top", "property": "extra"})
+    _in(w, _start(w), "PUT", "functions", _fee(0.2, 20, 1), 403)
+    d = _start(w, client=w.c)
+    _in(w, d, "PUT", "functions", _fee(0.2, 10, 1), 422, w.c)
+    _in(w, d, "PUT", "functions", _fee(0.2, 20, 1), client=w.c)
+    two = "def twice(amount: number) -> number:\n    return fee(amount) * 2"
+    _in(w, d, "PUT", "functions", {"code": two, "examples": [{"given": [100], "gives": 40}]}, client=w.c)
+    assert [(f["name"], f["version"]) for f in _in(w, d, "GET", "functions", client=w.c)["items"]] == [("fee", 2), ("twice", 1)]
+    assert _in(w, d, "POST", "functions/twice/ask", {"inputs": {"amount": 10}}, client=w.c)["value"] == 4
+    assert _in(w, d, "GET", "measures/extra", client=w.c)["result"]["value"] == 74 and _measure(w, "extra")["result"]["value"] == 37
+    first, second = _show(w, d, w.c)["changes"]
+    assert first["title"] == "Change function fee" and first["rows"][0] == ["Code", "    return round(amount * 0.1, 2)", "    return round(amount * 0.2, 2)"]
+    assert second["title"] == "Add function twice" and second["rows"][1] == ["Examples", "", "1"]
+    assert "Add function twice" in w.call("DELETE", f"drafts/{d}/changes/{first['id']}", None, 409)["detail"]
+    assert w.get(f"reviews/{d}/effect")["measures"] == [{"title": "On top", "before": "37", "after": "74", "groups_differ": False}]
+    _in(w, d, "DELETE", "functions/twice?version=1", client=w.c)
+    w.call("POST", f"drafts/{d}/finish")
+    assert [(f["name"], f["version"]) for f in w.get("functions")["items"]] == [("fee", 2)] and _measure(w, "extra")["result"]["value"] == 74
+    d = _start(w, "Later", w.c)
+    _in(w, d, "PUT", "functions", _fee(0.3, 30, 2), client=w.c)
+    w.call("PUT", "functions", _fee(0.4, 40, 2))
+    assert "changed since" in _show(w, d, w.c)["problem"]
+
+
+def test_an_automatic_request_waits_for_the_draft_with_its_rule_and_action(w):  # noqa: F811
+    from dragdata.datagram import automations as AU
+    d = _start(w, client=w.c)
+    rule = {"kind": "rule", "name": "big", "title": "Big invoices", "object_type_id": w.inv, "conditions": [{"property": "amount", "op": "gte", "value": 100}]}
+    chase = {"name": "chase", "title": "Chase it", "object_type_id": w.inv, "edits": [{"op": "set_property", "property": "status", "parameter": "to"}],
+             "parameters": [{"name": "to", "type": "text"}]}
+    auto = {"rule": "big", "action": "chase", "parameters": {"to": "chased"}}
+    _in(w, d, "PUT", "measures", rule, client=w.c)
+    _in(w, d, "PUT", "action-types", chase, client=w.c)
+    assert _in(w, d, "POST", "automations/preview", auto, client=w.c)["matching"] == 2
+    aid = _in(w, d, "POST", "automations", auto, client=w.c)["id"]
+    _in(w, d, "POST", "automations", auto, 409, w.c)
+    assert _in(w, d, "GET", "automations", client=w.c)["items"][0]["rule"] == "Big invoices" and w.get("automations")["items"] == []
+    assert AU.check_one(w.dg.rt.engine) is None, "nothing is asked for from inside a draft"
+    made = _show(w, d, w.c)["changes"][2]
+    assert made["title"] == "Add automatic request Big invoices: Chase it" and made["rows"][2] == ["Inputs", "", "to: chased"]
+    w.call("POST", f"drafts/{d}/finish")
+    assert AU.check_one(w.dg.rt.engine) == aid and w.get("automations")["items"][0]["waiting"] == 2
+    d = _start(w, "Quiet", w.c)
+    _in(w, d, "PATCH", f"automations/{aid}", {"active": False}, client=w.c)
+    assert not _in(w, d, "GET", "automations", client=w.c)["items"][0]["active"] and w.get("automations")["items"][0]["active"]
+    assert "Leave the draft" in _in(w, d, "POST", f"automations/{aid}/check", status=409, client=w.c)["detail"]
+    _in(w, d, "DELETE", f"automations/{aid}", client=w.c)
+    assert [c["title"] for c in _show(w, d, w.c)["changes"]] == ["Pause automatic request Big invoices: Chase it", "Delete automatic request Big invoices: Chase it"]
+    w.call("POST", f"drafts/{d}/finish")
+    assert w.get("automations")["items"] == []
+    assert {"automation.created", "automation.paused", "automation.deleted"} <= {a["action"] for a in w.get("audit")["items"]}
+
+
+def test_an_editor_cannot_put_an_automatic_request_in_a_draft(w):  # noqa: F811
+    d = _start(w)
+    _in(w, d, "GET", "automations", status=403)
+    _in(w, d, "POST", "automations", {"rule": "a", "action": "b"}, 403)
+    _in(w, d, "PATCH", "automations/aut_x", {"active": True}, 403)
