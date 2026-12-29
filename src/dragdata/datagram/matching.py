@@ -252,6 +252,10 @@ def look_one(engine: Engine) -> str | None:
         # One that is being changed right now is missing here, and one that is not stays so until the question is closed.
         after, closed = _changed_at(conn, sorted({i for _, *pair in gone for i in pair}), hold=True), 0
         still = [task_id for task_id, a, b in gone if all(i in after and after[i] == before[i] for i in (a, b))]
+        # Whoever holds a record can be done with it without a change, and then nothing else would ask about it again.
+        held = [i for _, *pair in gone for i in pair if i not in after]
+        if held and _changed_at(conn, sorted(set(held))):
+            conn.execute(S.update().where(S.c.id == row["id"], S.c.look_at.is_(None)).values(look_at=T.now() + REST))
         for i in range(0, len(still), 500):
             closed += conn.execute(T.review_tasks.update().where(tasks.id.in_(still[i:i + 500]), tasks.status == "open").values(
                 status="superseded", resolved_at=T.now(), resolution={"reason": LESS_LIKELY})).rowcount

@@ -27,11 +27,13 @@ under **Work in a draft**.
 
 - Each change keeps the name of who made it, and is made with that person's rights.
 - Everyone who works in it can add and remove changes. Only the person who started it, or an owner, finishes or discards it.
-- An owner approves the changes that are on the card. If the draft was taken back, changed and sent again meanwhile, the
-  approval is refused and the card shows the new changes.
+- Who finishes or approves a draft makes the changes that are on their card. If it was changed meanwhile, that is refused and
+  they look again. A program that approves over the API sends the `seen` of the task, and one that finishes a draft with
+  changes of others the ids of the changes it looked at.
 - If an editor started it and others added something, an owner has to approve it, also where changes are not reviewed
   otherwise. So nobody makes with a colleague's rights what they could not make themselves.
-- What an owner adds about an action or an automatic request is shown to the others as "A change to an action", without details.
+- What an owner adds about an action or an automatic request is shown to the others as "A change to an action", without
+  details. For them the pages also show actions as they are now.
 - When two people save at the same moment, the second change is tried again on top of the first. Who has the draft open
   is told within 15 seconds that somebody changed it.
 

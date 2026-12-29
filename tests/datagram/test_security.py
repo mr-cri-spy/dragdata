@@ -1,6 +1,7 @@
 """Authentication, authorization and cross-tenant isolation."""
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from dragdata.datagram import db as T
@@ -175,3 +176,31 @@ def test_password_policy_and_signup_disabled(dg):
     r = anon.post("/api/dg/auth/signup", json={"email": "z@example.com", "password": "x" * 12, "name": "Z"},
                   headers=H)
     assert r.status_code == 403
+
+
+def test_two_sign_ins_at_once_do_not_wait_for_each_other(dg, monkeypatch):
+    if dg.rt.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite writes one after the other")
+    import threading
+
+    from dragdata.datagram import api
+    real, both = api.create_session, threading.Barrier(2)
+
+    def slow(*args):
+        try:  # with a shared lock both would get here, and then wait for each other
+            both.wait(1)
+        except threading.BrokenBarrierError:
+            pass
+        return real(*args)
+    monkeypatch.setattr(api, "create_session", slow)
+    out = []
+
+    def sign_in():
+        r = TestClient(dg.app).post("/api/dg/auth/login", json={"email": "admin@example.com", "password": "example-test-password"}, headers=H)
+        out.append(r.status_code)
+    both_of_them = [threading.Thread(target=sign_in) for _ in range(2)]
+    for t in both_of_them:
+        t.start()
+    for t in both_of_them:
+        t.join()
+    assert out == [200, 200]

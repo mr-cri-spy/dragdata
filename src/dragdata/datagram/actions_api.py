@@ -340,9 +340,9 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return {"ok": True}
 
     @router.post("/workspaces/{ws}/drafts/{rid}/finish")
-    def finish_draft(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+    def finish_draft(ws: str, rid: str, body: DR.Finished | None = None, user: dict = Depends(current_user)) -> dict:
         """Make every change at once, or ask an owner to."""
-        return DR.finish(rt.engine, ws, user, rid)
+        return DR.finish(rt.engine, ws, user, rid, body.seen if body else None)
 
     @router.post("/workspaces/{ws}/drafts/{rid}/share")
     def share_draft(ws: str, rid: str, body: DR.Shared, user: dict = Depends(current_user)) -> dict:

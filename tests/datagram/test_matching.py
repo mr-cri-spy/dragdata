@@ -349,5 +349,24 @@ def test_a_record_cannot_change_between_the_last_check_and_closing_its_question(
         return found
     monkeypatch.setattr(matching, "_changed_at", then)
     w.call("PUT", w.at, {"ignore": ["phone", "address"], "ask": "sure"})
-    _look(w)
+    assert matching.look_one(engine)
     assert tried and task["id"] in _open(w) and len(_open(w)) < 16
+
+
+def test_a_question_about_a_held_record_is_looked_at_again(w, monkeypatch):
+    """Whoever holds the record can be done with it without a change, and then nothing else would lead to another look."""
+    _look(w)
+    was = set(_open(w))
+    real = matching._changed_at
+    monkeypatch.setattr(matching, "_changed_at", lambda conn, ids, hold=False: {} if hold else real(conn, ids))
+    w.call("PUT", w.at, {"ask": "sure", "ignore": ["phone", "address"]})
+    assert matching.look_one(w.dg.rt.engine)
+    assert set(_open(w)) == was, "nobody could look at these records again"
+    with w.dg.rt.engine.connect() as conn:
+        due = conn.execute(sa.select(T.matching.c.look_at)).scalar()
+    assert due is not None and due.replace(tzinfo=due.tzinfo or T.now().tzinfo) > T.now() + matching.REST / 2
+    monkeypatch.setattr(matching, "_changed_at", real)
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.matching.update().values(look_at=T.now()))
+    _look(w)
+    assert set(_open(w)) < was

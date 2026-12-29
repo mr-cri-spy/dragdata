@@ -31,7 +31,8 @@ choose **is nearly** instead of **is**.
   for Enterprises) and the order of the words do not matter, and Indian scripts are read as Latin letters.
 - Every word that is not a trade word needs its like in the other name. "Asha Traders" is not "Asha Mehta Traders", nor
   "Asha Textiles". A word with a digit has to be the same: Unit 12 is not Unit 13.
-- **When several different names fit about as well, none is taken.** The preview counts those rows.
+- **When several different names fit about as well, none is taken.** The preview counts those rows. So it is when
+  more than 300 names could fit. Words of more than 40 letters and names of more than 20 words have to be the same.
 - **Try it** lists what was taken for the same, up to 50 pairs. Check it: a wrong match puts an amount on somebody else.
 - A new table can bring names nobody has seen. Give a name under "Say in a column how each row was matched", and that
   column holds "same", "nearly the same", "several fit" or nothing. Then you can filter on it.
@@ -42,12 +43,12 @@ script, while one in five was not on the list. The rules were set while looking 
 
 | Customers on the list | Matched, and right | Found, of those on the list |
 |---|---|---|
-| 157 | 99.3% | 96.2% |
-| 464 | 99.3% | 91.6% |
+| 229 | 99.5% | 95.2% |
+| 464 | 99.3% | 91.4% |
 | 5,188 | 98.2% | 91.5% |
 
 Most of the wrong ones were two businesses with the same words in another order. It has not been measured on real
-statements. One join can look for 10,000 different names that are not quite the same, which takes about 10 seconds.
+statements. One join can look for 10,000 different names that are not quite the same, which takes about 5 to 10 seconds.
 
 ## A step in code
 

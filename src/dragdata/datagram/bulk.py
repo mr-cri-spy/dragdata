@@ -7,12 +7,15 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 
+log = logging.getLogger("datagram.bulk")
 CHUNK = 1000
 _dumps = json.JSONEncoder().encode  # the encoder is made once, not for every value
 
@@ -93,9 +96,13 @@ def counted(engine: Engine, tables: Sequence[sa.Table]) -> None:
 
     It does so by itself, but only a minute or two later. Until then it takes them for as small as before, and can choose
     a way through them that takes minutes for a page. A table that somebody else is looking at is left to them.
+    The rows are safe by then, so a failure here is no failure of the load.
     """
     if engine.dialect.name != "postgresql":
         return
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        for t in tables:  # one at a time, so that no lock is kept for the next
-            conn.exec_driver_sql(f'ANALYZE (SKIP_LOCKED) "{t.name}"')
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            for t in tables:  # one at a time, so that no lock is kept for the next
+                conn.exec_driver_sql(f'ANALYZE (SKIP_LOCKED) "{t.name}"')
+    except SQLAlchemyError as exc:
+        log.warning("Tables were not analysed after a large load: %s", type(exc).__name__)

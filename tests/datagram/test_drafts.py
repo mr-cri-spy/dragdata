@@ -26,6 +26,18 @@ def _show(w, d, client=None):  # noqa: F811
     return w.call("GET", f"drafts/{d}", client=client or w.ed)
 
 
+def _approve(w, d, status=200, client=None):  # noqa: F811
+    """An owner approves the changes that are there now."""
+    seen = next((x["seen"] for x in w.get("reviews")["items"] if x["id"] == d), "")
+    return w.call("POST", f"reviews/{d}/resolve", {"decision": "approve", "seen": seen}, status, client)
+
+
+def _finish(w, d, status=200, client=None):  # noqa: F811
+    """Finish a draft that somebody else worked in too."""
+    seen = [c["id"] for c in _show(w, d, client)["changes"]]
+    return w.call("POST", f"drafts/{d}/finish", {"seen": seen}, status, client or w.ed)
+
+
 @pytest.fixture
 def d(w):  # noqa: F811
     """A formula, a metric that adds it up, and a new name for a property that the formula reads."""
@@ -67,8 +79,8 @@ def test_an_owner_sees_the_whole_effect_and_makes_all_of_it(w, d):  # noqa: F811
     assert seen["measures"] == [{"title": "Open balance", "before": None, "after": "130", "groups_differ": False}]
     assert len(seen["examples"]) == 3 and {e["before"] for e in seen["examples"]} == {None}, seen["examples"]
     assert _in(w, d, "GET", "measures/open", client=w.c)["result"]["value"] == 130, "an owner can look around in it"
-    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"}, 403, w.ed)
-    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    _approve(w, d, 403, w.ed)
+    _approve(w, d)
     assert _measure(w, "open")["result"]["value"] == 130 and "received" in _live(w)[0]
     log = [a for a in w.get("audit")["items"] if a["action"] in ("formula.saved", "metric.saved", "ontology.property_renamed")][:3]
     assert len(log) == 3 and all(a["detail"]["asked_by"] == "ed@example.test" for a in log)
@@ -112,7 +124,7 @@ def test_when_a_definition_changes_meanwhile(w, d):  # noqa: F811
     assert shown["problem_at"] == shown["changes"][0]["id"] and shown["problem"].startswith("Add formula balance of Invoice: ")
     _in(w, d, "GET", "ontology", status=409)
     w.call("POST", f"drafts/{d}/finish", client=w.ed)
-    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"}, 409)
+    _approve(w, d, 409)
     assert _live(w)[1] == set(), "all or nothing"
     w.call("POST", f"drafts/{d}/take-back", client=w.ed)
     for c in shown["changes"]:
@@ -128,7 +140,7 @@ def test_a_metric_over_an_interface_that_only_the_draft_has(w):  # noqa: F811
     assert _in(w, d, "GET", "ontology")["interfaces"][0]["id"] == iid
     _in(w, d, "PUT", "measures", {**w.due, "name": "all", "title": "All owed", "object_type_id": iid, "property": "total"})
     w.call("POST", f"drafts/{d}/finish", client=w.ed)
-    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    _approve(w, d)
     assert w.get("ontology")["interfaces"][0]["id"] == iid and _measure(w, "all")["result"]["value"] == 370
 
 
@@ -199,7 +211,7 @@ def test_a_dashboard_is_built_on_what_only_the_draft_has(w, d):  # noqa: F811
     metric = next(c["id"] for c in _show(w, d)["changes"] if "metric" in c["title"])
     assert "Add dashboard Dues" in w.call("DELETE", f"drafts/{d}/changes/{metric}", None, 409, w.ed)["detail"]
     w.call("POST", f"drafts/{d}/finish", client=w.ed)
-    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    _approve(w, d)
     live = w.get(f"dashboards/{made['id']}")
     assert (live["name"], live["version"], live["tiles"][0]["result"]["value"]) == ("What is due", 2, 130)
 
@@ -213,7 +225,7 @@ def test_a_dashboard_that_somebody_changed_meanwhile_is_not_overwritten(w):  # n
     w.call("PUT", f"dashboards/{bid}", _board({**note, "text": "Theirs"}, version=1), client=w.ed)
     assert "changed since" in _show(w, d)["problem"]
     w.call("POST", f"drafts/{d}/finish", client=w.ed)
-    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"}, 409)
+    _approve(w, d, 409)
     assert w.get(f"dashboards/{bid}")["tiles"][0]["text"] == "Theirs"
     d = _start(w, "Tidy")
     _in(w, d, "DELETE", f"dashboards/{bid}")
@@ -355,8 +367,8 @@ def test_other_editors_work_in_a_shared_draft(w, d):  # noqa: F811
     assert [c["by_email"] for c in _show(w, d)["changes"]] == ["ed@example.test"] * 2 + ["other@example.test"], "each keeps who made it"
     w.call("POST", f"drafts/{d}/share", {"shared": False}, client=w.ed)
     w.call("GET", f"drafts/{d}", None, 404, other)
-    w.call("POST", f"drafts/{d}/finish", client=w.ed)
-    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    _finish(w, d)
+    _approve(w, d)
     asked = {a["detail"]["asked_by"] for a in w.get("audit")["items"] if (a["detail"] or {}).get("asked_by")}
     assert asked == {"ed@example.test", "other@example.test"} and _measure(w, "most")["result"]["value"] == 70
 
@@ -371,12 +383,14 @@ def test_an_editor_cannot_finish_what_an_owner_added(w):  # noqa: F811
               "parameters": [{"name": "amount", "type": "number"}]}
     _in(w, d, "PUT", "action-types", settle, client=w.c)
     mine, theirs = _show(w, d)["changes"]
+    assert _in(w, d, "GET", "action-types")["items"] == [], "nor on the pages that show the draft"
+    assert [a["title"] for a in _in(w, d, "GET", "action-types", client=w.c)["items"]] == ["Settle it"]
     assert mine["title"] == "Change metric Still to pay" and (theirs["title"], theirs["rows"]) == ("A change to an action", [])
     assert _show(w, d, w.c)["changes"][1]["title"] == "Add action Settle it" and _show(w, d)["waits"]
-    assert w.call("POST", f"drafts/{d}/finish", client=w.ed) == {"proposed": True} and w.get("action-types")["items"] == []
+    assert _finish(w, d) == {"proposed": True} and w.get("action-types")["items"] == []
     assert "Settle" not in str(w.call("GET", "reviews", client=w.ed)) and "Settle it" in str(w.get("reviews"))
-    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"}, 403, w.ed)
-    w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"})
+    _approve(w, d, 403, w.ed)
+    _approve(w, d)
     assert w.get("action-types")["items"][0]["title"] == "Settle it"
 
 
@@ -419,3 +433,46 @@ def test_an_owner_approves_what_they_looked_at(w, d):  # noqa: F811
     assert now["id"] == task["id"] and now["seen"] != task["seen"]
     w.call("POST", f"reviews/{d}/resolve", {"decision": "approve", "seen": now["seen"]})
     assert {"open", "more"} <= _live(w)[2]
+
+def test_an_approval_says_what_was_looked_at(w, d):  # noqa: F811
+    w.call("POST", f"drafts/{d}/finish", client=w.ed)
+    assert "looked at" in str(w.call("POST", f"reviews/{d}/resolve", {"decision": "approve"}, 409)) and len(_open(w)) == 1
+    w.call("POST", f"reviews/{d}/resolve", {"decision": "reject"})
+
+
+def test_who_finishes_a_shared_draft_has_seen_what_others_added(w):  # noqa: F811
+    d = _start(w, client=w.c)
+    w.call("POST", f"drafts/{d}/share", {"shared": True})
+    _in(w, d, "PUT", "measures", {**w.due, "aggregate": "max"}, client=w.c)
+    seen = [c["id"] for c in _show(w, d, w.c)["changes"]]
+    _in(w, d, "PUT", "measures", {**w.due, "name": "two", "aggregate": "avg"})
+    for body in ({"seen": seen}, None):
+        assert "changed since you opened it" in w.call("POST", f"drafts/{d}/finish", body, 409)["detail"]
+    assert "two" not in _live(w)[2]
+    assert _finish(w, d, client=w.c) == {"applied": True} and "two" in _live(w)[2]
+
+
+def test_what_an_owner_prepares_of_an_action_stays_with_owners(w):  # noqa: F811
+    act = {"name": "settle", "title": "Settle it", "object_type_id": w.inv, "edits": [{"op": "set_property", "property": "paid", "parameter": "amount"}],
+           "parameters": [{"name": "amount", "type": "number"}]}
+    w.call("PUT", "action-types", act)
+    was = w.get("action-types", w.ed)["items"]
+    d = _start(w, client=w.c)
+    w.call("POST", f"drafts/{d}/share", {"shared": True})
+    _in(w, d, "PUT", "action-types", {**act, "title": "Write it off"}, client=w.c)
+    assert _in(w, d, "GET", "action-types", client=w.c)["items"][0]["title"] == "Write it off"
+    assert _in(w, d, "GET", "action-types")["items"] == was
+
+
+def test_what_goes_wrong_does_not_tell_a_hidden_format(w):  # noqa: F811
+    from dragdata.datagram import proposals as P
+    from dragdata.datagram.visibility import View
+    step = {"id": "st_1", "op": "format_property", "at": w.inv, "was": {"no": "longer"}, "title": "Show amount of Invoice", "rows": [],
+            "body": {"property": "amount", "style": "number"}}
+    with w.dg.rt.engine.connect() as conn:
+        ed = next(m for m in w.get("members")["items"] if m["email"] == "ed@example.test")
+        task = {"payload": {"by": ed["id"], "by_email": ed["email"], "name": "x", "steps": [step]}}
+        for view, said in ((View.load(conn, w.ws, "editor", ed["id"]), "Show amount of Invoice: "), (View({w.inv: {"amount"}}), "can no longer be made")):
+            with pytest.raises(P.StepError) as e:
+                P.make_all(conn, w.ws, task, reader="editor", view=view)
+            assert said in str(e.value)

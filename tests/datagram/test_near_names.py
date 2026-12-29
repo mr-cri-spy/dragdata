@@ -34,6 +34,21 @@ def test_when_several_fit_none_is_taken():
     assert names.find("om foods") == (["Om Foods", "OM FOODS LTD"], False), "one name written in two ways"
 
 
+def test_one_that_fits_as_well_is_never_left_out():
+    many = ["Robert Trading", "Roert Traders", *(f"Robert Alpha{i}" for i in range(199)), *(f"Other{i} Traders" for i in range(199))]
+    assert Names(many).find("Robert Traders") == ([], True)
+    assert Names([f"Suresh {'abcdefghijklmnopqrst'[i % 20]}{'abcdefghijklmnopqrst'[i // 20]}x" for i in range(400)]).find("Suresh") == ([], True), "too many to look at"
+
+
+def test_long_texts_take_no_time():
+    import time
+    long, start = "ab" * 10_000, time.perf_counter()
+    names = Names([f"{long} Traders", " ".join(f"word{i}" for i in range(4000))])
+    assert names.find(f"{long}c Traders") == ([], False) and names.find(f"{long} Traders")[0] == [f"{long} Traders"]
+    assert names.find(" ".join(f"word{i}" for i in range(3999))) == ([], False)
+    assert time.perf_counter() - start < 5
+
+
 def test_measured():
     sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
     from measure_duplicates import joined

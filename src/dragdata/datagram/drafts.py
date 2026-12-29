@@ -132,7 +132,7 @@ def show(engine: Engine, ws: str, user: dict, rid: str) -> dict:
         waits, view = _waits(conn, ws, user, role, p["steps"]), View.load(conn, ws, role, user["id"])
         seen = [P.told(s, role, view) for s in p["steps"]]
         try:
-            P.make_all(conn, ws, task, reader=role)
+            P.make_all(conn, ws, task, reader=role, view=view)
         except ActionError as exc:
             problem, at = str(exc), getattr(exc, "step", None)
     mine = p["by"] == user["id"]
@@ -147,7 +147,7 @@ def reading(engine: Engine, ws: str, user: dict, rid: str) -> Iterator[Connectio
     """A connection that sees the workspace with the changes of the draft made. Nothing is kept."""
     with P.answering(), taken_back(engine) as conn:
         task, role = _get(conn, ws, user, rid, own=False)
-        P.make_all(conn, ws, task, reader=role)
+        P.make_for(conn, ws, task, role, View.load(conn, ws, role, user["id"]))
         yield conn
 
 
@@ -172,6 +172,10 @@ def add(engine: Engine, ws: str, user: dict, rid: str, op: str, body: BaseModel,
         return _add(engine, ws, user, rid, op, body, at)
 
 
+class Finished(BaseModel):
+    seen: list[str] | None = Field(default=None, max_length=MAX_STEPS)  # the ids of the changes that were looked at
+
+
 class Meanwhile(ActionError):
     """The draft got or lost a change while another one was tried."""
 
@@ -182,7 +186,7 @@ def _add(engine: Engine, ws: str, user: dict, rid: str, op: str, body: BaseModel
         before = task["payload"]["steps"]
         if len(before) >= MAX_STEPS:
             raise ActionError(f"A draft can hold {MAX_STEPS} changes. Finish this one first", 409)
-        P.make_all(conn, ws, task, reader=role)
+        P.make_all(conn, ws, task, reader=role, view=View.load(conn, ws, role, user["id"]))
         step, done = _tried(conn, ws, (user, role), op, at, body, T.new_id("st"))
     _replace(engine, ws, user, rid, before, [*before, step])
     return {"ok": True, "drafted": True, **({"id": done["id"]} if "id" in done else {})}
@@ -205,6 +209,7 @@ def remove(engine: Engine, ws: str, user: dict, rid: str, sid: str) -> None:
             i = next((n for n, s in enumerate(before) if s["id"] == sid), None)
             if i is None:
                 raise ActionError("This change is not in the draft any more", 404)
+            view = View.load(conn, ws, role, user["id"])
             try:
                 P.make_all(conn, ws, task)
                 sound = True
@@ -219,19 +224,23 @@ def remove(engine: Engine, ws: str, user: dict, rid: str, sid: str) -> None:
                     try:
                         rest.append(_tried(conn, ws, P.asker(conn, ws, s if "by" in s else task["payload"]), s["op"], s["at"], P.OPS[s["op"]].body.model_validate(s["body"]), s["id"])[0])
                     except (ActionError, RenameError, LookupError) as exc:
-                        seen = P.told(s, role)
+                        seen = P.told(s, role, view)
                         raise ActionError(f"\u201c{seen['title']}\u201d needs this change{f' ({exc})' if seen is s else ''}. Remove that one first", 409) from exc
         _replace(engine, ws, user, rid, before, rest)
 
 
 # --------------------------------------------------------------------------- finishing one
-def finish(engine: Engine, ws: str, user: dict, rid: str) -> dict:
-    """Make all changes, or ask an owner to, if this workspace wants that."""
+def finish(engine: Engine, ws: str, user: dict, rid: str, seen: list[str] | None = None) -> dict:
+    """Make all changes, or ask an owner to, if this workspace wants that. ``seen`` are the ids of the changes they looked at:
+    somebody else who works in the draft can have added one since."""
     with P.answering(), engine.begin() as conn:
         task, role = _get(conn, ws, user, rid, lock=True, decides=True)
         if not task["payload"]["steps"]:
             raise ActionError("This draft has no changes yet")
-        if _waits(conn, ws, user, role, task["payload"]["steps"]):
+        there = task["payload"]["steps"]
+        if seen != [s["id"] for s in there] and (seen is not None or any(s.get("by", user["id"]) != user["id"] for s in there)):
+            raise ActionError("This draft was changed since you opened it. Look at it again before you finish it", 409)
+        if _waits(conn, ws, user, role, there):
             conn.execute(R.update().where(R.c.id == rid).values(status="open"))
             _log(conn, ws, user, "submitted", rid, {"name": task["payload"]["name"]})
             return {"proposed": True}

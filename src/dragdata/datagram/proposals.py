@@ -536,13 +536,13 @@ def told(step: dict, role: str, view: View | None = None) -> dict:
     return {"id": step["id"], "op": step["op"], "title": f"A change to {what}", "rows": [], "by_email": step.get("by_email")}
 
 
-def told_all(task: dict, role: str) -> dict:
+def told_all(task: dict, role: str, view: View | None = None) -> dict:
     """A review task with ``told`` for each of its changes."""
     p = task["payload"]
     if task["kind"] != KIND or "steps" not in p:
         return task
     seen = {"seen": mark(task)} if role == "owner" else {}  # nobody else approves, and it is worked out from what they are not told
-    return {**task, "payload": {**p, "steps": [told(s, role) for s in p["steps"]]}, **seen}
+    return {**task, "payload": {**p, "steps": [told(s, role, view) for s in p["steps"]]}, **seen}
 
 
 def mark(task: Any) -> str:
@@ -564,9 +564,9 @@ class StepError(ActionError):
 _HELD = {"save_type", "delete_type", "save_property", "delete_property", "save_link", "delete_link"}
 
 
-def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None, reader: str = "owner") -> list[dict]:
+def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None, reader: str = "owner", view: View | None = None) -> list[dict]:
     """Every change of the task in its order, as the person who asked for it may make it. Returns what each one did.
-    ``reader`` is the role of who is told what went wrong."""
+    ``reader`` is the role of who is told what went wrong, and ``view`` what they may see."""
     known: dict[str, tuple[dict, str]] = {}
     out = []
     for s in steps(task):
@@ -585,10 +585,27 @@ def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None,
                 out.append(_make(conn, ws, op, at, body, _by(conn, ws, user, role), approver))
         except (ActionError, RenameError, LookupError) as exc:
             if "id" in s:
-                seen = told(s, reader)
+                seen = told(s, reader, view)
                 raise StepError(f"{s['title']}: {exc}" if seen is s else f"{seen['title']} can no longer be made", s["id"]) from exc
             raise
     return out
+
+
+def make_for(conn: Connection, ws: str, task: Any, role: str, view: View) -> None:
+    """The same for somebody who looks around in the draft. They do not see what an owner prepares of actions and automatic
+    requests, just as ``told`` keeps it from them: those stay as they are now."""
+    kept = [(t, {r["id"]: dict(r) for r in conn.execute(sa.select(t).where(t.c.workspace_id == ws)).mappings()})
+            for t in (T.action_types, T.automations)] if role != "owner" and any(s["op"] in _FOR_OWNERS for s in steps(task)) else []
+    make_all(conn, ws, task, reader=role, view=view)
+    for t, rows in kept:
+        there = {r["id"]: dict(r) for r in conn.execute(sa.select(t).where(t.c.workspace_id == ws)).mappings()}
+        if new := there.keys() - rows.keys():
+            conn.execute(t.delete().where(t.c.id.in_(new)))
+        for i, row in rows.items():
+            if i not in there:
+                conn.execute(t.insert().values(**row))
+            elif there[i] != row:
+                conn.execute(t.update().where(t.c.id == i).values(**row))
 
 
 def decide(conn: Connection, ws: str, task: Any, approve: bool, user: dict, role: str) -> dict:
@@ -617,9 +634,10 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         def tried() -> dict:
             return {k: _examples(conn, ws, k[0], _formula_now(conn, ws, k[0], f), user, role) for k, f in formulas.items()}
         before, was = _values(conn, ws, user, role), tried()
-        around = Around(conn, ws, settings) if role == "owner" and not View.load(conn, ws, role, user["id"]) else None
+        view = View.load(conn, ws, role, user["id"])
+        around = Around(conn, ws, settings) if role == "owner" and not view else None
         try:
-            done = make_all(conn, ws, task, reader=role)
+            done = make_all(conn, ws, task, reader=role, view=view)
         except (ActionError, RenameError, LookupError) as exc:
             return {"problem": str(exc), "measures": [], "examples": [], "notes": [], "questions": None}
         after = _values(conn, ws, user, role)

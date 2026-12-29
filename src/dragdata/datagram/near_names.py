@@ -24,7 +24,9 @@ from .duplicates import FUZZY, GENERIC, latin, sounds, words
 
 ENOUGH = 0.8     # how much of the two names has to agree, by the weight of their words
 APART = 0.1      # how much better the best name has to fit than the next one
-MOST = 300       # names that are looked at for one name. The rarest words come first
+MOST = 300       # names that are compared with one name. With more it is left open
+MOST_WORDS = 20  # a longer text is no name, and only the very same one counts. So it is with longer words:
+LONGEST = 40     # comparing two takes time that grows with the square of their length
 _PRIVATE = re.compile(r"\(\s*p\s*\)|\bp\.?\s+(?=ltd|limited)", re.IGNORECASE)  # (P) Ltd.
 KNOWN = 0.05     # a trade word such as Traders counts as if at least this share of all names had it
 
@@ -34,7 +36,7 @@ def _same(a: str, b: str) -> float:
     """How far two words are the same one, 0 to 1."""
     if a == b:
         return 1.0
-    if any(c.isdigit() for c in a + b):
+    if len(a) > LONGEST or len(b) > LONGEST or any(c.isdigit() for c in a + b):
         return 0.0
     short, long = sorted((a, b), key=len)
     if long in GENERIC and len(short) >= 3 and short[:3] == long[:3]:  # Of other words that says nothing: Ram is not Ramesh
@@ -61,18 +63,28 @@ class Names:
         for w in self.of:
             self.turned[tuple(sorted(w))].append(w)
         self.count: Counter[str] = Counter(x for w in self.of for x in set(w))
-        self.at: dict[str, list[tuple[str, ...]]] = defaultdict(list)
+        self.holding: dict[str, set[tuple[str, ...]]] = defaultdict(set)  # a word -> the names with it
         for w in self.of:
-            for k in self._keys(w):
-                self.at[k].append(w)
+            if len(w) <= MOST_WORDS:
+                for x in w:
+                    self.holding[x].add(w)
+        self.written: dict[str, list[str]] = defaultdict(list)  # a key -> the words that have it
+        for x in self.holding:
+            for k in self._keys(x):
+                self.written[k].append(x)
+        self.known: dict[str, set[tuple[str, ...]]] = {}
 
     @staticmethod
     def _words(name: str) -> tuple[str, ...]:
         return tuple(words(latin(_PRIVATE.sub(" ", name))))
 
     @staticmethod
-    def _keys(w: tuple[str, ...]) -> set[str]:
-        return {x[:4] for x in w} | {f"~{s}" for x in w if len(s := sounds(x)) >= 2}
+    def _keys(x: str) -> set[str]:
+        """Two words that count as the same share one of these: how they begin, how they sound, or all letters but one."""
+        if len(x) > LONGEST:
+            return {x}
+        out = {x[:3]} | ({f"~{s}"} if len(s := sounds(x)) >= 2 else set())
+        return out | {f"-{x[:i]}{x[i + 1:]}" for i in range(len(x))} | {f"-{x}"} if len(x) >= 4 else out
 
     def _weight(self, word: str) -> float:
         share = (self.count[word] + 1) / (len(self.of) + 20)
@@ -93,28 +105,41 @@ class Names:
             return 0.0
         return both / (all_ + sum(self._weight(x) for x in (*over, *left)) / 2)
 
-    def _near(self, w: tuple[str, ...]) -> set[tuple[str, ...]]:
-        out: set[tuple[str, ...]] = set()
-        lists = sorted((self.at[k] for k in self._keys(w) if k in self.at), key=len)
-        for found in lists:
-            if len(out) + len(found) > MOST:
-                break
-            out.update(found)
-        if not out and len(lists) > 1:  # only words that many have: the names that share two of them
-            both = set(lists[0]).intersection(lists[1])
-            return both if len(both) <= MOST else set()
-        return out
+    def _with(self, x: str) -> set[tuple[str, ...]]:
+        """The names with a word like this one."""
+        if x not in self.known:
+            alike = {y for k in self._keys(x) for y in self.written.get(k, ())}
+            self.known[x] = set().union(*(self.holding[y] for y in alike if _same(x, y)))
+        return self.known[x]
+
+    def _near(self, w: tuple[str, ...]) -> set[tuple[str, ...]] | None:
+        """Every name that could stand for this one, or None if those are too many to look at. A part of them would not do:
+        the one that is left out could fit just as well."""
+        if len(w) > MOST_WORDS:
+            return set()
+        own = sorted((self._with(x) for x in {x for x in w if x not in GENERIC}), key=len)
+        if not own:
+            out = set().union(*map(self._with, set(w)))
+        else:  # each of these words needs its like
+            out = own[0]
+            for more in own[1:]:
+                if len(out) <= MOST:
+                    break
+                out = out & more
+        return out if len(out) <= MOST else None
 
     def find(self, name: str) -> tuple[list[str], bool]:
         """How the name it stands for is written in the list, or nothing. And whether it was left open, because more
-        than one fits."""
+        than one fits or too many could."""
         if not (w := self._words(name)):
             return [], False
         if w in self.of:
             return self.of[w], False
         if turned := self.turned.get(tuple(sorted(w))):
             return (self.of[turned[0]], False) if len(turned) == 1 else ([], True)
-        fits = sorted(((s, x) for x in self._near(w) if (s := self._score(w, x)) >= ENOUGH - APART), reverse=True)
+        if (near := self._near(w)) is None:
+            return [], True
+        fits = sorted(((s, x) for x in near if (s := self._score(w, x)) >= ENOUGH - APART), reverse=True)
         if not fits or fits[0][0] < ENOUGH:
             return [], False
         if len(fits) > 1 and fits[0][0] - fits[1][0] < APART:

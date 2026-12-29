@@ -282,7 +282,8 @@ def build_router(rt: Runtime) -> APIRouter:
             if settings.oidc_only and not u["is_admin"]:
                 raise HTTPException(403, f"Sign in with {settings.oidc_name}. Only administrators use a password")
             # Whoever changes the password waits for this sign-in and then ends it, or was first, and then the old one no longer counts.
-            if conn.execute(sa.select(T.users.c.password_hash).where(T.users.c.id == u["id"]).with_for_update(read=True)).scalar() != u["password_hash"]:
+            # The lock is not a shared one: the session writes to this row, and two sign-ins at once would wait for each other.
+            if conn.execute(sa.select(T.users.c.password_hash).where(T.users.c.id == u["id"]).with_for_update()).scalar() != u["password_hash"]:
                 raise HTTPException(401, "Email or password is incorrect")
             token = create_session(conn, u["id"], request.headers.get("user-agent", ""))
             audit(conn, None, dict(u), "auth.login")
@@ -1945,7 +1946,7 @@ def build_router(rt: Runtime) -> APIRouter:
             items = []
             types = G._type_map(conn, ws)
             for r in rows:
-                item = P.told_all(dict(r), role)
+                item = P.told_all(dict(r), role, view)
                 ids = r["payload"].get("object_ids") or ([r["payload"]["object_id"]] if r["payload"].get("object_id") else [])
                 ids = [*ids, *(x for part in r["payload"].get("linked") or [] for x in part), *filter(None, r["payload"].get("fits") or [])]
                 if ids:
@@ -2017,8 +2018,9 @@ def build_router(rt: Runtime) -> APIRouter:
                 r = conn.execute(sa.select(T.review_tasks).where(T.review_tasks.c.id == rid)).mappings().one()
                 try:
                     if r["kind"] == P.KIND:
-                        if body.decision == "approve" and body.seen is not None and body.seen != P.mark(r):
-                            raise HTTPException(409, "This draft was changed since you opened it. Look at it again before you approve it")
+                        if body.decision == "approve" and "steps" in r["payload"] and body.seen != P.mark(r):
+                            raise HTTPException(409, "This draft was changed since you opened it. Look at it again before you approve it" if body.seen
+                                                else "Say which changes you looked at: \u201cseen\u201d of this task in the list of reviews")
                         with P.answering():
                             result.update(P.decide(conn, ws, dict(r), body.decision == "approve", user, role))
                     elif r["kind"] == "action_run":

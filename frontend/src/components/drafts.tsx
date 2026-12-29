@@ -10,6 +10,7 @@ interface Change { id: string; title: string; rows: Part[]; by_email: string }
 interface Draft { id: string; name: string; status: "draft" | "open"; mine: boolean; by_email: string; waits: boolean; shared: boolean; works: boolean; decides: boolean; changes: Change[]; problem: string | null; problem_at: string | null }
 export interface Effect { problem: string | null; measures: { title: string; before: string | null; after: string | null; groups_differ: boolean }[]; examples: { title: string; before: unknown; after: unknown }[]; notes: string[]; questions: Questions | null }
 
+const state = (d: Draft) => [d.status, d.shared, ...d.changes.map((c) => c.id)].join();
 const count = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
 
 /** Every page reads the definitions again, so the page is loaded afresh. */
@@ -73,28 +74,30 @@ export function DraftBanner({ ws }: { ws: string }) {
   const [draft, setIt] = useState<Draft | null>(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
+  const lost = useCallback((e: ApiError) => {
+    const gone = [403, 404, 409].includes(e.status); // finished, discarded, or of somebody else
+    if (gone) enter(ws, null);
+    return gone;
+  }, [ws]);
   const load = useCallback(() => {
     if (!id) return;
-    get<Draft>(`/workspaces/${ws}/drafts/${id}`).then((d) => { setIt(d); setError(""); }).catch((e: ApiError) => {
-      if ([403, 404, 409].includes(e.status)) enter(ws, null); // finished, discarded, or of somebody else
-      else setError(e.message);
-    });
-  }, [ws, id]);
+    get<Draft>(`/workspaces/${ws}/drafts/${id}`).then((d) => { setIt(d); setError(""); }).catch((e: ApiError) => { if (!lost(e)) setError(e.message); });
+  }, [ws, id, lost]);
   useEffect(() => {
     setIt(null);
     load();
     window.addEventListener(DRAFTED, load);
     return () => window.removeEventListener(DRAFTED, load);
   }, [load]);
-  const shared = !!draft?.shared, seen = draft?.changes.map((c) => c.id).join() ?? "";
+  const shared = !!draft?.shared, seen = draft ? state(draft) : "";
   const [fresh, setFresh] = useState(false); // somebody else changed it, and this page still shows it as it was
   useEffect(() => {
     if (!shared) return;
     const t = setInterval(() => {
-      if (!document.hidden) get<Draft>(`/workspaces/${ws}/drafts/${id}`).then((d) => { if (d.changes.map((c) => c.id).join() !== seen) setFresh(true); }).catch(() => undefined);
+      if (!document.hidden) get<Draft>(`/workspaces/${ws}/drafts/${id}`).then((d) => { if (state(d) !== seen) setFresh(true); }).catch(lost);
     }, 15000);
     return () => clearInterval(t);
-  }, [ws, id, shared, seen]);
+  }, [ws, id, shared, seen, lost]);
   if (!id) return null;
   return (
     <div className="draft-bar" role="region" aria-label="Draft" data-testid="draft-bar">
@@ -120,7 +123,7 @@ function Changes({ ws, draft: d, reload, onClose }: { ws: string; draft: Draft; 
   const act = (fn: () => Promise<unknown>, ok: string, then: () => void) => void run(fn, ok).then((r) => { if (r) then(); });
   let foot: ReactNode = <button className="btn" data-close onClick={onClose}>Close</button>;
   if (going) foot = <><span className="small grow">Discard this draft and its {count(d.changes.length)}?</span><button className="btn" onClick={() => setGoing(false)}>Keep it</button><button className="btn danger" disabled={busy} onClick={() => act(() => del(at), "Draft discarded", () => enter(ws, null))}>Discard</button></>;
-  else if (work && d.decides) foot = <><button className="btn" onClick={() => setGoing(true)}>Discard draft</button><span className="grow" /><button className="btn primary" disabled={busy || !some || !!d.problem} onClick={() => act(() => post(`${at}/finish`), "All changes are made", () => enter(ws, null))}>{d.waits ? "Ask an owner to approve" : "Make all changes"}</button></>;
+  else if (work && d.decides) foot = <><button className="btn" onClick={() => setGoing(true)}>Discard draft</button><span className="grow" /><button className="btn primary" disabled={busy || !some || !!d.problem} onClick={() => act(() => post(`${at}/finish`, { seen: d.changes.map((c) => c.id) }), "All changes are made", () => enter(ws, null))}>{d.waits ? "Ask an owner to approve" : "Make all changes"}</button></>;
   else if (d.mine) foot = <button className="btn" disabled={busy} onClick={() => act(() => post(`${at}/take-back`), "You can change it again", () => enter(ws, d.id))}>Take back and go on</button>;
   return (
     <Modal title={d.name} onClose={onClose} footer={foot} wide>
