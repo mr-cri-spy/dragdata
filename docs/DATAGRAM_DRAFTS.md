@@ -7,10 +7,11 @@ Until then nobody else sees any difference, unless you share the draft. It is th
 ## Working in one
 
 1. On the Ontology, Metrics or Dashboards page choose **Work in a draft** and give it a name. Editors and owners can.
+   Owners also find it on the Datasets page.
 2. Change definitions as usual. Each one is added to the draft instead of being made. A change can build on an earlier
    one, such as a metric over a formula, or a dashboard over a metric, that only the draft has.
 3. A bar above every page says that you are in a draft. Ontology, Metrics, Dashboards and Explore show the workspace as
-   the draft would have it, with real numbers. Every other page shows what is live.
+   the draft would have it, with real numbers, and so does the list of combined tables. Everything else is live.
 4. **See changes** lists them, and **See what would change** gives every metric and rule whose value or groups differ.
    An owner also sees which [checked questions](DATAGRAM_CHECKED_QUESTIONS.md) would get a wrong answer.
 5. **Make all changes** makes all of them, or none. Where [an owner approves changes](DATAGRAM_REVIEWED_CHANGES.md), it
@@ -53,17 +54,29 @@ under **Work in a draft**.
 
 Metrics and rules, formulas, interfaces, an object type's name, description, status and title, the name of a property,
 how many records a link may lead to, and which property a column fills. Also [dashboards](DATAGRAM_DASHBOARDS.md) and, for owners,
-[actions](DATAGRAM_ACTIONS.md), [functions in code](DATAGRAM_CODE_FUNCTIONS.md) and
-[automatic requests](DATAGRAM_AUTOMATIONS.md). An editor cannot put one of those three in a draft. So a function, the formula
+[actions](DATAGRAM_ACTIONS.md), [functions in code](DATAGRAM_CODE_FUNCTIONS.md),
+[automatic requests](DATAGRAM_AUTOMATIONS.md) and [combined tables](DATAGRAM_COMBINED_TABLES.md). An editor cannot put one of those four in a draft. So a function, the formula
 that calls it, the rule over that formula and what the rule asks for can be tried together. For a function, **See changes** shows
 the lines of code that go and those that come.
 
 Where an owner approves drafts, a dashboard in one waits for them too, although it would not outside a draft.
 
+## Combined tables in a draft
+
+In a draft an owner can make a new combined table, or change the steps of one, and nothing is loaded. **Combine tables** also offers the tables
+that only the draft has, so a whole chain can be prepared.
+
+**See what would change** then makes each of these tables twice from the same rows, with the draft and without it. It gives the number of
+rows that come and go, the first few of each, and the columns that are added or gone. Tables are compared too that the draft does not
+change itself, but that read a changed table or call a changed function. It compares up to 10 tables.
+
+When the draft is made, the tables are loaded in their order: one that reads another waits until that one is there.
+
 ## What it does not do
 
-- It holds definitions, not data, sources or combined tables. What a new function would do to the rows of a table is not
-  shown.
+- It holds how a combined table is made, not its rows. What metrics and rules would make of the new rows is not worked out, and
+  object types follow only after the rows are loaded.
+- Files, scheduled pulls, the checks on a table and its use in CashFlow cannot be part of a draft. Nor can deleting a combined table.
 - An action in a draft can be read, not tried. You run it after the draft is made. An automatic request in a draft asks for nothing until then.
 - A draft holds up to 30 changes, and a person up to 10 drafts.
 - Nothing is stored twice: each page makes the changes again and takes them back. On a type with many thousands of

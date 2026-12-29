@@ -20,8 +20,9 @@ import json
 import re
 import threading
 from collections import defaultdict
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -53,6 +54,7 @@ _READ = ("COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW")
 MAX_PAIRS = 50  # that the preview shows
 _one_at_a_time = threading.Lock()
 Pair = tuple[str, str]  # object type id, property
+Every = Literal["change", "hour", "day", "week"] | None  # when a table is made again; None is only by hand
 
 
 class CombineError(SourceError):
@@ -61,6 +63,9 @@ class CombineError(SourceError):
 
 class NotYet(Exception):
     """A table this needs is being loaded right now."""
+
+
+LOADING = "One of the tables is being loaded. Try again in a moment"
 
 
 # --------------------------------------------------------------------------- what an owner defines
@@ -203,17 +208,31 @@ def _properties(conn: Connection, table: Any) -> dict[str, Pair]:
 class _Reader:
     """Reads tables, and gives every record it met a number, which is what the rows carry."""
 
-    def __init__(self, conn: Connection, ws: str):
-        self.conn, self.ws = conn, ws
+    def __init__(self, conn: Connection, ws: str, again: Mapping[str, Tables] | None = None, most: int = 0):
+        """``again`` holds combined tables, by their file, that are made afresh when they are read, as a draft has them."""
+        self.conn, self.ws, self.again, self.most = conn, ws, again or {}, most
         self.records: list[str] = []
         self.file_ids: set[str] = set()
+        self._made: dict[str, Combined] = {}
 
     def keys(self) -> dict[str, str]:
         """The property that tells the objects of each type apart."""
         o = T.object_types.c
         return {i: key for i, key in self.conn.execute(sa.select(o.id, o.key_property).where(o.workspace_id == self.ws)) if key}
 
+    def made(self, file: str) -> Combined:
+        """One of ``again``. No table needs its own result, so this ends."""
+        if file not in self._made:
+            try:
+                self._made[file] = _small_enough(combine(self, self.again[file], self.most), self.most)
+            except CombineError as exc:
+                raise CombineError(f"{file[:-4]}: {exc}") from exc
+        return self._made[file]
+
     def read(self, ref: Ref) -> Loaded:
+        if ref.file in self.again:
+            c = self.made(ref.file)  # copied, because a step changes the rows it gets
+            return Loaded([*c.out.columns], [dict(r) for r in c.out.rows], dict(c.kinds), {n: replace(c.origins[n]) for n in c.out.columns}, c.conditions)
         t = find(self.conn, self.ws, ref)
         if len(self.records) + t.row_count > MAX_ROWS_READ:
             raise CombineError(f"The tables have more than {MAX_ROWS_READ:,} rows together")
@@ -674,26 +693,43 @@ def _breaks(cell: str) -> int:
     return cell.replace("\r\n", "\n").replace("\r", "\n").count("\n")
 
 
+@contextmanager
+def alone() -> Iterator[None]:
+    """Making a table takes memory, so this server makes one at a time."""
+    with _one_at_a_time:
+        yield
+
+
+def _small_enough(c: Combined, most: int) -> Combined:
+    if len(c.out.rows) > most:
+        raise CombineError(f"The result has more than {most:,} rows")
+    return c
+
+
 def _build(engine: Engine, settings: Settings, ws: str, t: Tables) -> tuple[Combined, bytes, Made]:
-    with _one_at_a_time, engine.connect() as conn:
+    with alone(), engine.connect() as conn:
         if conn.dialect.name == "postgresql":  # all tables as they were at one moment
             conn = conn.execution_options(isolation_level="REPEATABLE READ")
         with conn.begin():
-            read = _Reader(conn, ws)
-            c = combine(read, t, settings.max_rows_per_file)
-            if len(c.out.rows) > settings.max_rows_per_file:
-                raise CombineError(f"The result has more than {settings.max_rows_per_file:,} rows")
-            body, made = _file(c, read.records)
-            made.hidden = hidden_columns(made.columns, made.conditions, View.load(conn, ws))
-        if len(body) > settings.max_file_bytes:
-            raise CombineError(f"The result is larger than {settings.max_file_bytes // (1024 * 1024)} MB")
-        return c, body, made
+            return _build_on(conn, settings, ws, t)
+
+
+def _build_on(conn: Connection, settings: Settings, ws: str, t: Tables, again: Mapping[str, Tables] | None = None) -> tuple[Combined, bytes, Made]:
+    read = _Reader(conn, ws, again, settings.max_rows_per_file)
+    c = _small_enough(combine(read, t, settings.max_rows_per_file), settings.max_rows_per_file)
+    body, made = _file(c, read.records)
+    made.hidden = hidden_columns(made.columns, made.conditions, View.load(conn, ws))
+    if len(body) > settings.max_file_bytes:
+        raise CombineError(f"The result is larger than {settings.max_file_bytes // (1024 * 1024)} MB")
+    return c, body, made
 
 
 def obtain(engine: Engine, settings: Settings, src: Any, t: Tables) -> Any:
     """The file of this run, in the shape a pull has."""
     from .source_reading import Got
     ws, name = src["workspace_id"], src["name"]
+    with engine.connect() as conn:
+        _after_those_it_reads(conn, ws, t)
     c, body, made = _build(engine, settings, ws, t)
     with engine.connect() as conn:
         if any(View.load(conn, ws).hides(*p) for p in made.conditions) and _shares_type(conn, ws, name):
@@ -704,6 +740,15 @@ def obtain(engine: Engine, settings: Settings, src: Any, t: Tables) -> Any:
             f"{near:,} {'row was' if near == 1 else 'rows were'} matched by nearly the same name" if near else "",
             f"{unsure:,} {'was' if unsure == 1 else 'were'} left open, because several names fit" if unsure else ""]
     return Got(body, "csv", ". ".join(x for x in said if x), made=made)
+
+
+def _after_those_it_reads(conn: Connection, ws: str, t: Tables) -> None:
+    """Several tables that build on each other can be due at once, as after a draft. Each waits for those it is made from."""
+    s, r = T.data_sources.c, T.source_runs.c
+    files = {x.file for x in t.reads()}
+    for x in conn.execute(sa.select(s.name, s.config, s.next_run_at, sa.exists().where(r.source_id == s.id).label("ran")).where(s.workspace_id == ws)):
+        if f"{x.name}.csv" in files and x.config["kind"] == "tables" and (not x.ran or (x.next_run_at and T.aware(x.next_run_at) <= T.now())):
+            raise NotYet
 
 
 def _shares_type(conn: Connection, ws: str, name: str) -> bool:
@@ -718,7 +763,21 @@ def try_out(engine: Engine, settings: Settings, ws: str, t: Tables) -> dict:
     try:
         c, _, made = _build(engine, settings, ws, t)
     except NotYet:
-        raise CombineError("One of the tables is being loaded. Try again in a moment") from None
+        raise CombineError(LOADING) from None
+    return _shown(c, made)
+
+
+def tried(conn: Connection, settings: Settings, ws: str, t: Tables, again: Mapping[str, Tables]) -> dict:
+    """The same on a connection that sees a draft, which makes the tables in ``again`` afresh."""
+    try:
+        with alone():
+            c, _, made = _build_on(conn, settings, ws, t, again)
+    except NotYet:
+        raise CombineError(LOADING) from None
+    return _shown(c, made)
+
+
+def _shown(c: Combined, made: Made) -> dict:
     return {"before": c.before, "after": len(c.out.rows), "steps": c.out.notes,
             "columns": [{"name": n, "kind": c.kinds[n].kind} for n in c.out.columns], "hidden": made.hidden,
             "rows": [[r.get(n, "")[:200] for n in c.out.columns] for r in c.out.rows[:10]]}

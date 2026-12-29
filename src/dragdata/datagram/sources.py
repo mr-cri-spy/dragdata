@@ -412,8 +412,9 @@ def _load(row, settings: Settings) -> tuple[Outside, str]:
         raise SourceError("The saved password can no longer be read. Delete this source and add it again") from exc
 
 
-def create(conn: Connection, settings: Settings, ws: str, name: str, config: Outside | Tables, secret: str,
+def create(conn: Connection, settings: Settings | None, ws: str, name: str, config: Outside | Tables, secret: str,
            every: str | None, user: dict) -> str:
+    """``settings`` hold the key for the password. A combined table has none, so it can be made without them."""
     from .assistant import _fernet
     s = T.data_sources
     if isinstance(config, Postgres) and not config.table:
@@ -426,7 +427,7 @@ def create(conn: Connection, settings: Settings, ws: str, name: str, config: Out
     sid = T.new_id("src")
     conn.execute(s.insert().values(
         id=sid, workspace_id=ws, name=name, config=config.model_dump(mode="json", by_alias=True),
-        ciphertext=_fernet(settings).encrypt(secret.encode()).decode(), every=every, next_run_at=T.now(),
+        ciphertext=_fernet(settings).encrypt(secret.encode()).decode() if settings else "", every=every, next_run_at=T.now(),
         accept_changes=False, failures=0, created_by=user["id"], created_at=T.now()))
     return sid
 
