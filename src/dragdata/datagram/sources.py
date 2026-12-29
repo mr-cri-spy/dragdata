@@ -617,7 +617,10 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                                .order_by(r.c.started_at.desc()).offset(KEEP_RUNS)).scalars().all()
             if gone:
                 conn.execute(r.delete().where(r.c.id.in_(gone)))
-            unwanted = I.not_kept(conn, row["id"]) if row["config"]["kind"] == "push" else []
+            unwanted = []
+            if row["config"]["kind"] == "push":
+                I.sooner(conn, row["id"], T.now())
+                unwanted = I.not_kept(conn, row["id"])
         else:
             unwanted = []
     for fid, key in unwanted:

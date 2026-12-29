@@ -9,7 +9,7 @@ Integrations, "Scheduled pulls". It uses no paid service.
 | A file on the web | A CSV, JSON or Excel file at an HTTPS address, with an optional access token |
 | A web API | The rows that another system answers with as JSON, [page by page](#rows-from-a-web-api) |
 | Google Sheet | One tab, through its share link. The sheet must be open to anyone with the link |
-| Another system | The rows that it [sends itself](#rows-that-another-system-sends), loaded within a minute |
+| Another system | The rows that it [sends itself](#rows-that-another-system-sends), loaded within seconds or a minute |
 
 ## How a pull works
 
@@ -78,8 +78,14 @@ curl https://your-datagram.example.com/api/dg/rows \
 - **Sending the same again does no harm.** A sender that got no answer can simply repeat the request.
 - **The order counts.** If two requests change the same row, the later one wins. A sender should wait for one answer before
   it sends the next change to the same row.
-- **Loading.** The first rows are loaded at once. After that, all that comes within a minute is loaded together. An owner can
-  choose every hour, day or week instead.
+- **Loading.** The first rows are loaded at once. In a table that changes now and then, later rows were in the graph
+  after 4 to 9 seconds with 50 rows in the table, 5 to 19 with 5,000, and 10 to 30 with 20,000 (six changes each, 29 December,
+  on a development machine with PostgreSQL). DataGram loads once a minute instead when the table was loaded 30 times in the last hour, or when
+  the last pull failed or was held. A table that takes long to load waits ten times as long as that took, up to a minute. All
+  that comes until then is loaded together. An owner can choose every hour, day or week instead.
+- **A small change is a small load.** Only the rows that differ are written. With 5 changed rows in a table of 20,000, that
+  took about 2 seconds and 34 kB of storage. It was 8 seconds and 15 MB before (29 December, on a development machine
+  with PostgreSQL). Every load still reads the whole table, so a larger one takes longer.
 - **Everything else on this page holds too**: cleaning, checks, holding back a bad load, CashFlow, and combined tables that
   follow.
 - **Numbers** are kept as they were written, so `1.10` stays `1.10`. A cell holds one value, not a list or an object.

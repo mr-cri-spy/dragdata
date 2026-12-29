@@ -149,6 +149,89 @@ def test_nothing_is_loaded_before_rows_come_and_then_within_a_minute(w):
     assert when(w) == due  # a steady stream does not put it off
 
 
+def ago(w, **runs):
+    """The pulls so far, as if they had been longer ago."""
+    with w.dg.rt.engine.begin() as conn:
+        for x in conn.execute(sa.select(T.source_runs)).all():
+            conn.execute(T.source_runs.update().where(T.source_runs.c.id == x.id).values(started_at=T.aware(x.started_at) - timedelta(**runs)))
+        for x in conn.execute(sa.select(T.jobs)).all():
+            conn.execute(T.jobs.update().where(T.jobs.c.id == x.id).values(finished_at=T.aware(x.finished_at) - timedelta(**runs)))
+
+
+def wait(w, n):
+    """Send a change and say in how many seconds it is loaded."""
+    now = T.now()
+    w.send(rows=[ROWS[0] | {"amount": n}])
+    return (when(w) - now).total_seconds()
+
+
+def ready(w):
+    w.new()
+    w.send(rows=ROWS)
+    w.load()
+    ago(w, minutes=5)
+
+
+def test_a_table_that_changes_now_and_then_is_loaded_within_seconds(w):
+    ready(w)
+    assert I.SETTLE.total_seconds() <= wait(w, 11) < 4
+    due = when(w)
+    wait(w, 12)
+    assert when(w) == due
+    w.load()
+    assert float(w.values("i1", "amount")) == 12
+    assert 3 < wait(w, 13) <= 61  # at least five seconds after the last one began
+
+
+def test_a_table_that_changes_all_the_time_is_loaded_once_a_minute(w):
+    ready(w)
+    with w.dg.rt.engine.begin() as conn:
+        x = dict(conn.execute(sa.select(T.source_runs)).one()._mapping)
+        conn.execute(T.source_runs.insert(), [x | {"id": f"run_{n}", "file_id": None, "started_at": T.now() - timedelta(seconds=1 + 60 * n)}
+                                              for n in range(I.OFTEN - 1)])
+    assert 55 < wait(w, 11) <= 61
+    with w.dg.rt.engine.begin() as conn:  # an hour later it is quick again
+        conn.execute(T.data_sources.update().values(next_run_at=None))
+    ago(w, hours=1)
+    assert wait(w, 12) < 4
+
+
+def test_a_table_that_takes_long_to_load_waits_longer(w):
+    ready(w)
+    with w.dg.rt.engine.begin() as conn:
+        began = T.now() - timedelta(seconds=4)
+        conn.execute(T.source_runs.update().values(started_at=began))
+        conn.execute(T.jobs.update().values(finished_at=began + timedelta(seconds=3)))
+    assert 24 < wait(w, 11) < 28  # ten times three seconds, of which four are over
+
+
+@pytest.mark.parametrize("status", ["failed", "held"])
+def test_after_a_pull_that_went_wrong_it_waits_a_minute(w, status):
+    ready(w)
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.source_runs.update().values(status=status))
+    assert 59 < wait(w, 11) <= 61
+
+
+def test_rows_that_come_while_a_quick_pull_runs_do_not_wait_a_minute(w):
+    ready(w)
+    wait(w, 11)
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.data_sources.update().values(next_run_at=T.now()))
+
+    def reader(config, secret, settings):
+        body = S.read(config, secret, settings)
+        assert wait(w, 99) > 59
+        assert wait(w, 99) > 55  # still not sooner: the pull is not over
+        return body
+    S.pull_one(w.dg.rt.engine, w.dg.rt.store, w.dg.settings, reader)
+    assert (when(w) - T.now()).total_seconds() < 55
+    w.dg.drain()
+    w.load()
+    assert float(w.values("i1", "amount")) == 99
+    assert when(w) is None
+
+
 def test_rows_that_come_while_a_pull_runs_are_loaded_after_it(w):
     w.new()
     w.send(rows=ROWS)

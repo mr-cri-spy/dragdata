@@ -24,7 +24,7 @@ const PAGES: [string, string, string, string][] = [
 const KEYS: [string, string, string][] = [["bearer", "As a bearer token (most common)", ""], ["header", "In a header of its own", "Name of the header, such as X-Api-Key"], ["basic", "As user:password (Basic)", ""], ["address", "In the address", "Name in the address, such as api_key"]];
 interface Seen { pages?: { rows_at: string; first: number; second: number }; tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
 const EVERY: [string, string][] = [["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
-const SENT: [string, string][] = [["arrival", "Within a minute"], ...EVERY];
+const SENT: [string, string][] = [["arrival", "Soon after they arrive"], ...EVERY];
 interface Door { id: string; token: string; path: string; key: string[] }
 export const TONE = { loaded: "ok", unchanged: "", held: "warn", failed: "bad" } as const;
 

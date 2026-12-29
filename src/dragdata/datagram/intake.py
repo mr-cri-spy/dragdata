@@ -7,7 +7,7 @@
   was kept.
 * **The token opens one door.** It can send rows to its own table and nothing else: not read them, nor touch another table.
   Only its digest is stored. It stops when the person who made it is no longer an owner.
-* **Old copies are not kept for ever.** A table that is loaded every minute would fill the storage in a day, so only the
+* **Old copies are not kept for ever.** A table that is loaded all day would fill the storage in a day, so only the
   newest versions keep their file. What they said, and when, stays in the graph.
 """
 from __future__ import annotations
@@ -39,7 +39,11 @@ MAX_BODY = 5 * 1024 * 1024
 MAX_ROWS = 10_000  # in one request
 MAX_COLUMNS = 500
 MAX_NAME = 200
-GAP = timedelta(minutes=1)  # between two loads, however much arrives
+GAP = timedelta(minutes=1)  # between two loads of a table that changes all the time
+QUICK = timedelta(seconds=5)  # and of one that changes now and then
+SETTLE = timedelta(seconds=2)  # what is sent in several requests is loaded together
+SHARE = 10  # loading one table takes at most this part of the time: a tenth
+OFTEN = 30  # loads in an hour, after which it is once a minute. Every load leaves a version, and storage is small
 KEEP_FILES = 10
 _CHUNK = 500
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -212,16 +216,43 @@ def take(conn: Connection, settings: Settings, source, sent: Sent) -> dict:
 
 
 def _due(conn: Connection, sid: str, first: bool, now: datetime) -> datetime | None:
-    """When what arrived is loaded. The first rows at once, later ones together with all that came within a minute."""
+    """When what arrived is loaded. The first rows at once, later ones a little later, together with all that came until then."""
     s = T.data_sources
     every, planned = conn.execute(sa.select(s.c.every, s.c.next_run_at).where(s.c.id == sid)).one()
     if not first and every != S.ARRIVAL:
         return T.aware(planned) if planned else None
-    due = now if first else now + GAP
-    if planned and T.aware(planned) <= due:
+    if planned and T.aware(planned) <= (now if first else now + GAP):
         return T.aware(planned)
-    conn.execute(s.update().where(s.c.id == sid).values(next_run_at=due))  # also while a pull runs, which may have missed these
+    # A time further away is the lease of a pull that runs now, and may have missed these. ``sooner`` follows when it ends.
+    due = now if first else now + GAP if planned else _next_load(conn, sid, now)
+    conn.execute(s.update().where(s.c.id == sid).values(next_run_at=due))
     return due
+
+
+def _next_load(conn: Connection, sid: str, now: datetime) -> datetime:
+    """Within seconds if the table changes now and then, and once a minute if it changes all the time or takes long to load."""
+    r, j = T.source_runs, T.jobs
+    last = conn.execute(sa.select(r.c.status, r.c.started_at).where(r.c.source_id == sid).order_by(r.c.started_at.desc()).limit(1)).first()
+    if last is None or last.status not in ("loaded", "unchanged"):
+        return now + GAP  # what went wrong needs time, and a few failures in a row stop the schedule
+    loaded = sa.and_(r.c.source_id == sid, r.c.status == "loaded")
+    lately = conn.execute(sa.select(sa.func.count()).select_from(r).where(loaded, r.c.started_at > now - timedelta(hours=1))).scalar_one()
+    # Until the rows were in the graph. The first job of the file, as it can be processed again much later.
+    took = conn.execute(sa.select(r.c.started_at, sa.func.min(j.c.finished_at).label("ready")).join(j, j.c.file_id == r.c.file_id)
+                        .where(loaded, j.c.finished_at.is_not(None)).group_by(r.c.id, r.c.started_at)
+                        .order_by(r.c.started_at.desc()).limit(1)).first()
+    gap = GAP
+    if took is not None and lately < OFTEN:
+        gap = min(GAP, max(QUICK, SHARE * (T.aware(took.ready) - T.aware(took.started_at))))
+    return min(now + GAP, max(now + SETTLE, T.aware(last.started_at) + gap))
+
+
+def sooner(conn: Connection, sid: str, now: datetime) -> None:
+    """Rows came while a pull ran, so nobody knew when it would end. It has now."""
+    s = T.data_sources
+    every, planned = conn.execute(sa.select(s.c.every, s.c.next_run_at).where(s.c.id == sid)).one()
+    if every == S.ARRIVAL and planned and (due := _next_load(conn, sid, now)) < T.aware(planned):
+        conn.execute(s.update().where(s.c.id == sid).values(next_run_at=due))
 
 
 def fill(conn: Connection, source_id: str, c: S.Pushed) -> None:
