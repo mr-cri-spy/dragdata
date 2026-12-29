@@ -150,9 +150,11 @@ export type Every = "hour" | "day" | "week" | "month" | "quarter" | "year";
 export interface Split { readonly every?: Every; readonly yearStarts?: number; readonly bands?: number[]; readonly width?: number }
 
 interface Step { object_type_id: string; link?: string; back?: true; conditions?: Condition[]; details?: Condition[] }
+interface Joined { readonly op: "union" | "intersect" | "subtract"; readonly sets: object[] }
 interface Way {
   readonly steps: Step[];
   readonly ids?: string[] | undefined;
+  readonly among?: Joined | undefined;
   readonly names?: string[];
   readonly sort?: { sort: string; descending: boolean };
   readonly split?: { [part: string]: unknown };
@@ -167,7 +169,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   constructor(client: Client, type: ObjectType<any>, way: Way) { this.client = client; this.type = type; this.way = way; }
 
   private changed(more: Partial<Way>): Records<T> { return new Records(this.client, this.type, { ...this.way, ...more }); }
-  private query(more: object): object { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...more }; }
+  private query(more: object): object { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...(this.way.among && { among: this.way.among }), ...more }; }
 
   /** Those that meet every one of the conditions. */
   where(...conditions: Condition[]): Records<T> {
@@ -178,7 +180,24 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   /** What these are linked to, each record once. `details` are conditions on what is in between, for a link with details. */
   to<S extends Row>(link: Link<S>, ...details: Condition[]): Records<S> {
     const step: Step = { object_type_id: link.typeId, link: link.linkId, ...(link.back && { back: true as const }), ...(details.length > 0 && { details }) };
-    return new Records<S>(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids });
+    return new Records<S>(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids, among: this.way.among });
+  }
+
+  /** Those that are in this set or in any of the others, each record once. At most 20 sets can be joined. */
+  union(...others: Records<Row & Pick<T, "$type">>[]): Records<T> { return this.join("union", others); }
+
+  /** Those that are in this set and in all of the others. */
+  intersect(...others: Records<Row & Pick<T, "$type">>[]): Records<T> { return this.join("intersect", others); }
+
+  /** Those that are in this set and in none of the others. */
+  subtract(...others: Records<Row & Pick<T, "$type">>[]): Records<T> { return this.join("subtract", others); }
+
+  private join(op: Joined["op"], others: Records<any>[]): Records<T> {
+    if (others.length === 0) return this;
+    const { steps, ids, among } = this.way, only = steps[0]!;
+    const plain = steps.length === 1 && !only.conditions?.length && !ids;
+    const soFar = plain && among?.op === op ? among.sets : [this.query({})];
+    return this.changed({ steps: [{ object_type_id: this.type.typeId }], ids: undefined, among: { op, sets: [...soFar, ...others.map((o) => o.query({}))] } });
   }
 
   /** Read only these properties, which is quicker. */

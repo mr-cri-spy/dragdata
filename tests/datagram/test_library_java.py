@@ -73,6 +73,8 @@ APP = HEAD + '''
     Invoice few = all.select(props.state).first().get();
     say("few", few.state() != null);
     try { few.amount(); } catch (NoSuchElementException e) { say("not asked", e.getMessage()); }
+    Records<Invoice> large = all.where(props.amount.gte(200));
+    say("joined", open.intersect(large).count() + " " + open.subtract(large).count() + " " + open.union(large).union(large).union(open).count() + " " + open.union(large).where(props.state.eq("held")).count());
     Customer c1 = dg.objects(Customer.kind).get("C1").orElseThrow();
     say("same", dg.objects(Customer.kind).withId(c1.objectId()).get().equals(c1) + " " + c1);
     Link<Invoice> theirs = LINK;
@@ -140,15 +142,15 @@ def test_java_reads_and_asks_the_same(w, java, tmp_path, address):
     assert out == {
         "seen": "[300 null, 200 2026-03-01]", "open": "3 600 250 250 400", "dates": "2026-01-01 2 3 2", "empty": "1 1 null", "exact": "1", "none": "false null",
         "few": "true", "not asked": "amount was not among the properties that were asked for", "same": out["same"],
-        "linked": "3 false 1", "back": "400", "groups": "[open 600 3, held 400 1]", "months": out["months"], "split": "These are split into groups. Use the methods that start with groups",
+        "linked": "3 false 1", "back": "400", "joined": "2 1 4 1", "groups": "[open 600 3, held 400 1]", "months": out["months"], "split": "These are split into groups. Use the methods that start with groups",
         "owes": "600", "late": "[200, 100]", "metric": "1000 4 2", "check": "possible", "run": "waiting waiting true", "refused": out["refused"], "changed": "false",
         "change 0": "4 4 0 0", "change 1": "4 0 1 0", "interrupted": "4", "ended": "401"}
     assert out["same"].startswith("true Customer ") and out["refused"].startswith("409 ") and "10,000" in out["refused"] and int(out["months"].split()[1]) >= 2
 
 
 def test_java_refuses_what_does_not_fit(java, tmp_path):
-    wrong = ['props.due.lt("yesterday")', 'props.amount.eq("100")', "dg.actions.raiseLimit(i)", "dg.functions.owes(i)", "all.sum(props.state)", 'all.withId("o").get().nothing()']
-    right = ["props.due.lt(new Days(-30))", "props.amount.eq(100)", "dg.actions.raiseLimit(c).limit(5)", "dg.functions.owes(c)", "all.sum(props.amount)", 'all.withId("o").get().state()']
+    wrong = ['props.due.lt("yesterday")', 'props.amount.eq("100")', "dg.actions.raiseLimit(i)", "dg.functions.owes(i)", "all.sum(props.state)", "all.union(dg.objects(Customer.kind))", 'all.withId("o").get().nothing()']
+    right = ["props.due.lt(new Days(-30))", "props.amount.eq(100)", "dg.actions.raiseLimit(c).limit(5)", "dg.functions.owes(c)", "all.sum(props.amount)", "all.union(all)", 'all.withId("o").get().state()']
 
     def app(lines):
         return HEAD + "  static void all(DataGram dg, Records<Invoice> all, Invoice i, Customer c) {\n" + "".join(f'    say("x", {x});\n' for x in lines) + "  }\n}\n"

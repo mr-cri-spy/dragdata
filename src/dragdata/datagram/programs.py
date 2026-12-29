@@ -58,7 +58,7 @@ from .runtime import Runtime
 from .storage import StorageError
 from .visibility import EVERYTHING, View, guard
 
-MAX_PAGE, MAX_IDS = 1000, 1000
+MAX_PAGE, MAX_IDS, MAX_SETS = 1000, 1000, 20
 PART, PARTS = 500, 40  # so many records are looked at together, and so many times for one answer
 CLOSED = "A security label closes a kind of record in this workspace, so programs get nothing here"
 Id = Annotated[str, Field(min_length=1, max_length=40)]
@@ -68,12 +68,32 @@ class Set(_Strict):
     """Some records: those of a type that meet conditions, or what they are linked to, step by step."""
     steps: list[E.Step] = Field(min_length=1, max_length=E.MAX_STEPS)
     ids: list[Id] | None = Field(default=None, max_length=MAX_IDS)  # the first step finds only these
+    among: Joined | None = None  # and only those that are in this
 
     @model_validator(mode="after")
     def _shape(self) -> Set:
         if self.steps[0].link or any(s.link is None for s in self.steps[1:]):
             raise ValueError("every step after the first one needs the link that leads to it")
+        if self.among and any(s.steps[-1].object_type_id != self.steps[0].object_type_id for s in self.among.sets):
+            raise ValueError("only sets of records of one type can be joined")
+        if len([*self.every()]) > MAX_SETS + 1:
+            raise ValueError(f"at most {MAX_SETS} sets can be joined for one answer")
         return self
+
+    def every(self) -> Iterator[Set]:
+        """This one and all that it is joined from."""
+        yield self
+        for s in self.among.sets if self.among else ():
+            yield from s.every()
+
+
+class Joined(_Strict):
+    """Records that are in any of some sets, in all of them, or in the first and none of the others."""
+    op: Literal["union", "intersect", "subtract"]
+    sets: list[Set] = Field(min_length=2, max_length=MAX_SETS)
+
+
+Set.model_rebuild()
 
 
 class Columns(Set):
@@ -130,6 +150,8 @@ def _within(conn: Connection, ws: str, q: Set, only: Chosen | None) -> None:
     """Refuse a question that touches a type which the token does not open, also one that only counts links to it."""
     if only is None:
         return
+    for one in q.among.sets if q.among else ():
+        _within(conn, ws, one, only)
     there = set(only.types)
     if any(s.object_type_id not in there for s in q.steps):
         raise ActionError("This token does not open that type", 403)
@@ -174,12 +196,35 @@ def _eyes(conn: Connection, g: dict) -> tuple[View, Rows]:
 
 
 # --------------------------------------------------------------------------- reading
+def _only_theirs(q: Set, rows: Rows) -> None:
+    for s in q.every():
+        E._only_theirs(E.Exploration.model_construct(steps=s.steps, against=None), rows)
+
+
+def _joined(conn: Connection, ws: str, j: Joined, view: View, rows: Rows) -> set[str]:
+    out: set[str] | None = None
+    for s in j.sets:
+        found = {o.id for o, _ in E._walk(conn, ws, s.steps, view, rows, start=_start(conn, ws, s, view, rows))[1]}
+        out = found if out is None else out | found if j.op == "union" else out & found if j.op == "intersect" else out - found
+    return out or set()
+
+
+def _start(conn: Connection, ws: str, q: Set, view: View, rows: Rows) -> set[str] | None:
+    """Which objects the first step may find, or None if any."""
+    given = None if q.ids is None else set(q.ids)
+    if q.among is None:
+        return given
+    joined = _joined(conn, ws, q.among, view, rows)
+    return joined if given is None else joined & given
+
+
 def onward(conn: Connection, ws: str, q: Set, view: View, rows: Rows) -> set[str] | None:
     """Which objects the last step may find, or None if any."""
+    start = _start(conn, ws, q, view, rows)
     if len(q.steps) == 1:
-        return None if q.ids is None else set(q.ids)
+        return start
     before, last = q.steps[:-1], q.steps[-1]
-    _, found, _, _ = E._walk(conn, ws, before, view, rows, start=None if q.ids is None else set(q.ids))
+    _, found, _, _ = E._walk(conn, ws, before, view, rows, start=start)
     _, about = E._about(conn, ws, last, view)
     return E.onward(conn, ws, last, before[-1].object_type_id, about, {o.id for o, _ in found}, view, rows)[0]
 
@@ -230,7 +275,7 @@ def columns_for(conn: Connection, ws: str, q: Columns, view: View, rows: Rows, t
     """What is asked, about what, the columns with their kinds, and those that are left out. ``tell_hidden``: columns that this
     reader may not see are named instead of refused. A page is made once for people with different rights, and has to tell an
     empty value from one that is not shown."""
-    E._only_theirs(E.Exploration.model_construct(steps=q.steps, against=None), rows)
+    _only_theirs(q, rows)
     d, about = E._about(conn, ws, q.steps[-1], view)
     kinds = {p["name"]: p.get("type") for p in E._seen(about, view, rows)}
     columns = [*kinds] if q.columns is None else list(dict.fromkeys(q.columns))
@@ -286,11 +331,11 @@ def _place(after: str | None) -> int:
 
 
 def total(conn: Connection, ws: str, q: Sum, view: View, rows: Rows = E.EVERY_ROW) -> dict:
-    E._only_theirs(E.Exploration.model_construct(steps=q.steps, against=None), rows)
+    _only_theirs(q, rows)
     s = q.steps[-1]
     try:
         d = M.MeasureDefinition(kind="metric", name="asked_for", title="Asked for", object_type_id=s.object_type_id, conditions=s.conditions,
-                                **q.model_dump(exclude={"steps", "ids"}))
+                                **q.model_dump(exclude={"steps", "ids", "among"}))
     except ValidationError as exc:  # such as a sum that does not say of what
         raise ActionError("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()), 422) from exc
     among = onward(conn, ws, q, view, rows)

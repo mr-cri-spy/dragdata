@@ -59,6 +59,7 @@ The [Java library](#in-java) differs a little from the other two.
 | Read all, some, one | `for x in records`, `.take(10)`, `.get("I1")`, `.page(100)` | `for await`, `.take(10)`, `.get("I1")`, `.page(100)` |
 | Narrow down | `.where(...)` with `eq`, `gt`, `one_of`, `is_empty`, `like`, a day counted from today, or how many links there are | the same, in camel case |
 | Follow links | `.to(Invoice.links.x)` for all, `invoice.linked(...)` for one, up to three in a row | `.to(...)`, `dg.linked(invoice, ...)` |
+| Join sets | `.union(b)`, `.intersect(b)`, `.subtract(b)`, also with several | the same |
 | Add up | `.count()`, `.sum(p)`, `.avg(p)`, `.min(p)`, `.max(p)`, `.percentile(p)`, `.different(p)` | the same |
 | Groups | `.split(p, every="month").groups("sum", q)` | `.split(p, { every: "month" }).groups("sum", q)` |
 | [News of changes](#news-of-changes) | `for change in records.watch(): ...` | `const stop = records.watch((change) => ...)` |
@@ -66,6 +67,10 @@ The [Java library](#in-java) differs a little from the other two.
 | Metrics | `dg.metrics.name()` | the same |
 | Functions in code | `dg.functions.name(customer=c)`, which gives a value or typed records | `dg.functions.name({ customer: c })` |
 | Actions | `dg.actions.name(record, limit=5, why="...")` | `dg.actions.name(record, { limit: 5 }, { why: "..." })` |
+
+**Sets of one type can be joined.** "Customers without an open invoice" is `dg.objects(Customer).subtract(open.to(Invoice.links.x))`. What comes out is a set
+like any other: it can be narrowed down, followed, added up, watched and joined again, with 20 sets at most in one question. It is worked out by
+DataGram, and anew for each page of a long list.
 
 **An action is only asked for.** It waits in the review queue, and `dg.run(id)` says what became of it. With `check_only`
 the inputs and checks are tried and nothing is kept. With a `key` of your own, a program that tries again after a lost
@@ -85,6 +90,7 @@ The file goes into `src/main/java/datagram/` as `DataGramClient.java`, and needs
 - `record.amount()` reads a property and is null where there is none. `.get("I1")` and `.first()` give an `Optional`, and `.stream()` a stream.
 - `.split(p, Every.MONTH).groupsSum(q)` gives groups. There is one such method for each way to add up, so that the compiler knows what comes back.
   For a day or a time it is `.avgTime(p)` and `.percentileTime(p, 50)`.
+- Sets are joined one at a time: `a.union(b).union(c)`.
 - An action takes what it needs by name: `dg.actions.raiseLimit(customer).limit(5).key("mine").ask("why")`, or `.check("why")` to only try it.
   A value that is missing or not one of the choices is refused by DataGram, not by the compiler.
 - A function takes its inputs in order, those that can be left out last: `dg.functions.owes(customer)`.
@@ -212,8 +218,8 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 | | |
 |---|---|
 | `GET /api/dg/v1/ontology` | The types, links, actions, functions and metrics, with their ids and a version |
-| `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `columns`, `sort`, `size` and `after` |
-| `POST /api/dg/v1/watch` | The same `steps`, `ids`, `columns` and `sort`. Gives a `mark` with up to 1,000 records. Send it as `seen` next time: `objects` is null if nothing changed |
+| `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `among` if it is only about a joined set (`{"op": "union", "sets": [...]}`, also `intersect` and `subtract`, each set with its own `steps`), `columns`, `sort`, `size` and `after` |
+| `POST /api/dg/v1/watch` | The same `steps`, `ids`, `among`, `columns` and `sort`. Gives a `mark` with up to 1,000 records. Send it as `seen` next time: `objects` is null if nothing changed |
 | `GET /api/dg/v1/objects/{type}/{record}/files/{file}` | What is in a file that the record has now. The id of the file is in the value, as `contract.pdf [at_...]` |
 | `POST /api/dg/v1/aggregate` | The same `steps`, with `aggregate`, `property` and how to split |
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
@@ -232,5 +238,5 @@ Records that change while a list is read are read as they are at that moment. Th
 ## What Palantir's SDK has and this does not
 
 Compared with its public documentation on 29 December 2026, not in a tenant. It also has: changes that are sent at once over an open connection; one fixed view of the data while paging; interfaces and
-media sets; attaching files; sets that are joined or taken away from each other; values worked out for one query; many actions in one call; and packages with versions in a registry.
+media sets; attaching files; values worked out for one query; many actions in one call; and packages with versions in a registry.
 Links between two records of the same type are here only possible where the link has details.

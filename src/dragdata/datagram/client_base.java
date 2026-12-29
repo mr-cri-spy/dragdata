@@ -246,25 +246,29 @@ public final class DataGramClient {
     private final Kind<R> kind;
     private final List<Map<String, Object>> steps;
     private final List<String> ids;
+    private final Map<String, Object> among;
     private final List<String> columns;
     private final Map<String, Object> sort;
     private final Map<String, Object> split;
 
-    Records(Client client, Kind<R> kind, List<Map<String, Object>> steps, List<String> ids, List<String> columns, Map<String, Object> sort, Map<String, Object> split) {
+    Records(Client client, Kind<R> kind, List<Map<String, Object>> steps, List<String> ids, Map<String, Object> among, List<String> columns,
+            Map<String, Object> sort, Map<String, Object> split) {
       this.client = client;
       this.kind = kind;
       this.steps = steps;
       this.ids = ids;
+      this.among = among;
       this.columns = columns;
       this.sort = sort;
       this.split = split;
     }
     private Records<R> with(List<String> onlyIds, List<String> read, Map<String, Object> sorted, Map<String, Object> groups) {
-      return new Records<>(client, kind, steps, onlyIds, read, sorted, groups);
+      return new Records<>(client, kind, steps, onlyIds, among, read, sorted, groups);
     }
     private Map<String, Object> query() {
       Map<String, Object> out = map("steps", steps);
       if (ids != null) out.put("ids", ids);
+      if (among != null) out.put("among", among);
       return out;
     }
     private Map<String, Object> reading() {
@@ -283,7 +287,7 @@ public final class DataGramClient {
       last.put("conditions", all);
       List<Map<String, Object>> now = new ArrayList<>(steps.subList(0, steps.size() - 1));
       now.add(last);
-      return new Records<>(client, kind, now, ids, columns, sort, split);
+      return new Records<>(client, kind, now, ids, among, columns, sort, split);
     }
     /** What these are linked to, each record once. The details are conditions on what is in between, for a link with details. */
     public <S extends Row> Records<S> to(Link<S> link, Condition... details) {
@@ -293,7 +297,22 @@ public final class DataGramClient {
       if (details.length > 0) step.put("details", Arrays.stream(details).map(c -> c.said).toList());
       List<Map<String, Object>> now = new ArrayList<>(steps);
       now.add(step);
-      return new Records<>(client, client.kind(link), now, ids, null, Map.of(), Map.of());
+      return new Records<>(client, client.kind(link), now, ids, among, null, Map.of(), Map.of());
+    }
+    /** Those that are in this set or in the other, each record once. At most 20 sets can be joined, one after the other. */
+    public Records<R> union(Records<R> other) { return joined("union", other); }
+    /** Those that are in both. */
+    public Records<R> intersect(Records<R> other) { return joined("intersect", other); }
+    /** Those that are in this set and not in the other. */
+    public Records<R> subtract(Records<R> other) { return joined("subtract", other); }
+    private Records<R> joined(String op, Records<R> other) {
+      List<Map<String, Object>> start = List.of(map("object_type_id", kind.typeId));
+      boolean goesOn = among != null && among.get("op").equals(op) && steps.equals(start) && ids == null;
+      List<Object> sets = new ArrayList<>(goesOn ? list(among.get("sets")) : List.of(query()));
+      sets.add(other.query());
+      Map<String, Object> all = map("op", op);
+      all.put("sets", sets);
+      return new Records<>(client, kind, start, null, all, columns, sort, split);
     }
     /** Read only these properties, which is quicker. */
     public Records<R> select(Prop<?, ?>... props) { return with(ids, Arrays.stream(props).map(p -> p.name).toList(), sort, split); }
@@ -594,7 +613,7 @@ public final class DataGramClient {
     public final <R extends Row> Records<R> objects(Kind<R> kind) { return objects(kind, null); }
     /** Those among them with these DataGram ids. */
     public final <R extends Row> Records<R> objects(Kind<R> kind, List<String> ids) {
-      return new Records<>(this, kind, List.of(map("object_type_id", kind.typeId)), ids, null, Map.of(), Map.of());
+      return new Records<>(this, kind, List.of(map("object_type_id", kind.typeId)), ids, null, null, Map.of(), Map.of());
     }
     /** What became of an action that was asked for: waiting, applied, rejected, undone or withdrawn. */
     public final Run run(String runId) { return asked(ask("GET", "runs/" + part(runId), null)); }
