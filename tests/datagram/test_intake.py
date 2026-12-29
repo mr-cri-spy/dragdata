@@ -187,7 +187,7 @@ def test_a_table_that_changes_all_the_time_is_loaded_once_a_minute(w):
     ready(w)
     with w.dg.rt.engine.begin() as conn:
         x = dict(conn.execute(sa.select(T.source_runs)).one()._mapping)
-        conn.execute(T.source_runs.insert(), [x | {"id": f"run_{n}", "file_id": None, "started_at": T.now() - timedelta(seconds=1 + 60 * n)}
+        conn.execute(T.source_runs.insert(), [x | {"id": f"run_{n}", "started_at": T.now() - timedelta(seconds=1 + 60 * n)}
                                               for n in range(I.OFTEN - 1)])
     assert 55 < wait(w, 11) <= 61
     with w.dg.rt.engine.begin() as conn:  # an hour later it is quick again
@@ -203,6 +203,26 @@ def test_a_table_that_takes_long_to_load_waits_longer(w):
         conn.execute(T.source_runs.update().values(started_at=began))
         conn.execute(T.jobs.update().values(finished_at=began + timedelta(seconds=3)))
     assert 24 < wait(w, 11) < 28  # ten times three seconds, of which four are over
+
+
+def test_a_load_that_still_goes_on_counts_as_long_as_it_took_so_far(w):
+    ready(w)
+    wait(w, 11)
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.data_sources.update().values(next_run_at=T.now()))
+    S.pull_one(w.dg.rt.engine, w.dg.rt.store, w.dg.settings)  # nobody processes it yet
+    with w.dg.rt.engine.begin() as conn:
+        newest = conn.execute(sa.select(T.source_runs.c.id).order_by(T.source_runs.c.started_at.desc())).scalar()
+        conn.execute(T.source_runs.update().where(T.source_runs.c.id == newest).values(started_at=T.now() - timedelta(seconds=3)))
+    assert 24 < wait(w, 12) < 32  # ten times three seconds, of which three are over
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.data_sources.update().values(next_run_at=T.now()))
+        conn.execute(T.source_runs.update().where(T.source_runs.c.id == newest).values(started_at=T.now() - timedelta(seconds=6)))
+    S.pull_one(w.dg.rt.engine, w.dg.rt.store, w.dg.settings)
+    assert (when(w) - T.now()).total_seconds() > 45  # not ten seconds, now that it is known to take long
+    w.dg.drain()
+    w.load()
+    assert float(w.values("i1", "amount")) == 12
 
 
 @pytest.mark.parametrize("status", ["failed", "held"])

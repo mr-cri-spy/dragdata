@@ -183,6 +183,25 @@ def test_an_uploaded_file_keeps_its_own_id(dg):
     assert states[second["file_id"]] == "COMPLETED" and first != second
 
 
+def test_an_uploaded_file_keeps_its_id_when_a_pull_follows_it(dg):
+    w = Pushing(dg)
+    w.ws = dg.workspace("a")
+    rows = [row(i) for i in range(1, 61)]
+    text = S.as_written(list(rows[0]), [[str(v) for v in r.values()] for r in rows]).encode()
+    mine = dg.upload(w.ws, [("Invoices.csv", text)])[0]["file_id"]
+    w.new()
+    w.send(rows=[row(3, amount=999) if r is rows[2] else r for r in rows])
+    w.load()
+    with dg.rt.engine.connect() as conn:
+        f = conn.execute(sa.select(T.files).where(T.files.c.id == mine)).one()
+    assert (f.status, f.supersedes, dg.rt.store.read(f.storage_key, 10**6)) == ("SUPERSEDED", None, text)
+    pulled = current(w).id
+    assert w.last(w.sid)["file_id"] == pulled != mine
+    w.send(rows=[row(4, amount=998)])
+    w.load()
+    assert current(w).id == pulled  # both are pulled now
+
+
 # --------------------------------------------------------------------------- the order of the rows
 def test_rows_stay_in_their_place():
     def f(*r):

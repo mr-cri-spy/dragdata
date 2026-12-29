@@ -578,8 +578,8 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                 out["message"] = f"{message}. {did}" if message else did
     except X.NotYet:  # a table it reads, or its own last result, is still being loaded
         with engine.begin() as conn:
-            conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(
-                next_run_at=T.now() + SOON))
+            again = I.not_yet(conn, row["id"], T.now()) if row["every"] == ARRIVAL else T.now() + SOON
+            conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(next_run_at=again))
             if row["accept_changes"]:  # the owner's yes was not used, also if a change asked for another run meanwhile
                 conn.execute(s.update().where(s.c.id == row["id"]).values(accept_changes=True))
         return None

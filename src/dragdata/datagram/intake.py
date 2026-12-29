@@ -237,14 +237,20 @@ def _next_load(conn: Connection, sid: str, now: datetime) -> datetime:
         return now + GAP  # what went wrong needs time, and a few failures in a row stop the schedule
     loaded = sa.and_(r.c.source_id == sid, r.c.status == "loaded")
     lately = conn.execute(sa.select(sa.func.count()).select_from(r).where(loaded, r.c.started_at > now - timedelta(hours=1))).scalar_one()
-    # Until the rows were in the graph. The first job of the file, as it can be processed again much later.
-    took = conn.execute(sa.select(r.c.started_at, sa.func.min(j.c.finished_at).label("ready")).join(j, j.c.file_id == r.c.file_id)
-                        .where(loaded, j.c.finished_at.is_not(None)).group_by(r.c.id, r.c.started_at)
+    # Until the rows were in the graph, or until now if they are not yet. The first job of the file, as it can be processed
+    # again much later.
+    took = conn.execute(sa.select(r.c.started_at, sa.func.min(j.c.finished_at).label("ready")).outerjoin(j, j.c.file_id == r.c.file_id)
+                        .where(loaded).group_by(r.c.id, r.c.started_at)
                         .order_by(r.c.started_at.desc()).limit(1)).first()
     gap = GAP
     if took is not None and lately < OFTEN:
-        gap = min(GAP, max(QUICK, SHARE * (T.aware(took.ready) - T.aware(took.started_at))))
+        gap = min(GAP, max(QUICK, SHARE * ((T.aware(took.ready) if took.ready else now) - T.aware(took.started_at))))
     return min(now + GAP, max(now + SETTLE, T.aware(last.started_at) + gap))
+
+
+def not_yet(conn: Connection, sid: str, now: datetime) -> datetime:
+    """When to try again, if the last load is still going on. It takes longer than it was thought to when this one was planned."""
+    return max(now + S.SOON, _next_load(conn, sid, now))
 
 
 def sooner(conn: Connection, sid: str, now: datetime) -> None:

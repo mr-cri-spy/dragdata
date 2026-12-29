@@ -116,9 +116,11 @@ def unchanged(conn: Connection, old_id: str, table: Table, plan: TablePlan, prof
 
 # --------------------------------------------------------------------------- the new version under the old id
 def _pulled(conn: Connection, job_id: str, old_id: str) -> bool:
-    """Whether the new version was pulled, and neither was made from other tables, which know each other by their file."""
+    """Whether both versions were pulled, as whoever uploaded a file knows it by its id, and neither was made from other
+    tables, which know each other by their file."""
     j, m = T.jobs.c, T.made_files.c
     return conn.execute(sa.select(j.kind).where(j.id == job_id)).scalar() == PULLED \
+        and conn.execute(sa.select(j.id).where(j.file_id == old_id, j.kind == PULLED)).first() is not None \
         and conn.execute(sa.select(m.file_id).where(m.file_id == old_id)).first() is None
 
 
