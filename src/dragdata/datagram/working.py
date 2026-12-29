@@ -58,7 +58,7 @@ def mine(conn: Connection, ws: str, user_id: str, role: str, may: set[str]) -> d
     """What someone can choose from, given the labels they ``may`` open. A work that they lack a label for is not named to them."""
     items = [w for w in _with_labels(conn, ws) if {x["id"] for x in w["labels"]} <= may]
     now, has_to = chosen(conn, ws, user_id), _has_to(must(conn, ws), role)
-    known = next((w["name"] for w in _with_labels(conn, ws) if w["id"] == now), None)
+    known = next((w["name"] for w in items if w["id"] == now), None)  # another name may have been given to it since
     return {"items": items, "chosen": now, "name": known, "may_see_all": not has_to,
             "asked": bool(may) and ((now is None and has_to) or (now is not None and known is None))}
 
@@ -66,7 +66,8 @@ def mine(conn: Connection, ws: str, user_id: str, role: str, may: set[str]) -> d
 def choose(conn: Connection, ws: str, user_id: str, role: str, wid: str | None, may: set[str]) -> str | None:
     """Start a work, or with None go back to everything. Returns its name."""
     m = T.memberships.c  # held, so that taking them out of the workspace waits for this and then ends it
-    conn.execute(sa.select(m.user_id).where(m.workspace_id == ws, m.user_id == user_id).with_for_update()).first()
+    if not T.hold(conn, T.memberships, m.workspace_id == ws, m.user_id == user_id):
+        raise LookupError("You are no longer in this workspace")
     name = None
     if wid is None:
         if _has_to(must(conn, ws), role):
@@ -93,11 +94,12 @@ def listed(conn: Connection, ws: str) -> dict:
 
 def _alone(conn: Connection, ws: str) -> None:
     """One change to the kinds of work of a workspace at a time, so that a rule never outlives the last of them."""
-    conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == ws).with_for_update()).first()
+    T.hold(conn, T.workspaces, T.workspaces.c.id == ws)
 
 
-def save(conn: Connection, ws: str, wid: str | None, name: str, opens: list[str], not_mine: set[str]) -> str:
-    """Make or change one. ``not_mine`` are labels that others look after: only they decide in which work those stay open."""
+def save(conn: Connection, ws: str, wid: str | None, name: str, opens: list[str], by: str) -> str:
+    """Make or change one. Only those who look after a label decide in which work it stays open."""
+    from .labels import of_others  # it builds on this module
     if not (name := " ".join(name.split())):
         raise ValueError("Give the work a name")
     _alone(conn, ws)
@@ -108,13 +110,13 @@ def save(conn: Connection, ws: str, wid: str | None, name: str, opens: list[str]
         raise ValueError(f"There is already a work called {name}")
     if wid is None and len(known) >= MOST:
         raise ValueError(f"A workspace can have {MOST} kinds of work")
-    # Held, so that a label is not deleted between this and the change.
+    # Held, so that a label is not deleted between this and the change, and nobody else comes to look after it.
     labels = dict(conn.execute(sa.select(T.labels.c.id, T.labels.c.name).where(
         T.labels.c.workspace_id == ws, T.labels.c.id.in_(opens)).order_by(T.labels.c.id).with_for_update(read=True)).all())
     if set(opens) - labels.keys():
         raise LookupError("That label does not exist")
     before = {x["id"] for x in known[wid]["labels"]} if wid else set()
-    if others := sorted(labels[x] for x in (set(opens) - before) & not_mine):
+    if others := sorted(labels[x] for x in (set(opens) - before) & of_others(conn, ws, by)):
         raise PermissionError(f"Only the people who look after {' and '.join(others)} can leave it open during a work")
     if wid is None:
         conn.execute(T.works.insert().values(id=(wid := T.new_id("wrk")), workspace_id=ws, name=name, created_at=T.now()))

@@ -1,42 +1,45 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Folder as Icon, FolderPlus, Lock } from "lucide-react";
 import { del, post, put, type FileRow } from "../api";
 import { Badge, Field, Modal, useAction, useApi } from "./ui";
 
-export interface Folder { id: string; name: string; parent_id: string | null; labels: string[] }
+export interface Folder { id: string; name: string; parent_id: string | null; labels: string[]; files: number }
+type Placed = Folder & { path: string; covered: string[]; all: number };
 
-/** The folders in the order of a tree, each with its whole path. */
-export function inOrder(all: Folder[]): (Folder & { path: string; covered: string[] })[] {
-  const out: (Folder & { path: string; covered: string[] })[] = [];
-  const walk = (parent: string | null, path: string, covered: string[]) => all.filter((f) => f.parent_id === parent).forEach((f) => {
-    const here = { ...f, path: path + f.name, covered: [...new Set([...covered, ...f.labels])] };
+/** The folders in the order of a tree, each with its whole path and the number of files in it and in those inside it. */
+export function inOrder(all: Folder[]): Placed[] {
+  const out: Placed[] = [], inside = new Map<string | null, Folder[]>();
+  for (const f of all) inside.set(f.parent_id, [...(inside.get(f.parent_id) ?? []), f]);
+  const walk = (parent: string | null, path: string, covered: string[]): number => (inside.get(parent) ?? []).reduce((sum, f) => {
+    const here = { ...f, path: path + f.name, covered: [...new Set([...covered, ...f.labels])], all: f.files };
     out.push(here);
-    walk(f.id, `${here.path} / `, here.covered);
-  });
+    here.all += walk(f.id, `${here.path} / `, here.covered);
+    return sum + here.all;
+  }, 0);
   walk(null, "", []);
   return out;
 }
 
 export function useFolders(ws: string) {
   const state = useApi<{ items: Folder[] }>(`/workspaces/${ws}/folders`, [ws]);
-  return { ...state, items: inOrder(state.data?.items ?? []) };
+  const items = useMemo(() => inOrder(state.data?.items ?? []), [state.data]);
+  return { ...state, items };
 }
 export type Folders = ReturnType<typeof useFolders>;
 
-/** The chosen folder with those inside it. */
-export function within(all: Folder[], id: string): Set<string> {
+/** The chosen folder with those inside it, from a list in the order of the tree. */
+function within(all: Placed[], id: string): Set<string> {
   const out = new Set([id]);
-  inOrder(all).forEach((f) => { if (f.parent_id && out.has(f.parent_id)) out.add(f.id); });
+  all.forEach((f) => { if (f.parent_id && out.has(f.parent_id)) out.add(f.id); });
   return out;
 }
 
-export function FolderBar({ ws, folders, files, chosen, onChoose, canEdit, onChanged }: {
-  ws: string; folders: Folders; files: FileRow[]; chosen: string | null; onChoose: (id: string | null) => void; canEdit: boolean; onChanged: () => void;
+export function FolderBar({ ws, folders, chosen, onChoose, canEdit, onChanged }: {
+  ws: string; folders: Folders; chosen: string | null; onChoose: (id: string | null) => void; canEdit: boolean; onChanged: () => void;
 }) {
   const [editing, setEditing] = useState<{ id: string | null; name: string; parent_id: string | null } | null>(null);
   const { run, busy } = useAction();
   const here = folders.items.find((f) => f.id === chosen);
-  const count = (id: string) => { const ids = within(folders.items, id); return new Set(files.filter((f) => f.folder_id && ids.has(f.folder_id)).map((f) => f.filename.toLowerCase())).size; };
   if (!folders.items.length && !canEdit) return null;
   return (
     <section className="panel" aria-label="Folders">
@@ -53,7 +56,7 @@ export function FolderBar({ ws, folders, files, chosen, onChoose, canEdit, onCha
             <button className={`btn sm ${chosen === null ? "primary" : "ghost"}`} aria-pressed={chosen === null} onClick={() => onChoose(null)}>All files</button>
             {folders.items.map((f) => (
               <button key={f.id} className={`btn sm ${chosen === f.id ? "primary" : "ghost"}`} aria-pressed={chosen === f.id} onClick={() => onChoose(f.id)}>
-                {f.covered.length > 0 && <Lock size={11} aria-label="Has a security label" />} {f.path} <span className="xs">{count(f.id)}</span>
+                {f.covered.length > 0 && <Lock size={11} aria-label="Has a security label" />} {f.path} <span className="xs">{f.all}</span>
               </button>
             ))}
           </div>

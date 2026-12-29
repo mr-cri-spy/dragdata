@@ -35,7 +35,7 @@ export function Working({ ws }: { ws: string }) {
         <Modal title="What do you work on?" onClose={() => setOpen(false)}>
           <div className="stack">
             <p className="small muted">Protected data that does not belong to your work stays closed to you until you choose again, in every browser where you are signed in. Everything without a security label stays open.</p>
-            {mine.asked && mine.chosen && <div className="note-box">What you chose was deleted, so all protected data is closed. Choose again.</div>}
+            {mine.asked && mine.chosen && <div className="note-box">What you chose was deleted, or needs a label now that you do not hold. Choose again.</div>}
             {mine.asked && !mine.items.length && <div className="note-box">An owner asks you to choose, but each kind of work needs a label that you do not hold. Ask an owner.</div>}
             {mine.items.map((w) => (
               <div key={w.id} className="row">

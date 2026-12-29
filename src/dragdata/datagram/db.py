@@ -1140,6 +1140,16 @@ def one_moment(engine: Engine) -> Iterator[Connection]:
         yield conn
 
 
+def hold(conn: Connection, table: sa.Table, *which: sa.ColumnElement[bool]) -> bool:
+    """Whether there is such a row, which then nobody else changes or deletes until this transaction ends. SQLite has no lock on a row,
+    and a read there does not even begin a transaction, so a write that changes nothing takes its one lock. Read what depends on
+    the row after this."""
+    key = next(iter(table.primary_key))
+    if conn.dialect.name == "sqlite":
+        return conn.execute(table.update().where(*which).values({key: key})).rowcount > 0
+    return conn.execute(sa.select(key).where(*which).with_for_update(key_share=True)).first() is not None
+
+
 def migrate(engine: Engine) -> None:
     """Create tables (and one index) that do not exist and record the schema version (idempotent)."""
     with engine.begin() as conn:

@@ -72,7 +72,8 @@ folder is covered before it is read.
 - The names of folders, and which label they have, are visible to all members except [limited](DATAGRAM_ROW_LIMITS.md) ones.
 
 Folders hold files, and also the tables that are pulled or combined. They do not hold types, dashboards or metrics, and give nobody a role.
-Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files`.
+Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files`,
+and `GET .../files?folder_id=` for the files in a folder and in those inside it.
 
 ## Whole kinds of records
 

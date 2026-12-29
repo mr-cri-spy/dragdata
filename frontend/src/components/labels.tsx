@@ -16,7 +16,8 @@ interface TypeRow { id: string; name: string; key_property: string | null; title
 export function LabelsPanel({ ws, people, onSaved }: { ws: string; people: Person[]; onSaved: () => void }) {
   const state = useApi<Labels>(`/workspaces/${ws}/labels`, [ws]);
   const [editing, setEditing] = useState<Label | null>(null);
-  const folders = useFolders(ws).items;
+  const folders = useFolders(ws);
+  const inIt = (l: Label) => folders.data ? folders.items.filter((f) => l.folders.includes(f.id)).map((f) => f.path).join(", ") : l.folders.length;
   const all = (l: Label) => l.types.includes("*");
   const email = (id: string) => people.find((x) => x.id === id)?.email ?? "";
   return (
@@ -35,7 +36,7 @@ export function LabelsPanel({ ws, people, onSaved }: { ws: string; people: Perso
                 <tbody>{d.items.map((l) => (
                   <tr key={l.id}>
                     <td><Badge tone="warn">{l.name}</Badge></td>
-                    <td className="small">{l.whole.length > 0 && <div>{all(l) ? "The whole workspace" : `Every ${l.whole.slice(0, 4).join(", ")}${l.whole.length > 4 ? ` and ${l.whole.length - 4} more` : ""}, with its name`}</div>}{l.files.length > 0 && <div>{l.files.length === 1 ? "The file" : "The files"} {l.files.slice(0, 3).join(", ")}{l.files.length > 3 && ` and ${l.files.length - 3} more`}</div>}{l.folders.length > 0 && <div>{l.folders.length === 1 ? "The folder" : "The folders"} {folders.filter((f) => l.folders.includes(f.id)).map((f) => f.path).join(", ")}</div>}{l.covers.length === 0 ? l.files.length === 0 && !l.folders.length && !l.types.length && <span className="muted">Nothing yet</span> : <>{l.covers.slice(0, 4).map((c) => `${c.type} ${c.property}`).join(", ")}{l.covers.length > 4 && ` and ${l.covers.length - 4} more`}</>}</td>
+                    <td className="small">{l.whole.length > 0 && <div>{all(l) ? "The whole workspace" : `Every ${l.whole.slice(0, 4).join(", ")}${l.whole.length > 4 ? ` and ${l.whole.length - 4} more` : ""}, with its name`}</div>}{l.files.length > 0 && <div>{l.files.length === 1 ? "The file" : "The files"} {l.files.slice(0, 3).join(", ")}{l.files.length > 3 && ` and ${l.files.length - 3} more`}</div>}{l.folders.length > 0 && <div>{folders.data ? (l.folders.length === 1 ? "The folder " : "The folders ") : "Folders: "}{inIt(l)}</div>}{l.covers.length === 0 ? l.files.length === 0 && !l.folders.length && !l.types.length && <span className="muted">Nothing yet</span> : <>{l.covers.slice(0, 4).map((c) => `${c.type} ${c.property}`).join(", ")}{l.covers.length > 4 && ` and ${l.covers.length - 4} more`}</>}</td>
                     <td className="small">{!l.may_change ? <span className="muted">Only those who look after it know</span> : l.people.length === 0 ? <span className="muted">{l.keepers.length ? "Nobody" : "Only owners"}</span> : l.people.map(email).join(", ")}{l.keepers.length > 0 && <div className="muted">Looked after by {l.keepers.map(email).join(", ")}</div>}{l.reason_hours > 0 && <div className="muted">Asks for a reason{l.reasons.length > 0 && `, last given ${when(l.reasons[0].at)}`}</div>}</td>
                     <td className="num">{l.may_change && <button className="btn sm ghost" onClick={() => setEditing(l)} aria-label={`Change ${l.name}`}>Change</button>}</td>
                   </tr>
@@ -56,7 +57,7 @@ function Editor({ ws, label, kinds: known, people, onDone, onClose }: { ws: stri
   const [files, setFiles] = useState(label.files);
   const [file, setFile] = useState("");
   const [inFolders, setInFolders] = useState(label.folders);
-  const folders = useFolders(ws).items;
+  const folders = useFolders(ws);
   const [whole, setWhole] = useState(label.types);
   const everything = whole.includes("*");
   const [props, setProps] = useState(label.covers.filter((c) => c.chosen).map((c) => ({ object_type_id: c.object_type_id, property: c.property })));
@@ -120,8 +121,11 @@ function Editor({ ws, label, kinds: known, people, onDone, onClose }: { ws: stri
         </div>
         <div className="stack tight">
           <h3>And whole folders</h3>
-          <div className="row wrap" style={{ maxHeight: 180, overflowY: "auto" }}>{folders.map((f) => <label key={f.id} className="check"><input type="checkbox" checked={inFolders.includes(f.id)} onChange={(e) => setInFolders(toggle(inFolders, f.id, e.target.checked))} /> {f.path}</label>)}</div>
-          <p className="small muted">{folders.length ? "Covers every file in them and in the folders inside, as if each was named above, also those that come later." : "There are no folders yet. You make them on the Uploads page."}</p>
+          <Async state={folders} rows={1}>{() => <>
+            <div className="row wrap" style={{ maxHeight: 180, overflowY: "auto" }}>{folders.items.map((f) => <label key={f.id} className="check"><input type="checkbox" checked={inFolders.includes(f.id)} onChange={(e) => setInFolders(toggle(inFolders, f.id, e.target.checked))} /> {f.path}</label>)}</div>
+            <p className="small muted">{folders.items.length ? "Covers every file in them and in the folders inside, as if each was named above, also those that come later." : "There are no folders yet. You make them on the Uploads page."}</p>
+          </>}</Async>
+          {!folders.data && folders.error && inFolders.length > 0 && <p className="small muted">The label covers {inFolders.length === 1 ? "1 folder" : `${inFolders.length} folders`} now, and still does after you save.</p>}
         </div>
         <div className="stack tight">
           <h3>And whole kinds of records</h3>

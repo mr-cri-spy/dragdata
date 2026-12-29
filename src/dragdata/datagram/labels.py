@@ -320,6 +320,7 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
     with their names, or ``ALL``. ``in_folders`` are the ids of folders whose files it covers."""
     if not name:
         raise ValueError("Give the label a name")
+    folders.in_turn(conn, ws)  # or a file is taken out of a folder by someone who did not see this label on it
     if lid and not may_change(conn, ws, lid, by):
         raise LookupError("That label does not exist")
     if any(r.id != lid and r.name.casefold() == name.casefold() for r in conn.execute(

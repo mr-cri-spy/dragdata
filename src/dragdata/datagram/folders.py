@@ -9,8 +9,9 @@ anybody who may upload can add a file with a new name to a folder that has a lab
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
+from itertools import islice
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
@@ -79,9 +80,10 @@ def _here(conn: Connection, ws: str, fid: str | None, going: bool = False) -> No
         raise LookupError("That folder does not exist")
 
 
-def _in_turn(conn: Connection, ws: str) -> None:
-    """One change at a time, so that no folder ends up inside itself and no label is missed."""
-    conn.execute(sa.select(T.workspaces.c.id).where(T.workspaces.c.id == ws).with_for_update(key_share=True)).all()
+def in_turn(conn: Connection, ws: str) -> None:
+    """One change at a time, so that no folder ends up inside itself and no label is missed. A label that is saved waits here too,
+    before it locks anything else."""
+    T.hold(conn, T.workspaces, T.workspaces.c.id == ws)
 
 
 def place(conn: Connection, ws: str, filename: str) -> str | None:
@@ -95,7 +97,7 @@ def places(conn: Connection, ws: str) -> dict[str, str]:
 
 def save(conn: Connection, ws: str, fid: str | None, name: str, parent: str | None, by: str, role: str) -> tuple[str, set[str]]:
     """Make a folder, or rename or move one. Returns its id, and the labels that now cover something else."""
-    _in_turn(conn, ws)
+    in_turn(conn, ws)
     if not (name := " ".join(name.split())) or "/" in name:
         raise ValueError("Give the folder a name without a slash")
     _here(conn, ws, fid)
@@ -115,14 +117,15 @@ def save(conn: Connection, ws: str, fid: str | None, name: str, parent: str | No
         fid = T.new_id("fdr")
         conn.execute(T.folders.insert().values(id=fid, workspace_id=ws, name=name, parent_id=parent, created_at=T.now()))
         return fid, set()  # it is empty
-    touched = _may(conn, ws, by, role, _labels_at(conn, ws, parents[fid]), _labels_at(conn, ws, parent))
+    own = set(conn.execute(sa.select(ON.label_id).where(ON.folder_id == fid)).scalars())  # they go with it
+    touched = _may(conn, ws, by, role, _labels_at(conn, ws, parents[fid]) | own, _labels_at(conn, ws, parent) | own)
     conn.execute(T.folders.update().where(F.id == fid).values(name=name, parent_id=parent))
     return fid, touched
 
 
 def delete(conn: Connection, ws: str, fid: str, by: str, role: str) -> tuple[str, set[str]]:
     """What is in it goes to the folder around it. Returns its name, and the labels that covered it."""
-    _in_turn(conn, ws)
+    in_turn(conn, ws)
     _here(conn, ws, fid, going=True)
     name, parent = conn.execute(sa.select(F.name, F.parent_id).where(F.id == fid)).one()
     touched = _may(conn, ws, by, role, _labels_at(conn, ws, fid), _labels_at(conn, ws, parent))
@@ -143,7 +146,7 @@ def delete(conn: Connection, ws: str, fid: str, by: str, role: str) -> tuple[str
 
 def put(conn: Connection, ws: str, filenames: Iterable[str], fid: str | None, by: str, role: str) -> set[str]:
     """Move files, or take them out with None. Returns the labels that now cover something else."""
-    _in_turn(conn, ws)
+    in_turn(conn, ws)
     _here(conn, ws, fid)
     after, touched = _labels_at(conn, ws, fid), set()
     names = {n.casefold(): n for n in filenames}
@@ -161,7 +164,7 @@ def _set(conn: Connection, ws: str, name: str, fid: str | None) -> None:
 
 def uploaded(conn: Connection, ws: str, name: str, fid: str, by: str, role: str) -> set[str]:
     """A file is uploaded to a folder. One with a new name may go anywhere, and an earlier one is moved as in ``put``."""
-    _in_turn(conn, ws)
+    in_turn(conn, ws)
     _here(conn, ws, fid)
     known = place(conn, ws, name)
     f = T.files.c  # also a deleted one, whose values the records still have
@@ -172,7 +175,7 @@ def uploaded(conn: Connection, ws: str, name: str, fid: str, by: str, role: str)
 
 
 def choose(conn: Connection, ws: str, lid: str, chosen: list[str]) -> None:
-    """The folders that a label covers from now on."""
+    """The folders that a label covers from now on. The caller has taken its turn."""
     for fid in sorted(set(chosen)):
         _here(conn, ws, fid)
     conn.execute(T.label_folders.delete().where(ON.label_id == lid))
@@ -180,11 +183,25 @@ def choose(conn: Connection, ws: str, lid: str, chosen: list[str]) -> None:
         conn.execute(T.label_folders.insert(), [{"label_id": lid, "folder_id": f} for f in sorted(set(chosen))])
 
 
+def files_in(conn: Connection, ws: str, fid: str, most: int) -> list[str]:
+    """The ids of the newest files in a folder and in those inside it. Raises ``LookupError`` if there is no such folder."""
+    if (ids := inside(conn, ws).get(fid)) is None:
+        raise LookupError("That folder does not exist")
+    names, f = {n for n, at in places(conn, ws).items() if at in ids}, T.files.c
+    # Compared here and not in the database, which does not know every capital letter.
+    found = (i for i, n in conn.execute(sa.select(f.id, f.filename).where(f.workspace_id == ws, f.deleted_at.is_(None)).order_by(
+        f.created_at.desc())) if n.casefold() in names) if names else ()
+    return list(islice(found, most))
+
+
 def listed(conn: Connection, ws: str) -> list[dict]:
-    """The folders with the names of the labels on them, for the tree on the page."""
+    """The folders with the names of the labels on them, for the tree on the page, and how many files lie directly in each."""
+    f, at = T.files.c, places(conn, ws)
+    names = {n.casefold() for n in conn.execute(sa.select(f.filename).where(f.workspace_id == ws, f.deleted_at.is_(None)).distinct()).scalars()} if at else set()
+    many = Counter(fid for n, fid in at.items() if n in names)
     on = defaultdict(list)
     for fid, name in conn.execute(sa.select(ON.folder_id, T.labels.c.name).join(T.labels, T.labels.c.id == ON.label_id).where(
             T.labels.c.workspace_id == ws).order_by(T.labels.c.name)):
         on[fid].append(name)
-    return [{"id": r.id, "name": r.name, "parent_id": r.parent_id, "labels": on[r.id]} for r in conn.execute(
+    return [{"id": r.id, "name": r.name, "parent_id": r.parent_id, "labels": on[r.id], "files": many[r.id]} for r in conn.execute(
         sa.select(F.id, F.name, F.parent_id).where(F.workspace_id == ws).order_by(F.name))]

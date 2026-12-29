@@ -7,6 +7,7 @@ import sqlalchemy as sa
 from dragdata.datagram import db as T
 from dragdata.datagram import labels, working
 
+from .test_folders import _meanwhile
 from .test_label_files import LETTER, OTHER, PAY, _tells, s  # noqa: F401
 
 OUT, CHOOSE = "not belong to the work", "Choose what you work on"
@@ -161,3 +162,35 @@ def test_nothing_stays_behind(w):
     with w.dg.rt.engine.connect() as conn:
         assert not conn.execute(sa.select(T.work_choices)).all()
         assert working.left_open(conn, w.ws, None, "viewer") is None and labels.unseen(conn, w.ws, None)  # an agent sees nothing labelled
+
+
+def test_a_work_that_now_needs_another_label_is_not_named(w):
+    audit = w.work("Audit", [w.pay])
+    w.choose(audit, w.viewer)
+    other = w.label(("desk.csv",), name="Board")["id"]
+    w.work("Merger", [w.pay, other], audit)
+    mine = w.mine(w.viewer)
+    assert (mine["items"], mine["name"], mine["asked"]) == ([], None, True)
+    assert w.mine()["items"][0]["name"] == "Merger"
+
+
+def test_changes_at_the_same_moment_wait_for_each_other(w):
+    audit = w.work("Audit", [w.pay])
+    went = _meanwhile(w, lambda c: working.delete(c, w.ws, audit), lambda c: working.ask(c, w.ws, "members"))
+    assert "Make a kind of work first" in str(went[0])
+    # Another owner comes to look after the label while this one leaves it open in a work.
+    w.member("two@example.com", "owner")
+    other = w.person("two@example.com")
+    went = _meanwhile(w, lambda c: labels.save(c, w.ws, w.pay, "Payroll", [], [], [], w.me, kept_by=[other]),
+                      lambda c: working.save(c, w.ws, None, "Year end", [w.pay], w.me))
+    assert isinstance(went[0], PermissionError) and w.get("work")["items"] == []
+
+
+def test_who_was_taken_out_chooses_nothing(w):
+    audit, m = w.work("Audit", [w.pay]), T.memberships.c
+
+    def out(c):
+        c.execute(T.memberships.delete().where(m.workspace_id == w.ws, m.user_id == w.vid))
+        labels.leave(c, w.ws, w.vid)
+    went = _meanwhile(w, out, lambda c: working.choose(c, w.ws, w.vid, "viewer", audit, {w.pay}))
+    assert isinstance(went[0], LookupError) and w.dg.count(T.work_choices) == 0

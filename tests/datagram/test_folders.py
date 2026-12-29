@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 
 import pytest
 import sqlalchemy as sa
 
 from dragdata.datagram import db as T
-from dragdata.datagram import folders
+from dragdata.datagram import folders, labels
 
 from . import test_label_files as files_tests
 from .conftest import H
@@ -152,6 +153,71 @@ def test_moving_within_what_a_label_covers_is_for_editors(s):
     _folder(s, "Salaries", top, inner, client=editor)
     s.call("DELETE", f"folders/{inner}", client=editor)
     assert _at(s, "pay.csv") == top and _hidden(s, editor) == ["city", "gradePoints", "notes"]
+
+
+def test_a_folder_takes_its_own_label_with_it(s):
+    s.load(("pay.csv", PAY))
+    editor, top = s.member("ed@example.com", "editor"), _folder(s, "Staff")
+    inner = _folder(s, "Pay", top)
+    _move(s, "pay.csv", inner)
+    s.label((), folders=[top, inner])
+    _folder(s, "Pay", None, inner, client=editor)  # the label covers the same as before
+    assert _hidden(s, editor) == ["city", "gradePoints", "notes"]
+    s.label((), folders=[top], name="Other")
+    _folder(s, "Pay", top, inner, 403, editor)
+
+
+def test_the_files_of_a_folder_are_found_before_the_limit(s, monkeypatch):
+    s.load(("Pay.csv", PAY), ("new.csv", OTHER))
+    top = _folder(s, "Staff")
+    inner = _folder(s, "Pay", top)
+    _move(s, "Pay.csv", inner)
+    assert {f["name"]: f["files"] for f in s.get("folders")["items"]} == {"Staff": 0, "Pay": 1}
+    real = folders.files_in
+    monkeypatch.setattr(folders, "files_in", lambda conn, ws, fid, most: real(conn, ws, fid, 1))
+    assert [f["filename"] for f in s.get(f"files?folder_id={top}")["items"]] == ["Pay.csv"]
+    assert s.get(f"files?folder_id={_folder(s, 'Empty')}")["items"] == []
+    s.call("GET", "files?folder_id=fdr_none", status=404)
+    s.call("DELETE", f"files/{s.fid('Pay.csv')}")
+    assert not any(f["files"] for f in s.get("folders")["items"])
+
+
+def _meanwhile(s, first, then):
+    """``then`` starts while the transaction of ``first`` is open, and has to wait for its end."""
+    done, went = [], []
+
+    def later():
+        try:
+            with s.dg.rt.engine.begin() as conn:
+                then(conn)
+        except (PermissionError, ValueError, LookupError) as exc:
+            went.append(exc)
+        done.append(1)
+    t = threading.Thread(target=later)
+    with s.dg.rt.engine.begin() as conn:
+        first(conn)
+        t.start()
+        t.join(1)
+        assert not done
+    t.join(20)
+    assert done
+    return went
+
+
+def test_two_moves_at_once_make_no_circle(s):
+    a, b = _folder(s, "A"), _folder(s, "B")
+    went = _meanwhile(s, lambda c: (folders.in_turn(c, s.ws), folders.save(c, s.ws, a, "A", b, s.me, "owner")),
+                      lambda c: folders.save(c, s.ws, b, "B", a, s.me, "owner"))
+    assert "inside itself" in str(went[0]) and [f["parent_id"] for f in s.get("folders")["items"]] == [b, None]
+
+
+def test_a_file_that_is_taken_out_waits_for_a_label_that_is_being_saved(s):
+    s.load(("pay.csv", PAY))
+    fid = _folder(s, "Staff")
+    _move(s, "pay.csv", fid)
+    went = _meanwhile(s, lambda c: labels.save(c, s.ws, None, "Payroll", [], [], [], s.me, in_folders=[fid]),
+                      lambda c: folders.put(c, s.ws, ["pay.csv"], None, s.me, "editor"))
+    assert isinstance(went[0], PermissionError) and _at(s, "pay.csv") == fid
 
 
 def test_a_name_that_came_from_a_value_goes_with_the_move(s):

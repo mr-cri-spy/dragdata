@@ -836,7 +836,7 @@ def build_router(rt: Runtime) -> APIRouter:
         """Name a kind of work and say which labels stay open during it."""
         with engine.begin() as conn, _said_plainly():
             ws_guard(conn, ws, user, "owner")
-            wid = working.save(conn, ws, body.id, body.name, body.labels, labels.of_others(conn, ws, user["id"]))
+            wid = working.save(conn, ws, body.id, body.name, body.labels, user["id"])
             audit(conn, ws, user, "work.saved", wid, {"name": body.name.strip(), "labels": sorted(set(body.labels))})
         return {"id": wid}
 
@@ -1031,6 +1031,8 @@ def build_router(rt: Runtime) -> APIRouter:
                     except PermissionError as exc:
                         out.append({**base, "status": "REJECTED", "error": f"There is a file with this name in another place. {exc}"})
                         continue
+                    except LookupError as exc:  # it was deleted just now
+                        raise HTTPException(404, str(exc)) from exc
                 if replaced:
                     values["supersedes"] = replaced.id
                 conn.execute(T.files.insert().values(**values, status="CREATED"))
@@ -1241,15 +1243,17 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(409, str(exc)) from exc
 
     @router.get("/workspaces/{ws}/files")
-    def list_files(ws: str, batch_id: str | None = None, user: dict = Depends(current_user)) -> dict:
-        with engine.connect() as conn:
+    def list_files(ws: str, batch_id: str | None = None, folder_id: str | None = None, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn, _said_plainly():
             ws_guard(conn, ws, user)
             q = sa.select(T.files).where(T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None))
             if batch_id:
                 q = q.where(T.files.c.batch_id == batch_id)
+            if folder_id:  # with those inside it, before the limit
+                q = q.where(T.files.c.id.in_(folders.files_in(conn, ws, folder_id, 500)))
             rows = conn.execute(q.order_by(T.files.c.created_at.desc()).limit(500)).mappings().all()
             where = folders.places(conn, ws)
-        return {"items": [{**{k: v for k, v in dict(r).items() if k != "storage_key"}, "folder_id": where.get(r["filename"].casefold())} for r in rows]}
+        return {"items": [{**{k: v for k, v in dict(r).items() if k != "storage_key"}, "folder_id": where.get(r["filename"].casefold())} for r in rows], "folder_id": folder_id}
 
     @router.get("/workspaces/{ws}/files/{fid}")
     def get_file(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:
