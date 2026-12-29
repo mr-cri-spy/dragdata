@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
 from functools import partial
-from itertools import pairwise
+from itertools import islice, pairwise
 from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
@@ -23,6 +23,7 @@ from pydantic import Field, model_serializer, model_validator
 from sqlalchemy.engine import Connection
 
 from . import areas
+from . import by_value
 from . import code_functions as CF
 from . import db as T
 from . import formats
@@ -330,12 +331,27 @@ _READ = [T.objects.c[n] for n in ("id", "object_type_id", "key_value", "title", 
                                   "source_count", "is_stub")]
 
 
+_Parts = dict[str, list[tuple[str, Callable[[Any], bool]]]]
+
+
+def _asked(d: MeasureDefinition, today: date) -> tuple[list[tuple[Condition, Any]], _Parts]:
+    """The conditions with what they compare with on that day, and apart from them those on a field of a list of groups."""
+    tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
+             for c in d.conditions if not c.by_list()]
+    of_parts: _Parts = defaultdict(list)
+    for c, v in tests:
+        if c.part and c.property:
+            of_parts[c.property].append((c.part, partial(_holds, c.op, v)))
+    return [(c, v) for c, v in tests if not c.part], of_parts
+
+
 def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
               only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW, also: Iterable[str] = (),
-              of: Of | None = None) -> Iterator[tuple[sa.Row | State, dict]]:
+              of: Of | None = None, first: int | None = None) -> Iterator[tuple[sa.Row | State, dict]]:
     """Each object (or just ``only``) that meets the conditions, with its properties under the names the definition uses.
 
     ``also`` names formulas to work out besides those it uses. With ``past``, the objects are those known at the end of that day, and "today" in a condition is that day.
+    ``first`` reads only so many objects, before those that do not meet the conditions are left out.
     """
     today = past[1] if past else T.now().date()
     made = t.calculated
@@ -346,8 +362,7 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
         raise ActionError("It reads linked records")
     among = of.ids(conn, ws, past) if of else None
     found = L.load(conn, ws, made, formulas, today, [only] if only else among, past) if made and formulas else None
-    tests = [(c, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
-             for c in d.conditions if not c.by_list()]
+    tests, of_parts = _asked(d, today)
     degree = past[0].degree(end_of(today)) if past else {
         (lt, way): Counter({oid: n for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
             T.links.c.workspace_id == ws, T.links.c.link_type_id == lt, T.links.c.status == "active",
@@ -355,11 +370,6 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
         for lt in link_types(t, d) for way, end in (("out", T.links.c.source_id), ("in", T.links.c.target_id))}
     if past and any(c.by_list() for c in d.conditions):
         raise ActionError(f"Nothing is known before today: {ONLY_TODAY}", 404)
-    of_parts: dict[str, list[tuple[str, Callable[[Any], bool]]]] = defaultdict(list)
-    for c, v in tests:
-        if c.part and c.property:
-            of_parts[c.property].append((c.part, partial(_holds, c.op, v)))
-    tests = [(c, v) for c, v in tests if not c.part]
     listed_by = [(_listed(conn, ws, c), c.op == "in") for c in d.conditions if c.by_list()]
     worth = None if past or only else narrow.where(
         conn, t.maps, [(c.property, c.op, v) for c, v in tests if c.property], made.ready if made else ())
@@ -367,7 +377,7 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else []), *([worth] if worth is not None else []),
         *([T.objects.c.id.in_(among)] if among is not None and len(among) <= 500 else []),
-        *([seen.where()] if seen.limited else [])).order_by(T.objects.c.title, T.objects.c.id))
+        *([seen.where()] if seen.limited else [])).order_by(T.objects.c.title, T.objects.c.id).limit(first))
     for o in rows:
         if among is not None and o.id not in among:
             continue
@@ -421,6 +431,28 @@ def _left(c: Condition, props: dict, degree: dict[tuple[str, str], Counter], o: 
     return None if n == 0 and c.op in ("is_set", "is_empty") else n  # "is empty" means "has no such link"
 
 
+class _Values:
+    """The values of one group. For most results their number, total and ends are enough, and the values are not kept."""
+    __slots__ = ("n", "total", "low", "high", "each")
+
+    def __init__(self) -> None:
+        self.n, self.total = 0, Decimal(0)
+        self.low: Decimal | None = None
+        self.high: Decimal | None = None
+        self.each: list = []
+
+    def add(self, n: int, v: Any, added: tuple[Decimal, Decimal, Decimal] | None, keep: bool, numbers: bool) -> None:
+        """``n`` times ``v``, or ``n`` values of which the total, the smallest and the largest are known."""
+        self.n += n
+        if keep:
+            self.each.extend([v] * n)
+        elif numbers:
+            total, low, high = added or (WIDE.multiply(v, Decimal(n)), v, v)
+            self.total = WIDE.add(self.total, total)  # exact, so the order in which they come changes nothing
+            self.low = low if self.low is None else min(self.low, low)
+            self.high = high if self.high is None else max(self.high, high)
+
+
 def _percentile(values: list[Decimal], place: int) -> Decimal:
     """The value that ``place`` of a hundred are at or below. Between two values it is on the line from one to the other, as in a spreadsheet."""
     ranked = sorted(values)
@@ -452,21 +484,54 @@ def _as_date(d: MeasureDefinition, values: list, kind: str) -> str | None:
     return at.date().isoformat() if kind == "date" else at.isoformat()
 
 
-def _aggregate(d: MeasureDefinition, values: list) -> int | float | str | None:
+def _aggregate(d: MeasureDefinition, values: _Values) -> int | float | str | None:
     kind = d.aggregate
     if kind == "count":
-        return len(values)
+        return values.n
     if kind == "count_distinct":
-        return len({str(v).strip().casefold() for v in lists.flat(values)})
-    if not values:
+        return len({str(v).strip().casefold() for v in lists.flat(values.each)})
+    if not values.n:
         return None
-    if kind == "sum":
-        return _plain(sum(values, Decimal(0)))
-    if kind == "avg":
-        return _plain(_rounded(sum(values, Decimal(0)) / len(values), "0.0001"))
     if d.percentile:
-        return _plain(_rounded(_percentile(values, d.percentile), "0.0001"))
-    return _plain(min(values) if kind == "min" else max(values))
+        return _plain(_rounded(_percentile(values.each, d.percentile), "0.0001"))
+    if kind == "avg":
+        return _plain(_rounded(WIDE.divide(values.total, Decimal(values.n)), "0.0001"))
+    return _plain(values.total if kind == "sum" else values.low if kind == "min" else values.high)
+
+
+FIRST = 200  # objects read to show some of them; all are read if too few of these count
+
+
+def _together(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter, currency: str | None,
+              seen: Rows) -> Iterator[by_value.Alike] | None:
+    """The same objects as from ``_matching``, those that are alike at once, or None if each has to be looked at on its own."""
+    if any(c.link_type_id or c.by_list() for c in d.conditions):
+        return None
+    if t.calculated and worked_out(t.calculated, d.properties()):
+        return None
+    numbers = {p["name"] for p in t.properties if p.get("type") in ("integer", "decimal")}
+    tests, of_parts = _asked(d, T.now().date())
+    inside = [i for i, (c, v) in enumerate(tests) if c.property in numbers and c.op in ("eq", "ne", "gt", "gte", "lt", "lte") and _number(v) is not None]
+    adds = d.aggregate in ("sum", "avg", "min", "max") and not _dated(t, d)
+    add = [p for p in (d.property, d.times) if p] if adds else []
+    whole = {p for p in (d.group_by, d.then_by, currency, *of_parts, *(c.property for i, (c, _) in enumerate(tests) if i not in inside)) if p}
+    if d.property and not adds:
+        whole |= {p for p in (d.property, d.times) if p}
+    if not by_value.possible(conn, t, {*whole, *d.properties()}):
+        return None
+    left = inside if conn.dialect.name == "postgresql" else []  # what the database compares anyway
+    worth = narrow.where(conn, t.maps, [(c.property, c.op, v) for i, (c, v) in enumerate(tests) if c.property and i not in left], t.calculated.ready if t.calculated else ())
+
+    def found() -> Iterator[by_value.Alike]:
+        for a in by_value.read(conn, ws, t, sorted(whole), seen, worth, add, [(tests[i][0].property or "", tests[i][0].op, tests[i][1]) for i in inside]):
+            if a.is_stub:  # as in ``_matching``
+                left_out["referenced_only"] += a.n
+                continue
+            known = {i: a.holds[at] for at, i in enumerate(inside) if at in a.holds}
+            if all(known[i] if i in known else compare(a.props.get(c.property or ""), c.op, v) for i, (c, v) in enumerate(tests)) and all(
+                    lists.meets(a.props.get(p), asked) for p, asked in of_parts.items()):
+                yield a
+    return found()
 
 
 def evaluate(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
@@ -621,29 +686,43 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     # Checked again on what is read here: a formula may have been edited since, and now use something hidden.
     t = _check_references(conn, ws, d, view or EVERYTHING)
     left_out: Counter = Counter()
-    groups: dict[str | None, list] = defaultdict(list)
-    columns: dict[str | None, list] = defaultdict(list)
-    cells: dict[tuple[str | None, str | None], list] = defaultdict(list)
-    values, currencies, nodes, several = [], set(), [], False
+    groups: dict[str | None, _Values] = defaultdict(_Values)
+    columns: dict[str | None, _Values] = defaultdict(_Values)
+    cells: dict[tuple[str | None, str | None], _Values] = defaultdict(_Values)
+    values, currencies, nodes, several = _Values(), set(), [], False
     dated = _dated(t, d)
     currency = next((p["name"] for p in t.properties
                      if CURRENCY.fullmatch(p["name"])), None)
-    for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen, of=of):
-        v = props.get(d.property) if d.property else o.id
-        if d.property:
-            by = props.get(d.times) if d.times else 1
-            if v in (None, "") or by in (None, ""):
-                left_out["no_value"] += 1
-                continue
-            if d.aggregate != "count_distinct" and (v := _moment(v) if dated else _number(v)) is None:
-                left_out["not_a_date" if dated else "not_a_number"] += 1
-                continue
-            if d.times:
-                if (by := _number(by)) is None:
-                    left_out["not_a_number"] += 1
-                    continue
-                v *= by
-        values.append(v)
+    numbers = d.aggregate in ("sum", "avg", "min", "max") and not dated
+    keep = d.aggregate != "count" and not numbers
+
+    def value(props: dict) -> tuple[Any, str | None]:
+        """What an object gives to the result, or why it gives nothing."""
+        if not d.property:
+            return None, None
+        v, by = props.get(d.property), props.get(d.times) if d.times else 1
+        if v in (None, "") or by in (None, ""):
+            return None, "no_value"
+        if d.aggregate != "count_distinct" and (v := _moment(v) if dated else _number(v)) is None:
+            return None, "not_a_date" if dated else "not_a_number"
+        if d.times:
+            if (by := _number(by)) is None:
+                return None, "not_a_number"
+            v = WIDE.multiply(v, by)
+        return v, None
+
+    def shown(o: sa.Row | State, props: dict, v: Any) -> dict:
+        return {**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None}
+
+    alike = None if past or of else _together(conn, ws, d, t, left_out, currency, seen)
+    each = alike if alike is not None else ((o, props) for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen, of=of))
+    for x in each:
+        o, props, n, added = (None, x.props, x.n, x.added) if isinstance(x, by_value.Alike) else (x[0], x[1], 1, None)
+        v, why = (None, None) if added else value(props)
+        if why:
+            left_out[why] += n
+            continue
+        into = [values]
         if currency and props.get(currency):
             currencies.add(str(props[currency]).strip().upper())
         if d.group_by:
@@ -651,18 +730,22 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
                     else splits.band(_number(g), d.group_bands) if d.group_bands else splits.step(_number(g), d.group_width) if d.group_width else str(g) for g in lists.each(props.get(d.group_by))}
             then = {None if g in (None, "") else str(g) for g in lists.each(props.get(d.then_by))} if d.then_by else set()
             several = several or len(mine) > 1 or len(then) > 1
-            for g in mine:
-                groups[g].append(v)
-            for h in then:
-                columns[h].append(v)
-                for g in mine:
-                    cells[g, h].append(v)
-        if len(nodes) < sample:
-            nodes.append({**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None})
-    def result(found: list) -> int | float | str | None:
-        return _as_date(d, found, dated) if dated else _aggregate(d, found)
+            into += [*(groups[g] for g in mine), *(columns[h] for h in then), *(cells[g, h] for h in then for g in mine)]
+        for one in into:
+            one.add(n, v, added, keep, numbers)
+        if o is not None and len(nodes) < sample:
+            nodes.append(shown(o, props, v))
+    if alike is not None and sample and values.n:
+        for first in (FIRST, None):
+            nodes = [*islice((shown(o, props, v) for o, props in _matching(conn, ws, d, t, Counter(), seen=seen, first=first)
+                              for v, why in [value(props)] if not why), sample)]
+            if len(nodes) >= min(sample, values.n):
+                break
+
+    def result(found: _Values) -> int | float | str | None:
+        return _as_date(d, found.each, dated) if dated else _aggregate(d, found)
     amounts = d.aggregate in OF_AMOUNTS and not dated
-    out: dict = {"value": result(values), "objects_used": len(values), "left_out": dict(left_out),
+    out: dict = {"value": result(values), "objects_used": values.n, "left_out": dict(left_out),
                  "_d": d, "_adds_up": d.aggregate in ("count", "sum", "count_distinct"),
                  "_named": not (view and currency and t.hides(view, currency)), "_warning": None,
                  "_currencies": currencies if amounts else set(),
@@ -674,7 +757,7 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
         out["warning"] = out["_warning"] = "Some objects are in more than one group, so the groups together are more than the whole"
     if d.group_by:
         found: dict[str, dict] = {"groups": groups, **({"columns": columns, "cells": cells} if d.then_by else {})}
-        _show_groups(out, {k: [{"group": g, "value": result(v), "objects": len(v)} for g, v in x.items()] for k, x in found.items()}, out["_adds_up"])
+        _show_groups(out, {k: [{"group": g, "value": result(v), "objects": v.n} for g, v in x.items()] for k, x in found.items()}, out["_adds_up"])
     if sample:
         out["objects"] = nodes
     return out

@@ -26,7 +26,7 @@ MANY = 200  # values in one list; a longer one is only checked here
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 # PostgreSQL cannot open JSON with one of these anywhere in it: the character 0, and half of a character that takes two.
 # An emoji is written as two halves as well, so records with one are read too.
-_CANNOT_OPEN = r"\\u(0000|d[89a-f])"
+CANNOT_OPEN = r"\\u(0000|d[89a-f])"
 _EMPTY = ("null", '""', "[]")
 
 
@@ -46,7 +46,7 @@ def where(conn: Connection, maps: Mapping[str, Mapping[str, str] | None], tests:
         kinds.append(sa.and_(OBJ.object_type_id == type_id, *(
             _one(postgres, name, op, v) for name, op, v in own if name is not None and '"' not in name and "\\" not in name)))
     worth = sa.or_(OBJ.is_stub, *kinds)
-    return sa.case((sa.cast(OBJ.properties, sa.Text).op("~*")(_CANNOT_OPEN), sa.true()), else_=worth) if postgres else worth
+    return sa.case((sa.cast(OBJ.properties, sa.Text).op("~*")(CANNOT_OPEN), sa.true()), else_=worth) if postgres else worth
 
 
 def _asked(op: str, value: Any) -> tuple[list[Decimal], list[str]] | None:
