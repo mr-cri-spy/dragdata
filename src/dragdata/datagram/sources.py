@@ -28,6 +28,7 @@ import ssl
 import tempfile
 import threading
 import urllib.parse
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -44,10 +45,11 @@ from sqlalchemy.engine import Connection, Engine
 from . import attached
 from . import cashflow_feed as F
 from . import db as T
+from .carry import PULLED
 from .config import Settings
 from .extract import ExtractionError, extract
 from .pipeline import ACTIVE_STATES, jsonable
-from .storage import ObjectStore
+from .storage import ObjectStore, StorageError
 from .webhooks import WebhookError, _PinnedConnection, check_url, resolve
 
 if TYPE_CHECKING:
@@ -298,6 +300,31 @@ def as_csv(names: list[str], rows: list[list[str]]) -> bytes:
     return as_written(names, sorted(rows)).encode()
 
 
+def in_place(body: bytes, last: bytes) -> bytes:
+    """The same rows, those of the last file where they were in it. Otherwise one new row near the top would move all that follow.
+    A place that became free goes to a new row, or else to the last one."""
+    names, *rows = csv.reader(io.StringIO(body.decode(), newline=""))
+    had, *before = csv.reader(io.StringIO(last.decode(), newline=""))
+    if had != names:
+        return body
+    waiting = Counter(map(tuple, rows))
+    out: list[list[str] | None] = []
+    for r in before:
+        k = tuple(r)
+        out.append(r if waiting[k] > 0 else None)
+        waiting[k] -= 1
+    free = [i for i, r in enumerate(out) if r is None]
+    new = [list(k) for k in sorted(waiting.elements())]
+    for i, r in zip(free, new):
+        out[i] = r
+    for i in free[len(new):]:
+        while out and out[-1] is None:
+            out.pop()
+        if i < len(out):
+            out[i] = out.pop()
+    return as_written(names, [r for r in out if r is not None] + new[len(free):]).encode()
+
+
 def as_written(names: list[str], rows: list[list[str]]) -> str:
     """A table as a file that DataGram reads back as it was. The names are all in quotes, which says that a comma is between the
     values, where something in the file could be taken for that instead. The values too if there is one column, as one name alone
@@ -488,6 +515,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     results: list[dict] = []
     out: dict = {"status": "failed", "message": "", "rows": None, "columns": [], "file_id": None}
     key = None
+    job = ""
     feed: F.Feed | None = None
     records: list[dict] = []
     try:
@@ -503,6 +531,8 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                     I.fill(conn, row["id"], config)
             got = R.obtain(engine, store, settings, row, config, secret, reader or read)
         body, fmt = got.body, got.fmt
+        if row["config"]["kind"] in ("postgres", "push") and fmt == "csv":  # these have no order of their own
+            body = _like_the_last(engine, store, settings, row, body)
         t = _table(body, fmt, settings, row["config"]["kind"] == "api")
         out |= {"rows": len(t.rows), "columns": t.columns}
         old, columns, count = dict(last) if last else None, t.columns, len(t.rows)
@@ -530,7 +560,7 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             store.write(key, body, "application/octet-stream")
             with engine.begin() as conn:
                 R.still(conn, row, got)
-                state, message = _register(conn, settings, row, fid, name, fmt, key, body, got.made)
+                state, message, job = _register(conn, settings, row, fid, name, fmt, key, body, got.made)
                 R.remember(conn, settings, row, got, fid if state == "loaded" else "")
             message = ". ".join(m for m in (message, got.message, warns) if m)
             out |= {"status": state, "message": message, "file_id": fid if state == "loaded" else None}
@@ -548,8 +578,8 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                 out["message"] = f"{message}. {did}" if message else did
     except X.NotYet:  # a table it reads, or its own last result, is still being loaded
         with engine.begin() as conn:
-            conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(
-                next_run_at=T.now() + SOON))
+            again = I.not_yet(conn, row["id"], T.now()) if row["every"] == ARRIVAL else T.now() + SOON
+            conn.execute(s.update().where(s.c.id == row["id"], s.c.next_run_at == now + LEASE).values(next_run_at=again))
             if row["accept_changes"]:  # the owner's yes was not used, also if a change asked for another run meanwhile
                 conn.execute(s.update().where(s.c.id == row["id"]).values(accept_changes=True))
         return None
@@ -575,6 +605,9 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
             next_run_at=_next(every, now)))
         if conn.execute(s.update().where(s.c.id == row["id"]).values(
                 failures=failures, every=every if failures else s.c.every)).rowcount:
+            if out["file_id"]:  # the load can have given it the id of the version before. Written, so that one of the two waits
+                j = T.jobs
+                out["file_id"] = conn.execute(j.update().where(j.c.id == job).values(file_id=j.c.file_id).returning(j.c.file_id)).scalar() or out["file_id"]
             conn.execute(r.insert().values(id=T.new_id("run"), workspace_id=row["workspace_id"], source_id=row["id"],
                                            started_at=now, finished_at=T.now(), **jsonable(out)))
             new = K.remember(conn, checks, results) if results else set()
@@ -584,7 +617,10 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
                                .order_by(r.c.started_at.desc()).offset(KEEP_RUNS)).scalars().all()
             if gone:
                 conn.execute(r.delete().where(r.c.id.in_(gone)))
-            unwanted = I.not_kept(conn, row["id"]) if row["config"]["kind"] == "push" else []
+            unwanted = []
+            if row["config"]["kind"] == "push":
+                I.sooner(conn, row["id"], T.now())
+                unwanted = I.not_kept(conn, row["id"])
         else:
             unwanted = []
     for fid, key in unwanted:
@@ -597,6 +633,17 @@ def pull_one(engine: Engine, store: ObjectStore, settings: Settings,
     if out["status"] == "failed":
         log.warning("pull %s failed: %s", row["id"], out["message"])
     return row["id"]
+
+
+def _like_the_last(engine: Engine, store: ObjectStore, settings: Settings, src, body: bytes) -> bytes:
+    with engine.connect() as conn:
+        last = in_use(conn, src, f"{src['name']}.csv")
+    if last is None or not last.storage_key:
+        return body
+    try:
+        return in_place(body, store.read(last.storage_key, settings.max_file_bytes))
+    except (OSError, ValueError, csv.Error, StorageError):  # any order will do
+        return body
 
 
 def in_use(conn: Connection, src, name: str, wait: bool = False):
@@ -619,8 +666,8 @@ def in_use(conn: Connection, src, name: str, wait: bool = False):
 
 
 def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fmt: str, key: str, body: bytes,
-              made: Made | None = None) -> tuple[str, str]:
-    """Queue the pulled file as the next version of the one before it. ('unchanged', why) when there is nothing to do."""
+              made: Made | None = None) -> tuple[str, str, str]:
+    """Queue the pulled file as the next version of the one before it. ('unchanged', why, '') when there is nothing to do."""
     from .combine import keep, same_as_before
     f, ws = T.files, src["workspace_id"]
     digest = hashlib.sha256(body).hexdigest()
@@ -628,7 +675,7 @@ def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fm
     if before and before.sha256 == digest and (made is None or same_as_before(conn, before.id, made)):
         if made:  # the same rows, perhaps made from newer records
             keep(conn, ws, src["id"], before.id, made)
-        return "unchanged", "Nothing has changed since the last pull" if made is None else "The result is the same as last time"
+        return "unchanged", "Nothing has changed since the last pull" if made is None else "The result is the same as last time", ""
     attached.in_turn(conn, ws)
     if attached.stored(conn, ws) + len(body) > settings.workspace_quota_bytes:
         raise SourceError("The workspace's storage is full. Delete old files to go on")
@@ -639,12 +686,12 @@ def _register(conn: Connection, settings: Settings, src, fid: str, name: str, fm
         supersedes=before.id if before else None, uploaded_by=src["created_by"], summary={}, created_at=now, updated_at=now))
     if made:
         keep(conn, ws, src["id"], fid, made)
-    conn.execute(T.jobs.insert().values(id=jid, workspace_id=ws, file_id=fid, kind="ingest", state="QUEUED", attempts=0,
+    conn.execute(T.jobs.insert().values(id=jid, workspace_id=ws, file_id=fid, kind="ingest" if made else PULLED, state="QUEUED", attempts=0,
                                         max_attempts=3, cancel_requested=False, stats={}, created_at=now))
     conn.execute(T.job_events.insert().values(
         workspace_id=ws, file_id=fid, job_id=jid, state="QUEUED", created_at=now,
         message=f"{name}: {'made from other tables' if made else 'pulled from ' + src['name']}, queued for processing"[:500], detail={"source_id": src["id"], "sha256": digest}))
-    return "loaded", ""
+    return "loaded", "", jid
 
 
 def last_pull(conn: Connection, store: ObjectStore, settings: Settings, ws: str, source_id: str):

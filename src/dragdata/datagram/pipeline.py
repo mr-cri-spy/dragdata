@@ -203,6 +203,7 @@ class GraphWriter:
     record_rows: list[dict] = field(default_factory=list)
     assertion_rows: list[dict] = field(default_factory=list)
     period_rows: list[dict] = field(default_factory=list)
+    stayed: bool = False  # the rows that did not change are as they were, so little was written
 
     def preload(self, type_id: str, keys: set[str]) -> None:
         missing = [object_id_for(self.ws, type_id, k) for k in keys]
@@ -467,10 +468,11 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     same: set[int] = set()
     withdrawn: set[str] = set()
     if replaces:
-        same = carry.unchanged(conn, replaces, table, plan, kind_profiles, row_keys, mapped, w.job_id, w.file_id, w.filename,
-                               dataset_id, jsonable)
+        carried = carry.unchanged(conn, replaces, table, plan, kind_profiles, row_keys, mapped, w.job_id, w.file_id, w.filename,
+                                  dataset_id, jsonable)
+        same, w.file_id, dataset_id, w.stayed = carried.same, carried.file_id, carried.dataset_id, carried.stayed
         w.stats["rows_unchanged"] += len(same)
-        withdrawn = withdraw_file(conn, ws, replaces)
+        withdrawn = withdraw_file(conn, ws, carried.old_id)
     ref_keys: dict[str, set[str]] = defaultdict(set)
     own_keys.update(k for i, k in enumerate(row_keys) if k and i not in same)
     for i, row in enumerate(table.rows):
@@ -1311,13 +1313,14 @@ def process_job(engine: Engine, store: ObjectStore, job_id: str, max_file_bytes:
                     w = write_extraction(conn, ws, job_id, file_row, extraction, profiles, plans)
                     if said_anew(conn, ws, plans):
                         raise _SaidAnew("What is written down about these types kept changing while the file was loaded")
+                fid = w.file_id  # it can have taken over the id of the version before it
                 break
             except _SaidAnew:  # nothing of it was kept
                 if not again:
                     raise  # the worker tries later
                 with engine.connect() as conn:
                     plans = plan_tables(conn, ws, extraction, profiles, fid)
-        if sum(len(t.rows) for t in extraction.tables) >= bulk.ENOUGH:
+        if sum(len(t.rows) for t in extraction.tables) - (w.stats["rows_unchanged"] if w.stayed else 0) >= bulk.ENOUGH:
             bulk.counted(engine, (T.objects, T.links, T.records, T.assertions, T.object_versions, T.value_periods))
         _check_cancel(engine, job_id)
 

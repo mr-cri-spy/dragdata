@@ -8,10 +8,17 @@ ordinary way. The graph is the same as after reading everything again.
 This is only done when nothing else could have changed what a row means: the same columns, read as the same kinds and
 mapped to the same properties, and a key that is different for every row. A row that takes part in a disagreement is read
 again too, since the newest value wins there.
+
+**Where few rows changed, the others are not even moved.** Giving 20,000 rows another file writes them all again, with every
+value, however little changed. So for a file that a source pulled, the new version takes over the id of the one before it, and
+the old version gets the new id, with the few rows that are only true of it. What is stored in the end says the same. An
+uploaded file always keeps the id that whoever uploaded it was given.
 """
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from typing import Any
 
 import sqlalchemy as sa
@@ -24,6 +31,18 @@ from .extract import Table
 from .profiling import normalize_key
 
 R, A = T.records.c, T.assertions.c
+PULLED = "pull"  # the kind of a load whose file nobody has the id of yet
+FEW = 4  # the old version steps aside if at most one row in so many is written
+
+
+@dataclass
+class Carried:
+    """Which rows are there already, and under which ids the two versions go on."""
+    same: set[int] = field(default_factory=set)  # the positions of rows that did not change
+    file_id: str = ""  # of the new version, and its table
+    dataset_id: str = ""
+    old_id: str = ""  # of the version that steps back
+    stayed: bool = False
 
 
 def how_read(profile: dict[str, dict]) -> dict[str, tuple]:
@@ -44,28 +63,41 @@ def _same_reading(conn: Connection, old_file: Any, dataset: Any, table: Table, p
 
 
 def unchanged(conn: Connection, old_id: str, table: Table, plan: TablePlan, profile: dict[str, dict], keys: list[str | None],
-              mapped: set[tuple], job_id: str, file_id: str, filename: str, dataset_id: str, jsonable) -> set[int]:
-    """Move the records of rows that did not change to the new file, and return the positions of those rows."""
+              mapped: set[tuple], job_id: str, file_id: str, filename: str, dataset_id: str, jsonable) -> Carried:
+    """Make the records of rows that did not change those of the new version."""
+    none = Carried(set(), file_id, dataset_id, old_id)
     found = conn.execute(sa.select(T.datasets).where(T.datasets.c.file_id == old_id)).all()
     old_file = conn.execute(sa.select(T.files).where(T.files.c.id == old_id)).first()
     if not plan.key_column or plan.period or len(found) != 1 or not _same_reading(conn, old_file, found[0], table, profile, mapped):
-        return set()
+        return none
     times = Counter(keys)
     at = {k: i for i, k in enumerate(keys) if k and times[k] == 1}
     move: list[dict] = []
     seen: Counter[str | None] = Counter()
-    rows = conn.execute(sa.select(R.id, R.data, R.object_id).where(R.file_id == old_id).execution_options(yield_per=1000))
+    rows = conn.execute(sa.select(R.id, R.data, R.object_id, R.row_number, R.location).where(R.file_id == old_id).execution_options(yield_per=1000))
     kept: dict[str, tuple[int, str]] = {}
+    had: dict[str, tuple[str | None, bool]] = {}  # each record -> its object, and whether it stands where it stood
     for r in rows:
+        had[r.id] = r.object_id, False
         k = normalize_key(r.data.get(plan.key_column))
         seen[k] += 1
         i = at.get(k) if k else None
         if i is not None and r.object_id and jsonable(table.rows[i]) == r.data:
             kept[k or ""] = (i, r.id)
+            had[r.id] = r.object_id, r.row_number == i + 1 and r.location == jsonable({"file": filename, **table.locations[i]})
     disputed, against = _disputed(conn, old_id), _against_each_other(table, plan, keys)
     kept = {k: v for k, v in kept.items() if seen[k] == 1 and v[1] not in disputed and v[0] not in against}
     if len(kept) * 2 < len(keys):  # most rows are written anyway
-        return set()
+        return none
+    same = {i for i, _ in kept.values()}
+    staying = {rid for _, rid in kept.values()}
+    left = {rid: o for rid, (o, _) in had.items() if rid not in staying}
+    shifted = {rid: (i, had[rid][0]) for i, rid in kept.values() if not had[rid][1]}
+    if (len(left) + len(shifted) + len(keys) - len(kept)) * FEW <= len(keys) and _pulled(conn, job_id, old_id):
+        _change_places(conn, old_id, found[0].id, file_id, dataset_id, job_id)
+        _leave(conn, left, old_id, file_id, dataset_id)
+        _shift(conn, {rid: (i, jsonable({"file": filename, **table.locations[i]}), o) for rid, (i, o) in shifted.items()})
+        return Carried(same, old_id, found[0].id, file_id, stayed=True)
     for i, rid in kept.values():
         move.append({"id": rid, "file_id": file_id, "dataset_id": dataset_id, "row_number": i + 1, "job_id": job_id,
                      "location": jsonable({"file": filename, **table.locations[i]})})
@@ -79,7 +111,78 @@ def unchanged(conn: Connection, old_id: str, table: Table, plan: TablePlan, prof
     if postgres:
         conn.exec_driver_sql("SET LOCAL enable_nestloop = on")
     _move_links(conn, old_id, {m["id"]: m["location"] for m in move}, file_id)
-    return {i for i, _ in kept.values()}
+    return Carried(same, file_id, dataset_id, old_id)
+
+
+# --------------------------------------------------------------------------- the new version under the old id
+def _pulled(conn: Connection, job_id: str, old_id: str) -> bool:
+    """Whether both versions were pulled, as whoever uploaded a file knows it by its id, and neither was made from other
+    tables, which know each other by their file."""
+    j, m = T.jobs.c, T.made_files.c
+    return conn.execute(sa.select(j.kind).where(j.id == job_id)).scalar() == PULLED \
+        and conn.execute(sa.select(j.id).where(j.file_id == old_id, j.kind == PULLED)).first() is not None \
+        and conn.execute(sa.select(m.file_id).where(m.file_id == old_id)).first() is None
+
+
+def _swap(conn: Connection, table: sa.Table, a: str, b: str, but: Iterable[str] = ()) -> None:
+    """Two rows change everything but their ids."""
+    was = {r["id"]: dict(r) for r in conn.execute(sa.select(table).where(table.c.id.in_([a, b]))).mappings()}
+    for mine, other in ((a, b), (b, a)):
+        conn.execute(table.update().where(table.c.id == mine).values({k: v for k, v in was[other].items() if k not in ("id", *but)}))
+
+
+def _change_places(conn: Connection, old: str, old_table: str, new: str, new_table: str, job_id: str) -> None:
+    """From here on ``old`` is the id of the new version, and ``new`` that of the version before it."""
+    f, d, m, v, j, e = T.files, T.datasets, T.mappings, T.schema_versions, T.jobs, T.job_events
+    conn.execute(j.update().where(j.c.file_id == old).values(file_id=new))
+    # The pull notes its file after the load was asked for. It asks this row for the id, so this comes before its notes.
+    conn.execute(j.update().where(j.c.id == job_id).values(file_id=old))
+    conn.execute(e.update().where(e.c.file_id == old).values(file_id=new))
+    conn.execute(e.update().where(e.c.job_id == job_id, e.c.file_id == new).values(file_id=old))
+    _swap(conn, f, old, new, but=["supersedes"])
+    before = conn.execute(sa.select(f.c.supersedes).where(f.c.id == old)).scalar()
+    conn.execute(f.update().where(f.c.id == new).values(supersedes=before))
+    conn.execute(f.update().where(f.c.id == old).values(supersedes=new))
+    conn.execute(f.update().where(f.c.duplicate_of == old).values(duplicate_of=new))
+    _swap(conn, d, old_table, new_table, but=["file_id"])
+    for t in (m, v):
+        conn.execute(t.update().where(t.c.dataset_id.in_([old_table, new_table])).values(
+            dataset_id=sa.case((t.c.dataset_id == old_table, new_table), else_=old_table)))
+    conn.execute(v.update().where(v.c.file_id.in_([old, new])).values(file_id=sa.case((v.c.file_id == old, new), else_=old)))
+    for t in (T.source_runs, T.source_readings):
+        conn.execute(t.update().where(t.c.file_id.in_([old, new])).values(file_id=sa.case((t.c.file_id == old, new), else_=old)))
+
+
+def _in_parts(ids: Iterable[str]) -> Iterator[list[str]]:
+    listed = sorted(ids)
+    for i in range(0, len(listed), 500):
+        yield listed[i:i + 500]
+
+
+def _leave(conn: Connection, left: dict[str, str | None], old: str, new: str, new_table: str) -> None:
+    """The rows that are only true of the old version go with it to its new id."""
+    for part in _in_parts(left):
+        conn.execute(T.records.update().where(R.id.in_(part)).values(file_id=new, dataset_id=new_table))
+        conn.execute(T.assertions.update().where(A.record_id.in_(part)).values(file_id=new))
+    _say_anew(conn, {o for o in left.values() if o}, lambda e: {**e, "file_id": new} if e.get("record_id") in left else e, T.link_states)
+
+
+def _shift(conn: Connection, moved: dict[str, tuple[int, dict, str | None]]) -> None:
+    """Rows that say the same, in another place of the file."""
+    bulk.update(conn, T.records, [{"id": rid, "row_number": i + 1, "location": at} for rid, (i, at, _) in moved.items()])
+    for part in _in_parts(moved):
+        conn.execute(T.assertions.update().where(A.record_id.in_(part), A.record_id == R.id).values(location=R.location))
+    _say_anew(conn, {o for _, _, o in moved.values() if o},
+              lambda e: {**e, "location": moved[e["record_id"]][1]} if e.get("record_id") in moved else e)
+
+
+def _say_anew(conn: Connection, objects: set[str], change: Any, *also: sa.Table) -> None:
+    """Change what stands behind the links from these objects."""
+    for t in (T.links, *also):
+        for part in _in_parts(objects):
+            found = [(x.id, x.evidence, [change(e) for e in x.evidence]) for x in conn.execute(
+                sa.select(t.c.id, t.c.evidence).where(t.c.source_id.in_(part))) if x.evidence]
+            bulk.update(conn, t, [{"id": i, "evidence": now} for i, was, now in found if now != was])
 
 
 def _against_each_other(table: Table, plan: TablePlan, keys: list[str | None]) -> set[int]:

@@ -7,6 +7,12 @@ import sqlalchemy as sa
 from dragdata.datagram import bulk, carry
 from dragdata.datagram import db as T
 
+
+def READ_ALL(conn, old_id, *args):
+    """What ``unchanged`` answers when it finds nothing to keep."""
+    return carry.Carried(set(), args[6], args[8], old_id)
+
+
 HEAD = "invoice_id,customer_id,customer_name,amount,status,due_date\n"
 
 
@@ -58,7 +64,7 @@ def test_the_graph_is_the_same_as_after_reading_everything(dg, monkeypatch, chan
     a, b = dg.workspace("a"), dg.workspace("b")
     stats = load(dg, a, rows(), CHANGES[change])
     assert stats["rows_unchanged"] >= 15
-    monkeypatch.setattr(carry, "unchanged", lambda *args: set())
+    monkeypatch.setattr(carry, "unchanged", READ_ALL)
     load(dg, b, rows(), CHANGES[change])
     left, right = graph(dg, a), graph(dg, b)
     for part in left:
@@ -76,7 +82,7 @@ def test_someone_named_in_other_rows_of_the_same_table(dg, monkeypatch):
         seen.append(graph(dg, ws))
         if name == "a":
             assert stats["rows_unchanged"] >= 15
-        monkeypatch.setattr(carry, "unchanged", lambda *args: set())
+        monkeypatch.setattr(carry, "unchanged", READ_ALL)
     assert seen[0] == seen[1]
 
 
@@ -123,7 +129,7 @@ def test_another_file_that_disagrees(dg, monkeypatch):
         load(dg, ws, other, name="ledger.csv")
         load(dg, ws, rows({9: "INV-9,C1,Buyer 1,1,open,2026-01-14"}))
         seen.append(graph(dg, ws))
-        monkeypatch.setattr(carry, "unchanged", lambda *args: set())
+        monkeypatch.setattr(carry, "unchanged", READ_ALL)
     assert seen[0]["objects"] == seen[1]["objects"] and seen[0]["values"] == seen[1]["values"]
 
 
