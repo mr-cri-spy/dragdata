@@ -193,11 +193,12 @@ export interface LocalUpload {
   duplicateOf?: string;
   file?: File;
   batchId?: string;
+  folder?: string | null;
 }
 
 interface UploadState {
   items: LocalUpload[];
-  add: (ws: string, files: File[], batchName?: string) => Promise<void>;
+  add: (ws: string, files: File[], folder?: string | null) => Promise<void>;
   abort: (key: string) => void;
   retryLocal: (key: string) => void;
   dismiss: (key: string) => void;
@@ -296,13 +297,13 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   );
 
   const add = useCallback(
-    async (ws: string, files: File[], batchName?: string) => {
+    async (ws: string, files: File[], folder?: string | null) => {
       if (!files.length) return;
       const stamp = new Date().toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-      const batch = await post<{ id: string }>(`/workspaces/${ws}/batches`, { name: batchName || `Upload ${stamp}` });
+      const batch = await post<{ id: string }>(`/workspaces/${ws}/batches`, { name: `Upload ${stamp}` });
       const entries: LocalUpload[] = files.map((f, i) => ({
         key: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
-        ws, name: f.name, size: f.size, phase: "hashing", progress: 0, file: f, batchId: batch.id,
+        ws, name: f.name, size: f.size, phase: "hashing", progress: 0, file: f, batchId: batch.id, folder: folder ?? null,
       }));
       setItems((xs) => [...entries, ...xs]);
       const hashed: { e: LocalUpload; sha: string }[] = [];
@@ -319,7 +320,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         let res: { items: InitItem[] };
         try {
           res = await post<{ items: InitItem[] }>(`/workspaces/${ws}/uploads`, {
-            batch_id: batch.id,
+            batch_id: batch.id, folder_id: folder ?? null,
             files: chunk.map(({ e, sha }) => ({
               filename: e.name, size: e.size, sha256: sha,
               content_type: e.file!.type || "application/octet-stream",
@@ -347,7 +348,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       const it = items.find((x) => x.key === key);
       if (!it?.file) return;
       dismiss(key);
-      add(it.ws, [it.file]).catch(() => {});
+      add(it.ws, [it.file], it.folder).catch(() => {});
     },
     [items, add, dismiss],
   );

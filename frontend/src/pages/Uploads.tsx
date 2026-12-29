@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Download, FilePlus2, RotateCcw, Square, Trash2, UploadCloud, X } from "lucide-react";
 import { API, post, type FileRow, type JobEvent } from "../api";
 import { PageHead } from "../components/Shell";
+import { FolderBar, InFolder, useFolders, within, type Folders } from "../components/folders";
 import { DeleteFile, PreviewUpload } from "../components/impact";
 import { Async, Badge, Empty, PipelineRail, StatusPill, Tabs, useAction, useApi } from "../components/ui";
 import { bytes, clock, stamp, when } from "../format";
@@ -113,8 +114,8 @@ function Timeline({ events }: { events: JobEvent[] }) {
   );
 }
 
-function FileLine({ f, local, events, canEdit, isOwner, onChanged }: {
-  f: FileRow; local?: LocalUpload; events: JobEvent[]; canEdit: boolean; isOwner: boolean; onChanged: () => void;
+function FileLine({ f, local, events, canEdit, isOwner, folders, onChanged }: {
+  f: FileRow; folders: Folders; local?: LocalUpload; events: JobEvent[]; canEdit: boolean; isOwner: boolean; onChanged: () => void;
 }) {
   const { ws = "" } = useParams();
   const [open, setOpen] = useState(false);
@@ -196,6 +197,7 @@ function FileLine({ f, local, events, canEdit, isOwner, onChanged }: {
             <span className="faint">File</span> <span className="mono xs">{f.id}</span>
             {f.sha256 && <><span className="faint">SHA-256</span> <span className="mono xs truncate" style={{ maxWidth: 260 }}>{f.sha256}</span></>}
             <Link to={`/w/${ws}/datasets?file=${f.id}`}>Datasets from this file</Link>
+            <InFolder ws={ws} file={f} folders={folders} canEdit={canEdit} onChanged={onChanged} />
           </div>
         </div>
       )}
@@ -236,6 +238,9 @@ export function Uploads() {
   const files = useApi<{ items: FileRow[] }>(`/workspaces/${ws}/files`, [ws]);
   const batches = useApi<{ items: Batch[] }>(`/workspaces/${ws}/batches`, [ws]);
   const jobs = useApi<{ items: Job[] }>(`/workspaces/${ws}/jobs`, [ws]);
+  const folders = useFolders(ws);
+  const [chosen, setFolder] = useState<string | null>(null);
+  const folder = folders.items.some((f) => f.id === chosen) ? chosen : null;
   const { byFile } = useEvents();
   const { items, add } = useUploads();
   const { run } = useAction();
@@ -244,6 +249,7 @@ export function Uploads() {
     files.reload();
     batches.reload();
     jobs.reload();
+    folders.reload();
   };
   useOnEvents(reloadAll, 600);
 
@@ -256,7 +262,7 @@ export function Uploads() {
   const onFiles = (fs: File[]) => {
     if (!fs.length) return;
     run(async () => {
-      await add(ws, fs);
+      await add(ws, fs, folder);
       reloadAll();
     });
     setTimeout(reloadAll, 400);
@@ -264,20 +270,23 @@ export function Uploads() {
 
   const grouped = useMemo(() => {
     const byBatch = new Map<string, FileRow[]>();
+    const ids = folder && within(folders.items, folder);
     for (const f of files.data?.items ?? []) {
+      if (ids && !ids.has(f.folder_id ?? "")) continue;
       const k = f.batch_id ?? "none";
       byBatch.set(k, [...(byBatch.get(k) ?? []), f]);
     }
     const names = new Map((batches.data?.items ?? []).map((b) => [b.id, b]));
     return [...byBatch.entries()].map(([id, fs]) => ({ id, batch: names.get(id), files: fs.sort((a, b) => a.filename.localeCompare(b.filename)) }))
       .sort((a, b) => (b.batch?.created_at ?? "").localeCompare(a.batch?.created_at ?? ""));
-  }, [files.data, batches.data]);
+  }, [files.data, batches.data, folders.data, folder]);
 
   return (
     <>
       <PageHead title="Uploads" sub="Drop files in, watch each one move through the pipeline, and retry or reprocess when needed." />
       <div className="stack loose">
         {canEdit ? <DropZone onFiles={onFiles} /> : <div className="note-box">You have view access to this workspace, so uploading is turned off.</div>}
+        <FolderBar ws={ws} folders={folders} files={files.data?.items ?? []} chosen={folder} onChoose={setFolder} canEdit={canEdit} onChanged={reloadAll} />
         {canEdit && <SamplePacks />}
 
         <div>
@@ -298,6 +307,7 @@ export function Uploads() {
                     </Empty></div>
                   ) : (
                     <>
+                      {folder && grouped.length === 0 && <div className="panel"><Empty title="Nothing in this folder yet" /></div>}
                       {grouped.map((g) => {
                         const counts = g.batch?.status_counts ?? {};
                         const running = g.files.filter((f) => ACTIVE.has(f.status)).length;
@@ -316,7 +326,7 @@ export function Uploads() {
                               </div>
                             </div>
                             {g.files.map((f) => (
-                              <FileLine key={f.id} f={f} local={localByFile.get(f.id)} events={byFile.get(f.id) ?? []} canEdit={canEdit} isOwner={role === "owner"} onChanged={reloadAll} />
+                              <FileLine key={f.id} f={f} local={localByFile.get(f.id)} events={byFile.get(f.id) ?? []} canEdit={canEdit} isOwner={role === "owner"} folders={folders} onChanged={reloadAll} />
                             ))}
                           </section>
                         );

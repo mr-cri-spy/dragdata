@@ -337,14 +337,16 @@ def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
 _WS = "/api/dg/workspaces/{ws}"
 CLEARED = {
     # Nothing here returns a property value.
-    *(("GET", _WS + p) for p in ("", "/members", "/labels/mine", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
+    *(("GET", _WS + p) for p in ("", "/members", "/labels/mine", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/folders", "/jobs", "/events",
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
                                  "/graph/stats", "/actions", "/ontology", "/functions",
                                  "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/{lid}/over")),
-    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/batches", "/uploads", "/files/{fid}/finalize", "/files/{fid}/cancel",
+    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/batches", "/uploads", "/folders/files", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/links/{lid}/remove", "/objects/{oid}/delete", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/notices/read", "/domain-packs/{pack}/import")),
     ("DELETE", _WS + "/measures/{name}"),
+    ("PUT", _WS + "/folders"),
+    ("DELETE", _WS + "/folders/{did}"),
     ("PUT", _WS + "/notices/email"),
     ("POST", _WS + "/functions/try"),
     ("PUT", _WS + "/functions"),

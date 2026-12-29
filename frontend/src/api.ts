@@ -143,7 +143,7 @@ export interface JobEvent {
 export interface FileRow {
   id: string; batch_id: string | null; filename: string; format: string | null; content_type: string | null;
   size_bytes: number; sha256: string | null; status: string; error: string | null; duplicate_of: string | null;
-  supersedes: string | null; dataset_name: string | null; created_at: string; updated_at?: string;
+  supersedes: string | null; dataset_name: string | null; created_at: string; updated_at?: string; folder_id?: string | null;
   summary?: Record<string, unknown> | null;
 }
 export interface NodeView {

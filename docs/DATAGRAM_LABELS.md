@@ -6,8 +6,8 @@ reader's role. Only the people who hold the label, and the workspace owners, see
 Administration page, under "Security labels".
 
 `GET` and `PUT /api/dg/workspaces/{ws}/labels`, and `DELETE /api/dg/workspaces/{ws}/labels/{id}`, for owners. To save one, send
-`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"], "types": ["object type id"], "reason_hours": 0}`.
-Without `keepers`, `files`, `types` or `reason_hours` in the request, the ones there are stay.
+`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"], "folders": ["folder id"], "types": ["object type id"], "reason_hours": 0}`.
+Without `keepers`, `files`, `folders`, `types` or `reason_hours` in the request, the ones there are stay.
 
 ## What a label covers
 
@@ -17,6 +17,7 @@ Without `keepers`, `files`, `types` or `reason_hours` in the request, the ones t
   from another twelve-digit number by its check digit. No AI is used.
 - **Properties you choose** yourself.
 - **[Whole files](#whole-files)**, such as the minutes of a board meeting.
+- **[Whole folders](#whole-folders)**, with every file that is or comes in them.
 - **[Whole kinds of records](#whole-kinds-of-records)**, such as every Customer with its name, or the whole workspace.
 
 **A file that comes later is covered when it is loaded.** Nobody has to remember to set it. A property that was once seen to
@@ -53,6 +54,25 @@ also if that happened before the file got its label. (DataGram notes such change
 
 What stays visible: the name of the file, how many rows it has and what its columns are called, the names and keys of the records it describes and how
 they are linked, and the title, author and number of pages of a document. The same content under another name is another file.
+
+## Whole folders
+
+Files can lie in folders, and folders in other folders, up to 8 deep. Editors make them on the Uploads page, choose one before they add
+files, and move a file with the list under its timeline. A file moves by its name, so with every version of it, and the next version goes to the same place.
+
+A label on a folder covers all files in it and in the folders inside it, exactly as if each was named under [whole files](#whole-files). A file that is uploaded to the
+folder is covered before it is read.
+
+- **Putting a file in or taking it out** can close or open values. Where a label comes or goes by it, only an owner can do it, and only a keeper if the label
+  [keeps owners out](#keeping-owners-out). The same holds for moving or deleting a folder. When a folder is deleted, its files go to the folder around it.
+- **Anybody who can upload** can add a file with a new name to a folder with a label. This shows nothing, but it can close a property that the new file fills
+  as well, for everyone who does not hold the label.
+- A file with a name that is already elsewhere is moved by such an upload, or refused if this person may not move it.
+- Content that is already in the workspace under another name is not stored twice. It then stays where it is, and the upload says so.
+- The names of folders, and which label they have, are visible to all members except [limited](DATAGRAM_ROW_LIMITS.md) ones.
+
+Folders hold files, and also the tables that are pulled or combined. They do not hold types, dashboards or metrics, and give nobody a role.
+Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files`.
 
 ## Whole kinds of records
 
@@ -102,7 +122,7 @@ calculations and combined tables, not what a person copies. Whoever runs the ser
 label leaves the company, whoever runs the server has to add another in the table `security_label_keepers`.
 
 This is the part of Palantir's [markings](https://www.palantir.com/docs/foundry/security/markings/) where the owner role does not open what is
-marked. Markings also cover folders and projects. A label here covers properties, files, kinds of records and a workspace. Only
+marked. Markings also cover folders and projects. A label here covers properties, files, folders of files, kinds of records and a workspace. Only
 the last two hide that something exists, and whoever does not hold them loses the right to edit the rest, which a marking does not take.
 
 ## Asking for a reason
