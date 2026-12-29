@@ -22,7 +22,7 @@ import hashlib
 import json
 import urllib.parse
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
@@ -74,12 +74,19 @@ class Set(_Strict):
         return self
 
 
-class Page(Set):
+class Columns(Set):
     columns: list[PropName] | None = Field(default=None, max_length=300)  # None: every property
     sort: PropName | None = None
     descending: bool = False
+
+
+class Page(Columns):
     after: str | None = Field(default=None, max_length=40)  # ``next`` of the page before
     size: int = Field(default=100, ge=1, le=MAX_PAGE)
+
+
+class Watch(Columns):
+    seen: str | None = Field(default=None, max_length=40)  # ``mark`` of the answer before
 
 
 class Sum(Set):
@@ -165,7 +172,7 @@ def _eyes(conn: Connection, g: dict) -> tuple[View, Rows]:
 
 
 # --------------------------------------------------------------------------- reading
-def _onward(conn: Connection, ws: str, q: Set, view: View, rows: Rows) -> set[str] | None:
+def onward(conn: Connection, ws: str, q: Set, view: View, rows: Rows) -> set[str] | None:
     """Which objects the last step may find, or None if any."""
     if len(q.steps) == 1:
         return None if q.ids is None else set(q.ids)
@@ -206,7 +213,7 @@ def said(kind: str | None, v: Any) -> Any:
     return v if isinstance(v, str) or kind in library.LOOSE else lists.text(v) if isinstance(v, list) else str(v)
 
 
-def _record(o: Any, values: dict, columns: dict[str, str | None]) -> dict:
+def record(o: Any, values: dict, columns: dict[str, str | None]) -> dict:
     out: dict[str, Any] = {"id": o.id, "type_id": o.object_type_id, "title": o.title, "values": {}}
     odd = {}
     for name, kind in columns.items():
@@ -217,45 +224,55 @@ def _record(o: Any, values: dict, columns: dict[str, str | None]) -> dict:
     return {**out, "unreadable": odd} if odd else out
 
 
-def page(conn: Connection, ws: str, q: Page, view: View, rows: Rows = E.EVERY_ROW, tell_hidden: bool = False) -> dict:
-    """``tell_hidden``: columns that this reader may not see are named instead of refused. A page is made once for people with
-    different rights, and has to tell an empty value from one that is not shown."""
+def columns_for(conn: Connection, ws: str, q: Columns, view: View, rows: Rows, tell_hidden: bool) -> tuple[M.MeasureDefinition, Any, dict[str, str | None], list[str]]:
+    """What is asked, about what, the columns with their kinds, and those that are left out. ``tell_hidden``: columns that this
+    reader may not see are named instead of refused. A page is made once for people with different rights, and has to tell an
+    empty value from one that is not shown."""
     E._only_theirs(E.Exploration.model_construct(steps=q.steps, against=None), rows)
     d, about = E._about(conn, ws, q.steps[-1], view)
     kinds = {p["name"]: p.get("type") for p in E._seen(about, view, rows)}
     columns = [*kinds] if q.columns is None else list(dict.fromkeys(q.columns))
     hidden = [c for c in columns if c not in kinds and c in {p["name"] for p in about.properties}] if tell_hidden else []
     columns = [c for c in columns if c not in hidden]
-    out = _page(conn, ws, q, view, rows, d, about, kinds, columns)
-    return {**out, "hidden": hidden} if tell_hidden else out
-
-
-def _page(conn: Connection, ws: str, q: Page, view: View, rows: Rows, d: M.MeasureDefinition, about: Any, kinds: dict[str, str | None], columns: list[str]) -> dict:
     if odd := next((c for c in (*columns, *([q.sort] if q.sort else [])) if c not in kinds), None):
         raise ActionError(f"{odd!r} is not a property of {about.name}")
-    chosen = {c: kinds[c] for c in columns}
-    among = _onward(conn, ws, q, view, rows)
+    return d, about, {c: kinds[c] for c in columns}, hidden
+
+
+def page(conn: Connection, ws: str, q: Page, view: View, rows: Rows = E.EVERY_ROW, tell_hidden: bool = False) -> dict:
+    d, about, chosen, hidden = columns_for(conn, ws, q, view, rows, tell_hidden)
+    return {**_page(conn, ws, q, view, rows, d, about, chosen), **({"hidden": hidden} if tell_hidden else {})}
+
+
+def _page(conn: Connection, ws: str, q: Page, view: View, rows: Rows, d: M.MeasureDefinition, about: Any, chosen: dict[str, str | None]) -> dict:
+    among = onward(conn, ws, q, view, rows)
     if q.sort:
         start = _place(q.after)
-        x = E.Exploration.model_construct(sort=q.sort, descending=q.descending)
-        found = E._sorted([*M._matching(conn, ws, d, about, Counter(), also=[*columns, q.sort], seen=rows, of=None if among is None else E._Given(among))], x, {*kinds})
-        return {"objects": [_record(o, v, chosen) for o, v in found[start:start + q.size]],
+        found = in_order(M._matching(conn, ws, d, about, Counter(), also=[*chosen, q.sort], seen=rows, of=None if among is None else E._Given(among)), q)
+        return {"objects": [record(o, v, chosen) for o, v in found[start:start + q.size]],
                 "next": str(start + q.size) if start + q.size < len(found) else None}
     last, out = q.after or "", []
     waiting = None if among is None else sorted(rows.among(conn, ws, among))
     for _ in range(PARTS):
         part = M.after(conn, ws, d, about, last, PART, rows) if waiting is None else [i for i in waiting if i > last][:PART]
         if part:
-            out += sorted(M._matching(conn, ws, d, about, Counter(), also=columns, seen=rows, of=E._Given({*part})), key=lambda r: r[0].id)
+            out += sorted(M._matching(conn, ws, d, about, Counter(), also=[*chosen], seen=rows, of=E._Given({*part})), key=lambda r: r[0].id)
         if len(out) > q.size:
             out = out[:q.size]
-            return {"objects": [_record(o, v, chosen) for o, v in out], "next": out[-1][0].id}
+            return {"objects": [record(o, v, chosen) for o, v in out], "next": out[-1][0].id}
         if len(part) < PART:
-            return {"objects": [_record(o, v, chosen) for o, v in out], "next": None}
+            return {"objects": [record(o, v, chosen) for o, v in out], "next": None}
         last = part[-1]
         if len(out) == q.size:
             break
-    return {"objects": [_record(o, v, chosen) for o, v in out], "next": last}
+    return {"objects": [record(o, v, chosen) for o, v in out], "next": last}
+
+
+def in_order(found: Iterable[tuple[Any, dict]], q: Columns) -> list[tuple[Any, dict]]:
+    """In the order that was asked for, or else in one that stays the same."""
+    if not q.sort:
+        return sorted(found, key=lambda r: r[0].id)
+    return E._sorted([*found], E.Exploration.model_construct(sort=q.sort, descending=q.descending), {q.sort})
 
 
 def _place(after: str | None) -> int:
@@ -274,7 +291,7 @@ def total(conn: Connection, ws: str, q: Sum, view: View, rows: Rows = E.EVERY_RO
                                 **q.model_dump(exclude={"steps", "ids"}))
     except ValidationError as exc:  # such as a sum that does not say of what
         raise ActionError("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()), 422) from exc
-    among = _onward(conn, ws, q, view, rows)
+    among = onward(conn, ws, q, view, rows)
     out = M._public(M._tally(conn, ws, d, view=view, seen=rows, of=None if among is None else E._Given(among)))
     return {k: _whole(v) for k, v in (M.for_limited(out) if rows.limited else out).items()}
 
@@ -420,6 +437,7 @@ def _measures(conn: Connection, ws: str, view: View) -> list[dict]:
 
 # --------------------------------------------------------------------------- the routes
 def build_program_router(rt: Runtime) -> APIRouter:
+    from . import watching as W  # it builds on this module
     router = APIRouter(prefix="/api/dg", tags=["DataGram programs"], dependencies=[Depends(guard(rt.engine))])
 
     def grant(request: Request) -> dict:
@@ -493,6 +511,13 @@ def build_program_router(rt: Runtime) -> APIRouter:
         with reading() as conn:
             _within(conn, g["workspace_id"], body, g["only"])
             return jsonable(page(conn, g["workspace_id"], body, *_eyes(conn, g), tell_hidden="user" in g))
+
+    @router.post("/v1/watch")
+    def watch(body: Watch, g: dict = Depends(grant)) -> dict:
+        """The same records again, if anything about them changed since the answer that ``seen`` names."""
+        with reading() as conn:
+            _within(conn, g["workspace_id"], body, g["only"])
+            return W.news(conn, g["workspace_id"], body, g["user"]["id"] if "user" in g else g["id"], *_eyes(conn, g), tell_hidden="user" in g)
 
     @router.post("/v1/aggregate")
     def aggregate(body: Sum, g: dict = Depends(grant)) -> dict:

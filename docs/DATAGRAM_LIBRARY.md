@@ -5,7 +5,7 @@ report, the server of an app, or [a web page where your team signs in](#a-web-pa
 of that workspace, so that an editor completes the names and a type check finds a wrong one before the program runs.
 
 It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_page.ts`,
-`programs.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py` and `test_own_pages.py`.
+`programs.py`, `watching.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py` and `test_own_pages.py`.
 
 ## Start
 
@@ -47,6 +47,7 @@ for await (const i of late.select("amount", "due")) console.log(i.amount, i.due)
 | Follow links | `.to(Invoice.links.x)` for all, `invoice.linked(...)` for one, up to three in a row | `.to(...)`, `dg.linked(invoice, ...)` |
 | Add up | `.count()`, `.sum(p)`, `.avg(p)`, `.min(p)`, `.max(p)`, `.percentile(p)`, `.different(p)` | the same |
 | Groups | `.split(p, every="month").groups("sum", q)` | `.split(p, { every: "month" }).groups("sum", q)` |
+| [News of changes](#news-of-changes) | `for change in records.watch(): ...` | `const stop = records.watch((change) => ...)` |
 | Metrics | `dg.metrics.name()` | the same |
 | Functions in code | `dg.functions.name(customer=c)`, which gives a value or typed records | `dg.functions.name({ customer: c })` |
 | Actions | `dg.actions.name(record, limit=5, why="...")` | `dg.actions.name(record, { limit: 5 }, { why: "..." })` |
@@ -61,6 +62,33 @@ no value, and also where the value is not what the type says, such as "to follow
 
 **When the types change**, download the file again. `dg.changed()` says whether it is time to. A property that was renamed
 or removed gives an error with its name, never an empty value.
+
+## News of changes
+
+A list on a screen should follow the data without a reload, and a job should act when an invoice becomes late.
+
+```python
+for change in late.watch():             # waits, and gives each change
+    for invoice in change.added:
+        print("now late:", invoice)
+```
+
+```ts
+const stop = late.watch(({ records }) => show(records), { every: 5, onError: (e) => tell(e.message) });
+```
+
+- Each change has all `records` as they are now, and which of them were `added`, `changed` or are `gone`. The first one is what there is at
+  the start, all of it as `added`.
+- The library asks every 5 seconds, or as often as you say, but not more often than every 2. News is therefore some seconds old, and what
+  changes and changes back in between is not seen.
+- A change to something that whoever asks may not see is not told, not even that there was one. A record that they may no longer see is `gone`.
+- Up to 1,000 records can be watched at a time. For more, narrow them down. Read only the properties you need with `.select(...)`: then a change to
+  another one is no news.
+- While DataGram cannot be reached the library goes on trying, up to a minute apart. When a token ends or a person's session is over it says so and stops.
+- A browser tab in the background does not ask, and catches up once it is looked at again.
+- A condition that depends on the day, a changed definition or a changed right can take a minute longer to show.
+
+This works by asking again, not over an open connection, because a small server has few places for those.
 
 ## What a program may see
 
@@ -142,6 +170,7 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 |---|---|
 | `GET /api/dg/v1/ontology` | The types, links, actions, functions and metrics, with their ids and a version |
 | `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `columns`, `sort`, `size` and `after` |
+| `POST /api/dg/v1/watch` | The same `steps`, `ids`, `columns` and `sort`. Gives a `mark` with up to 1,000 records. Send it as `seen` next time: `objects` is null if nothing changed |
 | `POST /api/dg/v1/aggregate` | The same `steps`, with `aggregate`, `property` and how to split |
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
 | `POST /api/dg/v1/actions/{name}`, `GET /api/dg/v1/runs/{id}` | Ask for an action, and see what became of it |
@@ -152,12 +181,12 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 
 100,000 invoices on local PostgreSQL, on a development machine on 29 December 2026: all of them in 6.4 seconds, in pages of 1,000
 that each take about as long. A total took 0.9 seconds, one record by its key 0.7, and a page in a sort order 2.2, because the
-whole list is sorted each time. A page holds 1,000 records at most, and groups are shown up to 50.
+whole list is sorted each time. Watching 100 of them took 0.4 seconds at first, and 0.05 each time that nothing in the workspace had changed. A page holds 1,000 records at most, and groups are shown up to 50.
 
 Records that change while a list is read are read as they are at that moment. There is no snapshot of the whole list.
 
 ## What Palantir's SDK has and this does not
 
-Compared with its public documentation on 29 December 2026, not in a tenant. It also has: news of changes as they happen; one fixed view of the data while paging; interfaces, attached
+Compared with its public documentation on 29 December 2026, not in a tenant. It also has: changes that are sent at once over an open connection; one fixed view of the data while paging; interfaces, attached
 files and media; sets that are joined or taken away from each other; values worked out for one query; many actions in one call; a Java library, and packages with versions in a registry.
 Links between two records of the same type are here only possible where the link has details.

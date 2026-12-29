@@ -20,7 +20,7 @@ from .conftest import H
 from .test_actions import Client
 from .test_asking import LATE
 from .test_by_function import OWES, _code
-from .test_library import NASTY, _compiles, _needs
+from .test_library import NASTY, _compiles, _needs, _set
 from .test_oauth import BASE, CHALLENGE, VERIFIER, _age
 
 SITE = "https://sales.example.org"
@@ -213,8 +213,28 @@ def test_nobody_sees_more_than_they_may(w):
     assert "amount" not in str(mine["types"]) and "amount" in str(theirs["types"])
 
 
+def test_nobody_hears_of_a_change_that_they_may_not_see(w):
+    w.call("PUT", f"ontology/types/{w.types['Invoice']['id']}/visibility", {"property": "amount", "visible_to": "editor"})
+    asha = w.member("asha@example.com", "viewer")
+    uid = next(m["id"] for m in w.get("members")["items"] if m["email"] == "asha@example.com")
+    w.call("PUT", f"members/{uid}/limit", {"sees": [{"object_type_id": w.types["Invoice"]["id"], "property": "state", "values": ["held"]}], "measures": []})
+    limited, viewer, owner = _in(w, asha), _in(w, w.member("ravi@example.com", "viewer")), _in(w)
+    asked = _of(w, columns=["state", "amount"])
+    before = [_api(w, t, "watch", asked) for t in (limited, viewer, owner)]
+    assert [len(b["objects"]) for b in before] == [1, 4, 4] and [b["hidden"] for b in before] == [["amount"], ["amount"], []]
+    _set(w, "I1", amount="77")
+    after = [_api(w, t, "watch", {**asked, "seen": b["mark"]}) for t, b in zip((limited, viewer, owner), before, strict=True)]
+    assert [a["objects"] is None for a in after] == [True, True, False] and set(after[0]) == {"mark", "objects"}
+    _set(w, "I1", state="held")
+    now = _api(w, limited, "watch", {**asked, "seen": before[0]["mark"]})
+    assert {o["id"] for o in now["objects"]} == {w.ids["I1"], w.ids["I4"]}
+    _api(w, limited, "watch", _of(w, "Booking"), 403)
+    _api(w, viewer, "watch", _of(w, sort="amount"), 422)
+
+
 def test_only_the_chosen_parts_are_there(w):
     token = _in(w)
+    _api(w, token, "watch", _of(w, "Booking"), 403)
     _api(w, token, "objects", _of(w, "Booking"), 403)
     _api(w, token, "functions/late", {"inputs": {"customer": w.ids["C1"], "day": "2026-06-01"}}, 403)
     assert _api(w, token, "functions/owes", {"inputs": {"customer": w.ids["C1"]}})["value"] == 600

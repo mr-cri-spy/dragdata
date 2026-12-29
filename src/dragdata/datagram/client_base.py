@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -205,6 +206,16 @@ class _Way:
     split: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class Change(Generic[R]):
+    """What is different among watched records. ``records`` are all of them now. A record is gone when it no longer meets the
+    conditions, was removed, or may no longer be seen."""
+    records: list[R]
+    added: list[R]
+    changed: list[R]
+    gone: list[R]
+
+
 class Records(Generic[R]):
     """Some records of a type. Nothing is read until they are looped over, counted or added up, and each call gives a
     new set, so one can be kept and narrowed down in several ways."""
@@ -249,6 +260,29 @@ class Records(Generic[R]):
             size=size, **({"after": after} if after else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
             **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
         return [self._kind(self._client, o) for o in got["objects"]], got["next"]
+
+    def watch(self, every: float = 5) -> Iterator[Change[R]]:
+        """Waits for changes to these records, 1,000 at most, and gives each one. The first is what there is now, all of it as
+        ``added``. DataGram is asked every so many seconds, 2 at least, so what changes and changes back in between is not seen.
+        While it cannot be reached the waiting goes on, up to a minute at a time. It ends when you leave the loop."""
+        w, seen, before, wait = self._way, None, dict[str, tuple[Any, R]](), max(2.0, every)
+        while True:
+            try:
+                got = self._client._call("POST", "watch", self._query(
+                    **({"seen": seen} if seen else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
+                    **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
+            except DataGramError as exc:
+                if seen is None or not (exc.status in (0, 429) or exc.status >= 500):
+                    raise
+                wait = min(60.0, wait * 2)
+            else:
+                wait = max(2.0, every)
+                if got["objects"] is not None:
+                    now = {o["id"]: (o, self._kind(self._client, o)) for o in got["objects"]}
+                    yield Change([r for _, r in now.values()], [r for i, (_, r) in now.items() if i not in before],
+                                 [r for i, (o, r) in now.items() if i in before and before[i][0] != o], [r for i, (_, r) in before.items() if i not in now])
+                    seen, before = got["mark"], now
+            time.sleep(wait)
 
     def __iter__(self) -> Iterator[R]:
         after = None

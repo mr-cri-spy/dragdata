@@ -107,6 +107,14 @@ const define = <T extends Row>() => <D extends ObjectType<T>>(d: D): D & { reado
 
 export interface Page<T> { readonly records: T[]; readonly next: string | null }
 
+/** What is different among watched records. `records` are all of them now. A record is gone when it no longer meets the
+ * conditions, was removed, or may no longer be seen. */
+export interface Change<T> { readonly records: T[]; readonly added: T[]; readonly changed: T[]; readonly gone: T[] }
+
+/** `every` is in seconds, 5 if you do not say and 2 at least. `onError` gets what ended the watching. Without it that is
+ * thrown where nobody catches it, so that it is not lost. */
+export interface Watching { readonly every?: number; readonly onError?: (error: DataGramError) => void }
+
 /** One group of a sum. `name` is null for the records without a value to split by. */
 export interface Group<V> { readonly name: string | null; readonly value: V | null; readonly records: number }
 
@@ -175,13 +183,61 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   /** Up to `size` records, 1,000 at most, and what to give as `after` for the next ones. There are no more when `next` is
    * null. A page can have fewer records than you asked for and still not be the last one. */
   async page(size = 100, after: string | null = null): Promise<Page<T>> {
-    const all = Object.entries(this.type.props), names = this.way.names;
-    const props = names ? all.filter(([n]) => names.includes(n)) : all;
     const got = await this.client.call("POST", "objects", this.query({
-      size, columns: props.map(([, p]) => p.property), ...(after !== null && { after }), ...this.way.sort,
+      size, columns: this.props().map(([, p]) => p.property), ...(after !== null && { after }), ...this.way.sort,
     })) as { objects: Found[]; next: string | null; hidden?: string[] };
-    const hidden = props.filter(([, p]) => got.hidden?.includes(p.property)).map(([n]) => n);
-    return { records: got.objects.map((o) => this.made(o, props, hidden)), next: got.next };
+    return { records: this.all(got.objects, got.hidden), next: got.next };
+  }
+
+  /** Tells `onChange` what there is now, all of it as `added`, and then each change to these records, 1,000 at most. Call what it
+   * gives back to stop. DataGram is asked every few seconds, so what changes and changes back in between is not seen. While it
+   * cannot be reached the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
+  watch(onChange: (change: Change<T>) => void, how: Watching = {}): () => void {
+    const every = Math.max(2, how.every ?? 5) * 1000;
+    let on = true, wait = every, seen: string | null = null, before = new Map<string, [string, T]>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = async (): Promise<void> => {
+      if (seen !== null && (globalThis as { document?: { hidden: boolean } }).document?.hidden) return;
+      let got: { mark: string; objects: Found[] | null; hidden?: string[] };
+      try {
+        got = await this.client.call("POST", "watch", this.query({ columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...this.way.sort })) as typeof got;
+      } catch (e) {
+        if (seen === null || !(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500)) throw e;
+        wait = Math.min(60_000, wait * 2);
+        return;
+      }
+      wait = every;
+      if (!on || got.objects === null) return;
+      const found = got.objects, rows = this.all(found, got.hidden);
+      const now = new Map(rows.map((r, n) => [r.$id, [JSON.stringify([found[n], r.$hidden]), r] as [string, T]]));
+      const change: Change<T> = {
+        records: rows, added: rows.filter((r) => !before.has(r.$id)), gone: [...before.values()].map(([, r]) => r).filter((r) => !now.has(r.$id)),
+        changed: rows.filter((r) => before.has(r.$id) && before.get(r.$id)![0] !== now.get(r.$id)![0]),
+      };
+      seen = got.mark;
+      before = now;
+      onChange(change);
+    };
+    const next = (): void => {
+      ask().then(() => { if (on) timer = setTimeout(next, wait); }, (e: unknown) => {
+        if (!on) return;
+        on = false;
+        if (!how.onError || !(e instanceof DataGramError)) throw e;
+        how.onError(e);
+      });
+    };
+    next();
+    return () => { on = false; clearTimeout(timer); };
+  }
+
+  private props(): [string, Prop<any>][] {
+    const all = Object.entries(this.type.props), names = this.way.names;
+    return names ? all.filter(([n]) => names.includes(n)) : all;
+  }
+
+  private all(found: Found[], closed: string[] = []): T[] {
+    const props = this.props(), hidden = props.filter(([, p]) => closed.includes(p.property)).map(([n]) => n);
+    return found.map((o) => this.made(o, props, hidden));
   }
 
   private made(o: Found, props: [string, Prop<any>][], $hidden: string[]): T {

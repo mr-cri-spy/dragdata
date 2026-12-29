@@ -35,7 +35,7 @@ _JS_WORDS = set(
     "never string number boolean bigint symbol object undefined arguments eval constructor prototype".split())
 _JS_THERE = set(  # what the fixed part uses from outside itself
     "Object Array Promise Symbol Error Map Set String Number Boolean URL Response JSON Math Date Function RegExp AbortSignal AsyncIterable AsyncIterator "
-    "Pick Exclude Partial Record Omit Actions Functions Metrics DataGram "
+    "Pick Exclude Partial Record Omit ReturnType Actions Functions Metrics DataGram "
     "URLSearchParams TextEncoder Uint8Array RequestInit SignIn".split())
 ON_SERVER = (''' *     const dg = new DataGram({ token: process.env.DATAGRAM_TOKEN! });
  *
