@@ -448,7 +448,7 @@ def _java_action(name: str, cls: str, a: dict, named: dict[str, str]) -> list[st
 
 
 def _java_function(name: str, f: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
-    names = Names({*_JAVA_WORDS, "client"})
+    names = Names({*_JAVA_WORDS, *named.values(), "client"})
     given = sorted(((names.new(_java_words(i["name"]), "camel"), i) for i in f["inputs"]), key=lambda x: x[1]["blank"])
 
     def kind(k: str) -> str:

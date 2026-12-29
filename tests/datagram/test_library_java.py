@@ -103,13 +103,14 @@ APP = HEAD + '''
       if (n++ == 1) break;
       java.net.URI.create(System.getenv("NUDGE")).toURL().openStream().close();
     }
+    var first = new java.util.concurrent.CountDownLatch(1);
     Thread waits = new Thread(() -> {
       int times = 0;
-      for (Change<Invoice> c : all.watch(Duration.ofSeconds(60))) times += c.records().size();
+      for (Change<Invoice> c : all.watch(Duration.ofSeconds(60))) { times += c.records().size(); first.countDown(); }
       say("interrupted", times);
     });
     waits.start();
-    Thread.sleep(1500);
+    say("first news", first.await(60, java.util.concurrent.TimeUnit.SECONDS));
     waits.interrupt();
     waits.join(5000);
     DataGram wrong = new DataGram("dgat_wrong", System.getenv("DATAGRAM_URL"));
@@ -144,7 +145,7 @@ def test_java_reads_and_asks_the_same(w, java, tmp_path, address):
         "few": "true", "not asked": "amount was not among the properties that were asked for", "same": out["same"],
         "linked": "3 false 1", "back": "400", "joined": "2 1 4 1", "groups": "[open 600 3, held 400 1]", "months": out["months"], "split": "These are split into groups. Use the methods that start with groups",
         "owes": "600", "late": "[200, 100]", "metric": "1000 4 2", "check": "possible", "run": "waiting waiting true", "refused": out["refused"], "changed": "false",
-        "change 0": "4 4 0 0", "change 1": "4 0 1 0", "interrupted": "4", "ended": "401"}
+        "change 0": "4 4 0 0", "change 1": "4 0 1 0", "first news": "true", "interrupted": "4", "ended": "401"}
     assert out["same"].startswith("true Customer ") and out["refused"].startswith("409 ") and "10,000" in out["refused"] and int(out["months"].split()[1]) >= 2
 
 
@@ -164,12 +165,13 @@ def test_java_refuses_what_does_not_fit(java, tmp_path):
 def test_no_name_or_description_becomes_java(tmp_path):
     odd = {"description": "\\u002a/ class Bad {} /* {@code x} <b>", "key": None, "properties": [], "links": []}
     more = [{"id": f"ot_{n}", "name": name, **odd} for n, name in enumerate(
-        ("LIST", "list", "Props", "Invoice", "INVOICE", "Thread", "Raise limit", "x" * 500, "\u0917" * 200, "a\u00b7b", "\U0001e900\U0001e901", "Class", "\\u0041", "Kind"), 20)]
+        ("LIST", "list", "Props", "Invoice", "INVOICE", "Thread", "Raise limit", "x" * 500, "\u0917" * 200, "a\u00b7b", "\U0001e900\U0001e901", "Class", "\\u0041", "Kind", "\u5ba2\u6237"), 20)]
     asks = [{"name": name, "title": "\\u002a/", "description": "\\", "applies_to": [], "needs_object": True, "one_of": [], "parameters": [
         {"name": p, "type": kind, "choices": ["*/", "\\u000a"], "several": many, "object_type_id": None, "description": "\\u000a x", "needed": False}
         for p, kind, many in (("ask", "text", False), ("wait", "choice", False), ("give$", "object", True), ("to string", "number", True))]} for name in ("raise limit", "raiseLimit", "get class", "")]
     functions = [{"name": n, "description": "\\u002a/", "gives": gives, "inputs": [{"name": "client", "kind": "text", "blank": blank}, {"name": "this", "kind": "list of date", "blank": False}]}
                  for n, gives, blank in (("wait", "yes or no", True), ("to_string", "list of number", False), ("one", "List record", True))]
+    functions.append({"name": "lookup", "description": "", "gives": "\u5ba2\u6237 record", "inputs": [{"name": "\u5ba2\u6237", "kind": "text", "blank": False}]})  # a letter that is neither small nor large
     what = {**NASTY, "types": [*NASTY["types"], *more], "actions": [*NASTY["actions"], *asks], "functions": [*NASTY["functions"], *functions]}
     text = library.write("java", what, 'https://x.example/"\\u0022')
     assert _compile(tmp_path, text) == ""

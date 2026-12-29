@@ -281,6 +281,7 @@ public final class DataGramClient {
     // ---------------------------------------------------------- which ones
     /** Those that meet every one of the conditions. */
     public Records<R> where(Condition... conditions) {
+      if (conditions.length == 0) return this;
       Map<String, Object> last = new LinkedHashMap<>(steps.get(steps.size() - 1));
       List<Object> all = new ArrayList<>(last.containsKey("conditions") ? list(last.get("conditions")) : List.of());
       for (Condition c : conditions) all.add(c.said);
@@ -633,7 +634,8 @@ public final class DataGramClient {
     final <R extends Row> List<R> rows(String name, Kind<R> kind, Object... given) {
       List<String> ids = list(function(name, given).get("records")).stream().map(r -> (String) object(r).get("id")).toList();
       Map<String, R> found = new LinkedHashMap<>();
-      if (!ids.isEmpty()) objects(kind, ids).forEach(r -> found.put(r.objectId(), r));
+      for (int i = 0; i < ids.size(); i += 1000)  // so many can be asked for at once
+        objects(kind, ids.subList(i, Math.min(ids.size(), i + 1000))).forEach(r -> found.put(r.objectId(), r));
       return ids.stream().filter(found::containsKey).map(found::get).toList();
     }
     final Metric metric(String name) {

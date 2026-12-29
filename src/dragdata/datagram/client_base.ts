@@ -173,6 +173,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
 
   /** Those that meet every one of the conditions. */
   where(...conditions: Condition[]): Records<T> {
+    if (conditions.length === 0) return this;
     const last = this.way.steps[this.way.steps.length - 1]!;
     return this.changed({ steps: [...this.way.steps.slice(0, -1), { ...last, conditions: [...(last.conditions ?? []), ...conditions] }] });
   }
@@ -438,7 +439,8 @@ export class Client {
     const got = await this.call("POST", `functions/${encodeURIComponent(name)}`, { inputs: filled(given) }) as { records: { id: string }[] };
     const ids = got.records.map((r) => r.id);
     const found = new Map<string, T>();
-    if (ids.length > 0) for await (const r of this.objects(type, ids)) found.set(r.$id, r);
+    for (let i = 0; i < ids.length; i += 1000) // so many can be asked for at once
+      for await (const r of this.objects(type, ids.slice(i, i + 1000))) found.set(r.$id, r);
     return ids.flatMap((i) => found.get(i) ?? []);
   }
 

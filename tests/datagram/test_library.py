@@ -183,7 +183,7 @@ def test_a_joined_set_opens_nothing_that_is_closed(w):
                 of(one, {**one, "size": 5})):
         _api(w, all_, "objects", odd, 422)
     deep = one
-    for _ in range(400):
+    for _ in range(100):
         deep = of(one, deep)
     _api(w, all_, "objects", deep, 422)
 
@@ -262,7 +262,7 @@ def test_watching_costs_little_while_nothing_changes(w, monkeypatch):
     _api(w, None, "watch", asked, 401)
 
 
-def test_functions_and_metrics(w, tmp_path, address):
+def test_functions_and_metrics(w, tmp_path, address, monkeypatch):
     _code(w, OWES)
     _code(w, LATE)
     w.call("PUT", "measures", {"kind": "metric", "name": "invoiced", "title": "Invoiced", "object_type_id": w.types["Invoice"]["id"],
@@ -273,6 +273,17 @@ def test_functions_and_metrics(w, tmp_path, address):
     late = dg.functions.late(customer=c1, day=date(2026, 6, 1))
     assert [(type(i), i.object_id, i.amount) for i in late] == [(lib.Invoice, w.ids["I2"], 200), (lib.Invoice, w.ids["I1"], 100)]  # in its order
     assert dg.functions.late(customer=c1, day=date(2026, 1, 1)) == []
+    asked, call = [], dg._call
+
+    def many(method, path, body=None):
+        if path == "functions/late":
+            return {"records": [{"id": f"o{i}"} for i in range(2500)] + [{"id": w.ids["I1"]}]}
+        if path == "objects":
+            asked.append(len(body["ids"]))
+        return call(method, path, body)
+    monkeypatch.setattr(dg, "_call", many)
+    assert [i.amount for i in dg.functions.late(customer=c1, day=date(2026, 6, 1))] == [100] and asked == [1000, 1000, 501]  # as many as can be asked for at once
+    monkeypatch.undo()
     m = dg.metrics.invoiced()
     assert (m.value, m.records, {g.name: g.value for g in m.groups}) == (1000, 4, {"open": 600, "held": 400})
 

@@ -260,6 +260,8 @@ class Records(Generic[R]):
     # ------------------------------------------------------------ which ones
     def where(self, *conditions: Condition) -> Records[R]:
         """Those that meet every one of the conditions."""
+        if not conditions:
+            return self
         last = self._way.steps[-1]
         return self._with(steps=(*self._way.steps[:-1], {**last, "conditions": [*last.get("conditions", []), *(c.said for c in conditions)]}))
 
@@ -477,7 +479,8 @@ class Client:
         if kind is None:
             return _made(gives, got["value"])
         ids = [r["id"] for r in got["records"]]
-        found = {r.object_id: r for r in Records(self, kind, ids)} if ids else {}
+        # So many can be asked for at once.
+        found = {r.object_id: r for i in range(0, len(ids), 1000) for r in Records(self, kind, ids[i:i + 1000])}
         return [found[i] for i in ids if i in found]
 
     def _metric(self, name: str) -> Metric:
