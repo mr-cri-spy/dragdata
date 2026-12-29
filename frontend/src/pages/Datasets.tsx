@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, CircleCheck, Columns3, Combine, Download, ExternalL
 import { API, patch, qs } from "../api";
 import { ChecksBadge, ChecksEditor, type ChecksOf } from "../components/checks";
 import { CombinedPanel, OriginsModal } from "../components/combine";
+import { DraftButton } from "../components/drafts";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, StatusPill, Tabs, TypeChip, useAction, useApi, useToast } from "../components/ui";
 import { leftOver } from "../components/rename";
@@ -47,7 +48,8 @@ export function Datasets() {
 
   return (
     <>
-      <PageHead title="Datasets" sub="Every table, sheet and document extracted from your uploads, with its profile, mappings and quality findings." />
+      <PageHead title="Datasets" sub="Every table, sheet and document extracted from your uploads, with its profile, mappings and quality findings."
+        actions={owner && !fileFilter && <DraftButton ws={ws} />} />
       {owner && !fileFilter && <CombinedPanel ws={ws} />}
       <div className="panel">
         <div className="panel-head">

@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { GitBranch, Trash2 } from "lucide-react";
 import { ApiError, DRAFTED, del, draftOf, get, post, setDraft } from "../api";
-import { show } from "../format";
+import { num, show } from "../format";
 import { QuestionsEffect, type Questions } from "./checked";
 import { Async, Field, Modal, useAction, useApi } from "./ui";
 
 export type Part = [string, string, string];
 interface Change { id: string; title: string; rows: Part[]; by_email: string }
 interface Draft { id: string; name: string; status: "draft" | "open"; mine: boolean; by_email: string; waits: boolean; shared: boolean; works: boolean; decides: boolean; changes: Change[]; problem: string | null; problem_at: string | null }
-export interface Effect { problem: string | null; measures: { title: string; before: string | null; after: string | null; groups_differ: boolean }[]; examples: { title: string; before: unknown; after: unknown }[]; notes: string[]; questions: Questions | null }
+export interface Effect { problem: string | null; measures: { title: string; before: string | null; after: string | null; groups_differ: boolean }[]; examples: { title: string; before: unknown; after: unknown }[]; notes: string[]; questions: Questions | null; tables: TableEffect[] }
+interface TableEffect { name: string; problem: string | null; new: boolean; before: number; after: number; come: number; go: number; columns_added: string[]; columns_gone: string[]; columns: string[]; rows: string[][]; all: boolean; gone_columns: string[]; gone: string[][] }
 
 const state = (d: Draft) => [d.status, d.shared, ...d.changes.map((c) => c.id)].join();
 const count = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
@@ -25,6 +26,28 @@ export function Parts({ rows, after }: { rows: Part[]; after: string }) {
     <tbody>{rows.map(([k, a, b]) => <tr key={k}><td>{k}</td><td className={k === "Code" ? "muted mono xs" : "muted"} style={{ whiteSpace: "pre-wrap" }}>{a || "–"}</td><td className={k === "Code" ? "mono xs" : ""} style={{ fontWeight: 500, whiteSpace: "pre-wrap" }}>{b || "–"}</td></tr>)}</tbody></table></div>;
 }
 
+const Some = ({ columns, rows }: { columns: string[]; rows: string[][] }) => (
+  <div className="table-wrap"><table className="data"><thead><tr>{columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
+    <tbody>{rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{v}</td>)}</tr>)}</tbody></table></div>);
+
+/** The rows of a combined table, made with the draft and without it from the same tables. */
+function TableView({ t }: { t: TableEffect }) {
+  const same = !t.new && !t.come && !t.go && !t.columns_added.length && !t.columns_gone.length;
+  return (
+    <section className="stack tight" data-testid="table-effect">
+      <h4>Table {t.name}</h4>
+      {t.problem ? <p className="small" style={{ color: "var(--warn)" }}>It cannot be made: {t.problem}</p>
+        : same ? <p className="small">The same {num(t.after)} {t.after === 1 ? "row" : "rows"} as now.</p> : <>
+          <p className="small">{t.new ? `New, with ${num(t.after)} ${t.after === 1 ? "row" : "rows"}.` : `${num(t.before)} rows now, ${num(t.after)} with the draft. ${num(t.come)} new or different, ${num(t.go)} no longer there.`}
+            {t.columns_added.length > 0 && ` New columns: ${t.columns_added.join(", ")}.`}{t.columns_gone.length > 0 && ` Columns that go: ${t.columns_gone.join(", ")}.`}</p>
+          {!t.new && (t.columns_added.length > 0 || t.columns_gone.length > 0) && <span className="xs muted">The counts compare the columns that are there both times.</span>}
+          {t.rows.length > 0 && <><span className="xs muted">{t.all ? "The first rows" : "Rows that come, the first few"}</span><Some columns={t.columns} rows={t.rows} /></>}
+          {t.gone.length > 0 && <><span className="xs muted">Rows that go, the first few</span><Some columns={t.gone_columns} rows={t.gone} /></>}
+        </>}
+    </section>
+  );
+}
+
 export function EffectView({ effect, after }: { effect: Effect; after: string }) {
   return (
     <div className="stack tight" data-testid="effect" aria-live="polite">
@@ -35,6 +58,8 @@ export function EffectView({ effect, after }: { effect: Effect; after: string })
         {effect.examples.length > 0 && <div className="table-wrap"><table className="data"><thead><tr><th>For example</th><th>Now</th><th>{after}</th></tr></thead>
           <tbody>{effect.examples.map((e, i) => <tr key={i}><td>{e.title}</td><td className="muted">{show(e.before)}</td><td style={{ fontWeight: 500 }}>{show(e.after)}</td></tr>)}</tbody></table></div>}
         {effect.questions && <QuestionsEffect found={effect.questions} after={after} />}
+        {effect.tables?.map((t) => <TableView key={t.name} t={t} />)}
+        {effect.tables?.length > 0 && <p className="xs muted">These rows are loaded once the draft is made. What metrics and rules then make of them is not worked out here.</p>}
         {effect.notes.map((n, i) => <p key={i} className="small">{n}</p>)}
       </>}
     </div>
@@ -104,7 +129,7 @@ export function DraftBanner({ ws }: { ws: string }) {
       <GitBranch size={16} aria-hidden />
       <span className="grow">
         {draft ? <><b>{draft.name}</b> <span className="small">{draft.mine ? count(draft.changes.length) : `of ${draft.by_email}, ${count(draft.changes.length)}`}. {draft.problem
-          ? "One of them can no longer be made." : draft.status === "open" && draft.mine ? "It waits for an owner." : "Ontology, Metrics, Dashboards and Explore show the draft. Everything else is live."}</span></> : <span className="small">{error || "Opening the draft"}</span>}
+          ? "One of them can no longer be made." : draft.status === "open" && draft.mine ? "It waits for an owner." : "Ontology, Metrics, Dashboards, Explore and combined tables show the draft. Everything else is live."}</span></> : <span className="small">{error || "Opening the draft"}</span>}
       </span>
       {fresh && <button className="btn sm" onClick={() => location.reload()}>Somebody changed it. Show that</button>}
       {draft && <button className="btn sm" onClick={() => setOpen(true)}>See changes</button>}
@@ -127,7 +152,7 @@ function Changes({ ws, draft: d, reload, onClose }: { ws: string; draft: Draft; 
   else if (d.mine) foot = <button className="btn" disabled={busy} onClick={() => act(() => post(`${at}/take-back`), "You can change it again", () => enter(ws, d.id))}>Take back and go on</button>;
   return (
     <Modal title={d.name} onClose={onClose} footer={foot} wide>
-      {!some && <p className="small">No changes yet. What you save on the Ontology, Metrics and Dashboards pages is added here.</p>}
+      {!some && <p className="small">No changes yet. What you save on the Ontology, Metrics and Dashboards pages is added here, and so are combined tables on the Datasets page.</p>}
       {d.problem && <p className="small" style={{ color: "var(--warn)" }}>{d.problem}. {work && "Remove it, and make the change again if you still need it."}</p>}
       {d.changes.map((c) => (
         <section key={c.id} className="stack tight" data-testid="drafted">

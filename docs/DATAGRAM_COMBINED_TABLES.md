@@ -159,6 +159,7 @@ All paths start with `/api/dg/workspaces/{ws}`. All but the last need the owner 
 | Call | Does |
 |---|---|
 | `GET /combined` | The tables that can be combined, with their columns. Those already made are in `GET /sources`, with `config.kind` `tables` |
+| Any `/combined` call with the header `X-DataGram-Draft` | Reads and changes them in a [draft](DATAGRAM_DRAFTS.md#combined-tables-in-a-draft): nothing is loaded until the draft is made |
 | `POST /combined/preview` | What steps give with the tables as they are now. Changes nothing |
 | `POST /combined` | Makes one: `name`, `config` and `every` (`change`, `hour`, `day`, `week` or `null`) |
 | `PUT /combined/{id}` | Changes its steps, and makes it again |

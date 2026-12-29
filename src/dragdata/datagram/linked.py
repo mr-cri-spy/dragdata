@@ -24,6 +24,7 @@ from . import series
 if TYPE_CHECKING:
     from .formulas import Calculated, Expr
     from .past import Past
+    from .this_record import Asked, Company
 
 FAR = 2  # links that a formula can reach over, one after the other
 FUNCTIONS = {
@@ -86,7 +87,16 @@ class Linked:
         """The same for the linked records alone."""
         return {(self.way.type_id, p) for n in self.names for p in self.way.calculated.behind(n)}
 
-    def reach(self) -> Iterator[Linked]:
+    @property
+    def follows(self) -> set[str]:
+        """The link types that it goes over itself."""
+        return {self.way.link_type_id}
+
+    def by_type(self) -> Iterator[tuple[str, str, set[str]]]:
+        """The types it reads itself, with their properties."""
+        yield self.way.type_id, self.way.type_name, {p for _, p in self.near}
+
+    def reach(self) -> Iterator[Linked | Asked]:
         """This, and what the formulas it adds up read over a link of their own."""
         yield self
         for s in self.way.calculated.linked_of(sorted(self.names)).values():
@@ -137,12 +147,14 @@ def names(all_ends: list[End]) -> list[dict]:
 class Values:
     """What was worked out, by object."""
 
-    def __init__(self, specs: dict[str, Linked]):
+    def __init__(self, specs: dict[str, Linked | Asked]):
         self.specs = specs
         self.found: dict[str, dict[str, tuple[int, Any]]] = {k: {} for k in specs}
+        self.companies: dict[str, Company] = {}  # for each function in code that gets the record itself
 
     def of(self, object_id: str) -> dict[str, Any]:
-        return {k: self.found[k][object_id][1] if object_id in self.found[k] else s.none for k, s in self.specs.items()}
+        return {k: self.companies[k].answer(object_id) if k in self.companies else self.found[k][object_id][1] if object_id in self.found[k] else s.none
+                for k, s in self.specs.items()}
 
     def records(self, object_id: str, key: str) -> int:
         """How many linked records met the condition."""
@@ -157,7 +169,11 @@ def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], tod
     out = Values(made.linked_of(wanted))
     groups: dict[tuple[str, str], list[Linked]] = defaultdict(list)
     for s in out.specs.values():
-        groups[s.way.link_type_id, s.way.own].append(s)
+        if isinstance(s, Linked):
+            groups[s.way.link_type_id, s.way.own].append(s)
+            continue
+        from .this_record import Company  # it builds on this module
+        out.companies[s.key] = Company(conn, ws, s, ids, past)
     for specs in groups.values():
         way = specs[0].way
         owners: dict[str, set[str]] = defaultdict(set)
@@ -188,11 +204,14 @@ def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], tod
     return out
 
 
-def read_for(made: Calculated, wanted: Iterable[str]) -> Iterator[Way]:
+def read_for(made: Calculated, wanted: Iterable[str]) -> Iterator[End]:
     """The links that ``load`` follows for all objects. It reads each of these links, and the records they lead to."""
     groups: dict[tuple[str, str], list[Linked]] = defaultdict(list)
     for s in made.linked_of(wanted).values():
-        groups[s.way.link_type_id, s.way.own].append(s)
+        if isinstance(s, Linked):
+            groups[s.way.link_type_id, s.way.own].append(s)
+        else:
+            yield from s.ways
     for specs in groups.values():
         yield specs[0].way
         yield from read_for(specs[0].way.calculated, {n for s in specs for n in s.names})
@@ -241,7 +260,7 @@ def _parts(ids: Iterable[str]) -> Iterator[list[str]]:
         yield listed[i:i + 500]
 
 
-def _pairs(conn: Connection, ws: str, way: Way, ids: Collection[str] | None, past: tuple[Past, date] | None
+def _pairs(conn: Connection, ws: str, way: End, ids: Collection[str] | None, past: tuple[Past, date] | None
            ) -> Iterator[tuple[str, str]]:
     """Each object with a record it is linked to."""
     if past:

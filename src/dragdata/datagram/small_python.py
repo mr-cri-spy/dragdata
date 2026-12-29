@@ -143,7 +143,7 @@ class Function:
     gives_gaps: bool = False  # it gives a list in which a value can be blank
     calls: tuple[tuple[str, int, int], ...] = ()  # the other functions in code that it calls, with how many values and on which line
     dated: bool = False  # whether it asks for today itself
-    on_records: bool = False  # it reads or changes records, so no formula can call it
+    on_records: bool = False  # it reads or changes records, so a formula has to hand it one
     names: tuple[tuple[str, tuple[str, ...], int], ...] = ()  # each type it names, the properties it uses with it, and the line. Without a type where only a run shows which
     links: frozenset[str] = frozenset()  # each link or linked type that it follows or changes. Empty for one that only a run shows
     on_tables: bool = False  # it takes and gives whole tables, so only a step of a combined table can call it
@@ -161,9 +161,9 @@ class Function:
         ``others`` are the functions that it was read with."""
         return self._call(_Run({}, today, others=others or {}), values, meter)
 
-    def call_on(self, world: World, values: list[Any], today: date, others: Mapping[str, Function]) -> Any:
+    def call_on(self, world: World, values: list[Any], today: date, others: Mapping[str, Function], meter: Meter | None = None) -> Any:
         """``call`` for a function that works on records. What it wants to change is then in ``world``."""
-        return self._call(_Run({}, today, STEPS_ON_RECORDS, others, world, STEPS_ON_RECORDS), values, None)
+        return self._call(_Run({}, today, STEPS_ON_RECORDS, others, world, STEPS_ON_RECORDS), values, meter)
 
     def call_on_tables(self, tables: list[list[Row]], today: date, others: Mapping[str, Function]) -> list[NewRow]:
         """The rows it makes of these tables, which are in the order of its inputs."""
@@ -186,7 +186,7 @@ class Function:
             raise CodeError("There are too many parts inside each other") from exc
         finally:
             if meter:
-                meter.left -= STEPS - run.left + 20
+                meter.left -= run.most - run.left + 20
                 if meter.left < 0:
                     raise TooMuch("The functions in code take too long on this many records", 409)
 

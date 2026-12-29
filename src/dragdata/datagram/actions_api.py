@@ -40,6 +40,7 @@ from . import source_checks as K
 from . import sources as S
 from . import saved_sql as SQ
 from . import sql as Q
+from . import table_drafts as TD
 from . import webhooks as W
 from .auth import require_csrf, require_role, user_from_request
 from .extract import ExtractionError
@@ -119,7 +120,7 @@ class PushBody(BaseModel):
 
 class CombineBody(BaseModel):
     config: X.Tables
-    every: Literal["change", "hour", "day", "week"] | None = "change"
+    every: X.Every = "change"
 
 
 class NewCombineBody(CombineBody):
@@ -980,15 +981,27 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     # ---------------------------------------------------------------- tables made from other tables (owners only)
     @router.get("/workspaces/{ws}/combined")
-    def combined(ws: str, user: dict = Depends(current_user)) -> dict:
-        """The tables that can be combined. Those already made are among the sources."""
-        with rt.engine.connect() as conn:
+    def combined(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """The tables that can be combined. Those already made are among the sources, and in a draft here, as it would have them."""
+        with reading(ws, user, draft) as conn:
             require_role(conn, ws, user, "owner")
-            return {"tables": X.choices(conn, ws), "functions": CF.offered_for_rows(conn, ws)}
+            steps = TD.drafted(conn, draft) if draft else []
+            return {"tables": TD.choices(conn, ws, steps) if draft else X.choices(conn, ws), "functions": CF.offered_for_rows(conn, ws),
+                    "made": TD.listed(conn, ws, steps) if draft else None}
+
+    def in_draft(ws: str, user: dict, draft: str, config: X.Tables) -> dict:
+        with reading(ws, user, draft) as conn:
+            require_role(conn, ws, user, "owner")
+            try:
+                return TD.try_out(conn, rt.settings, ws, config, TD.drafted(conn, draft))
+            except S.SourceError as exc:
+                raise HTTPException(422, str(exc)) from exc
 
     @router.post("/workspaces/{ws}/combined/preview")
-    def preview_combined(ws: str, body: X.Tables, user: dict = Depends(current_user)) -> dict:
+    def preview_combined(ws: str, body: X.Tables, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """What these steps give with the tables as they are now. Changes nothing."""
+        if draft:
+            return in_draft(ws, user, draft, body)
         with rt.engine.connect() as conn:
             require_role(conn, ws, user, "owner")
         try:
@@ -997,7 +1010,10 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             raise HTTPException(422, str(exc)) from exc
 
     @router.post("/workspaces/{ws}/combined")
-    def add_combined(ws: str, body: NewCombineBody, user: dict = Depends(current_user)) -> dict:
+    def add_combined(ws: str, body: NewCombineBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        if draft:
+            seen = in_draft(ws, user, draft, body.config)
+            return P.ask(rt.engine, ws, user, TD.SAVE, TD.TableBody(name=body.name, config=body.config, every=body.every, gives=TD.given(seen)), draft=draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
             X.check(conn, ws, body.name.strip(), body.config)
@@ -1007,8 +1023,13 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return {"id": sid}
 
     @router.put("/workspaces/{ws}/combined/{sid}")
-    def save_combined(ws: str, sid: str, body: CombineBody, user: dict = Depends(current_user)) -> dict:
+    def save_combined(ws: str, sid: str, body: CombineBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Make it like this from now on, starting now."""
+        if draft:
+            seen = in_draft(ws, user, draft, body.config)
+            with reading(ws, user, draft) as conn:
+                name = own_source(conn, ws, sid, made=True)
+            return P.ask(rt.engine, ws, user, TD.SAVE, TD.TableBody(name=name, config=body.config, every=body.every, gives=TD.given(seen)), sid, draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
             name = own_source(conn, ws, sid, made=True)

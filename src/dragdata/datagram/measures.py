@@ -31,6 +31,7 @@ from . import graphops as G
 from . import interfaces as I
 from . import linked as L
 from . import lists
+from . import narrow
 from . import series
 from . import splits
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _rounded, _Strict, compare
@@ -355,9 +356,11 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
             of_parts[c.property].append((c.part, partial(_holds, c.op, v)))
     tests = [(c, v) for c, v in tests if not c.part]
     listed_by = [(_listed(conn, ws, c), c.op == "in") for c in d.conditions if c.by_list()]
+    worth = None if past or only else narrow.where(
+        conn, t.maps, [(c.property, c.op, v) for c, v in tests if c.property], made.ready if made else ())
     rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(T.objects).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
-        T.objects.c.status == "active", *([T.objects.c.id == only] if only else []),
+        T.objects.c.status == "active", *([T.objects.c.id == only] if only else []), *([worth] if worth is not None else []),
         *([T.objects.c.id.in_(among)] if among is not None and len(among) <= 500 else []),
         *([seen.where()] if seen.limited else [])).order_by(T.objects.c.title, T.objects.c.id))
     for o in rows:
@@ -675,8 +678,8 @@ class _History:
             made = t.calculated
             money = {n for n in made.ready if CURRENCY.fullmatch(n)} if made and d.aggregate in OF_AMOUNTS else set()  # as _matching
             read = made.linked_of({*d.properties(), *also, *money}) if made else {}
-            self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {x.way.link_type_id for s in read.values() for x in s.reach()}
-                             | (self.of.link_type_ids if self.of else set()))
+            self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {i for s in read.values() for x in s.reach() for i in x.follows}
+                             | (self.of.link_type_ids if self.of else set()), {i for s in read.values() for x in s.reach() for i, _, _ in x.by_type()})
         except TooMuchHistory as exc:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day

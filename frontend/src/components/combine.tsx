@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Combine, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { del, patch, post, put } from "../api";
+import { del, draftOf, patch, post, put } from "../api";
 import { num, show, stamp } from "../format";
 import { useOnEvents } from "../state";
 import { after, EMPTY, OPS, ready, rows, said, StepFields, toDraft, toStep, type Draft, type InCode, type Note, type Step } from "./reading";
@@ -23,6 +23,7 @@ interface Seen {
   before: number; after: number; hidden: string[]; columns: { name: string; kind: string }[]; rows: string[][];
   steps: (Note & { rows: number; matched?: number; unmatched?: number; several?: number; near?: number; open?: number; pairs?: [string, string][]; added?: number; groups?: number; made?: number; unused?: number; columns?: string[] })[];
 }
+type InDraftTable = Pick<Made, "id" | "name" | "config" | "every"> & { drafted: "saved" | "follows" | null };
 type Item = { id: number } & ({ is: "clean"; d: Draft } | { is: "join"; s: Join } | { is: "append"; s: Append } | { is: "group"; s: Group } | { is: "code"; s: Coded; gives?: string[] });
 
 const EVERY: [string, string][] = [["change", "When a table changes"], ["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
@@ -47,12 +48,30 @@ const NONE: Ref = { file: "", part: "" };
 /** The sheet is named only where it says more than the file does. */
 const label = (r: Ref) => (r.part && !r.file.startsWith(`${r.part}.`) ? `${r.file}, ${r.part}` : r.file);
 const code = (r: Ref) => (r.file ? JSON.stringify([r.file, r.part]) : "");
+const madeFrom = (c: Config) => <>{[...new Set([c.table, ...c.steps.flatMap((x) => ("table" in x ? [x.table] : "tables" in x ? x.tables : []))].map(label))].join(", ")}<div className="xs muted">{c.steps.length} {c.steps.length === 1 ? "step" : "steps"}</div></>;
 const same = (a: Ref, b: Ref) => a.file === b.file && a.part === b.part;
+
+/** In a draft: how the tables are made there. Their rows, checks and feeds are live, so nothing else can be changed here. */
+function InDraft({ made, onEdit }: { made: InDraftTable[]; onEdit: (s: Made) => void }) {
+  if (!made.length) return <Empty title="No combined tables yet" />;
+  return (
+    <div className="table-wrap"><table className="data">
+      <thead><tr><th>Name</th><th>Made from</th><th>Made again</th><th>In the draft</th><th /></tr></thead>
+      <tbody>{made.map((s) => (
+        <tr key={s.id}>
+          <td style={{ fontWeight: 500 }}>{s.name}</td><td className="small">{madeFrom(s.config)}</td><td className="small">{EVERY.find(([v]) => v === (s.every ?? ""))?.[1]}</td>
+          <td className="small">{s.drafted === "saved" ? <Badge tone="info">Changed</Badge> : s.drafted ? "Follows from a change" : <span className="muted">As it is now</span>}</td>
+          <td><button className="btn sm" onClick={() => onEdit({ ...s, stopped: false, cashflow: null, checks: null, runs: [] })}>Edit</button></td>
+        </tr>))}</tbody>
+    </table></div>
+  );
+}
 
 /** Owners make a new table from tables that are already loaded. The API enforces the role too. */
 export function CombinedPanel({ ws }: { ws: string }) {
   const state = useApi<{ items: Made[] }>(`/workspaces/${ws}/sources`, [ws]);
-  const tables = useApi<{ tables: Table[]; functions: InCode[] }>(`/workspaces/${ws}/combined`, [ws]);
+  const tables = useApi<{ tables: Table[]; functions: InCode[]; made: InDraftTable[] | null }>(`/workspaces/${ws}/combined`, [ws]);
+  const draft = draftOf(ws);
   useOnEvents(() => { state.reload(); tables.reload(); }, 1500);
   const [editing, setEditing] = useState<Made | "new" | null>(null);
   const [feeding, setFeeding] = useState<Made | null>(null);
@@ -65,17 +84,16 @@ export function CombinedPanel({ ws }: { ws: string }) {
         <div><h2>Combined tables</h2><p className="small muted">Join tables, stack them or work out totals without code, or write a step in code. Each row leads back to the rows it was made from.</p></div>
         <button className="btn primary" disabled={!tables.data?.tables.length} onClick={() => setEditing("new")}><Combine size={14} /> Combine tables</button>
       </div>
-      <Async state={state}>
+      {draft ? <Async state={tables}>{(d) => <InDraft made={d.made ?? []} onEdit={setEditing} />}</Async> : <Async state={state}>
         {(all) => { const items = all.items.filter((s) => s.config.kind === "tables"); return items.length === 0 ? <Empty title="No combined tables yet" /> : (
           <div className="table-wrap"><table className="data">
             <thead><tr><th>Name</th><th>Made from</th><th>Made again</th><th>Last result</th><th /></tr></thead>
             <tbody>{items.map((s) => {
               const last = s.runs[0];
-              const from = [s.config.table, ...s.config.steps.flatMap((x) => ("table" in x ? [x.table] : "tables" in x ? x.tables : []))].map(label);
               return (
                 <tr key={s.id}>
                   <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}<ChecksBadge of={s.checks} /></td>
-                  <td className="small">{[...new Set(from)].join(", ")}<div className="xs muted">{s.config.steps.length} {s.config.steps.length === 1 ? "step" : "steps"}</div></td>
+                  <td className="small">{madeFrom(s.config)}</td>
                   <td><select className="input" aria-label={`When ${s.name} is made again`} value={s.every ?? ""} disabled={busy} onChange={(e) => run(() => patch(`/workspaces/${ws}/sources/${s.id}`, { every: e.target.value || null }), "Saved").then(state.reload)}>{EVERY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                     {s.stopped && <div className="xs" style={{ color: "var(--bad)" }}>Stopped after 5 failures in a row</div>}</td>
                   <td className="small">{last ? <><Badge tone={TONE[last.status]}>{last.status}</Badge> {last.rows != null && `${rows(last.rows)}, `}<span className="muted">{stamp(last.started_at)}</span>{last.message && <div>{last.message}{last.status === "held" && ". The earlier data is still in use."}</div>}</> : "Being made"}</td>
@@ -92,8 +110,8 @@ export function CombinedPanel({ ws }: { ws: string }) {
             })}</tbody>
           </table></div>
         ); }}
-      </Async>
-      {editing && tables.data && <Editor ws={ws} made={editing === "new" ? null : editing} tables={tables.data.tables} functions={tables.data.functions} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); state.reload(); }} />}
+      </Async>}
+      {editing && tables.data && <Editor ws={ws} made={editing === "new" ? null : editing} tables={tables.data.tables} functions={tables.data.functions} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); state.reload(); tables.reload(); }} />}
       {feeding && <CashFlowFeed ws={ws} source={feeding} onClose={() => setFeeding(null)} onSaved={() => { setFeeding(null); state.reload(); }} />}
       {checking && <ChecksEditor ws={ws} source={checking} onClose={() => setChecking(null)} onSaved={() => { setChecking(null); state.reload(); }} />}
     </div>
@@ -143,7 +161,7 @@ function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string;
   const fits = /^[A-Za-z0-9][A-Za-z0-9 _-]*$/.test(name.trim());
   const save = () => run(
     () => (made ? put(`${base}/${made.id}`, { config: config(), every: every || null }) : post(base, { name: name.trim(), config: config(), every: every || null })),
-    "Saved. The table is being made now.").then((r) => { if (r) onSaved(); });
+    draftOf(ws) ? "Added to the draft. No row is loaded yet" : "Saved. The table is being made now.").then((r) => { if (r) onSaved(); });
   const fresh = (id: number, op: string, now: string[]): Item =>
     op === "join" ? { id, is: "join", s: { op, table: NONE, on: [{ left: "", right: "" }], keep: "all", take: [], prefix: "", several: false } }
       : op === "append" ? { id, is: "append", s: { op, table: NONE } }

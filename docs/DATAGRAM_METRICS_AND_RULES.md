@@ -222,8 +222,10 @@ If a property that a definition uses is renamed, the definition follows
 
 - A metric covers one object type, and can add, take away and be divided by other metrics. Two metrics cannot
   be multiplied, and on each object it can only multiply two properties.
-- Results are calculated on each request by reading every object of the type. That suits tens of
-  thousands of objects, not millions.
+- Results are calculated on each request by reading the objects. The database first leaves out those that surely do not
+  meet a condition on a value, and what is left is checked exactly. With 100,000 invoices on PostgreSQL, a total over 1%
+  of them took 0.2 seconds instead of 1.1, and one over all of them about 1. That suits a hundred thousand objects, not
+  millions. Conditions on links, formulas, places and shapes, "is not", and past days are still checked object by object.
 - The past is what DataGram *knew*, by the day it was told. An old file uploaded today counts from today.
   What a file says was true on a date is a different question, answered by [valid time](DATAGRAM_VALID_TIME.md).
 - A type with over 10,000 objects gets fewer points on the chart, and over 100,000 stored values none.

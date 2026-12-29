@@ -36,6 +36,7 @@ from . import modelling as MD
 from . import shared_properties as SP
 from . import together as TG
 from . import dashboards as DB
+from . import table_drafts as TD
 from .actions import ActionDefinition, ActionError, retire_action_type, save_action_type, stored_action
 from .auth import ROLES, membership, require_role
 from .checked import Around
@@ -299,6 +300,11 @@ def _delete_function(conn: Connection, ws: str, at: str, body: Any, by: By) -> d
     return {}
 
 
+def _save_combined(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, "a combined table")
+    return {"id": TD.save(conn, ws, at, body, by.user)}
+
+
 def _save_automation(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
     _owner_only(by, _ASKS)
     return {"id": AU.create(conn, ws, body.rule, body.action, body.parameters, by.user)}
@@ -434,6 +440,7 @@ OPS = {
     "retire_action": Op(Named, _retire_action, _action_now, "action_type.retired", "action"),
     "save_function": Op(CF.CodeBody, _save_function, _function_now, "function.saved", "function"),
     "delete_function": Op(OneVersion, _delete_function, _function_now, "function.deleted", "function"),
+    TD.SAVE: Op(TD.TableBody, _save_combined, TD.now, "combined.saved", "combined table"),
     "save_automation": Op(AU.AutomationBody, _save_automation, _automation_now, "automation.created", "automatic request"),
     "switch_automation": Op(AU.ActiveBody, _switch_automation, _automation_now, "automation.{kind}", "automatic request"),
     "delete_automation": Op(Named, _delete_automation, _automation_now, "automation.deleted", "automatic request"),
@@ -538,7 +545,7 @@ def unfamiliar(conn: Connection, ws: str, task: Any) -> frozenset[tuple[str, str
 
 
 def told(step: dict, role: str, view: View | None = None, new: Collection[tuple[str, str]] = ()) -> dict:
-    """A change of a draft as this reader may see it. What an action or an automatic request does is for owners, so others who
+    """A change of a draft as this reader may see it. What an action, an automatic request or a combined table does is for owners, so others who
     work in the same draft, or see it in the review queue, only learn that there is one. So it is with how a value is shown that is hidden from them, and for whom anything is hidden also with
     ``new`` properties, see ``unfamiliar``."""
     if step["op"] == "format_property" and view and (view.hides(step["at"], step["body"]["property"]) or (step["at"], step["body"]["property"]) in new):
@@ -546,7 +553,7 @@ def told(step: dict, role: str, view: View | None = None, new: Collection[tuple[
     elif role == "owner" or step["op"] not in _FOR_OWNERS:
         return step
     else:
-        what = f"an {OPS[step['op']].what}"
+        what = "a combined table" if step["op"] == TD.SAVE else f"an {OPS[step['op']].what}"
     return {"id": step["id"], "op": step["op"], "title": f"A change to {what}", "rows": [], "by_email": step.get("by_email")}
 
 
@@ -566,7 +573,7 @@ def mark(task: Any) -> str:
     return hashlib.sha256(json.dumps(steps(task), sort_keys=True, default=str).encode()).hexdigest()
 
 
-_FOR_OWNERS = {"save_action", "retire_action", "save_automation", "switch_automation", "delete_automation"}
+_FOR_OWNERS = {"save_action", "retire_action", "save_automation", "switch_automation", "delete_automation", TD.SAVE}
 
 
 class StepError(ActionError):
@@ -689,10 +696,11 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         before, was = _values(conn, ws, user, role), tried()
         view = View.load(conn, ws, role, user["id"])
         around = Around(conn, ws, settings) if role == "owner" and not view else None
+        made = TD.Compared(conn, ws, settings, steps(task)) if around and any(x["op"] in (TD.SAVE, "save_function") for x in steps(task)) else None
         try:
             done = make_all(conn, ws, task, reader=role, view=view)
         except (ActionError, RenameError, LookupError) as exc:
-            return {"problem": str(exc), "measures": [], "examples": [], "notes": [], "questions": None}
+            return {"problem": str(exc), "measures": [], "examples": [], "notes": [], "questions": None, "tables": []}
         after = _values(conn, ws, user, role)
         measures = [{"title": (after.get(k) or before[k])[0], "before": before[k][1] if k in before else None,
                      "after": after[k][1] if k in after else None, "groups_differ": k in before and k in after and before[k][1] == after[k][1]}
@@ -700,6 +708,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         examples = [{"title": f"{k[1]} of {title}" if len(formulas) > 1 else title, "before": was[k].get(oid, (None, None))[1], "after": v}
                     for k, now in tried().items() for oid, (title, v) in now.items()]
         questions = around.result() if around else None
+        tables = made.result() if made else []
         notes = []
         for x, did in zip(steps(task), done, strict=True):
             if did.get("objects"):
@@ -708,7 +717,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
                 notes.append(f"Also updated: {', '.join(also)}.")
             if x["op"] == "limit_link" and (n := link_limits.summary(conn, ws).get(x["at"], {}).get("over_limit")):
                 notes.append(f"{n:,} {'record already has' if n == 1 else 'records already have'} more links than that.")
-    return jsonable({"problem": None, "measures": measures, "examples": examples, "notes": notes, "questions": questions})
+    return jsonable({"problem": None, "measures": measures, "examples": examples, "notes": notes, "questions": questions, "tables": tables})
 
 
 def _values(conn: Connection, ws: str, user: dict, role: str) -> dict[str, tuple[str, str, Any]]:
@@ -837,6 +846,8 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
     what = OPS[op].what.format(kind=getattr(body, "kind", None) or (was or {}).get("kind", "metric"))
     if what == "function":
         return _function_words(op, body, was)
+    if what == "combined table":
+        return TD.words(at, body, was)
     if what == "automatic request":
         return _automation_words(conn, ws, op, body, was)
     if what in ("dashboard", "action"):
