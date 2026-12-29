@@ -126,16 +126,6 @@ class NewCombineBody(CombineBody):
     name: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9 _-]*$")
 
 
-class AutomationBody(BaseModel):
-    rule: str = Field(max_length=60)
-    action: str = Field(max_length=60)
-    parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
-
-
-class ActiveBody(BaseModel):
-    active: bool
-
-
 class PullBody(BaseModel):
     accept_changes: bool = False
     everything: bool = False  # also of a source that reads only what changed
@@ -350,9 +340,15 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return {"ok": True}
 
     @router.post("/workspaces/{ws}/drafts/{rid}/finish")
-    def finish_draft(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
+    def finish_draft(ws: str, rid: str, body: DR.Finished | None = None, user: dict = Depends(current_user)) -> dict:
         """Make every change at once, or ask an owner to."""
-        return DR.finish(rt.engine, ws, user, rid)
+        return DR.finish(rt.engine, ws, user, rid, body.seen if body else None)
+
+    @router.post("/workspaces/{ws}/drafts/{rid}/share")
+    def share_draft(ws: str, rid: str, body: DR.Shared, user: dict = Depends(current_user)) -> dict:
+        """Let the other editors and the owners work in it too, or stop that."""
+        DR.share(rt.engine, ws, user, rid, body.shared)
+        return {"ok": True}
 
     @router.post("/workspaces/{ws}/drafts/{rid}/take-back")
     def take_draft_back(ws: str, rid: str, user: dict = Depends(current_user)) -> dict:
@@ -502,31 +498,30 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return answered(question)
 
     @router.get("/workspaces/{ws}/functions")
-    def code_functions(ws: str, user: dict = Depends(current_user)) -> dict:
+    def code_functions(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """The functions written in code, with their examples and earlier versions. They hold no value of any object."""
-        with rt.engine.connect() as conn:
+        with reading(ws, user, draft) as conn:
             require_role(conn, ws, user, "viewer")
             return {"items": jsonable(CF.listed(conn, ws))}
 
     @router.post("/workspaces/{ws}/functions/try")
-    def try_function(ws: str, body: CF.TryBody, user: dict = Depends(current_user)) -> dict:
+    def try_function(ws: str, body: CF.TryBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """What the code gives for its examples. No object is read, and nothing is saved."""
-        with rt.engine.connect() as conn:
+        with reading(ws, user, draft) as conn:
             require_role(conn, ws, user, "owner")
-            try:
-                return CF.attempt(conn, ws, body)
-            except AX.ActionError as exc:
-                raise HTTPException(exc.status, str(exc)) from exc
+            return CF.attempt(conn, ws, body)
 
     @router.post("/workspaces/{ws}/functions/{name}/ask")
-    def ask_function(ws: str, name: str, body: ASK.AskBody, user: dict = Depends(current_user)) -> dict:
+    def ask_function(ws: str, name: str, body: ASK.AskBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """What a function answers for these inputs, read as the person who asks. It changes nothing."""
-        with one_moment() as conn:
+        with DR.reading(rt.engine, ws, user, draft) if draft else one_moment() as conn:
             role = require_role(conn, ws, user, "viewer")
             return ASK.ask(conn, ws, name, body.inputs, View.load(conn, ws, role, user["id"]))
 
     @router.put("/workspaces/{ws}/functions")
-    def save_function(ws: str, body: CF.CodeBody, user: dict = Depends(current_user)) -> dict:
+    def save_function(ws: str, body: CF.CodeBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        if draft:
+            return P.ask(rt.engine, ws, user, "save_function", body, draft=draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
             saved = CF.save(conn, ws, body, user)
@@ -534,7 +529,9 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         return saved
 
     @router.delete("/workspaces/{ws}/functions/{name}")
-    def delete_function(ws: str, name: str, version: int, user: dict = Depends(current_user)) -> dict:
+    def delete_function(ws: str, name: str, version: int, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        if draft:
+            return P.ask(rt.engine, ws, user, "delete_function", P.OneVersion(name=name, version=version), draft=draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
             CF.delete(conn, ws, name, version, user)
@@ -687,39 +684,36 @@ def build_actions_router(rt: Runtime) -> APIRouter:
 
     # ---------------------------------------------------------------- automatic requests (owners only)
     @router.get("/workspaces/{ws}/automations")
-    def automations(ws: str, user: dict = Depends(current_user)) -> dict:
-        with rt.engine.connect() as conn:
+    def automations(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        with reading(ws, user, draft) as conn:
             require_role(conn, ws, user, "owner")
             return {"items": jsonable(AU.overview(conn, ws))}
 
     @router.post("/workspaces/{ws}/automations/preview")
-    def preview_automation(ws: str, body: AutomationBody, user: dict = Depends(current_user)) -> dict:
+    def preview_automation(ws: str, body: AU.AutomationBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """How many objects it would ask about today. Nothing is stored."""
-        with change() as conn:
+        with reading(ws, user, draft) as conn:
             require_role(conn, ws, user, "owner")
             return AU.preview(conn, ws, body.rule, body.action, body.parameters)
 
     @router.post("/workspaces/{ws}/automations")
-    def add_automation(ws: str, body: AutomationBody, user: dict = Depends(current_user)) -> dict:
+    def add_automation(ws: str, body: AU.AutomationBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        if draft:
+            return P.ask(rt.engine, ws, user, "save_automation", body, draft=draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
             aid = AU.create(conn, ws, body.rule, body.action, body.parameters, user)
             audit(conn, ws, user, "automation.created", aid, {"rule": body.rule, "action": body.action})
         return {"id": aid}
 
-    def own_automation(conn, ws: str, aid: str) -> None:
-        if conn.execute(sa.select(T.automations.c.id).where(T.automations.c.workspace_id == ws,
-                                                            T.automations.c.id == aid)).first() is None:
-            raise HTTPException(404, "Automatic request not found")
-
     @router.patch("/workspaces/{ws}/automations/{aid}")
-    def switch_automation(ws: str, aid: str, body: ActiveBody, user: dict = Depends(current_user)) -> dict:
+    def switch_automation(ws: str, aid: str, body: AU.ActiveBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        if draft:
+            return P.ask(rt.engine, ws, user, "switch_automation", body, aid, draft=draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            own_automation(conn, ws, aid)
-            conn.execute(T.automations.update().where(T.automations.c.id == aid).values(active=body.active,
-                                                                                        next_check_at=T.now()))
-            audit(conn, ws, user, "automation.resumed" if body.active else "automation.paused", aid, {})
+            AU.switch(conn, ws, aid, body.active)
+            audit(conn, ws, user, f"automation.{body.kind}", aid, {})
         return {"ok": True}
 
     @router.post("/workspaces/{ws}/automations/{aid}/check")
@@ -727,19 +721,20 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         """Check now instead of within 15 minutes."""
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            own_automation(conn, ws, aid)
+            if AU.now(conn, ws, aid) is None:
+                raise HTTPException(404, AU.GONE)
             if not AU.wake(conn, ws, aid):
                 raise HTTPException(409, "It is paused. Resume it first")
         return {"ok": True}
 
     @router.delete("/workspaces/{ws}/automations/{aid}")
-    def delete_automation(ws: str, aid: str, user: dict = Depends(current_user)) -> dict:
+    def delete_automation(ws: str, aid: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """Stops new requests. Those already waiting stay in the review queue."""
+        if draft:
+            return P.ask(rt.engine, ws, user, "delete_automation", P.Named(name=aid), aid, draft=draft)
         with change() as conn:
             require_role(conn, ws, user, "owner")
-            own_automation(conn, ws, aid)
-            conn.execute(T.automation_matches.delete().where(T.automation_matches.c.automation_id == aid))
-            conn.execute(T.automations.delete().where(T.automations.c.id == aid))
+            AU.delete(conn, ws, aid)
             audit(conn, ws, user, "automation.deleted", aid, {})
         return {"ok": True}
 

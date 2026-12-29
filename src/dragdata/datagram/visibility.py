@@ -368,7 +368,7 @@ CLEARED = {
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/objects/{oid}/properties/together", "/objects/{oid}/attachments", "/reviews/{rid}/resolve",
                                   "/action-files", "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-types/{name}/fits", "/action-types/{name}/form", "/action-types/{name}/choices", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run", "/functions/{name}/ask",
                                   "/explore/actions/{name}/plan", "/explore/actions/{name}/runs", "/action-runs/undo",
-                                  "/drafts", "/drafts/{rid}/finish", "/drafts/{rid}/take-back")),
+                                  "/drafts", "/drafts/{rid}/finish", "/drafts/{rid}/share", "/drafts/{rid}/take-back")),
     ("DELETE", _WS + "/drafts/{rid}"),
     ("DELETE", _WS + "/objects/{oid}/attachments/{aid}"),
     ("DELETE", _WS + "/drafts/{rid}/changes/{sid}"),

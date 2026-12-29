@@ -6,10 +6,11 @@ import { QuestionsEffect, type Questions } from "./checked";
 import { Async, Field, Modal, useAction, useApi } from "./ui";
 
 export type Part = [string, string, string];
-interface Change { id: string; title: string; rows: Part[] }
-interface Draft { id: string; name: string; status: "draft" | "open"; mine: boolean; by_email: string; waits: boolean; changes: Change[]; problem: string | null; problem_at: string | null }
+interface Change { id: string; title: string; rows: Part[]; by_email: string }
+interface Draft { id: string; name: string; status: "draft" | "open"; mine: boolean; by_email: string; waits: boolean; shared: boolean; works: boolean; decides: boolean; changes: Change[]; problem: string | null; problem_at: string | null }
 export interface Effect { problem: string | null; measures: { title: string; before: string | null; after: string | null; groups_differ: boolean }[]; examples: { title: string; before: unknown; after: unknown }[]; notes: string[]; questions: Questions | null }
 
+const state = (d: Draft) => [d.status, d.shared, ...d.changes.map((c) => c.id)].join();
 const count = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
 
 /** Every page reads the definitions again, so the page is loaded afresh. */
@@ -21,7 +22,7 @@ export function enter(ws: string, id: string | null) {
 export function Parts({ rows, after }: { rows: Part[]; after: string }) {
   if (!rows.length) return null;
   return <div className="table-wrap"><table className="data"><thead><tr><th>Part</th><th>Now</th><th>{after}</th></tr></thead>
-    <tbody>{rows.map(([k, a, b]) => <tr key={k}><td>{k}</td><td className="muted">{a || "–"}</td><td style={{ fontWeight: 500 }}>{b || "–"}</td></tr>)}</tbody></table></div>;
+    <tbody>{rows.map(([k, a, b]) => <tr key={k}><td>{k}</td><td className={k === "Code" ? "muted mono xs" : "muted"} style={{ whiteSpace: "pre-wrap" }}>{a || "–"}</td><td className={k === "Code" ? "mono xs" : ""} style={{ fontWeight: 500, whiteSpace: "pre-wrap" }}>{b || "–"}</td></tr>)}</tbody></table></div>;
 }
 
 export function EffectView({ effect, after }: { effect: Effect; after: string }) {
@@ -51,17 +52,17 @@ export function DraftButton({ ws }: { ws: string }) {
 }
 
 function Choose({ ws, onClose }: { ws: string; onClose: () => void }) {
-  const state = useApi<{ items: { id: string; name: string; status: string; changes: number }[] }>(`/workspaces/${ws}/drafts`);
+  const state = useApi<{ items: { id: string; name: string; status: string; changes: number; mine: boolean; by_email: string }[] }>(`/workspaces/${ws}/drafts`);
   const [name, setName] = useState("");
   const { run, busy } = useAction();
   const start = () => run(() => post<{ id: string }>(`/workspaces/${ws}/drafts`, { name })).then((r) => { if (r) enter(ws, r.id); });
   return (
     <Modal title="Work in a draft" onClose={onClose}
       footer={<><button className="btn" data-close onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !name.trim()} onClick={() => void start()}>Start</button></>}>
-      <p className="small muted">Make several changes to definitions, look around as if they were made, and then make all of them at once. Until then nobody else sees them.</p>
+      <p className="small muted">Make several changes to definitions, look around as if they were made, and then make all of them at once. Until then nobody else sees them, unless you let the other editors work in it too.</p>
       <Field label="Name of the draft"><input className="input" maxLength={80} value={name} placeholder="For example: new balance per customer" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && name.trim() && !busy) void start(); }} /></Field>
-      <Async state={state}>{(d) => d.items.length ? <div className="stack tight"><h4>Go on with one of yours</h4>
-        {d.items.map((x) => <div key={x.id} className="row between"><span>{x.name} <span className="small muted">{count(x.changes)}{x.status === "open" && ", waits for an owner"}</span></span><button className="btn sm" onClick={() => enter(ws, x.id)}>Open</button></div>)}
+      <Async state={state}>{(d) => d.items.length ? <div className="stack tight"><h4>Go on with one</h4>
+        {d.items.map((x) => <div key={x.id} className="row between"><span>{x.name} <span className="small muted">{!x.mine && `of ${x.by_email}, `}{count(x.changes)}{x.status === "open" && ", waits for an owner"}</span></span><button className="btn sm" onClick={() => enter(ws, x.id)}>Open</button></div>)}
       </div> : null}</Async>
     </Modal>
   );
@@ -73,19 +74,30 @@ export function DraftBanner({ ws }: { ws: string }) {
   const [draft, setIt] = useState<Draft | null>(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
+  const lost = useCallback((e: ApiError) => {
+    const gone = [403, 404, 409].includes(e.status); // finished, discarded, or of somebody else
+    if (gone) enter(ws, null);
+    return gone;
+  }, [ws]);
   const load = useCallback(() => {
     if (!id) return;
-    get<Draft>(`/workspaces/${ws}/drafts/${id}`).then((d) => { setIt(d); setError(""); }).catch((e: ApiError) => {
-      if ([403, 404, 409].includes(e.status)) enter(ws, null); // finished, discarded, or of somebody else
-      else setError(e.message);
-    });
-  }, [ws, id]);
+    get<Draft>(`/workspaces/${ws}/drafts/${id}`).then((d) => { setIt(d); setError(""); }).catch((e: ApiError) => { if (!lost(e)) setError(e.message); });
+  }, [ws, id, lost]);
   useEffect(() => {
     setIt(null);
     load();
     window.addEventListener(DRAFTED, load);
     return () => window.removeEventListener(DRAFTED, load);
   }, [load]);
+  const shared = !!draft?.shared, seen = draft ? state(draft) : "";
+  const [fresh, setFresh] = useState(false); // somebody else changed it, and this page still shows it as it was
+  useEffect(() => {
+    if (!shared) return;
+    const t = setInterval(() => {
+      if (!document.hidden) get<Draft>(`/workspaces/${ws}/drafts/${id}`).then((d) => { if (state(d) !== seen) setFresh(true); }).catch(lost);
+    }, 15000);
+    return () => clearInterval(t);
+  }, [ws, id, shared, seen, lost]);
   if (!id) return null;
   return (
     <div className="draft-bar" role="region" aria-label="Draft" data-testid="draft-bar">
@@ -94,6 +106,7 @@ export function DraftBanner({ ws }: { ws: string }) {
         {draft ? <><b>{draft.name}</b> <span className="small">{draft.mine ? count(draft.changes.length) : `of ${draft.by_email}, ${count(draft.changes.length)}`}. {draft.problem
           ? "One of them can no longer be made." : draft.status === "open" && draft.mine ? "It waits for an owner." : "Ontology, Metrics, Dashboards and Explore show the draft. Everything else is live."}</span></> : <span className="small">{error || "Opening the draft"}</span>}
       </span>
+      {fresh && <button className="btn sm" onClick={() => location.reload()}>Somebody changed it. Show that</button>}
       {draft && <button className="btn sm" onClick={() => setOpen(true)}>See changes</button>}
       <button className="btn sm" onClick={() => enter(ws, null)}>Leave</button>
       {open && draft && <Changes ws={ws} draft={draft} reload={load} onClose={() => setOpen(false)} />}
@@ -106,11 +119,11 @@ function Changes({ ws, draft: d, reload, onClose }: { ws: string; draft: Draft; 
   const { run, busy } = useAction();
   const [effect, setEffect] = useState<Effect | null>(null);
   const [going, setGoing] = useState(false);
-  const work = d.mine && d.status === "draft", some = d.changes.length > 0;
+  const work = d.works && (d.mine || d.shared), some = d.changes.length > 0;
   const act = (fn: () => Promise<unknown>, ok: string, then: () => void) => void run(fn, ok).then((r) => { if (r) then(); });
   let foot: ReactNode = <button className="btn" data-close onClick={onClose}>Close</button>;
   if (going) foot = <><span className="small grow">Discard this draft and its {count(d.changes.length)}?</span><button className="btn" onClick={() => setGoing(false)}>Keep it</button><button className="btn danger" disabled={busy} onClick={() => act(() => del(at), "Draft discarded", () => enter(ws, null))}>Discard</button></>;
-  else if (work) foot = <><button className="btn" onClick={() => setGoing(true)}>Discard draft</button><span className="grow" /><button className="btn primary" disabled={busy || !some || !!d.problem} onClick={() => act(() => post(`${at}/finish`), "All changes are made", () => enter(ws, null))}>{d.waits ? "Ask an owner to approve" : "Make all changes"}</button></>;
+  else if (work && d.decides) foot = <><button className="btn" onClick={() => setGoing(true)}>Discard draft</button><span className="grow" /><button className="btn primary" disabled={busy || !some || !!d.problem} onClick={() => act(() => post(`${at}/finish`, { seen: d.changes.map((c) => c.id) }), "All changes are made", () => enter(ws, null))}>{d.waits ? "Ask an owner to approve" : "Make all changes"}</button></>;
   else if (d.mine) foot = <button className="btn" disabled={busy} onClick={() => act(() => post(`${at}/take-back`), "You can change it again", () => enter(ws, d.id))}>Take back and go on</button>;
   return (
     <Modal title={d.name} onClose={onClose} footer={foot} wide>
@@ -118,11 +131,13 @@ function Changes({ ws, draft: d, reload, onClose }: { ws: string; draft: Draft; 
       {d.problem && <p className="small" style={{ color: "var(--warn)" }}>{d.problem}. {work && "Remove it, and make the change again if you still need it."}</p>}
       {d.changes.map((c) => (
         <section key={c.id} className="stack tight" data-testid="drafted">
-          <div className="row between"><h4 style={c.id === d.problem_at ? { color: "var(--warn)" } : undefined}>{c.title}</h4>
+          <div className="row between"><h4 style={c.id === d.problem_at ? { color: "var(--warn)" } : undefined}>{c.title}{d.shared && <span className="xs muted" style={{ fontWeight: 400 }}> by {c.by_email}</span>}</h4>
             {work && <button className="btn sm" disabled={busy} aria-label={`Remove: ${c.title}`} onClick={() => act(() => del(`${at}/changes/${c.id}`), "Removed", () => { setEffect(null); reload(); })}><Trash2 size={14} /> Remove</button>}</div>
           <Parts rows={c.rows} after="In the draft" />
         </section>
       ))}
+      {work && d.decides && <label className="row small"><input type="checkbox" checked={d.shared} disabled={busy} onChange={(e) => act(() => post(`${at}/share`, { shared: e.target.checked }), e.target.checked ? "Other editors can work in it" : "Only you work in it", reload)} /> Let the other editors and owners work in it too</label>}
+      {work && !d.decides && <p className="xs muted">Only {d.by_email} or an owner can finish or discard it.</p>}
       {some && !d.problem && <div><button className="btn" disabled={busy} onClick={() => void run(() => get<Effect>(`/workspaces/${ws}/reviews/${d.id}/effect`)).then((x) => { if (x) setEffect(x); })}>See what would change</button></div>}
       {effect && <EffectView effect={effect} after="With the draft" />}
     </Modal>

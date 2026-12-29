@@ -38,16 +38,19 @@ from .cleaning import Column
 from .config import Settings
 from .discovery import TablePlan, plan_table, property_name
 from .formulas import DATE, NUMBER, TEXT, YESNO, FormulaError, say
+from .near_names import Names
 from .pipeline import ACTIVE_STATES, type_id_for
 from .sources import SourceError, as_written
 from .visibility import View, current_names, hidden_columns
 
 MAX_STEPS = 30
 MAX_ROWS_READ = 150_000  # of all tables together, so that the server's memory is enough
+MAX_NEAR = 10_000  # different names of one join that are looked for among names written nearly alike, about 10 seconds
 MAX_SPREAD = 2_000_000  # source rows that the rows of one join may carry together
 FROM = "\x00from"  # where a row carries its origins. No column can have this name
 _KINDS = {"integer": NUMBER, "decimal": NUMBER, "date": DATE, "datetime": DATE, "boolean": YESNO}
 _READ = ("COMPLETED", "PARTIALLY_COMPLETED", "NEEDS_REVIEW")
+MAX_PAIRS = 50  # that the preview shows
 _one_at_a_time = threading.Lock()
 Pair = tuple[str, str]  # object type id, property
 
@@ -70,6 +73,7 @@ class Ref(_Strict):
 class On(_Strict):
     left: Column
     right: Column
+    nearly: bool = False  # names that are written nearly alike count as the same
 
 
 class Join(_Strict):
@@ -81,6 +85,7 @@ class Join(_Strict):
     take: list[Column] = Field(default_factory=list, max_length=500)
     prefix: str = Field(default="", max_length=60, pattern=r"^[^\x00-\x1f]*$")
     several: bool = False  # a row may meet several rows, and is then repeated
+    how: str = Field(default="", max_length=120, pattern=r"^[^\x00-\x1f]*$")  # a column that says how each row was matched
 
     @model_validator(mode="after")
     def _nothing_to_take(self) -> Join:
@@ -88,6 +93,11 @@ class Join(_Strict):
             raise ValueError("Rows without a match have nothing to take from the other table")
         if self.keep == "all" and not self.take:
             raise ValueError("Choose at least one column to bring in")
+        near = sum(p.nearly for p in self.on)
+        if near > 1:
+            raise ValueError("Only one pair of columns can be nearly the same")
+        if self.how and (not near or self.keep == "unmatched"):
+            raise ValueError("Only a join on nearly the same names says how each row was matched")
         return self
 
 
@@ -259,12 +269,56 @@ def _condition(c: Combined, pairs: frozenset[Pair]) -> None:
     c.used |= pairs
 
 
+class _Near:
+    """The rows of the other table whose name is written nearly like this one, and whose other columns are the same."""
+
+    def __init__(self, s: Join, other: Loaded, numbers: list[bool]):
+        self.on, self.numbers = s.on, numbers
+        self.place = next(i for i, p in enumerate(s.on) if p.nearly)
+        self.rows: dict[tuple, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
+        for r in other.rows:
+            if (k := self._rest([r[p.right] for p in s.on])) is not None and not P.is_null(name := r[s.on[self.place].right]):
+                self.rows[k][name].append(r)
+        self.names: dict[tuple, Names] = {}
+        self.found: dict[tuple, tuple[list[str], bool]] = {}
+        self.pairs: dict[tuple[str, str], None] = {}  # what was taken for the same, for the preview
+        self.rows_near = self.rows_open = 0
+
+    def _rest(self, cells: list[str]) -> tuple | None:
+        i = self.place
+        return _key(cells[:i] + cells[i + 1:], self.numbers[:i] + self.numbers[i + 1:])
+
+    def find(self, r: dict) -> list[dict]:
+        cells = [r[p.left] for p in self.on]
+        name, rest = cells[self.place], self._rest(cells)
+        if rest is None or P.is_null(name) or rest not in self.rows:
+            return []
+        if (found := self.found.get((rest, name))) is None:
+            if len(self.found) >= MAX_NEAR:
+                raise C.CleaningError(f"More than {MAX_NEAR:,} different names have no name that is quite the same. Keep fewer rows first")
+            if rest not in self.names:
+                self.names[rest] = Names(self.rows[rest])
+            found = self.found[rest, name] = self.names[rest].find(name)
+        names, unsure = found
+        self.rows_open += unsure
+        self.rows_near += bool(names)
+        self.pairs.update(dict.fromkeys((name, n) for n in names))
+        return [x for n in names for x in self.rows[rest][n]]
+
+
 def _join(c: Combined, s: Join, other: Loaded, most: int) -> None:
     C._has(c.out, *(p.left for p in s.on))
     for x in (*(p.right for p in s.on), *s.take):
         if x not in other.columns:
             raise C.CleaningError(f"{s.table.file} has no column {x!r}")
+    for p in s.on:
+        if p.nearly and not c.kinds[p.left].kind == TEXT == other.kinds[p.right].kind:
+            raise C.CleaningError(f"{p.left} and {p.right} have to be names to be nearly the same")
     names = {x: s.prefix + x for x in dict.fromkeys(s.take)}
+    if s.how:
+        C._free(c.out, s.how)
+        if s.how.casefold() in {n.casefold() for n in names.values()}:
+            raise C.CleaningError(f"There is already a column {s.how}")
     for n in names.values():
         try:
             C._free(c.out, n)
@@ -277,11 +331,19 @@ def _join(c: Combined, s: Join, other: Loaded, most: int) -> None:
     for r in other.rows:
         if (k := _key([r[p.right] for p in s.on], numbers)) is not None:
             at[k].append(r)
+    near = _Near(s, other, numbers) if any(p.nearly for p in s.on) else None
     rows: list[dict] = []
     matched = several = spread = 0
     for r in c.out.rows:
         k = _key([r[p.left] for p in s.on], numbers)
         found = at.get(k, []) if k is not None else []
+        how = "same" if found else ""
+        if near and not found:
+            left_open = near.rows_open
+            found = near.find(r)
+            how = "nearly the same" if found else "several fit" if near.rows_open > left_open else ""
+        if s.how:
+            r = r | {s.how: how}
         matched += bool(found)
         several += len(found) > 1
         if s.keep == "unmatched":
@@ -316,8 +378,12 @@ def _join(c: Combined, s: Join, other: Loaded, most: int) -> None:
         c.out.columns.append(n)
         c.kinds[n] = other.kinds[x]
         c.origins[n] = Origin(other.origins[x].reads | by, other.origins[x].same)
+    if s.how:
+        c.out.columns.append(s.how)
+        c.kinds[s.how], c.origins[s.how] = C.Kind(), Origin(by)
     c.out.notes.append({"changed": 0, "left_out": 0 if s.keep == "all" else (matched if s.keep == "unmatched" else total - matched), "unread": 0,
-                        "matched": matched, "unmatched": total - matched, "several": several})
+                        "matched": matched, "unmatched": total - matched, "several": several,
+                        **({"near": near.rows_near, "open": near.rows_open, "pairs": [list(p) for p in near.pairs][:MAX_PAIRS]} if near else {})})
 
 
 def _append(c: Combined, other: Loaded, most: int) -> None:
@@ -633,7 +699,11 @@ def obtain(engine: Engine, settings: Settings, src: Any, t: Tables) -> Any:
         if any(View.load(conn, ws).hides(*p) for p in made.conditions) and _shares_type(conn, ws, name):
             raise CombineError(f"Some people may not see why these rows were chosen, so they cannot be mixed with other {name}. "
                                "Make the table again under another name")
-    return Got(body, "csv", c.out.said().replace("The cleaning steps", "The steps"), made=made)
+    near, unsure = (sum(n.get(k, 0) for n in c.out.notes) for k in ("near", "open"))
+    said = [c.out.said().replace("The cleaning steps", "The steps"),
+            f"{near:,} {'row was' if near == 1 else 'rows were'} matched by nearly the same name" if near else "",
+            f"{unsure:,} {'was' if unsure == 1 else 'were'} left open, because several names fit" if unsure else ""]
+    return Got(body, "csv", ". ".join(x for x in said if x), made=made)
 
 
 def _shares_type(conn: Connection, ws: str, name: str) -> bool:

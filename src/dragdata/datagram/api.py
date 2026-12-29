@@ -227,6 +227,7 @@ class ResolveBody(BaseModel):
     value_index: int | None = None
     survivor_id: str | None = None
     note: str = Field(default="", max_length=500)
+    seen: str | None = Field(default=None, max_length=64)  # which changes of a draft were looked at
 
 
 class AskBody(BaseModel):
@@ -280,6 +281,10 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(401, "Email or password is incorrect")
             if settings.oidc_only and not u["is_admin"]:
                 raise HTTPException(403, f"Sign in with {settings.oidc_name}. Only administrators use a password")
+            # Whoever changes the password waits for this sign-in and then ends it, or was first, and then the old one no longer counts.
+            # The lock is not a shared one: the session writes to this row, and two sign-ins at once would wait for each other.
+            if conn.execute(sa.select(T.users.c.password_hash).where(T.users.c.id == u["id"]).with_for_update()).scalar() != u["password_hash"]:
+                raise HTTPException(401, "Email or password is incorrect")
             token = create_session(conn, u["id"], request.headers.get("user-agent", ""))
             audit(conn, None, dict(u), "auth.login")
         throttle.reset(f"e:{email}")
@@ -1932,7 +1937,8 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.get("/workspaces/{ws}/reviews")
     def reviews(ws: str, status: str = "open", user: dict = Depends(current_user)) -> dict:
         with engine.connect() as conn:
-            view = View.load(conn, ws, ws_guard(conn, ws, user), user["id"])
+            role = ws_guard(conn, ws, user)
+            view = View.load(conn, ws, role, user["id"])
             q = sa.select(T.review_tasks).where(T.review_tasks.c.workspace_id == ws, T.review_tasks.c.status.notin_(T.UNSUBMITTED))
             if status != "all":
                 q = q.where(T.review_tasks.c.status == status)
@@ -1940,7 +1946,7 @@ def build_router(rt: Runtime) -> APIRouter:
             items = []
             types = G._type_map(conn, ws)
             for r in rows:
-                item = dict(r)
+                item = P.told_all(conn, ws, dict(r), role, view)
                 ids = r["payload"].get("object_ids") or ([r["payload"]["object_id"]] if r["payload"].get("object_id") else [])
                 ids = [*ids, *(x for part in r["payload"].get("linked") or [] for x in part), *filter(None, r["payload"].get("fits") or [])]
                 if ids:
@@ -2008,8 +2014,13 @@ def build_router(rt: Runtime) -> APIRouter:
                 if not conn.execute(T.review_tasks.update().where(
                         T.review_tasks.c.id == rid, T.review_tasks.c.status == "open").values(status="deciding")).rowcount:
                     raise HTTPException(409, "This task is already resolved")
+                # Only now nobody can take it back and send something else under the same id.
+                r = conn.execute(sa.select(T.review_tasks).where(T.review_tasks.c.id == rid)).mappings().one()
                 try:
                     if r["kind"] == P.KIND:
+                        if body.decision == "approve" and "steps" in r["payload"] and body.seen != P.mark(r):
+                            raise HTTPException(409, "This draft was changed since you opened it. Look at it again before you approve it" if body.seen
+                                                else "Say which changes you looked at: \u201cseen\u201d of this task in the list of reviews")
                         with P.answering():
                             result.update(P.decide(conn, ws, dict(r), body.decision == "approve", user, role))
                     elif r["kind"] == "action_run":

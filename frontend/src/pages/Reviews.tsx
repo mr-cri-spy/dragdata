@@ -11,7 +11,7 @@ import { useOnEvents, useSession } from "../state";
 
 interface Review {
   id: string; kind: "duplicate" | "conflict" | "extraction" | "agent_proposal" | "action_run" | "definition"; status: string; title: string; created_at: string;
-  payload: Record<string, unknown>; resolution?: Record<string, unknown> | null;
+  payload: Record<string, unknown>; resolution?: Record<string, unknown> | null; seen?: string;
   objects?: (NodeView & { properties: Record<string, unknown> })[];
 }
 
@@ -130,7 +130,8 @@ function Definition({ r, ws, role, me, onDone }: { r: Review; ws: string; role: 
   const [effect, setEffect] = useState<Effect | null>(null);
   const { run, busy } = useAction();
   const open = r.status === "open", owner = role === "owner";
-  const decide = (decision: "approve" | "reject", ok: string) => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision }), ok).then((x) => { if (x) onDone(); });
+  // ``seen`` stands for the changes on this card. If somebody sent others under the same id, nothing is approved and the card shows those.
+  const decide = (decision: "approve" | "reject", ok: string) => run(() => post(`/workspaces/${ws}/reviews/${r.id}/resolve`, { decision, seen: r.seen }), ok).then(() => onDone());
   return (
     <div className="stack" data-testid="definition-card">
       <p className="small">{p.by === me ? "You ask" : `${p.by_email} asks`} for {p.steps ? "these changes to definitions, all at once" : "this change to a definition"}.</p>
@@ -190,7 +191,7 @@ export function Reviews() {
                     {r.kind === "conflict" && <Conflict r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
                     {r.kind === "extraction" && <Extraction r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
                     {(r.kind === "agent_proposal" || r.kind === "action_run") && <ApproveCard r={r} ws={ws} canEdit={canEdit} onDone={state.reload} />}
-                    {r.kind === "definition" && <Definition r={r} ws={ws} role={role} me={user.id} onDone={state.reload} />}
+                    {r.kind === "definition" && <Definition key={r.seen} r={r} ws={ws} role={role} me={user.id} onDone={state.reload} />}
                     {r.status !== "open" && r.resolution && <p className="xs faint" style={{ marginTop: 8 }}>Resolution: {JSON.stringify(r.resolution)}</p>}
                   </div>
                 </section>

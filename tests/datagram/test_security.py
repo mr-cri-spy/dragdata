@@ -1,6 +1,7 @@
 """Authentication, authorization and cross-tenant isolation."""
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from dragdata.datagram import db as T
@@ -128,6 +129,22 @@ def test_someone_changes_their_own_password(dg):
     assert TestClient(dg.app).post("/api/dg/auth/password", json={"current": new, "new": old}, headers=H).status_code == 401
 
 
+def test_a_sign_in_that_checked_the_old_password_does_not_outlive_it(dg, monkeypatch):
+    from dragdata.datagram import api
+    here, real = dg.new_user("u@example.com"), api.verify_password
+    old, new = "example-test-password", "another-example-password"
+
+    def slow(password, stored):
+        ok = real(password, stored)
+        monkeypatch.setattr(api, "verify_password", real)
+        assert here.post("/api/dg/auth/password", json={"current": old, "new": new}, headers=H).status_code == 200
+        return ok
+    monkeypatch.setattr(api, "verify_password", slow)
+    late, code = _sign_in(dg, old)
+    assert code == 401 and late.get("/api/dg/auth/me").status_code == 401
+    assert _sign_in(dg, new)[1] == 200
+
+
 def test_guesses_of_the_current_password_are_limited(dg):
     c = dg.new_user("u@example.com")
     codes = [c.post("/api/dg/auth/password", json={"current": f"wrong-guess-{i}", "new": "another-example-password"}, headers=H).status_code for i in range(9)]
@@ -159,3 +176,31 @@ def test_password_policy_and_signup_disabled(dg):
     r = anon.post("/api/dg/auth/signup", json={"email": "z@example.com", "password": "x" * 12, "name": "Z"},
                   headers=H)
     assert r.status_code == 403
+
+
+def test_two_sign_ins_at_once_do_not_wait_for_each_other(dg, monkeypatch):
+    if dg.rt.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite writes one after the other")
+    import threading
+
+    from dragdata.datagram import api
+    real, both = api.create_session, threading.Barrier(2)
+
+    def slow(*args):
+        try:  # with a shared lock both would get here, and then wait for each other
+            both.wait(1)
+        except threading.BrokenBarrierError:
+            pass
+        return real(*args)
+    monkeypatch.setattr(api, "create_session", slow)
+    out = []
+
+    def sign_in():
+        r = TestClient(dg.app).post("/api/dg/auth/login", json={"email": "admin@example.com", "password": "example-test-password"}, headers=H)
+        out.append(r.status_code)
+    both_of_them = [threading.Thread(target=sign_in) for _ in range(2)]
+    for t in both_of_them:
+        t.start()
+    for t in both_of_them:
+        t.join()
+    assert out == [200, 200]

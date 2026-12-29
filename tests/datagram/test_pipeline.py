@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 from datetime import timedelta
 
+import pytest
 import sqlalchemy as sa
 
 from dragdata.datagram import db as T
@@ -305,3 +306,33 @@ def test_the_same_link_column_spelled_differently_in_a_later_file(dg):
     customer = by_key(objects(dg, ws, "Customer"), "c1")
     detail = dg.client.get(f"/api/dg/workspaces/{ws}/objects/{customer['id']}").json()
     assert sorted(lk["other"]["key"] for lk in detail["links"]) == ["o1", "o2", "o3"]
+
+
+def test_the_database_is_told_of_a_large_load_at_once(dg, monkeypatch):
+    """Otherwise PostgreSQL takes the tables for empty for a minute or two, and the graph page can take that long and more."""
+    from dragdata.datagram import bulk
+    told = []
+    really = bulk.counted
+    monkeypatch.setattr(bulk, "counted", lambda engine, tables: (told.append({t.name for t in tables}), really(engine, tables)))
+    ws = dg.workspace()
+    dg.upload(ws, [("small.csv", b"invoice_id,amount\nI1,10\n")])
+    assert told == []
+    monkeypatch.setattr(bulk, "ENOUGH", 3)
+    dg.upload(ws, [("large.csv", b"order_id,amount\nO1,10\nO2,20\nO3,30\n")])
+    assert len(told) == 1 and {"graph_objects", "graph_links", "source_assertions"} <= told[0]
+    if dg.rt.engine.dialect.name == "postgresql":
+        with dg.rt.engine.connect() as conn:
+            assert conn.execute(sa.text("SELECT reltuples FROM pg_class WHERE oid = 'graph_objects'::regclass")).scalar() == 4
+
+
+def test_a_load_is_done_when_only_the_statistics_failed(dg, monkeypatch):
+    from dragdata.datagram import bulk
+    if dg.rt.engine.dialect.name != "postgresql":
+        pytest.skip("only PostgreSQL has them")
+    really = bulk.counted
+    monkeypatch.setattr(bulk, "ENOUGH", 1)
+    monkeypatch.setattr(bulk, "counted", lambda engine, tables: really(engine, [sa.table("no_such_table")]))
+    ws = dg.workspace()
+    dg.upload(ws, [("large.csv", b"order_id,amount\nO1,10\n")])
+    r = dg.client.get(f"/api/dg/workspaces/{ws}/files").json()["items"][0]
+    assert r["status"] == "COMPLETED", r

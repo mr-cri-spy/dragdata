@@ -203,11 +203,34 @@ def test_a_look_that_never_finished_is_done_again_and_a_change_meanwhile_wins(w,
     monkeypatch.setattr(pipeline, "comparable_rows", slow)
     older = {"ask": "sure", "ignore": ["phone", "address"]}
     w.call("PUT", w.at, older)
+    before = w.get(w.at)["looked"], set(_open(w))
+    assert matching.look_one(engine), "one look, with the older settings"
+    assert (w.get(w.at)["looked"], set(_open(w))) == before, "it said nothing"
     told = _look(w)
     assert (told["identify"], told["ask"], told["ignore"]) == (["phone"], "likely", [])
     kept, still = told["looked"]["suggested"], set(_open(w))
     w.call("PUT", w.at, older)
     assert _look(w)["looked"]["suggested"] < kept and set(_open(w)) < still, "what the older look found was not kept"
+
+
+def test_a_look_that_lost_its_turn_keeps_nothing(w, monkeypatch):
+    _look(w)
+    real = pipeline.comparable_rows
+
+    def slow(conn, tid):  # longer than its lease, so another worker does the same look and is done first
+        monkeypatch.setattr(pipeline, "comparable_rows", real)
+        rows = real(conn, tid)
+        with w.dg.rt.engine.begin() as other:
+            other.execute(T.matching.update().values(lease_until=T.now() - matching.LEASE))
+        assert matching.look_one(w.dg.rt.engine)
+        with w.dg.rt.engine.begin() as other:
+            other.execute(T.matching.update().values(looked={"at": T.now().isoformat(), "by": "the other"}))
+        return rows
+    monkeypatch.setattr(pipeline, "comparable_rows", slow)
+    w.call("PUT", w.at, {"ask": "sure"})
+    assert matching.look_one(w.dg.rt.engine)
+    with w.dg.rt.engine.connect() as conn:
+        assert conn.execute(sa.select(T.matching.c.looked)).scalar()["by"] == "the other"
 
 
 def test_a_large_type_is_compared_after_the_file_and_not_for_every_file(w, monkeypatch):
@@ -297,3 +320,53 @@ def test_a_question_about_a_record_that_changed_during_a_look_stays(w, monkeypat
     w.call("PUT", w.at, {"ignore": ["phone", "address"], "ask": "sure"})
     _look(w)
     assert task["id"] in _open(w) and len(_open(w)) < 16
+
+
+def test_a_record_cannot_change_between_the_last_check_and_closing_its_question(w, monkeypatch):
+    engine = w.dg.rt.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("SQLite lets only one write at a time")
+    task = next(iter(_open(w).values()))
+    a = task["payload"]["object_ids"][0]
+    real, tried = matching._changed_at, []
+
+    def change(oid):
+        with engine.begin() as other:
+            other.execute(sa.text("SET LOCAL lock_timeout = '200ms'"))
+            other.execute(T.objects.update().where(T.objects.c.id == oid).values(updated_at=T.now()))
+
+    def then(conn, ids, hold=False):
+        if not hold:
+            return real(conn, ids, hold)
+        with engine.begin() as busy:  # a load that is still writing this one
+            busy.execute(T.objects.update().where(T.objects.c.id == a).values(updated_at=T.objects.c.updated_at))
+            found = real(conn, ids, hold)
+        assert a not in found
+        for oid in sorted(found)[:1]:
+            with pytest.raises(sa.exc.OperationalError):
+                change(oid)
+            tried.append(oid)
+        return found
+    monkeypatch.setattr(matching, "_changed_at", then)
+    w.call("PUT", w.at, {"ignore": ["phone", "address"], "ask": "sure"})
+    assert matching.look_one(engine)
+    assert tried and task["id"] in _open(w) and len(_open(w)) < 16
+
+
+def test_a_question_about_a_held_record_is_looked_at_again(w, monkeypatch):
+    """Whoever holds the record can be done with it without a change, and then nothing else would lead to another look."""
+    _look(w)
+    was = set(_open(w))
+    real = matching._changed_at
+    monkeypatch.setattr(matching, "_changed_at", lambda conn, ids, hold=False: {} if hold else real(conn, ids))
+    w.call("PUT", w.at, {"ask": "sure", "ignore": ["phone", "address"]})
+    assert matching.look_one(w.dg.rt.engine)
+    assert set(_open(w)) == was, "nobody could look at these records again"
+    with w.dg.rt.engine.connect() as conn:
+        due = conn.execute(sa.select(T.matching.c.look_at)).scalar()
+    assert due is not None and due.replace(tzinfo=due.tzinfo or T.now().tzinfo) > T.now() + matching.REST / 2
+    monkeypatch.setattr(matching, "_changed_at", real)
+    with w.dg.rt.engine.begin() as conn:
+        conn.execute(T.matching.update().values(look_at=T.now()))
+    _look(w)
+    assert set(_open(w)) < was

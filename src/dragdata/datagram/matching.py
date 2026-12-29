@@ -212,12 +212,13 @@ def look_soon(conn: Connection, ws: str, tid: str) -> None:
 def look_one(engine: Engine) -> str | None:
     """Compare all records of the next type that is due. Returns its id, or None when nothing is due."""
     now = T.now()
+    lease = now + LEASE
     # A lease that ran out belongs to a look that never finished, since a finished one takes its lease away.
     due = sa.or_(sa.and_(S.c.look_at <= now, S.c.lease_until.is_(None)), S.c.lease_until < now)
     with engine.begin() as conn:
         row = conn.execute(sa.select(S).join(T.workspaces, T.workspaces.c.id == S.c.workspace_id).where(
             due, T.workspaces.c.deleted_at.is_(None)).order_by(S.c.look_at).limit(1)).mappings().first()
-        if row is None or not conn.execute(S.update().where(S.c.id == row["id"], due).values(lease_until=now + LEASE, look_at=None)).rowcount:
+        if row is None or not conn.execute(S.update().where(S.c.id == row["id"], due).values(lease_until=lease, look_at=None)).rowcount:
             return None
     ws, tid = row["workspace_id"], row["object_type_id"]
     with T.one_moment(engine) as conn:
@@ -240,16 +241,21 @@ def look_one(engine: Engine) -> str | None:
             else:
                 gone.append((task.id, a, b))
     with engine.begin() as conn:
-        now_row = conn.execute(sa.select(S.c.definition, S.c.updated_at).where(S.c.id == row["id"]).with_for_update()).first()
-        if now_row is None:
+        now_row = conn.execute(sa.select(S.c.definition, S.c.updated_at).where(S.c.id == row["id"], S.c.lease_until == lease).with_for_update()).first()
+        if now_row is None:  # it took longer than its lease, and another worker looks or has looked since: that answer is the newer one
             return tid
         if (now_row.definition, now_row.updated_at) != (row["definition"], row["updated_at"]):  # changed, or a property was renamed, meanwhile: that look is still to come
             conn.execute(S.update().where(S.c.id == row["id"]).values(lease_until=None, look_at=T.now()))
             return tid
         added = _tell(conn, ws, by_id, list(found.values()))
         # A record that changed since was compared by who changed it, and that answer is the newer one.
-        after, closed = _changed_at(conn, sorted({i for _, *pair in gone for i in pair})), 0
+        # One that is being changed right now is missing here, and one that is not stays so until the question is closed.
+        after, closed = _changed_at(conn, sorted({i for _, *pair in gone for i in pair}), hold=True), 0
         still = [task_id for task_id, a, b in gone if all(i in after and after[i] == before[i] for i in (a, b))]
+        # Whoever holds a record can be done with it without a change, and then nothing else would ask about it again.
+        held = [i for _, *pair in gone for i in pair if i not in after]
+        if held and _changed_at(conn, sorted(set(held))):
+            conn.execute(S.update().where(S.c.id == row["id"], S.c.look_at.is_(None)).values(look_at=T.now() + REST))
         for i in range(0, len(still), 500):
             closed += conn.execute(T.review_tasks.update().where(tasks.id.in_(still[i:i + 500]), tasks.status == "open").values(
                 status="superseded", resolved_at=T.now(), resolution={"reason": LESS_LIKELY})).rowcount
@@ -258,10 +264,13 @@ def look_one(engine: Engine) -> str | None:
     return tid
 
 
-def _changed_at(conn: Connection, ids: list[str]) -> dict[str, datetime]:
+def _changed_at(conn: Connection, ids: list[str], hold: bool = False) -> dict[str, datetime]:
+    """When these records last changed. With ``hold`` nobody changes them until the end of the transaction, and it never
+    waits for somebody who does: a load changes many records in an order of its own, and the two could wait for each other."""
     o, out = T.objects.c, {}
     for i in range(0, len(ids), 500):
-        out.update({r.id: r.updated_at for r in conn.execute(sa.select(o.id, o.updated_at).where(o.id.in_(ids[i:i + 500])))})
+        q = sa.select(o.id, o.updated_at).where(o.id.in_(ids[i:i + 500]))
+        out.update({r.id: r.updated_at for r in conn.execute(q.with_for_update(read=True, skip_locked=True) if hold else q)})
     return out
 
 

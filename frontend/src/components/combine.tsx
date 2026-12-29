@@ -12,7 +12,7 @@ import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 interface Ref { file: string; part: string }
 type How = "count" | "sum" | "average" | "smallest" | "largest" | "different";
 interface Total { column: string; how: How; of: string }
-interface Join { op: "join"; table: Ref; on: { left: string; right: string }[]; keep: "all" | "matched" | "unmatched"; take: string[]; prefix: string; several: boolean }
+interface Join { op: "join"; table: Ref; on: { left: string; right: string; nearly?: boolean }[]; how?: string; keep: "all" | "matched" | "unmatched"; take: string[]; prefix: string; several: boolean }
 interface Append { op: "append"; table: Ref }
 interface Group { op: "group"; by: string[]; totals: Total[] }
 interface Coded { op: "code"; code: string; tables: Ref[] }
@@ -21,7 +21,7 @@ interface Table extends Ref { name: string; rows: number; columns: { name: strin
 interface Made { id: string; name: string; config: Config; every: string | null; stopped: boolean; cashflow: Feed | null; checks: ChecksOf | null; runs: Run[] }
 interface Seen {
   before: number; after: number; hidden: string[]; columns: { name: string; kind: string }[]; rows: string[][];
-  steps: (Note & { rows: number; matched?: number; unmatched?: number; several?: number; added?: number; groups?: number; made?: number; unused?: number; columns?: string[] })[];
+  steps: (Note & { rows: number; matched?: number; unmatched?: number; several?: number; near?: number; open?: number; pairs?: [string, string][]; added?: number; groups?: number; made?: number; unused?: number; columns?: string[] })[];
 }
 type Item = { id: number } & ({ is: "clean"; d: Draft } | { is: "join"; s: Join } | { is: "append"; s: Append } | { is: "group"; s: Group } | { is: "code"; s: Coded; gives?: string[] });
 
@@ -102,7 +102,11 @@ export function CombinedPanel({ ws }: { ws: string }) {
 
 const toItem = (s: Config["steps"][number], id: number): Item =>
   s.op === "join" ? { id, is: "join", s } : s.op === "append" ? { id, is: "append", s } : s.op === "group" ? { id, is: "group", s } : s.op === "code" ? { id, is: "code", s } : { id, is: "clean", d: toDraft(s, id) };
-const toBody = (x: Item): Config["steps"][number] => (x.is === "clean" ? toStep(x.d) : x.is === "join" && x.s.keep === "unmatched" ? { ...x.s, take: [], several: false } : x.s);
+const toBody = (x: Item): Config["steps"][number] => {
+  if (x.is === "clean") return toStep(x.d);
+  if (x.is !== "join") return x.s;
+  return x.s.keep === "unmatched" ? { ...x.s, take: [], several: false, how: "" } : { ...x.s, how: x.s.how?.trim() ?? "" };
+};
 const complete = (x: Item) =>
   x.is === "clean" ? ready(x.d)
     : x.is === "append" ? !!x.s.table.file
@@ -110,7 +114,7 @@ const complete = (x: Item) =>
       : x.is === "group" ? x.s.totals.length > 0 && x.s.totals.every((t) => t.column.trim() && (t.how === "count" || t.of))
         : !!x.s.table.file && x.s.on.every((o) => o.left && o.right) && (x.s.keep !== "all" || x.s.take.length > 0);
 const note = (x: Item, n: Seen["steps"][number]) =>
-  n.matched !== undefined ? `${rows(n.matched)} matched, ${num(n.unmatched)} did not${n.several ? `, ${num(n.several)} met several rows` : ""}. ${rows(n.rows)} now`
+  n.matched !== undefined ? `${rows(n.matched)} matched, ${num(n.unmatched)} did not${n.several ? `, ${num(n.several)} met several rows` : ""}${n.near ? `, ${num(n.near)} by nearly the same name` : ""}${n.open ? `, ${num(n.open)} left open because several names fit` : ""}. ${rows(n.rows)} now`
     : n.added !== undefined ? `${rows(n.added)} added. ${rows(n.rows)} now`
       : n.made !== undefined ? `${rows(n.made)} made${n.unused ? `. ${rows(n.unused)} from before ${n.unused === 1 ? "is" : "are"} behind none of them` : ""}${n.unread ? `. ${num(n.unread)} cells could not be read` : ""}`
       : n.groups !== undefined ? `${rows(n.groups)} now${n.unread ? `. ${num(n.unread)} cells could not be read` : ""}`
@@ -164,7 +168,7 @@ function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string;
         {items.map((x, i) => {
           const now = columns;
           if (x.is === "clean") columns = after(now, x.d);
-          if (x.is === "join" && x.s.keep !== "unmatched") columns = [...now, ...x.s.take.map((c) => x.s.prefix + c)];
+          if (x.is === "join" && x.s.keep !== "unmatched") columns = [...now, ...x.s.take.map((c) => x.s.prefix + c), ...(x.s.how?.trim() ? [x.s.how.trim()] : [])];
           if (x.is === "append") columns = [...now, ...columnsOf(x.s.table).filter((c) => !now.some((n) => n.toLowerCase() === c.toLowerCase()))];
           if (x.is === "group") columns = [...x.s.by, ...x.s.totals.map((t) => t.column.trim()).filter(Boolean)];
           if (x.is === "code") columns = x.gives ?? guessed(x.s, now);
@@ -184,12 +188,14 @@ function Editor({ ws, made, tables, functions, onClose, onSaved }: { ws: string;
                 table={pickTable(x.s.table, (t) => {
                   const there = columnsOf(t);
                   const shared = there.find((c) => now.some((y) => y.toLowerCase() === c.toLowerCase())) ?? "";
-                  swap({ ...x, s: { ...x.s, table: t, on: [{ left: now.find((y) => y.toLowerCase() === shared.toLowerCase()) ?? "", right: shared }], take: there.filter((c) => c !== shared && !now.some((y) => y.toLowerCase() === c.toLowerCase())) } });
+                  swap({ ...x, s: { ...x.s, table: t, how: "", on: [{ left: now.find((y) => y.toLowerCase() === shared.toLowerCase()) ?? "", right: shared }], take: there.filter((c) => c !== shared && !now.some((y) => y.toLowerCase() === c.toLowerCase())) } });
                 }, "Table")} />}
               {x.is === "group" && <GroupFields s={x.s} now={now} set={(c) => swap({ ...x, s: { ...x.s, ...c } })} />}
               {x.is === "code" && <CodeFields s={x.s} now={now} functions={functions} set={(c) => swap({ id: x.id, is: "code", s: { ...x.s, ...c } })} there={x.s.tables.map(columnsOf)}
                 pick={(k, text) => pickTable(x.s.tables[k], (t) => swap({ id: x.id, is: "code", s: { ...x.s, tables: x.s.tables.map((y, j) => (j === k ? t : y)) } }), text)} />}
               {text && <p className="small muted">{text}</p>}
+              {!!n?.pairs?.length && <details open><summary className="small">Taken for the same{n.pairs.length === 50 && ", the first 50"}</summary>
+                <table className="data"><thead><tr><th>Here</th><th>In the other table</th></tr></thead><tbody>{n.pairs.map(([a, b]) => <tr key={`${a}\n${b}`}><td>{a}</td><td>{b}</td></tr>)}</tbody></table></details>}
             </div>
           );
         })}
@@ -220,11 +226,17 @@ function JoinFields({ s, now, there, table, set }: { s: Join; now: string[]; the
         <span className="small">Rows belong together when</span>
         {s.on.map((o, k) => (
           <div className="row" key={k}>
-            {choose(o.left, now, `Column here ${k + 1}`, (v) => on(k, { left: v }))}<span className="small muted">is</span>
+            {choose(o.left, now, `Column here ${k + 1}`, (v) => on(k, { left: v }))}
+            <select className="input" style={{ width: "auto" }} aria-label={`How alike ${k + 1}`} value={o.nearly ? "nearly" : ""} disabled={!o.nearly && s.on.some((p) => p.nearly)}
+              onChange={(e) => set({ on: s.on.map((p, j) => (j === k ? { ...p, nearly: !!e.target.value } : p)), ...(e.target.value ? {} : { how: "" }) })}><option value="">is</option><option value="nearly">is nearly</option></select>
             {choose(o.right, there, `Column there ${k + 1}`, (v) => on(k, { right: v }))}
-            <button className="btn sm ghost icon" aria-label={`Remove match ${k + 1}`} disabled={s.on.length === 1} onClick={() => set({ on: s.on.filter((_, j) => j !== k) })}><Trash2 size={13} /></button>
+            <button className="btn sm ghost icon" aria-label={`Remove match ${k + 1}`} disabled={s.on.length === 1} onClick={() => set({ on: s.on.filter((_, j) => j !== k), ...(o.nearly ? { how: "" } : {}) })}><Trash2 size={13} /></button>
           </div>))}
         <div><button className="btn sm ghost" disabled={s.on.length >= 5} onClick={() => set({ on: [...s.on, { left: "", right: "" }] })}><Plus size={13} /> And another column</button></div>
+        {s.on.some((o) => o.nearly) && <>
+          <p className="small muted">For names of people and businesses: ASHA TRADERS PVT LTD is nearly Asha Traders. The same name goes first. When several names fit, none is taken. <strong>Try it</strong> lists what was taken for the same. Check it, because a wrong one puts an amount on somebody else.</p>
+          {s.keep !== "unmatched" && <Field label="Say in a column how each row was matched (optional)"><input className="input" value={s.how ?? ""} maxLength={120} placeholder="Matched by" onChange={(e) => set({ how: e.target.value })} /></Field>}
+        </>}
         <Field label="Keep"><select className="input" value={s.keep} onChange={(e) => set({ keep: e.target.value as Join["keep"] })}>
           <option value="all">Every row, also without a match</option><option value="matched">Only rows with a match</option><option value="unmatched">Only rows without a match</option></select></Field>
         {s.keep !== "unmatched" && <>

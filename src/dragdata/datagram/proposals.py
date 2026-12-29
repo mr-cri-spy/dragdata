@@ -7,10 +7,12 @@ unless the definition has changed since. A task can also hold several changes, o
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+import re
+from collections.abc import Callable, Collection, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from inspect import signature
 from typing import Annotated, Any, Literal, NamedTuple
 
@@ -20,6 +22,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection, Engine
 
 from . import areas, attached
+from . import automations as AU
+from . import code_functions as CF
 from . import db as T
 from . import detailed_links as DL
 from . import formats as FM
@@ -71,6 +75,11 @@ class LinkLimitBody(BaseModel):
 class Named(BaseModel):
     """For what is deleted by its name."""
     name: str
+
+
+class OneVersion(Named):
+    """For what is deleted as it was when the page was opened."""
+    version: int
 
 
 class By(NamedTuple):
@@ -262,20 +271,52 @@ def _delete_dashboard(conn: Connection, ws: str, at: str, body: Any, by: By) -> 
     return {}
 
 
-def _owner_only(by: By) -> None:
+def _owner_only(by: By, what: str) -> None:
     if by.role != "owner":
-        raise ActionError("Only an owner can change an action", 403)
+        raise ActionError(f"Only an owner can change {what}", 403)
 
 
 def _save_action(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    _owner_only(by)
+    _owner_only(by, "an action")
     return {"id": save_action_type(conn, ws, body, by.user)}
 
 
 def _retire_action(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
-    _owner_only(by)
+    _owner_only(by, "an action")
     retire_action_type(conn, ws, at)
     return {}
+
+
+def _save_function(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, "a function in code")
+    CF.save(conn, ws, body, by.user)
+    return {}
+
+
+def _delete_function(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, "a function in code")
+    CF.delete(conn, ws, body.name, body.version, by.user)
+    return {}
+
+
+def _save_automation(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, _ASKS)
+    return {"id": AU.create(conn, ws, body.rule, body.action, body.parameters, by.user)}
+
+
+def _switch_automation(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, _ASKS)
+    AU.switch(conn, ws, at, body.active)
+    return {}
+
+
+def _delete_automation(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
+    _owner_only(by, _ASKS)
+    AU.delete(conn, ws, at)
+    return {}
+
+
+_ASKS = "what is asked for automatically"
 
 
 # --------------------------------------------------------------------------- how a definition is now
@@ -342,7 +383,16 @@ def _dashboard_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None
 
 def _action_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
     a = T.action_types.c
-    return conn.execute(sa.select(a.definition).where(a.workspace_id == ws, a.id == at if at else a.name == body.name, a.status == "active")).scalar()
+    return conn.execute(sa.select(a.definition).where(  # held, so that nobody saves or retires it between this look and the end
+        a.workspace_id == ws, a.id == at if at else a.name == body.name, a.status == "active").with_for_update()).scalar()
+
+
+def _function_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    return CF.now(conn, ws, body.name)
+
+
+def _automation_now(conn: Connection, ws: str, at: str, body: Any) -> dict | None:
+    return AU.now(conn, ws, at) if at else None  # a second one for the same pair is refused when it is made
 
 
 class Op(NamedTuple):
@@ -382,6 +432,11 @@ OPS = {
     "delete_dashboard": Op(Named, _delete_dashboard, _dashboard_now, "dashboard.deleted", "dashboard"),
     "save_action": Op(ActionDefinition, _save_action, _action_now, "action_type.saved", "action"),
     "retire_action": Op(Named, _retire_action, _action_now, "action_type.retired", "action"),
+    "save_function": Op(CF.CodeBody, _save_function, _function_now, "function.saved", "function"),
+    "delete_function": Op(OneVersion, _delete_function, _function_now, "function.deleted", "function"),
+    "save_automation": Op(AU.AutomationBody, _save_automation, _automation_now, "automation.created", "automatic request"),
+    "switch_automation": Op(AU.ActiveBody, _switch_automation, _automation_now, "automation.{kind}", "automatic request"),
+    "delete_automation": Op(Named, _delete_automation, _automation_now, "automation.deleted", "automatic request"),
 }
 
 
@@ -457,9 +512,8 @@ def ask(engine: Engine, ws: str, user: dict, op: str, body: BaseModel, at: str =
     return {"ok": True, "proposed": True, "review_id": rid}
 
 
-def asker(conn: Connection, ws: str, task: Any) -> tuple[dict, str]:
-    """The person who asked, if they may still make changes, and their role."""
-    p = task["payload"]
+def asker(conn: Connection, ws: str, p: dict) -> tuple[dict, str]:
+    """The person who asked for a change, if they may still make changes, and their role. ``p`` says who it was."""
     user = conn.execute(sa.select(T.users).where(T.users.c.id == p["by"], T.users.c.is_active.is_(True))).mappings().first()
     role = membership(conn, ws, dict(user)) if user else None
     if user is None or role is None or ROLES[role] < ROLES["editor"]:
@@ -469,6 +523,50 @@ def asker(conn: Connection, ws: str, task: Any) -> tuple[dict, str]:
 
 def steps(task: Any) -> list[dict]:
     return task["payload"]["steps"] if "steps" in task["payload"] else [task["payload"]]
+
+
+def unfamiliar(conn: Connection, ws: str, task: Any) -> frozenset[tuple[str, str]]:
+    """The properties, of those whose format a draft changes, that are not there under this name yet. ``conn`` sees the workspace as it is now.
+    So it is not known whether they are hidden: the draft could have renamed a hidden one, or work one out from it."""
+    named = {(s["at"], s["body"]["property"]) for s in steps(task) if s["op"] == "format_property"}
+    if not named:
+        return frozenset()
+    t = T.object_types.c
+    there = {(tid, p["name"]) for tid, props in conn.execute(sa.select(t.id, t.properties).where(t.workspace_id == ws, t.id.in_({x for x, _ in named}))) for p in props}
+    there -= {(s["at"], s["body"]["to"]) for s in steps(task) if s["op"] == "rename_property"}
+    return frozenset(named - there)
+
+
+def told(step: dict, role: str, view: View | None = None, new: Collection[tuple[str, str]] = ()) -> dict:
+    """A change of a draft as this reader may see it. What an action or an automatic request does is for owners, so others who
+    work in the same draft, or see it in the review queue, only learn that there is one. So it is with how a value is shown that is hidden from them, and for whom anything is hidden also with
+    ``new`` properties, see ``unfamiliar``."""
+    if step["op"] == "format_property" and view and (view.hides(step["at"], step["body"]["property"]) or (step["at"], step["body"]["property"]) in new):
+        what = "how a property is shown"
+    elif role == "owner" or step["op"] not in _FOR_OWNERS:
+        return step
+    else:
+        what = f"an {OPS[step['op']].what}"
+    return {"id": step["id"], "op": step["op"], "title": f"A change to {what}", "rows": [], "by_email": step.get("by_email")}
+
+
+def told_all(conn: Connection, ws: str, task: dict, role: str, view: View) -> dict:
+    """A review task with ``told`` for each of its changes."""
+    p = task["payload"]
+    if task["kind"] != KIND or "steps" not in p:
+        return task
+    seen = {"seen": mark(task)} if role == "owner" else {}  # nobody else approves, and it is worked out from what they are not told
+    new = unfamiliar(conn, ws, task) if view else ()
+    return {**task, "payload": {**p, "steps": [told(s, role, view, new) for s in p["steps"]]}, **seen}
+
+
+def mark(task: Any) -> str:
+    """What stands for the changes of a task as they are now. A draft can be taken back, changed and sent again under
+    the same id, so an owner who approves says which of them they looked at."""
+    return hashlib.sha256(json.dumps(steps(task), sort_keys=True, default=str).encode()).hexdigest()
+
+
+_FOR_OWNERS = {"save_action", "retire_action", "save_automation", "switch_automation", "delete_automation"}
 
 
 class StepError(ActionError):
@@ -481,25 +579,86 @@ class StepError(ActionError):
 _HELD = {"save_type", "delete_type", "save_property", "delete_property", "save_link", "delete_link"}
 
 
-def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None) -> list[dict]:
-    """Every change of the task in its order, as the person who asked may make it. Returns what each one did."""
-    user, role = asker(conn, ws, task)
+def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None, reader: str = "owner", view: View | None = None,
+             around: Callable[[str], AbstractContextManager] = lambda op: nullcontext()) -> list[dict]:
+    """Every change of the task in its order, as the person who asked for it may make it. Returns what each one did.
+    ``reader`` is the role of who is told what went wrong, and ``view`` what they may see.
+    Each change is made inside ``around`` of what it does."""
+    known: dict[str, tuple[dict, str]] = {}
+    new = unfamiliar(conn, ws, task) if view else ()
     out = []
     for s in steps(task):
+        p = s if "by" in s else task["payload"]  # several people can work in one draft
         op, at, body = s["op"], s["at"], OPS[s["op"]].body.model_validate(s["body"])
         try:
+            if p["by"] not in known:
+                known[p["by"]] = asker(conn, ws, p)
+            user, role = known[p["by"]]
             if op in _HELD:  # first, so that nobody changes it between this look and the end
                 MD.hold(conn, ws, at)
             if jsonable(OPS[op].now(conn, ws, at, body)) != s["was"]:
                 raise ActionError("This definition has changed since. Reject this and ask for the change again" if s is task["payload"]
                                   else "this definition has changed since", 409)
-            with T.ids_from(s["id"]) if "id" in s else nullcontext():
+            with T.ids_from(s["id"]) if "id" in s else nullcontext(), around(op):
                 out.append(_make(conn, ws, op, at, body, _by(conn, ws, user, role), approver))
         except (ActionError, RenameError, LookupError) as exc:
             if "id" in s:
-                raise StepError(f"{s['title']}: {exc}", s["id"]) from exc
+                seen = told(s, reader, view, new)
+                raise StepError(f"{s['title']}: {exc}" if seen is s else f"{seen['title']} can no longer be made", s["id"]) from exc
             raise
     return out
+
+
+def _unsaid(task: Any, role: str) -> set[str]:
+    """What the actions and automatic requests of a draft are called, for a reader who only learns that there are some."""
+    return set() if role == "owner" else {str(n) for s in steps(task) if s["op"] in _FOR_OWNERS for n in (s["body"].get("name"), s["body"].get("title"), s["at"]) if n}
+
+
+def make_for(conn: Connection, ws: str, task: Any, role: str, view: View) -> None:
+    """The same for somebody who looks around in the draft. They do not see what an owner prepares of actions and automatic
+    requests, just as ``told`` keeps it from them: those stay as they are now, with the properties and the history that they would add."""
+    private = [] if role == "owner" else [s for s in steps(task) if s["op"] in _FOR_OWNERS]
+    if not private:
+        make_all(conn, ws, task, reader=role, view=view)
+        return
+    start = conn.execute(sa.select(sa.func.max(T.ontology_changes.c.version)).where(T.ontology_changes.c.workspace_id == ws)).scalar() or 0
+    kept = [(t, {r["id"]: dict(r) for r in conn.execute(sa.select(t).where(t.c.workspace_id == ws)).mappings()})
+            for t in (T.action_types, T.automations)]
+    types, history, added = T.object_types.c, T.ontology_changes.c, set()
+
+    def names() -> set[tuple[str, str]]:
+        return {(tid, p["name"]) for tid, props in conn.execute(sa.select(types.id, types.properties).where(types.workspace_id == ws)) for p in props}
+
+    @contextmanager
+    def around(op: str) -> Iterator[None]:
+        if op not in _FOR_OWNERS:
+            yield
+            return
+        last, before = conn.execute(sa.select(sa.func.max(history.version)).where(history.workspace_id == ws)).scalar() or 0, names()
+        yield
+        added.update(names() - before)
+        conn.execute(T.ontology_changes.delete().where(history.workspace_id == ws, history.version > last))
+    make_all(conn, ws, task, reader=role, view=view, around=around)
+    for t, rows in kept:
+        there = {r["id"]: dict(r) for r in conn.execute(sa.select(t).where(t.c.workspace_id == ws)).mappings()}
+        if new := there.keys() - rows.keys():
+            conn.execute(t.delete().where(t.c.id.in_(new)))
+        for i, row in rows.items():
+            if i not in there:
+                conn.execute(t.insert().values(**row))
+            elif there[i] != row:
+                conn.execute(t.update().where(t.c.id == i).values(**row))
+    for h in conn.execute(sa.select(history.id, history.change).where(history.workspace_id == ws, history.version > start)).all():
+        if (also := (h.change or {}).get("updated")) and (gone := _unsaid(task, role) & {*also}):
+            conn.execute(T.ontology_changes.update().where(history.id == h.id).values(change={**h.change, "updated": [x for x in also if x not in gone]}))
+    # a property that a change they are told of names too stays, but not where it came from
+    others = set(re.findall(r"\w+", json.dumps([s["body"] for s in steps(task) if s["op"] not in _FOR_OWNERS])))
+    by = {f"action {s['body']['name']}" for s in private if s["op"] == "save_action"}
+    for tid, props in conn.execute(sa.select(types.id, types.properties).where(types.workspace_id == ws)).all():
+        rest = [{**p, "sources": [x for x in p.get("sources") or [] if x not in by]} if by & {*(p.get("sources") or [])} else p
+                for p in props if (tid, p["name"]) not in added or p["name"] in others]
+        if rest != props:
+            conn.execute(T.object_types.update().where(types.id == tid).values(properties=rest))
 
 
 def decide(conn: Connection, ws: str, task: Any, approve: bool, user: dict, role: str) -> dict:
@@ -519,7 +678,7 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         task = _row(conn, ws, T.review_tasks, rid)
         if task is None or task["kind"] != KIND:
             raise HTTPException(404, "Review task not found")
-        if task["status"] in T.UNSUBMITTED and task["payload"]["by"] != user["id"]:
+        if task["status"] in T.UNSUBMITTED and task["payload"]["by"] != user["id"] and not (task["status"] == "draft" and task["payload"].get("shared")):
             raise HTTPException(404, "Review task not found")
         if task["status"] not in ("open", "draft"):
             raise HTTPException(409, "This task is already resolved")
@@ -528,9 +687,10 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         def tried() -> dict:
             return {k: _examples(conn, ws, k[0], _formula_now(conn, ws, k[0], f), user, role) for k, f in formulas.items()}
         before, was = _values(conn, ws, user, role), tried()
-        around = Around(conn, ws, settings) if role == "owner" and not View.load(conn, ws, role, user["id"]) else None
+        view = View.load(conn, ws, role, user["id"])
+        around = Around(conn, ws, settings) if role == "owner" and not view else None
         try:
-            done = make_all(conn, ws, task)
+            done = make_all(conn, ws, task, reader=role, view=view)
         except (ActionError, RenameError, LookupError) as exc:
             return {"problem": str(exc), "measures": [], "examples": [], "notes": [], "questions": None}
         after = _values(conn, ws, user, role)
@@ -544,8 +704,8 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         for x, did in zip(steps(task), done, strict=True):
             if did.get("objects"):
                 notes.append(f"{did['objects']:,} {'object has' if did['objects'] == 1 else 'objects have'} this property.")
-            if did.get("updated"):
-                notes.append(f"Also updated: {', '.join(did['updated'])}.")
+            if also := [n for n in did.get("updated") or [] if n not in _unsaid(task, role)]:
+                notes.append(f"Also updated: {', '.join(also)}.")
             if x["op"] == "limit_link" and (n := link_limits.summary(conn, ws).get(x["at"], {}).get("over_limit")):
                 notes.append(f"{n:,} {'record already has' if n == 1 else 'records already have'} more links than that.")
     return jsonable({"problem": None, "measures": measures, "examples": examples, "notes": notes, "questions": questions})
@@ -624,6 +784,32 @@ def _action_part(k: str, v: Any, names: dict[str, str]) -> str:
     return _say(v, names)
 
 
+def _function_words(op: str, body: Any, was: dict | None) -> tuple[str, list[list[str]]]:
+    """The lines of code that go and those that come, so that an owner reads what differs and not two whole texts."""
+    if op == "delete_function":
+        return f"Delete function {body.name}", [["Code", (was or {}).get("code", ""), ""]]
+    old, new = (was or {}).get("code", "").strip().splitlines(), body.code.strip().splitlines()
+    diff = [x for x in difflib.ndiff(old, new) if x[0] in "+-"]
+    rows = [["Code", "\n".join(x[2:] for x in diff if x[0] == "-"), "\n".join(x[2:] for x in diff if x[0] == "+")]] if diff else []
+    before, then = (len((was or {}).get("examples", [])), len(body.examples))
+    if (was or {}).get("examples", []) != [e.model_dump(mode="json") for e in body.examples]:
+        rows.append(["Examples", str(before or ""), f"{then}, with other details" if before == then else str(then or "")])
+    return f"{'Change' if was else 'Add'} function {body.name}", rows
+
+
+def _automation_words(conn: Connection, ws: str, op: str, body: Any, was: dict | None) -> tuple[str, list[list[str]]]:
+    if op != "save_automation":
+        w = was or {}
+        called = f"{w.get('rule') or 'Deleted rule'}: {w.get('action') or 'deleted action'}"
+        verb = "Delete" if op == "delete_automation" else "Resume" if body.active else "Pause"
+        return f"{verb} automatic request {called}", [["Runs", _say(w.get("active"), {}), "" if op == "delete_automation" else _say(body.active, {})]]
+    m, a = T.measures.c, T.action_types.c
+    rule = conn.execute(sa.select(m.title).where(m.workspace_id == ws, m.name == body.rule)).scalar() or body.rule
+    action = conn.execute(sa.select(a.title).where(a.workspace_id == ws, a.name == body.action, a.status == "active")).scalar() or body.action
+    return f"Add automatic request {rule}: {action}", [
+        ["When this matches", "", rule], ["Ask for", "", action], *([["Inputs", "", _say(body.parameters, {})]] if body.parameters else [])]
+
+
 _PART = {"for_limited": "For people who see only some records", "object_type_id": "Works on", "edits": "What it does", "parameters": "Inputs", "lookups": "Looks up",
          "notify": "Tells", "required_role": "Who may run it", "requires_approval": "Needs approval"}
 
@@ -649,6 +835,10 @@ def _words(conn: Connection, ws: str, op: str, at: str, body: Any, was: dict | N
     names |= {r.id: r.name for r in conn.execute(sa.select(T.saved_queries.c.id, T.saved_queries.c.name).where(T.saved_queries.c.workspace_id == ws))}
     of = f" of {names[at]}" if at in types and op not in ("update_type", "delete_type") else ""
     what = OPS[op].what.format(kind=getattr(body, "kind", None) or (was or {}).get("kind", "metric"))
+    if what == "function":
+        return _function_words(op, body, was)
+    if what == "automatic request":
+        return _automation_words(conn, ws, op, body, was)
     if what in ("dashboard", "action"):
         new = {} if op in ("delete_dashboard", "retire_action") else {"name": body.name, **body.stored()} if what == "dashboard" else stored_action(body)
         verb = "Add" if was is None else "Retire" if op == "retire_action" else "Change" if new else "Delete"

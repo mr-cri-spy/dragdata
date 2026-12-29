@@ -6,6 +6,8 @@ queue. For example, when an invoice becomes overdue, ask to chase it by phone.
 
 Owners set these up on the Metrics and rules page. The form shows how many objects match today before
 anything is turned on.
+In a [draft](DATAGRAM_DRAFTS.md) one can be prepared together with its rule and its action. It asks for nothing until the
+draft is made.
 
 ## What it will and will not do
 

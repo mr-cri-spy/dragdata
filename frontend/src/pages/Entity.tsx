@@ -83,7 +83,7 @@ function OneRecord({ ws, oid }: { ws: string; oid: string }) {
   const [action, setAction] = useState<ActionType | null>(null);
   const [choosing, setChoosing] = useState(false);
   const actionTypes = useApi<{ role: string; items: ActionType[] }>(limited || draftOf(ws) ? null : `/workspaces/${ws}/action-types`, [ws]);
-  const written = useApi<{ items: CodeFunction[] }>(limited ? null : `/workspaces/${ws}/functions`, [ws]);
+  const written = useApi<{ items: CodeFunction[] }>(limited || draftOf(ws) ? null : `/workspaces/${ws}/functions`, [ws]);
   const [asking, setAsking] = useState<string | null>(null);
   const [more, setMore] = useState(false);
   const [linking, setLinking] = useState(false);

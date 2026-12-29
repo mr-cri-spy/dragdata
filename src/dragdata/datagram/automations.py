@@ -11,8 +11,10 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timedelta
+from typing import Any
 
 import sqlalchemy as sa
+from pydantic import BaseModel, Field
 from sqlalchemy.engine import Connection, Engine
 
 from . import actions as AX
@@ -32,7 +34,22 @@ LEASE = timedelta(minutes=10)  # renewed at each request; after a crash another 
 MAX_WAITING = 50  # per automation, so a wide rule cannot bury the review queue
 MAX_PER_WORKSPACE = 50
 A, H = T.automations, T.automation_matches
+GONE = "Automatic request not found"
 UNSEEN = "It uses a property that viewers cannot see. Automatic requests see only what a viewer sees"
+
+
+class AutomationBody(BaseModel):
+    rule: str = Field(max_length=60)
+    action: str = Field(max_length=60)
+    parameters: dict[str, Any] = Field(default_factory=dict, max_length=20)
+
+
+class ActiveBody(BaseModel):
+    active: bool
+
+    @property
+    def kind(self) -> str:
+        return "resumed" if self.active else "paused"
 
 
 def _parts(ids: list[str]) -> list[list[str]]:
@@ -143,6 +160,24 @@ def create(conn: Connection, ws: str, rule: str, action: str, parameters: dict, 
     conn.execute(A.insert().values(id=new, workspace_id=ws, measure_id=mid, action_type_id=aid, parameters=jsonable(clean),
                                    active=True, next_check_at=T.now(), created_by=user["id"], created_at=T.now()))
     return new
+
+
+def now(conn: Connection, ws: str, aid: str) -> dict | None:
+    """How one is at the moment, in words and without what its last check found."""
+    return next(({k: a[k] for k in ("rule", "action", "parameters", "active")} for a in overview(conn, ws) if a["id"] == aid), None)
+
+
+def switch(conn: Connection, ws: str, aid: str, active: bool) -> None:
+    if not conn.execute(A.update().where(A.c.workspace_id == ws, A.c.id == aid).values(active=active, next_check_at=T.now())).rowcount:
+        raise AX.ActionError(GONE, 404)
+
+
+def delete(conn: Connection, ws: str, aid: str) -> None:
+    """Stops new requests. Those already waiting stay in the review queue."""
+    if now(conn, ws, aid) is None:
+        raise AX.ActionError(GONE, 404)
+    conn.execute(H.delete().where(H.c.automation_id == aid))
+    conn.execute(A.delete().where(A.c.id == aid))
 
 
 def wake(conn: Connection, ws: str, automation_id: str | None = None) -> int:
