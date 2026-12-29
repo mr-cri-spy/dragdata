@@ -1,0 +1,390 @@
+/**
+ * A library for one DataGram workspace, with an object for each of its types. DataGram wrote it: do not edit it, but load
+ * it again when the types change. It needs nothing but `fetch`, so Node 18 or later is enough.
+ *
+ *     import { DataGram } from "./datagram_client";
+ *
+ *     const dg = new DataGram({ token: process.env.DATAGRAM_TOKEN! });
+ *
+ * Use it on a server. Whoever has the token can read the workspace, so it must never reach a browser, and DataGram refuses
+ * requests from other web pages.
+ *
+ * Amounts are texts, such as "81066.00", because a JavaScript number cannot hold every one of them exactly. Days are texts
+ * such as "2026-12-29".
+ */
+
+/** What DataGram refused, and why. `status` is the HTTP status, or 0 if there was no answer. */
+export class DataGramError extends Error {
+  readonly status: number;
+  constructor(message: string, status = 0) {
+    super(message);
+    this.name = "DataGramError";
+    this.status = status;
+  }
+}
+
+/** A day counted from today, in a condition: `days(-30)` is thirty days ago. */
+export interface Days { readonly fromToday: number }
+export const days = (fromToday: number): Days => ({ fromToday });
+
+export type Condition = { readonly [part: string]: unknown };
+type Kind = string;
+
+/** What every record has. A property is null where the record has no value, or one that is not what its type says, such as
+ * "to follow" for an amount: those are in `$unreadable`, as they were written. */
+export interface Row {
+  readonly $id: string;
+  readonly $title: string;
+  readonly $type: string;
+  readonly $typeId: string;
+  readonly $unreadable: { readonly [property: string]: string };
+}
+
+/** A record of a type, whichever of its properties were read. */
+export type Ref<T extends Row> = Pick<T, keyof Row>;
+
+abstract class Asked<V> {
+  protected abstract about(): Condition;
+
+  /** Any comparison that DataGram knows, such as `near` for a place. */
+  cond(op: string, value?: unknown): Condition {
+    if (isDays(value)) return { ...this.about(), op, days_from_today: value.fromToday };
+    return op === "is_set" || op === "is_empty" ? { ...this.about(), op } : { ...this.about(), op, value };
+  }
+  eq(value: V | Days): Condition { return this.cond("eq", value); }
+  ne(value: V | Days): Condition { return this.cond("ne", value); }
+  gt(value: V | Days): Condition { return this.cond("gt", value); }
+  gte(value: V | Days): Condition { return this.cond("gte", value); }
+  lt(value: V | Days): Condition { return this.cond("lt", value); }
+  lte(value: V | Days): Condition { return this.cond("lte", value); }
+  oneOf(...values: V[]): Condition { return this.cond("in", values); }
+  noneOf(...values: V[]): Condition { return this.cond("not_in", values); }
+}
+
+/** A property of a type, for conditions, sorting and sums. */
+export class Prop<V> extends Asked<V> {
+  readonly property: string;
+  readonly kind: Kind;
+  constructor(property: string, kind: Kind) { super(); this.property = property; this.kind = kind; }
+  protected about(): Condition { return { property: this.property }; }
+  isSet(): Condition { return this.cond("is_set"); }
+  isEmpty(): Condition { return this.cond("is_empty"); }
+  like(shape: string): Condition { return this.cond("like", shape); }
+}
+
+/** How many records of one link a record has. */
+export class Count extends Asked<number> {
+  private readonly linkId: string;
+  constructor(linkId: string) { super(); this.linkId = linkId; }
+  protected about(): Condition { return { link_type_id: this.linkId }; }
+}
+
+/** A link of a type, which leads to records of another one. */
+export class Link<T extends Row> {
+  readonly linkId: string;
+  readonly typeId: string;
+  readonly back: boolean;
+  declare readonly _row?: T;
+  constructor(linkId: string, typeId: string, back = false) { this.linkId = linkId; this.typeId = typeId; this.back = back; }
+  /** How many there are, in a condition. Not for a link with details. */
+  count(): Count { return new Count(this.linkId); }
+}
+
+type Props = { readonly [name: string]: Prop<any> };
+
+/** What the library knows of a type. */
+export interface ObjectType<T extends Row> {
+  readonly typeId: string;
+  readonly typeName: string;
+  readonly key: string | null;
+  readonly props: Props;
+  readonly links: { readonly [name: string]: Link<any> };
+  readonly _row?: T;
+}
+const define = <T extends Row>() => <D extends ObjectType<T>>(d: D): D & { readonly _row?: T } => d;
+
+export interface Page<T> { readonly records: T[]; readonly next: string | null }
+
+/** One group of a sum. `name` is null for the records without a value to split by. */
+export interface Group<V> { readonly name: string | null; readonly value: V | null; readonly records: number }
+
+/** The groups that DataGram shows, 50 at most, and how many more there are. */
+export interface Groups<V> { readonly groups: Group<V>[]; readonly hidden: number; readonly warning: string | null }
+
+/** The value of a metric now. `leftOut` says how many records it could not use, and why. */
+export interface Metric {
+  readonly value: string | null;
+  readonly records: number;
+  readonly leftOut: { readonly [why: string]: number };
+  readonly warning: string | null;
+  readonly groups: Groups<string>;
+}
+
+/** An action that was asked for. A person decides, so it is `waiting` at first. `possible` is the answer to a check. */
+export interface Run { readonly id: string | null; readonly action: string; readonly status: string; readonly objectId: string | null }
+
+/** `why` is read by the person who decides. The same `key` never asks twice. With `checkOnly` nothing is kept. */
+export interface Ask { readonly why: string; readonly key?: string; readonly checkOnly?: boolean }
+
+export type Every = "hour" | "day" | "week" | "month" | "quarter" | "year";
+export interface Split { readonly every?: Every; readonly yearStarts?: number; readonly bands?: number[]; readonly width?: number }
+
+interface Step { object_type_id: string; link?: string; back?: true; conditions?: Condition[]; details?: Condition[] }
+interface Way {
+  readonly steps: Step[];
+  readonly ids?: string[] | undefined;
+  readonly names?: string[];
+  readonly sort?: { sort: string; descending: boolean };
+  readonly split?: { [part: string]: unknown };
+}
+
+/** Some records of a type. Nothing is read until they are looped over, counted or added up, and each call gives a new set,
+ * so one can be kept and narrowed down in several ways. */
+export class Records<T extends Row> implements AsyncIterable<T> {
+  private readonly client: Client;
+  private readonly type: ObjectType<any>;
+  private readonly way: Way;
+  constructor(client: Client, type: ObjectType<any>, way: Way) { this.client = client; this.type = type; this.way = way; }
+
+  private changed(more: Partial<Way>): Records<T> { return new Records(this.client, this.type, { ...this.way, ...more }); }
+  private query(more: object): object { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...more }; }
+
+  /** Those that meet every one of the conditions. */
+  where(...conditions: Condition[]): Records<T> {
+    const last = this.way.steps[this.way.steps.length - 1]!;
+    return this.changed({ steps: [...this.way.steps.slice(0, -1), { ...last, conditions: [...(last.conditions ?? []), ...conditions] }] });
+  }
+
+  /** What these are linked to, each record once. `details` are conditions on what is in between, for a link with details. */
+  to<S extends Row>(link: Link<S>, ...details: Condition[]): Records<S> {
+    const step: Step = { object_type_id: link.typeId, link: link.linkId, ...(link.back && { back: true as const }), ...(details.length > 0 && { details }) };
+    return new Records<S>(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids });
+  }
+
+  /** Read only these properties, which is quicker. */
+  select<K extends Exclude<keyof T, keyof Row> & string>(...names: K[]): Records<Pick<T, K | keyof Row>> {
+    return new Records<Pick<T, K | keyof Row>>(this.client, this.type, { ...this.way, names });
+  }
+
+  /** Records without a value come last. In a long list each page then takes as long as the whole. */
+  orderBy(prop: Prop<any>, descending = false): Records<T> { return this.changed({ sort: { sort: prop.property, descending } }); }
+
+  /** Up to `size` records, 1,000 at most, and what to give as `after` for the next ones. There are no more when `next` is
+   * null. A page can have fewer records than you asked for and still not be the last one. */
+  async page(size = 100, after: string | null = null): Promise<Page<T>> {
+    const all = Object.entries(this.type.props), names = this.way.names;
+    const props = names ? all.filter(([n]) => names.includes(n)) : all;
+    const got = await this.client.call("POST", "objects", this.query({
+      size, columns: props.map(([, p]) => p.property), ...(after !== null && { after }), ...this.way.sort,
+    })) as { objects: Found[]; next: string | null };
+    return { records: got.objects.map((o) => this.made(o, props)), next: got.next };
+  }
+
+  private made(o: Found, props: [string, Prop<any>][]): T {
+    const row: { [name: string]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {} };
+    for (const [name, p] of props) row[name] = checked(o.values[p.property] ?? null, p.kind);
+    return row as unknown as T;
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<T> {
+    let after: string | null = null;
+    do {
+      const got: Page<T> = await this.page(1000, after);
+      yield* got.records;
+      after = got.next;
+    } while (after !== null);
+  }
+
+  /** The first `n` of them. */
+  async take(n: number): Promise<T[]> {
+    const out: T[] = [];
+    let after: string | null = null;
+    while (out.length < n) {
+      const got: Page<T> = await this.page(Math.min(1000, n - out.length), after);
+      out.push(...got.records);
+      after = got.next;
+      if (after === null) break;
+    }
+    return out;
+  }
+
+  async first(): Promise<T | null> { return (await this.take(1))[0] ?? null; }
+
+  /** The one with this key, such as an invoice number. */
+  async get(key: string | number): Promise<T | null> {
+    if (this.type.key === null) throw new DataGramError(`${this.type.typeName} has no key that this token can see`);
+    return this.where({ property: this.type.key, op: "eq", value: key }).first();
+  }
+
+  private async sums(aggregate: string, prop?: Prop<any>, more: object = {}): Promise<Summed> {
+    return await this.client.call("POST", "aggregate", this.query({ aggregate, ...(prop && { property: prop.property }), ...this.way.split, ...more })) as Summed;
+  }
+
+  private async one(aggregate: string, prop?: Prop<any>, more: object = {}): Promise<unknown> {
+    if (this.way.split) throw new DataGramError("These are split into groups. Use groups()");
+    const got = await this.sums(aggregate, prop, more);
+    if (got.warning) throw new DataGramError(`${got.warning}. Narrow the records down, or split them`);
+    return got.value;
+  }
+
+  async count(): Promise<number> { return Number(await this.one("count")); }
+  /** The total, or null if no record has a value. Amounts in more than one currency are refused. */
+  async sum(prop: Prop<any>): Promise<string | null> { return text(await this.one("sum", prop)); }
+  async avg(prop: Prop<any>): Promise<string | null> { return text(await this.one("avg", prop)); }
+  async min<V>(prop: Prop<V>): Promise<V | null> { return result(await this.one("min", prop), prop.kind) as V | null; }
+  async max<V>(prop: Prop<V>): Promise<V | null> { return result(await this.one("max", prop), prop.kind) as V | null; }
+  /** The value that so many of a hundred are at or below. 50 is the median. */
+  async percentile(prop: Prop<any>, percentile = 50): Promise<string | null> { return text(await this.one("percentile", prop, { percentile })); }
+  /** How many different values there are. */
+  async different(prop: Prop<any>): Promise<number> { return Number(await this.one("count_distinct", prop)); }
+
+  /** Put them into groups: by a value, by dates (`{ every: "month" }`), by bands of a number or in steps of one width. */
+  split(prop: Prop<any>, how: Split = {}): Records<T> {
+    return this.changed({ split: {
+      group_by: prop.property, ...(how.every && { group_every: how.every }), ...(how.yearStarts && { year_starts: how.yearStarts }),
+      ...(how.bands && { group_bands: how.bands }), ...(how.width && { group_width: how.width }),
+    } });
+  }
+
+  /** The groups of `split`, each with its count or with what `prop` adds up to. */
+  async groups(aggregate: "count" | "sum" | "avg" | "min" | "max" | "count_distinct" = "count", prop?: Prop<any>): Promise<Groups<string>> {
+    if (!this.way.split) throw new DataGramError("Say first what to split by, with split()");
+    return grouped(await this.sums(aggregate, prop));
+  }
+}
+
+interface Found { id: string; type_id: string; title: string; values: { [property: string]: unknown }; unreadable?: { [property: string]: string } }
+interface Summed {
+  value: unknown;
+  objects_used: number;
+  left_out: { [why: string]: number };
+  warning: string | null;
+  groups?: { group: string | null; value: unknown; objects: number }[];
+  groups_hidden?: number;
+}
+
+/** The connection to one workspace. */
+export class Client {
+  private readonly types: ObjectType<any>[];
+  private readonly version: string;
+  private readonly base: string;
+  private readonly token: string;
+  private readonly timeout: number;
+
+  constructor(options: { token: string; url?: string; timeout?: number }, url: string, version: string, types: ObjectType<any>[]) {
+    this.types = types;
+    this.version = version;
+    const to = (options.url ?? url).replace(/\/+$/, "");
+    if (!options.token?.trim()) throw new DataGramError("Give a token of the workspace");
+    let at: URL;
+    try { at = new URL(to); } catch { throw new DataGramError("Give the address of DataGram as url"); }
+    if (at.protocol !== "https:" && !(at.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(at.hostname))) {
+      throw new DataGramError("The address of DataGram starts with https://, so that nobody on the way can read the token");
+    }
+    this.base = `${to}/api/dg/v1/`;
+    this.token = options.token.trim();
+    this.timeout = options.timeout ?? 60_000;
+  }
+
+  /** @internal */
+  type(typeId: string): ObjectType<any> {
+    const found = this.types.find((t) => t.typeId === typeId);
+    if (!found) throw new DataGramError(`${typeId} is not a type of this library`);
+    return found;
+  }
+
+  /** @internal */
+  async call(method: "GET" | "POST", path: string, body?: object): Promise<unknown> {
+    let answer: Response;
+    try {
+      answer = await fetch(this.base + path, {
+        method, redirect: "error", signal: AbortSignal.timeout(this.timeout), // a redirect would send the token to wherever it points
+        headers: { authorization: `Bearer ${this.token}`, accept: "application/json", "content-type": "application/json" },
+        ...(body && { body: JSON.stringify(body) }),
+      });
+    } catch (e) {
+      throw new DataGramError(`DataGram could not be reached: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const said: unknown = await answer.json().catch(() => null);
+    if (!answer.ok) throw new DataGramError(why(said) || `DataGram answered ${answer.status}`, answer.status);
+    return said;
+  }
+
+  /** The records of a type, or those among them with these DataGram ids. */
+  objects<T extends Row>(type: ObjectType<T>, ids?: string[]): Records<T> {
+    return new Records<T>(this, type, { steps: [{ object_type_id: type.typeId }], ids });
+  }
+
+  /** The records that a link leads to from one record. */
+  linked<S extends Row>(record: Row, link: Link<S>): Records<S> {
+    return new Records<any>(this, this.type(record.$typeId), { steps: [{ object_type_id: record.$typeId }], ids: [record.$id] }).to(link);
+  }
+
+  /** What became of an action that was asked for: waiting, applied, rejected, undone or withdrawn. */
+  async run(id: string): Promise<Run> { return ran(await this.call("GET", `runs/${encodeURIComponent(id)}`)); }
+
+  /** Whether the types changed since this library was written. */
+  async changed(): Promise<boolean> { return (await this.call("GET", "ontology") as { version: string }).version !== this.version; }
+
+  /** @internal */
+  async act(name: string, record: Row | null, given: object, ask: Ask): Promise<Run> {
+    return ran(await this.call("POST", `actions/${name}`, {
+      object_id: record?.$id ?? null, parameters: filled(given), why: ask.why, key: ask.key ?? null, check_only: ask.checkOnly ?? false,
+    }));
+  }
+
+  /** @internal */
+  async ask(name: string, given: object): Promise<unknown> {
+    return (await this.call("POST", `functions/${encodeURIComponent(name)}`, { inputs: filled(given) }) as { value: unknown }).value;
+  }
+
+  /** @internal */
+  async askRecords<T extends Row>(name: string, given: object, type: ObjectType<T>): Promise<T[]> {
+    const got = await this.call("POST", `functions/${encodeURIComponent(name)}`, { inputs: filled(given) }) as { records: { id: string }[] };
+    const ids = got.records.map((r) => r.id);
+    const found = new Map<string, T>();
+    if (ids.length > 0) for await (const r of this.objects(type, ids)) found.set(r.$id, r);
+    return ids.flatMap((i) => found.get(i) ?? []);
+  }
+
+  /** @internal */
+  async metric(name: string): Promise<Metric> {
+    const got = await this.call("GET", `metrics/${name}`) as Summed;
+    return { value: text(got.value), records: got.objects_used, leftOut: got.left_out, warning: got.warning, groups: grouped(got) };
+  }
+}
+
+function isDays(v: unknown): v is Days { return typeof v === "object" && v !== null && "fromToday" in v; }
+function text(v: unknown): string | null { return v === null || v === undefined ? null : String(v); }
+function result(v: unknown, kind: Kind): unknown { return v === null || v === undefined ? null : kind === "integer" ? checked(Number(v), kind) : String(v); }
+
+/** What a function gave. Its numbers are texts, like amounts. */
+function answered(v: unknown, kind: Kind): unknown {
+  if (v === null || v === undefined) return null;
+  return Array.isArray(v) ? v.map((x) => answered(x, kind.replace("list of ", ""))) : kind === "decimal" ? String(v) : v;
+}
+
+/** A whole number that JavaScript has already rounded is worse than none. */
+function checked(v: unknown, kind: Kind): unknown {
+  if (kind === "integer" && v !== null && !Number.isSafeInteger(v)) throw new DataGramError(`${String(v)} is too large for a JavaScript number`);
+  return v;
+}
+
+function grouped(got: Summed): Groups<string> {
+  return { groups: (got.groups ?? []).map((g) => ({ name: g.group, value: text(g.value), records: g.objects })), hidden: got.groups_hidden ?? 0, warning: got.warning };
+}
+
+function filled(given: object): object {
+  const one = (v: unknown): unknown => Array.isArray(v) ? v.map(one) : typeof v === "object" && v !== null && "$id" in v ? v.$id : v;
+  return Object.fromEntries(Object.entries(given).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => [k, one(v)]));
+}
+
+function ran(said: unknown): Run {
+  const r = said as { id: string | null; action: string; status: string; object_id: string | null };
+  return { id: r.id, action: r.action, status: r.status, objectId: r.object_id };
+}
+
+function why(said: unknown): string {
+  const detail = (said as { detail?: unknown } | null)?.detail;
+  return Array.isArray(detail) ? detail.map((d: { loc?: unknown[]; msg?: string }) => `${(d.loc ?? []).slice(1).join(".")}: ${d.msg ?? ""}`).join("; ") : typeof detail === "string" ? detail : "";
+}

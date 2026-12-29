@@ -134,11 +134,23 @@ def _over(conn: Connection, ws: str, s: Step, before: str, found: set[str], view
             {"name": way.name, "type": about.name, "properties": [{"name": p["name"], "type": p.get("type")} for p in _seen(about, view, rows)]})
 
 
-def _walk(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, also: list[str] | None = None
+def onward(conn: Connection, ws: str, s: Step, before: str, about: I.Target, found: set[str], view: View, rows: Rows) -> tuple[set[str], dict | None]:
+    """Where the link of a step leads from ``found``, objects of the type ``before``. With what is in between, for a link with details."""
+    if about.is_interface:
+        raise ActionError(f"{about.name} is an interface. Choose one object type to follow its links")
+    if (s.link or "").startswith("dl_"):
+        return _over(conn, ws, s, before, found, view, rows)
+    end = next((e for e in L.ends(G._type_map(conn, ws), G._link_type_map(conn, ws).values(), before) if e.link_type_id == s.link and e.type_id == about.id), None)
+    if end is None:
+        raise ActionError(f"There is no such link to {about.name}")
+    return M.Of._before(conn, ws, end.link_type_id, "target" if end.own == "source" else "source", found, None), None
+
+
+def _walk(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, also: list[str] | None = None, start: set[str] | None = None
           ) -> tuple[I.Target, list[tuple[Any, dict]], Counter, list[dict]]:
-    """The objects of the last step with their values, those left out, and how many each step found."""
-    types, links = G._type_map(conn, ws), list(G._link_type_map(conn, ws).values())
-    given: _Given | None = None
+    """The objects of the last step with their values, those left out, and how many each step found. ``start`` is the only
+    objects that the first step may find."""
+    given: _Given | None = None if start is None else _Given(start)
     found: list[tuple[Any, dict]] = []
     trail: list[dict] = []
     for i, s in enumerate(steps):
@@ -146,15 +158,9 @@ def _walk(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, 
         if about.is_interface and len(steps) > 1:
             raise ActionError(f"{about.name} is an interface. Choose one object type to follow its links")
         over = None
-        if s.link and s.link.startswith("dl_"):
-            ids, over = _over(conn, ws, s, steps[i - 1].object_type_id, {o.id for o, _ in found}, view, rows)
+        if s.link:
+            ids, over = onward(conn, ws, s, steps[i - 1].object_type_id, about, {o.id for o, _ in found}, view, rows)
             given = _Given(ids)
-        elif s.link:
-            before = steps[i - 1].object_type_id
-            end = next((e for e in L.ends(types, links, before) if e.link_type_id == s.link and e.type_id == about.id), None)
-            if end is None:
-                raise ActionError(f"There is no such link to {about.name}")
-            given = _Given(M.Of._before(conn, ws, s.link, "target" if end.own == "source" else "source", {o.id for o, _ in found}, None))
         last = i == len(steps) - 1
         left_out: Counter = Counter()
         want = [p for p in also or [] if p in _known(about)] if last else []

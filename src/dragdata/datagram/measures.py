@@ -351,7 +351,7 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     degree = past[0].degree(end_of(today)) if past else {
         (lt, way): Counter({oid: n for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
             T.links.c.workspace_id == ws, T.links.c.link_type_id == lt, T.links.c.status == "active",
-            *([end == only] if only else [])).group_by(end))})
+            *([end == only] if only else [end.in_(among)] if among is not None and len(among) <= 500 else [])).group_by(end))})
         for lt in link_types(t, d) for way, end in (("out", T.links.c.source_id), ("in", T.links.c.target_id))}
     if past and any(c.by_list() for c in d.conditions):
         raise ActionError(f"Nothing is known before today: {ONLY_TODAY}", 404)
@@ -382,6 +382,17 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
         if all(compare(_left(c, props, degree, o, t), c.op, v) for c, v in tests) and all(
                 lists.meets(props.get(p), asked) for p, asked in of_parts.items()):
             yield o, props
+
+
+def after(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, last: str, size: int) -> list[str]:
+    """The next ids after ``last`` that may meet the conditions, so that a long list can be read in parts and each part is quick.
+    An object that is only referred to has no properties and is not among them."""
+    o, today = T.objects.c, T.now().date()
+    worth = narrow.where(conn, t.maps, [(c.property, c.op, c.value if c.days_from_today is None else (today + timedelta(days=c.days_from_today)).isoformat())
+                                        for c in d.conditions if c.property and not c.part], t.calculated.ready if t.calculated else ())
+    return [*conn.execute(sa.select(o.id).where(
+        o.workspace_id == ws, o.object_type_id.in_(t.type_ids), o.status == "active", o.is_stub.is_(False), o.id > last,
+        *([worth] if worth is not None else [])).order_by(o.id).limit(size)).scalars()]
 
 
 def _holds(op: str, right: Any, left: Any) -> bool:

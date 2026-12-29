@@ -1,0 +1,282 @@
+"""Libraries for developers: one file in Python or TypeScript with a class for each type of a workspace, made from
+``programs.describe``.
+
+The file is a fixed part, ``client_base.py`` or ``client_base.ts``, and after it what this module writes. Names and
+descriptions come from uploaded files and from people, so they are never written as code: a name is made of letters,
+digits and underscores, and everything else is a quoted text or a comment on one line without signs that nobody can see.
+"""
+from __future__ import annotations
+
+import ast
+import builtins
+import json
+import keyword
+import re
+import unicodedata
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Literal
+
+from . import areas, attached, lists, places
+
+Language = Literal["python", "typescript"]
+Style = Literal["snake", "camel", "pascal"]
+FILES: dict[str, str] = {"python": "datagram_client.py", "typescript": "datagram_client.ts"}
+BASE = {"python": "client_base.py", "typescript": "client_base.ts"}
+LOOSE = {places.KIND, areas.KIND, attached.KIND}  # given as DataGram keeps them
+RECORD = " record"
+_KIND = {"number": "decimal", "yes or no": "boolean"}  # as a function says it
+_PYTHON = {"integer": "int", "decimal": "_Decimal", "number": "_Decimal", "currency": "_Decimal", "date": "_date", "datetime": "_datetime", "boolean": "bool"}
+_TYPESCRIPT = {"integer": "number", "boolean": "boolean"}
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_JS_WORDS = set(
+    "break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return "
+    "super switch this throw true try typeof var void while with yield let static implements interface package private protected public await async of any unknown "
+    "never string number boolean bigint symbol object undefined arguments eval constructor prototype".split())
+_JS_THERE = set(  # what the fixed part uses from outside itself
+    "Object Array Promise Symbol Error Map Set String Number Boolean URL Response JSON Math Date Function RegExp AbortSignal AsyncIterable AsyncIterator "
+    "Pick Exclude Partial Record Omit Actions Functions Metrics DataGram".split())
+
+
+# --------------------------------------------------------------------------- names
+def _words(name: str) -> list[str]:
+    kept = "".join(c if ("a" + c).isidentifier() and c != "_" else " " for c in unicodedata.normalize("NFKC", name))
+    return _CAMEL.sub(" ", kept).split()
+
+
+class Names:
+    """Names that are free in one place of the file. The same names in the same order give the same result."""
+
+    def __init__(self, kept: Iterable[str]):
+        self.kept, self.given = frozenset(kept), set[str]()
+
+    def new(self, name: str, style: Style) -> str:
+        first = _styled(_words(name), style)
+        while first in self.kept:  # it means something else there
+            first += "_"
+        out = next(c for c in (first, *(f"{first}_{n}" for n in range(2, 10_000))) if c not in self.given and c not in self.kept)
+        self.given.add(out)
+        return out
+
+
+def _styled(words: list[str], style: Style) -> str:
+    if not words:
+        words = ["unnamed"]
+    if style == "snake":
+        out = "_".join(words).lower()
+    else:
+        out = "".join(w[:1].upper() + w[1:] for w in words)
+        if style == "camel":
+            out = words[0].lower() + out[len(words[0]):]
+    return unicodedata.normalize("NFKC", out if out.isidentifier() else f"n{out}" if style != "pascal" else f"N{out}")
+
+
+def _line(*said: str) -> str:
+    """A description as one line, without what could end a comment or hide something in it."""
+    words = " ".join(" ".join("".join(c if c.isprintable() else " " for c in s).split()) for s in said if s)
+    return words.replace("*/", "* /")[:600]
+
+
+def _q(v: str) -> str:
+    """A text as both languages read it, with every sign outside ASCII written out."""
+    return json.dumps(v)
+
+
+# --------------------------------------------------------------------------- what the file is made of
+def write(language: Language, what: dict, url: str) -> str:
+    base = Path(__file__).with_name(BASE[language]).read_text(encoding="utf-8")
+    return base + "\n\n" + "\n".join((_python if language == "python" else _typescript)(base, what, url)) + "\n"
+
+
+def _python_type(kind: str) -> str:
+    if one := lists.element(kind):
+        return "list[dict[str, _Any]]" if lists.fields(kind) else f"list[{_python_type(one)}]"
+    return "_Any" if kind in LOOSE else _PYTHON.get(kind, "str")
+
+
+def _typescript_type(kind: str) -> str:
+    if one := lists.element(kind):
+        return "{ readonly [field: string]: unknown }[]" if lists.fields(kind) else f"{_typescript_type(one)}[]"
+    return "unknown" if kind in LOOSE else _TYPESCRIPT.get(kind, "string")
+
+
+def _record_kind(kind: str, by_name: dict[str, str]) -> str | None:
+    """The class of the records that a function takes or gives, or None if it is about values."""
+    one = lists.element(kind) or kind
+    return by_name.get(one.removesuffix(RECORD).casefold()) if one.endswith(RECORD) else None
+
+
+def _usable(what: dict, by_name: dict[str, str]) -> list[dict]:
+    """The functions whose records are all of a type that is in the library."""
+    return [f for f in what["functions"] if all(
+        not (lists.element(k) or k).endswith(RECORD) or _record_kind(k, by_name) for k in (f["gives"], *(i["kind"] for i in f["inputs"])))]
+
+
+def _python(base: str, what: dict, url: str) -> list[str]:
+    tree = ast.parse(base)
+    there = {n.name for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))} | {
+        a.asname or a.name.split(".")[0] for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | {
+        t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    words = {*keyword.kwlist, *keyword.softkwlist}
+    classes = Names({*words, *there, *dir(builtins), "DataGram", "Actions", "Functions", "Metrics"})
+    named = {t["id"]: classes.new(t["name"], "pascal") for t in what["types"]}
+    by_name = {t["name"].casefold(): named[t["id"]] for t in what["types"]}
+    # A name inside a class hides the same one outside it from what follows, so what is used there has one that nothing else gets.
+    inside = {*words, *named.values(), "property", "str", "int", "float", "bool", "list", "dict", "self"}
+    out = ["# --------------------------------------------------------------------------- this workspace",
+           "_Any = Any", "_Decimal = Decimal", "_date = date", "_datetime = datetime", ""]
+    for t in what["types"]:
+        cls, names = named[t["id"]], Names({*inside, "props", "links", "linked", "object_id", "object_title", "object_unreadable"})
+        props = [(names.new(p["name"], "snake"), p) for p in t["properties"]]
+        ends = _links(t, named, Names(inside), "snake")
+        out += ["", f"class _{cls}Props:", *([f"    {n} = Prop[{_python_type(p['type'])}]({_q(p['name'])}, {_q(p['type'])})" for n, p in props] or ["    pass"]), "",
+                "", f"class _{cls}Links:", *([f"    {n}: Link[{named[x['type_id']]}] = Link({_q(x['id'])}, {_q(x['type_id'])}{', True' if x['back'] else ''})" for n, x in ends] or ["    pass"]), "",
+                "", f"class {cls}(Record):", f"    {_q(_line(t['name'] + '.', t['description']))}", f"    _type_id = {_q(t['id'])}", f"    _key = {_q(t['key']) if t['key'] else None}",
+                "    _kinds = {" + ", ".join(f"{_q(p['name'])}: {_q(p['type'])}" for _, p in props) + "}", f"    props = _{cls}Props", f"    links = _{cls}Links"]
+        for n, p in props:
+            out += ["", "    @property", f"    def {n}(self) -> {_python_type(p['type'])} | None:", *([f"        {_q(d)}"] if (d := _line(p["description"])) else []),
+                    f"        out: {_python_type(p['type'])} | None = self._read({_q(p['name'])})", "        return out"]
+        out.append("")
+    groups = []
+    for title, items, about in (("Actions", what["actions"], "What can be asked for. A person approves it before anything changes."),
+                                ("Functions", _usable(what, by_name), "The functions in code of this workspace."), ("Metrics", what["metrics"], "The saved metrics, with their value now.")):
+        names = Names(inside)
+        groups += ["", f"class {title}:", f"    {_q(about)}", "", "    def __init__(self, client: Client):", "        self._client = client"]
+        for x in items:
+            made = {"Actions": _python_action, "Functions": _python_function, "Metrics": _python_metric}[title]
+            groups += ["", *made(names.new(x["name"], "snake"), x, named, by_name)]
+        groups.append("")
+    return [*out, *groups, "", "class DataGram(Client):", f"    {_q('The connection to this workspace.')}",
+            "    _types = {" + ", ".join(f"{_q(i)}: {c}" for i, c in named.items()) + "}", f"    _version = {_q(what['version'])}", f"    _url = {_q(url)}", "",
+            "    def __init__(self, token: str | None = None, url: str | None = None, timeout: float = 60):", "        super().__init__(token, url, timeout)",
+            "        self.actions, self.functions, self.metrics = Actions(self), Functions(self), Metrics(self)"]
+
+
+def _links(t: dict, named: dict[str, str], names: Names, style: Style) -> list[tuple[str, dict]]:
+    """Each link by its name. Where one name leads to two types, the type is part of both, so that a new link never takes over
+    the name of another one."""
+    def of(x: dict) -> str:
+        return _styled(_words(x["name"]), style)
+    all_ = [of(x) for x in t["links"]]
+    return [(names.new(f"{x['name']} {named[x['type_id']]}{' back' if x['back'] else ''}" if all_.count(of(x)) > 1 else x["name"], style), x) for x in t["links"]]
+
+
+def _python_action(name: str, a: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+    names = Names({*keyword.kwlist, *named.values(), "self", "record", "why", "key", "check_only", "str", "int", "float", "bool", "list"})
+    given = [(names.new(p["name"], "snake"), p) for p in a["parameters"] if p["type"] != "file"]
+    one = [(names.new("type of record", "snake"), a["one_of"])] if a["one_of"] else []
+
+    def kind(p: dict) -> str:
+        k = {"number": "_Decimal | int | float", "boolean": "bool", "date": "_date"}.get(p["type"], "str")
+        if p["type"] == "choice":
+            k = f"Literal[{', '.join(_q(c) for c in p['choices'])}]"
+        elif p["type"] == "object":
+            k = named.get(p["object_type_id"] or "", "Record")
+        return f"Sequence[{k}]" if p["several"] else k
+    needed, rest = ([x for x in given if x[1]["needed"] == want] for want in (True, False))
+    on = " | ".join(named[i] for i in a["applies_to"]) or "Record"
+    signs = [*([f"record: {on}"] if a["needs_object"] else []), "*", *(f"{n}: Literal[{', '.join(map(_q, c))}]" for n, c in one), *(f"{n}: {kind(p)}" for n, p in needed),
+             "why: str", *(f"{n}: {kind(p)} | None = None" for n, p in rest), "key: str | None = None", "check_only: bool = False"]
+    values = ", ".join([*(f'"_type": {n}' for n, _ in one), *(f"{_q(p['name'])}: {n}" for n, p in given)])
+    return [f"    def {name}(self, {', '.join(signs)}) -> Run:", f"        {_q(_line(a['title'] + '.', a['description'], *(n + ': ' + p['description'] + '.' for n, p in given)))}",
+            f"        return self._client._act({_q(a['name'])}, {'record' if a['needs_object'] else 'None'}, {{{values}}}, why, key, check_only)"]
+
+
+def _python_function(name: str, f: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+    names = Names({*keyword.kwlist, *named.values(), "self", "str", "int", "float", "bool", "list"})
+    given = sorted(((names.new(i["name"], "snake"), i) for i in f["inputs"]), key=lambda x: x[1]["blank"])
+
+    def kind(k: str) -> str:
+        made = _record_kind(k, by_name) or {"number": "_Decimal | int | float", "yes or no": "bool", "date": "_date"}.get(lists.element(k) or k, "str")
+        return f"Sequence[{made}]" if lists.element(k) else made
+    cls, many = _record_kind(f["gives"], by_name), lists.element(f["gives"])
+    gives = _said_kind(f["gives"])
+    back = (f"list[{cls}]" if many else f"{cls} | None") if cls else f"{_python_type(gives)} | None"
+    values = ", ".join(f"{_q(i['name'])}: {n}" for n, i in given)
+    call = f"self._client._ask({_q(f['name'])}, {{{values}}}, {_q(gives)}{', ' + cls if cls else ''})"
+    signs = [f"{n}: {kind(i['kind'])}{' | None = None' if i['blank'] else ''}" for n, i in given]
+    return [f"    def {name}(self{', *, ' + ', '.join(signs) if signs else ''}) -> {back}:", *([f"        {_q(d)}"] if (d := _line(f["description"])) else []),
+            f"        out: {back if many or not cls else f'list[{cls}]'} = {call}", "        return out" if many or not cls else "        return out[0] if out else None"]
+
+
+def _said_kind(kind: str) -> str:
+    one = lists.element(kind)
+    return lists.of(_KIND.get(one, one)) if one else _KIND.get(kind, kind)
+
+
+def _python_metric(name: str, m: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+    return [f"    def {name}(self) -> Metric:", f"        {_q(_line(m['title'] + '.', m['description']))}", f"        return self._client._metric({_q(m['name'])})"]
+
+
+# --------------------------------------------------------------------------- TypeScript
+def _typescript(base: str, what: dict, url: str) -> list[str]:
+    there = set(re.findall(r"^(?:export )?(?:abstract )?(?:class|interface|type|const|function) (\w+)", base, re.M))
+    classes = Names({*_JS_WORDS, *_JS_THERE, *there})
+    named = {t["id"]: classes.new(t["name"], "pascal") for t in what["types"]}
+    by_name = {t["name"].casefold(): named[t["id"]] for t in what["types"]}
+    out = ["// --------------------------------------------------------------------------- this workspace"]
+    for t in what["types"]:
+        cls, names = named[t["id"]], Names({"constructor", "prototype", "toString", "valueOf", "hasOwnProperty"})
+        props = [(names.new(p["name"], "camel"), p) for p in t["properties"]]
+        ends = _links(t, named, Names({"constructor", "prototype", "toString", "valueOf", "hasOwnProperty"}), "camel")
+        out += ["", f"/** {_line(t['name'] + '.', t['description'])} */", f"export interface {cls} extends Row {{", f"  readonly $type: {_q(t['name'])};"]
+        for n, p in props:
+            out += [*([f"  /** {d} */"] if (d := _line(p["description"])) else []), f"  readonly {n}: {_typescript_type(p['type'])} | null;"]
+        out += ["}", f"export const {cls} = define<{cls}>()({{", f"  typeId: {_q(t['id'])}, typeName: {_q(t['name'])}, key: {_q(t['key']) if t['key'] else 'null'},", "  props: {",
+                *(f"    {n}: new Prop<{_typescript_type(p['type'])}>({_q(p['name'])}, {_q(p['type'])})," for n, p in props), "  },", "  links: {",
+                *(f"    {n}: new Link<{named[x['type_id']]}>({_q(x['id'])}, {_q(x['type_id'])}{', true' if x['back'] else ''})," for n, x in ends), "  },", "});"]
+    for title, items, about in (("Actions", what["actions"], "What can be asked for. A person approves it before anything changes."),
+                                ("Functions", _usable(what, by_name), "The functions in code of this workspace."), ("Metrics", what["metrics"], "The saved metrics, with their value now.")):
+        names = Names({*_JS_WORDS, "client"})
+        out += ["", f"/** {about} */", f"export class {title} {{", "  private readonly client: Client;", "  constructor(client: Client) { this.client = client; }"]
+        for x in items:
+            made = {"Actions": _typescript_action, "Functions": _typescript_function, "Metrics": _typescript_metric}[title]
+            out += ["", *made(names.new(x["name"], "camel"), x, named, by_name)]
+        out.append("}")
+    return [*out, "", "/** The connection to this workspace. */", "export class DataGram extends Client {",
+            "  readonly actions: Actions;", "  readonly functions: Functions;", "  readonly metrics: Metrics;",
+            "  constructor(options: { token: string; url?: string; timeout?: number }) {",
+            f"    super(options, {_q(url)}, {_q(what['version'])}, [{', '.join(named.values())}]);",
+            "    this.actions = new Actions(this);", "    this.functions = new Functions(this);", "    this.metrics = new Metrics(this);", "  }", "}"]
+
+
+def _typescript_action(name: str, a: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+    def kind(p: dict) -> str:
+        k = {"number": "string | number", "boolean": "boolean"}.get(p["type"], "string")
+        if p["type"] == "choice":
+            k = " | ".join(map(_q, p["choices"]))
+        elif p["type"] == "object":
+            k = _ref(named.get(p["object_type_id"] or "", "Row"))
+        return f"({k})[]" if p["several"] else k
+    given = [p for p in a["parameters"] if p["type"] != "file"]
+    fields = [*([f"_type: {' | '.join(map(_q, a['one_of']))}"] if a["one_of"] else []),
+              *(f"{_q(p['name'])}{'' if p['needed'] else '?'}: {kind(p)}{'' if p['needed'] else ' | null'}" for p in given)]
+    on = " | ".join(_ref(named[i]) for i in a["applies_to"]) or "Row"
+    signs = [*([f"record: {on}"] if a["needs_object"] else []), f"given: {{ {'; '.join(fields)} }}" if fields else "given: {}", "ask: Ask"]
+    return [f"  /** {_line(a['title'] + '.', a['description'], *(p['name'] + ': ' + p['description'] + '.' for p in given))} */",
+            f"  {name}({', '.join(signs)}): Promise<Run> {{ return this.client.act({_q(a['name'])}, {'record' if a['needs_object'] else 'null'}, given, ask); }}"]
+
+
+def _ref(cls: str) -> str:
+    """Which record is meant is enough for an input, also for one that was read with some of its properties."""
+    return cls if cls == "Row" else f"Ref<{cls}>"
+
+
+def _typescript_function(name: str, f: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+    def kind(k: str) -> str:
+        cls = _record_kind(k, by_name)
+        made = _ref(cls) if cls else {"number": "string | number", "yes or no": "boolean"}.get(lists.element(k) or k, "string")
+        return f"({made})[]" if lists.element(k) else made
+    cls, many, gives = _record_kind(f["gives"], by_name), lists.element(f["gives"]), _said_kind(f["gives"])
+    fields = "; ".join(f"{_q(i['name'])}{'?' if i['blank'] else ''}: {kind(i['kind'])}{' | null' if i['blank'] else ''}" for i in f["inputs"])
+    sign = f"given: {{ {fields} }}" + (" = {}" if all(i["blank"] for i in f["inputs"]) else "") if f["inputs"] else ""
+    ask, back = f"{_q(f['name'])}, {'given' if f['inputs'] else '{}'}", (f"{cls}[]" if many else f"{cls} | null") if cls else f"{_typescript_type(gives)} | null"
+    if cls:
+        body = f"return this.client.askRecords({ask}, {cls});" if many else f"return (await this.client.askRecords({ask}, {cls}))[0] ?? null;"
+    else:
+        body = f"return answered(await this.client.ask({ask}), {_q(gives)}) as {back};"
+    return [*([f"  /** {d} */"] if (d := _line(f["description"])) else []), f"  async {name}({sign}): Promise<{back}> {{ {body} }}"]
+
+
+def _typescript_metric(name: str, m: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+    return [f"  /** {_line(m['title'] + '.', m['description'])} */", f"  {name}(): Promise<Metric> {{ return this.client.metric({_q(m['name'])}); }}"]

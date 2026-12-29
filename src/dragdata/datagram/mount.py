@@ -25,6 +25,7 @@ from .auth import hash_password
 from .config import Settings, load_settings
 from .intake import build_intake_router
 from .oauth import build_oauth_router
+from .programs import build_program_router
 from .runtime import Runtime, build_runtime
 from .tds_api import build_tds_router
 
@@ -68,6 +69,7 @@ def install_datagram(app: FastAPI, settings: Settings | None = None, start_worke
     app.include_router(build_actions_router(rt))
     app.include_router(build_agent_router(rt))
     app.include_router(build_intake_router(rt))
+    app.include_router(build_program_router(rt))
     app.include_router(build_oauth_router(rt))
     app.state.datagram = rt
     csp = spa_csp(settings)

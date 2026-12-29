@@ -63,7 +63,7 @@ class Seeded(Client):
                "oid": [o["id"] for o in self.get("objects?size=200")["items"]], "name": ["top_limit"], "sid": [self.source], "board": [self.board],
                "rid": [r["id"] for d in self.get("datasets")["items"] for r in self.get(f"datasets/{d['id']}/rows?size=100")["items"]],
                "case_id": [c["id"] for c in self.get("cashflow/exceptions")["items"]],
-               "aid": ["at_none"]}
+               "aid": ["at_none"], "language": ["python", "typescript"]}
         out = {}
         for path, methods in self.dg.app.openapi()["paths"].items():
             if "get" not in methods or "{ws}" not in path or path.endswith("/stream"):

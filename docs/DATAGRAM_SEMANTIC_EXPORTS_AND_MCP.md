@@ -120,7 +120,7 @@ Claude Desktop / Claude Code configuration (`mcpServers` entry):
 
 ## 4. Hosted MCP: agents over HTTPS
 
-An owner creates a token under **Integrations, AI agents**. The agent then uses the web app's own
+An owner creates a token under **Integrations, AI agents and programs**. The agent then uses the web app's own
 address, with no Python and no database password on its machine:
 
 ```
@@ -138,7 +138,7 @@ It offers the same tools as the local server. Code: `src/dragdata/datagram/agent
 | Revoking | Works on the next request. A token also stops when the owner who made it leaves, is deactivated or is no longer an owner |
 | Storage | Only a SHA-256 digest and the last four characters. The token is shown once |
 | Record | Creating, revoking, proposing and submitting are in the audit log. Each token shows its last use and number of calls. Reads are counted, not logged one by one |
-| Separation | An agent token does not open the web API, and a browser session does not open this address |
+| Separation | An agent token opens this address and the one for [programs](DATAGRAM_LIBRARY.md), and nothing else of the web API. A browser session opens neither |
 
 The transport is Streamable HTTP without sessions or an event stream, which the MCP specification
 allows: protocol 2026-07-28 and the older handshake versions, one JSON-RPC message in, one JSON answer out, `405` for `GET` and `DELETE`. Requests from
@@ -149,7 +149,7 @@ other web pages (a foreign `Origin`) are refused, and a message may be at most 2
 An app that supports the sign-in part of the MCP specification (OAuth 2.1) needs only the address
 `https://YOUR-HOST/api/dg/mcp`. It opens DataGram in the browser, and a workspace owner chooses the
 workspace, whether the app may propose changes, and how long the connection lasts. The connection then
-appears in the same **AI agents** list as the tokens, and every rule in the table above applies to it.
+appears in the same **AI agents and programs** list as the tokens, and every rule in the table above applies to it.
 
 It is on only when DataGram knows its own public address: `DATAGRAM_PUBLIC_URL`, or the
 `RENDER_EXTERNAL_URL` that Render sets by itself. Code: `src/dragdata/datagram/oauth.py`. Tests:

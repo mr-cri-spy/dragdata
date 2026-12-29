@@ -244,6 +244,12 @@ jobs:
       - name: Build the web app
         working-directory: frontend
         run: npm ci --no-audit --no-fund && npm run build
+      - name: Library for developers, compiled and used in TypeScript
+        env:
+          DATAGRAM_TEST_TYPESCRIPT: required
+        run: |
+          node --version
+          pytest -q tests/datagram/test_library.py -k typescript
       - name: Free TDS check in the browser, with the internet off
         env:
           DATAGRAM_ENABLED: "true"

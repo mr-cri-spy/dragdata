@@ -21,15 +21,18 @@ export function AgentsPanel({ ws }: { ws: string }) {
   return (
     <div className="panel" data-testid="agents">
       <div className="panel-head">
-        <div><h2>AI agents</h2><p className="small muted">Let an assistant that supports MCP, such as Claude Code or Cursor, use this workspace. An agent can never change the graph by itself: a person approves every change.</p></div>
-        <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add agent token</button>
+        <div><h2>AI agents and programs</h2><p className="small muted">Let an assistant that supports MCP, such as Claude Code or Cursor, or a program of your own use this workspace. Neither can change the graph by itself: a person approves every change.</p></div>
+        <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add token</button>
       </div>
+      <div className="small" style={{ padding: "12px 16px" }}>Library for developers, with a class for each of your types:{" "}
+        <a href={`/api/dg/workspaces/${ws}/library/python`} download>Python</a>,{" "}
+        <a href={`/api/dg/workspaces/${ws}/library/typescript`} download>TypeScript</a>. Download it again when your types change.</div>
       {state.data?.sign_in_url && <div style={{ padding: "0 16px 12px" }}><Field label="Address for apps that sign in, such as a custom connector in Claude. You then choose what the app may do.">
         <input className="input mono" readOnly value={state.data.sign_in_url} onFocus={(e) => e.target.select()} /></Field></div>}
       <Async state={state}>
-        {(d) => d.items.length === 0 ? <Empty title="No agents connected yet" /> : (
+        {(d) => d.items.length === 0 ? <Empty title="Nothing connected yet" /> : (
           <div className="table-wrap"><table className="data">
-            <thead><tr><th>Agent</th><th>Can</th><th>Status</th><th>Expires</th><th>Last used</th><th className="num">Calls</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Can</th><th>Status</th><th>Expires</th><th>Last used</th><th className="num">Calls</th><th /></tr></thead>
             <tbody>{d.items.map((t) => (
               <tr key={t.id}>
                 <td><span style={{ fontWeight: 500 }}>{t.name}</span><div className="xs muted">{t.signed_in_from ? <>Signed in from {t.signed_in_from}</> : <>Ends in <span className="mono">{t.hint}</span></>}{t.created_by && <>, added by {t.created_by}</>}</div></td>
@@ -44,11 +47,11 @@ export function AgentsPanel({ ws }: { ws: string }) {
         )}
       </Async>
       {adding && (
-        <Modal title="Add agent token" onClose={() => setAdding(false)} footer={<><button className="btn" onClick={() => setAdding(false)}>Cancel</button><button className="btn primary" disabled={busy || !form.name.trim()} onClick={add}>Create token</button></>}>
-          <Field label="Agent name"><input className="input" maxLength={60} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+        <Modal title="Add token" onClose={() => setAdding(false)} footer={<><button className="btn" onClick={() => setAdding(false)}>Cancel</button><button className="btn primary" disabled={busy || !form.name.trim()} onClick={add}>Create token</button></>}>
+          <Field label="Name of the agent or program"><input className="input" maxLength={60} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
           <Field label="Expires after"><select className="input" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value })}><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option></select></Field>
           <label className="check"><input type="checkbox" checked={form.propose} onChange={(e) => setForm({ ...form, propose: e.target.checked })} /> May propose changes for a person to approve</label>
-          <p className="small muted">The agent can read everything in this workspace. The token stops working if you leave the workspace or stop being an owner.</p>
+          <p className="small muted">It can read everything in this workspace that has no label and is not hidden. The token stops working if you leave the workspace or stop being an owner.</p>
         </Modal>
       )}
       {token && (
@@ -56,6 +59,7 @@ export function AgentsPanel({ ws }: { ws: string }) {
           <p className="small">Anyone with this token can read the workspace until it expires. It is shown only once.</p>
           <Field label="Token"><input className="input mono" readOnly value={token} onFocus={(e) => e.target.select()} /></Field>
           <Field label="Address"><input className="input mono" readOnly value={url} onFocus={(e) => e.target.select()} /></Field>
+          <Field label="For a program with the library, keep it outside the code"><input className="input mono" readOnly value={`DATAGRAM_TOKEN=${token}  DATAGRAM_URL=${window.location.origin}`} onFocus={(e) => e.target.select()} /></Field>
           <Field label="Or add it to Claude Code with this command"><textarea className="input mono" readOnly rows={3} value={`claude mcp add --transport http datagram ${url} --header "Authorization: Bearer ${token}"`} onFocus={(e) => e.target.select()} /></Field>
         </Modal>
       )}
