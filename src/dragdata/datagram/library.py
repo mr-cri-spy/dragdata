@@ -24,6 +24,7 @@ Style = Literal["snake", "camel", "pascal"]
 FILES: dict[str, str] = {"python": "datagram_client.py", "typescript": "datagram_client.ts"}
 BASE = {"python": "client_base.py", "typescript": "client_base.ts"}
 LOOSE = {places.KIND, areas.KIND, attached.KIND}  # given as DataGram keeps them
+FILE = "AttachedFile"
 RECORD = " record"
 _KIND = {"number": "decimal", "yes or no": "boolean"}  # as a function says it
 _PYTHON = {"integer": "int", "decimal": "_Decimal", "number": "_Decimal", "currency": "_Decimal", "date": "_date", "datetime": "_datetime", "boolean": "bool"}
@@ -36,7 +37,7 @@ _JS_WORDS = set(
 _JS_THERE = set(  # what the fixed part uses from outside itself
     "Object Array Promise Symbol Error Map Set String Number Boolean URL Response JSON Math Date Function RegExp AbortSignal AsyncIterable AsyncIterator "
     "Pick Exclude Partial Record Omit ReturnType Actions Functions Metrics DataGram "
-    "URLSearchParams TextEncoder Uint8Array RequestInit SignIn".split())
+    "URLSearchParams TextEncoder Uint8Array RequestInit Blob SignIn".split())
 ON_SERVER = (''' *     const dg = new DataGram({ token: process.env.DATAGRAM_TOKEN! });
  *
  * Use it on a server. Whoever has the token can read the workspace, so it must never reach a browser, and DataGram refuses
@@ -129,6 +130,12 @@ def _typescript_type(kind: str) -> str:
     return "unknown" if kind in LOOSE else _TYPESCRIPT.get(kind, "string")
 
 
+def _file_type(kind: str, language: Language) -> str | None:
+    """A file is given as something that can be read. In a condition it is still the text that the property holds."""
+    many = {attached.KIND: False, attached.MANY: True}.get(kind)
+    return None if many is None else FILE if not many else f"list[{FILE}]" if language == "python" else f"{FILE}[]"
+
+
 def _record_kind(kind: str, by_name: dict[str, str]) -> str | None:
     """The class of the records that a function takes or gives, or None if it is about values."""
     one = lists.element(kind) or kind
@@ -167,8 +174,9 @@ def _python(base: str, what: dict, url: str) -> list[str]:
                 "", f"class {cls}(Record):", f"    {_p(_line(t['name'] + '.', t['description']))}", f"    _type_id = {_p(t['id'])}", f"    _key = {_p(t['key']) if t['key'] else None}",
                 "    _kinds = {" + ", ".join(f"{_p(p['name'])}: {_p(p['type'])}" for _, p in props) + "}", f"    props = _{cls}Props", f"    links = _{cls}Links"]
         for n, p in props:
-            out += ["", "    @property", f"    def {n}(self) -> {_python_type(p['type'])} | None:", *([f"        {_p(d)}"] if (d := _line(p["description"])) else []),
-                    f"        out: {_python_type(p['type'])} | None = self._read({_p(p['name'])})", "        return out"]
+            gives = _file_type(p["type"], "python") or _python_type(p["type"])
+            out += ["", "    @property", f"    def {n}(self) -> {gives} | None:", *([f"        {_p(d)}"] if (d := _line(p["description"])) else []),
+                    f"        out: {gives} | None = self._read({_p(p['name'])})", "        return out"]
         out.append("")
     groups = []
     for title, items, about in (("Actions", what["actions"], "What can be asked for. A person approves it before anything changes."),
@@ -254,7 +262,7 @@ def _typescript(base: str, what: dict, url: str, page: dict | None = None) -> li
         ends = _links(t, named, Names({"constructor", "prototype", "toString", "valueOf", "hasOwnProperty"}), "camel")
         out += ["", f"/** {_line(t['name'] + '.', t['description'])} */", f"export interface {cls} extends Row {{", f"  readonly $type: {_q(t['name'])};"]
         for n, p in props:
-            out += [*([f"  /** {d} */"] if (d := _line(p["description"])) else []), f"  readonly {n}: {_typescript_type(p['type'])} | null;"]
+            out += [*([f"  /** {d} */"] if (d := _line(p["description"])) else []), f"  readonly {n}: {_file_type(p['type'], 'typescript') or _typescript_type(p['type'])} | null;"]
         out += ["}", f"export const {cls} = define<{cls}>()({{", f"  typeId: {_q(t['id'])}, typeName: {_q(t['name'])}, key: {_q(t['key']) if t['key'] else 'null'},", "  props: {",
                 *(f"    {n}: new Prop<{_typescript_type(p['type'])}>({_q(p['name'])}, {_q(p['type'])})," for n, p in props), "  },", "  links: {",
                 *(f"    {n}: new Link<{named[x['type_id']]}>({_q(x['id'])}, {_q(x['type_id'])}{', true' if x['back'] else ''})," for n, x in ends), "  },", "});"]

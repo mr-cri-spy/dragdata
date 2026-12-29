@@ -5,7 +5,7 @@ report, the server of an app, or [a web page where your team signs in](#a-web-pa
 of that workspace, so that an editor completes the names and a type check finds a wrong one before the program runs.
 
 It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_page.ts`,
-`programs.py`, `watching.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py` and `test_own_pages.py`.
+`programs.py`, `watching.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_files.py` and `test_own_pages.py`.
 
 ## Start
 
@@ -48,6 +48,7 @@ for await (const i of late.select("amount", "due")) console.log(i.amount, i.due)
 | Add up | `.count()`, `.sum(p)`, `.avg(p)`, `.min(p)`, `.max(p)`, `.percentile(p)`, `.different(p)` | the same |
 | Groups | `.split(p, every="month").groups("sum", q)` | `.split(p, { every: "month" }).groups("sum", q)` |
 | [News of changes](#news-of-changes) | `for change in records.watch(): ...` | `const stop = records.watch((change) => ...)` |
+| [Attached files](#attached-files) | `deal.contract.read()` | `await dg.read(deal.contract)` |
 | Metrics | `dg.metrics.name()` | the same |
 | Functions in code | `dg.functions.name(customer=c)`, which gives a value or typed records | `dg.functions.name({ customer: c })` |
 | Actions | `dg.actions.name(record, limit=5, why="...")` | `dg.actions.name(record, { limit: 5 }, { why: "..." })` |
@@ -89,6 +90,18 @@ const stop = late.watch(({ records }) => show(records), { every: 5, onError: (e)
 - A condition that depends on the day, a changed definition or a changed right can take a minute longer to show.
 
 This works by asking again, not over an open connection, because a small server has few places for those.
+
+## Attached files
+
+A property that holds a [file](DATAGRAM_MODELLING.md) gives its `name`, and what is in it once you ask: `bytes` in Python and a `Blob`
+in TypeScript, 10 MB at most. Its `file_id` or `fileId` is empty where the data only names a file that nobody attached.
+
+- Only the file that the record has now can be read. Earlier ones are for people who work in DataGram.
+- Whoever may not see the record or the property does not get the file. If a [label](DATAGRAM_LABELS.md) covers a kind of content, a program gets
+  no files at all, because nobody has looked for that content inside them. The same goes for the visitor of a web page who is not an owner.
+- Each time one is read, it is in the audit log with the name of the token or page, and the person if there is one.
+- The answer does not say what kind of file it is. A page must not show one that somebody else attached as if it were its own content.
+- Files can be read here but not attached.
 
 ## What a program may see
 
@@ -171,6 +184,7 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 | `GET /api/dg/v1/ontology` | The types, links, actions, functions and metrics, with their ids and a version |
 | `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `columns`, `sort`, `size` and `after` |
 | `POST /api/dg/v1/watch` | The same `steps`, `ids`, `columns` and `sort`. Gives a `mark` with up to 1,000 records. Send it as `seen` next time: `objects` is null if nothing changed |
+| `GET /api/dg/v1/objects/{type}/{record}/files/{file}` | What is in a file that the record has now. The id of the file is in the value, as `contract.pdf [at_...]` |
 | `POST /api/dg/v1/aggregate` | The same `steps`, with `aggregate`, `property` and how to split |
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
 | `POST /api/dg/v1/actions/{name}`, `GET /api/dg/v1/runs/{id}` | Ask for an action, and see what became of it |
@@ -187,6 +201,6 @@ Records that change while a list is read are read as they are at that moment. Th
 
 ## What Palantir's SDK has and this does not
 
-Compared with its public documentation on 29 December 2026, not in a tenant. It also has: changes that are sent at once over an open connection; one fixed view of the data while paging; interfaces, attached
-files and media; sets that are joined or taken away from each other; values worked out for one query; many actions in one call; a Java library, and packages with versions in a registry.
+Compared with its public documentation on 29 December 2026, not in a tenant. It also has: changes that are sent at once over an open connection; one fixed view of the data while paging; interfaces and
+media sets; attaching files; sets that are joined or taken away from each other; values worked out for one query; many actions in one call; a Java library, and packages with versions in a registry.
 Links between two records of the same type are here only possible where the link has details.

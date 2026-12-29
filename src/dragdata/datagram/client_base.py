@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -123,6 +124,22 @@ class Link(Generic[S]):
         return Count(self.link_id)
 
 
+@dataclass(frozen=True)
+class AttachedFile:
+    """A file that a record holds, such as a signed contract."""
+    name: str
+    file_id: str | None  # None: the property names a file that was never attached
+    _record: Record = field(repr=False, compare=False)
+
+    def read(self) -> bytes:
+        """The file itself, 10 MB at most."""
+        if self.file_id is None:
+            raise DataGramError(f"{self.name} is only a name, no file was attached")
+        r = self._record
+        got: bytes = r._client._call("GET", "/".join(("objects", *(urllib.parse.quote(p, safe="") for p in (r._type_id, r.object_id)), "files", self.file_id)), raw=True)
+        return got
+
+
 class Record:
     """A record as it was read. A property is ``None`` where the record has no value, or one that is not what its type
     says, such as "to follow" for an amount: those are in ``object_unreadable``, as they were written."""
@@ -139,7 +156,14 @@ class Record:
     def _read(self, name: str) -> Any:
         if name not in self._values:
             raise LookupError(f"{name} was not among the properties that were asked for")
-        return _made(self._kinds[name], self._values[name])
+        kind, v = self._kinds[name], self._values[name]
+        if v is not None and kind in ("file", "list of file"):
+            return self._file(v) if kind == "file" else [self._file(x) for x in v]
+        return _made(kind, v)
+
+    def _file(self, v: str) -> AttachedFile:
+        m = re.fullmatch(r"(.+) \[(at_[0-9a-z]+)\]", v, re.S)
+        return AttachedFile(m[1], m[2], self) if m else AttachedFile(v, None, self)
 
     def linked(self, link: Link[S]) -> Records[S]:
         """The records that a link leads to from this one."""
@@ -396,13 +420,13 @@ class Client:
         self._base, self._timeout = f"{base}/api/dg/v1/", timeout
         self._opener = urllib.request.build_opener(_NoRedirect)
 
-    def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _call(self, method: str, path: str, body: dict[str, Any] | None = None, raw: bool = False) -> Any:
         ask = urllib.request.Request(self._base + path, None if body is None else json.dumps(body).encode(), method=method, headers={
             "authorization": f"Bearer {self._token}", "content-type": "application/json", "accept": "application/json",
             "user-agent": f"datagram-client/{self._version or '0'}"})
         try:
             with self._opener.open(ask, timeout=self._timeout) as answer:
-                return json.load(answer)
+                return answer.read() if raw else json.load(answer)
         except urllib.error.HTTPError as exc:
             with exc:
                 raise DataGramError(_why(exc.read()) or f"DataGram answered {exc.code}", exc.code) from None

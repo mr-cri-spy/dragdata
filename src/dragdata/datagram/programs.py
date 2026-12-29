@@ -37,13 +37,14 @@ from sqlalchemy.exc import IntegrityError
 
 from . import actions as AX
 from . import asking as ASK
+from . import attached
 from . import code_functions as CF
 from . import db as T
 from . import detailed_links as DL
 from . import explore as E
 from . import formulas as F
 from . import graphops as G
-from . import library, lists, splits
+from . import labels, library, lists, splits
 from . import linked as L
 from . import measures as M
 from . import own_pages as OP
@@ -54,6 +55,7 @@ from .pipeline import jsonable
 from .row_limits import CLOSED as NOT_FOR_LIMITED
 from .row_limits import Rows
 from .runtime import Runtime
+from .storage import StorageError
 from .visibility import EVERYTHING, View, guard
 
 MAX_PAGE, MAX_IDS = 1000, 1000
@@ -511,6 +513,33 @@ def build_program_router(rt: Runtime) -> APIRouter:
         with reading() as conn:
             _within(conn, g["workspace_id"], body, g["only"])
             return jsonable(page(conn, g["workspace_id"], body, *_eyes(conn, g), tell_hidden="user" in g))
+
+    @router.get("/v1/objects/{type_id}/{oid}/files/{aid}")
+    def attached_file(type_id: Id, oid: Id, aid: Id, g: dict = Depends(grant)) -> Response:
+        """A file that the record has now. It is found by reading the record as ``/v1/objects`` does, so whoever cannot read the
+        property there does not get the file here."""
+        ws, user = g["workspace_id"], g.get("user")
+        with reading() as conn:
+            q = Page(steps=[E.Step(object_type_id=type_id)], ids=[oid], size=1)
+            _within(conn, ws, q, g["only"])
+            kinds = {p["name"]: p.get("type") for t in [G._type_map(conn, ws).get(type_id)] if t for p in t["properties"]}
+            found = page(conn, ws, q, *_eyes(conn, g))["objects"]
+            has = {name for r in found for name, v in r["values"].items() if attached.holds(kinds.get(name)) and aid in attached.numbers(v)}
+            a = next((a for a in attached.of(conn, ws, oid) if a["id"] == aid and a["property"] in has and not a["deleted_at"]), None) if has else None
+            if a is None:
+                raise HTTPException(404, "This record has no such file")
+            if labels.closes_unread(conn, ws, g["role"] if user else "agent", user["id"] if user else None):  # nobody looks for what a label covers in it
+                raise HTTPException(403, "A security label covers what files can contain, so this one is not handed out")
+        try:
+            body = rt.store.read(a["storage_key"], attached.MAX_BYTES)
+        except (StorageError, OSError) as exc:
+            raise HTTPException(502, "The file could not be read. Try again") from exc
+        with rt.engine.begin() as conn:  # before it leaves
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=user["id"] if user else None, action="object.file_downloaded", target=oid, created_at=T.now(),
+                detail={"property": a["property"], "attachment": aid, "through": g["name"]}))
+        return Response(body, media_type="application/octet-stream", headers={
+            "content-disposition": "attachment", "cache-control": "private, no-store", "x-content-type-options": "nosniff"})
 
     @router.post("/v1/watch")
     def watch(body: Watch, g: dict = Depends(grant)) -> dict:

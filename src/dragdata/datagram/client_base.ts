@@ -42,6 +42,15 @@ export interface Row {
   readonly $hidden: readonly string[];
 }
 
+/** A file that a record holds, such as a signed contract. `DataGram.read` gives what is in it. */
+export interface AttachedFile {
+  readonly name: string;
+  /** Null if the property names a file that was never attached. */
+  readonly fileId: string | null;
+  readonly objectId: string;
+  readonly typeId: string;
+}
+
 /** A record of a type, whichever of its properties were read. */
 export type Ref<T extends Row> = Pick<T, keyof Row>;
 
@@ -242,7 +251,10 @@ export class Records<T extends Row> implements AsyncIterable<T> {
 
   private made(o: Found, props: [string, Prop<any>][], $hidden: string[]): T {
     const row: { [name: string]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {}, $hidden };
-    for (const [name, p] of props) row[name] = checked(o.values[p.property] ?? null, p.kind);
+    for (const [name, p] of props) {
+      const v = checked(o.values[p.property] ?? null, p.kind);
+      row[name] = v === null ? null : p.kind === "file" ? attachedTo(o, v) : p.kind === "list of file" ? (v as unknown[]).map((x) => attachedTo(o, x)) : v;
+    }
     return row as unknown as T;
   }
 
@@ -356,11 +368,22 @@ export class Client {
 
   /** @internal */
   async call(method: "GET" | "POST", path: string, body?: object): Promise<unknown> {
-    const token = typeof this.token === "string" ? this.token : await this.token();
     return sent(this.base + path, {
-      method, headers: { authorization: `Bearer ${token}`, accept: "application/json", "content-type": "application/json" },
+      method, headers: { ...await this.signed(), accept: "application/json", "content-type": "application/json" },
       ...(body && { body: JSON.stringify(body) }),
     }, this.timeout);
+  }
+
+  private async signed(): Promise<{ authorization: string }> {
+    return { authorization: `Bearer ${typeof this.token === "string" ? this.token : await this.token()}` };
+  }
+
+  /** What is in a file that a record holds, 10 MB at most. It does not say what kind of file it is: show one on a page only if
+   * you know what it is. */
+  async read(file: AttachedFile): Promise<Blob> {
+    if (file.fileId === null) throw new DataGramError(`${file.name} is only a name, no file was attached`);
+    const path = ["objects", file.typeId, file.objectId, "files", file.fileId].map(encodeURIComponent).join("/");
+    return taken(this.base + path, { headers: await this.signed() }, this.timeout, (answer) => answer.blob());
   }
 
   /** The records of a type, or those among them with these DataGram ids. */
@@ -408,15 +431,23 @@ export class Client {
 }
 
 async function sent(url: string, how: RequestInit, timeout = 60_000): Promise<unknown> {
+  return taken(url, how, timeout, (answer) => answer.json());
+}
+
+async function taken<V>(url: string, how: RequestInit, timeout: number, read: (answer: Response) => Promise<V>): Promise<V> {
   let answer: Response;
   try { // a redirect would send the token to wherever it points
     answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(timeout) });
+    if (answer.ok) return await read(answer);
   } catch (e) {
     throw new DataGramError(`DataGram could not be reached: ${e instanceof Error ? e.message : String(e)}`);
   }
-  const said: unknown = await answer.json().catch(() => null);
-  if (!answer.ok) throw new DataGramError(why(said) || `DataGram answered ${answer.status}`, answer.status);
-  return said;
+  throw new DataGramError(why(await answer.json().catch(() => null)) || `DataGram answered ${answer.status}`, answer.status);
+}
+
+function attachedTo(o: Found, v: unknown): AttachedFile {
+  const said = /^(.+) \[(at_[0-9a-z]+)\]$/s.exec(String(v));
+  return { name: said?.[1] ?? String(v), fileId: said?.[2] ?? null, objectId: o.id, typeId: o.type_id };
 }
 
 function isDays(v: unknown): v is Days { return typeof v === "object" && v !== null && "fromToday" in v; }
