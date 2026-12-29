@@ -5,6 +5,7 @@ for algorithms (paths, neighbourhoods); nothing lives only in memory.
 """
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,12 +13,14 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from hashlib import sha256
 from itertools import count
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 metadata = sa.MetaData()
+_decode = json.JSONDecoder().decode
 
 
 def now() -> datetime:
@@ -439,6 +442,19 @@ agent_tokens = sa.Table(
     sa.Column("created_by", sa.String(40), nullable=False),
     _ts("created_at"), _ts("expires_at"), _ts("revoked_at", nullable=True), _ts("last_used_at", nullable=True),
     sa.Column("calls", sa.Integer, nullable=False, default=0))
+
+# What a token that opens only chosen parts of a workspace opens. Such a token has a prefix of its own, so a server that does
+# not know this table refuses it instead of opening everything.
+agent_token_reach = sa.Table(
+    "agent_token_reach", metadata,
+    sa.Column("token_id", sa.String(40), sa.ForeignKey("agent_tokens.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("chosen", sa.JSON, nullable=False))  # types by id, and actions, functions and metrics by name
+
+# Which token asked for a run through the interface for programs. Two tokens can have one name.
+token_runs = sa.Table(
+    "token_runs", metadata,
+    sa.Column("run_id", sa.String(40), sa.ForeignKey("action_runs.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("token_id", sa.String(40), sa.ForeignKey("agent_tokens.id", ondelete="CASCADE"), primary_key=True, index=True))
 
 # An agent that signs in gets a row in agent_tokens, the grant, and short-lived tokens here that lead to it.
 oauth_codes = sa.Table(
@@ -1020,6 +1036,12 @@ sa.Index("ix_objects_title", objects.c.workspace_id, objects.c.title)
 sa.Index("ix_events_ws_id", job_events.c.workspace_id, job_events.c.id)
 
 
+def _read_json(v: str | bytes) -> Any:
+    """What ``json.loads`` gives. That one first looks at the bytes to guess their encoding, which is always UTF-8 here."""
+    text = v if isinstance(v, str) else str(v, "utf-8")
+    return [] if text == "[]" else _decode(text)  # most records have no conflicts
+
+
 def make_engine(url: str) -> Engine:
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
@@ -1031,7 +1053,7 @@ def make_engine(url: str) -> Engine:
         path = url.split("///", 1)[-1]
         if path and path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        engine = sa.create_engine(url, connect_args={"check_same_thread": False})
+        engine = sa.create_engine(url, connect_args={"check_same_thread": False}, json_deserializer=_read_json)
 
         @sa.event.listens_for(engine, "connect")
         def _pragmas(dbapi_conn, _):  # pragma: no cover - trivial
@@ -1040,7 +1062,7 @@ def make_engine(url: str) -> Engine:
             cur.execute("PRAGMA journal_mode=WAL")
             cur.close()
         return engine
-    return sa.create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_recycle=300)
+    return sa.create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_recycle=300, json_deserializer=_read_json)
 
 
 @contextmanager

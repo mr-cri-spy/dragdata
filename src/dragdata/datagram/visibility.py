@@ -388,7 +388,7 @@ CLEARED = {
 
 # Only owners reach these, and they show no property value that a label keeps from them. An owner whom a label keeps out needs them to run the workspace.
 FOR_OWNERS = {
-    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/webhooks", "/agent-tokens", "/files/{fid}/impact")),
+    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/webhooks", "/agent-tokens", "/library", "/library/{language}", "/files/{fid}/impact")),
     *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/ontology/types/{tid}/matching", "/assistant/key")),
     *(("POST", _WS + p) for p in ("/members", "/webhooks", "/webhooks/{wid}/test", "/webhook-deliveries/{mid}/retry", "/agent-tokens",
                                   "/files/{fid}/load-anyway", "/ontology/types/{tid}/rename-property")),

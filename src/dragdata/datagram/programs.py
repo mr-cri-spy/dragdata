@@ -1,0 +1,490 @@
+"""What a program of a customer's own can ask over HTTPS, with the same token as an agent, and what its library is made from.
+
+``/api/dg/v1`` reads records, follows links, adds up, asks functions and metrics, and asks for actions. The clients that
+``library.py`` writes call it, and so can anything else that speaks HTTP.
+
+* **Nothing new is decided here.** The token chooses the workspace and its scopes, as for an agent. Conditions, links and
+  sums are those of Explore and the metrics. A hidden property is refused like one that is not there.
+* **An action is only asked for.** It waits until a person approves it. With ``check_only`` nothing is kept at all.
+* **A token can be for chosen parts only**: some types, actions, functions and metrics. What is not among them is refused in
+  the same words as what does not exist. A chosen metric, function, action or calculated property still works as its
+  owner made it, also where it reads other types: picking it is saying that its result may be known.
+* **Where a label closes a whole kind of record, everything here is closed.** A sum could tell of records that nobody
+  may name to a program.
+* **A long list is read in parts.** Without a sort order each part starts after the last id of the one before, so the
+  hundredth part costs as much as the first. Records that change in between are read as they are then.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import urllib.parse
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Any, Literal
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import PlainTextResponse, Response
+from pydantic import Field, ValidationError, model_validator
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import IntegrityError
+
+from . import actions as AX
+from . import asking as ASK
+from . import code_functions as CF
+from . import db as T
+from . import detailed_links as DL
+from . import explore as E
+from . import formulas as F
+from . import graphops as G
+from . import library, lists, splits
+from . import linked as L
+from . import measures as M
+from .actions import ActionError, PropName, _number, _Strict
+from .agent_access import Chosen, authenticate, reach_of
+from .auth import require_csrf, require_role, user_from_request
+from .pipeline import jsonable
+from .row_limits import Rows
+from .runtime import Runtime
+from .visibility import View, guard
+
+MAX_PAGE, MAX_IDS = 1000, 1000
+PART, PARTS = 500, 40  # so many records are looked at together, and so many times for one answer
+CLOSED = "A security label closes a kind of record in this workspace, so programs get nothing here"
+Id = Annotated[str, Field(min_length=1, max_length=40)]
+
+
+class Set(_Strict):
+    """Some records: those of a type that meet conditions, or what they are linked to, step by step."""
+    steps: list[E.Step] = Field(min_length=1, max_length=E.MAX_STEPS)
+    ids: list[Id] | None = Field(default=None, max_length=MAX_IDS)  # the first step finds only these
+
+    @model_validator(mode="after")
+    def _shape(self) -> Set:
+        if self.steps[0].link or any(s.link is None for s in self.steps[1:]):
+            raise ValueError("every step after the first one needs the link that leads to it")
+        return self
+
+
+class Page(Set):
+    columns: list[PropName] | None = Field(default=None, max_length=300)  # None: every property
+    sort: PropName | None = None
+    descending: bool = False
+    after: str | None = Field(default=None, max_length=40)  # ``next`` of the page before
+    size: int = Field(default=100, ge=1, le=MAX_PAGE)
+
+
+class Sum(Set):
+    aggregate: Literal["count", "sum", "avg", "min", "max", "count_distinct", "percentile"] = "count"
+    percentile: int | None = Field(default=None, ge=1, le=99)
+    property: PropName | None = None
+    times: PropName | None = None
+    group_by: PropName | None = None
+    group_every: splits.Every | None = None
+    year_starts: int | None = Field(default=None, ge=1, le=12)
+    group_bands: list[Annotated[int | float, Field(allow_inf_nan=False)]] = Field(default_factory=list, max_length=splits.MAX_BANDS)
+    group_width: Annotated[int | float, Field(gt=0, allow_inf_nan=False)] | None = None
+    then_by: PropName | None = None
+
+
+class Asked(_Strict):
+    object_id: Id | None = None
+    parameters: dict[str, Any] = Field(default_factory=dict, max_length=50)
+    why: str = Field(min_length=10, max_length=500)  # read by the person who decides
+    key: str | None = Field(default=None, min_length=8, max_length=80, pattern=r"^[\w.-]+$")  # the same key never asks twice
+    check_only: bool = False
+
+
+# --------------------------------------------------------------------------- what a token opens
+def _allow(only: Chosen | None, part: Literal["actions", "functions", "metrics"], name: str) -> None:
+    if only is not None and name not in getattr(only, part):
+        raise ActionError(f"This token opens no {part[:-1]} {name!r}", 403)
+
+
+def _links(types: dict, links: dict, ways: list[DL.Way], type_id: str, there: set[str]) -> list[dict]:
+    """The links of a type of which every end, and the records in between, are among these types."""
+    return sorted([{"id": e.link_type_id, "name": e.link, "type_id": e.type_id, "back": False} for e in L.ends(types, links.values(), type_id) if e.type_id in there]
+                  + [{"id": w.id, "name": w.name, "type_id": w.to_type, "back": w.back} for w in ways
+                     if w.from_type == type_id and w.to_type in there and w.through in there],
+                  key=lambda x: (x["name"].casefold(), x["id"], x["type_id"], x["back"]))
+
+
+def _within(conn: Connection, ws: str, q: Set, only: Chosen | None) -> None:
+    """Refuse a question that touches a type which the token does not open, also one that only counts links to it."""
+    if only is None:
+        return
+    there = set(only.types)
+    if any(s.object_type_id not in there for s in q.steps):
+        raise ActionError("This token does not open that type", 403)
+    types, links, ways = G._type_map(conn, ws), G._link_type_map(conn, ws), DL.ways(conn, ws)
+    may = {i: {x["id"] for x in _links(types, links, ways, i, there)} for i in {s.object_type_id for s in q.steps}}
+    used = [(s.object_type_id, c.link_type_id) for s in q.steps for c in s.conditions if c.link_type_id]
+    used += [(before.object_type_id, s.link) for before, s in zip(q.steps, q.steps[1:]) if s.link]
+    if any(link not in may[i] for i, link in used) or any(c.link_type_id for s in q.steps for c in s.details):
+        raise ActionError("This token does not open that link", 403)
+
+
+def check_chosen(conn: Connection, ws: str, only: Chosen, propose: bool) -> None:
+    """Before a token is made: everything it names is there, and what it names fits together."""
+    what = describe(conn, ws)
+    for part, key in (("types", "id"), ("actions", "name"), ("functions", "name"), ("metrics", "name")):
+        if odd := set(getattr(only, part)) - {x[key] for x in what[part]}:
+            raise HTTPException(422, f"There is no {part[:-1]} {min(odd)!r} that a program could use")
+    if only.actions and not propose:
+        raise HTTPException(422, "A token for actions has to be one that may propose changes")
+    kept = {x["name"] for x in library.usable(limited(what, only))}
+    if odd := set(only.functions) - kept:
+        raise HTTPException(422, f"The function {min(odd)!r} takes or gives records of a type that is not chosen. Choose that type too")
+    for a in what["actions"]:
+        if a["name"] in only.actions and a["needs_object"] and not set(a["applies_to"]) & set(only.types):
+            raise HTTPException(422, f"The action {a['name']!r} is about a type that is not chosen. Choose that type too")
+
+
+def limited(what: dict, only: Chosen) -> dict:
+    """What ``describe`` says, without the parts that are not chosen."""
+    there = set(only.types)
+    return {**what, "types": [t for t in what["types"] if t["id"] in there], "functions": [f for f in what["functions"] if f["name"] in only.functions],
+            "metrics": [m for m in what["metrics"] if m["name"] in only.metrics],
+            "actions": [{**a, "applies_to": [i for i in a["applies_to"] if i in there]} for a in what["actions"] if a["name"] in only.actions]}
+
+
+# --------------------------------------------------------------------------- reading
+def _onward(conn: Connection, ws: str, q: Set, view: View) -> set[str] | None:
+    """Which objects the last step may find, or None if any."""
+    if len(q.steps) == 1:
+        return None if q.ids is None else set(q.ids)
+    before, last = q.steps[:-1], q.steps[-1]
+    _, found, _, _ = E._walk(conn, ws, before, view, E.EVERY_ROW, start=None if q.ids is None else set(q.ids))
+    _, about = E._about(conn, ws, last, view)
+    return E.onward(conn, ws, last, before[-1].object_type_id, about, {o.id for o, _ in found}, view, E.EVERY_ROW)[0]
+
+
+def said(kind: str | None, v: Any) -> Any:
+    """A value as its property says it is: a number with a decimal point as text, so that no digit is lost on the way, and
+    a day as 2026-12-29. Raises ``ValueError`` for one that is something else."""
+    if v in (None, "", []):
+        return None
+    if kind and lists.fields(kind) and isinstance(v, dict):
+        return {k: said(lists.fields(kind).get(k), x) for k, x in v.items()}
+    if one := lists.element(kind):
+        return [said(one, x) for x in lists.each(v)]
+    if kind == "integer":
+        n = _number(v)
+        if n is None or n != n.to_integral_value():
+            raise ValueError(v)
+        return int(n)
+    if kind in E.NUMERIC:
+        if (n := _number(v)) is None:
+            raise ValueError(v)
+        return format(n, "f")
+    if kind == "date":
+        if (day := F._typed(F.DATE, v)) is None:
+            raise ValueError(v)
+        return day.isoformat()
+    if kind == "datetime":
+        return datetime.fromisoformat(str(v)).isoformat()
+    if kind == "boolean":
+        if (yes := F._typed(F.YESNO, v)) is None:
+            raise ValueError(v)
+        return yes
+    return v if isinstance(v, str) or kind in library.LOOSE else lists.text(v) if isinstance(v, list) else str(v)
+
+
+def _record(o: Any, values: dict, columns: dict[str, str | None]) -> dict:
+    out: dict[str, Any] = {"id": o.id, "type_id": o.object_type_id, "title": o.title, "values": {}}
+    odd = {}
+    for name, kind in columns.items():
+        try:
+            out["values"][name] = said(kind, values.get(name))
+        except (ValueError, ArithmeticError):  # a file said "to follow" where an amount belongs
+            out["values"][name], odd[name] = None, str(lists.text(values.get(name)))[:200]
+    return {**out, "unreadable": odd} if odd else out
+
+
+def page(conn: Connection, ws: str, q: Page, view: View) -> dict:
+    d, about = E._about(conn, ws, q.steps[-1], view)
+    kinds = {p["name"]: p.get("type") for p in E._seen(about, view)}
+    columns = [*kinds] if q.columns is None else list(dict.fromkeys(q.columns))
+    if odd := next((c for c in (*columns, *([q.sort] if q.sort else [])) if c not in kinds), None):
+        raise ActionError(f"{odd!r} is not a property of {about.name}")
+    chosen = {c: kinds[c] for c in columns}
+    among = _onward(conn, ws, q, view)
+    if q.sort:
+        start = _place(q.after)
+        x = E.Exploration.model_construct(sort=q.sort, descending=q.descending)
+        found = E._sorted([*M._matching(conn, ws, d, about, Counter(), also=[*columns, q.sort], of=None if among is None else E._Given(among))], x, {*kinds})
+        return {"objects": [_record(o, v, chosen) for o, v in found[start:start + q.size]],
+                "next": str(start + q.size) if start + q.size < len(found) else None}
+    last, out = q.after or "", []
+    waiting = None if among is None else sorted(among)
+    for _ in range(PARTS):
+        part = M.after(conn, ws, d, about, last, PART) if waiting is None else [i for i in waiting if i > last][:PART]
+        if part:
+            out += sorted(M._matching(conn, ws, d, about, Counter(), also=columns, of=E._Given({*part})), key=lambda r: r[0].id)
+        if len(out) > q.size:
+            out = out[:q.size]
+            return {"objects": [_record(o, v, chosen) for o, v in out], "next": out[-1][0].id}
+        if len(part) < PART:
+            return {"objects": [_record(o, v, chosen) for o, v in out], "next": None}
+        last = part[-1]
+        if len(out) == q.size:
+            break
+    return {"objects": [_record(o, v, chosen) for o, v in out], "next": last}
+
+
+def _place(after: str | None) -> int:
+    if after is None:
+        return 0
+    if not after.isascii() or not after.isdigit() or len(after) > 9:
+        raise ActionError("Send as 'after' what 'next' said on the page before, with the same sort order")
+    return int(after)
+
+
+def total(conn: Connection, ws: str, q: Sum, view: View) -> dict:
+    s = q.steps[-1]
+    try:
+        d = M.MeasureDefinition(kind="metric", name="asked_for", title="Asked for", object_type_id=s.object_type_id, conditions=s.conditions,
+                                **q.model_dump(exclude={"steps", "ids"}))
+    except ValidationError as exc:  # such as a sum that does not say of what
+        raise ActionError("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()), 422) from exc
+    among = _onward(conn, ws, q, view)
+    out = M._public(M._tally(conn, ws, d, view=view, of=None if among is None else E._Given(among)))
+    return {k: _whole(v) for k, v in out.items()}
+
+
+def _whole(v: Any) -> Any:
+    """A value as text where a program could lose digits, also inside groups."""
+    if isinstance(v, dict):
+        return {k: _whole(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_whole(x) for x in v]
+    return format(v, "f") if isinstance(v, Decimal) else AX.exact(v)
+
+
+def request(conn: Connection, ws: str, name: str, body: Asked, g: dict, view: View) -> dict:
+    actor = f"agent:{g['name']}"
+    run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=actor, user=None, role=None, view=view,
+                    note=body.why, only_try=body.check_only,
+                    idempotency_key=f"api:{hashlib.sha256(actor.encode()).hexdigest()[:12]}:{body.key}" if body.key and not body.check_only else None)
+    if not run["repeated"]:
+        conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=None, action="api.action_submitted", target=run["id"],
+                                                    detail=jsonable({"actor": actor, "action": name}), created_at=T.now()))
+    # Another token of this name may have asked for the same before, and then both did.
+    r = T.token_runs
+    if conn.execute(sa.select(r.c.run_id).where(r.c.run_id == run["id"], r.c.token_id == g["id"])).first() is None:
+        try:
+            with conn.begin_nested():
+                conn.execute(r.insert().values(run_id=run["id"], token_id=g["id"]))
+        except IntegrityError:
+            pass  # the same request, sent twice at once
+    return _state(run)
+
+
+def _about_chosen(conn: Connection, ws: str, body: Asked, only: Chosen | None) -> None:
+    o = T.objects.c
+    if only is not None and body.object_id is not None and conn.execute(
+            sa.select(o.id).where(o.workspace_id == ws, o.id == body.object_id, o.object_type_id.in_(only.types))).first() is None:
+        raise ActionError("This token opens no record with that id", 403)
+
+
+def _still_fits(conn: Connection, ws: str, name: str, only: Chosen | None) -> None:
+    """A function can be changed after the token was made, so what it takes and gives is looked at each time."""
+    if only is None:
+        return
+    names = [{"name": t["name"]} for i, t in G._type_map(conn, ws).items() if i in only.types]
+    for f in ASK.offered(conn, ws):
+        if f.name == name and not library.usable({"types": names, "functions": [{"gives": f.gives, "inputs": CF._described(f)["inputs"]}]}):
+            raise ActionError("This function now takes or gives records of a type that this token does not open", 403)
+
+
+def _without_others(conn: Connection, ws: str, answer: dict, only: Chosen) -> dict:
+    """What a function answered, without the names of records that it only looked at, of types that the token does not open."""
+    names = {t["name"] for i, t in G._type_map(conn, ws).items() if i in only.types}
+    if any(r["type"] not in names for r in answer["records"] or ()):
+        raise ActionError("This token does not open the type of the records that it gives", 403)
+    seen = answer["looked_at"]
+    return {**answer, "looked_at": {**seen, "records": [r for r in seen["records"] if r["type"] in names]}}
+
+
+def _state(run: Any) -> dict:
+    return {"id": run["id"], "action": run["action_name"], "status": run["status"], "object_id": run["object_id"]}
+
+
+# --------------------------------------------------------------------------- what there is
+def describe(conn: Connection, ws: str, only: Chosen | None = None) -> dict:
+    """The types, links, actions, functions and metrics as a program sees them, in an order that stays the same, with a
+    ``version`` that changes when any of it does."""
+    view, types, links = View.load(conn, ws), G._type_map(conn, ws), G._link_type_map(conn, ws)
+    ways, kinds = DL.ways(conn, ws), []
+    for t in sorted((t for t in types.values() if t["status"] != "rejected"), key=lambda t: (t["name"].casefold(), t["id"])):
+        if (about := F.target(conn, ws, t["id"])) is None:
+            continue
+        seen = E._seen(about, view)
+        names = {p["name"] for p in seen}
+        kinds.append({
+            "id": t["id"], "name": t["name"], "description": t.get("description") or "",
+            "key": t["key_property"] if t["key_property"] in names else None,
+            "properties": [{"name": p["name"], "type": p.get("type") or "text", "description": "" if view.hides(t["id"], p["name"]) else p.get("description") or ""}
+                           for p in seen],
+            "links": []})
+    there = {t["id"] for t in kinds}
+    for t in kinds:
+        t["links"] = _links(types, links, ways, t["id"], there if only is None else there & set(only.types))
+    actions = [{"name": d["name"], "title": d["title"], "description": d["description"], "applies_to": [i for i in d["applies_to"] if i in there],
+                "needs_object": d["starts_from"] == "object", "one_of": d["applies_to_names"] if d["starts_from"] != "object" and d["object_type_id"].startswith("if_") else [],
+                "parameters": [{**p.model_dump(include={"name", "type", "choices", "several", "object_type_id"}),
+                                "description": p.label or p.name.replace("_", " "), "needed": p.required and not p.asked_if} for p in inputs]}
+               for d in AX.list_action_types(conn, ws, view) if d["applies_to"]
+               for inputs in [[AX.Parameter.model_validate(p) for p in d["parameters"]]] if not any(p.type == "file" and p.required for p in inputs)]
+    functions = [{"name": f.name, "description": f.about, "gives": f.gives, "inputs": CF._described(f)["inputs"]} for f in ASK.offered(conn, ws)]
+    metrics = [{"name": m["name"], "title": m["title"], "description": m["description"]} for m in _measures(conn, ws, view)]
+    out = {"types": kinds, **{k: sorted(v, key=lambda x: str(x["name"])) for k, v in (("actions", actions), ("functions", functions), ("metrics", metrics))}}
+    if only is not None:
+        out = limited(out, only)
+    return {"version": hashlib.sha256(json.dumps(jsonable(out), sort_keys=True).encode()).hexdigest()[:12], **out}
+
+
+def _measures(conn: Connection, ws: str, view: View) -> list[dict]:
+    """The metrics a program may ask for. Their values are not worked out for a list of names."""
+    out = []
+    for r in conn.execute(sa.select(T.measures).where(T.measures.c.workspace_id == ws, T.measures.c.kind == "metric")).mappings():
+        try:
+            d = M.MeasureDefinition.model_validate(r["definition"])
+            M._check_references(conn, ws, d, view)
+            M._formula(conn, ws, d, view)
+        except ActionError:
+            continue
+        out.append(r["definition"])
+    return out
+
+
+# --------------------------------------------------------------------------- the routes
+def build_program_router(rt: Runtime) -> APIRouter:
+    router = APIRouter(prefix="/api/dg", tags=["DataGram programs"], dependencies=[Depends(guard(rt.engine))])
+
+    def grant(request: Request) -> dict:
+        """The token's workspace and scopes. A page of another site cannot use one: whoever opened it could read it there."""
+        origin = request.headers.get("origin")
+        if origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
+            raise HTTPException(403, "Requests from other web pages are not accepted")
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        with rt.engine.begin() as conn:
+            found = authenticate(conn, token.strip()) if scheme.lower() == "bearer" and token.strip() else None
+            if found is None:
+                raise HTTPException(401, "Send a token that is valid as: Authorization: Bearer <token>", {"www-authenticate": 'Bearer realm="datagram"'})
+            t = T.agent_tokens
+            conn.execute(t.update().where(t.c.id == found["id"]).values(last_used_at=T.now(), calls=t.c.calls + 1))
+            if Rows.load(conn, found["workspace_id"], None, "viewer").limited:
+                raise HTTPException(403, CLOSED)
+        return found
+
+    @contextmanager
+    def reading() -> Iterator[Connection]:
+        try:
+            with rt.engine.connect() as conn:
+                yield conn
+        except ActionError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    def write(ws: str, language: library.Language, conn: Connection, only: Chosen | None) -> Response:
+        text = library.write(language, describe(conn, ws, only), rt.settings.public_url or "")
+        return PlainTextResponse(text, headers={"content-disposition": f'attachment; filename="{library.FILES[language]}"', "cache-control": "no-store",
+                                                "x-content-type-options": "nosniff"})
+
+    @router.get("/v1/ontology")
+    def ontology(g: dict = Depends(grant)) -> dict:
+        with reading() as conn:
+            return jsonable(describe(conn, g["workspace_id"], g["only"]))
+
+    @router.get("/v1/library/{language}")
+    def own_library(language: library.Language, g: dict = Depends(grant)) -> Response:
+        with reading() as conn:
+            return write(g["workspace_id"], language, conn, g["only"])
+
+    @router.post("/v1/objects")
+    def objects(body: Page, g: dict = Depends(grant)) -> dict:
+        with reading() as conn:
+            _within(conn, g["workspace_id"], body, g["only"])
+            return jsonable(page(conn, g["workspace_id"], body, View.load(conn, g["workspace_id"])))
+
+    @router.post("/v1/aggregate")
+    def aggregate(body: Sum, g: dict = Depends(grant)) -> dict:
+        with reading() as conn:
+            _within(conn, g["workspace_id"], body, g["only"])
+            return jsonable(total(conn, g["workspace_id"], body, View.load(conn, g["workspace_id"])))
+
+    @router.post("/v1/functions/{name}")
+    def function(name: str, body: ASK.AskBody, g: dict = Depends(grant)) -> dict:
+        with reading() as conn:
+            _allow(g["only"], "functions", name)
+            _still_fits(conn, g["workspace_id"], name, g["only"])
+            out = ASK.ask(conn, g["workspace_id"], name, body.inputs, View.load(conn, g["workspace_id"]))
+            return jsonable(out if g["only"] is None else _without_others(conn, g["workspace_id"], out, g["only"]))
+
+    @router.get("/v1/metrics/{name}")
+    def metric(name: str, g: dict = Depends(grant)) -> dict:
+        with reading() as conn:
+            _allow(g["only"], "metrics", name)
+            found = M.list_measures(conn, g["workspace_id"], View.load(conn, g["workspace_id"]), name)
+            if not found or found[0]["kind"] != "metric":
+                raise ActionError(f"There is no metric named {name!r}", 404)
+            if found[0]["problem"] or found[0]["result"] is None:
+                raise ActionError(found[0]["problem"] or "This metric has no value", 409)
+            return jsonable(_whole(found[0]["result"]))
+
+    @router.post("/v1/actions/{name}")
+    def action(name: str, body: Asked, g: dict = Depends(grant)) -> dict:
+        if "propose" not in g["scopes"]:
+            raise HTTPException(403, "This token can only read. Ask a workspace owner for one that may propose changes")
+        ws = g["workspace_id"]
+        with reading() as conn, conn.begin() as work:
+            _allow(g["only"], "actions", name)
+            _about_chosen(conn, ws, body, g["only"])
+            out = request(conn, ws, name, body, g, View.load(conn, ws))
+            if body.check_only:
+                work.rollback()
+                return {"id": None, "action": name, "status": "possible", "object_id": body.object_id}
+        return jsonable(out)
+
+    @router.get("/v1/runs/{rid}")
+    def run(rid: str, g: dict = Depends(grant)) -> dict:
+        """What became of an action that this token asked for."""
+        r, by = T.action_runs.c, T.token_runs.c
+        with reading() as conn:
+            found = conn.execute(sa.select(T.action_runs).join(T.token_runs, by.run_id == r.id).where(
+                r.workspace_id == g["workspace_id"], r.id == rid, by.token_id == g["id"])).mappings().first()
+            if found is None:
+                raise ActionError("This token has not asked for that", 404)
+            return jsonable(_state(found))
+
+    @contextmanager
+    def owned(ws: str, request: Request) -> Iterator[Connection]:
+        require_csrf(request)
+        with reading() as conn:
+            require_role(conn, ws, user_from_request(rt.engine, request), "owner")
+            if Rows.load(conn, ws, None, "viewer").limited:
+                raise ActionError(CLOSED, 409)
+            yield conn
+
+    @router.get("/workspaces/{ws}/library")
+    def parts(ws: str, request: Request) -> dict:
+        """What an owner can choose from for a token that opens only some parts."""
+        with owned(ws, request) as conn:
+            what = describe(conn, ws)
+        return {"types": [{"id": t["id"], "name": t["name"]} for t in what["types"]], "functions": [{"name": f["name"]} for f in what["functions"]],
+                **{k: [{"name": x["name"], "title": x["title"]} for x in what[k]] for k in ("actions", "metrics")}}
+
+    @router.get("/workspaces/{ws}/library/{language}")
+    def for_an_owner(ws: str, language: library.Language, request: Request, token: str | None = None) -> Response:
+        """The library of the whole workspace, or with the id of a token of what that one opens."""
+        with owned(ws, request) as conn:
+            t = T.agent_tokens.c
+            if token is not None and conn.execute(sa.select(t.id).where(t.workspace_id == ws, t.id == token)).first() is None:
+                raise ActionError("There is no token with that id", 404)
+            return write(ws, language, conn, None if token is None else reach_of(conn, token))
+
+    return router

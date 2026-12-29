@@ -14,6 +14,7 @@ import io
 import re
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Iterable
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from typing import Any, Literal
@@ -38,6 +39,7 @@ NUMERIC = ("integer", "decimal", "number", "currency")
 MAX_STEPS, MAX_CHARTS, MAX_BARS, MAX_EXPORT = 4, 8, 12, 100_000
 COUNT_LINKS_UP_TO = 5_000  # objects; beyond that it would take longer than the page itself
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
+_PLAIN = frozenset((str, int, float, bool))
 
 
 class Step(_Strict):
@@ -132,11 +134,23 @@ def _over(conn: Connection, ws: str, s: Step, before: str, found: set[str], view
             {"name": way.name, "type": about.name, "properties": [{"name": p["name"], "type": p.get("type")} for p in _seen(about, view, rows)]})
 
 
-def _walk(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, also: list[str] | None = None
+def onward(conn: Connection, ws: str, s: Step, before: str, about: I.Target, found: set[str], view: View, rows: Rows) -> tuple[set[str], dict | None]:
+    """Where the link of a step leads from ``found``, objects of the type ``before``. With what is in between, for a link with details."""
+    if about.is_interface:
+        raise ActionError(f"{about.name} is an interface. Choose one object type to follow its links")
+    if (s.link or "").startswith("dl_"):
+        return _over(conn, ws, s, before, found, view, rows)
+    end = next((e for e in L.ends(G._type_map(conn, ws), G._link_type_map(conn, ws).values(), before) if e.link_type_id == s.link and e.type_id == about.id), None)
+    if end is None:
+        raise ActionError(f"There is no such link to {about.name}")
+    return M.Of._before(conn, ws, end.link_type_id, "target" if end.own == "source" else "source", found, None), None
+
+
+def _walk(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, also: list[str] | None = None, start: set[str] | None = None
           ) -> tuple[I.Target, list[tuple[Any, dict]], Counter, list[dict]]:
-    """The objects of the last step with their values, those left out, and how many each step found."""
-    types, links = G._type_map(conn, ws), list(G._link_type_map(conn, ws).values())
-    given: _Given | None = None
+    """The objects of the last step with their values, those left out, and how many each step found. ``start`` is the only
+    objects that the first step may find."""
+    given: _Given | None = None if start is None else _Given(start)
     found: list[tuple[Any, dict]] = []
     trail: list[dict] = []
     for i, s in enumerate(steps):
@@ -144,15 +158,9 @@ def _walk(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, 
         if about.is_interface and len(steps) > 1:
             raise ActionError(f"{about.name} is an interface. Choose one object type to follow its links")
         over = None
-        if s.link and s.link.startswith("dl_"):
-            ids, over = _over(conn, ws, s, steps[i - 1].object_type_id, {o.id for o, _ in found}, view, rows)
+        if s.link:
+            ids, over = onward(conn, ws, s, steps[i - 1].object_type_id, about, {o.id for o, _ in found}, view, rows)
             given = _Given(ids)
-        elif s.link:
-            before = steps[i - 1].object_type_id
-            end = next((e for e in L.ends(types, links, before) if e.link_type_id == s.link and e.type_id == about.id), None)
-            if end is None:
-                raise ActionError(f"There is no such link to {about.name}")
-            given = _Given(M.Of._before(conn, ws, s.link, "target" if end.own == "source" else "source", {o.id for o, _ in found}, None))
         last = i == len(steps) - 1
         left_out: Counter = Counter()
         want = [p for p in also or [] if p in _known(about)] if last else []
@@ -268,6 +276,21 @@ def _has(v: Any) -> bool:
     return v not in (None, "")
 
 
+Tally = list[tuple[Any, int]]  # each value once with how often it is there, in the order in which they first came
+
+
+def _tally(values: Iterable[Any]) -> Tally:
+    """Most columns repeat a few values many times, and reading a text as a number or a date is what takes long."""
+    first: dict[Any, Any] = {}
+    counts: Counter = Counter()
+    for v in values:
+        k = (v.__class__, v) if v.__class__ in _PLAIN else (v.__class__, repr(v))  # 1, 1.0 and True are equal, but not the same
+        if k not in first:
+            first[k] = v
+        counts[k] += 1
+    return [(v, counts[k]) for k, v in first.items()]
+
+
 def _kind(values: list[Any], typed: str | None = None) -> str:
     """``typed`` is the type of the property. An amount can be stored as text, "81066.00", so that no digit is lost."""
     if (lists.element(typed) or typed) == places.KIND and any(map(places.point, values)) or places.all_places(values):
@@ -309,12 +332,15 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
     out = []
     found = [*{o.id: (o, v) for o, v in [*here, *(there or [])]}.values()]
     for p in seen:
-        values = [*lists.flat(v[p["name"]] for _, v in found if _has(v.get(p["name"])))]
+        if lists.fields(p.get("type")) or p["name"] in own:
+            continue
+        tally = _tally(lists.flat(v[p["name"]] for _, v in found if _has(v.get(p["name"]))))
+        values, total = [v for v, _ in tally], sum(n for _, n in tally)
         different = len({str(v).casefold() for v in values})
         kind = _kind_of(values, p.get("type"))
-        if lists.fields(p.get("type")) or p["name"] in own or different < 2 or (kind == "text" and different > max(MAX_BARS, len(values) // 2)):
+        if different < 2 or (kind == "text" and different > max(MAX_BARS, total // 2)):
             continue
-        if kind == "text" and (different == len(values) or any(str(v).startswith(("{", "[")) for v in values)):
+        if kind == "text" and (different == total or any(str(v).startswith(("{", "[")) for v in values)):
             continue
         out.append(_chart(p["name"], here, there, p.get("type")))
     return [c for c in out if c][:6]
@@ -337,16 +363,22 @@ def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]
     values = [*ours, *theirs]
     if not values:
         return None
-    kind = _kind_of(values, typed)
+    all_, own, other = _tally(values), _tally(ours), _tally(theirs)
+    kind = _kind_of([v for v, _ in all_], typed)
     with localcontext(WIDE):
-        bars, more = {"number": _numbers, "date": _dates, "place": lambda v: (places.marks(v), sum(not places.point(x) for x in v)), "area": areas.marks, "text": _texts}[kind](values)
+        if kind == "place":
+            bars, more = places.marks(values), sum(n for v, n in all_ if not places.point(v))
+        elif kind == "area":
+            bars, more = areas.marks(values)
+        else:
+            bars, more = {"number": _numbers, "date": _dates, "text": _texts}[kind](all_)
         if there is not None:
-            bars = [{**b, "count": n, "other": m} for b, n, m in zip(bars, _count(kind, bars, ours), _count(kind, bars, theirs), strict=True)]
+            bars = [{**b, "count": n, "other": m} for b, n, m in zip(bars, _count(kind, bars, own), _count(kind, bars, other), strict=True)]
         out = {"property": name, "kind": kind, "bars": bars, "more": more, "without": without}
         if kind == "number":
-            out |= _sums(ours)
+            out |= _sums(own)
         if there is not None:
-            out["other"] = {"without": others, **(_sums(theirs) if kind == "number" else {})}
+            out["other"] = {"without": others, **(_sums(other) if kind == "number" else {})}
     return out
 
 
@@ -355,27 +387,35 @@ def _once(v: Any) -> list:
     return [*{_key(x): x for x in reversed(v)}.values()][::-1] if isinstance(v, list) else [v]
 
 
-def _sums(values: list[Any]) -> dict:
+def _sums(values: Tally) -> dict:
     if not values:
         return {"sum": None, "avg": None, "min": None, "max": None}
-    ns = [_number(v) or Decimal(0) for v in values]
-    total = sum(ns, Decimal(0))
-    return {"sum": _plain(total), "avg": _plain(_rounded(total / len(ns), "0.0001")), "min": _plain(min(ns)), "max": _plain(max(ns))}
+    ns = [(_number(v) or Decimal(0), n) for v, n in values]
+    total = sum((x * n for x, n in ns), Decimal(0))
+    low, high = min(x for x, _ in ns), max(x for x, _ in ns)
+    return {"sum": _plain(total), "avg": _plain(_rounded(total / sum(n for _, n in ns), "0.0001")), "min": _plain(low), "max": _plain(high)}
 
 
-def _count(kind: str, bars: list[dict], values: list[Any]) -> list[int]:
+def _added(pairs: Iterable[tuple[Any, int]]) -> Counter:
+    out: Counter = Counter()
+    for k, n in pairs:
+        out[k] += n
+    return out
+
+
+def _count(kind: str, bars: list[dict], values: Tally) -> list[int]:
     """How many of the values are in each bar. The bars were made from these values and those of the other set."""
     if kind == "number" and "to" in bars[0]:
         starts = [_number(b["label"]) or Decimal(0) for b in bars]
-        at = Counter(bisect_right(starts, _number(v) or Decimal(0)) - 1 for v in values)
+        at = _added((bisect_right(starts, _number(v) or Decimal(0)) - 1, n) for v, n in values)
         return [at[i] for i in range(len(bars))]
     if kind == "date":
         size = len(bars[0]["label"])
-        of = Counter(v[:size] for v in values)
+        of = _added((v[:size], n) for v, n in values)
         return [of[b["label"]] for b in bars]
     if kind == "place":
-        return [sum(M.compare(v, o["op"], o["value"]) for v in values for o in b["only"]) for b in bars]
-    same = Counter(_key(v) for v in values)
+        return [sum(n for v, n in values for o in b["only"] if M.compare(v, o["op"], o["value"])) for b in bars]
+    same = _added((_key(v), n) for v, n in values)
     return [same[_key(b["label"])] for b in bars]
 
 
@@ -385,29 +425,29 @@ def _key(v: Any) -> Any:
     return str(v).casefold() if n is None else n
 
 
-def _texts(values: list[Any]) -> tuple[list[dict], int]:
+def _texts(values: Tally) -> tuple[list[dict], int]:
     """The most common values. Two spellings that a filter takes as equal are one bar."""
     first: dict[Any, Any] = {}
     counts: Counter = Counter()
-    for v in values:
+    for v, n in values:
         k = _key(v)
         first.setdefault(k, v)
-        counts[k] += 1
+        counts[k] += n
     return [{"label": first[k], "count": c, "only": [{"op": "eq", "value": first[k]}]} for k, c in counts.most_common(MAX_BARS)], max(0, len(counts) - MAX_BARS)
 
 
-def _numbers(values: list[Any]) -> tuple[list[dict], int]:
+def _numbers(values: Tally) -> tuple[list[dict], int]:
     """At most twelve ranges of the same round width."""
-    ns = [_number(v) or Decimal(0) for v in values]
-    low, high = min(ns), max(ns)
+    ns = [(_number(v) or Decimal(0), n) for v, n in values]
+    low, high = min(x for x, _ in ns), max(x for x, _ in ns)
     if low == high:
-        return [{"label": _plain(low), "count": len(ns), "only": [{"op": "eq", "value": _plain(low)}]}], 0
+        return [{"label": _plain(low), "count": sum(n for _, n in ns), "only": [{"op": "eq", "value": _plain(low)}]}], 0
     size = Decimal(10) ** ((high - low) / 8).adjusted()
     step = next(s for m in (1, 2, 5, 10, 20) if high // (s := size * m) - low // s < MAX_BARS and (high - low) / s <= 9)
     # // cuts towards zero, which would put -5 and 5 in one range.
     def at(n: Decimal) -> int:
         return int((n / step).to_integral_value(rounding="ROUND_FLOOR"))
-    counts = Counter(at(n) for n in ns)
+    counts = _added((at(x), n) for x, n in ns)
     out = []
     for i in range(at(low), at(high) + 1):
         a, b = _plain(step * i), _plain(step * (i + 1))
@@ -415,11 +455,11 @@ def _numbers(values: list[Any]) -> tuple[list[dict], int]:
     return out, 0
 
 
-def _dates(values: list[str]) -> tuple[list[dict], int]:
+def _dates(values: Tally) -> tuple[list[dict], int]:
     """Days, months or years, whichever gives a readable number of bars, with the empty ones in between.
 
     Dates such as 9999-12-31 stand for "no end", so over a long span only years that occur are shown."""
-    days = [date.fromisoformat(v[:10]) for v in values]
+    days = _added((date.fromisoformat(v[:10]), n) for v, n in values)
     low, high = min(days), max(days)
     months = (high.year - low.year) * 12 + high.month - low.month
     size = 10 if (high - low).days < MAX_BARS else 7 if months < 24 else 4  # how much of 2026-12-24 names the bar
@@ -432,7 +472,7 @@ def _dates(values: list[str]) -> tuple[list[dict], int]:
             return d + timedelta(days=1) if size == 10 else start(d + timedelta(days=32)) if size == 7 else d.replace(year=d.year + 1)
         except (OverflowError, ValueError):
             return None  # nothing comes after the year 9999
-    counts = Counter(start(d) for d in days)
+    counts = _added((start(d), n) for d, n in days.items())
     if size == 4 and high.year - low.year >= 40:
         shown = sorted(d for d, _ in counts.most_common(MAX_BARS))
     else:

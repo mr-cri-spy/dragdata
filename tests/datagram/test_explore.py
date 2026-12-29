@@ -1,10 +1,12 @@
 """Explore: filters, charts whose bars add up and filter to what they count, steps over links, and nothing hidden shown."""
 from __future__ import annotations
 
+import json
 from decimal import Decimal, localcontext
 
 import pytest
 
+from dragdata.datagram import db as T
 from dragdata.datagram import explore as E
 from dragdata.datagram.actions import compare
 
@@ -159,7 +161,7 @@ def test_very_large_and_very_small_numbers(values, kind):
 
 @pytest.mark.parametrize("values", [[1, 2], [0, 100], [-5, 5], [0.1, 0.35, 0.9], [1, 1_000_000_000], [99, 101], [-0.003, 12.5, 7], [3, 3], [0, 9], [10, 80]])
 def test_ranges_cover_every_number_once(values):
-    bars, _ = E._numbers(values)
+    bars, _ = E._numbers(E._tally(values))
     assert 1 <= len(bars) <= E.MAX_BARS and sum(b["count"] for b in bars) == len(values)
     for v in values if len(bars) > 1 else []:
         assert sum(Decimal(str(b["label"])) <= Decimal(str(v)) < Decimal(str(b["to"])) for b in bars) == 1
@@ -168,7 +170,7 @@ def test_ranges_cover_every_number_once(values):
 @pytest.mark.parametrize("values, n", [(["2026-01-31", "2026-02-02"], 3), (["2024-02-29", "2026-01-01"], 24), (["1990-01-01", "2026-05-05"], 37),
                                        (["2026-01-01", "9999-12-31"], 2), (["9999-12-31", "9999-12-31"], 1), (["9999-01-01", "9999-12-31"], 12)])
 def test_dates_of_any_span(values, n):
-    bars, more = E._dates(values)
+    bars, more = E._dates(E._tally(values))
     assert len(bars) == n and sum(b["count"] for b in bars) + more == 2
 
 
@@ -253,3 +255,17 @@ def test_amounts_that_cashflow_keeps_as_text_are_charted_as_numbers(w):
     for long in ("9007199254740993", "1." + "0" * 98 + "1"):
         assert E._chart("n", [(None, {"n": long}), (None, {"n": "8"})], typed="decimal")["kind"] == "text"
     assert E._chart("n", [(None, {"n": "0.10"}), (None, {"n": "12500000000.00"})], typed="decimal")["kind"] == "number"
+
+
+def test_values_that_are_equal_but_not_the_same_are_counted_apart_and_in_their_order():
+    values = ["b", 1, True, 1.0, "1", "b", {"x": 1}, {"x": 1}, 1]
+    got = E._tally(values)
+    assert [(type(v), v, n) for v, n in got] == [(str, "b", 2), (int, 1, 2), (bool, True, 1), (float, 1.0, 1), (str, "1", 1), (dict, {"x": 1}, 2)]
+    c = E._chart("n", [(None, {"n": v}) for v in ["Open", "paid", "open", "OPEN", "paid"]])
+    assert [(b["label"], b["count"]) for b in c["bars"]] == [("Open", 3), ("paid", 2)]
+
+
+@pytest.mark.parametrize("said", ['{"a": [1, 2.5, null, true], "b": "\\u20b9 5"}', "[]", '[{"x": ""}]', "null", '"é"', "12345678901234567890"])
+def test_what_is_stored_as_json_reads_as_before(said):
+    assert T._read_json(said) == T._read_json(said.encode()) == json.loads(said)
+    assert T._read_json("[]") is not T._read_json("[]")  # nobody changes the list of another one
