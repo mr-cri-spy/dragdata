@@ -1,6 +1,7 @@
 """Joining tables by names that are written nearly alike."""
 from __future__ import annotations
 
+import random
 import sys
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from dragdata.datagram import combine as X
+from dragdata.datagram import near_names as N
 from dragdata.datagram.near_names import Names
 
 from .test_combine import hide, w  # noqa: F401
@@ -38,6 +40,36 @@ def test_one_that_fits_as_well_is_never_left_out():
     many = ["Robert Trading", "Roert Traders", *(f"Robert Alpha{i}" for i in range(199)), *(f"Other{i} Traders" for i in range(199))]
     assert Names(many).find("Robert Traders") == ([], True)
     assert Names([f"Suresh {'abcdefghijklmnopqrst'[i % 20]}{'abcdefghijklmnopqrst'[i // 20]}x" for i in range(400)]).find("Suresh") == ([], True), "too many to look at"
+
+
+def test_no_like_word_is_missed():
+    """Every word that counts as the same is found, whatever differs, as if each had been compared."""
+    names = N.Names(["Bhandrashekar Traders", "Chandrashekar Traders"])
+    assert names.find("Chandrashekhar Traders") == ([], True)
+    pick = random.Random(7)
+    base = ["".join(pick.choice("aeiourstnmlkhp") for _ in range(pick.randint(3, 16))) for _ in range(60)] + ["traders", "enterprises", "services"]
+
+    def changed(x):
+        for _ in range(pick.randint(0, 3)):
+            i = pick.randrange(len(x) + 1)
+            x = x[:i] + pick.choice(["", "a", "r", "h", x[i:i + 1] * 2]) + x[i + pick.randint(0, 1):]
+        return x
+    listed = {y for x in base for y in (x, *(changed(x) for _ in range(12))) if y}
+    names = N.Names(listed)
+    alike = 0
+    for x in [changed(pick.choice(base)) or "x" for _ in range(400)]:
+        found = names._like(x)
+        assert found == {y for y in names.holding if N._same(x, y)}, x
+        alike += len(found)
+    assert alike > 1000, "the test compares something"
+
+
+def test_what_is_remembered_has_a_limit():
+    names = N.Names(f"Suresh{a} Depot{i}" for a in ("", "h") for i in range(2_000))
+    names.room = 10_000
+    for a in "abcdefghij":
+        assert names.find(f"Suresh{a} Unknown") == ([], False)
+    assert sum(map(len, names.known.values())) <= 10_000
 
 
 def test_long_texts_take_no_time():

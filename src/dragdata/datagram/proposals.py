@@ -10,8 +10,9 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+import re
+from collections.abc import Callable, Collection, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from inspect import signature
 from typing import Annotated, Any, Literal, NamedTuple
 
@@ -524,10 +525,23 @@ def steps(task: Any) -> list[dict]:
     return task["payload"]["steps"] if "steps" in task["payload"] else [task["payload"]]
 
 
-def told(step: dict, role: str, view: View | None = None) -> dict:
+def unfamiliar(conn: Connection, ws: str, task: Any) -> frozenset[tuple[str, str]]:
+    """The properties, of those whose format a draft changes, that are not there under this name yet. ``conn`` sees the workspace as it is now.
+    So it is not known whether they are hidden: the draft could have renamed a hidden one, or work one out from it."""
+    named = {(s["at"], s["body"]["property"]) for s in steps(task) if s["op"] == "format_property"}
+    if not named:
+        return frozenset()
+    t = T.object_types.c
+    there = {(tid, p["name"]) for tid, props in conn.execute(sa.select(t.id, t.properties).where(t.workspace_id == ws, t.id.in_({x for x, _ in named}))) for p in props}
+    there -= {(s["at"], s["body"]["to"]) for s in steps(task) if s["op"] == "rename_property"}
+    return frozenset(named - there)
+
+
+def told(step: dict, role: str, view: View | None = None, new: Collection[tuple[str, str]] = ()) -> dict:
     """A change of a draft as this reader may see it. What an action or an automatic request does is for owners, so others who
-    work in the same draft, or see it in the review queue, only learn that there is one. So it is with how a value is shown that is hidden from them."""
-    if step["op"] == "format_property" and view and view.hides(step["at"], step["body"]["property"]):
+    work in the same draft, or see it in the review queue, only learn that there is one. So it is with how a value is shown that is hidden from them, and for whom anything is hidden also with
+    ``new`` properties, see ``unfamiliar``."""
+    if step["op"] == "format_property" and view and (view.hides(step["at"], step["body"]["property"]) or (step["at"], step["body"]["property"]) in new):
         what = "how a property is shown"
     elif role == "owner" or step["op"] not in _FOR_OWNERS:
         return step
@@ -536,13 +550,14 @@ def told(step: dict, role: str, view: View | None = None) -> dict:
     return {"id": step["id"], "op": step["op"], "title": f"A change to {what}", "rows": [], "by_email": step.get("by_email")}
 
 
-def told_all(task: dict, role: str, view: View | None = None) -> dict:
+def told_all(conn: Connection, ws: str, task: dict, role: str, view: View) -> dict:
     """A review task with ``told`` for each of its changes."""
     p = task["payload"]
     if task["kind"] != KIND or "steps" not in p:
         return task
     seen = {"seen": mark(task)} if role == "owner" else {}  # nobody else approves, and it is worked out from what they are not told
-    return {**task, "payload": {**p, "steps": [told(s, role, view) for s in p["steps"]]}, **seen}
+    new = unfamiliar(conn, ws, task) if view else ()
+    return {**task, "payload": {**p, "steps": [told(s, role, view, new) for s in p["steps"]]}, **seen}
 
 
 def mark(task: Any) -> str:
@@ -564,10 +579,13 @@ class StepError(ActionError):
 _HELD = {"save_type", "delete_type", "save_property", "delete_property", "save_link", "delete_link"}
 
 
-def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None, reader: str = "owner", view: View | None = None) -> list[dict]:
+def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None, reader: str = "owner", view: View | None = None,
+             around: Callable[[str], AbstractContextManager] = lambda op: nullcontext()) -> list[dict]:
     """Every change of the task in its order, as the person who asked for it may make it. Returns what each one did.
-    ``reader`` is the role of who is told what went wrong, and ``view`` what they may see."""
+    ``reader`` is the role of who is told what went wrong, and ``view`` what they may see.
+    Each change is made inside ``around`` of what it does."""
     known: dict[str, tuple[dict, str]] = {}
+    new = unfamiliar(conn, ws, task) if view else ()
     out = []
     for s in steps(task):
         p = s if "by" in s else task["payload"]  # several people can work in one draft
@@ -581,22 +599,46 @@ def make_all(conn: Connection, ws: str, task: Any, approver: dict | None = None,
             if jsonable(OPS[op].now(conn, ws, at, body)) != s["was"]:
                 raise ActionError("This definition has changed since. Reject this and ask for the change again" if s is task["payload"]
                                   else "this definition has changed since", 409)
-            with T.ids_from(s["id"]) if "id" in s else nullcontext():
+            with T.ids_from(s["id"]) if "id" in s else nullcontext(), around(op):
                 out.append(_make(conn, ws, op, at, body, _by(conn, ws, user, role), approver))
         except (ActionError, RenameError, LookupError) as exc:
             if "id" in s:
-                seen = told(s, reader, view)
+                seen = told(s, reader, view, new)
                 raise StepError(f"{s['title']}: {exc}" if seen is s else f"{seen['title']} can no longer be made", s["id"]) from exc
             raise
     return out
 
 
+def _unsaid(task: Any, role: str) -> set[str]:
+    """What the actions and automatic requests of a draft are called, for a reader who only learns that there are some."""
+    return set() if role == "owner" else {str(n) for s in steps(task) if s["op"] in _FOR_OWNERS for n in (s["body"].get("name"), s["body"].get("title"), s["at"]) if n}
+
+
 def make_for(conn: Connection, ws: str, task: Any, role: str, view: View) -> None:
     """The same for somebody who looks around in the draft. They do not see what an owner prepares of actions and automatic
-    requests, just as ``told`` keeps it from them: those stay as they are now."""
+    requests, just as ``told`` keeps it from them: those stay as they are now, with the properties and the history that they would add."""
+    private = [] if role == "owner" else [s for s in steps(task) if s["op"] in _FOR_OWNERS]
+    if not private:
+        make_all(conn, ws, task, reader=role, view=view)
+        return
+    start = conn.execute(sa.select(sa.func.max(T.ontology_changes.c.version)).where(T.ontology_changes.c.workspace_id == ws)).scalar() or 0
     kept = [(t, {r["id"]: dict(r) for r in conn.execute(sa.select(t).where(t.c.workspace_id == ws)).mappings()})
-            for t in (T.action_types, T.automations)] if role != "owner" and any(s["op"] in _FOR_OWNERS for s in steps(task)) else []
-    make_all(conn, ws, task, reader=role, view=view)
+            for t in (T.action_types, T.automations)]
+    types, history, added = T.object_types.c, T.ontology_changes.c, set()
+
+    def names() -> set[tuple[str, str]]:
+        return {(tid, p["name"]) for tid, props in conn.execute(sa.select(types.id, types.properties).where(types.workspace_id == ws)) for p in props}
+
+    @contextmanager
+    def around(op: str) -> Iterator[None]:
+        if op not in _FOR_OWNERS:
+            yield
+            return
+        last, before = conn.execute(sa.select(sa.func.max(history.version)).where(history.workspace_id == ws)).scalar() or 0, names()
+        yield
+        added.update(names() - before)
+        conn.execute(T.ontology_changes.delete().where(history.workspace_id == ws, history.version > last))
+    make_all(conn, ws, task, reader=role, view=view, around=around)
     for t, rows in kept:
         there = {r["id"]: dict(r) for r in conn.execute(sa.select(t).where(t.c.workspace_id == ws)).mappings()}
         if new := there.keys() - rows.keys():
@@ -606,6 +648,17 @@ def make_for(conn: Connection, ws: str, task: Any, role: str, view: View) -> Non
                 conn.execute(t.insert().values(**row))
             elif there[i] != row:
                 conn.execute(t.update().where(t.c.id == i).values(**row))
+    for h in conn.execute(sa.select(history.id, history.change).where(history.workspace_id == ws, history.version > start)).all():
+        if (also := (h.change or {}).get("updated")) and (gone := _unsaid(task, role) & {*also}):
+            conn.execute(T.ontology_changes.update().where(history.id == h.id).values(change={**h.change, "updated": [x for x in also if x not in gone]}))
+    # a property that a change they are told of names too stays, but not where it came from
+    others = set(re.findall(r"\w+", json.dumps([s["body"] for s in steps(task) if s["op"] not in _FOR_OWNERS])))
+    by = {f"action {s['body']['name']}" for s in private if s["op"] == "save_action"}
+    for tid, props in conn.execute(sa.select(types.id, types.properties).where(types.workspace_id == ws)).all():
+        rest = [{**p, "sources": [x for x in p.get("sources") or [] if x not in by]} if by & {*(p.get("sources") or [])} else p
+                for p in props if (tid, p["name"]) not in added or p["name"] in others]
+        if rest != props:
+            conn.execute(T.object_types.update().where(types.id == tid).values(properties=rest))
 
 
 def decide(conn: Connection, ws: str, task: Any, approve: bool, user: dict, role: str) -> dict:
@@ -651,8 +704,8 @@ def effect(engine: Engine, ws: str, user: dict, rid: str, settings: Settings) ->
         for x, did in zip(steps(task), done, strict=True):
             if did.get("objects"):
                 notes.append(f"{did['objects']:,} {'object has' if did['objects'] == 1 else 'objects have'} this property.")
-            if did.get("updated"):
-                notes.append(f"Also updated: {', '.join(did['updated'])}.")
+            if also := [n for n in did.get("updated") or [] if n not in _unsaid(task, role)]:
+                notes.append(f"Also updated: {', '.join(also)}.")
             if x["op"] == "limit_link" and (n := link_limits.summary(conn, ws).get(x["at"], {}).get("over_limit")):
                 notes.append(f"{n:,} {'record already has' if n == 1 else 'records already have'} more links than that.")
     return jsonable({"problem": None, "measures": measures, "examples": examples, "notes": notes, "questions": questions})

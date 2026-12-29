@@ -476,3 +476,40 @@ def test_what_goes_wrong_does_not_tell_a_hidden_format(w):  # noqa: F811
             with pytest.raises(P.StepError) as e:
                 P.make_all(conn, w.ws, task, reader="editor", view=view)
             assert said in str(e.value)
+
+
+def test_the_format_of_a_hidden_property_stays_hidden_under_a_new_name(w):  # noqa: F811
+    w.call("PUT", f"ontology/types/{w.inv}/visibility", {"property": "amount", "visible_to": "owner"})
+    d = _start(w, client=w.c)
+    w.call("POST", f"drafts/{d}/share", {"shared": True})
+    at, red = f"ontology/types/{w.inv}", {"style": "number", "colors": [{"op": "above", "value": "12345", "color": "red"}]}
+    _in(w, d, "POST", f"{at}/rename-property", {"property": "amount", "to": "billed"}, client=w.c)
+    _in(w, d, "PUT", f"{at}/format", {**red, "property": "billed"}, client=w.c)
+    _in(w, d, "PUT", f"{at}/format", {**red, "property": "paid"}, client=w.c)
+    titles = [c["title"] for c in _show(w, d)["changes"]]
+    assert titles[1] == "A change to how a property is shown" and "paid" in titles[2] and _show(w, d)["changes"][2]["rows"]
+    assert "12345" in str(_show(w, d)["changes"][2]) and "12345" not in str(_show(w, d)["changes"][1]), "what is not hidden is told"
+    assert "12345" in str(_show(w, d, w.c)["changes"][1]), "an owner sees it"
+    billed = next(p for t in _in(w, d, "GET", "ontology")["object_types"] for p in t["properties"] if p["name"] == "billed")
+    assert "format" not in billed
+
+
+def test_what_a_private_action_adds_to_a_type_stays_private(w):  # noqa: F811
+    d = _start(w, client=w.c)
+    w.call("POST", f"drafts/{d}/share", {"shared": True})
+
+    def action(name, prop):
+        return {"name": name, "title": name, "object_type_id": w.inv, "edits": [{"op": "set_property", "property": prop, "parameter": "given"}], "parameters": [{"name": "given", "type": "text"}]}
+    before = _in(w, d, "GET", "ontology")
+    _in(w, d, "PUT", "action-types", action("private_action", "private_result"), client=w.c)
+    _in(w, d, "PUT", "action-types", action("second_action", "told_result"), client=w.c)
+    after = _in(w, d, "GET", "ontology")
+    assert "private" not in str(after) and "told_result" not in str(after)
+    assert [v["id"] for v in after["versions"]] == [v["id"] for v in before["versions"]]
+    _in(w, d, "POST", f"ontology/types/{w.inv}/rename-property", {"property": "told_result", "to": "outcome"}, client=w.c)
+    after = _in(w, d, "GET", "ontology")
+    p = next(p for t in after["object_types"] if t["id"] == w.inv for p in t["properties"] if p["name"] == "outcome")
+    assert p["sources"] == [] and "private" not in str(after) and "second_action" not in str(after)
+    assert "second_action" not in str(w.call("GET", f"reviews/{d}/effect", client=w.ed))
+    assert "second_action" in str(w.call("GET", f"reviews/{d}/effect"))
+    assert "private_result" in str(_in(w, d, "GET", "ontology", client=w.c)), "an owner sees all of it"

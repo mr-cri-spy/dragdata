@@ -346,9 +346,10 @@ class DataGramMCP:
             if (a.get("status") or "open") == "open":
                 q = q.where(T.review_tasks.c.status == "open")
             view = View.load(conn, self.ws)
-            rows = view.tasks(conn, conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(50)).mappings().all())
+            rows = [told_all(conn, self.ws, r, "viewer", view)
+                    for r in view.tasks(conn, conn.execute(q.order_by(T.review_tasks.c.created_at.desc()).limit(50)).mappings().all())]
         return {"items": [{"id": r["id"], "kind": r["kind"], "status": r["status"], "title": r["title"],
-                           "payload": told_all(dict(r), "viewer")["payload"]} for r in rows]}
+                           "payload": r["payload"]} for r in rows]}
 
     def export(self, a: dict) -> dict:
         with self.engine.connect() as conn:

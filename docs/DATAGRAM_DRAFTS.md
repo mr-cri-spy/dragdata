@@ -33,7 +33,9 @@ under **Work in a draft**.
 - If an editor started it and others added something, an owner has to approve it, also where changes are not reviewed
   otherwise. So nobody makes with a colleague's rights what they could not make themselves.
 - What an owner adds about an action or an automatic request is shown to the others as "A change to an action", without
-  details. For them the pages also show actions as they are now.
+  details. For them the pages also show actions as they are now, without the properties that such an action would add.
+- How a value is shown can name the value. Where something is hidden from the reader, a change of the format is told without
+  details for a hidden property, and for one that only the draft has under that name.
 - When two people save at the same moment, the second change is tried again on top of the first. Who has the draft open
   is told within 15 seconds that somebody changed it.
 

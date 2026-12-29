@@ -1946,7 +1946,7 @@ def build_router(rt: Runtime) -> APIRouter:
             items = []
             types = G._type_map(conn, ws)
             for r in rows:
-                item = P.told_all(dict(r), role, view)
+                item = P.told_all(conn, ws, dict(r), role, view)
                 ids = r["payload"].get("object_ids") or ([r["payload"]["object_id"]] if r["payload"].get("object_id") else [])
                 ids = [*ids, *(x for part in r["payload"].get("linked") or [] for x in part), *filter(None, r["payload"].get("fits") or [])]
                 if ids:

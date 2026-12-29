@@ -130,7 +130,8 @@ def show(engine: Engine, ws: str, user: dict, rid: str) -> dict:
         task, role = _get(conn, ws, user, rid, own=False)
         p = task["payload"]
         waits, view = _waits(conn, ws, user, role, p["steps"]), View.load(conn, ws, role, user["id"])
-        seen = [P.told(s, role, view) for s in p["steps"]]
+        new = P.unfamiliar(conn, ws, task) if view else ()
+        seen = [P.told(s, role, view, new) for s in p["steps"]]
         try:
             P.make_all(conn, ws, task, reader=role, view=view)
         except ActionError as exc:
@@ -210,6 +211,7 @@ def remove(engine: Engine, ws: str, user: dict, rid: str, sid: str) -> None:
             if i is None:
                 raise ActionError("This change is not in the draft any more", 404)
             view = View.load(conn, ws, role, user["id"])
+            new = P.unfamiliar(conn, ws, task) if view else ()
             try:
                 P.make_all(conn, ws, task)
                 sound = True
@@ -224,7 +226,7 @@ def remove(engine: Engine, ws: str, user: dict, rid: str, sid: str) -> None:
                     try:
                         rest.append(_tried(conn, ws, P.asker(conn, ws, s if "by" in s else task["payload"]), s["op"], s["at"], P.OPS[s["op"]].body.model_validate(s["body"]), s["id"])[0])
                     except (ActionError, RenameError, LookupError) as exc:
-                        seen = P.told(s, role, view)
+                        seen = P.told(s, role, view, new)
                         raise ActionError(f"\u201c{seen['title']}\u201d needs this change{f' ({exc})' if seen is s else ''}. Remove that one first", 409) from exc
         _replace(engine, ws, user, rid, before, rest)
 

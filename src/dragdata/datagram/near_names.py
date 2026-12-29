@@ -18,7 +18,7 @@ import functools
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from .duplicates import FUZZY, GENERIC, latin, sounds, words
 
@@ -28,6 +28,7 @@ MOST = 300       # names that are compared with one name. With more it is left o
 MOST_WORDS = 20  # a longer text is no name, and only the very same one counts. So it is with longer words:
 LONGEST = 40     # comparing two takes time that grows with the square of their length
 _PRIVATE = re.compile(r"\(\s*p\s*\)|\bp\.?\s+(?=ltd|limited)", re.IGNORECASE)  # (P) Ltd.
+KEPT = 200_000   # so many names are remembered at once for the words that were asked for
 KNOWN = 0.05     # a trade word such as Traders counts as if at least this share of all names had it
 
 
@@ -51,6 +52,29 @@ def _same(a: str, b: str) -> float:
     return alike if len(short) >= 4 and alike >= FUZZY else 0.0
 
 
+def _pairs(x: str) -> frozenset[tuple[str, int]]:
+    """The pairs of letters next to each other, with a number for one that comes again."""
+    seen: Counter[str] = Counter()
+    out = set()
+    for i in range(len(x) - 1):
+        seen[p := x[i:i + 2]] += 1
+        out.add((p, seen[p]))
+    return frozenset(out)
+
+
+@functools.lru_cache(maxsize=None)  # at most LONGEST
+def _lengths(a: int) -> list[tuple[int, int, int, int]]:
+    """How long a word can be that is as alike to one of ``a`` letters as ``FUZZY`` asks. For each length ``b``: how many letters of
+    either word the other may lack, and how many pairs of letters both then have at least. A letter that only one of them has
+    takes away at most two pairs of that word and one of the other."""
+    out = []
+    for b in range(4, LONGEST + 1):
+        both = next(m for m in range(a + b + 1) if 2 * m / (a + b) >= FUZZY)
+        if min(a, b) >= max(both, 4):
+            out.append((b, a - both, b - both, max(3 * both - 1 - a - b, 1)))
+    return out
+
+
 class Names:
     """The names of one list. Built once, then asked for one name after the other."""
 
@@ -68,23 +92,44 @@ class Names:
             if len(w) <= MOST_WORDS:
                 for x in w:
                     self.holding[x].add(w)
-        self.written: dict[str, list[str]] = defaultdict(list)  # a key -> the words that have it
+        self.begins: dict[str, list[str]] = defaultdict(list)  # three letters -> the words that begin so
+        self.said: dict[str, list[str]] = defaultdict(list)  # how words sound -> those that do
+        self.pairs: dict[str, frozenset[tuple[str, int]]] = {}
+        self.paired: dict[tuple[str, int, int], list[str]] = defaultdict(list)  # a pair, how long a word is, and where in it -> the words
         for x in self.holding:
-            for k in self._keys(x):
-                self.written[k].append(x)
+            if 3 <= len(x) <= LONGEST and not any(c.isdigit() for c in x):
+                self.begins[x[:3]].append(x)
+                self.said[sounds(x)].append(x)
+                self.pairs[x] = _pairs(x)
+                for i in range(len(x) - 1):
+                    self.paired[x[i:i + 2], len(x), i].append(x)
         self.known: dict[str, set[tuple[str, ...]]] = {}
+        self.room = KEPT
 
     @staticmethod
     def _words(name: str) -> tuple[str, ...]:
         return tuple(words(latin(_PRIVATE.sub(" ", name))))
 
-    @staticmethod
-    def _keys(x: str) -> set[str]:
-        """Two words that count as the same share one of these: how they begin, how they sound, or all letters but one."""
-        if len(x) > LONGEST:
-            return {x}
-        out = {x[:3]} | ({f"~{s}"} if len(s := sounds(x)) >= 2 else set())
-        return out | {f"-{x[:i]}{x[i + 1:]}" for i in range(len(x))} | {f"-{x}"} if len(x) >= 4 else out
+    def _like(self, x: str) -> set[str]:
+        """Every word of the list that counts as the same as this one. None may be missing: a name that is left out could fit
+        just as well as the one that is found. So this follows the three ways in which ``_same`` takes two words for one."""
+        maybe = {x} if x in self.holding else set()
+        if 3 <= len(x) <= LONGEST and not any(c.isdigit() for c in x):
+            maybe.update(y for y in self.begins.get(x[:3], ()) if x in GENERIC or y in GENERIC)
+            maybe.update(self.said.get(sounds(x), ()))
+            maybe.update(self._spelled(x))
+        return {y for y in maybe if _same(x, y)}
+
+    def _spelled(self, x: str) -> Iterator[str]:
+        """The words that share enough pairs of letters with this one."""
+        mine = _pairs(x)
+        for n, lost, new, need in _lengths(len(x)):
+            at = [[p for j in range(max(i - lost, 0), i + new + 1) if (p := self.paired.get((x[i:i + 2], n, j)))] for i in range(len(x) - 1)]
+            at.sort(key=lambda found: sum(map(len, found)))
+            # whoever shares ``need`` of the pairs has one of any len(at) - need + 1 of them, so the rarest will do
+            for y in {y for found in at[:len(at) - need + 1] for part in found for y in part}:
+                if len(mine & self.pairs[y]) >= need:
+                    yield y
 
     def _weight(self, word: str) -> float:
         share = (self.count[word] + 1) / (len(self.of) + 20)
@@ -107,10 +152,15 @@ class Names:
 
     def _with(self, x: str) -> set[tuple[str, ...]]:
         """The names with a word like this one."""
-        if x not in self.known:
-            alike = {y for k in self._keys(x) for y in self.written.get(k, ())}
-            self.known[x] = set().union(*(self.holding[y] for y in alike if _same(x, y)))
-        return self.known[x]
+        if (out := self.known.get(x)) is None:
+            alike = self._like(x)
+            if len(alike) == 1:
+                return self.holding[next(iter(alike))]
+            out = set().union(*(self.holding[y] for y in alike))
+            if len(out) <= self.room:  # a common first name can stand in thousands of names, so not all of them are kept
+                self.room -= len(out)
+                self.known[x] = out
+        return out
 
     def _near(self, w: tuple[str, ...]) -> set[tuple[str, ...]] | None:
         """Every name that could stand for this one, or None if those are too many to look at. A part of them would not do:
@@ -135,7 +185,7 @@ class Names:
             return [], False
         if w in self.of:
             return self.of[w], False
-        if turned := self.turned.get(tuple(sorted(w))):
+        if len(w) <= MOST_WORDS and (turned := self.turned.get(tuple(sorted(w)))):
             return (self.of[turned[0]], False) if len(turned) == 1 else ([], True)
         if (near := self._near(w)) is None:
             return [], True
