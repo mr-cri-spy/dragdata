@@ -119,9 +119,13 @@ def _signed_in(conn, request: Request) -> dict:
 
 
 def hold_user(conn, user_id: str) -> None:
-    """Until this transaction ends, the person's password stays as it is and nobody switches the account off. SQLite does not
-    lock a row, but there a transaction that has read cannot write once another one has."""
-    conn.execute(sa.select(T.users.c.id).where(T.users.c.id == user_id).with_for_update(read=True)).first()
+    """Until this transaction ends, the person's password stays as it is and nobody switches the account off. SQLite has no lock on a
+    row, and a read there does not even begin a transaction, so a write that changes nothing takes its one lock."""
+    u = T.users
+    if conn.dialect.name == "sqlite":
+        conn.execute(u.update().where(u.c.id == user_id).values(id=u.c.id))
+    else:
+        conn.execute(sa.select(u.c.id).where(u.c.id == user_id).with_for_update(read=True)).first()
 
 
 def still_signed_in(conn, request: Request, user: dict) -> None:

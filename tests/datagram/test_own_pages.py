@@ -191,10 +191,25 @@ def test_a_password_that_changes_while_someone_says_yes(w, monkeypatch):
     assert once and r.status_code == 401 and w.dg.count(T.oauth_codes) == 0
 
 
+def test_a_new_password_waits_for_a_yes_that_is_being_given(w, monkeypatch):
+    here = w.member("asha@example.com", "viewer")
+    elsewhere, done, real = w.dg.login("asha@example.com", client=TestClient(w.dg.app)), [], oauth.still_signed_in
+    t = threading.Thread(target=lambda: (_new_password(w, elsewhere), done.append(1)))
+
+    def then_changed(*a):
+        real(*a)
+        t.start()
+        t.join(1)
+        assert not done
+    monkeypatch.setattr(oauth, "still_signed_in", then_changed)
+    code = _code_for(w, here)
+    t.join(20)
+    assert done and w.dg.count(T.oauth_codes) == 0
+    _swap(w, code, 400)
+
+
 @pytest.mark.parametrize("what", ["password", "page", "member"])
 def test_what_ends_a_session_waits_for_a_sign_in_that_is_being_made(w, what):
-    if w.dg.rt.engine.dialect.name != "postgresql":
-        pytest.skip("SQLite has one writer at a time")
     asha = w.member("asha@example.com", "viewer")
     code, done = _code_for(w, asha), []
     uid = _uid(w)
