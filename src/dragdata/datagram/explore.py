@@ -14,11 +14,13 @@ import io
 import re
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
+from functools import partial
 from typing import Any, Literal
 
+import sqlalchemy as sa
 from pydantic import Field, model_serializer, model_validator
 from sqlalchemy.engine import Connection
 
@@ -27,7 +29,8 @@ from . import formats
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
-from . import areas, lists, places
+from . import areas, by_value, lists, places
+from . import db as T
 from . import measures as M
 from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _Strict
 from .measures import _known, _order
@@ -35,6 +38,7 @@ from .row_limits import Rows
 from .visibility import View
 
 EVERY_ROW = Rows()
+OBJ = T.objects.c
 NUMERIC = ("integer", "decimal", "number", "currency")
 MAX_STEPS, MAX_CHARTS, MAX_BARS, MAX_EXPORT = 4, 8, 12, 100_000
 COUNT_LINKS_UP_TO = 5_000  # objects; beyond that it would take longer than the page itself
@@ -202,6 +206,14 @@ def run(conn: Connection, ws: str, x: Exploration, view: View, rows: Rows = EVER
     formulas = [n for n in (last.calculated.ready if last.calculated else {}) if n in names]
     asked = {*(x.columns or []), *(x.charts or []), *([x.sort] if x.sort else [])}
     also = [n for n in formulas if n in asked or None in (x.columns, x.charts)]
+    kind = G._type_map(conn, ws).get(last.id) or {}
+    own: set[str | None] = {kind.get("key_property"), kind.get("title_property")}
+    if not also and (whole := _whole(conn, ws, x, last, own, rows)):
+        total, left, held, here_ = whole
+        charts, columns = _shown(conn, ws, x, last, seen, own, held, None, view, lambda c: _paid_in(conn, ws, last, c, view, held, rows, here_))
+        page = _page(conn, x, last, names, here_)
+        return _said(last, x, seen, formulas, names, total, left, [{"type": last.name, "total": total}], None, columns, charts,
+                     [] if last.is_interface else _links(conn, ws, last.id, None, rows), page)
     about, here, left_out, trail = _walk(conn, ws, x.steps, view, rows, also)
     there, compared = None, None
     if x.against:
@@ -211,18 +223,96 @@ def run(conn: Connection, ws: str, x: Exploration, view: View, rows: Rows = EVER
                     "left_out": dict(there_left_out), "steps": there_trail}
     found = _kept(x, here, there or [])
     either = [*{o.id: (o, v) for o, v in [*here, *(there or [])]}.values()]
-    kind = G._type_map(conn, ws).get(about.id) or {}
-    own: set[str | None] = {kind.get("key_property"), kind.get("title_property")}
-    typed = {p["name"]: p.get("type") for p in seen}
-    charts = [c for n in x.charts if n in names and (c := _chart(n, here, there, typed[n]))] if x.charts is not None else _pick(seen, own, here, there)
-    charts = [{**c, "warning": w} if c["kind"] == "number" and (w := _mixed(about, c["property"], either, view)) else c for c in charts]
-    columns = [n for n in x.columns if n in names] if x.columns is not None else _columns(seen, own, found, formats.listed(conn, ws, view).get(about.id, {}))
+    held = {p["name"]: _held(here, p["name"]) for p in seen}
+    others = {p["name"]: _held(there, p["name"]) for p in seen} if there is not None else None
+    listed = {p["name"]: _held(found, p["name"]) for p in seen} if x.against and x.keep else held
+    charts, columns = _shown(conn, ws, x, about, seen, own, held, others, view, lambda c: _mixed(about, c, either, view), listed)
     page = _sorted(found, x, names)[x.page * x.size:(x.page + 1) * x.size]
-    return {"type": {"id": about.id, "name": about.name}, "total": len(found), "left_out": dict(left_out), "steps": trail, "against": compared,
+    links = [] if about.is_interface or x.keep else _links(conn, ws, about.id, {o.id for o, _ in found} if len(found) <= COUNT_LINKS_UP_TO else None, rows)
+    return _said(about, x, seen, formulas, names, len(found), dict(left_out), trail, compared, columns, charts, links, page)
+
+
+def _shown(conn: Connection, ws: str, x: Exploration, about: I.Target, seen: list[dict], own: set[str | None], here: dict[str, Held],
+           there: dict[str, Held] | None, view: View, mixed: Callable[[str], str | None], listed: dict[str, Held] | None = None) -> tuple[list[dict], list[str]]:
+    """The charts, and the names of the columns. ``listed`` has the values of the objects in the list, where these are others than ``here``."""
+    typed = {p["name"]: p.get("type") for p in seen}
+    charts = [c for n in x.charts if n in typed and (c := _chart(n, here[n], there and there[n], typed[n]))] if x.charts is not None else _pick(seen, own, here, there)
+    charts = [{**c, "warning": w} if c["kind"] == "number" and (w := mixed(c["property"])) else c for c in charts]
+    return charts, [n for n in x.columns if n in typed] if x.columns is not None else _columns(
+        seen, own, listed or here, formats.listed(conn, ws, view).get(about.id, {}))
+
+
+def _said(about: I.Target, x: Exploration, seen: list[dict], formulas: list[str], names: set[str], total: int, left_out: dict, trail: list[dict],
+          compared: dict | None, columns: list[str], charts: list[dict], links: list[dict], page: list[tuple[Any, dict]]) -> dict:
+    return {"type": {"id": about.id, "name": about.name}, "total": total, "left_out": left_out, "steps": trail, "against": compared,
             "properties": [{"name": p["name"], "type": p.get("type"), "formula": p["name"] in formulas} for p in seen],
             "columns": columns, "columns_left_out": len(x.columns or []) - len([n for n in x.columns or [] if n in names]),
-            "charts": charts, "links": [] if about.is_interface or x.keep else _links(conn, ws, about.id, found, rows),
+            "charts": charts, "links": links,
             "objects": [{"id": o.id, "title": o.title, "type_id": o.object_type_id, "values": [v.get(c) for c in columns]} for o, v in page]}
+
+
+# --------------------------------------------------------------------------- all objects of a large type
+def _whole(conn: Connection, ws: str, x: Exploration, about: I.Target, own: set[str | None], rows: Rows) -> tuple[int, dict, dict[str, Held], list[Any]] | None:
+    """How many objects there are, how many are left out, the values of each property, and what the objects have to meet,
+    without reading every object. None for a set that is read faster at once, such as a small one, and for one with steps or
+    a filter on something else than a few values. SQLite is for small workspaces."""
+    if len(x.steps) > 1 or x.against or conn.dialect.name != "postgresql":
+        return None
+    conditions = x.steps[0].conditions
+    if any(c.link_type_id or c.by_list() or c.part or about.calculated and c.property in about.calculated.ready for c in conditions):
+        return None
+    numbers = {p["name"] for p in about.properties if p.get("type") in NUMERIC}
+    if any(c.property in numbers and c.op in ("gt", "gte", "lt", "lte") for c in conditions):  # too many different values, and most records are left out before they are read
+        return None
+    here = [OBJ.workspace_id == ws, OBJ.object_type_id.in_(about.type_ids), OBJ.status == "active", *([rows.where()] if rows.limited else [])]
+    if (conn.execute(sa.select(sa.func.count()).where(*here)).scalar() or 0) <= COUNT_LINKS_UP_TO:
+        return None
+    if conditions:
+        d = M.MeasureDefinition(kind="metric", name="explored", title="Explored", object_type_id=about.id, conditions=conditions)
+        asked: dict[str, list[tuple[str, Any]]] = {}
+        for c, v in M._asked(d, T.now().date())[0]:
+            asked.setdefault(c.property or "", []).append((c.op, v))
+        only = by_value.passing(conn, about, here, {p: partial(_meets, tests) for p, tests in asked.items()})
+        if only is None:
+            return None
+        here.append(only)
+    counts = {bool(stub): n for stub, n in conn.execute(sa.select(OBJ.is_stub, sa.func.count()).where(*here).group_by(OBJ.is_stub))}
+    total = counts.get(False, 0)
+    if total <= COUNT_LINKS_UP_TO:
+        return None
+    # Every record has its own key and title, so they are only read for a chart that somebody asks for.
+    each = by_value.spread(conn, about, [*here, OBJ.is_stub.is_(False)], [p["name"] for p in about.properties if p["name"] not in own or p["name"] in (x.charts or [])])
+    held = {p["name"]: _weighed(each.get(p["name"], []), total) for p in about.properties}
+    return total, {"referenced_only": n} if (n := counts.get(True)) else {}, held, here
+
+
+def _meets(tests: list[tuple[str, Any]], value: Any) -> bool:
+    return all(M.compare(value, op, right) for op, right in tests)
+
+
+def _weighed(values: Tally, total: int) -> Held:
+    full = [(v, n) for v, n in values if _has(v)]
+    return full, total - sum(n for _, n in full)
+
+
+def _page(conn: Connection, x: Exploration, about: I.Target, names: set[str], here: list[Any]) -> list[tuple[Any, dict]]:
+    """One page of the list."""
+    here, order = [*here, OBJ.is_stub.is_(False)], (OBJ.title, OBJ.id)
+    if not x.sort or x.sort not in names:
+        found = conn.execute(sa.select(*M._READ).where(*here).order_by(*order).offset(x.page * x.size).limit(x.size)).all()
+        return [(o, about.read(o.object_type_id, o.properties)) for o in found]
+    ids = by_value.in_order(conn, about, x.sort, here, order, _order, x.descending, x.page * x.size, x.size)
+    by_id = {o.id: o for o in conn.execute(sa.select(*M._READ).where(OBJ.id.in_(ids)))}
+    return [(o, about.read(o.object_type_id, o.properties)) for i in ids if (o := by_id.get(i))]
+
+
+def _paid_in(conn: Connection, ws: str, about: I.Target, charted: str, view: View, held: dict[str, Held], rows: Rows, here: list[Any]) -> str | None:
+    """The same as ``_mixed`` over all objects. The currency of each amount is only looked at if there are several."""
+    name = _currency(about, view)
+    if name is None or len({str(v).strip().upper() for v, _ in held[name][0]}) < 2:
+        return None
+    return _mix({str(a.props[name]).strip().upper() for a in by_value.read(conn, ws, about, [name, charted], rows, sa.and_(*here))
+                 if not a.is_stub and _has(a.props.get(name)) and _has(a.props.get(charted))})
 
 
 def _sorted(found: list[tuple[Any, dict]], x: Exploration, names: set[str]) -> list[tuple[Any, dict]]:
@@ -255,9 +345,8 @@ def _cell(v: Any) -> Any:
 
 
 # --------------------------------------------------------------------------- what is linked
-def _links(conn: Connection, ws: str, type_id: str, found: list[tuple[Any, dict]], rows: Rows) -> list[dict]:
-    """Where the links of these objects lead, with how many objects are there."""
-    ids = {o.id for o, _ in found} if len(found) <= COUNT_LINKS_UP_TO else None
+def _links(conn: Connection, ws: str, type_id: str, ids: set[str] | None, rows: Rows) -> list[dict]:
+    """Where the links of these objects lead, with how many objects are there, or without if ``ids`` is None."""
     return [{"link": e.link_type_id, "name": e.link, "type_id": e.type_id, "type": e.type_name,
              "count": None if ids is None else len(rows.among(conn, ws, M.Of._before(conn, ws, e.link_type_id, "target" if e.own == "source" else "source", ids, None, known=True)))}
             for e in L.ends(G._type_map(conn, ws), list(G._link_type_map(conn, ws).values()), type_id) if not rows.limited or e.type_id in rows.types] + _detailed(conn, ws, type_id, ids, rows)
@@ -276,18 +365,24 @@ def _has(v: Any) -> bool:
     return v not in (None, "")
 
 
-Tally = list[tuple[Any, int]]  # each value once with how often it is there, in the order in which they first came
+Tally = list[tuple[Any, int]]  # each value once with how often it is there
+Held = tuple[Tally, int]  # the values that a property has on some objects, a list as one value, and how many have none
 
 
-def _tally(values: Iterable[Any]) -> Tally:
+def _held(found: list[tuple[Any, dict]], name: str) -> Held:
+    full = _tally((x, 1) for _, v in found if _has(x := v.get(name)))
+    return full, len(found) - sum(n for _, n in full)
+
+
+def _tally(values: Iterable[tuple[Any, int]]) -> Tally:
     """Most columns repeat a few values many times, and reading a text as a number or a date is what takes long."""
     first: dict[Any, Any] = {}
     counts: Counter = Counter()
-    for v in values:
+    for v, n in values:
         k = (v.__class__, v) if v.__class__ in _PLAIN else (v.__class__, repr(v))  # 1, 1.0 and True are equal, but not the same
         if k not in first:
             first[k] = v
-        counts[k] += 1
+        counts[k] += n
     return [(v, counts[k]) for k, v in first.items()]
 
 
@@ -326,15 +421,14 @@ def _is_day(v: str) -> bool:
         return False
 
 
-def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None) -> list[dict]:
+def _pick(seen: list[dict], own: set[str | None], here: dict[str, Held], there: dict[str, Held] | None = None) -> list[dict]:
     """Charts of the properties that say something about the whole: not names or keys, where every object has its own,
     and not text that a program wrote for another one."""
     out = []
-    found = [*{o.id: (o, v) for o, v in [*here, *(there or [])]}.values()]
     for p in seen:
         if lists.fields(p.get("type")) or p["name"] in own:
             continue
-        tally = _tally(lists.flat(v[p["name"]] for _, v in found if _has(v.get(p["name"]))))
+        tally = _tally((x, n) for held in (here, there or {}) if p["name"] in held for v, n in held[p["name"]][0] for x in lists.each(v))
         values, total = [v for v, _ in tally], sum(n for _, n in tally)
         different = len({str(v).casefold() for v in values})
         kind = _kind_of(values, p.get("type"))
@@ -342,34 +436,33 @@ def _pick(seen: list[dict], own: set[str | None], here: list[tuple[Any, dict]], 
             continue
         if kind == "text" and (different == total or any(str(v).startswith(("{", "[")) for v in values)):
             continue
-        out.append(_chart(p["name"], here, there, p.get("type")))
+        out.append(_chart(p["name"], here[p["name"]], there and there[p["name"]], p.get("type")))
     return [c for c in out if c][:6]
 
 
-def _columns(seen: list[dict], own: set[str | None], found: list[tuple[Any, dict]], shown: dict[str, dict]) -> list[str]:
+def _columns(seen: list[dict], own: set[str | None], held: dict[str, Held], shown: dict[str, dict]) -> list[str]:
     """Up to six properties that most of these objects have. Those that an editor put first come first."""
-    full = {p["name"]: n for p in seen if p["name"] not in own and (n := sum(_has(v.get(p["name"])) for _, v in found))}
+    full = {p["name"]: n for p in seen if p["name"] not in own and (n := sum(n for _, n in held[p["name"]][0]))}
     place = {p["name"]: {"first": 0, "last": 2}.get(shown.get(p["name"], {}).get("place"), 1) for p in seen}
     best = sorted(full, key=lambda n: (place[n], -full[n]))[:6]
     return sorted((n for n in full if n in best), key=lambda n: place[n])
 
 
-def _chart(name: str, here: list[tuple[Any, dict]], there: list[tuple[Any, dict]] | None = None, typed: str | None = None) -> dict | None:
+def _chart(name: str, here: Held, there: Held | None = None, typed: str | None = None) -> dict | None:
     """With ``there``, the same bars are counted for both sets. An object with a list is in the bar of each of its values."""
-    ours, theirs = ([x for _, v in found if _has(v.get(name)) for x in _once(v[name])] for found in (here, there or []))
     if lists.fields(typed):  # each value has several fields, and a bar is about one thing
         return None
-    without, others = (sum(not _has(v.get(name)) for _, v in found) for found in (here, there or []))
-    values = [*ours, *theirs]
-    if not values:
+    own, other = (_tally((x, n) for v, n in held[0] for x in _once(v)) for held in (here, there or ([], 0)))
+    all_ = _tally([*own, *other])
+    if not all_:
         return None
-    all_, own, other = _tally(values), _tally(ours), _tally(theirs)
+    without, others = here[1], there[1] if there else 0
     kind = _kind_of([v for v, _ in all_], typed)
     with localcontext(WIDE):
         if kind == "place":
-            bars, more = places.marks(values), sum(n for v, n in all_ if not places.point(v))
+            bars, more = places.marks([v for v, n in all_ for _ in range(n)]), sum(n for v, n in all_ if not places.point(v))
         elif kind == "area":
-            bars, more = areas.marks(values)
+            bars, more = areas.marks([v for v, n in all_ for _ in range(n)])
         else:
             bars, more = {"number": _numbers, "date": _dates, "text": _texts}[kind](all_)
         if there is not None:
@@ -426,14 +519,13 @@ def _key(v: Any) -> Any:
 
 
 def _texts(values: Tally) -> tuple[list[dict], int]:
-    """The most common values. Two spellings that a filter takes as equal are one bar."""
-    first: dict[Any, Any] = {}
-    counts: Counter = Counter()
+    """The most common values. Two spellings that a filter takes as equal are one bar, under the more common one."""
+    # Values that are as common as each other are in the order of the alphabet, so that reading them in another order changes nothing.
+    said: dict[Any, list[tuple[int, str, str, Any]]] = {}
     for v, n in values:
-        k = _key(v)
-        first.setdefault(k, v)
-        counts[k] += n
-    return [{"label": first[k], "count": c, "only": [{"op": "eq", "value": first[k]}]} for k, c in counts.most_common(MAX_BARS)], max(0, len(counts) - MAX_BARS)
+        said.setdefault(_key(v), []).append((-n, str(v), type(v).__name__, v))
+    most = sorted(((-sum(s[0] for s in of), min(of, key=lambda s: s[:3])[3]) for of in said.values()), key=lambda x: (-x[0], str(x[1]).casefold(), str(x[1])))
+    return [{"label": v, "count": c, "only": [{"op": "eq", "value": v}]} for c, v in most[:MAX_BARS]], max(0, len(most) - MAX_BARS)
 
 
 def _numbers(values: Tally) -> tuple[list[dict], int]:
@@ -485,11 +577,18 @@ def _dates(values: Tally) -> tuple[list[dict], int]:
         for d in shown], len(counts.keys() - set(shown))
 
 
-def _mixed(about: I.Target, charted: str, found: list[tuple[Any, dict]], view: View) -> str | None:
-    """Why the total of a chart may not mean anything. Nothing is said to a reader from whom the currency is hidden:
-    with filters of their own, even "more than one" would tell them which objects differ."""
+def _currency(about: I.Target, view: View) -> str | None:
+    """The property with the currency of the amounts. None if it is hidden: with filters of their own, even "more than one" would
+    tell a reader which objects differ."""
     name = next((p["name"] for p in about.properties if M.CURRENCY.fullmatch(p["name"])), None)
-    if name is None or about.hides(view, name):
-        return None
-    used = {str(v[name]).strip().upper() for _, v in found if _has(v.get(name)) and _has(v.get(charted))}
+    return None if name is None or about.hides(view, name) else name
+
+
+def _mixed(about: I.Target, charted: str, found: list[tuple[Any, dict]], view: View) -> str | None:
+    """Why the total of a chart may not mean anything."""
+    name = _currency(about, view)
+    return _mix({str(v[name]).strip().upper() for _, v in found if _has(v.get(name)) and _has(v.get(charted))}) if name else None
+
+
+def _mix(used: set[str]) -> str | None:
     return "This mixes amounts in " + ", ".join(sorted(used)) if len(used) > 1 else None

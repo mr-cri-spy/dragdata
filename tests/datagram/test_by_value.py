@@ -8,10 +8,12 @@ import sqlalchemy as sa
 
 from dragdata.datagram import by_value, narrow
 from dragdata.datagram import db as T
+from dragdata.datagram import explore as E
 from dragdata.datagram import formulas as F
 from dragdata.datagram import interfaces as I
 from dragdata.datagram import measures as M
 from dragdata.datagram.row_limits import Rows
+from dragdata.datagram.visibility import EVERYTHING
 
 from .test_measures import w  # noqa: F401
 from .test_narrow import STORED
@@ -115,3 +117,65 @@ def test_few_rows_come_from_the_database(many):
         assert sum(r.n for r in rows) == 300 and len(rows) == (4 if conn.dialect.name == "postgresql" else 300)
         first = narrow.where(conn, t.maps, [("status", "eq", "open")])
         assert sum(r.n for r in by_value.read(conn, many.ws, t, ["status"], M.EVERY_ROW, first)) == 150
+
+
+def _explored(conn, w, monkeypatch, *conditions, used=True, rows=M.EVERY_ROW, **over) -> dict:  # noqa: F811
+    x = E.Exploration(**{"steps": [{"object_type_id": w.inv["id"], "conditions": [*conditions]}], **over})
+    with monkeypatch.context() as m:
+        m.setattr(E, "COUNT_LINKS_UP_TO", 0)
+        found, whole = [], E._whole
+        m.setattr(E, "_whole", lambda *a: found.append(whole(*a)) or found[-1])
+        quick = E.run(conn, w.ws, x, EVERYTHING, rows)
+        m.setattr(E, "_whole", lambda *a: None)
+        slow = E.run(conn, w.ws, x, EVERYTHING, rows)
+    assert (found[0] is not None) == (used and conn.dialect.name == "postgresql")
+    assert quick == slow
+    return quick
+
+
+def _without_odd_letters(conn) -> None:
+    for r in conn.execute(sa.select(T.objects.c.id, T.objects.c.properties)).all():
+        if any(v in ("a\x00b", "\ud800") for v in r.properties.values() if isinstance(v, str)):
+            conn.execute(T.objects.update().where(T.objects.c.id == r.id).values(properties={"status": "open"}))
+
+
+def test_a_large_type_is_explored_without_reading_every_record(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        kind = conn.execute(sa.select(T.object_types.c.properties).where(T.object_types.c.id == many.inv["id"])).scalar()
+        d = _explored(conn, many, monkeypatch)
+        assert d["left_out"] and {c["property"] for c in d["charts"]} >= {"status"} and len(d["objects"]) == 25
+        for over in ({"page": 3, "size": 100}, {"sort": "amount"}, {"sort": "qty", "descending": True, "page": 2}, {"sort": "status", "columns": ["qty", "nothing"]},
+                     {"charts": [p["name"] for p in kind][:8], "columns": ["amount"]}, {"charts": ["amount", "qty"]}):
+            _explored(conn, many, monkeypatch, **over)
+        for by in ("amount", "qty", "status", "dueDate"):
+            for down in (False, True):
+                for page in (0, 1, 5, 20, 38, 500):
+                    _explored(conn, many, monkeypatch, sort=by, descending=down, page=page, size=10)
+        _explored(conn, many, monkeypatch, {"property": "status", "op": "eq", "value": "open"}, used=False)  # PostgreSQL cannot open some records here
+        _without_odd_letters(conn)
+        for conditions in ([("status", "eq", "OPEN")], [("status", "ne", "open")], [("status", "is_empty", None)], [("status", "in", ["paid", "5"])], [("qty", "eq", 2)],
+                           [("dueDate", "gte", "2026-01-10"), ("dueDate", "lt", "2026-04-01"), ("currency", "is_set", None)]):
+            _explored(conn, many, monkeypatch, *({"property": p, "op": op, **({"value": v} if v is not None else {})} for p, op, v in conditions))
+        _explored(conn, many, monkeypatch, {"property": "qty", "op": "gt", "value": 1}, used=False)
+
+
+def test_an_exploration_keeps_to_what_someone_sees(many, monkeypatch):
+    seen = Rows([{"object_type_id": many.inv["id"], "property": "currency", "values": ["USD"]}])
+    with many.dg.rt.engine.begin() as conn:
+        for i, r in enumerate(conn.execute(sa.select(T.objects.c.id, T.objects.c.properties)).all()):
+            conn.execute(T.objects.update().where(T.objects.c.id == r.id).values(properties={**r.properties, "amount": i / 4, "qty": 1}))
+        every = _explored(conn, many, monkeypatch)
+        part = _explored(conn, many, monkeypatch, rows=seen)
+        assert 0 < part["total"] < every["total"] and not any(c.get("warning") for c in part["charts"]) and any(c.get("warning") for c in every["charts"])
+        _explored(conn, many, monkeypatch, {"property": "status", "op": "eq", "value": "open"}, rows=seen, sort="amount")
+
+
+def test_types_together_are_explored_the_same(many, monkeypatch):
+    other = next(t for t in many.onto["object_types"] if t["id"] != many.inv["id"])
+    props = [{"name": "size", "type": "decimal"}, {"name": "kind", "type": "text"}, {"name": "extra", "type": "text"}]
+    both = I.Target("if_x", "Thing", props, {many.inv["id"]: {"size": "amount", "kind": "status", "extra": "status"}, other["id"]: {"kind": "name"}})
+    monkeypatch.setattr(F, "target", lambda *a: both)
+    with many.dg.rt.engine.begin() as conn:
+        _without_odd_letters(conn)
+        _explored(conn, many, monkeypatch, sort="size")
+        _explored(conn, many, monkeypatch, {"property": "kind", "op": "ne", "value": "paid"})

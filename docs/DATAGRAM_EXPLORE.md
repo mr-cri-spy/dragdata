@@ -74,9 +74,12 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
 - Everything is as it is today. Metrics, once saved, also show past days.
 - Only the last kind of object is saved or exported, and only a search of one kind can be saved as a metric.
 - Links between two objects of the same type are not followed, as their two ends mean different things.
-- Objects are read one by one, like a metric does, after the database has left out those that surely do not meet a filter.
-  On a 4-core container with PostgreSQL 16, a filter that keeps 1,000 of 100,000 objects took 0.2 seconds, one that keeps
-  50,000 about two, and following their 50,000 links about as long. Free hosting is slower. An export stops at 100,000 objects.
+- With more than 5,000 objects on PostgreSQL, each different value is read once with how many objects have it, and of the
+  objects only the page that is shown. On a 4-core container with PostgreSQL 16 a page took 0.6 seconds for 100,000 made-up
+  invoices, with a filter on their status too, and about 5 for a million, or 9 when sorted by the amount. Free hosting is slower.
+- Objects are still read one by one after a step to linked objects, when two sets are compared, with a formula among the
+  properties, and with a filter on links or on a range of numbers. The database first leaves out those that surely do not meet
+  the filter. Following 50,000 links took about two seconds. An export stops at 100,000 objects.
 - Objects that other records only mention are left out and counted.
 
 API: `POST /api/dg/workspaces/{ws}/explore` and `.../explore/export.csv` with `steps`, `columns`, `charts`, `sort`,

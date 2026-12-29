@@ -11,7 +11,8 @@ many digits, is handed over as it is. SQLite has no exact numbers, so there ever
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterator, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import lru_cache
@@ -64,7 +65,7 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
         amounts, tests = [], []
     for type_id, names in t.maps.items():
         own = {p: name for p in every if (name := p if names is None else names.get(p)) is not None}
-        found = sa.select(OBJ.is_stub, OBJ.properties, (sa.cast(OBJ.properties, sa.Text).op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
+        found = sa.select(OBJ.is_stub, OBJ.properties, (sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
             OBJ.workspace_id == ws, OBJ.object_type_id == type_id, OBJ.status == "active", *([worth] if worth is not None else []),
             *([seen.where()] if seen.limited else []))
         rows = _apart(found, postgres, "o")
@@ -80,7 +81,7 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
             text = _apart(sa.select(r, *(sa.func.btrim(col[p], '"').label(f"n{i}") for i, p in enumerate(amounts))), postgres, "n")
             numbers = [text.c[f"n{i}"] for i in range(len(amounts))]
             sure = _apart(sa.select(text, sa.func.coalesce(sa.and_(*(sa.func.length(x) <= LONGEST for x in numbers), *(
-                x.op("~")(_PLAIN) for x in numbers)), sa.false()).label("plain")), postgres, "s")
+                x.bool_op("~")(_PLAIN) for x in numbers)), sa.false()).label("plain")), postgres, "s")
             col, plain, by = {p: sure.c[c.name] for p, c in col.items()}, sure.c.plain, [sure.c.is_stub, sure.c.whole]
             num = {p: sa.cast(sure.c[f"n{i}"], sa.Numeric) for i, p in enumerate(amounts)}
             by += [plain.label("plain"), *(sa.case((plain, _COMPARED[op](num[p], sa.literal(n, sa.Numeric)))).label(f"t{i}") for i, p, op, n in tests)]
@@ -103,6 +104,98 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
             known = exact and m["plain"]
             yield Alike(row[len(keys)], row.is_stub, values, {i: m[f"t{i}"] for i, _, _, _ in tests} if known else {},
                         (row[-3], row[-2], row[-1]) if known and sums else None)
+
+
+def spread(conn: Connection, t: Target, here: Sequence[Any], props: Collection[str]) -> dict[str, list[tuple[Any, int]]]:
+    """Each different value of these properties of the records in ``here``, and how many have it. One look at each record is
+    enough for all of its properties. For PostgreSQL only."""
+    out: dict[str, Counter] = {}
+    whole = sa.cast(OBJ.properties, sa.Text)
+    shut = whole.bool_op("~*")(narrow.CANNOT_OPEN)
+    for type_id, names in t.maps.items():
+        called: dict[str, list[str]] = {}
+        for p in props:
+            if (own := p if names is None else names.get(p)) is not None:
+                called.setdefault(own, []).append(p)
+        mine = [*here, OBJ.object_type_id == type_id]
+        o = _apart(sa.select(OBJ.properties, shut.label("shut")).where(*mine), True, "o")
+        pair = sa.func.json_each(sa.case((o.c.shut, sa.literal("{}", sa.Text).cast(sa.JSON)), else_=o.c.properties)).table_valued("key", "value").render_derived(name="pair")
+        one = _apart(sa.select(pair.c.key, sa.cast(pair.c.value, sa.Text).label("raw")).select_from(o.join(pair, sa.true())).where(pair.c.key.in_([*called])), True, "one")
+        found = [*conn.execute(sa.select(one.c.key, one.c.raw, sa.func.count()).group_by(one.c.key, one.c.raw)),
+                 *((k, json.dumps(v), 1) for text in conn.execute(sa.select(whole).where(*mine, shut)).scalars() for k, v in json.loads(text).items())]
+        for key, raw, n in found:
+            for p in called.get(key, ()):
+                out.setdefault(p, Counter())[raw] += n
+    return {p: [(json.loads(raw), n) for raw, n in c.items()] for p, c in out.items()}
+
+
+def in_order(conn: Connection, t: Target, prop: str, here: Sequence[Any], order: Sequence[Any], key: Callable[[Any], tuple],
+             descending: bool, start: int, size: int) -> list[str]:
+    """The ids of one page of the records in ``here``, sorted by a property and, where that is the same, by ``order``. Those
+    without a value come last either way. The different values are put in order in Python, and then only the records with the
+    few values of this page are looked for. For PostgreSQL only."""
+    whole = sa.cast(OBJ.properties, sa.Text)
+    shut = whole.bool_op("~*")(narrow.CANNOT_OPEN)
+    kinds = [(OBJ.object_type_id == type_id, sa.cast(OBJ.properties.op("->")(sa.literal(own, sa.String)), sa.Text))
+             for type_id, names in t.maps.items() if (own := prop if names is None else names.get(prop)) is not None]
+    raw = sa.case((shut, None), *kinds, else_=None)
+    # A record that the database cannot open stands for itself.
+    one = _apart(sa.select(raw.label("raw"), sa.case((shut, OBJ.id)).label("alone")).where(*here), True, "one")
+    alone = {i: t.read(kind, json.loads(text)).get(prop) for i, kind, text in conn.execute(sa.select(OBJ.id, OBJ.object_type_id, whole).where(*here, shut))}
+    blocks: dict[tuple, tuple[list[str | None], list[str], int]] = {}
+    for r, i, n in conn.execute(sa.select(one.c.raw, one.c.alone, sa.func.count()).group_by(one.c.raw, one.c.alone)):
+        k = key(alone[i] if i else None if r is None else _value(r))
+        raws, ids, so_far = blocks.get(k, ([], [], 0))
+        blocks[k] = ([*raws, *([] if i else [r])], [*ids, *([i] if i else [])], so_far + n)
+
+    def records(some: list[tuple]) -> Any:
+        raws, ids = [r for k in some for r in blocks[k][0]], [i for k in some for i in blocks[k][1]]
+        return sa.or_(sa.and_(sa.not_(shut), sa.or_(raw.in_([r for r in raws if r is not None]), *([raw.is_(None)] if None in raws else []))), OBJ.id.in_(ids))
+    out: list[str] = []
+    between: list[tuple] = []  # they fit on the page whole, so they are looked for together
+    at, stop = 0, start + size
+    parts: list[tuple[list[tuple], int, int]] = []
+    for k in [*sorted((k for k in blocks if k), reverse=descending), *(k for k in blocks if not k)]:
+        n = blocks[k][2]
+        if start <= at and at + n <= stop:
+            between.append(k)
+        elif at < stop and at + n > start:
+            if between:
+                parts.append((between, 0, size))
+                between = []
+            parts.append(([k], max(0, start - at), min(stop, at + n) - max(start, at)))
+        at += n
+    if between:
+        parts.append((between, 0, size))
+    for some, skip, many in parts:
+        found = conn.execute(sa.select(OBJ.id, raw).where(*here, records(some)).order_by(*order).offset(skip).limit(many)).all()
+        place = {k: n for n, k in enumerate(some)}
+        out += [i for i, _ in sorted(found, key=lambda x: place[key(alone[x[0]] if x[0] in alone else None if x[1] is None else _value(x[1]))])] if len(some) > 1 else [i for i, _ in found]
+    return out
+
+
+FEW = 2_000  # different values of one property that a condition is worked out for
+
+
+def passing(conn: Connection, t: Target, here: Sequence[Any], tests: Mapping[str, Callable[[Any], bool]]) -> Any | None:
+    """The records in ``here`` whose properties pass, as a condition for the database: each different value of a property is
+    checked once, in Python. None if there are too many, or if the database cannot open a record. For PostgreSQL only."""
+    if conn.execute(sa.select(OBJ.id).where(*here, sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN)).limit(1)).first():
+        return None
+    kinds = []
+    for type_id, names in t.maps.items():
+        these = [OBJ.object_type_id == type_id]
+        for p, holds in tests.items():
+            own = p if names is None else names.get(p)
+            raw = sa.cast(OBJ.properties.op("->")(sa.literal(own, sa.String)), sa.Text) if own is not None else sa.null()
+            one = _apart(sa.select(raw.label("raw")).where(*here, *these[:1], OBJ.is_stub.is_(False)), True, "one")
+            found = conn.execute(sa.select(one.c.raw).distinct().limit(FEW + 1)).scalars().all()
+            if len(found) > FEW:
+                return None
+            good = [v for v in found if holds(None if v is None else _value(v))]
+            these.append(sa.or_(raw.in_([v for v in good if v is not None]), *([raw.is_(None)] if None in good else [])))
+        kinds.append(sa.and_(*these))
+    return sa.or_(OBJ.is_stub, *kinds)
 
 
 def _apart(q: Any, postgres: bool, name: str) -> Any:
