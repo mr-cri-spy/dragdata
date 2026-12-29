@@ -1,18 +1,18 @@
 # Libraries for developers
 
 A developer can build a program of their own on a workspace: a script that chases late invoices, a job that fills a
-report, the server of an app, or [a web page where your team signs in](#a-web-page-where-people-sign-in). DataGram writes a library for it in Python or TypeScript, with a class for every type
+report, the server of an app, or [a web page where your team signs in](#a-web-page-where-people-sign-in). DataGram writes a library for it in Python, TypeScript or Java, with a class for every type
 of that workspace, so that an editor completes the names and a type check finds a wrong one before the program runs.
 
-It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_page.ts`,
-`programs.py`, `watching.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_files.py` and `test_own_pages.py`.
+It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_base.java`, `client_page.ts`,
+`programs.py`, `watching.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_java.py`, `test_library_files.py` and `test_own_pages.py`.
 
 ## Start
 
 1. An owner opens **Integrations, AI agents and programs** and downloads the library. It is one file that needs nothing else:
-   Python 3.10 or later, or anything with `fetch`, such as Node 18 once the file is compiled. Node 22.6 or later can run the TypeScript file as it is, with `--experimental-strip-types`.
+   Python 3.10 or later, Java 17 or later, or anything with `fetch`, such as Node 18 once the file is compiled. Node 22.6 or later can run the TypeScript file as it is, with `--experimental-strip-types`.
 2. The same page gives a token. One that may propose changes can also ask for actions.
-3. Put the token in `DATAGRAM_TOKEN`, not in the code. If the file does not know the address, put that in `DATAGRAM_URL` for Python, or give it as `url` in TypeScript.
+3. Put the token in `DATAGRAM_TOKEN`, not in the code. If the file does not know the address, put that in `DATAGRAM_URL` for Python and Java, or give it as `url` in TypeScript.
 
 ```python
 from datetime import date
@@ -38,6 +38,20 @@ const late = dg.objects(Invoice).where(Invoice.props.state.eq("open"), Invoice.p
 for await (const i of late.select("amount", "due")) console.log(i.amount, i.due);
 ```
 
+```java
+import datagram.DataGramClient.DataGram;
+import datagram.DataGramClient.Days;
+import datagram.DataGramClient.Invoice;
+import datagram.DataGramClient.Records;
+
+DataGram dg = new DataGram();
+Records<Invoice> late = dg.objects(Invoice.kind).where(Invoice.props.state.eq("open"), Invoice.props.due.lt(new Days(0)));
+System.out.println(late.count() + " " + late.sum(Invoice.props.amount));
+for (Invoice i : late.orderByDescending(Invoice.props.amount).take(10)) System.out.println(i.amount() + " " + i.due());
+```
+
+The [Java library](#in-java) differs a little from the other two.
+
 ## What it can do
 
 | | Python | TypeScript |
@@ -57,12 +71,26 @@ for await (const i of late.select("amount", "due")) console.log(i.amount, i.due)
 the inputs and checks are tried and nothing is kept. With a `key` of your own, a program that tries again after a lost
 connection does not ask twice.
 
-**Values keep every digit.** An amount is a `Decimal` in Python and a text in TypeScript. A property is empty where the record has
+**Values keep every digit.** An amount is a `Decimal` in Python, a `BigDecimal` in Java and a text in TypeScript. A property is empty where the record has
 no value, and also where the value is not what the type says, such as "to follow" for an amount. That text is then in
 `object_unreadable` or `$unreadable`: a program can tell the two apart. A sum over amounts in several currencies is refused.
 
 **When the types change**, download the file again. `dg.changed()` says whether it is time to. A property that was renamed
 or removed gives an error with its name, never an empty value.
+
+### In Java
+
+The file goes into `src/main/java/datagram/` as `DataGramClient.java`, and needs nothing but the JDK. What stands in the table works as in Python, with these names:
+
+- `record.amount()` reads a property and is null where there is none. `.get("I1")` and `.first()` give an `Optional`, and `.stream()` a stream.
+- `.split(p, Every.MONTH).groupsSum(q)` gives groups. There is one such method for each way to add up, so that the compiler knows what comes back.
+  For a day or a time it is `.avgTime(p)` and `.percentileTime(p, 50)`.
+- An action takes what it needs by name: `dg.actions.raiseLimit(customer).limit(5).key("mine").ask("why")`, or `.check("why")` to only try it.
+  A value that is missing or not one of the choices is refused by DataGram, not by the compiler.
+- A function takes its inputs in order, those that can be left out last: `dg.functions.owes(customer)`.
+- `for (Change<Invoice> c : late.watch(Duration.ofSeconds(5)))` waits in the thread that it runs in, and ends when you leave the loop or interrupt that thread.
+- A time is a `Moment`, which says whether the data named an offset. A time without one is not taken for UTC.
+- Import types by their name and not with `*`, because a type of yours can have the name of a class of Java, such as `Process`.
 
 ## News of changes
 
@@ -93,7 +121,7 @@ This works by asking again, not over an open connection, because a small server 
 
 ## Attached files
 
-A property that holds a [file](DATAGRAM_MODELLING.md) gives its `name`, and what is in it once you ask: `bytes` in Python and a `Blob`
+A property that holds a [file](DATAGRAM_MODELLING.md) gives its `name`, and what is in it once you ask: `bytes` in Python, `byte[]` in Java and a `Blob`
 in TypeScript, 10 MB at most. Its `file_id` or `fileId` is empty where the data only names a file that nobody attached.
 
 - Only the file that the record has now can be read. Earlier ones are for people who work in DataGram.
@@ -111,7 +139,7 @@ in TypeScript, 10 MB at most. Its `file_id` or `fileId` is empty where the data 
 - Where a label closes a whole kind of record, programs get nothing, because a sum could tell of what is closed.
 - A token must not reach a browser: whoever opens the page could read it. Requests with a token from other web pages are refused.
   A page in a browser has [a library of its own](#a-web-page-where-people-sign-in), without a token.
-- Both libraries only talk to an `https://` address, or to your own computer, and follow no redirect with the token.
+- The libraries only talk to an `https://` address, or to your own computer, and follow no redirect with the token.
 - Names and descriptions come from files. They are written as quoted texts or as one line of comment, and a name in code
   has only letters, digits and underscores, so a column cannot smuggle code into the file.
 
@@ -191,7 +219,7 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
 | `POST /api/dg/v1/actions/{name}`, `GET /api/dg/v1/runs/{id}` | Ask for an action, and see what became of it |
 | `GET /api/dg/v1/me`, `POST /api/dg/v1/sign-out` | Only for a page: who signed in, and the end of the session |
-| `GET /api/dg/v1/library/python` | The library, for a build that loads it by itself. Also `typescript` |
+| `GET /api/dg/v1/library/python` | The library, for a build that loads it by itself. Also `typescript` and `java` |
 
 ## Speed and limits
 
@@ -204,5 +232,5 @@ Records that change while a list is read are read as they are at that moment. Th
 ## What Palantir's SDK has and this does not
 
 Compared with its public documentation on 29 December 2026, not in a tenant. It also has: changes that are sent at once over an open connection; one fixed view of the data while paging; interfaces and
-media sets; attaching files; sets that are joined or taken away from each other; values worked out for one query; many actions in one call; a Java library, and packages with versions in a registry.
+media sets; attaching files; sets that are joined or taken away from each other; values worked out for one query; many actions in one call; and packages with versions in a registry.
 Links between two records of the same type are here only possible where the link has details.
