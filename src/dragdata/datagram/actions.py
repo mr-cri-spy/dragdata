@@ -1498,14 +1498,15 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
            user: dict | None, role: str | None, view: View, note: str = "",
            idempotency_key: str | None = None, via: str = "agent", rule: dict | None = None,
            expected: list[list[str]] | None = None, worked_out: dict | None = None, task: str | None = None,
-           fits: list[str | None] | None = None) -> dict:
+           fits: list[str | None] | None = None, only_try: bool = False) -> dict:
     """Submit an action. ``user`` is None for an agent or a rule (``via``), whose run always waits for approval.
     ``object_id`` is None for an action that starts from nothing.
 
     ``rule`` is the ``rule_id`` that asks and the properties it ``reads``; two rules never share a request.
     ``expected`` is the linked records the person was shown, and ``worked_out`` the values of lookups; if they are not
     the same any more, nothing is done. The same goes for ``fits``, the records that are changed instead of created.
-    ``task`` is the request for approval that this run is one part of. The caller writes it."""
+    ``task`` is the request for approval that this run is one part of. The caller writes it.
+    ``only_try`` checks it as it is now, also if the same was asked before. The caller rolls it back."""
     via = "app" if user else via
     row = conn.execute(sa.select(T.action_types).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name,
@@ -1541,7 +1542,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
     else:  # an agent that repeats itself gets its waiting request back, not a second one
         same += [T.action_runs.c.via == via, T.action_runs.c.status == "waiting", T.action_runs.c.action_name == name,
                  T.action_runs.c.object_id == object_id, T.action_runs.c.submitted_by == submitted_by]
-    if idempotency_key or user is None:
+    if not only_try and (idempotency_key or user is None):
         for seen in conn.execute(sa.select(T.action_runs, T.review_tasks.c.payload).select_from(T.action_runs.outerjoin(
                 T.review_tasks, T.review_tasks.c.id == T.action_runs.c.review_task_id)).where(*same)).mappings():
             if rule and (seen["payload"] or {}).get("rule_id") != rule["rule_id"]:

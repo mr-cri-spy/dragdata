@@ -29,8 +29,9 @@ from typing import Annotated, Any, Literal
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse, Response
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import IntegrityError
 
 from . import actions as AX
 from . import asking as ASK
@@ -245,8 +246,11 @@ def _place(after: str | None) -> int:
 
 def total(conn: Connection, ws: str, q: Sum, view: View) -> dict:
     s = q.steps[-1]
-    d = M.MeasureDefinition(kind="metric", name="asked_for", title="Asked for", object_type_id=s.object_type_id, conditions=s.conditions,
-                            **q.model_dump(exclude={"steps", "ids"}))
+    try:
+        d = M.MeasureDefinition(kind="metric", name="asked_for", title="Asked for", object_type_id=s.object_type_id, conditions=s.conditions,
+                                **q.model_dump(exclude={"steps", "ids"}))
+    except ValidationError as exc:  # such as a sum that does not say of what
+        raise ActionError("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()), 422) from exc
     among = _onward(conn, ws, q, view)
     out = M._public(M._tally(conn, ws, d, view=view, of=None if among is None else E._Given(among)))
     return {k: _whole(v) for k, v in out.items()}
@@ -261,12 +265,22 @@ def _whole(v: Any) -> Any:
     return format(v, "f") if isinstance(v, Decimal) else AX.exact(v)
 
 
-def request(conn: Connection, ws: str, name: str, body: Asked, actor: str, view: View) -> dict:
+def request(conn: Connection, ws: str, name: str, body: Asked, g: dict, view: View) -> dict:
+    actor = f"agent:{g['name']}"
     run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=actor, user=None, role=None, view=view,
-                    note=body.why, idempotency_key=f"api:{hashlib.sha256(actor.encode()).hexdigest()[:12]}:{body.key}" if body.key else None)
+                    note=body.why, only_try=body.check_only,
+                    idempotency_key=f"api:{hashlib.sha256(actor.encode()).hexdigest()[:12]}:{body.key}" if body.key and not body.check_only else None)
     if not run["repeated"]:
         conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=None, action="api.action_submitted", target=run["id"],
                                                     detail=jsonable({"actor": actor, "action": name}), created_at=T.now()))
+    # Another token of this name may have asked for the same before, and then both did.
+    r = T.token_runs
+    if conn.execute(sa.select(r.c.run_id).where(r.c.run_id == run["id"], r.c.token_id == g["id"])).first() is None:
+        try:
+            with conn.begin_nested():
+                conn.execute(r.insert().values(run_id=run["id"], token_id=g["id"]))
+        except IntegrityError:
+            pass  # the same request, sent twice at once
     return _state(run)
 
 
@@ -275,6 +289,16 @@ def _about_chosen(conn: Connection, ws: str, body: Asked, only: Chosen | None) -
     if only is not None and body.object_id is not None and conn.execute(
             sa.select(o.id).where(o.workspace_id == ws, o.id == body.object_id, o.object_type_id.in_(only.types))).first() is None:
         raise ActionError("This token opens no record with that id", 403)
+
+
+def _still_fits(conn: Connection, ws: str, name: str, only: Chosen | None) -> None:
+    """A function can be changed after the token was made, so what it takes and gives is looked at each time."""
+    if only is None:
+        return
+    names = [{"name": t["name"]} for i, t in G._type_map(conn, ws).items() if i in only.types]
+    for f in ASK.offered(conn, ws):
+        if f.name == name and not library.usable({"types": names, "functions": [{"gives": f.gives, "inputs": CF._described(f)["inputs"]}]}):
+            raise ActionError("This function now takes or gives records of a type that this token does not open", 403)
 
 
 def _without_others(conn: Connection, ws: str, answer: dict, only: Chosen) -> dict:
@@ -397,6 +421,7 @@ def build_program_router(rt: Runtime) -> APIRouter:
     def function(name: str, body: ASK.AskBody, g: dict = Depends(grant)) -> dict:
         with reading() as conn:
             _allow(g["only"], "functions", name)
+            _still_fits(conn, g["workspace_id"], name, g["only"])
             out = ASK.ask(conn, g["workspace_id"], name, body.inputs, View.load(conn, g["workspace_id"]))
             return jsonable(out if g["only"] is None else _without_others(conn, g["workspace_id"], out, g["only"]))
 
@@ -419,7 +444,7 @@ def build_program_router(rt: Runtime) -> APIRouter:
         with reading() as conn, conn.begin() as work:
             _allow(g["only"], "actions", name)
             _about_chosen(conn, ws, body, g["only"])
-            out = request(conn, ws, name, body, f"agent:{g['name']}", View.load(conn, ws))
+            out = request(conn, ws, name, body, g, View.load(conn, ws))
             if body.check_only:
                 work.rollback()
                 return {"id": None, "action": name, "status": "possible", "object_id": body.object_id}
@@ -427,11 +452,11 @@ def build_program_router(rt: Runtime) -> APIRouter:
 
     @router.get("/v1/runs/{rid}")
     def run(rid: str, g: dict = Depends(grant)) -> dict:
-        """What became of an action that a token of this name asked for."""
-        r = T.action_runs.c
+        """What became of an action that this token asked for."""
+        r, by = T.action_runs.c, T.token_runs.c
         with reading() as conn:
-            found = conn.execute(sa.select(T.action_runs).where(r.workspace_id == g["workspace_id"], r.id == rid, r.via == "agent",
-                                                                r.submitted_by == f"agent:{g['name']}")).mappings().first()
+            found = conn.execute(sa.select(T.action_runs).join(T.token_runs, by.run_id == r.id).where(
+                r.workspace_id == g["workspace_id"], r.id == rid, by.token_id == g["id"])).mappings().first()
             if found is None:
                 raise ActionError("This token has not asked for that", 404)
             return jsonable(_state(found))

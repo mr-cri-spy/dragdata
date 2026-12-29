@@ -178,12 +178,12 @@ class Groups(Generic[V]):
 
 @dataclass(frozen=True)
 class Metric:
-    """The value of a metric now. ``left_out`` says how many records it could not use, and why."""
-    value: Decimal | date | None
+    """The value of a metric now, a ``datetime`` for a time. ``left_out`` says how many records it could not use, and why."""
+    value: Decimal | date | datetime | None
     records: int
     left_out: dict[str, int]
     warning: str | None
-    groups: Groups[Decimal | date]
+    groups: Groups[Decimal | date | datetime]
 
 
 @dataclass(frozen=True)
@@ -280,8 +280,11 @@ class Records(Generic[R]):
         return self.where(Condition({"property": self._kind._key, "op": "eq", "value": key})).first()
 
     def with_id(self, object_id: str) -> R | None:
-        """The one with this DataGram id, as in ``object_id``."""
-        return Records(self._client, self._kind, ids=[object_id]).first()
+        """The one among these with this DataGram id, as in ``object_id``. After a link they are looked through one by one."""
+        w = self._way
+        if len(w.steps) > 1:
+            return next((r for r in self if r.object_id == object_id), None)
+        return self._with(ids=(object_id,)).first() if w.ids is None or object_id in w.ids else None
 
     # ------------------------------------------------------------ adding them up
     def _sum(self, aggregate: str, prop: Prop[Any] | None = None, **more: Any) -> dict[str, Any]:
@@ -445,12 +448,13 @@ def _made(kind: str, v: Any) -> Any:
 
 
 def _number_or_day(v: Any) -> Any:
+    """What a saved metric gives, which does not say its kind: a number, a day, or a time."""
     if v is None:
         return None
     try:
         return Decimal(str(v))
     except ArithmeticError:
-        return date.fromisoformat(str(v)[:10])
+        return datetime.fromisoformat(v) if "T" in v else date.fromisoformat(v)
 
 
 def _result(aggregate: str, prop: Prop[Any] | None) -> str:

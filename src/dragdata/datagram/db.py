@@ -450,6 +450,12 @@ agent_token_reach = sa.Table(
     sa.Column("token_id", sa.String(40), sa.ForeignKey("agent_tokens.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("chosen", sa.JSON, nullable=False))  # types by id, and actions, functions and metrics by name
 
+# Which token asked for a run through the interface for programs. Two tokens can have one name.
+token_runs = sa.Table(
+    "token_runs", metadata,
+    sa.Column("run_id", sa.String(40), sa.ForeignKey("action_runs.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("token_id", sa.String(40), sa.ForeignKey("agent_tokens.id", ondelete="CASCADE"), primary_key=True, index=True))
+
 # An agent that signs in gets a row in agent_tokens, the grant, and short-lived tokens here that lead to it.
 oauth_codes = sa.Table(
     "oauth_codes", metadata, _id(), _ws(),

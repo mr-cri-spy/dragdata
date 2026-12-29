@@ -78,8 +78,13 @@ def _line(*said: str) -> str:
 
 
 def _q(v: str) -> str:
-    """A text as both languages read it, with every sign outside ASCII written out."""
+    """A text in TypeScript, with every sign outside ASCII written out."""
     return json.dumps(v)
+
+
+def _p(v: str) -> str:
+    """The same in Python, which does not read two halves of a sign, such as an emoji, as one."""
+    return '"' + "".join(json.dumps(c)[1:-1] if ord(c) < 0x10000 else f"\\U{ord(c):08x}" for c in v) + '"'
 
 
 # --------------------------------------------------------------------------- what the file is made of
@@ -133,25 +138,25 @@ def _python(base: str, what: dict, url: str) -> list[str]:
         cls, names = named[t["id"]], Names({*inside, "props", "links", "linked", "object_id", "object_title", "object_unreadable"})
         props = [(names.new(p["name"], "snake"), p) for p in t["properties"]]
         ends = _links(t, named, Names(inside), "snake")
-        out += ["", f"class _{cls}Props:", *([f"    {n} = Prop[{_python_type(p['type'])}]({_q(p['name'])}, {_q(p['type'])})" for n, p in props] or ["    pass"]), "",
-                "", f"class _{cls}Links:", *([f"    {n}: Link[{named[x['type_id']]}] = Link({_q(x['id'])}, {_q(x['type_id'])}{', True' if x['back'] else ''})" for n, x in ends] or ["    pass"]), "",
-                "", f"class {cls}(Record):", f"    {_q(_line(t['name'] + '.', t['description']))}", f"    _type_id = {_q(t['id'])}", f"    _key = {_q(t['key']) if t['key'] else None}",
-                "    _kinds = {" + ", ".join(f"{_q(p['name'])}: {_q(p['type'])}" for _, p in props) + "}", f"    props = _{cls}Props", f"    links = _{cls}Links"]
+        out += ["", f"class _{cls}Props:", *([f"    {n} = Prop[{_python_type(p['type'])}]({_p(p['name'])}, {_p(p['type'])})" for n, p in props] or ["    pass"]), "",
+                "", f"class _{cls}Links:", *([f"    {n}: Link[{named[x['type_id']]}] = Link({_p(x['id'])}, {_p(x['type_id'])}{', True' if x['back'] else ''})" for n, x in ends] or ["    pass"]), "",
+                "", f"class {cls}(Record):", f"    {_p(_line(t['name'] + '.', t['description']))}", f"    _type_id = {_p(t['id'])}", f"    _key = {_p(t['key']) if t['key'] else None}",
+                "    _kinds = {" + ", ".join(f"{_p(p['name'])}: {_p(p['type'])}" for _, p in props) + "}", f"    props = _{cls}Props", f"    links = _{cls}Links"]
         for n, p in props:
-            out += ["", "    @property", f"    def {n}(self) -> {_python_type(p['type'])} | None:", *([f"        {_q(d)}"] if (d := _line(p["description"])) else []),
-                    f"        out: {_python_type(p['type'])} | None = self._read({_q(p['name'])})", "        return out"]
+            out += ["", "    @property", f"    def {n}(self) -> {_python_type(p['type'])} | None:", *([f"        {_p(d)}"] if (d := _line(p["description"])) else []),
+                    f"        out: {_python_type(p['type'])} | None = self._read({_p(p['name'])})", "        return out"]
         out.append("")
     groups = []
     for title, items, about in (("Actions", what["actions"], "What can be asked for. A person approves it before anything changes."),
                                 ("Functions", _usable(what, by_name), "The functions in code of this workspace."), ("Metrics", what["metrics"], "The saved metrics, with their value now.")):
         names = Names(inside)
-        groups += ["", f"class {title}:", f"    {_q(about)}", "", "    def __init__(self, client: Client):", "        self._client = client"]
+        groups += ["", f"class {title}:", f"    {_p(about)}", "", "    def __init__(self, client: Client):", "        self._client = client"]
         for x in items:
             made = {"Actions": _python_action, "Functions": _python_function, "Metrics": _python_metric}[title]
             groups += ["", *made(names.new(x["name"], "snake"), x, named, by_name)]
         groups.append("")
-    return [*out, *groups, "", "class DataGram(Client):", f"    {_q('The connection to this workspace.')}",
-            "    _types = {" + ", ".join(f"{_q(i)}: {c}" for i, c in named.items()) + "}", f"    _version = {_q(what['version'])}", f"    _url = {_q(url)}", "",
+    return [*out, *groups, "", "class DataGram(Client):", f"    {_p('The connection to this workspace.')}",
+            "    _types = {" + ", ".join(f"{_p(i)}: {c}" for i, c in named.items()) + "}", f"    _version = {_p(what['version'])}", f"    _url = {_p(url)}", "",
             "    def __init__(self, token: str | None = None, url: str | None = None, timeout: float = 60):", "        super().__init__(token, url, timeout)",
             "        self.actions, self.functions, self.metrics = Actions(self), Functions(self), Metrics(self)"]
 
@@ -173,17 +178,17 @@ def _python_action(name: str, a: dict, named: dict[str, str], by_name: dict[str,
     def kind(p: dict) -> str:
         k = {"number": "_Decimal | int | float", "boolean": "bool", "date": "_date"}.get(p["type"], "str")
         if p["type"] == "choice":
-            k = f"Literal[{', '.join(_q(c) for c in p['choices'])}]"
+            k = f"Literal[{', '.join(_p(c) for c in p['choices'])}]"
         elif p["type"] == "object":
             k = named.get(p["object_type_id"] or "", "Record")
         return f"Sequence[{k}]" if p["several"] else k
     needed, rest = ([x for x in given if x[1]["needed"] == want] for want in (True, False))
     on = " | ".join(named[i] for i in a["applies_to"]) or "Record"
-    signs = [*([f"record: {on}"] if a["needs_object"] else []), "*", *(f"{n}: Literal[{', '.join(map(_q, c))}]" for n, c in one), *(f"{n}: {kind(p)}" for n, p in needed),
+    signs = [*([f"record: {on}"] if a["needs_object"] else []), "*", *(f"{n}: Literal[{', '.join(map(_p, c))}]" for n, c in one), *(f"{n}: {kind(p)}" for n, p in needed),
              "why: str", *(f"{n}: {kind(p)} | None = None" for n, p in rest), "key: str | None = None", "check_only: bool = False"]
-    values = ", ".join([*(f'"_type": {n}' for n, _ in one), *(f"{_q(p['name'])}: {n}" for n, p in given)])
-    return [f"    def {name}(self, {', '.join(signs)}) -> Run:", f"        {_q(_line(a['title'] + '.', a['description'], *(n + ': ' + p['description'] + '.' for n, p in given)))}",
-            f"        return self._client._act({_q(a['name'])}, {'record' if a['needs_object'] else 'None'}, {{{values}}}, why, key, check_only)"]
+    values = ", ".join([*(f'"_type": {n}' for n, _ in one), *(f"{_p(p['name'])}: {n}" for n, p in given)])
+    return [f"    def {name}(self, {', '.join(signs)}) -> Run:", f"        {_p(_line(a['title'] + '.', a['description'], *(n + ': ' + p['description'] + '.' for n, p in given)))}",
+            f"        return self._client._act({_p(a['name'])}, {'record' if a['needs_object'] else 'None'}, {{{values}}}, why, key, check_only)"]
 
 
 def _python_function(name: str, f: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
@@ -196,10 +201,10 @@ def _python_function(name: str, f: dict, named: dict[str, str], by_name: dict[st
     cls, many = _record_kind(f["gives"], by_name), lists.element(f["gives"])
     gives = _said_kind(f["gives"])
     back = (f"list[{cls}]" if many else f"{cls} | None") if cls else f"{_python_type(gives)} | None"
-    values = ", ".join(f"{_q(i['name'])}: {n}" for n, i in given)
-    call = f"self._client._ask({_q(f['name'])}, {{{values}}}, {_q(gives)}{', ' + cls if cls else ''})"
+    values = ", ".join(f"{_p(i['name'])}: {n}" for n, i in given)
+    call = f"self._client._ask({_p(f['name'])}, {{{values}}}, {_p(gives)}{', ' + cls if cls else ''})"
     signs = [f"{n}: {kind(i['kind'])}{' | None = None' if i['blank'] else ''}" for n, i in given]
-    return [f"    def {name}(self{', *, ' + ', '.join(signs) if signs else ''}) -> {back}:", *([f"        {_q(d)}"] if (d := _line(f["description"])) else []),
+    return [f"    def {name}(self{', *, ' + ', '.join(signs) if signs else ''}) -> {back}:", *([f"        {_p(d)}"] if (d := _line(f["description"])) else []),
             f"        out: {back if many or not cls else f'list[{cls}]'} = {call}", "        return out" if many or not cls else "        return out[0] if out else None"]
 
 
@@ -209,7 +214,7 @@ def _said_kind(kind: str) -> str:
 
 
 def _python_metric(name: str, m: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
-    return [f"    def {name}(self) -> Metric:", f"        {_q(_line(m['title'] + '.', m['description']))}", f"        return self._client._metric({_q(m['name'])})"]
+    return [f"    def {name}(self) -> Metric:", f"        {_p(_line(m['title'] + '.', m['description']))}", f"        return self._client._metric({_p(m['name'])})"]
 
 
 # --------------------------------------------------------------------------- TypeScript

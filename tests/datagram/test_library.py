@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 import unicodedata
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -98,6 +98,11 @@ def test_records_are_read_with_the_kind_of_value_that_their_type_says(w, tmp_pat
     with pytest.raises(LookupError, match="amount was not among"):
         few.amount
     assert dg.objects(Customer).with_id(w.ids["C1"]) == dg.objects(Customer).get("C1")
+    open_ = dg.objects(Invoice).where(Invoice.props.state.eq("open"))
+    assert open_.with_id(w.ids["I1"]) and open_.with_id(w.ids["I4"]) is None  # it is held
+    assert dg.objects(Invoice, [w.ids["I1"]]).with_id(w.ids["I2"]) is None
+    to_customer = next(v for v in vars(Invoice.links).values() if isinstance(v, lib.Link) and v.type_id == Customer._type_id)
+    assert open_.to(to_customer).with_id(w.ids["C1"]) and open_.to(to_customer).with_id(w.ids["C2"]) is None
     assert not dg.changed()
 
 
@@ -140,6 +145,31 @@ def test_functions_and_metrics(w, tmp_path, address):
     assert dg.functions.late(customer=c1, day=date(2026, 1, 1)) == []
     m = dg.metrics.invoiced()
     assert (m.value, m.records, {g.name: g.value for g in m.groups}) == (1000, 4, {"open": 600, "held": 400})
+
+
+def test_a_time_keeps_its_hours(w, tmp_path):
+    lib = _load(_file(w), tmp_path)
+    assert lib._number_or_day("2026-12-29T10:15:30.123456") == datetime(2026, 12, 29, 10, 15, 30, 123456)
+    assert lib._number_or_day("2026-12-29") == date(2026, 12, 29) and lib._number_or_day("5.50") == Decimal("5.50")
+
+
+def test_a_sum_that_does_not_fit_together_says_so(w):
+    token = _token(w)["token"]
+    for more in ({"aggregate": "sum"}, {"aggregate": "percentile", "property": "amount"}):
+        assert _api(w, token, "aggregate", _invoices(w, **more), 422).json()["detail"]
+
+
+def test_a_check_is_made_anew_also_where_the_same_was_asked_before(w):
+    w.call("PUT", "action-types", w.definition(checks=[{"property": "city", "op": "eq", "value": "pune", "message": "Only Pune customers qualify"}]))
+    token = _token(w, "read", "propose")["token"]
+    say = {"object_id": w.ids["C1"], "parameters": {"limit": 9000, "reason": "growth"}, "why": "Pays on time for a year", "key": "limit-2026-12"}
+    _api(w, token, "actions/raise_limit", say)
+    assert _api(w, token, "actions/raise_limit", {**say, "check_only": True}).json()["status"] == "possible"
+    with w.dg.rt.engine.begin() as conn:
+        o = T.objects
+        was = conn.execute(sa.select(o.c.properties).where(o.c.id == w.ids["C1"])).scalar()
+        conn.execute(o.update().where(o.c.id == w.ids["C1"]).values(properties={**was, "city": "Delhi"}))
+    assert "Only Pune" in _api(w, token, "actions/raise_limit", {**say, "check_only": True}, 409).json()["detail"]
 
 
 def test_an_action_is_only_asked_for(w, tmp_path, address):
@@ -230,6 +260,10 @@ void wrong;
 try { await dg.actions.raiseLimit(c1, { limit: 20000, reason: "growth" }, { why: "Pays on time for a year" }); }
 catch (e) { out["refused"] = e instanceof DataGramError ? [e.status, e.message] : String(e); }
 out["changed"] = await dg.changed();
+const real = globalThis.fetch;
+globalThis.fetch = async () => new Response('{"objects": [{"id": "o", "type_id": "t", "title": "T", "values": {"state": [{"n": 9007199254740993}]}}], "next": null}');
+try { await dg.objects(Invoice).first(); } catch (e) { out["rounded"] = String(e); }
+globalThis.fetch = real;
 console.log(JSON.stringify(out));
 '''
 SETTINGS = {"compilerOptions": {
@@ -282,6 +316,7 @@ def test_the_typescript_library_reads_the_same(w, tmp_path, address):
     assert out["groups"] == [{"name": "open", "value": "600", "records": 3}, {"name": "held", "value": "400", "records": 1}]
     assert out["run"] == ["waiting", "waiting"] and out["changed"] is False
     assert out["refused"][0] == 409 and "10,000" in out["refused"][1]
+    assert "too large" in out["rounded"]
 
 
 # --------------------------------------------------------------------------- what nobody may break or see
@@ -291,7 +326,7 @@ NASTY = {
         "properties": [{"name": n, "type": t, "description": '"""\n*/'} for n, t in (
             ('k"\\', "text"), ("class", "integer"), ("Class", "decimal"), ("property", "boolean"), ("str", "date"), ("date", "date"), ("props", "text"), ("object_id", "text"),
             ("constructor", "text"), ("__proto__", "text"), ("2nd", "datetime"), ("***", "text"), ("ग्राहक का नाम", "text"), ("creditLimit", "currency"),
-            ("tags", "list of text"), ("lines", "list of (a: text, b: decimal)"), ("where", "place"), ("list", "file"))],
+            ("tags", "list of text"), ("cost💰", "text"), ("lines", "list of (a: text, b: decimal)"), ("where", "place"), ("list", "file"))],
         "links": [{"id": "lt_1", "name": "owns", "type_id": "ot_2", "back": False}, {"id": "lt_2", "name": "owns", "type_id": "ot_3", "back": False},
                   {"id": "dl_1", "name": "import", "type_id": "ot_1", "back": True}]},
         *({"id": i, "name": n, "description": "", "key": None, "properties": [], "links": []} for i, n in (("ot_2", "List"), ("ot_3", "Record"), ("ot_4", "Data Gram"), ("ot_5", "ग्राहक"), ("ot_6", "Promise")))],
@@ -313,8 +348,9 @@ def test_no_name_or_description_becomes_code(tmp_path):
     first = lib.DataGram._types["ot_1"]
     assert {k for k in vars(first.props) if not k.startswith("_")} == {
         "k", "class_", "class__2", "property_", "str_", "date", "props_", "object_id_", "constructor", "proto", "n2nd", "unnamed", unicodedata.normalize("NFKC", "ग्राहक_का_नाम"),
-        "credit_limit", "tags", "lines", "where", "list_"}
-    record = first(None, {"id": "o", "title": "t", "values": {p["name"]: None for p in NASTY["types"][0]["properties"]} | {"class": 7, "date": "2026-01-02", "lines": [{"a": "x"}]}})
+        "credit_limit", "cost", "tags", "lines", "where", "list_"}
+    record = first(None, {"id": "o", "title": "t", "values": {p["name"]: None for p in NASTY["types"][0]["properties"]} | {"class": 7, "date": "2026-01-02", "lines": [{"a": "x"}], "cost💰": "9"}})
+    assert record.cost == "9"
     assert (record.class_, record.date, record.lines) == (7, date(2026, 1, 2), [{"a": "x"}])
     assert {k for k in vars(first.links) if not k.startswith("_")} == {"owns_list", "owns_record", "import_"}
     assert not hasattr(lib.Functions, "gone")  # it gives records of a type that is closed

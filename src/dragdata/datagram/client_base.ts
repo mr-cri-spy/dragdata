@@ -364,9 +364,10 @@ function answered(v: unknown, kind: Kind): unknown {
   return Array.isArray(v) ? v.map((x) => answered(x, kind.replace("list of ", ""))) : kind === "decimal" ? String(v) : v;
 }
 
-/** A whole number that JavaScript has already rounded is worse than none. */
-function checked(v: unknown, kind: Kind): unknown {
-  if (kind === "integer" && v !== null && !Number.isSafeInteger(v)) throw new DataGramError(`${String(v)} is too large for a JavaScript number`);
+/** A whole number that JavaScript has already rounded is worse than none, also inside a list or a group of fields. */
+function checked(v: unknown, kind: Kind = ""): unknown {
+  if ((kind === "integer" ? v !== null : Number.isInteger(v)) && !Number.isSafeInteger(v)) throw new DataGramError(`${String(v)} is too large for a JavaScript number`);
+  if (typeof v === "object" && v !== null) Object.values(v).forEach((x) => checked(x));
   return v;
 }
 

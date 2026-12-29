@@ -125,3 +125,26 @@ def test_its_library_has_only_what_it_opens(full, tmp_path):
     assert editor.get(f"/api/dg/workspaces/{w.ws}/library").status_code == 403
     row = next(t for t in w.get("agent-tokens")["items"] if t["id"] == made["id"])
     assert row["only"]["types"] == [w.customer] and row["only"]["functions"] == ["owes"]
+
+
+def test_a_function_that_changed_since_is_looked_at_again(full):
+    w = full
+    one = "def one(customer: Customer) -> number:\n    return 1\n"
+    _code(w, one)
+    token, whole = _made(w, functions=["one"])["token"], _token(w)["token"]
+    assert _api(w, token, "functions/one", {"inputs": {"customer": w.ids["C1"]}}).json()["value"] == 1
+    _code(w, one.replace("Customer", "Invoice").replace("return 1", "return customer.amount"), replaces=1)
+    asked = {"inputs": {"customer": w.ids["I2"]}}
+    assert _api(w, whole, "functions/one", asked).json()["value"] == 200
+    assert "that this token does not open" in _api(w, token, "functions/one", asked, 403).json()["detail"]
+
+
+def test_a_run_is_told_only_to_the_token_that_asked(full):
+    w = full
+    say = {"object_id": w.ids["C1"], "parameters": {"limit": 9000, "reason": "growth"}, "why": "Pays on time for a year"}
+    first, second = (_made(w, scopes=("read", "propose"), actions=["raise_limit"])["token"] for _ in range(2))  # both are named Portal
+    run = _api(w, first, "actions/raise_limit", say).json()
+    assert _api(w, first, f"runs/{run['id']}").json() == run
+    _api(w, second, f"runs/{run['id']}", status=404)
+    assert _api(w, second, "actions/raise_limit", say).json()["id"] == run["id"]  # the same request, so it asked too
+    assert _api(w, second, f"runs/{run['id']}").json() == run

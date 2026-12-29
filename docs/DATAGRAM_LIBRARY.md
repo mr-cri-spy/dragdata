@@ -10,9 +10,9 @@ It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_ba
 ## Start
 
 1. An owner opens **Integrations, AI agents and programs** and downloads the library. It is one file that needs nothing else:
-   Python 3.10 or later, or anything with `fetch`, such as Node 18.
+   Python 3.10 or later, or anything with `fetch`, such as Node 18 once the file is compiled. Node 22.6 or later can run the TypeScript file as it is, with `--experimental-strip-types`.
 2. The same page gives a token. One that may propose changes can also ask for actions.
-3. Put the token in `DATAGRAM_TOKEN`, not in the code. If the file does not know the address, put that in `DATAGRAM_URL`.
+3. Put the token in `DATAGRAM_TOKEN`, not in the code. If the file does not know the address, put that in `DATAGRAM_URL` for Python, or give it as `url` in TypeScript.
 
 ```python
 from datetime import date
@@ -25,8 +25,9 @@ for invoice in late.order_by(Invoice.props.amount, descending=True).take(10):
     print(invoice.invoice_id, invoice.amount, invoice.due)
 
 customer = dg.objects(Customer).get("C1")
-for invoice in customer.linked(Customer.links.invoice_customer):
-    print(invoice)
+if customer:
+    for invoice in customer.linked(Customer.links.invoice_customer):
+        print(invoice)
 ```
 
 ```ts
@@ -85,7 +86,9 @@ the list of tokens has a library with only them.
 - An action, a function or a metric that is chosen works as it was made, also where it reads other types. So does a property that is
   calculated from linked records. Choosing one is saying that its result may be known. A function that takes or gives records of a
   type that was not chosen is refused, and of the records that it looked at only those of chosen types are named.
-- An AI agent cannot use such a token, because one question of an agent can touch everything.
+- The address for AI agents (MCP) refuses such a token, because one question there can touch everything. An agent that writes its own
+  requests to the address for programs is a program, and gets the chosen parts.
+- If a function is changed later so that it takes or gives records of a type that was not chosen, the token can no longer ask it.
 - The choice cannot be changed later. Add another token and revoke the first.
 - It limits which types, not which records: a program with a type sees every record of it.
 
@@ -96,7 +99,7 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 | | |
 |---|---|
 | `GET /api/dg/v1/ontology` | The types, links, actions, functions and metrics, with their ids and a version |
-| `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), or `ids`; `columns`, `sort`, `size` and `after` |
+| `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `columns`, `sort`, `size` and `after` |
 | `POST /api/dg/v1/aggregate` | The same `steps`, with `aggregate`, `property` and how to split |
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
 | `POST /api/dg/v1/actions/{name}`, `GET /api/dg/v1/runs/{id}` | Ask for an action, and see what became of it |
