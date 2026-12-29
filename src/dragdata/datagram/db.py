@@ -5,6 +5,7 @@ for algorithms (paths, neighbourhoods); nothing lives only in memory.
 """
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,12 +13,14 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from hashlib import sha256
 from itertools import count
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 SCHEMA_VERSION = 35
 metadata = sa.MetaData()
+_decode = json.JSONDecoder().decode
 
 
 def now() -> datetime:
@@ -1020,6 +1023,12 @@ sa.Index("ix_objects_title", objects.c.workspace_id, objects.c.title)
 sa.Index("ix_events_ws_id", job_events.c.workspace_id, job_events.c.id)
 
 
+def _read_json(v: str | bytes) -> Any:
+    """What ``json.loads`` gives. That one first looks at the bytes to guess their encoding, which is always UTF-8 here."""
+    text = v if isinstance(v, str) else str(v, "utf-8")
+    return [] if text == "[]" else _decode(text)  # most records have no conflicts
+
+
 def make_engine(url: str) -> Engine:
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
@@ -1031,7 +1040,7 @@ def make_engine(url: str) -> Engine:
         path = url.split("///", 1)[-1]
         if path and path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        engine = sa.create_engine(url, connect_args={"check_same_thread": False})
+        engine = sa.create_engine(url, connect_args={"check_same_thread": False}, json_deserializer=_read_json)
 
         @sa.event.listens_for(engine, "connect")
         def _pragmas(dbapi_conn, _):  # pragma: no cover - trivial
@@ -1040,7 +1049,7 @@ def make_engine(url: str) -> Engine:
             cur.execute("PRAGMA journal_mode=WAL")
             cur.close()
         return engine
-    return sa.create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_recycle=300)
+    return sa.create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_recycle=300, json_deserializer=_read_json)
 
 
 @contextmanager

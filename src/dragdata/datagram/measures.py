@@ -325,6 +325,11 @@ def worked_out(made: F.Calculated, wanted: Collection[str], currency: bool = Tru
     return [n for n in made.ready if n in wanted or currency and CURRENCY.fullmatch(n)]
 
 
+# What ``node_view`` and the callers of ``_matching`` read. The rest, times above all, takes as long again to take apart.
+_READ = [T.objects.c[n] for n in ("id", "object_type_id", "key_value", "title", "properties", "conflicts", "status", "version",
+                                  "source_count", "is_stub")]
+
+
 def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
               only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW, also: Iterable[str] = (),
               of: Of | None = None) -> Iterator[tuple[sa.Row | State, dict]]:
@@ -358,7 +363,7 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     listed_by = [(_listed(conn, ws, c), c.op == "in") for c in d.conditions if c.by_list()]
     worth = None if past or only else narrow.where(
         conn, t.maps, [(c.property, c.op, v) for c, v in tests if c.property], made.ready if made else ())
-    rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(T.objects).where(
+    rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(*_READ).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else []), *([worth] if worth is not None else []),
         *([T.objects.c.id.in_(among)] if among is not None and len(among) <= 500 else []),
