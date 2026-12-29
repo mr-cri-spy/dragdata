@@ -337,14 +337,16 @@ def renamed(conn: Connection, type_id: str, old: str, new: str) -> None:
 _WS = "/api/dg/workspaces/{ws}"
 CLEARED = {
     # Nothing here returns a property value.
-    *(("GET", _WS + p) for p in ("", "/members", "/labels/mine", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/jobs", "/events",
+    *(("GET", _WS + p) for p in ("", "/members", "/labels/mine", "/work/mine", "/notices/email", "/overview", "/batches", "/files", "/files/{fid}", "/folders", "/jobs", "/events",
                                  "/events/stream", "/merges", "/graph", "/graph/neighbors/{oid}", "/graph/path",
                                  "/graph/stats", "/actions", "/ontology", "/functions",
                                  "/ontology/interfaces/suggestion", "/ontology/types/{tid}/usage", "/ontology/links/{lid}/over")),
-    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/batches", "/uploads", "/files/{fid}/finalize", "/files/{fid}/cancel",
+    *(("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close", "/work/choose", "/batches", "/uploads", "/folders/files", "/files/{fid}/finalize", "/files/{fid}/cancel",
                                   "/files/{fid}/retry", "/files/{fid}/reprocess", "/links", "/links/{lid}/remove", "/objects/{oid}/delete", "/objects/{oid}/merge",
                                   "/merges/{mid}/undo", "/notices/read", "/domain-packs/{pack}/import")),
     ("DELETE", _WS + "/measures/{name}"),
+    ("PUT", _WS + "/folders"),
+    ("DELETE", _WS + "/folders/{did}"),
     ("PUT", _WS + "/notices/email"),
     ("POST", _WS + "/functions/try"),
     ("PUT", _WS + "/functions"),
@@ -388,11 +390,11 @@ CLEARED = {
 
 # Only owners reach these, and they show no property value that a label keeps from them. An owner whom a label keeps out needs them to run the workspace.
 FOR_OWNERS = {
-    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/webhooks", "/agent-tokens", "/web-pages", "/library", "/library/{language}", "/files/{fid}/impact")),
-    *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/web-pages/{pid}", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/ontology/types/{tid}/matching", "/assistant/key")),
+    *(("GET", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/ontology/types/{tid}/values", "/ontology/types/{tid}/matching", "/webhooks", "/agent-tokens", "/web-pages", "/library", "/library/{language}", "/files/{fid}/impact")),
+    *(("PUT", _WS + p) for p in ("/directory", "/groups", "/labels", "/work", "/work/rule", "/web-pages/{pid}", "/members/{uid}/limit", "/ontology/types/{tid}/visibility", "/ontology/types/{tid}/matching", "/assistant/key")),
     *(("POST", _WS + p) for p in ("/members", "/webhooks", "/webhooks/{wid}/test", "/webhook-deliveries/{mid}/retry", "/agent-tokens", "/web-pages",
                                   "/files/{fid}/load-anyway", "/ontology/types/{tid}/rename-property")),
-    *(("DELETE", _WS + p) for p in ("", "/members/{uid}", "/groups/{gid}", "/labels/{lid}", "/webhooks/{wid}", "/agent-tokens/{tid}", "/web-pages/{pid}", "/files/{fid}",
+    *(("DELETE", _WS + p) for p in ("", "/members/{uid}", "/groups/{gid}", "/labels/{lid}", "/work/{kid}", "/webhooks/{wid}", "/agent-tokens/{tid}", "/web-pages/{pid}", "/files/{fid}",
                                     "/action-types/{aid}", "/assistant/key")),
     ("PATCH", _WS),
 }

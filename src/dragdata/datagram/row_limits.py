@@ -27,9 +27,10 @@ OBJ = T.objects.c
 L = T.member_limits.c
 
 _WS = "/api/dg/workspaces/{ws}"
-OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline", "/objects/{oid}/attachments/{aid}", "/objects/{oid}/attachments/{aid}/picture", "/labels/mine",
+OPEN = {("GET", _WS + p) for p in ("", "/measures", "/objects", "/objects/{oid}", "/objects/{oid}/timeline", "/objects/{oid}/attachments/{aid}", "/objects/{oid}/attachments/{aid}/picture", "/labels/mine", "/work/mine",
                                     "/graph", "/graph/neighbors/{oid}", "/dashboards", "/dashboards/{board}")} | {
     ("POST", _WS + p) for p in ("/labels/{lid}/open", "/labels/{lid}/close",  # to say why they need what a label covers
+                                "/work/choose",
                                 "/explore")}
 
 

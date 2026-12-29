@@ -18,7 +18,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 39
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -529,6 +529,25 @@ label_files = sa.Table(
     sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("filename", sa.String(300), primary_key=True))
 
+# Folders for files. A name is in one at most, with every version of the file. See folders.py.
+folders = sa.Table(
+    "folders", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(80), nullable=False),
+    sa.Column("parent_id", sa.String(40), sa.ForeignKey("folders.id"), index=True),
+    _ts("created_at"))
+
+folder_names = sa.Table(
+    "folder_names", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("name", sa.String(900), primary_key=True),  # without capitals, which can take more letters
+    sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), nullable=False, index=True))
+
+# Folders that a label covers, with everything that is or comes in them.
+label_folders = sa.Table(
+    "security_label_folders", metadata,
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("folder_id", sa.String(40), sa.ForeignKey("folders.id", ondelete="CASCADE"), primary_key=True))
+
 # Whole kinds of records that a label covers, names included. "*" stands for all of them, also those that come later.
 label_types = sa.Table(
     "security_label_types", metadata,
@@ -566,6 +585,30 @@ label_openings = sa.Table(
     sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
     sa.Column("reason", sa.String(500), nullable=False),
     _ts("opened_at"), _ts("until"))
+
+# Kinds of work, the labels that stay open during each, what each person chose, and who has to choose. See working.py.
+works = sa.Table(
+    "works", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_work_name"))
+
+work_labels = sa.Table(
+    "work_labels", metadata,
+    sa.Column("work_id", sa.String(40), sa.ForeignKey("works.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True))
+
+work_choices = sa.Table(
+    "work_choices", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("work_id", sa.String(40), nullable=False),  # no foreign key: when the work is deleted, the choice stays and opens nothing
+    _ts("chosen_at"))
+
+work_rules = sa.Table(
+    "work_rules", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("must", sa.String(10), nullable=False))  # nobody | members | everyone
 
 # Labels that a rule of the company directory gave, so that it takes back those and not what an owner gave by hand.
 directory_labels = sa.Table(
@@ -1095,6 +1138,16 @@ def one_moment(engine: Engine) -> Iterator[Connection]:
         if not how:
             conn.exec_driver_sql("BEGIN")  # else each SELECT is a transaction of its own on SQLite
         yield conn
+
+
+def hold(conn: Connection, table: sa.Table, *which: sa.ColumnElement[bool]) -> bool:
+    """Whether there is such a row, which then nobody else changes or deletes until this transaction ends. SQLite has no lock on a row,
+    and a read there does not even begin a transaction, so a write that changes nothing takes its one lock. Read what depends on
+    the row after this."""
+    key = next(iter(table.primary_key))
+    if conn.dialect.name == "sqlite":
+        return conn.execute(table.update().where(*which).values({key: key})).rowcount > 0
+    return conn.execute(sa.select(key).where(*which).with_for_update(key_share=True)).first() is not None
 
 
 def migrate(engine: Engine) -> None:

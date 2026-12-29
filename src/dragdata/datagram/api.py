@@ -9,6 +9,8 @@ import io
 import json
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Annotated, Literal
 
@@ -29,7 +31,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import attached, attached_text, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, matching, own_pages, row_limits, shared_properties
+from . import attached, attached_text, code_functions, detailed_links, file_checks, folders, formulas, impact, knowledge, labels, link_limits, linked, matching, own_pages, row_limits, shared_properties, working
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -133,7 +135,7 @@ class LabelBody(BaseModel):
     """``id`` null makes a new label. ``kinds`` are kinds of content that it covers by itself. With ``keepers``, only those
     owners can change it, and owners who are not among ``people`` do not see what it covers. ``files`` are the names of files
     that it covers as a whole, in every version. ``types`` are ids of the kinds of records that it covers with their names, or
-    "*" for all of them. With ``reason_hours`` it opens for that long to someone who says why."""
+    "*" for all of them. ``folders`` are ids of folders whose files it covers. With ``reason_hours`` it opens for that long to someone who says why."""
     id: str | None = Field(default=None, max_length=40)
     name: str = Field(max_length=60)
     kinds: list[str] = Field(default=[], max_length=20)
@@ -143,6 +145,36 @@ class LabelBody(BaseModel):
     files: list[Annotated[str, Field(min_length=1, max_length=300)]] | None = Field(default=None, max_length=200)
     reason_hours: int | None = Field(default=None, ge=0, le=labels.MOST_HOURS)
     types: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(default=None, max_length=500)
+    folders: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(default=None, max_length=folders.MOST)
+
+
+class WorkBody(BaseModel):
+    """``id`` null makes a new kind of work. ``labels`` are ids of the security labels that stay open during it."""
+    id: str | None = Field(default=None, max_length=40)
+    name: str = Field(min_length=1, max_length=60)
+    labels: list[Annotated[str, Field(min_length=1, max_length=40)]] = Field(default=[], max_length=200)
+
+
+class WorkChoice(BaseModel):
+    """``id`` null goes back to everything that this person may see."""
+    id: str | None = Field(max_length=40)
+
+
+class WorkRule(BaseModel):
+    must: Literal["nobody", "members", "everyone"]
+
+
+class FolderBody(BaseModel):
+    """``id`` null makes a new folder. ``parent_id`` null puts it at the top."""
+    id: str | None = Field(default=None, max_length=40)
+    name: str = Field(min_length=1, max_length=80)
+    parent_id: str | None = Field(default=None, max_length=40)
+
+
+class ToFolder(BaseModel):
+    """``folder_id`` null takes the files out."""
+    files: list[Annotated[str, Field(max_length=40)]] = Field(min_length=1, max_length=500)
+    folder_id: str | None = Field(max_length=40)
 
 
 class ReasonBody(BaseModel):
@@ -185,6 +217,7 @@ class UploadFile(BaseModel):
 
 class UploadInit(BaseModel):
     batch_id: str | None = Field(default=None, max_length=40)
+    folder_id: str | None = Field(default=None, max_length=40)
     files: list[UploadFile] = Field(min_length=1, max_length=200)
 
 
@@ -665,6 +698,68 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             return labels.listed(conn, ws, user["id"])
 
+    def _covers(conn: Connection, ws: str, changed_labels: set[str]) -> None:
+        """These labels cover something else now."""
+        if changed_labels:  # the types are held, so that a file that is being loaded is there before this or sees it
+            conn.execute(sa.select(T.object_types.c.id).where(T.object_types.c.workspace_id == ws).order_by(T.object_types.c.id).with_for_update()).all()
+            whole, covered = labels.whole(conn, ws), labels.covered(conn, ws)
+            for lid in sorted(changed_labels):
+                for tid, prop in sorted(covered[lid]):
+                    no_title(conn, tid, prop, whole.get(lid, set()))
+            changed(conn, ws)
+
+    @contextmanager
+    def _said_plainly() -> Iterator[None]:
+        try:
+            yield
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.get("/workspaces/{ws}/folders")
+    def list_folders(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user)
+            return {"items": folders.listed(conn, ws)}
+
+    @router.put("/workspaces/{ws}/folders")
+    def save_folder(ws: str, body: FolderBody, user: dict = Depends(current_user)) -> dict:
+        """Make a folder for files, or rename or move one."""
+        with engine.begin() as conn, _said_plainly():
+            role = ws_guard(conn, ws, user, "editor")
+            did, touched = folders.save(conn, ws, body.id, body.name, body.parent_id, user["id"], role)
+            _covers(conn, ws, touched)
+            audit(conn, ws, user, "folder.saved", did, {"name": body.name, "parent_id": body.parent_id, "labels": sorted(touched)})
+        return {"id": did}
+
+    @router.delete("/workspaces/{ws}/folders/{did}")
+    def delete_folder(ws: str, did: str, user: dict = Depends(current_user)) -> dict:
+        """The files in it stay, in the folder around it."""
+        with engine.begin() as conn, _said_plainly():
+            role = ws_guard(conn, ws, user, "editor")
+            name, touched = folders.delete(conn, ws, did, user["id"], role)
+            _covers(conn, ws, touched)
+            audit(conn, ws, user, "folder.deleted", did, {"name": name, "labels": sorted(touched)})
+        return {"ok": True}
+
+    @router.post("/workspaces/{ws}/folders/files")
+    def move_files(ws: str, body: ToFolder, user: dict = Depends(current_user)) -> dict:
+        """Move files, with every version of them, or take them out of their folder."""
+        with engine.begin() as conn, _said_plainly():
+            role = ws_guard(conn, ws, user, "editor")
+            f = T.files.c
+            found = dict(conn.execute(sa.select(f.id, f.filename).where(f.workspace_id == ws, f.id.in_(body.files), f.deleted_at.is_(None))).all())
+            if set(body.files) - found.keys():
+                raise HTTPException(404, "File not found")
+            names = sorted(set(found.values()))
+            touched = folders.put(conn, ws, names, body.folder_id, user["id"], role)
+            _covers(conn, ws, touched)
+            audit(conn, ws, user, "folder.files_moved", body.folder_id, {"files": names, "labels": sorted(touched)})
+        return {"ok": True}
+
     @router.put("/workspaces/{ws}/labels")
     def save_label(ws: str, body: LabelBody, user: dict = Depends(current_user)) -> dict:
         """Say what a security label covers and who holds it. Everyone else below owner stops seeing those values."""
@@ -673,7 +768,7 @@ def build_router(rt: Runtime) -> APIRouter:
             try:
                 lid = labels.save(conn, ws, body.id, body.name.strip(), body.kinds,
                                   shared_properties.with_shared(conn, ws, body.id, [(p.object_type_id, p.property) for p in body.properties]), body.people, user["id"], body.keepers,
-                                  None if body.files is None else [_safe_name(n) for n in body.files], body.reason_hours, body.types)
+                                  None if body.files is None else [_safe_name(n) for n in body.files], body.reason_hours, body.types, body.folders)
             except PermissionError as exc:
                 raise HTTPException(403, str(exc)) from exc
             except LookupError as exc:
@@ -682,10 +777,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(422, str(exc)) from exc
             if body.kinds:
                 labels.look(conn, ws)
-            whole = labels.whole(conn, ws).get(lid, set())
-            for tid, prop in sorted(labels.covered(conn, ws)[lid]):
-                no_title(conn, tid, prop, whole)
-            changed(conn, ws)
+            _covers(conn, ws, {lid})
             audit(conn, ws, user, "workspace.label_saved", lid, {**body.model_dump(exclude={"id"}), "keepers": labels.keepers_of(conn, ws, lid)})
         return {"id": lid}
 
@@ -714,6 +806,54 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user)
             labels.shut_again(conn, ws, user["id"], lid)
             audit(conn, ws, user, "label.closed", lid, {"keepers": labels.keepers_of(conn, ws, lid)})
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/work/mine")
+    def work_to_choose(ws: str, user: dict = Depends(current_user)) -> dict:
+        """The kinds of work this person can choose, and what they chose."""
+        with engine.connect() as conn:
+            role = ws_guard(conn, ws, user)
+            return working.mine(conn, ws, user["id"], role, labels.may_open(conn, ws, user["id"], role))
+
+    @router.post("/workspaces/{ws}/work/choose")
+    def choose_work(ws: str, body: WorkChoice, user: dict = Depends(current_user)) -> dict:
+        """See only what one kind of work leaves open, or everything again."""
+        with engine.begin() as conn, _said_plainly():
+            role = ws_guard(conn, ws, user)
+            name = working.choose(conn, ws, user["id"], role, body.id, labels.may_open(conn, ws, user["id"], role))
+            opens = sorted(working.left_open(conn, ws, user["id"], role) or ())
+            audit(conn, ws, user, "work.chosen", body.id or ws, {"name": name, "labels": opens, "keepers": {x: labels.keepers_of(conn, ws, x) for x in opens}})
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/work")
+    def kinds_of_work(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user, "owner")
+            return working.listed(conn, ws)
+
+    @router.put("/workspaces/{ws}/work")
+    def save_work(ws: str, body: WorkBody, user: dict = Depends(current_user)) -> dict:
+        """Name a kind of work and say which labels stay open during it."""
+        with engine.begin() as conn, _said_plainly():
+            ws_guard(conn, ws, user, "owner")
+            wid = working.save(conn, ws, body.id, body.name, body.labels, user["id"])
+            audit(conn, ws, user, "work.saved", wid, {"name": body.name.strip(), "labels": sorted(set(body.labels))})
+        return {"id": wid}
+
+    @router.put("/workspaces/{ws}/work/rule")
+    def save_work_rule(ws: str, body: WorkRule, user: dict = Depends(current_user)) -> dict:
+        """Say who has to choose what they work on before any label opens to them."""
+        with engine.begin() as conn, _said_plainly():
+            ws_guard(conn, ws, user, "owner")
+            working.ask(conn, ws, body.must)
+            audit(conn, ws, user, "work.rule_saved", ws, {"must": body.must})
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}/work/{kid}")
+    def delete_work(ws: str, kid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn, _said_plainly():
+            ws_guard(conn, ws, user, "owner")
+            audit(conn, ws, user, "work.deleted", kid, {"name": working.delete(conn, ws, kid)})
         return {"ok": True}
 
     @router.delete("/workspaces/{ws}/labels/{lid}")
@@ -839,8 +979,11 @@ def build_router(rt: Runtime) -> APIRouter:
         if len(body.files) > settings.max_files_per_request:
             raise HTTPException(422, f"At most {settings.max_files_per_request} files per request")
         out = []
+        touched: set[str] = set()
         with engine.begin() as conn:
-            ws_guard(conn, ws, user, "editor")
+            role = ws_guard(conn, ws, user, "editor")
+            if body.folder_id and all(x["id"] != body.folder_id for x in folders.listed(conn, ws)):
+                raise HTTPException(404, "That folder does not exist")
             if body.batch_id and conn.execute(sa.select(T.batches.c.id).where(
                     T.batches.c.id == body.batch_id, T.batches.c.workspace_id == ws)).first() is None:
                 raise HTTPException(404, "Batch not found")
@@ -879,8 +1022,17 @@ def build_router(rt: Runtime) -> APIRouter:
                         message=f"{name} has the same content as {dup.filename}; not processed again",
                         detail={"duplicate_of": dup.id}))
                     out.append({**base, "status": "DUPLICATE", "duplicate_of": dup.id,
-                                "message": f"Identical content already uploaded as {dup.filename}"})
+                                "message": f"Identical content already uploaded as {dup.filename}" + (
+                                    ", which is not in this folder" if body.folder_id and folders.place(conn, ws, dup.filename) != body.folder_id else "")})
                     continue
+                if body.folder_id:
+                    try:  # before it is there, so that a label on the folder covers it from the start
+                        touched |= folders.uploaded(conn, ws, name, body.folder_id, user["id"], role)
+                    except PermissionError as exc:
+                        out.append({**base, "status": "REJECTED", "error": f"There is a file with this name in another place. {exc}"})
+                        continue
+                    except LookupError as exc:  # it was deleted just now
+                        raise HTTPException(404, str(exc)) from exc
                 if replaced:
                     values["supersedes"] = replaced.id
                 conn.execute(T.files.insert().values(**values, status="CREATED"))
@@ -893,8 +1045,9 @@ def build_router(rt: Runtime) -> APIRouter:
                 out.append({**base, "status": "CREATED", "format": fmt, "supersedes": values.get("supersedes"),
                             "upload": {"method": signed.method, "url": signed.url, "headers": signed.headers,
                                        "expires_in": signed.expires_in}})
+            _covers(conn, ws, touched)
             audit(conn, ws, user, "upload.authorised", body.batch_id,
-                  {"files": [(o["filename"], o["status"]) for o in out]})
+                  {**({"folder_id": body.folder_id} if body.folder_id else {}), "files": [(o["filename"], o["status"]) for o in out]})
         return {"items": out}
 
     @router.post("/workspaces/{ws}/uploads/preview")
@@ -1090,14 +1243,17 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(409, str(exc)) from exc
 
     @router.get("/workspaces/{ws}/files")
-    def list_files(ws: str, batch_id: str | None = None, user: dict = Depends(current_user)) -> dict:
-        with engine.connect() as conn:
+    def list_files(ws: str, batch_id: str | None = None, folder_id: str | None = None, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn, _said_plainly():
             ws_guard(conn, ws, user)
             q = sa.select(T.files).where(T.files.c.workspace_id == ws, T.files.c.deleted_at.is_(None))
             if batch_id:
                 q = q.where(T.files.c.batch_id == batch_id)
+            if folder_id:  # with those inside it, before the limit
+                q = q.where(T.files.c.id.in_(folders.files_in(conn, ws, folder_id, 500)))
             rows = conn.execute(q.order_by(T.files.c.created_at.desc()).limit(500)).mappings().all()
-        return {"items": [{k: v for k, v in dict(r).items() if k != "storage_key"} for r in rows]}
+            where = folders.places(conn, ws)
+        return {"items": [{**{k: v for k, v in dict(r).items() if k != "storage_key"}, "folder_id": where.get(r["filename"].casefold())} for r in rows], "folder_id": folder_id}
 
     @router.get("/workspaces/{ws}/files/{fid}")
     def get_file(ws: str, fid: str, user: dict = Depends(current_user)) -> dict:

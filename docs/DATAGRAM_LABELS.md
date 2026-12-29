@@ -6,8 +6,8 @@ reader's role. Only the people who hold the label, and the workspace owners, see
 Administration page, under "Security labels".
 
 `GET` and `PUT /api/dg/workspaces/{ws}/labels`, and `DELETE /api/dg/workspaces/{ws}/labels/{id}`, for owners. To save one, send
-`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"], "types": ["object type id"], "reason_hours": 0}`.
-Without `keepers`, `files`, `types` or `reason_hours` in the request, the ones there are stay.
+`{"id": null, "name": "Payroll", "kinds": ["pay", "bank"], "properties": [{"object_type_id": "...", "property": "bonus"}], "people": ["user id"], "keepers": ["user id"], "files": ["pay.csv"], "folders": ["folder id"], "types": ["object type id"], "reason_hours": 0}`.
+Without `keepers`, `files`, `folders`, `types` or `reason_hours` in the request, the ones there are stay.
 
 ## What a label covers
 
@@ -17,6 +17,7 @@ Without `keepers`, `files`, `types` or `reason_hours` in the request, the ones t
   from another twelve-digit number by its check digit. No AI is used.
 - **Properties you choose** yourself.
 - **[Whole files](#whole-files)**, such as the minutes of a board meeting.
+- **[Whole folders](#whole-folders)**, with every file that is or comes in them.
 - **[Whole kinds of records](#whole-kinds-of-records)**, such as every Customer with its name, or the whole workspace.
 
 **A file that comes later is covered when it is loaded.** Nobody has to remember to set it. A property that was once seen to
@@ -53,6 +54,26 @@ also if that happened before the file got its label. (DataGram notes such change
 
 What stays visible: the name of the file, how many rows it has and what its columns are called, the names and keys of the records it describes and how
 they are linked, and the title, author and number of pages of a document. The same content under another name is another file.
+
+## Whole folders
+
+Files can lie in folders, and folders in other folders, up to 8 deep. Editors make them on the Uploads page, choose one before they add
+files, and move a file with the list under its timeline. A file moves by its name, so with every version of it, and the next version goes to the same place.
+
+A label on a folder covers all files in it and in the folders inside it, exactly as if each was named under [whole files](#whole-files). A file that is uploaded to the
+folder is covered before it is read.
+
+- **Putting a file in or taking it out** can close or open values. Where a label comes or goes by it, only an owner can do it, and only a keeper if the label
+  [keeps owners out](#keeping-owners-out). The same holds for moving or deleting a folder. When a folder is deleted, its files go to the folder around it.
+- **Anybody who can upload** can add a file with a new name to a folder with a label. This shows nothing, but it can close a property that the new file fills
+  as well, for everyone who does not hold the label.
+- A file with a name that is already elsewhere is moved by such an upload, or refused if this person may not move it.
+- Content that is already in the workspace under another name is not stored twice. It then stays where it is, and the upload says so.
+- The names of folders, and which label they have, are visible to all members except [limited](DATAGRAM_ROW_LIMITS.md) ones.
+
+Folders hold files, and also the tables that are pulled or combined. They do not hold types, dashboards or metrics, and give nobody a role.
+Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files`,
+and `GET .../files?folder_id=` for the files in a folder and in those inside it.
 
 ## Whole kinds of records
 
@@ -102,7 +123,7 @@ calculations and combined tables, not what a person copies. Whoever runs the ser
 label leaves the company, whoever runs the server has to add another in the table `security_label_keepers`.
 
 This is the part of Palantir's [markings](https://www.palantir.com/docs/foundry/security/markings/) where the owner role does not open what is
-marked. Markings also cover folders and projects. A label here covers properties, files, kinds of records and a workspace. Only
+marked. Markings also cover folders and projects. A label here covers properties, files, folders of files, kinds of records and a workspace. Only
 the last two hide that something exists, and whoever does not hold them loses the right to edit the rest, which a marking does not take.
 
 ## Asking for a reason
@@ -126,6 +147,33 @@ interaction, with prompts and answers an administrator designs. Here it is one q
 `GET /api/dg/workspaces/{ws}/labels/mine` lists the labels that ask you, `POST .../labels/{id}/open` with `{"reason": "..."}` opens one, and
 `POST .../labels/{id}/close` closes it.
 
+## Kinds of work
+
+Someone who holds several labels sees everything they cover at once, and a salary can get into a customer report by accident. An owner can name
+kinds of work, such as "Year-end audit", each with the labels that stay open during it, on the Administration page under "Kinds of work". People
+choose one with the button at the top of the page, which then shows its name:
+
+- **All their other labels are closed**, for owners too, until they choose again. What has no label stays open. A work with no labels closes
+  all protected data, for example to share a screen.
+- A choice gives nobody a label. Someone can choose only a work whose labels they may all open, and does not see the names of the others.
+  A label they lose, or one that asks for a reason, is as closed during a work as without one.
+- The choice counts for the person in that workspace, in every browser and in a [web page of your own](DATAGRAM_LIBRARY.md#a-web-page-where-people-sign-in),
+  until they choose again. It does not end when they sign out.
+- An owner can say that viewers and editors, or everyone, **must choose**. Until they do, all their labels are closed. If a work is deleted while
+  somebody is in it, all their labels are closed too, until they choose again.
+- Only those who look after a label can leave it open in a work. Any owner can take it out of one.
+- The audit log has each choice. If the work leaves a label open that somebody looks after, only they and the person who chose read that line.
+
+This separates what is on the screen. It does not stop someone from remembering a value, or from writing it somewhere else during another work.
+The news that DataGram sends somebody by email follows their choice as well.
+
+It is the counterpart of Palantir's [scoped sessions](https://www.palantir.com/docs/foundry/administration/configure-scoped-sessions/). Those
+belong to one sign-in, can be asked for at each login, and an administrator can allow chosen groups to go without. Here the choice stays
+until it is changed, and who may go without is decided by role.
+
+`GET /api/dg/workspaces/{ws}/work/mine` lists what you can choose, and `POST .../work/choose` with `{"id": "..."}` or `{"id": null}` chooses. For
+owners: `GET` and `PUT .../work`, `DELETE .../work/{id}`, and `PUT .../work/rule` with `{"must": "nobody" | "members" | "everyone"}`.
+
 ## Limits
 
 - **Owners see everything**, unless somebody looks after the label.
@@ -135,8 +183,8 @@ interaction, with prompts and answers an administrator designs. Here it is one q
   found. The label's page lists what it covers now, so check it.
 - A label covers a kind of record, not some records of it. For those, see [who can see an object](DATAGRAM_ROW_LIMITS.md). Text inside an
   uploaded PDF or Word file is covered only by a label on that file.
-- Going back to an older version of DataGram ignores labels, does not know those on whole kinds of records, or opens those that keep owners out to every owner and those that ask for a reason without one.
+- Going back to an older version of DataGram ignores labels, does not know those on whole kinds of records or in folders, forgets which work people chose, or opens those that keep owners out to every owner and those that ask for a reason without one.
 
 ## How it is built
 
-`content.py` tells what a column holds, `labels.py` holds the labels, and `visibility.py` applies them.
+`content.py` tells what a column holds, `labels.py` holds the labels, `folders.py` the folders and `working.py` the kinds of work, and `visibility.py` applies them.

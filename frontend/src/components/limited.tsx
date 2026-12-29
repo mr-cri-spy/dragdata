@@ -13,6 +13,7 @@ import { Value, type Format } from "../values";
 import { Mark } from "./Mark";
 import { PasswordButton } from "./password";
 import { Reasons } from "./reasons";
+import { Working } from "./working";
 import { PageHead, useTheme } from "./Shell";
 import { Async, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 
@@ -41,6 +42,7 @@ export function LimitedArea({ ws }: { ws: string }) {
         <nav className="row" aria-label="Pages">{([["overview", "Records"], ["explore", "Explore"], ["graph", "Graph"], ...(boards.data?.items.length ? [["dashboards", "Dashboards"]] as const : []), ...(owner ? [["admin", "Administration"]] as const : [])] as const).map(([page, title]) => <NavLink key={page} to={`/w/${ws}/${page}`} className={({ isActive }) => `btn sm${isActive ? "" : " ghost"}`}>{title}</NavLink>)}</nav>
         <span className="grow" />
         <span className="small muted truncate hide-sm">{user.email}</span>
+        <Working key={`work-${ws}`} ws={ws} />
         <Reasons key={ws} ws={ws} />
         <button className="btn icon ghost" onClick={toggle} aria-label="Toggle theme">{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}</button>
         <PasswordButton className="btn sm" />
