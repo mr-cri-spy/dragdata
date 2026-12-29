@@ -65,12 +65,29 @@ or removed gives an error with its name, never an empty value.
 
 - The token decides the workspace, and works like an agent's: it expires, an owner can revoke it at once, and it sees no
   property that is [hidden](DATAGRAM_PROPERTY_VISIBILITY.md) or [labelled](DATAGRAM_LABELS.md). The library does not contain their names either.
+- A token can be for [chosen parts only](#a-token-for-chosen-parts).
 - Where a label closes a whole kind of record, programs get nothing, because a sum could tell of what is closed.
 - A token must not reach a browser: whoever opens the page could read it. Requests from other web pages are refused, and
   so the TypeScript library is for servers.
 - Both libraries only talk to an `https://` address, or to your own computer, and follow no redirect with the token.
 - Names and descriptions come from files. They are written as quoted texts or as one line of comment, and a name in code
   has only letters, digits and underscores, so a column cannot smuggle code into the file.
+
+## A token for chosen parts
+
+A portal for customers needs no payroll. When an owner adds a token, **For a program, and only for the parts I choose** shows
+the types, actions, functions and metrics of the workspace, with nothing chosen yet. The token then opens those and nothing else, and
+the list of tokens has a library with only them.
+
+- What was not chosen is refused in the same words as what does not exist.
+- A link is there only if both of its types are chosen, and for a link with details also the type of the records in between.
+  Otherwise it can be neither followed nor counted.
+- An action, a function or a metric that is chosen works as it was made, also where it reads other types. So does a property that is
+  calculated from linked records. Choosing one is saying that its result may be known. A function that takes or gives records of a
+  type that was not chosen is refused, and of the records that it looked at only those of chosen types are named.
+- An AI agent cannot use such a token, because one question of an agent can touch everything.
+- The choice cannot be changed later. Add another token and revoke the first.
+- It limits which types, not which records: a program with a type sees every record of it.
 
 ## Without a library
 

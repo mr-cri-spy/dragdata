@@ -112,6 +112,10 @@ def _usable(what: dict, by_name: dict[str, str]) -> list[dict]:
         not (lists.element(k) or k).endswith(RECORD) or _record_kind(k, by_name) for k in (f["gives"], *(i["kind"] for i in f["inputs"])))]
 
 
+def usable(what: dict) -> list[dict]:
+    return _usable(what, {t["name"].casefold(): t["name"] for t in what["types"]})
+
+
 def _python(base: str, what: dict, url: str) -> list[str]:
     tree = ast.parse(base)
     there = {n.name for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))} | {

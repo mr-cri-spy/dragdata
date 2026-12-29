@@ -6,6 +6,9 @@
 * **Nothing new is decided here.** The token chooses the workspace and its scopes, as for an agent. Conditions, links and
   sums are those of Explore and the metrics. A hidden property is refused like one that is not there.
 * **An action is only asked for.** It waits until a person approves it. With ``check_only`` nothing is kept at all.
+* **A token can be for chosen parts only**: some types, actions, functions and metrics. What is not among them is refused in
+  the same words as what does not exist. A chosen metric, function, action or calculated property still works as its
+  owner made it, also where it reads other types: picking it is saying that its result may be known.
 * **Where a label closes a whole kind of record, everything here is closed.** A sum could tell of records that nobody
   may name to a program.
 * **A long list is read in parts.** Without a sort order each part starts after the last id of the one before, so the
@@ -41,7 +44,7 @@ from . import library, lists, splits
 from . import linked as L
 from . import measures as M
 from .actions import ActionError, PropName, _number, _Strict
-from .agent_access import authenticate
+from .agent_access import Chosen, authenticate, reach_of
 from .auth import require_csrf, require_role, user_from_request
 from .pipeline import jsonable
 from .row_limits import Rows
@@ -93,6 +96,59 @@ class Asked(_Strict):
     why: str = Field(min_length=10, max_length=500)  # read by the person who decides
     key: str | None = Field(default=None, min_length=8, max_length=80, pattern=r"^[\w.-]+$")  # the same key never asks twice
     check_only: bool = False
+
+
+# --------------------------------------------------------------------------- what a token opens
+def _allow(only: Chosen | None, part: Literal["actions", "functions", "metrics"], name: str) -> None:
+    if only is not None and name not in getattr(only, part):
+        raise ActionError(f"This token opens no {part[:-1]} {name!r}", 403)
+
+
+def _links(types: dict, links: dict, ways: list[DL.Way], type_id: str, there: set[str]) -> list[dict]:
+    """The links of a type of which every end, and the records in between, are among these types."""
+    return sorted([{"id": e.link_type_id, "name": e.link, "type_id": e.type_id, "back": False} for e in L.ends(types, links.values(), type_id) if e.type_id in there]
+                  + [{"id": w.id, "name": w.name, "type_id": w.to_type, "back": w.back} for w in ways
+                     if w.from_type == type_id and w.to_type in there and w.through in there],
+                  key=lambda x: (x["name"].casefold(), x["id"], x["type_id"], x["back"]))
+
+
+def _within(conn: Connection, ws: str, q: Set, only: Chosen | None) -> None:
+    """Refuse a question that touches a type which the token does not open, also one that only counts links to it."""
+    if only is None:
+        return
+    there = set(only.types)
+    if any(s.object_type_id not in there for s in q.steps):
+        raise ActionError("This token does not open that type", 403)
+    types, links, ways = G._type_map(conn, ws), G._link_type_map(conn, ws), DL.ways(conn, ws)
+    may = {i: {x["id"] for x in _links(types, links, ways, i, there)} for i in {s.object_type_id for s in q.steps}}
+    used = [(s.object_type_id, c.link_type_id) for s in q.steps for c in s.conditions if c.link_type_id]
+    used += [(before.object_type_id, s.link) for before, s in zip(q.steps, q.steps[1:]) if s.link]
+    if any(link not in may[i] for i, link in used) or any(c.link_type_id for s in q.steps for c in s.details):
+        raise ActionError("This token does not open that link", 403)
+
+
+def check_chosen(conn: Connection, ws: str, only: Chosen, propose: bool) -> None:
+    """Before a token is made: everything it names is there, and what it names fits together."""
+    what = describe(conn, ws)
+    for part, key in (("types", "id"), ("actions", "name"), ("functions", "name"), ("metrics", "name")):
+        if odd := set(getattr(only, part)) - {x[key] for x in what[part]}:
+            raise HTTPException(422, f"There is no {part[:-1]} {min(odd)!r} that a program could use")
+    if only.actions and not propose:
+        raise HTTPException(422, "A token for actions has to be one that may propose changes")
+    kept = {x["name"] for x in library.usable(limited(what, only))}
+    if odd := set(only.functions) - kept:
+        raise HTTPException(422, f"The function {min(odd)!r} takes or gives records of a type that is not chosen. Choose that type too")
+    for a in what["actions"]:
+        if a["name"] in only.actions and a["needs_object"] and not set(a["applies_to"]) & set(only.types):
+            raise HTTPException(422, f"The action {a['name']!r} is about a type that is not chosen. Choose that type too")
+
+
+def limited(what: dict, only: Chosen) -> dict:
+    """What ``describe`` says, without the parts that are not chosen."""
+    there = set(only.types)
+    return {**what, "types": [t for t in what["types"] if t["id"] in there], "functions": [f for f in what["functions"] if f["name"] in only.functions],
+            "metrics": [m for m in what["metrics"] if m["name"] in only.metrics],
+            "actions": [{**a, "applies_to": [i for i in a["applies_to"] if i in there]} for a in what["actions"] if a["name"] in only.actions]}
 
 
 # --------------------------------------------------------------------------- reading
@@ -214,12 +270,28 @@ def request(conn: Connection, ws: str, name: str, body: Asked, actor: str, view:
     return _state(run)
 
 
+def _about_chosen(conn: Connection, ws: str, body: Asked, only: Chosen | None) -> None:
+    o = T.objects.c
+    if only is not None and body.object_id is not None and conn.execute(
+            sa.select(o.id).where(o.workspace_id == ws, o.id == body.object_id, o.object_type_id.in_(only.types))).first() is None:
+        raise ActionError("This token opens no record with that id", 403)
+
+
+def _without_others(conn: Connection, ws: str, answer: dict, only: Chosen) -> dict:
+    """What a function answered, without the names of records that it only looked at, of types that the token does not open."""
+    names = {t["name"] for i, t in G._type_map(conn, ws).items() if i in only.types}
+    if any(r["type"] not in names for r in answer["records"] or ()):
+        raise ActionError("This token does not open the type of the records that it gives", 403)
+    seen = answer["looked_at"]
+    return {**answer, "looked_at": {**seen, "records": [r for r in seen["records"] if r["type"] in names]}}
+
+
 def _state(run: Any) -> dict:
     return {"id": run["id"], "action": run["action_name"], "status": run["status"], "object_id": run["object_id"]}
 
 
 # --------------------------------------------------------------------------- what there is
-def describe(conn: Connection, ws: str) -> dict:
+def describe(conn: Connection, ws: str, only: Chosen | None = None) -> dict:
     """The types, links, actions, functions and metrics as a program sees them, in an order that stays the same, with a
     ``version`` that changes when any of it does."""
     view, types, links = View.load(conn, ws), G._type_map(conn, ws), G._link_type_map(conn, ws)
@@ -234,12 +306,10 @@ def describe(conn: Connection, ws: str) -> dict:
             "key": t["key_property"] if t["key_property"] in names else None,
             "properties": [{"name": p["name"], "type": p.get("type") or "text", "description": "" if view.hides(t["id"], p["name"]) else p.get("description") or ""}
                            for p in seen],
-            "links": sorted([{"id": e.link_type_id, "name": e.link, "type_id": e.type_id, "back": False} for e in L.ends(types, links.values(), t["id"])]
-                            + [{"id": w.id, "name": w.name, "type_id": w.to_type, "back": w.back} for w in ways if w.from_type == t["id"]],
-                            key=lambda x: (x["name"].casefold(), x["id"], x["type_id"], x["back"]))})
+            "links": []})
     there = {t["id"] for t in kinds}
     for t in kinds:
-        t["links"] = [x for x in t["links"] if x["type_id"] in there]
+        t["links"] = _links(types, links, ways, t["id"], there if only is None else there & set(only.types))
     actions = [{"name": d["name"], "title": d["title"], "description": d["description"], "applies_to": [i for i in d["applies_to"] if i in there],
                 "needs_object": d["starts_from"] == "object", "one_of": d["applies_to_names"] if d["starts_from"] != "object" and d["object_type_id"].startswith("if_") else [],
                 "parameters": [{**p.model_dump(include={"name", "type", "choices", "several", "object_type_id"}),
@@ -249,6 +319,8 @@ def describe(conn: Connection, ws: str) -> dict:
     functions = [{"name": f.name, "description": f.about, "gives": f.gives, "inputs": CF._described(f)["inputs"]} for f in ASK.offered(conn, ws)]
     metrics = [{"name": m["name"], "title": m["title"], "description": m["description"]} for m in _measures(conn, ws, view)]
     out = {"types": kinds, **{k: sorted(v, key=lambda x: str(x["name"])) for k, v in (("actions", actions), ("functions", functions), ("metrics", metrics))}}
+    if only is not None:
+        out = limited(out, only)
     return {"version": hashlib.sha256(json.dumps(jsonable(out), sort_keys=True).encode()).hexdigest()[:12], **out}
 
 
@@ -294,39 +366,44 @@ def build_program_router(rt: Runtime) -> APIRouter:
         except ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
 
-    def write(ws: str, language: library.Language, conn: Connection) -> Response:
-        text = library.write(language, describe(conn, ws), rt.settings.public_url or "")
+    def write(ws: str, language: library.Language, conn: Connection, only: Chosen | None) -> Response:
+        text = library.write(language, describe(conn, ws, only), rt.settings.public_url or "")
         return PlainTextResponse(text, headers={"content-disposition": f'attachment; filename="{library.FILES[language]}"', "cache-control": "no-store",
                                                 "x-content-type-options": "nosniff"})
 
     @router.get("/v1/ontology")
     def ontology(g: dict = Depends(grant)) -> dict:
         with reading() as conn:
-            return jsonable(describe(conn, g["workspace_id"]))
+            return jsonable(describe(conn, g["workspace_id"], g["only"]))
 
     @router.get("/v1/library/{language}")
     def own_library(language: library.Language, g: dict = Depends(grant)) -> Response:
         with reading() as conn:
-            return write(g["workspace_id"], language, conn)
+            return write(g["workspace_id"], language, conn, g["only"])
 
     @router.post("/v1/objects")
     def objects(body: Page, g: dict = Depends(grant)) -> dict:
         with reading() as conn:
+            _within(conn, g["workspace_id"], body, g["only"])
             return jsonable(page(conn, g["workspace_id"], body, View.load(conn, g["workspace_id"])))
 
     @router.post("/v1/aggregate")
     def aggregate(body: Sum, g: dict = Depends(grant)) -> dict:
         with reading() as conn:
+            _within(conn, g["workspace_id"], body, g["only"])
             return jsonable(total(conn, g["workspace_id"], body, View.load(conn, g["workspace_id"])))
 
     @router.post("/v1/functions/{name}")
     def function(name: str, body: ASK.AskBody, g: dict = Depends(grant)) -> dict:
         with reading() as conn:
-            return jsonable(ASK.ask(conn, g["workspace_id"], name, body.inputs, View.load(conn, g["workspace_id"])))
+            _allow(g["only"], "functions", name)
+            out = ASK.ask(conn, g["workspace_id"], name, body.inputs, View.load(conn, g["workspace_id"]))
+            return jsonable(out if g["only"] is None else _without_others(conn, g["workspace_id"], out, g["only"]))
 
     @router.get("/v1/metrics/{name}")
     def metric(name: str, g: dict = Depends(grant)) -> dict:
         with reading() as conn:
+            _allow(g["only"], "metrics", name)
             found = M.list_measures(conn, g["workspace_id"], View.load(conn, g["workspace_id"]), name)
             if not found or found[0]["kind"] != "metric":
                 raise ActionError(f"There is no metric named {name!r}", 404)
@@ -340,6 +417,8 @@ def build_program_router(rt: Runtime) -> APIRouter:
             raise HTTPException(403, "This token can only read. Ask a workspace owner for one that may propose changes")
         ws = g["workspace_id"]
         with reading() as conn, conn.begin() as work:
+            _allow(g["only"], "actions", name)
+            _about_chosen(conn, ws, body, g["only"])
             out = request(conn, ws, name, body, f"agent:{g['name']}", View.load(conn, ws))
             if body.check_only:
                 work.rollback()
@@ -357,13 +436,30 @@ def build_program_router(rt: Runtime) -> APIRouter:
                 raise ActionError("This token has not asked for that", 404)
             return jsonable(_state(found))
 
-    @router.get("/workspaces/{ws}/library/{language}")
-    def for_an_owner(ws: str, language: library.Language, request: Request) -> Response:
+    @contextmanager
+    def owned(ws: str, request: Request) -> Iterator[Connection]:
         require_csrf(request)
         with reading() as conn:
             require_role(conn, ws, user_from_request(rt.engine, request), "owner")
             if Rows.load(conn, ws, None, "viewer").limited:
                 raise ActionError(CLOSED, 409)
-            return write(ws, language, conn)
+            yield conn
+
+    @router.get("/workspaces/{ws}/library")
+    def parts(ws: str, request: Request) -> dict:
+        """What an owner can choose from for a token that opens only some parts."""
+        with owned(ws, request) as conn:
+            what = describe(conn, ws)
+        return {"types": [{"id": t["id"], "name": t["name"]} for t in what["types"]], "functions": [{"name": f["name"]} for f in what["functions"]],
+                **{k: [{"name": x["name"], "title": x["title"]} for x in what[k]] for k in ("actions", "metrics")}}
+
+    @router.get("/workspaces/{ws}/library/{language}")
+    def for_an_owner(ws: str, language: library.Language, request: Request, token: str | None = None) -> Response:
+        """The library of the whole workspace, or with the id of a token of what that one opens."""
+        with owned(ws, request) as conn:
+            t = T.agent_tokens.c
+            if token is not None and conn.execute(sa.select(t.id).where(t.workspace_id == ws, t.id == token)).first() is None:
+                raise ActionError("There is no token with that id", 404)
+            return write(ws, language, conn, None if token is None else reach_of(conn, token))
 
     return router

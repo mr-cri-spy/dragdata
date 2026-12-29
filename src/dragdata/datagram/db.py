@@ -18,7 +18,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -442,6 +442,13 @@ agent_tokens = sa.Table(
     sa.Column("created_by", sa.String(40), nullable=False),
     _ts("created_at"), _ts("expires_at"), _ts("revoked_at", nullable=True), _ts("last_used_at", nullable=True),
     sa.Column("calls", sa.Integer, nullable=False, default=0))
+
+# What a token that opens only chosen parts of a workspace opens. Such a token has a prefix of its own, so a server that does
+# not know this table refuses it instead of opening everything.
+agent_token_reach = sa.Table(
+    "agent_token_reach", metadata,
+    sa.Column("token_id", sa.String(40), sa.ForeignKey("agent_tokens.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("chosen", sa.JSON, nullable=False))  # types by id, and actions, functions and metrics by name
 
 # An agent that signs in gets a row in agent_tokens, the grant, and short-lived tokens here that lead to it.
 oauth_codes = sa.Table(

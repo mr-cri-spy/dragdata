@@ -9,6 +9,8 @@ It serves the 2026-07-28 protocol, which has no handshake, and the older ones th
   review queue. No scope can change the graph: a person always approves.
 * **Expiry is required** (at most a year), an owner can revoke at once, and a token stops working
   when the person who created it leaves the workspace or is no longer an owner.
+* **A token for chosen parts** is for programs only. It has a prefix of its own and opens the types, actions, functions and
+  metrics that the owner picked, through ``programs.py``. It opens nothing here, where one question can touch everything.
 * Only the SHA-256 digest is stored. The token is random (256 bits), so it needs no slow hash.
 """
 from __future__ import annotations
@@ -19,12 +21,12 @@ import urllib.parse
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import db as T
@@ -36,15 +38,29 @@ from .runtime import Runtime
 from .visibility import guard
 
 PREFIX = "dgat_"
+CHOSEN_PREFIX = "dgpt_"  # for programs, and only what an owner picked
 SIGN_IN_PREFIX = "dgoa_"  # from oauth.py: short-lived, and renewed by the app itself
 MAX_BODY = 256 * 1024
 MAX_ACTIVE = 25
+
+
+Said = Annotated[str, Field(min_length=1, max_length=80)]
+
+
+class Chosen(BaseModel):
+    """The parts of a workspace that a program may use. What is not named here is refused as if it were not there."""
+    model_config = ConfigDict(extra="forbid")
+    types: list[Said] = Field(min_length=1, max_length=200)  # ids
+    actions: list[Said] = Field(default_factory=list, max_length=200)  # these and the others by their name
+    functions: list[Said] = Field(default_factory=list, max_length=200)
+    metrics: list[Said] = Field(default_factory=list, max_length=200)
 
 
 class TokenBody(BaseModel):
     name: str = Field(min_length=1, max_length=60, pattern=r"^[\w .:@/-]+$")
     scopes: list[Literal["read", "propose"]] = Field(min_length=1, max_length=2)
     expires_in_days: int = Field(default=30, ge=1, le=365)
+    only: Chosen | None = None
 
 
 def check_room(conn, ws: str) -> None:
@@ -65,16 +81,24 @@ def add_grant(conn, ws: str, user: dict, gid: str, name: str, scopes: list, days
 
 
 def create_token(conn, ws: str, user: dict, body: TokenBody) -> dict:
-    token = PREFIX + secrets.token_urlsafe(32)
+    if body.only:
+        from .programs import check_chosen  # it builds on this module
+        check_chosen(conn, ws, body.only, "propose" in body.scopes)
+    token = (CHOSEN_PREFIX if body.only else PREFIX) + secrets.token_urlsafe(32)
     row = add_grant(conn, ws, user, T.new_id("agt"), body.name.strip(), list(body.scopes), body.expires_in_days,
                     token_digest(token), token[-4:])
+    if body.only:
+        conn.execute(T.agent_token_reach.insert().values(token_id=row["id"], chosen=body.only.model_dump()))
     return {"id": row["id"], "token": token, "scopes": row["scopes"], "expires_at": row["expires_at"]}
 
 
 def authenticate(conn, token: str) -> dict | None:
-    """The grant behind a token, or None. Every condition is checked on every request."""
-    if token.startswith(PREFIX):
-        return live_grant(conn, T.agent_tokens.c.token_hash == token_digest(token))
+    """The grant behind a token, or None. Every condition is checked on every request. ``only`` is what it is limited to."""
+    if token.startswith((PREFIX, CHOSEN_PREFIX)):
+        grant = live_grant(conn, T.agent_tokens.c.token_hash == token_digest(token))
+        if grant is None or (grant["only"] is not None) != token.startswith(CHOSEN_PREFIX):
+            return None
+        return grant
     if not token.startswith(SIGN_IN_PREFIX):
         return None
     k = T.oauth_tokens
@@ -90,7 +114,13 @@ def live_grant(conn, which: sa.ColumnElement[bool]) -> dict | None:
         .join(m, sa.and_(m.c.workspace_id == t.c.workspace_id, m.c.user_id == t.c.created_by))).where(
         which, t.c.revoked_at.is_(None), t.c.expires_at > T.now(),
         T.workspaces.c.deleted_at.is_(None), T.users.c.is_active.is_(True), m.c.role == "owner")).mappings().first()
-    return dict(row) if row else None
+    return {**row, "only": reach_of(conn, row["id"])} if row else None
+
+
+def reach_of(conn, grant_id: str) -> Chosen | None:
+    r = T.agent_token_reach.c
+    chosen = conn.execute(sa.select(r.chosen).where(r.token_id == grant_id)).scalar()
+    return None if chosen is None else Chosen.model_validate(chosen)
 
 
 def _refuse(status: int, message: str, challenge: str | None = None, base: str = "") -> JSONResponse:
@@ -116,6 +146,9 @@ def answer(rt: Runtime, token: str, raw: bytes, headers: Mapping[str, str]) -> R
         grant = authenticate(conn, token)
     if grant is None:
         return _refuse(401, "The token is not valid, has expired or was revoked", ', error="invalid_token"', rt.settings.public_url)
+    if grant["only"] is not None:
+        return _refuse(403, "This token opens chosen parts of the workspace, for programs only. Ask a workspace owner for one for an agent",
+                       ', error="insufficient_scope"', rt.settings.public_url)
     try:
         msg: Any = json.loads(raw)
     except (ValueError, RecursionError):
@@ -171,8 +204,10 @@ def build_agent_router(rt: Runtime) -> APIRouter:
             rows = conn.execute(sa.select(t.c.id, t.c.name, t.c.hint, t.c.scopes, t.c.created_at, t.c.expires_at,
                                           t.c.revoked_at, t.c.last_used_at, t.c.calls, T.users.c.name.label("created_by"),
                                           sa.select(sa.func.min(T.oauth_tokens.c.client_id)).where(
-                                              T.oauth_tokens.c.grant_id == t.c.id).scalar_subquery().label("client_id"))
-                                .select_from(t.outerjoin(T.users, T.users.c.id == t.c.created_by))
+                                              T.oauth_tokens.c.grant_id == t.c.id).scalar_subquery().label("client_id"),
+                                          T.agent_token_reach.c.chosen.label("only"))
+                                .select_from(t.outerjoin(T.users, T.users.c.id == t.c.created_by)
+                                             .outerjoin(T.agent_token_reach, T.agent_token_reach.c.token_id == t.c.id))
                                 .where(t.c.workspace_id == ws).order_by(t.c.created_at.desc()).limit(100)).mappings().all()
         base = rt.settings.public_url
         return jsonable({"sign_in_url": f"{base}/api/dg/mcp" if base else None, "items": [
@@ -185,7 +220,8 @@ def build_agent_router(rt: Runtime) -> APIRouter:
         with owned(ws, user) as conn:
             made = create_token(conn, ws, user, body)
             audit(conn, ws, user, "agent_token.created", made["id"],
-                  {"name": body.name, "scopes": made["scopes"], "expires_at": made["expires_at"]})
+                  {"name": body.name, "scopes": made["scopes"], "expires_at": made["expires_at"],
+                   **({"only": body.only.model_dump()} if body.only else {})})
         return jsonable(made)
 
     @router.delete("/workspaces/{ws}/agent-tokens/{tid}")

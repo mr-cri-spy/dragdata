@@ -171,7 +171,8 @@ browser. No real app, such as Claude, has connected yet, because that needs a pu
 
 - Dynamic client registration. The specification has deprecated it, and it would let anyone write to
   the database. Apps that need it can use a token.
-- Limiting a token to some object types or properties. A token reads the whole workspace.
+- Limiting an agent to some object types or properties. Its token reads the whole workspace. A token for a
+  [program](DATAGRAM_LIBRARY.md#a-token-for-chosen-parts) can be limited to chosen parts.
 - A limit per token. The app's limit per network address applies.
 - If `DRAGDATA_API_KEY_SHA256` is set, that gate reads the same `Authorization` header and refuses
   agent tokens. DataGram deployments do not need the gate.
