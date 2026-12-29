@@ -1,0 +1,327 @@
+export class DataGramError extends Error {
+    status;
+    constructor(message, status = 0) {
+        super(message);
+        this.name = "DataGramError";
+        this.status = status;
+    }
+}
+export const days = (fromToday) => ({ fromToday });
+class Asked {
+    cond(op, value) {
+        if (isDays(value))
+            return { ...this.about(), op, days_from_today: value.fromToday };
+        return op === "is_set" || op === "is_empty" ? { ...this.about(), op } : { ...this.about(), op, value };
+    }
+    eq(value) { return this.cond("eq", value); }
+    ne(value) { return this.cond("ne", value); }
+    gt(value) { return this.cond("gt", value); }
+    gte(value) { return this.cond("gte", value); }
+    lt(value) { return this.cond("lt", value); }
+    lte(value) { return this.cond("lte", value); }
+    oneOf(...values) { return this.cond("in", values); }
+    noneOf(...values) { return this.cond("not_in", values); }
+}
+export class Prop extends Asked {
+    property;
+    kind;
+    constructor(property, kind) { super(); this.property = property; this.kind = kind; }
+    about() { return { property: this.property }; }
+    isSet() { return this.cond("is_set"); }
+    isEmpty() { return this.cond("is_empty"); }
+    like(shape) { return this.cond("like", shape); }
+}
+export class Count extends Asked {
+    linkId;
+    constructor(linkId) { super(); this.linkId = linkId; }
+    about() { return { link_type_id: this.linkId }; }
+}
+export class Link {
+    linkId;
+    typeId;
+    back;
+    constructor(linkId, typeId, back = false) { this.linkId = linkId; this.typeId = typeId; this.back = back; }
+    count() { return new Count(this.linkId); }
+}
+const define = () => (d) => d;
+export class Records {
+    client;
+    type;
+    way;
+    constructor(client, type, way) { this.client = client; this.type = type; this.way = way; }
+    changed(more) { return new Records(this.client, this.type, { ...this.way, ...more }); }
+    query(more) { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...(this.way.among && { among: this.way.among }), ...more }; }
+    where(...conditions) {
+        if (conditions.length === 0)
+            return this;
+        const last = this.way.steps[this.way.steps.length - 1];
+        return this.changed({ steps: [...this.way.steps.slice(0, -1), { ...last, conditions: [...(last.conditions ?? []), ...conditions] }] });
+    }
+    to(link, ...details) {
+        const step = { object_type_id: link.typeId, link: link.linkId, ...(link.back && { back: true }), ...(details.length > 0 && { details }) };
+        return new Records(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids, among: this.way.among });
+    }
+    union(...others) { return this.join("union", others); }
+    intersect(...others) { return this.join("intersect", others); }
+    subtract(...others) { return this.join("subtract", others); }
+    join(op, others) {
+        if (others.length === 0)
+            return this;
+        const { steps, ids, among } = this.way, only = steps[0];
+        const plain = steps.length === 1 && !only.conditions?.length && !ids;
+        const soFar = plain && among?.op === op ? among.sets : [this.query({})];
+        return this.changed({ steps: [{ object_type_id: this.type.typeId }], ids: undefined, among: { op, sets: [...soFar, ...others.map((o) => o.query({}))] } });
+    }
+    select(...names) {
+        return new Records(this.client, this.type, { ...this.way, names });
+    }
+    orderBy(prop, descending = false) { return this.changed({ sort: { sort: prop.property, descending } }); }
+    async page(size = 100, after = null) {
+        const got = await this.client.call("POST", "objects", this.query({
+            size, columns: this.props().map(([, p]) => p.property), ...(after !== null && { after }), ...this.way.sort,
+        }));
+        return { records: this.all(got.objects, got.hidden), next: got.next };
+    }
+    watch(onChange, how = {}) {
+        const every = Math.max(2, how.every ?? 5) * 1000;
+        let on = true, wait = every, seen = null, before = new Map();
+        let timer;
+        const ask = async () => {
+            if (seen !== null && globalThis.document?.hidden)
+                return;
+            let got;
+            try {
+                got = await this.client.call("POST", "watch", this.query({ columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...this.way.sort }));
+            }
+            catch (e) {
+                if (!(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500))
+                    throw e;
+                wait = Math.min(60_000, wait * 2);
+                return;
+            }
+            wait = every;
+            if (!on || got.objects === null)
+                return;
+            const found = got.objects, rows = this.all(found, got.hidden);
+            const now = new Map(rows.map((r, n) => [r.$id, [JSON.stringify([found[n], r.$hidden]), r]]));
+            const change = {
+                records: rows, added: rows.filter((r) => !before.has(r.$id)), gone: [...before.values()].map(([, r]) => r).filter((r) => !now.has(r.$id)),
+                changed: rows.filter((r) => before.has(r.$id) && before.get(r.$id)[0] !== now.get(r.$id)[0]),
+            };
+            seen = got.mark;
+            before = now;
+            onChange(change);
+        };
+        const next = () => {
+            ask().then(() => { if (on)
+                timer = setTimeout(next, wait); }, (e) => {
+                if (!on)
+                    return;
+                on = false;
+                if (!how.onError || !(e instanceof DataGramError))
+                    throw e;
+                how.onError(e);
+            });
+        };
+        next();
+        return () => { on = false; clearTimeout(timer); };
+    }
+    props() {
+        const all = Object.entries(this.type.props), names = this.way.names;
+        return names ? all.filter(([n]) => names.includes(n)) : all;
+    }
+    all(found, closed = []) {
+        const props = this.props(), hidden = props.filter(([, p]) => closed.includes(p.property)).map(([n]) => n);
+        return found.map((o) => this.made(o, props, hidden));
+    }
+    made(o, props, $hidden) {
+        const row = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {}, $hidden };
+        for (const [name, p] of props) {
+            const v = checked(o.values[p.property] ?? null, p.kind);
+            row[name] = v === null ? null : p.kind === "file" ? attachedTo(o, v) : p.kind === "list of file" ? v.map((x) => attachedTo(o, x)) : v;
+        }
+        return row;
+    }
+    async *[Symbol.asyncIterator]() {
+        let after = null;
+        do {
+            const got = await this.page(1000, after);
+            yield* got.records;
+            after = got.next;
+        } while (after !== null);
+    }
+    async take(n) {
+        const out = [];
+        let after = null;
+        while (out.length < n) {
+            const got = await this.page(Math.min(1000, n - out.length), after);
+            out.push(...got.records);
+            after = got.next;
+            if (after === null)
+                break;
+        }
+        return out;
+    }
+    async first() { return (await this.take(1))[0] ?? null; }
+    async get(key) {
+        if (this.type.key === null)
+            throw new DataGramError(`${this.type.typeName} has no key that this token can see`);
+        return this.where({ property: this.type.key, op: "eq", value: key }).first();
+    }
+    async sums(aggregate, prop, more = {}) {
+        return await this.client.call("POST", "aggregate", this.query({ aggregate, ...(prop && { property: prop.property }), ...this.way.split, ...more }));
+    }
+    async one(aggregate, prop, more = {}) {
+        if (this.way.split)
+            throw new DataGramError("These are split into groups. Use groups()");
+        const got = await this.sums(aggregate, prop, more);
+        if (got.warning)
+            throw new DataGramError(`${got.warning}. Narrow the records down, or split them`);
+        return got.value;
+    }
+    async count() { return Number(await this.one("count")); }
+    async sum(prop) { return text(await this.one("sum", prop)); }
+    async avg(prop) { return text(await this.one("avg", prop)); }
+    async min(prop) { return result(await this.one("min", prop), prop.kind); }
+    async max(prop) { return result(await this.one("max", prop), prop.kind); }
+    async percentile(prop, percentile = 50) { return text(await this.one("percentile", prop, { percentile })); }
+    async different(prop) { return Number(await this.one("count_distinct", prop)); }
+    split(prop, how = {}) {
+        return this.changed({ split: {
+                group_by: prop.property, ...(how.every && { group_every: how.every }), ...(how.yearStarts && { year_starts: how.yearStarts }),
+                ...(how.bands && { group_bands: how.bands }), ...(how.width && { group_width: how.width }),
+            } });
+    }
+    async groups(aggregate = "count", prop) {
+        if (!this.way.split)
+            throw new DataGramError("Say first what to split by, with split()");
+        return grouped(await this.sums(aggregate, prop));
+    }
+}
+export class Client {
+    types;
+    version;
+    base;
+    token;
+    timeout;
+    constructor(options, url, version, types) {
+        this.types = types;
+        this.version = version;
+        const to = (options.url ?? url).replace(/\/+$/, "");
+        const token = typeof options.token === "string" ? options.token.trim() : options.token;
+        if (!token)
+            throw new DataGramError("Give a token of the workspace");
+        let at;
+        try {
+            at = new URL(to);
+        }
+        catch {
+            throw new DataGramError("Give the address of DataGram as url");
+        }
+        if (at.protocol !== "https:" && !(at.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(at.hostname))) {
+            throw new DataGramError("The address of DataGram starts with https://, so that nobody on the way can read the token");
+        }
+        this.base = `${to}/api/dg/v1/`;
+        this.token = token;
+        this.timeout = options.timeout ?? 60_000;
+    }
+    type(typeId) {
+        const found = this.types.find((t) => t.typeId === typeId);
+        if (!found)
+            throw new DataGramError(`${typeId} is not a type of this library`);
+        return found;
+    }
+    async call(method, path, body) {
+        return sent(this.base + path, {
+            method, headers: { ...await this.signed(), accept: "application/json", "content-type": "application/json" },
+            ...(body && { body: JSON.stringify(body) }),
+        }, this.timeout);
+    }
+    async signed() {
+        return { authorization: `Bearer ${typeof this.token === "string" ? this.token : await this.token()}` };
+    }
+    async read(file) {
+        if (file.fileId === null)
+            throw new DataGramError(`${file.name} is only a name, no file was attached`);
+        const path = ["objects", file.typeId, file.objectId, "files", file.fileId].map(encodeURIComponent).join("/");
+        return taken(this.base + path, { headers: await this.signed() }, this.timeout, (answer) => answer.blob());
+    }
+    objects(type, ids) {
+        return new Records(this, type, { steps: [{ object_type_id: type.typeId }], ids });
+    }
+    linked(record, link) {
+        return new Records(this, this.type(record.$typeId), { steps: [{ object_type_id: record.$typeId }], ids: [record.$id] }).to(link);
+    }
+    async run(id) { return ran(await this.call("GET", `runs/${encodeURIComponent(id)}`)); }
+    async changed() { return (await this.call("GET", "ontology")).version !== this.version; }
+    async act(name, record, given, ask) {
+        return ran(await this.call("POST", `actions/${name}`, {
+            object_id: record?.$id ?? null, parameters: filled(given), why: ask.why, key: ask.key ?? null, check_only: ask.checkOnly ?? false,
+        }));
+    }
+    async ask(name, given) {
+        return (await this.call("POST", `functions/${encodeURIComponent(name)}`, { inputs: filled(given) })).value;
+    }
+    async askRecords(name, given, type) {
+        const got = await this.call("POST", `functions/${encodeURIComponent(name)}`, { inputs: filled(given) });
+        const ids = got.records.map((r) => r.id);
+        const found = new Map();
+        for (let i = 0; i < ids.length; i += 1000)
+            for await (const r of this.objects(type, ids.slice(i, i + 1000)))
+                found.set(r.$id, r);
+        return ids.flatMap((i) => found.get(i) ?? []);
+    }
+    async metric(name) {
+        const got = await this.call("GET", `metrics/${name}`);
+        return { value: text(got.value), records: got.objects_used, leftOut: got.left_out, warning: got.warning, groups: grouped(got) };
+    }
+}
+async function sent(url, how, timeout = 60_000) {
+    return taken(url, how, timeout, (answer) => answer.json());
+}
+async function taken(url, how, timeout, read) {
+    let answer;
+    try {
+        answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(timeout) });
+        if (answer.ok)
+            return await read(answer);
+    }
+    catch (e) {
+        throw new DataGramError(`DataGram could not be reached: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    throw new DataGramError(why(await answer.json().catch(() => null)) || `DataGram answered ${answer.status}`, answer.status);
+}
+function attachedTo(o, v) {
+    const said = /^(.+) \[(at_[0-9a-z]+)\]$/s.exec(String(v));
+    return { name: said?.[1] ?? String(v), fileId: said?.[2] ?? null, objectId: o.id, typeId: o.type_id };
+}
+function isDays(v) { return typeof v === "object" && v !== null && "fromToday" in v; }
+function text(v) { return v === null || v === undefined ? null : String(v); }
+function result(v, kind) { return v === null || v === undefined ? null : kind === "integer" ? checked(Number(v), kind) : String(v); }
+function answered(v, kind) {
+    if (v === null || v === undefined)
+        return null;
+    return Array.isArray(v) ? v.map((x) => answered(x, kind.replace("list of ", ""))) : kind === "decimal" ? String(v) : v;
+}
+function checked(v, kind = "") {
+    if ((kind === "integer" ? v !== null : Number.isInteger(v)) && !Number.isSafeInteger(v))
+        throw new DataGramError(`${String(v)} is too large for a JavaScript number`);
+    if (typeof v === "object" && v !== null)
+        Object.values(v).forEach((x) => checked(x));
+    return v;
+}
+function grouped(got) {
+    return { groups: (got.groups ?? []).map((g) => ({ name: g.group, value: text(g.value), records: g.objects })), hidden: got.groups_hidden ?? 0, warning: got.warning };
+}
+function filled(given) {
+    const one = (v) => Array.isArray(v) ? v.map(one) : typeof v === "object" && v !== null && "$id" in v ? v.$id : v;
+    return Object.fromEntries(Object.entries(given).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => [k, one(v)]));
+}
+function ran(said) {
+    const r = said;
+    return { id: r.id, action: r.action, status: r.status, objectId: r.object_id };
+}
+function why(said) {
+    const answer = said, detail = answer?.detail ?? answer?.error_description;
+    return Array.isArray(detail) ? detail.map((d) => `${(d.loc ?? []).slice(1).join(".")}: ${d.msg ?? ""}`).join("; ") : typeof detail === "string" ? detail : "";
+}

@@ -5,13 +5,14 @@ report, the server of an app, or [a web page where your team signs in](#a-web-pa
 of that workspace, so that an editor completes the names and a type check finds a wrong one before the program runs.
 
 It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_base.java`, `client_page.ts`,
-`programs.py`, `watching.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_java.py`, `test_library_files.py` and `test_own_pages.py`.
+`programs.py`, `packages.py`, `watching.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_java.py`, `test_library_files.py`, `test_packages.py` and `test_own_pages.py`.
 
 ## Start
 
 1. An owner opens **Integrations, AI agents and programs** and downloads the library. It is one file that needs nothing else:
    Python 3.10 or later, Java 17 or later, or anything with `fetch`, such as Node 18 once the file is compiled. Node 22.6 or later can run the TypeScript file as it is, with `--experimental-strip-types`.
 2. The same page gives a token. One that may propose changes can also ask for actions.
+   A team is better served by [a package with version numbers](#a-package-with-version-numbers).
 3. Put the token in `DATAGRAM_TOKEN`, not in the code. If the file does not know the address, put that in `DATAGRAM_URL` for Python and Java, or give it as `url` in TypeScript.
 
 ```python
@@ -97,6 +98,42 @@ The file goes into `src/main/java/datagram/` as `DataGramClient.java`, and needs
 - `for (Change<Invoice> c : late.watch(Duration.ofSeconds(5)))` waits in the thread that it runs in, and ends when you leave the loop or interrupt that thread.
 - A time is a `Moment`, which says whether the data named an offset. A time without one is not taken for UTC.
 - Import types by their name and not with `*`, because a type of yours can have the name of a class of Java, such as `Process`.
+
+## A package with version numbers
+
+With a file that somebody downloads again now and then, nobody knows which one a program was built with. A package has versions that
+never change. An owner makes them under **Integrations, Library packages**, of the whole workspace or of chosen parts, and pip and npm install
+them straight from DataGram with a token.
+
+```sh
+pip install datagram-acme --index-url https://__token__:$DATAGRAM_TOKEN@datagram.example.com/api/dg/v1/packages/python/simple/
+```
+
+```ini
+# .npmrc, then: npm install @datagram/acme
+@datagram:registry=https://datagram.example.com/api/dg/v1/packages/npm/
+//datagram.example.com/api/dg/v1/packages/npm/:_authToken=${DATAGRAM_TOKEN}
+```
+
+```python
+from datagram_acme import DataGram, Invoice
+```
+
+- **The number says what a new version means for a program.** DataGram compares it with the last one. If something is gone, or takes or
+  gives something else, it is 2.0.0. If there is only something new, 1.1.0. If only texts are different, or DataGram writes the library in
+  another way, 1.0.1. The owner sees the list of changes before making the version, and cannot make one where nothing is different.
+- The number compares what the library names. It does not know that an action now does something else, or that a function counts differently.
+- **Use `--index-url`, not `--extra-index-url`**: with the second one, pip also looks for the name in the public index, where a stranger could
+  register it. The package needs no other one, so install the rest of your program in a separate step.
+- The npm package is JavaScript with type declarations, for Node 18 or later. [Web pages](#a-web-page-where-people-sign-in) still use their own file.
+- For Java there is a project for Maven to download, also at `/api/dg/v1/packages/java/acme/datagram-acme-1.0.0.zip`. `mvn install` puts it among
+  your own packages. DataGram has no Java compiler, so it does not serve a finished one.
+- **A token gets a version only while it can read everything that is named in it.** Once an owner hides a property, versions with its name are
+  refused until there is a new one. A token for chosen parts needs a package with those parts or fewer.
+  What no longer exists is not compared: if a hidden property was removed or renamed since, withdraw the versions that still have its old name.
+- **Withdrawing** a version deletes its files, which cannot be undone. Its number is not used again. Programs that already have it go on working.
+- Each download is in the audit log, with the name of the token. A workspace has 20 packages at most, and a package 50 versions that are not withdrawn.
+- The name of a package cannot be changed later. A package stays until its workspace goes, but all of its versions can be withdrawn.
 
 ## News of changes
 
@@ -225,6 +262,7 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
 | `POST /api/dg/v1/actions/{name}`, `GET /api/dg/v1/runs/{id}` | Ask for an action, and see what became of it |
 | `GET /api/dg/v1/me`, `POST /api/dg/v1/sign-out` | Only for a page: who signed in, and the end of the session |
+| `GET /api/dg/v1/packages/...` | The [packages](#a-package-with-version-numbers), in the form that pip and npm ask for |
 | `GET /api/dg/v1/library/python` | The library, for a build that loads it by itself. Also `typescript` and `java` |
 
 ## Speed and limits
@@ -238,5 +276,5 @@ Records that change while a list is read are read as they are at that moment. Th
 ## What Palantir's SDK has and this does not
 
 Compared with its public documentation on 29 December 2026, not in a tenant. It also has: changes that are sent at once over an open connection; one fixed view of the data while paging; interfaces and
-media sets; attaching files; values worked out for one query; many actions in one call; and packages with versions in a registry.
+media sets; attaching files; values worked out for one query; many actions in one call; and packages for Conda and Maven that are ready to use.
 Links between two records of the same type are here only possible where the link has details.

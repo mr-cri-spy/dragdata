@@ -14,6 +14,7 @@ import keyword
 import re
 import unicodedata
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -21,6 +22,7 @@ from . import areas, attached, lists, places
 
 Language = Literal["python", "typescript", "java"]
 Style = Literal["snake", "camel", "pascal"]
+Form = Literal["ts", "js", "d.ts"]
 FILES: dict[str, str] = {"python": "datagram_client.py", "typescript": "datagram_client.ts", "java": "DataGramClient.java"}
 BASE = {"python": "client_base.py", "typescript": "client_base.ts", "java": "client_base.java"}
 LOOSE = {places.KIND, areas.KIND, attached.KIND}  # given as DataGram keeps them
@@ -263,7 +265,30 @@ def _python_metric(name: str, m: dict, named: dict[str, str], by_name: dict[str,
 
 
 # --------------------------------------------------------------------------- TypeScript
-def _typescript(base: str, what: dict, url: str, page: dict | None = None) -> list[str]:
+@dataclass(frozen=True)
+class _Method:
+    """A method in the three ways that it is written: in TypeScript, and for a package as JavaScript and what a compiler reads
+    beside it. ``args`` are (name, type, value if it is left out)."""
+    doc: str
+    name: str
+    args: list[tuple[str, str, str | None]]
+    gives: str
+    body: str
+    typed: str | None = None  # the body where TypeScript has to be told a type
+    waits: bool = False
+
+    def write(self, form: Form) -> list[str]:
+        about = [f"  /** {self.doc} */"] if self.doc and form != "js" else []
+        if form == "d.ts":
+            return [*about, f"  {self.name}({', '.join(n + ('?: ' if d else ': ') + t for n, t, d in self.args)}): Promise<{self.gives}>;"]
+        ends = {n: f" = {d}" if d else "" for n, _, d in self.args}
+        start = f"  {'async ' if self.waits else ''}{self.name}"
+        if form == "js":
+            return [f"{start}({', '.join(n + ends[n] for n, _, _ in self.args)}) {{ {self.body} }}"]
+        return [*about, f"{start}({', '.join(f'{n}: {t}{ends[n]}' for n, t, _ in self.args)}): Promise<{self.gives}> {{ {self.typed or self.body} }}"]
+
+
+def _typescript(base: str, what: dict, url: str, page: dict | None = None, form: Form = "ts") -> list[str]:
     there = set(re.findall(r"^(?:export )?(?:abstract )?(?:class|interface|type|const|function) (\w+)", base, re.M))
     classes = Names({*_JS_WORDS, *_JS_THERE, *there})
     named = {t["id"]: classes.new(t["name"], "pascal") for t in what["types"]}
@@ -273,34 +298,54 @@ def _typescript(base: str, what: dict, url: str, page: dict | None = None) -> li
         cls, names = named[t["id"]], Names({"constructor", "prototype", "toString", "valueOf", "hasOwnProperty"})
         props = [(names.new(p["name"], "camel"), p) for p in t["properties"]]
         ends = _links(t, named, Names({"constructor", "prototype", "toString", "valueOf", "hasOwnProperty"}), "camel")
-        out += ["", f"/** {_line(t['name'] + '.', t['description'])} */", f"export interface {cls} extends Row {{", f"  readonly $type: {_q(t['name'])};"]
-        for n, p in props:
-            out += [*([f"  /** {d} */"] if (d := _line(p["description"])) else []), f"  readonly {n}: {_file_type(p['type'], 'typescript') or _typescript_type(p['type'])} | null;"]
-        out += ["}", f"export const {cls} = define<{cls}>()({{", f"  typeId: {_q(t['id'])}, typeName: {_q(t['name'])}, key: {_q(t['key']) if t['key'] else 'null'},", "  props: {",
-                *(f"    {n}: new Prop<{_typescript_type(p['type'])}>({_q(p['name'])}, {_q(p['type'])})," for n, p in props), "  },", "  links: {",
-                *(f"    {n}: new Link<{named[x['type_id']]}>({_q(x['id'])}, {_q(x['type_id'])}{', true' if x['back'] else ''})," for n, x in ends), "  },", "});"]
+        if form != "js":
+            out += ["", f"/** {_line(t['name'] + '.', t['description'])} */", f"export interface {cls} extends Row {{", f"  readonly $type: {_q(t['name'])};"]
+            for n, p in props:
+                out += [*([f"  /** {d} */"] if (d := _line(p["description"])) else []), f"  readonly {n}: {_file_type(p['type'], 'typescript') or _typescript_type(p['type'])} | null;"]
+            out.append("}")
+        if form == "d.ts":  # what a compiler finds out from the lines below
+            out += [f"export declare const {cls}: {{", "  typeId: string; typeName: string; key: string | null;", "  props: {",
+                    *(f"    {n}: Prop<{_typescript_type(p['type'])}>;" for n, p in props), "  };", "  links: {",
+                    *(f"    {n}: Link<{named[x['type_id']]}>;" for n, x in ends), "  };", f"}} & {{ readonly _row?: {cls} }};"]
+            continue
+
+        def of(kind: str) -> str:
+            return "" if form == "js" else f"<{kind}>"
+        out += [f"export const {cls} = define{of(cls)}()({{", f"  typeId: {_q(t['id'])}, typeName: {_q(t['name'])}, key: {_q(t['key']) if t['key'] else 'null'},", "  props: {",
+                *(f"    {n}: new Prop{of(_typescript_type(p['type']))}({_q(p['name'])}, {_q(p['type'])})," for n, p in props), "  },", "  links: {",
+                *(f"    {n}: new Link{of(named[x['type_id']])}({_q(x['id'])}, {_q(x['type_id'])}{', true' if x['back'] else ''})," for n, x in ends), "  },", "});"]
     for title, items, about in (("Actions", what["actions"], "What can be asked for. A person approves it before anything changes." if page is None else
                                  "What the person can do. It is done with their role, at once or after an approval, as in DataGram."),
                                 ("Functions", _usable(what, by_name), "The functions in code of this workspace."), ("Metrics", what["metrics"], "The saved metrics, with their value now.")):
         names = Names({*_JS_WORDS, "client"})
-        out += ["", f"/** {about} */", f"export class {title} {{", "  private readonly client: Client;", "  constructor(client: Client) { this.client = client; }"]
+        out += ["", f"/** {about} */", *{
+            "ts": [f"export class {title} {{", "  private readonly client: Client;", "  constructor(client: Client) { this.client = client; }"],
+            "js": [f"export class {title} {{", "  constructor(client) { this.client = client; }"],
+            "d.ts": [f"export declare class {title} {{", "  private readonly client;", "  constructor(client: Client);"]}[form]]
         for x in items:
             made = {"Actions": _typescript_action, "Functions": _typescript_function, "Metrics": _typescript_metric}[title]
-            out += ["", *made(names.new(x["name"], "camel"), x, named, by_name)]
+            out += ["", *made(names.new(x["name"], "camel"), x, named, by_name).write(form)]
         out.append("}")
     ends_with = f"{_q(url)}, {_q(what['version'])}, [{', '.join(named.values())}]);"
+    parts = ("actions", "functions", "metrics")
+    fields = [f"  readonly {p}: {p.capitalize()};" for p in parts]
+    fills = [f"    this.{p} = new {p.capitalize()}(this);" for p in parts]
+    about = "/** The connection to this workspace. */"
+    options = "options: { token: string; url?: string; timeout?: number }"
+    if form == "d.ts":
+        return [*out, "", about, "export declare class DataGram extends Client {", *fields, f"  constructor({options});", "}"]
+    if form == "js":
+        return [*out, "", about, "export class DataGram extends Client {", "  constructor(options) {", f"    super(options, {ends_with}", *fills, "  }", "}"]
     if page is None:
-        opens = ["  constructor(options: { token: string; url?: string; timeout?: number }) {", f"    super(options, {ends_with}"]
+        opens = [f"  constructor({options}) {{", f"    super(options, {ends_with}"]
     else:
         out += ["", f"/** The sign-in of the page {_line(page['name'])}. */", "export class SignIn extends PageSignIn {",
                 f"  constructor() {{ super({_q(url)}, {_q(page['id'])}, [{', '.join(map(_q, page['returns']))}]); }}", "}"]
         opens = ["  constructor(signIn: SignIn, options: { timeout?: number } = {}) {", f"    super({{ ...options, token: signIn.token }}, {ends_with}"]
-    return [*out, "", "/** The connection to this workspace. */", "export class DataGram extends Client {",
-            "  readonly actions: Actions;", "  readonly functions: Functions;", "  readonly metrics: Metrics;", *opens,
-            "    this.actions = new Actions(this);", "    this.functions = new Functions(this);", "    this.metrics = new Metrics(this);", "  }", "}"]
+    return [*out, "", about, "export class DataGram extends Client {", *fields, *opens, *fills, "  }", "}"]
 
 
-def _typescript_action(name: str, a: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+def _typescript_action(name: str, a: dict, named: dict[str, str], by_name: dict[str, str]) -> _Method:
     def kind(p: dict) -> str:
         k = {"number": "string | number", "boolean": "boolean"}.get(p["type"], "string")
         if p["type"] == "choice":
@@ -312,9 +357,9 @@ def _typescript_action(name: str, a: dict, named: dict[str, str], by_name: dict[
     fields = [*([f"_type: {' | '.join(map(_q, a['one_of']))}"] if a["one_of"] else []),
               *(f"{_q(p['name'])}{'' if p['needed'] else '?'}: {kind(p)}{'' if p['needed'] else ' | null'}" for p in given)]
     on = " | ".join(_ref(named[i]) for i in a["applies_to"]) or "Row"
-    signs = [*([f"record: {on}"] if a["needs_object"] else []), f"given: {{ {'; '.join(fields)} }}" if fields else "given: {}", "ask: Ask"]
-    return [f"  /** {_line(a['title'] + '.', a['description'], *(p['name'] + ': ' + p['description'] + '.' for p in given))} */",
-            f"  {name}({', '.join(signs)}): Promise<Run> {{ return this.client.act({_q(a['name'])}, {'record' if a['needs_object'] else 'null'}, given, ask); }}"]
+    return _Method(_line(a["title"] + ".", a["description"], *(p["name"] + ": " + p["description"] + "." for p in given)), name,
+                   [*([("record", on, None)] if a["needs_object"] else []), ("given", f"{{ {'; '.join(fields)} }}" if fields else "{}", None), ("ask", "Ask", None)],
+                   "Run", f"return this.client.act({_q(a['name'])}, {'record' if a['needs_object'] else 'null'}, given, ask);")
 
 
 def _ref(cls: str) -> str:
@@ -322,24 +367,31 @@ def _ref(cls: str) -> str:
     return cls if cls == "Row" else f"Ref<{cls}>"
 
 
-def _typescript_function(name: str, f: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+def _typescript_function(name: str, f: dict, named: dict[str, str], by_name: dict[str, str]) -> _Method:
     def kind(k: str) -> str:
         cls = _record_kind(k, by_name)
         made = _ref(cls) if cls else {"number": "string | number", "yes or no": "boolean"}.get(lists.element(k) or k, "string")
         return f"({made})[]" if lists.element(k) else made
     cls, many, gives = _record_kind(f["gives"], by_name), lists.element(f["gives"]), _said_kind(f["gives"])
     fields = "; ".join(f"{_q(i['name'])}{'?' if i['blank'] else ''}: {kind(i['kind'])}{' | null' if i['blank'] else ''}" for i in f["inputs"])
-    sign = f"given: {{ {fields} }}" + (" = {}" if all(i["blank"] for i in f["inputs"]) else "") if f["inputs"] else ""
+    args: list[tuple[str, str, str | None]] = [("given", f"{{ {fields} }}", "{}" if all(i["blank"] for i in f["inputs"]) else None)] if f["inputs"] else []
     ask, back = f"{_q(f['name'])}, {'given' if f['inputs'] else '{}'}", (f"{cls}[]" if many else f"{cls} | null") if cls else f"{_typescript_type(gives)} | null"
     if cls:
         body = f"return this.client.askRecords({ask}, {cls});" if many else f"return (await this.client.askRecords({ask}, {cls}))[0] ?? null;"
-    else:
-        body = f"return answered(await this.client.ask({ask}), {_q(gives)}) as {back};"
-    return [*([f"  /** {d} */"] if (d := _line(f["description"])) else []), f"  async {name}({sign}): Promise<{back}> {{ {body} }}"]
+        return _Method(_line(f["description"]), name, args, back, body, waits=True)
+    body = f"return answered(await this.client.ask({ask}), {_q(gives)})"
+    return _Method(_line(f["description"]), name, args, back, f"{body};", f"{body} as {back};", waits=True)
 
 
-def _typescript_metric(name: str, m: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
-    return [f"  /** {_line(m['title'] + '.', m['description'])} */", f"  {name}(): Promise<Metric> {{ return this.client.metric({_q(m['name'])}); }}"]
+def _typescript_metric(name: str, m: dict, named: dict[str, str], by_name: dict[str, str]) -> _Method:
+    return _Method(_line(m["title"] + ".", m["description"]), name, [], "Metric", f"return this.client.metric({_q(m['name'])});")
+
+
+def for_npm(what: dict, url: str) -> dict[str, str]:
+    """The TypeScript library as JavaScript, which Node runs from a package, and the types beside it."""
+    source = _fixed(BASE["typescript"])  # the names come from it, so that they are the same in every form
+    forms: tuple[Form, ...] = ("js", "d.ts")
+    return {f"index.{form}": _fixed(f"client_base.{form}") + "\n" + "\n".join(_typescript(source, what, url, form=form)) + "\n" for form in forms}
 
 
 # --------------------------------------------------------------------------- Java

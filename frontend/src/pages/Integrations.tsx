@@ -4,6 +4,7 @@ import { post } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, useAction, useApi } from "../components/ui";
 import { AgentsPanel } from "../components/agents";
+import { PackagesPanel } from "../components/packages";
 import { WebPagesPanel } from "../components/webPages";
 import { SourcesPanel } from "../components/sources";
 import { WebhooksPanel } from "../components/webhooks";
@@ -41,6 +42,7 @@ export function Integrations() {
             </div>
             {role === "owner" && <SourcesPanel ws={ws} />}
             {role === "owner" && <AgentsPanel ws={ws} />}
+            {role === "owner" && <PackagesPanel ws={ws} />}
             {role === "owner" && <WebPagesPanel ws={ws} />}
             {role === "owner" && <WebhooksPanel ws={ws} />}
             <div className="grid-2">

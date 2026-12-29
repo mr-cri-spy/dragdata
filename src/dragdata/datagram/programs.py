@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import urllib.parse
@@ -494,16 +495,30 @@ def _measures(conn: Connection, ws: str, view: View) -> list[dict]:
 
 # --------------------------------------------------------------------------- the routes
 def build_program_router(rt: Runtime) -> APIRouter:
-    from . import watching as W  # it builds on this module
+    from . import packages  # they build on this module
+    from . import watching as W
     router = APIRouter(prefix="/api/dg", tags=["DataGram programs"], dependencies=[Depends(guard(rt.engine))])
 
-    def grant(request: Request) -> dict:
+    def installer(request: Request) -> dict:
+        """The same for pip, which sends the token as the password of a name that does not matter."""
+        scheme, _, sent = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "basic":
+            return grant(request)
+        try:
+            return grant(request, base64.b64decode(sent, validate=True).decode().partition(":")[2])
+        except ValueError as exc:
+            raise HTTPException(401, "Send the token as the password", {"www-authenticate": 'Basic realm="datagram"'}) from exc
+
+    def bearer(request: Request) -> dict:
+        return grant(request)
+
+    def grant(request: Request, token: str | None = None) -> dict:
         """The token's workspace and scopes. Another site cannot use one, because whoever opened the page could read it there,
         but the site of a registered page can use the session of the person who signed in to it."""
         origin = request.headers.get("origin")
         elsewhere = origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
-        scheme, _, token = request.headers.get("authorization", "").partition(" ")
-        token = token.strip() if scheme.lower() == "bearer" else ""
+        scheme, _, sent = request.headers.get("authorization", "").partition(" ")
+        token = (token if token is not None else sent if scheme.lower() == "bearer" else "").strip()
         of_person = token.startswith(OP.ACCESS)
         if elsewhere and not of_person:
             raise HTTPException(403, "Requests from other web pages are not accepted")
@@ -537,19 +552,19 @@ def build_program_router(rt: Runtime) -> APIRouter:
                                                 "x-content-type-options": "nosniff"})
 
     @router.get("/v1/ontology")
-    def ontology(g: dict = Depends(grant)) -> dict:
+    def ontology(g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             return jsonable(for_person(conn, g) if "user" in g else describe(conn, g["workspace_id"], g["only"]))
 
     @router.get("/v1/me")
-    def me(g: dict = Depends(grant)) -> dict:
+    def me(g: dict = Depends(bearer)) -> dict:
         """Who signed in to the page. A program is nobody."""
         if "user" not in g:
             raise HTTPException(404, "This token belongs to a program, not to a person")
         return jsonable({"name": g["user"]["name"], "email": g["user"]["email"], "role": g["role"], "until": g["expires_at"]})
 
     @router.post("/v1/sign-out")
-    def sign_out(g: dict = Depends(grant)) -> dict:
+    def sign_out(g: dict = Depends(bearer)) -> dict:
         if "user" not in g:
             raise HTTPException(404, "This token belongs to a program, not to a person")
         with rt.engine.begin() as conn:
@@ -557,20 +572,20 @@ def build_program_router(rt: Runtime) -> APIRouter:
         return {"ok": True}
 
     @router.get("/v1/library/{language}")
-    def own_library(language: library.Language, g: dict = Depends(grant)) -> Response:
+    def own_library(language: library.Language, g: dict = Depends(bearer)) -> Response:
         if "user" in g:
             raise HTTPException(403, "An owner downloads the library of a page")
         with reading() as conn:
             return write(g["workspace_id"], language, conn, g["only"])
 
     @router.post("/v1/objects")
-    def objects(body: Page, g: dict = Depends(grant)) -> dict:
+    def objects(body: Page, g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             _within(conn, g["workspace_id"], body, g["only"])
             return jsonable(page(conn, g["workspace_id"], body, *_eyes(conn, g), tell_hidden="user" in g))
 
     @router.get("/v1/objects/{type_id}/{oid}/files/{aid}")
-    def attached_file(type_id: Id, oid: Id, aid: Id, g: dict = Depends(grant)) -> Response:
+    def attached_file(type_id: Id, oid: Id, aid: Id, g: dict = Depends(bearer)) -> Response:
         """A file that the record has now. It is found by reading the record as ``/v1/objects`` does, so whoever cannot read the
         property there does not get the file here."""
         ws, user = g["workspace_id"], g.get("user")
@@ -597,20 +612,20 @@ def build_program_router(rt: Runtime) -> APIRouter:
             "content-disposition": "attachment", "cache-control": "private, no-store", "x-content-type-options": "nosniff"})
 
     @router.post("/v1/watch")
-    def watch(body: Watch, g: dict = Depends(grant)) -> dict:
+    def watch(body: Watch, g: dict = Depends(bearer)) -> dict:
         """The same records again, if anything about them changed since the answer that ``seen`` names."""
         with reading() as conn:
             _within(conn, g["workspace_id"], body, g["only"])
             return W.news(conn, g["workspace_id"], body, g["user"]["id"] if "user" in g else g["id"], *_eyes(conn, g), tell_hidden="user" in g)
 
     @router.post("/v1/aggregate")
-    def aggregate(body: Sum, g: dict = Depends(grant)) -> dict:
+    def aggregate(body: Sum, g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             _within(conn, g["workspace_id"], body, g["only"])
             return jsonable(total(conn, g["workspace_id"], body, *_eyes(conn, g)))
 
     @router.post("/v1/functions/{name}")
-    def function(name: str, body: ASK.AskBody, g: dict = Depends(grant)) -> dict:
+    def function(name: str, body: ASK.AskBody, g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             _allow(g["only"], "functions", name)
             _still_fits(conn, g["workspace_id"], name, g["only"])
@@ -621,7 +636,7 @@ def build_program_router(rt: Runtime) -> APIRouter:
             return jsonable(out if g["only"] is None else _without_others(conn, g["workspace_id"], out, g["only"]))
 
     @router.get("/v1/metrics/{name}")
-    def metric(name: str, g: dict = Depends(grant)) -> dict:
+    def metric(name: str, g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             _allow(g["only"], "metrics", name)
             view, rows = _eyes(conn, g)
@@ -634,7 +649,7 @@ def build_program_router(rt: Runtime) -> APIRouter:
             return jsonable(_whole(found[0]["result"]))
 
     @router.post("/v1/actions/{name}")
-    def action(name: str, body: Asked, g: dict = Depends(grant)) -> dict:
+    def action(name: str, body: Asked, g: dict = Depends(bearer)) -> dict:
         if "propose" not in g["scopes"]:
             raise HTTPException(403, "This token can only read. Ask a workspace owner for one that may propose changes")
         ws = g["workspace_id"]
@@ -649,7 +664,7 @@ def build_program_router(rt: Runtime) -> APIRouter:
         return jsonable(out)
 
     @router.get("/v1/runs/{rid}")
-    def run(rid: str, g: dict = Depends(grant)) -> dict:
+    def run(rid: str, g: dict = Depends(bearer)) -> dict:
         """What became of an action that this token, or this person, asked for."""
         r, by = T.action_runs.c, T.token_runs.c
         ask = sa.select(T.action_runs).where(r.workspace_id == g["workspace_id"], r.id == rid)
@@ -696,4 +711,5 @@ def build_program_router(rt: Runtime) -> APIRouter:
                 raise ActionError("There is no token with that id", 404)
             return write(ws, language, conn, None if token is None else reach_of(conn, token))
 
+    packages.add_routes(router, rt, installer)
     return router
