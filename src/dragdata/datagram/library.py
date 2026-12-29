@@ -1,7 +1,7 @@
-"""Libraries for developers: one file in Python or TypeScript with a class for each type of a workspace, made from
+"""Libraries for developers: one file in Python, TypeScript or Java with a class for each type of a workspace, made from
 ``programs.describe``. For a web page where people sign in (``own_pages.py``) the TypeScript one also holds the sign-in.
 
-The file is a fixed part, ``client_base.py`` or ``client_base.ts`` (and ``client_page.ts``), and after it what this module writes. Names and
+The file is a fixed part, ``client_base.py``, ``.ts`` (and ``client_page.ts``) or ``.java``, and after it what this module writes. Names and
 descriptions come from uploaded files and from people, so they are never written as code: a name is made of letters,
 digits and underscores, and everything else is a quoted text or a comment on one line without signs that nobody can see.
 """
@@ -19,16 +19,19 @@ from typing import Literal
 
 from . import areas, attached, lists, places
 
-Language = Literal["python", "typescript"]
+Language = Literal["python", "typescript", "java"]
 Style = Literal["snake", "camel", "pascal"]
-FILES: dict[str, str] = {"python": "datagram_client.py", "typescript": "datagram_client.ts"}
-BASE = {"python": "client_base.py", "typescript": "client_base.ts"}
+FILES: dict[str, str] = {"python": "datagram_client.py", "typescript": "datagram_client.ts", "java": "DataGramClient.java"}
+BASE = {"python": "client_base.py", "typescript": "client_base.ts", "java": "client_base.java"}
 LOOSE = {places.KIND, areas.KIND, attached.KIND}  # given as DataGram keeps them
 FILE = "AttachedFile"
 RECORD = " record"
 _KIND = {"number": "decimal", "yes or no": "boolean"}  # as a function says it
 _PYTHON = {"integer": "int", "decimal": "_Decimal", "number": "_Decimal", "currency": "_Decimal", "date": "_date", "datetime": "_datetime", "boolean": "bool"}
 _TYPESCRIPT = {"integer": "number", "boolean": "boolean"}
+# What a property gives, and what a condition on it is compared with.
+_JAVA = {"integer": ("Long", "Number"), **dict.fromkeys(("decimal", "number", "currency"), ("BigDecimal", "Number")), "date": ("LocalDate", "LocalDate"),
+         "datetime": ("Moment", "Moment"), "boolean": ("Boolean", "Boolean")}
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _JS_WORDS = set(
     "break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return "
@@ -38,6 +41,13 @@ _JS_THERE = set(  # what the fixed part uses from outside itself
     "Object Array Promise Symbol Error Map Set String Number Boolean URL Response JSON Math Date Function RegExp AbortSignal AsyncIterable AsyncIterator "
     "Pick Exclude Partial Record Omit ReturnType Actions Functions Metrics DataGram "
     "URLSearchParams TextEncoder Uint8Array RequestInit Blob SignIn".split())
+_JAVA_WORDS = set(
+    "abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import "
+    "instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try "
+    "void volatile while true false null var yield record sealed permits".split())
+_JAVA_THERE = set(  # what the written part uses, and what each class of Java has
+    "String Object Number Boolean Long Collection Override Record Actions Functions Metrics DataGram DataGramClient Props Links".split())
+_JAVA_OBJECT = set("clone equals finalize getClass hashCode notify notifyAll toString wait".split())
 ON_SERVER = (''' *     const dg = new DataGram({ token: process.env.DATAGRAM_TOKEN! });
  *
  * Use it on a server. Whoever has the token can read the workspace, so it must never reach a browser, and DataGram refuses
@@ -62,15 +72,16 @@ def _words(name: str) -> list[str]:
 class Names:
     """Names that are free in one place of the file. The same names in the same order give the same result."""
 
-    def __init__(self, kept: Iterable[str]):
-        self.kept, self.given = frozenset(kept), set[str]()
+    def __init__(self, kept: Iterable[str], one_case: bool = False):
+        self.fold = str.casefold if one_case else str  # a class of Java is a file, and many disks do not tell a from A
+        self.kept, self.given = frozenset(map(self.fold, kept)), set[str]()
 
     def new(self, name: str, style: Style) -> str:
         first = _styled(_words(name), style)
-        while first in self.kept:  # it means something else there
+        while self.fold(first) in self.kept:  # it means something else there
             first += "_"
-        out = next(c for c in (first, *(f"{first}_{n}" for n in range(2, 10_000))) if c not in self.given and c not in self.kept)
-        self.given.add(out)
+        out = next(c for c in (first, *(f"{first}_{n}" for n in range(2, 10_000))) if self.fold(c) not in self.given and self.fold(c) not in self.kept)
+        self.given.add(self.fold(out))
         return out
 
 
@@ -106,6 +117,8 @@ def _p(v: str) -> str:
 def write(language: Language, what: dict, url: str, page: dict | None = None) -> str:
     """``page`` is the registered web page that it is for, which is always TypeScript."""
     base = _fixed(BASE[language])
+    if language == "java":
+        return _ascii(base + "\n" + "\n".join(_java(base, what, url)) + "\n")
     if page is not None:
         if ON_SERVER not in base:
             raise RuntimeError("client_base.ts no longer says where it is used")  # it would be wrong for a page
@@ -327,3 +340,130 @@ def _typescript_function(name: str, f: dict, named: dict[str, str], by_name: dic
 
 def _typescript_metric(name: str, m: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
     return [f"  /** {_line(m['title'] + '.', m['description'])} */", f"  {name}(): Promise<Metric> {{ return this.client.metric({_q(m['name'])}); }}"]
+
+
+# --------------------------------------------------------------------------- Java
+def _ascii(text: str) -> str:
+    """Every sign outside ASCII written out, so that the file means the same whatever encoding a compiler expects."""
+    return "".join(c if ord(c) < 0x7f else json.dumps(c)[1:-1] for c in text)
+
+
+def _java_words(name: str) -> str:
+    """Python knows signs that Java 17 does not yet, or that it does not take in a name. All letters of an older list are in both."""
+    return "".join(c if unicodedata.ucd_3_2_0.category(c) in {"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Nl", "Mn", "Mc"} else " " for c in unicodedata.normalize("NFKC", name))
+
+
+def _java_class(names: Names, name: str) -> str:
+    short = _java_words(name)
+    while len(short.encode()) > 120:  # a class is a file, and its name can have 255 bytes
+        short = short[:-1]
+    return names.new(short, "pascal")
+
+
+def _doc(*said: str) -> str:
+    """The same for Java, which reads a backslash and a u as a sign also inside a comment, and tags as HTML."""
+    words = _line(*(s.replace("\\", "/") for s in said))
+    return words.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("@", "&#64;")
+
+
+def _java_type(kind: str) -> str:
+    if one := lists.element(kind):
+        return "List<Map<String, Object>>" if lists.fields(kind) else f"List<{_java_type(one)}>"
+    return "Object" if kind in LOOSE else _JAVA.get(kind, ("String", ""))[0]
+
+
+def _java_prop(p: dict) -> str:
+    """A condition on a list is about one of its values, or about any field of one of its groups."""
+    kind, one = p["type"], lists.element(p["type"]) or p["type"]
+    asked = "Object" if lists.fields(kind) else _JAVA.get(one, ("", _java_type(one)))[1]
+    return f"Prop<{_java_type(kind)}, {asked}>"
+
+
+def _java(base: str, what: dict, url: str) -> list[str]:
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", " ", base, flags=re.S)
+    classes = Names({*_JAVA_WORDS, *_JAVA_THERE, *re.findall(r"\b[A-Z]\w*", code)}, one_case=True)
+    named = {t["id"]: _java_class(classes, t["name"]) for t in what["types"]}
+    by_name = {t["name"].casefold(): named[t["id"]] for t in what["types"]}
+    out = ["  // ------------------------------------------------------------ this workspace"]
+    for t in what["types"]:
+        cls = named[t["id"]]
+        # A getter and the field of the property have one name, so what is kept for either is kept for both.
+        names = Names({*_JAVA_WORDS, *_JAVA_OBJECT, "objectId", "objectTitle", "objectUnreadable", "linked"})
+        props = [(names.new(_java_words(p["name"]), "camel"), p) for p in t["properties"]]
+        ends = _links({**t, "links": [{**x, "name": _java_words(x["name"])} for x in t["links"]]}, named, Names(_JAVA_WORDS), "camel")
+        kinds = ", ".join(f"{_q(p['name'])}, {_q(p['type'])}" for _, p in props)
+        out += ["", f"  /** {_doc(t['name'] + '.', t['description'])} */", f"  public static final class {cls} extends Row {{",
+                f"    public static final Kind<{cls}> kind = new Kind<>({_q(t['id'])}, {_q(t['name'])}, {_q(t['key']) if t['key'] else 'null'}, new String[] {{{kinds}}}, {cls}::new);",
+                "    public static final Props props = new Props();", "    public static final Links links = new Links();",
+                f"    private {cls}(Client client, Map<String, Object> said) {{ super(client, kind, said); }}"]
+        for n, p in props:
+            gives = {attached.KIND: FILE, attached.MANY: f"List<{FILE}>"}.get(p["type"]) or _java_type(p["type"])
+            out += [*([f"    /** {d} */"] if (d := _doc(p["description"])) else []), f"    public {gives} {n}() {{ return read$({_q(p['name'])}); }}"]
+        out += ["", "    public static final class Props {", "      private Props() {}",
+                *(f"      public final {_java_prop(p)} {n} = new Prop<>({_q(p['name'])}, {_q(p['type'])});" for n, p in props), "    }",
+                "    public static final class Links {", "      private Links() {}",
+                *(f"      public final Link<{named[x['type_id']]}> {n} = new Link<>({_q(x['id'])}, {_q(x['type_id'])}, {'true' if x['back'] else 'false'});" for n, x in ends), "    }", "  }"]
+    for title, items, about in (("Actions", what["actions"], "What can be asked for. A person approves it before anything changes."),
+                                ("Functions", _usable(what, by_name), "The functions in code of this workspace."), ("Metrics", what["metrics"], "The saved metrics, with their value now.")):
+        names = Names({*_JAVA_WORDS, *_JAVA_OBJECT, "client"})
+        out += ["", f"  /** {about} */", f"  public static final class {title} {{", "    private final Client client;", f"    private {title}(Client client) {{ this.client = client; }}"]
+        for x in items:
+            name = names.new(_java_words(x["name"]), "camel")
+            if title == "Actions":
+                out += ["", *_java_action(name, _java_class(classes, x["name"]), x, named)]
+            elif title == "Functions":
+                out += ["", *_java_function(name, x, named, by_name)]
+            else:
+                out += ["", f"    /** {_doc(x['title'] + '.', x['description'])} */", f"    public Metric {name}() {{ return client.metric({_q(x['name'])}); }}"]
+        out.append("  }")
+    kinds = ", ".join(f"{c}.kind" for c in named.values())
+    return [*out, "", "  /** The connection to this workspace. */", "  public static final class DataGram extends Client {",
+            "    public final Actions actions = new Actions(this);", "    public final Functions functions = new Functions(this);", "    public final Metrics metrics = new Metrics(this);",
+            "    /** With the token in DATAGRAM_TOKEN. */", "    public DataGram() { this(null, null); }",
+            "    public DataGram(String token, String url) { this(token, url, Duration.ofSeconds(60)); }",
+            "    /** The timeout is for each answer. */", "    public DataGram(String token, String url, Duration timeout) {",
+            f"      super(token, url, timeout, {_q(url)}, {_q(what['version'])}, List.<Kind<?>>of({kinds}));", "    }", "  }", "}"]
+
+
+def _java_action(name: str, cls: str, a: dict, named: dict[str, str]) -> list[str]:
+    """One method for each type that it can be done to, and a class that takes what it is asked with by name."""
+    names = Names({*_JAVA_WORDS, *_JAVA_OBJECT, "ask", "check", "key"})
+    out = [f"    /** {_doc(a['title'] + '.', a['description'])} */", f"    public static final class {cls} extends Asking<{cls}> {{",
+           f"      private {cls}(Client client, Row record) {{ super(client, {_q(a['name'])}, record); }}"]
+    if a["one_of"]:
+        out += [f"      /** Needed. One of: {_doc(', '.join(a['one_of']))} */", f"      public {cls} {names.new('type of record', 'camel')}(String value) {{ return give$(\"_type\", value); }}"]
+    for p in a["parameters"]:
+        if p["type"] == "file":
+            continue
+        kind = named.get(p["object_type_id"] or "", "Row") if p["type"] == "object" else {"number": "Number", "boolean": "Boolean", "date": "LocalDate"}.get(p["type"], "String")
+        one_of = f"One of: {', '.join(p['choices'])}" if p["type"] == "choice" else ""
+        if d := _doc("Needed." if p["needed"] else "", p["description"] and p["description"] + ".", one_of):
+            out.append(f"      /** {d} */")
+        out.append(f"      public {cls} {names.new(_java_words(p['name']), 'camel')}({f'Collection<? extends {kind}>' if p['several'] else kind} value) {{ return give$({_q(p['name'])}, value); }}")
+    out.append("    }")
+    for on in ([named[i] for i in a["applies_to"]] or ["Row"]) if a["needs_object"] else [None]:
+        out += [f"    /** {_doc(a['title'] + '.', a['description'])} */",
+                f"    public {cls} {name}({f'{on} record' if on else ''}) {{ return new {cls}(client, {'record' if on else 'null'}); }}"]
+    return out
+
+
+def _java_function(name: str, f: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+    names = Names({*_JAVA_WORDS, *named.values(), "client"})
+    given = sorted(((names.new(_java_words(i["name"]), "camel"), i) for i in f["inputs"]), key=lambda x: x[1]["blank"])
+
+    def kind(k: str) -> str:
+        made = _record_kind(k, by_name) or {"number": "Number", "yes or no": "Boolean", "date": "LocalDate"}.get(lists.element(k) or k, "String")
+        return f"Collection<? extends {made}>" if lists.element(k) else made
+    cls, many, gives = _record_kind(f["gives"], by_name), lists.element(f["gives"]), _said_kind(f["gives"])
+    back = (f"List<{cls}>" if many else f"Optional<{cls}>") if cls else _java_type(gives)
+    values = "".join(f", {_q(i['name'])}, {n}" for n, i in given)
+    call = f"client.rows({_q(f['name'])}, {cls}.kind{values}){'' if many else '.stream().findFirst()'}" if cls else f"client.value({_q(f['name'])}, {_q(gives)}{values})"
+    about = [f"    /** {d} */"] if (d := _doc(f["description"])) else []
+    needed = [(n, i) for n, i in given if not i["blank"]]
+
+    def signs(some: list[tuple[str, dict]]) -> str:
+        return ", ".join(f"{kind(i['kind'])} {n}" for n, i in some)
+    out = [*about, f"    public {back} {name}({signs(given)}) {{ return {call}; }}"]
+    if len(needed) < len(given):  # the others can be left out
+        out += [*about, f"    public {back} {name}({signs(needed)}) {{ return {name}({', '.join('null' if i['blank'] else n for n, i in given)}); }}"]
+    return out

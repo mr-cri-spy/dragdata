@@ -49,7 +49,8 @@ export function AgentsPanel({ ws }: { ws: string }) {
       </div>
       <div className="small" style={{ padding: "12px 16px" }}>Library for developers, with a class for each of your types:{" "}
         <a href={`/api/dg/workspaces/${ws}/library/python`} download>Python</a>,{" "}
-        <a href={`/api/dg/workspaces/${ws}/library/typescript`} download>TypeScript</a>. Download it again when your types change.</div>
+        <a href={`/api/dg/workspaces/${ws}/library/typescript`} download>TypeScript</a>,{" "}
+        <a href={`/api/dg/workspaces/${ws}/library/java`} download>Java</a>. Download it again when your types change.</div>
       {state.data?.sign_in_url && <div style={{ padding: "0 16px 12px" }}><Field label="Address for apps that sign in, such as a custom connector in Claude. You then choose what the app may do.">
         <input className="input mono" readOnly value={state.data.sign_in_url} onFocus={(e) => e.target.select()} /></Field></div>}
       <Async state={state}>
@@ -60,7 +61,8 @@ export function AgentsPanel({ ws }: { ws: string }) {
               <tr key={t.id}>
                 <td><span style={{ fontWeight: 500 }}>{t.name}</span><div className="xs muted">{t.signed_in_from ? <>Signed in from {t.signed_in_from}</> : <>Ends in <span className="mono">{t.hint}</span></>}{t.created_by && <>, added by {t.created_by}</>}</div></td>
                 <td className="small">{t.scopes.includes("propose") ? "Read and propose changes" : "Read"}{t.only && <div className="xs muted">Only {t.only.types.length} {t.only.types.length === 1 ? "type" : "types"}, with a library for them:{" "}
-                  <a href={`/api/dg/workspaces/${ws}/library/python?token=${t.id}`} download>Python</a>,{" "}<a href={`/api/dg/workspaces/${ws}/library/typescript?token=${t.id}`} download>TypeScript</a></div>}</td>
+                  <a href={`/api/dg/workspaces/${ws}/library/python?token=${t.id}`} download>Python</a>,{" "}<a href={`/api/dg/workspaces/${ws}/library/typescript?token=${t.id}`} download>TypeScript</a>,{" "}
+                  <a href={`/api/dg/workspaces/${ws}/library/java?token=${t.id}`} download>Java</a></div>}</td>
                 <td><Badge tone={TONE[t.status]}>{t.status}</Badge></td>
                 <td className="nowrap xs muted">{stamp(t.expires_at)}</td><td className="nowrap xs muted">{t.last_used_at ? stamp(t.last_used_at) : "Never"}</td>
                 <td className="num">{num(t.calls)}</td>

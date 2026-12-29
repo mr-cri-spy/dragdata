@@ -134,6 +134,60 @@ def test_sums_and_groups(w, tmp_path, address):
         all_.split(p.state).count()
 
 
+def test_sets_are_joined(w, tmp_path, address):
+    lib, dg = _python(w, tmp_path, address)
+    all_, p = dg.objects(lib.Invoice), lib.Invoice.props
+    open_, large, first = all_.where(p.state.eq("open")), all_.where(p.amount.gte(200)), dg.objects(lib.Invoice, [w.ids["I1"]])
+    names = lambda records: {k for k, i in w.ids.items() if i in {r.object_id for r in records}}  # noqa: E731
+    assert names(open_.intersect(large)) == {"I2", "I3"} and names(open_.subtract(large)) == {"I1"} and names(large.subtract(open_)) == {"I4"}
+    assert names(first.union(large.where(p.state.eq("held")))) == {"I1", "I4"} == names(all_.subtract(all_.where(p.state.eq("open"), p.amount.gt(100))))
+    assert names(all_.subtract(first, large)) == set() and all_.subtract(first, large).sum(p.amount) is None
+    either = first.union(large)
+    assert either.count() == 4 and either.where(p.state.eq("open")).sum(p.amount) == 600  # a condition after joining is about all of them
+    assert [r.amount for r in either.order_by(p.amount, descending=True).take(2)] == [400, 300]
+    assert {g.name: g.records for g in either.split(p.state).groups()} == {"open": 3, "held": 1}
+    assert either.with_id(w.ids["I2"]) and open_.subtract(large).with_id(w.ids["I2"]) is None and open_.union() is open_
+    to_customer = next(v for v in vars(lib.Invoice.links).values() if isinstance(v, lib.Link) and v.type_id == lib.Customer._type_id)
+    assert names(first.union(all_.where(p.state.eq("held"))).to(to_customer)) == {"C1", "C2"}
+    lost = dg.objects(lib.Customer).subtract(open_.to(to_customer))  # customers without an open invoice
+    assert w.ids["C1"] not in {c.object_id for c in lost} and w.ids["C2"] in {c.object_id for c in lost}
+    assert names(all_.intersect(open_.union(large)).subtract(first)) == {"I2", "I3", "I4"}
+    many = first
+    for _ in range(18):
+        many = many.union(first)
+    assert many.count() == 1
+    with pytest.raises(lib.DataGramError, match="at most 20"):
+        many.union(first, first).count()
+    now = next(iter(open_.subtract(large).watch()))
+    assert names(now.records) == {"I1"}
+
+
+def test_a_joined_set_opens_nothing_that_is_closed(w):
+    invoice, customer = w.types["Invoice"]["id"], w.type_id
+    one, all_ = {"steps": [{"object_type_id": invoice}]}, _token(w)["token"]
+
+    def of(*sets, op="subtract", kind=invoice):
+        return {"steps": [{"object_type_id": kind}], "among": {"op": op, "sets": [*sets]}}
+    by_amount = {"steps": [{"object_type_id": invoice, "conditions": [{"property": "amount", "op": "gt", "value": 1}]}]}
+    assert _api(w, all_, "aggregate", of(one, by_amount)).json()["value"] == 0
+    few = w.call("POST", "agent-tokens", {"name": "Few", "scopes": ["read"], "only": {"types": [invoice]}})["token"]
+    theirs = next(x["id"] for t in _api(w, all_, "ontology").json()["types"] if t["id"] == customer for x in t["links"] if x["type_id"] == invoice)
+    by_customer = {"steps": [{"object_type_id": customer}, {"object_type_id": invoice, "link": theirs}]}
+    assert _api(w, few, "aggregate", of(one, one)).json()["value"] == 0 and _api(w, all_, "aggregate", of(one, by_customer)).json()["value"] == 0
+    for path in ("objects", "aggregate", "watch"):
+        assert "does not open that type" in _api(w, few, path, of(one, of(one, by_customer)), 403).text
+    w.call("PUT", f"ontology/types/{invoice}/visibility", {"property": "amount", "visible_to": "editor"})
+    for path in ("objects", "aggregate", "watch"):
+        _api(w, all_, path, of(one, of(one, by_amount)), 403)
+    for odd in (of(one), of(one, one, op="either"), of(one, {"steps": [{"object_type_id": customer}]}), of(one, one, kind=customer), of(one, of(*[one] * 19)),
+                of(one, {**one, "size": 5})):
+        _api(w, all_, "objects", odd, 422)
+    deep = one
+    for _ in range(100):
+        deep = of(one, deep)
+    _api(w, all_, "objects", deep, 422)
+
+
 def _set(w, key, **values):
     """Change a record as a load would."""
     with w.dg.rt.engine.begin() as conn:
@@ -208,7 +262,7 @@ def test_watching_costs_little_while_nothing_changes(w, monkeypatch):
     _api(w, None, "watch", asked, 401)
 
 
-def test_functions_and_metrics(w, tmp_path, address):
+def test_functions_and_metrics(w, tmp_path, address, monkeypatch):
     _code(w, OWES)
     _code(w, LATE)
     w.call("PUT", "measures", {"kind": "metric", "name": "invoiced", "title": "Invoiced", "object_type_id": w.types["Invoice"]["id"],
@@ -219,6 +273,17 @@ def test_functions_and_metrics(w, tmp_path, address):
     late = dg.functions.late(customer=c1, day=date(2026, 6, 1))
     assert [(type(i), i.object_id, i.amount) for i in late] == [(lib.Invoice, w.ids["I2"], 200), (lib.Invoice, w.ids["I1"], 100)]  # in its order
     assert dg.functions.late(customer=c1, day=date(2026, 1, 1)) == []
+    asked, call = [], dg._call
+
+    def many(method, path, body=None):
+        if path == "functions/late":
+            return {"records": [{"id": f"o{i}"} for i in range(2500)] + [{"id": w.ids["I1"]}]}
+        if path == "objects":
+            asked.append(len(body["ids"]))
+        return call(method, path, body)
+    monkeypatch.setattr(dg, "_call", many)
+    assert [i.amount for i in dg.functions.late(customer=c1, day=date(2026, 6, 1))] == [100] and asked == [1000, 1000, 501]  # as many as can be asked for at once
+    monkeypatch.undo()
     m = dg.metrics.invoiced()
     assert (m.value, m.records, {g.name: g.value for g in m.groups}) == (1000, 4, {"open": 600, "held": 400})
 
@@ -312,6 +377,10 @@ for await (const i of open.where(Invoice.props.amount.gt(100)).orderBy(Invoice.p
 }
 out["seen"] = seen;
 out["total"] = await open.sum(Invoice.props.amount);
+const large = dg.objects(Invoice).where(Invoice.props.amount.gte(200));
+out["joined"] = [await open.intersect(large).count(), await open.subtract(large.select("state")).count(), await open.union(large, large).union(open).count()];
+// @ts-expect-error customers are not invoices
+void (() => open.union(dg.objects(Customer)));
 out["first due"] = await dg.objects(Invoice).min(Invoice.props.due);
 out["late"] = await dg.objects(Invoice).where(Invoice.props.due.lt(days(0))).count();
 const few = await dg.objects(Invoice).select("state").first();
@@ -411,6 +480,7 @@ def test_the_typescript_library_reads_the_same(w, tmp_path, address):
     assert [s.split(" ", 1)[1] for s in out["seen"]] == ["300 null", "200 2026-03-01"]
     assert (out["total"], out["first due"], out["late"], out["few"], out["owes"], out["function"], out["linked"]) == (
         "600", "2026-01-01", 3, ["state"], "600", [200, 100], 3)
+    assert out["joined"] == [2, 1, 4]
     assert out["groups"] == [{"name": "open", "value": "600", "records": 3}, {"name": "held", "value": "400", "records": 1}]
     assert out["run"] == ["waiting", "waiting"] and out["changed"] is False
     assert out["refused"][0] == 409 and "10,000" in out["refused"][1]

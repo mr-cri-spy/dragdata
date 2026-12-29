@@ -225,6 +225,7 @@ class Run:
 class _Way:
     steps: tuple[dict[str, Any], ...]
     ids: tuple[str, ...] | None = None
+    among: dict[str, Any] | None = None
     columns: tuple[str, ...] | None = None
     sort: str | None = None
     descending: bool = False
@@ -253,11 +254,14 @@ class Records(Generic[R]):
         return Records(self._client, self._kind, _way=_Way(**{**self._way.__dict__, **changed}))
 
     def _query(self, **more: Any) -> dict[str, Any]:
-        return {"steps": list(self._way.steps), **({} if self._way.ids is None else {"ids": list(self._way.ids)}), **more}
+        w = self._way
+        return {"steps": list(w.steps), **({} if w.ids is None else {"ids": list(w.ids)}), **({"among": w.among} if w.among else {}), **more}
 
     # ------------------------------------------------------------ which ones
     def where(self, *conditions: Condition) -> Records[R]:
         """Those that meet every one of the conditions."""
+        if not conditions:
+            return self
         last = self._way.steps[-1]
         return self._with(steps=(*self._way.steps[:-1], {**last, "conditions": [*last.get("conditions", []), *(c.said for c in conditions)]}))
 
@@ -266,7 +270,26 @@ class Records(Generic[R]):
         step = {"object_type_id": link.type_id, "link": link.link_id, **({"back": True} if link.back else {}),
                 **({"details": [c.said for c in details]} if details else {})}
         kind: type[S] = self._client._types[link.type_id]
-        return Records(self._client, kind, _way=_Way((*self._way.steps, step), self._way.ids))
+        return Records(self._client, kind, _way=_Way((*self._way.steps, step), self._way.ids, self._way.among))
+
+    def union(self, *others: Records[R]) -> Records[R]:
+        """Those that are in this set or in any of the others, each record once. At most 20 sets can be joined."""
+        return self._join("union", others)
+
+    def intersect(self, *others: Records[R]) -> Records[R]:
+        """Those that are in this set and in all of the others."""
+        return self._join("intersect", others)
+
+    def subtract(self, *others: Records[R]) -> Records[R]:
+        """Those that are in this set and in none of the others."""
+        return self._join("subtract", others)
+
+    def _join(self, op: str, others: tuple[Records[R], ...]) -> Records[R]:
+        if not others:
+            return self
+        steps, w = ({"object_type_id": self._kind._type_id},), self._way
+        so_far = w.among["sets"] if w.among and w.among["op"] == op and w.steps == steps and w.ids is None else [self._query()]
+        return self._with(steps=steps, ids=None, among={"op": op, "sets": [*so_far, *(o._query() for o in others)]})
 
     def select(self, *props: Prop[Any]) -> Records[R]:
         """Read only these properties, which is quicker."""
@@ -456,7 +479,8 @@ class Client:
         if kind is None:
             return _made(gives, got["value"])
         ids = [r["id"] for r in got["records"]]
-        found = {r.object_id: r for r in Records(self, kind, ids)} if ids else {}
+        # So many can be asked for at once.
+        found = {r.object_id: r for i in range(0, len(ids), 1000) for r in Records(self, kind, ids[i:i + 1000])}
         return [found[i] for i in ids if i in found]
 
     def _metric(self, name: str) -> Metric:
