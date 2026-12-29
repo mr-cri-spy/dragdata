@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 import urllib.parse
 from datetime import timedelta
 
@@ -13,10 +14,11 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from dragdata.datagram import db as T
+from dragdata.datagram import oauth
 from dragdata.datagram import own_pages as OP
 
 from . import test_by_function as by_function
-from .conftest import H
+from .conftest import PASSWORD, H
 from .test_actions import Client
 from .test_asking import LATE
 from .test_by_function import OWES, _code
@@ -53,8 +55,11 @@ def _ask(w, **over):
 
 
 def _consent(w, path="decision", status=200, client=None, approve=True, **over):
-    body = _ask(w, **over) | ({"approve": approve} if path == "decision" else {})
-    r = (client or w.c).post(f"/api/dg/oauth/{path}", json=body, headers=H)
+    body, c = _ask(w, **over), client or w.c
+    if path == "decision":
+        shown = c.post("/api/dg/oauth/request", json=body, headers=H).json()
+        body = {"seen": shown.get("seen", ""), **body, "approve": approve}
+    r = c.post(f"/api/dg/oauth/{path}", json=body, headers=H)
     assert r.status_code == status, r.text
     return r.json()
 
@@ -151,6 +156,81 @@ def test_a_code_works_once_and_only_for_its_page(w):
     _api(w, got["access_token"], "me", status=401)
 
 
+def test_who_said_yes_to_something_else_is_asked_again(w):
+    seen = _consent(w, "request")["seen"]
+    w.call("PUT", f"web-pages/{w.page}", _body(w, only={"actions": []}))
+    _swap(w, _code_for(w))  # who has seen the page as it is now
+    w.call("PUT", f"web-pages/{w.page}", _body(w))
+    assert _consent(w, "request")["seen"] == seen
+    w.call("PUT", f"web-pages/{w.page}", _body(w, name="Another name"))
+    n = w.dg.count(T.oauth_codes)
+    for stale in (seen, ""):
+        assert "has just changed" in _consent(w, "decision", 409, seen=stale)["detail"]
+    assert w.dg.count(T.oauth_codes) == n
+    _consent(w, approve=False, seen=seen)  # no is no
+
+
+def _new_password(w, client, status=200):
+    r = client.post("/api/dg/auth/password", json={"current": PASSWORD, "new": "another-example-password"}, headers=H)
+    assert r.status_code == status, r.text
+
+
+def test_a_password_that_changes_while_someone_says_yes(w, monkeypatch):
+    here = w.member("asha@example.com", "viewer")
+    elsewhere, ask = w.dg.login("asha@example.com", client=TestClient(w.dg.app)), _ask(w) | {"seen": _consent(w, "request")["seen"], "approve": True}
+    real, once = oauth.user_from_request, []
+
+    def then_changed(engine, request):
+        user = real(engine, request)
+        if not once:
+            once.append(1)
+            _new_password(w, elsewhere)
+        return user
+    monkeypatch.setattr(oauth, "user_from_request", then_changed)
+    r = here.post("/api/dg/oauth/decision", json=ask, headers=H)
+    assert once and r.status_code == 401 and w.dg.count(T.oauth_codes) == 0
+
+
+@pytest.mark.parametrize("what", ["password", "page", "member"])
+def test_what_ends_a_session_waits_for_a_sign_in_that_is_being_made(w, what):
+    if w.dg.rt.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has one writer at a time")
+    asha = w.member("asha@example.com", "viewer")
+    code, done = _code_for(w, asha), []
+    uid = _uid(w)
+    do = {"password": lambda: _new_password(w, asha), "page": lambda: w.call("PUT", f"web-pages/{w.page}", _body(w, name="Other")),
+          "member": lambda: w.c.delete(f"/api/dg/workspaces/{w.ws}/members/{uid}", headers=H)}[what]
+    with w.dg.rt.engine.begin() as conn:
+        made = oauth.exchange_code(conn, {"client_id": w.page, "code": code, "redirect_uri": BACK, "code_verifier": VERIFIER})
+        t = threading.Thread(target=lambda: (do(), done.append(1)))
+        t.start()
+        t.join(1)
+        assert not done
+    t.join(20)
+    assert done
+    _api(w, made["access_token"], "me", status=401)
+
+
+def _uid(w, email="asha@example.com"):
+    return next(m["id"] for m in w.get("members")["items"] if m["email"] == email)
+
+
+def test_coming_back_does_not_bring_a_session_back(w):
+    asha = w.member("asha@example.com", "viewer")
+    other = w.dg.workspace("Other")
+    got, waiting, uid = _swap(w, _code_for(w, asha)), _code_for(w, asha), _uid(w)
+    w.call("POST", "members", {"email": "asha@example.com", "role": "editor"})
+    _api(w, got["access_token"], "me")  # another role is no reason to end it
+    w.c.post(f"/api/dg/workspaces/{other}/members", json={"email": "asha@example.com", "role": "viewer"}, headers=H)
+    assert w.c.delete(f"/api/dg/workspaces/{other}/members/{uid}", headers=H).status_code == 200
+    _api(w, got["access_token"], "me")
+    assert w.c.delete(f"/api/dg/workspaces/{w.ws}/members/{uid}", headers=H).status_code == 200
+    w.call("POST", "members", {"email": "asha@example.com", "role": "viewer"})
+    _api(w, got["access_token"], "me", status=401)
+    _renew(w, got["refresh_token"], 400)
+    _swap(w, waiting, 400)
+
+
 def test_a_refresh_token_that_comes_back_ends_the_session(w):
     first = _swap(w, _code_for(w))
     _renew(w, first["refresh_token"], 400, client_id=_add(w, name="Another"))
@@ -183,8 +263,7 @@ def test_what_ends_a_session(w, how):
         w.call("DELETE", f"web-pages/{w.page}")
         w.call("DELETE", f"web-pages/{w.page}", status=404)
     elif how == "left":
-        uid = next(m["id"] for m in w.get("members")["items"] if m["email"] == "asha@example.com")
-        assert w.c.delete(f"/api/dg/workspaces/{w.ws}/members/{uid}", headers=H).status_code == 200
+        assert w.c.delete(f"/api/dg/workspaces/{w.ws}/members/{_uid(w)}", headers=H).status_code == 200
     elif how == "password":
         with w.dg.rt.engine.begin() as conn:
             OP.end_all(conn, conn.execute(sa.select(T.users.c.id).where(T.users.c.email == "asha@example.com")).scalar())
@@ -297,6 +376,10 @@ def test_an_action_is_done_as_the_person(w):
     with w.dg.rt.engine.connect() as conn:
         said = conn.execute(sa.select(T.audit_events.c.detail).where(T.audit_events.c.target == run["id"])).scalars().all()
     assert any(d.get("web_page") == "Sales desk" for d in said)
+    lid = w.call("PUT", "labels", {"id": None, "name": "Closed", "kinds": [], "properties": [], "types": [w.type_id], "people": []})["id"]
+    _api(w, ed, f"runs/{run['id']}", status=404)  # they may not see that record any more
+    w.call("DELETE", f"labels/{lid}")
+    assert _api(w, ed, f"runs/{run['id']}")["status"] == "waiting"
     w.call("PUT", "action-types", w.definition(checks=[], requires_approval=False))
     assert _api(w, ed, "actions/raise_limit", {**ask, "parameters": {"limit": 777, "reason": "season"}})["status"] == "applied"
     assert float(w.props("C1")["creditLimit"]) == 777
@@ -434,6 +517,14 @@ answers.push([401, { detail: "The session has ended. Sign in again" }]);
 out.ended = [await new SignIn().ready(), kept.size];
 go("https://elsewhere.example/");
 out.elsewhere = await tried(() => new SignIn().start());
+out.other = await tried(() => new SignIn().start("http://localhost:5173/"));
+go("http://localhost:5173/"); await new SignIn().start();
+go(`http://localhost:5173/?code=c&state=${new URL(sent).searchParams.get("state")}&iss=${encodeURIComponent(BASE)}`);
+s = new SignIn();
+answers.push([200, { access_token: "a3", refresh_token: "r3", expires_in: 3600 }], [200, { name: "Asha", email: "a@example.com", role: "viewer" }], [200, { ok: true }]);
+const coming = s.ready(); await null; await null; await null;
+await Promise.all([s.end(), coming]);
+out.left = [await s.ready(), kept.size, asked.at(-1)[0].split("/v1/")[1], asked.at(-1)[1], answers.length];
 go(`http://localhost:5173/`); await new SignIn().start();
 go(`http://localhost:5173/?code=c&state=${new URL(sent).searchParams.get("state")}&iss=https%3A%2F%2Fevil.example`);
 out.evil = [await tried(() => new SignIn().ready()), answers.length, location.href];
@@ -457,4 +548,5 @@ def test_the_library_signs_in_as_a_browser_would(w, tmp_path):
     assert "refresh_token=r1" in out["renewed"]
     assert out["row"] == ["open", None, ["amount"], "Bearer a2", True]
     assert out["ended"] == [None, 0] and "not a registered address" in out["elsewhere"][1]
+    assert "is on another site" in out["other"][1] and out["left"] == [None, 0, "sign-out", "Bearer a3", 0]
     assert "did not come from DataGram" in out["evil"][0][1] and out["evil"][1:] == [0, LOCAL]

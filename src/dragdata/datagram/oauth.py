@@ -40,7 +40,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import agent_access as AA
 from . import db as T
-from .auth import require_csrf, require_role, token_digest, user_from_request
+from .auth import hold_user, require_csrf, require_role, still_signed_in, token_digest, user_from_request
 from .pipeline import jsonable
 from .runtime import Runtime
 from .webhooks import WebhookError, _PinnedConnection, check_url, resolve
@@ -175,6 +175,7 @@ class AskBody(BaseModel):
 
 class DecisionBody(AskBody):
     approve: bool
+    seen: str = Field(default="", max_length=64)  # for a page: what it was when the person was asked
     workspace_id: str = Field(default="", max_length=40)
     scopes: list[Literal["read", "propose"]] = Field(default_factory=list, max_length=2)
     expires_in_days: int = Field(default=30, ge=1, le=365)
@@ -242,6 +243,9 @@ def exchange_code(conn: Connection, f: dict[str, str]) -> dict | str:
         return bad
     from . import own_pages as OP  # it builds on this module
     of_page = row["client_id"].startswith(OP.PREFIX)
+    if of_page:  # before the code, in the order in which a new password or a change of the page takes them
+        hold_user(conn, row["user_id"])
+        OP.hold(conn, row["client_id"], row["user_id"])
     grant_id = T.new_id(OP.SESSION.rstrip("_") if of_page else "agt")
     if not conn.execute(C.update().where(C.c.id == row["id"], C.c.used_at.is_(None), C.c.expires_at > T.now()).values(
             used_at=T.now(), grant_id=grant_id)).rowcount:
@@ -355,12 +359,16 @@ def build_oauth_router(rt: Runtime) -> APIRouter:
                     "scopes": scopes, "workspaces": [dict(r) for r in rows], "email": user["email"]}
 
     @router.post("/api/dg/oauth/decision")
-    def decide(body: DecisionBody, user: dict = Depends(current_user)) -> dict:
+    def decide(body: DecisionBody, request: Request, user: dict = Depends(current_user)) -> dict:
         if body.client_id.startswith(OP.PREFIX):
             with rt.engine.begin() as conn:
+                still_signed_in(conn, request, user)
+                OP.hold(conn, body.client_id, user["id"])
                 page = page_asked(conn, body, user)
                 if not body.approve:
                     return {"redirect_to": _return_to(body, base, error="access_denied")}
+                if not hmac.compare_digest(body.seen.encode(), OP.mark(page).encode()):
+                    raise HTTPException(409, "An owner has just changed what this page may use. Reload to see it, then decide")
                 return {"redirect_to": _return_to(body, base, code=new_code(conn, page["workspace_id"], body, user, page["name"], ["read"], 1))}
         client, scopes = checked(body)
         if not body.approve:

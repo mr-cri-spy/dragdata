@@ -211,7 +211,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
       try {
         got = await this.client.call("POST", "watch", this.query({ columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...this.way.sort })) as typeof got;
       } catch (e) {
-        if (seen === null || !(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500)) throw e;
+        if (!(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500)) throw e;
         wait = Math.min(60_000, wait * 2);
         return;
       }

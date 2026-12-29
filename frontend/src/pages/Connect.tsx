@@ -5,7 +5,7 @@ import { Badge, ErrorBox, Field, Loading, useAction } from "../components/ui";
 import { LAST_WS_KEY } from "../state";
 
 const FIELDS = ["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "resource", "scope", "state"];
-interface PageAsk { page: true; name: string; returns_to: string; workspace: string; email: string; hours: number; types: string[]; actions: string[]; others: number }
+interface PageAsk { page: true; seen: string; name: string; returns_to: string; workspace: string; email: string; hours: number; types: string[]; actions: string[]; others: number }
 interface Ask { name: string; host: string; returns_to: string; this_computer: boolean; scopes: string[]; workspaces: { id: string; name: string }[]; email: string }
 
 /** An AI app sent the person here. They choose the workspace and what the app may do, or say no. */
@@ -31,7 +31,7 @@ export function Connect() {
       setWs(a.workspaces.find((w) => w.id === last)?.id ?? a.workspaces[0]?.id ?? "");
     }).catch((e: Error) => setError(e.message));
   }, [asked]);
-  const decide = (approve: boolean) => run(() => post<{ redirect_to: string }>("/oauth/decision", page ? { ...asked, approve } : {
+  const decide = (approve: boolean) => run(() => post<{ redirect_to: string }>("/oauth/decision", page ? { ...asked, approve, seen: page.seen } : {
     ...asked, approve, workspace_id: ws, scopes: propose ? ["read", "propose"] : ["read"], expires_in_days: Number(days),
   })).then((r) => { if (r) window.location.assign(r.redirect_to); });
   return (

@@ -85,7 +85,7 @@ const stop = late.watch(({ records }) => show(records), { every: 5, onError: (e)
 - A change to something that whoever asks may not see is not told, not even that there was one. A record that they may no longer see is `gone`.
 - Up to 1,000 records can be watched at a time. For more, narrow them down. Read only the properties you need with `.select(...)`: then a change to
   another one is no news.
-- While DataGram cannot be reached the library goes on trying, up to a minute apart. When a token ends or a person's session is over it says so and stops.
+- While DataGram cannot be reached the library goes on trying, up to a minute apart, also before the first answer. When a token ends or a person's session is over it says so and stops.
 - A browser tab in the background does not ask, and catches up once it is looked at again.
 - A condition that depends on the day, a changed definition or a changed right can take a minute longer to show.
 
@@ -161,9 +161,11 @@ given. A property that is hidden from the person is empty and named in `$hidden`
 history under their name, with the name of the page.
 
 **A session lasts 12 hours at most** and ends with the tab. It also ends when the person signs out of the page, changes the password or leaves the
-workspace, and when an owner changes or closes the page. Signing out of the page does not sign out of DataGram, nor the other way round.
+workspace, and when an owner changes or closes the page. Coming back to the workspace does not bring it back. Signing out of the page does not sign out of DataGram, nor the other way round.
 
 - Any member of the workspace can sign in to its pages. Nobody else can, and they are not told that the page exists.
+- People say yes to what DataGram showed them. If an owner changes the page before they answer, they are asked again.
+- `start(returnTo)` takes a registered address of the site that the person is on.
 - Sign-in is OAuth with PKCE. A code works once, within two minutes. Refresh tokens are replaced at each use, and one that comes back later ends the
   session. That also happens to a tab that was duplicated: it asks to sign in again.
 - Browsers let a page of another site ask only if its site is registered, only at the addresses for programs, and never with DataGram's own cookie.

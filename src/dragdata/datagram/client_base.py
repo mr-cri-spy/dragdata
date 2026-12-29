@@ -9,6 +9,7 @@ Keep the token out of your code. Whoever has it can read the workspace.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -296,7 +297,7 @@ class Records(Generic[R]):
                     **({"seen": seen} if seen else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
                     **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
             except DataGramError as exc:
-                if seen is None or not (exc.status in (0, 429) or exc.status >= 500):
+                if not (exc.status in (0, 429) or exc.status >= 500):
                     raise
                 wait = min(60.0, wait * 2)
             else:
@@ -430,7 +431,7 @@ class Client:
         except urllib.error.HTTPError as exc:
             with exc:
                 raise DataGramError(_why(exc.read()) or f"DataGram answered {exc.code}", exc.code) from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # also an answer that stops halfway
             raise DataGramError(f"DataGram could not be reached: {exc}") from exc
 
     def objects(self, kind: type[R], ids: Sequence[str] | None = None) -> Records[R]:

@@ -779,6 +779,7 @@ def build_router(rt: Runtime) -> APIRouter:
             _stops_owning(conn, ws, uid)
             conn.execute(T.memberships.delete().where(T.memberships.c.workspace_id == ws, T.memberships.c.user_id == uid))
             labels.leave(conn, ws, uid)
+            own_pages.leave(conn, ws, uid)
             audit(conn, ws, user, "workspace.member_removed", uid)
         return {"ok": True}
 

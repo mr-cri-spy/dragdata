@@ -1,6 +1,7 @@
 """The interface for programs and the libraries that are written for it, used as a developer uses them: over a real port."""
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import json
 import os
@@ -143,12 +144,18 @@ def _set(w, key, **values):
 
 def test_news_of_changes(w, tmp_path, address, monkeypatch):
     lib, dg = _python(w, tmp_path, address)
-    waits = []
+    waits, whole = [], dg._opener
+
+    def halfway(*_, **__):
+        dg._opener = whole
+        raise http.client.IncompleteRead(b"{", 9)
     monkeypatch.setattr(lib, "time", SimpleNamespace(sleep=waits.append))
+    dg._opener = SimpleNamespace(open=halfway)
     p = lib.Invoice.props
     news = dg.objects(lib.Invoice).where(p.state.eq("open")).order_by(p.amount, descending=True).watch(every=3)
     ids = lambda records: [r.object_id for r in records]  # noqa: E731
-    first = next(news)
+    first = next(news)  # the first question got half an answer
+    assert waits == [6] and not waits.clear()
     assert ids(first.records) == ids(first.added) == [w.ids[k] for k in ("I3", "I2", "I1")] and (first.changed, first.gone) == ([], [])
     _set(w, "I1", amount="999")
     second = next(news)
@@ -344,6 +351,8 @@ const nudge = () => fetch(process.env["NUDGE"]!);
 await ready;
 out["changes"] = changes;
 const real = globalThis.fetch;
+globalThis.fetch = async () => { globalThis.fetch = real; throw new TypeError("no network"); };
+out["lost"] = await new Promise((done) => { const stop = dg.objects(Invoice).watch((c) => { stop(); done(c.added.length); }, { every: 2, onError: (e) => done(e.message) }); });
 globalThis.fetch = async () => new Response('{"objects": [{"id": "o", "type_id": "t", "title": "T", "values": {"state": [{"n": 9007199254740993}]}}], "next": null}');
 try { await dg.objects(Invoice).first(); } catch (e) { out["rounded"] = String(e); }
 globalThis.fetch = async () => new Response('{"detail": "The token was revoked"}', { status: 401 });
@@ -406,6 +415,7 @@ def test_the_typescript_library_reads_the_same(w, tmp_path, address):
     assert out["run"] == ["waiting", "waiting"] and out["changed"] is False
     assert out["refused"][0] == 409 and "10,000" in out["refused"][1]
     assert "too large" in out["rounded"] and out["changes"] == ["4 4 0 0", "4 0 1 0"] and out["ended"] == [401, "The token was revoked"]
+    assert out["lost"] == 4  # the first question did not get through
 
 
 # --------------------------------------------------------------------------- what nobody may break or see

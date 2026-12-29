@@ -6,7 +6,8 @@ that is theirs: it reads what they may see, and an action is theirs too.
 
 * **An owner registers the page**: its name, the addresses that people come back to, and the types, actions, functions and
   metrics that it may use. It never gets more than that, and never more than the person has.
-* **The person decides each time**, on DataGram's own page. PKCE with S256 is required, and a code works once, within two minutes.
+* **The person decides each time**, on DataGram's own page, about what they were shown: if an owner changes the page in between, they are
+  asked again. PKCE with S256 is required, and a code works once, within two minutes.
 * **A session ends** after ``SESSION_HOURS``, when the person says so, changes their password or leaves the workspace, and when an
   owner changes or closes the page. Refresh tokens are replaced at each use, and one that comes back later ends the session.
 * **Browsers are told which sites may ask** (``OtherSites``): only those of registered pages, only ``/api/dg/v1`` and the token
@@ -14,6 +15,8 @@ that is theirs: it reads what they may see, and an action is theirs too.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import secrets
 import urllib.parse
 from collections.abc import Iterator
@@ -103,6 +106,18 @@ def _live(conn: Connection, page_id: str) -> dict | None:
     return dict(row) if row else None
 
 
+def hold(conn: Connection, page_id: str, user_id: str) -> None:
+    """Until this transaction ends, the page and the person's place in its workspace stay as they are, so whoever changes one of them
+    then finds, and ends, what is made here. A person is locked before a page, and a page before a member and a code."""
+    ws, m = conn.execute(sa.select(P.c.workspace_id).where(P.c.id == page_id).with_for_update(read=True)).scalar(), T.memberships.c
+    conn.execute(sa.select(m.role).where(m.workspace_id == ws, m.user_id == user_id).with_for_update(read=True)).first()
+
+
+def mark(page: dict) -> str:
+    """What a person says yes to, in short: another name, address or part of the workspace gives another mark."""
+    return hashlib.sha256(json.dumps([page["name"], page["returns"], page["chosen"]], sort_keys=True).encode()).hexdigest()
+
+
 def asked(conn: Connection, a: AskBody, user: dict) -> dict:
     """The page that sent this person here. Somebody who is not a member learns nothing about it."""
     page, m = _live(conn, a.client_id), T.memberships.c
@@ -121,7 +136,7 @@ def shown(conn: Connection, page: dict, redirect_uri: str, user: dict) -> dict:
     m, ws = T.memberships.c, page["workspace_id"]
     role = conn.execute(sa.select(m.role).where(m.workspace_id == ws, m.user_id == user["id"])).scalar_one()
     what = for_person(conn, {"workspace_id": ws, "only": Chosen.model_validate(page["chosen"]), "user": user, "role": role})
-    return {"page": True, "name": page["name"], "returns_to": urllib.parse.urlsplit(redirect_uri).netloc, "workspace": page["workspace"], "email": user["email"], "hours": SESSION_HOURS,
+    return {"page": True, "seen": mark(page), "name": page["name"], "returns_to": urllib.parse.urlsplit(redirect_uri).netloc, "workspace": page["workspace"], "email": user["email"], "hours": SESSION_HOURS,
             "types": sorted(x["name"] for x in what["types"]), "actions": [a["title"] for a in what["actions"]], "others": len(what["functions"]) + len(what["metrics"])}
 
 
@@ -197,6 +212,13 @@ def end_all(conn: Connection, user_id: str) -> None:
     C = T.oauth_codes.c
     conn.execute(T.oauth_codes.delete().where(C.user_id == user_id, C.client_id.startswith(PREFIX, autoescape=True), C.used_at.is_(None)))
     _end(conn, S.c.user_id == user_id)
+
+
+def leave(conn: Connection, ws: str, user_id: str) -> None:
+    """The same for one workspace, when the person is taken out of it. Coming back does not bring a session back."""
+    C = T.oauth_codes.c
+    conn.execute(T.oauth_codes.delete().where(C.workspace_id == ws, C.user_id == user_id, C.client_id.startswith(PREFIX, autoescape=True), C.used_at.is_(None)))
+    _end(conn, sa.and_(S.c.workspace_id == ws, S.c.user_id == user_id))
 
 
 def _end_page(conn: Connection, page_id: str) -> None:

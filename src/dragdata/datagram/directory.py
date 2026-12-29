@@ -33,7 +33,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import groups as GP
-from . import labels
+from . import labels, own_pages
 from .config import Settings
 
 ACC, RULE, IN = T.directory_accounts.c, T.directory_rules.c, T.directory_members.c
@@ -284,6 +284,7 @@ def apply(conn: Connection, ws: str, user_id: str, listed: list[str], changed: C
             conn.execute(T.memberships.delete().where(mine))
             conn.execute(T.directory_members.delete().where(IN.workspace_id == ws, IN.user_id == user_id))
             labels.leave(conn, ws, user_id)
+            own_pages.leave(conn, ws, user_id)
             if role is not None:
                 changed(ws, "workspace.member_removed", {"user": user_id, "by": "company directory"})
         return

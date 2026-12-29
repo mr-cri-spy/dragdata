@@ -323,6 +323,16 @@ def run_as(conn: Connection, g: dict, name: str, body: Asked, view: View, rows: 
     return _state(run)
 
 
+def _run_seen(conn: Connection, g: dict, run: Any) -> bool:
+    """Whether the person on a page may see this action now, and the record that it is about. They may have lost it since they asked."""
+    ws, o = g["workspace_id"], T.objects.c
+    view, rows = _eyes(conn, g)
+    if not AX.seen_runs(conn, ws, view, T.action_runs.c.id == run["id"]):
+        return False
+    of_type = conn.execute(sa.select(o.object_type_id).where(o.workspace_id == ws, o.id == run["object_id"])).scalar()
+    return of_type is None or of_type in g["only"].types and run["object_id"] in rows.among(conn, ws, {run["object_id"]})
+
+
 def request(conn: Connection, ws: str, name: str, body: Asked, g: dict, view: View) -> dict:
     actor = f"agent:{g['name']}"
     run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=actor, user=None, role=None, view=view,
@@ -602,7 +612,7 @@ def build_program_router(rt: Runtime) -> APIRouter:
             T.token_runs, by.run_id == r.id).where(by.token_id == g["id"])
         with reading() as conn:
             found = conn.execute(ask).mappings().first()
-            if found is None:
+            if found is None or "user" in g and not _run_seen(conn, g, found):
                 raise ActionError("This token has not asked for that", 404)
             return jsonable(_state(found))
 
