@@ -384,7 +384,7 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
             yield o, props
 
 
-def after(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, last: str, size: int) -> list[str]:
+def after(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, last: str, size: int, seen: Rows = EVERY_ROW) -> list[str]:
     """The next ids after ``last`` that may meet the conditions, so that a long list can be read in parts and each part is quick.
     An object that is only referred to has no properties and is not among them."""
     o, today = T.objects.c, T.now().date()
@@ -392,7 +392,7 @@ def after(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, last: st
                                         for c in d.conditions if c.property and not c.part], t.calculated.ready if t.calculated else ())
     return [*conn.execute(sa.select(o.id).where(
         o.workspace_id == ws, o.object_type_id.in_(t.type_ids), o.status == "active", o.is_stub.is_(False), o.id > last,
-        *([worth] if worth is not None else [])).order_by(o.id).limit(size)).scalars()]
+        *([seen.where()] if seen.limited else []), *([worth] if worth is not None else [])).order_by(o.id).limit(size)).scalars()]
 
 
 def _holds(op: str, right: Any, left: Any) -> bool:

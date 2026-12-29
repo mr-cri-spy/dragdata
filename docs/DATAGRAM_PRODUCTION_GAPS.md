@@ -30,7 +30,7 @@ DataGram on staging is a working demonstration on free infrastructure with synth
 - Ontology: versioned approvals workflow, cross-workspace templates, more domain packs (banking, insurance, healthcare, logistics).
 - "Ask": today it is deterministic patterns. Production could add an LLM planner over a typed query API, with citations and the same opt-in privacy rule.
 - Collaboration: comments, assignments on review tasks, notifications.
-- [Libraries for developers](DATAGRAM_LIBRARY.md) for apps in a browser, where people sign in with their own rights, and a marketplace of packs and workflows.
+- Changes sent at once over an open connection to the [libraries for developers](DATAGRAM_LIBRARY.md), which ask every few seconds now, and a marketplace of packs and workflows.
 
 ## Engineering hygiene
 

@@ -18,7 +18,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -476,6 +476,28 @@ oauth_tokens = sa.Table(
     sa.Column("kind", sa.String(10), nullable=False),  # access | refresh
     sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
     sa.Column("client_id", sa.String(500), nullable=False),
+    _ts("created_at"), _ts("expires_at"), _ts("used_at", nullable=True))
+
+# A web page of a customer's own where members sign in. It reads with the rights of the person who uses it, and only the chosen parts.
+own_pages = sa.Table(
+    "own_pages", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("returns", sa.JSON, nullable=False),  # the addresses that people come back to, which also say where the page is
+    sa.Column("chosen", sa.JSON, nullable=False),  # as in agent_token_reach
+    sa.Column("created_by", sa.String(40), nullable=False),
+    _ts("created_at"), _ts("closed_at", nullable=True))
+
+page_sessions = sa.Table(
+    "page_sessions", metadata, _id(), _ws(),
+    sa.Column("page_id", sa.String(40), sa.ForeignKey("own_pages.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True),
+    _ts("created_at"), _ts("expires_at"), _ts("ended_at", nullable=True), _ts("last_used_at", nullable=True))
+
+page_tokens = sa.Table(
+    "page_tokens", metadata, _id(),
+    sa.Column("session_id", sa.String(40), sa.ForeignKey("page_sessions.id", ondelete="CASCADE"), nullable=False, index=True),
+    sa.Column("kind", sa.String(10), nullable=False),  # access | refresh
+    sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
     _ts("created_at"), _ts("expires_at"), _ts("used_at", nullable=True))
 
 property_visibility = sa.Table(

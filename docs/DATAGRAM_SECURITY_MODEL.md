@@ -39,6 +39,7 @@ certification. The gaps are listed in `DATAGRAM_PRODUCTION_GAPS.md`.
 ## AI apps that connect
 
 - An app connects with a token that an owner creates, or by sending an owner to a consent page (OAuth 2.1 with PKCE). It gets one workspace, reads what a viewer can see, and can at most propose changes that a person approves.
+- A [web page of a customer's own](DATAGRAM_LIBRARY.md#a-web-page-where-people-sign-in) holds no secret. An owner registers its exact addresses and the parts it may use, each member signs in and consents, and the session reads and acts with that member's rights for 12 hours at most. Only registered sites are named to browsers (CORS), without cookies (tested).
 - Tokens and codes are stored only as SHA-256 digests. A connection expires, can be revoked at once, and stops when the owner who made it loses that role (tested).
 - The app chooses its own name, so the consent page shows the address that published it and the address the person returns to. Details: `DATAGRAM_SEMANTIC_EXPORTS_AND_MCP.md`, section 4.
 

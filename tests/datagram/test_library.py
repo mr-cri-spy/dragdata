@@ -1,6 +1,7 @@
 """The interface for programs and the libraries that are written for it, used as a developer uses them: over a real port."""
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import json
 import os
@@ -13,6 +14,7 @@ import unicodedata
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
@@ -20,7 +22,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 from dragdata.datagram import db as T
-from dragdata.datagram import library, programs
+from dragdata.datagram import library, programs, watching
 
 from . import test_by_function as base
 from .test_actions import Client
@@ -132,6 +134,80 @@ def test_sums_and_groups(w, tmp_path, address):
         all_.split(p.state).count()
 
 
+def _set(w, key, **values):
+    """Change a record as a load would."""
+    with w.dg.rt.engine.begin() as conn:
+        o = conn.execute(sa.select(T.objects).where(T.objects.c.id == w.ids[key])).one()
+        conn.execute(T.objects.update().where(T.objects.c.id == o.id).values(
+            properties={**o.properties, **values}, version=o.version + 1, updated_at=T.now()))
+
+
+def test_news_of_changes(w, tmp_path, address, monkeypatch):
+    lib, dg = _python(w, tmp_path, address)
+    waits, whole = [], dg._opener
+
+    def halfway(*_, **__):
+        dg._opener = whole
+        raise http.client.IncompleteRead(b"{", 9)
+    monkeypatch.setattr(lib, "time", SimpleNamespace(sleep=waits.append))
+    dg._opener = SimpleNamespace(open=halfway)
+    p = lib.Invoice.props
+    news = dg.objects(lib.Invoice).where(p.state.eq("open")).order_by(p.amount, descending=True).watch(every=3)
+    ids = lambda records: [r.object_id for r in records]  # noqa: E731
+    first = next(news)  # the first question got half an answer
+    assert waits == [6] and not waits.clear()
+    assert ids(first.records) == ids(first.added) == [w.ids[k] for k in ("I3", "I2", "I1")] and (first.changed, first.gone) == ([], [])
+    _set(w, "I1", amount="999")
+    second = next(news)
+    assert ids(second.records) == [w.ids[k] for k in ("I1", "I3", "I2")] and ids(second.changed) == [w.ids["I1"]] and second.changed[0].amount == 999
+    assert (second.added, second.gone) == ([], [])
+    _set(w, "I1", state="held")
+    _set(w, "I4", state="open")
+    third = next(news)
+    assert (ids(third.added), ids(third.gone), third.changed) == ([w.ids["I4"]], [w.ids["I1"]], [])
+    assert waits == [3, 3]
+    real, tries = dg._call, []
+
+    def lost(*a):
+        tries.append(1)
+        if len(tries) == 3:
+            _set(w, "I2", amount="1")
+        if len(tries) < 3:
+            raise lib.DataGramError("DataGram could not be reached", 0)
+        return real(*a)
+    monkeypatch.setattr(dg, "_call", lost)
+    assert ids(next(news).changed) == [w.ids["I2"]] and waits[2:] == [3, 6, 12]
+
+    def ended(*a):
+        raise lib.DataGramError("The token was revoked", 401)
+    monkeypatch.setattr(dg, "_call", ended)
+    with pytest.raises(lib.DataGramError, match="revoked"):
+        next(news)
+
+
+def test_watching_costs_little_while_nothing_changes(w, monkeypatch):
+    token = _token(w, "read")["token"]
+    asked = _invoices(w, columns=["state"])
+    first = _api(w, token, "watch", asked).json()
+    assert {o["values"]["state"] for o in first["objects"]} == {"open", "held"} and "hidden" not in first
+    real, worked = watching.M._matching, []
+    monkeypatch.setattr(watching.M, "_matching", lambda *a, **k: worked.append(1) or real(*a, **k))
+    again = {**asked, "seen": first["mark"]}
+    assert _api(w, token, "watch", again).json() == {"mark": first["mark"], "objects": None} and worked == []
+    _set(w, "I1", amount="5")  # a column that was not asked for
+    assert _api(w, token, "watch", again).json()["objects"] is None and len(worked) == 1
+    assert _api(w, token, "watch", again).json()["objects"] is None and len(worked) == 1
+    monkeypatch.setattr(watching, "SECONDS", -1)
+    assert _api(w, token, "watch", again).json()["objects"] is None and len(worked) == 2
+    _set(w, "I1", state="held")
+    now = _api(w, token, "watch", again).json()
+    assert now["mark"] != first["mark"] and len(now["objects"]) == 4
+    monkeypatch.setattr(watching, "MAX_WATCHED", 3)
+    assert "too many to watch" in _api(w, token, "watch", asked, 422).text
+    _api(w, token, "watch", {**asked, "sort": "nothing"}, 422)
+    _api(w, None, "watch", asked, 401)
+
+
 def test_functions_and_metrics(w, tmp_path, address):
     _code(w, OWES)
     _code(w, LATE)
@@ -210,6 +286,8 @@ dg = DataGram("token", "https://example.org")
 for i in dg.objects(Invoice).where(Invoice.props.due.lt(date(2026, 1, 1))):
     day: date | None = i.due
     dg.actions.raise_limit(i, limit=1, reason="growth", why="It is the wrong type")
+for change in dg.objects(Invoice).watch():
+    gone: list[Invoice] = change.gone
 c = dg.objects(Customer).get("C1")
 if c:
     dg.actions.raise_limit(c, limit=1, reason="other", why="It is the wrong reason")
@@ -260,9 +338,25 @@ void wrong;
 try { await dg.actions.raiseLimit(c1, { limit: 20000, reason: "growth" }, { why: "Pays on time for a year" }); }
 catch (e) { out["refused"] = e instanceof DataGramError ? [e.status, e.message] : String(e); }
 out["changed"] = await dg.changed();
+const changes: string[] = [];
+const ready = new Promise<void>((done, failed) => {
+  const stop = dg.objects(Invoice).select("state").watch((c) => {
+    changes.push([c.records, c.added, c.changed, c.gone].map((r) => r.length).join(" "));
+    // @ts-expect-error it was not asked for
+    void c.records[0]!.amount;
+    if (changes.length === 1) void nudge(); else { stop(); done(); }
+  }, { every: 2, onError: failed });
+});
+const nudge = () => fetch(process.env["NUDGE"]!);
+await ready;
+out["changes"] = changes;
 const real = globalThis.fetch;
+globalThis.fetch = async () => { globalThis.fetch = real; throw new TypeError("no network"); };
+out["lost"] = await new Promise((done) => { const stop = dg.objects(Invoice).watch((c) => { stop(); done(c.added.length); }, { every: 2, onError: (e) => done(e.message) }); });
 globalThis.fetch = async () => new Response('{"objects": [{"id": "o", "type_id": "t", "title": "T", "values": {"state": [{"n": 9007199254740993}]}}], "next": null}');
 try { await dg.objects(Invoice).first(); } catch (e) { out["rounded"] = String(e); }
+globalThis.fetch = async () => new Response('{"detail": "The token was revoked"}', { status: 401 });
+out["ended"] = await new Promise((done) => { dg.objects(Invoice).watch(() => done("news"), { onError: (e) => done([e.status, e.message]) }); });
 globalThis.fetch = real;
 console.log(JSON.stringify(out));
 '''
@@ -302,12 +396,16 @@ def test_the_typescript_library_compiles_and_refuses_wrong_types(w, tmp_path):
 
 
 def test_the_typescript_library_reads_the_same(w, tmp_path, address):
+    @w.dg.app.get("/nudge")
+    def nudge():
+        _set(w, "I1", state="held")
+    w.dg.app.router.routes.insert(0, w.dg.app.router.routes.pop())  # before the pages of the app
     node = shutil.which("node")
     version = subprocess.run([node, "-p", "process.versions.node"], capture_output=True, text=True).stdout.split(".") if node else ["0", "0"]
     _needs((int(version[0]), int(version[1])) >= (22, 6), "Node 22.6 or later")
     _typescript(w, tmp_path)
     r = subprocess.run([node, "--experimental-strip-types", "--no-warnings", "app.ts"], cwd=tmp_path, capture_output=True, text=True, timeout=120,
-                       env={"PATH": os.environ["PATH"], "TOKEN": _token(w, "read", "propose")["token"], "ADDRESS": address})
+                       env={"PATH": os.environ["PATH"], "TOKEN": _token(w, "read", "propose")["token"], "ADDRESS": address, "NUDGE": f"{address}/nudge"})
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert [s.split(" ", 1)[1] for s in out["seen"]] == ["300 null", "200 2026-03-01"]
@@ -316,7 +414,8 @@ def test_the_typescript_library_reads_the_same(w, tmp_path, address):
     assert out["groups"] == [{"name": "open", "value": "600", "records": 3}, {"name": "held", "value": "400", "records": 1}]
     assert out["run"] == ["waiting", "waiting"] and out["changed"] is False
     assert out["refused"][0] == 409 and "10,000" in out["refused"][1]
-    assert "too large" in out["rounded"]
+    assert "too large" in out["rounded"] and out["changes"] == ["4 4 0 0", "4 0 1 0"] and out["ended"] == [401, "The token was revoked"]
+    assert out["lost"] == 4  # the first question did not get through
 
 
 # --------------------------------------------------------------------------- what nobody may break or see
@@ -451,7 +550,7 @@ def test_a_value_is_what_its_property_says_or_is_named_as_unreadable():
         with pytest.raises(ValueError):
             programs.said(kind, v)
     o = type("O", (), {"id": "o", "object_type_id": "t", "title": "T"})
-    assert programs._record(o, {"a": "to follow", "b": "x"}, {"a": "decimal", "b": "text"}) == {
+    assert programs.record(o, {"a": "to follow", "b": "x"}, {"a": "decimal", "b": "text"}) == {
         "id": "o", "type_id": "t", "title": "T", "values": {"a": None, "b": "x"}, "unreadable": {"a": "to follow"}}
 
 

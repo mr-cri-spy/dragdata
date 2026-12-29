@@ -9,8 +9,11 @@ Keep the token out of your code. Whoever has it can read the workspace.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -122,6 +125,22 @@ class Link(Generic[S]):
         return Count(self.link_id)
 
 
+@dataclass(frozen=True)
+class AttachedFile:
+    """A file that a record holds, such as a signed contract."""
+    name: str
+    file_id: str | None  # None: the property names a file that was never attached
+    _record: Record = field(repr=False, compare=False)
+
+    def read(self) -> bytes:
+        """The file itself, 10 MB at most."""
+        if self.file_id is None:
+            raise DataGramError(f"{self.name} is only a name, no file was attached")
+        r = self._record
+        got: bytes = r._client._call("GET", "/".join(("objects", *(urllib.parse.quote(p, safe="") for p in (r._type_id, r.object_id)), "files", self.file_id)), raw=True)
+        return got
+
+
 class Record:
     """A record as it was read. A property is ``None`` where the record has no value, or one that is not what its type
     says, such as "to follow" for an amount: those are in ``object_unreadable``, as they were written."""
@@ -138,7 +157,14 @@ class Record:
     def _read(self, name: str) -> Any:
         if name not in self._values:
             raise LookupError(f"{name} was not among the properties that were asked for")
-        return _made(self._kinds[name], self._values[name])
+        kind, v = self._kinds[name], self._values[name]
+        if v is not None and kind in ("file", "list of file"):
+            return self._file(v) if kind == "file" else [self._file(x) for x in v]
+        return _made(kind, v)
+
+    def _file(self, v: str) -> AttachedFile:
+        m = re.fullmatch(r"(.+) \[(at_[0-9a-z]+)\]", v, re.S)
+        return AttachedFile(m[1], m[2], self) if m else AttachedFile(v, None, self)
 
     def linked(self, link: Link[S]) -> Records[S]:
         """The records that a link leads to from this one."""
@@ -205,6 +231,16 @@ class _Way:
     split: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class Change(Generic[R]):
+    """What is different among watched records. ``records`` are all of them now. A record is gone when it no longer meets the
+    conditions, was removed, or may no longer be seen."""
+    records: list[R]
+    added: list[R]
+    changed: list[R]
+    gone: list[R]
+
+
 class Records(Generic[R]):
     """Some records of a type. Nothing is read until they are looped over, counted or added up, and each call gives a
     new set, so one can be kept and narrowed down in several ways."""
@@ -249,6 +285,29 @@ class Records(Generic[R]):
             size=size, **({"after": after} if after else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
             **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
         return [self._kind(self._client, o) for o in got["objects"]], got["next"]
+
+    def watch(self, every: float = 5) -> Iterator[Change[R]]:
+        """Waits for changes to these records, 1,000 at most, and gives each one. The first is what there is now, all of it as
+        ``added``. DataGram is asked every so many seconds, 2 at least, so what changes and changes back in between is not seen.
+        While it cannot be reached the waiting goes on, up to a minute at a time. It ends when you leave the loop."""
+        w, seen, before, wait = self._way, None, dict[str, tuple[Any, R]](), max(2.0, every)
+        while True:
+            try:
+                got = self._client._call("POST", "watch", self._query(
+                    **({"seen": seen} if seen else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
+                    **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
+            except DataGramError as exc:
+                if not (exc.status in (0, 429) or exc.status >= 500):
+                    raise
+                wait = min(60.0, wait * 2)
+            else:
+                wait = max(2.0, every)
+                if got["objects"] is not None:
+                    now = {o["id"]: (o, self._kind(self._client, o)) for o in got["objects"]}
+                    yield Change([r for _, r in now.values()], [r for i, (_, r) in now.items() if i not in before],
+                                 [r for i, (o, r) in now.items() if i in before and before[i][0] != o], [r for i, (_, r) in before.items() if i not in now])
+                    seen, before = got["mark"], now
+            time.sleep(wait)
 
     def __iter__(self) -> Iterator[R]:
         after = None
@@ -362,17 +421,17 @@ class Client:
         self._base, self._timeout = f"{base}/api/dg/v1/", timeout
         self._opener = urllib.request.build_opener(_NoRedirect)
 
-    def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _call(self, method: str, path: str, body: dict[str, Any] | None = None, raw: bool = False) -> Any:
         ask = urllib.request.Request(self._base + path, None if body is None else json.dumps(body).encode(), method=method, headers={
             "authorization": f"Bearer {self._token}", "content-type": "application/json", "accept": "application/json",
             "user-agent": f"datagram-client/{self._version or '0'}"})
         try:
             with self._opener.open(ask, timeout=self._timeout) as answer:
-                return json.load(answer)
+                return answer.read() if raw else json.load(answer)
         except urllib.error.HTTPError as exc:
             with exc:
                 raise DataGramError(_why(exc.read()) or f"DataGram answered {exc.code}", exc.code) from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # also an answer that stops halfway
             raise DataGramError(f"DataGram could not be reached: {exc}") from exc
 
     def objects(self, kind: type[R], ids: Sequence[str] | None = None) -> Records[R]:

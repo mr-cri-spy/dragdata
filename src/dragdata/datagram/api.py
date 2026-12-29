@@ -29,7 +29,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import attached, attached_text, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, matching, row_limits, shared_properties
+from . import attached, attached_text, code_functions, detailed_links, file_checks, formulas, impact, knowledge, labels, link_limits, linked, matching, own_pages, row_limits, shared_properties
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -349,6 +349,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 ended = conn.execute(T.sessions.update().where(
                     T.sessions.c.user_id == user["id"], T.sessions.c.revoked_at.is_(None), T.sessions.c.expires_at > T.now(),
                     T.sessions.c.token_hash != token_digest(request.cookies.get(COOKIE, ""))).values(revoked_at=T.now())).rowcount
+                own_pages.end_all(conn, user["id"])
             audit(conn, None, user, "auth.password_changed" if right else "auth.password_change_failed")
         if not right:
             throttle.fail(key, client)
@@ -439,6 +440,7 @@ def build_router(rt: Runtime) -> APIRouter:
                 raise HTTPException(404, "Account not found")
             if not body.is_active:
                 conn.execute(T.sessions.delete().where(T.sessions.c.user_id == uid))
+                own_pages.end_all(conn, uid)
             audit(conn, None, user, "admin.user_switched_on" if body.is_active else "admin.user_switched_off", uid)
         return {"ok": True}
 
@@ -777,6 +779,7 @@ def build_router(rt: Runtime) -> APIRouter:
             _stops_owning(conn, ws, uid)
             conn.execute(T.memberships.delete().where(T.memberships.c.workspace_id == ws, T.memberships.c.user_id == uid))
             labels.leave(conn, ws, uid)
+            own_pages.leave(conn, ws, uid)
             audit(conn, ws, user, "workspace.member_removed", uid)
         return {"ok": True}
 

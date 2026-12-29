@@ -38,6 +38,17 @@ export interface Row {
   readonly $type: string;
   readonly $typeId: string;
   readonly $unreadable: { readonly [property: string]: string };
+  /** Properties that whoever asks may not see. They are null here, whatever their value is. */
+  readonly $hidden: readonly string[];
+}
+
+/** A file that a record holds, such as a signed contract. `DataGram.read` gives what is in it. */
+export interface AttachedFile {
+  readonly name: string;
+  /** Null if the property names a file that was never attached. */
+  readonly fileId: string | null;
+  readonly objectId: string;
+  readonly typeId: string;
 }
 
 /** A record of a type, whichever of its properties were read. */
@@ -105,6 +116,14 @@ const define = <T extends Row>() => <D extends ObjectType<T>>(d: D): D & { reado
 
 export interface Page<T> { readonly records: T[]; readonly next: string | null }
 
+/** What is different among watched records. `records` are all of them now. A record is gone when it no longer meets the
+ * conditions, was removed, or may no longer be seen. */
+export interface Change<T> { readonly records: T[]; readonly added: T[]; readonly changed: T[]; readonly gone: T[] }
+
+/** `every` is in seconds, 5 if you do not say and 2 at least. `onError` gets what ended the watching. Without it that is
+ * thrown where nobody catches it, so that it is not lost. */
+export interface Watching { readonly every?: number; readonly onError?: (error: DataGramError) => void }
+
 /** One group of a sum. `name` is null for the records without a value to split by. */
 export interface Group<V> { readonly name: string | null; readonly value: V | null; readonly records: number }
 
@@ -120,7 +139,8 @@ export interface Metric {
   readonly groups: Groups<string>;
 }
 
-/** An action that was asked for. A person decides, so it is `waiting` at first. `possible` is the answer to a check. */
+/** An action that was asked for. It is `waiting` until a person decides, or `applied` if it was done at once. `possible` is the
+ * answer to a check. */
 export interface Run { readonly id: string | null; readonly action: string; readonly status: string; readonly objectId: string | null }
 
 /** `why` is read by the person who decides. The same `key` never asks twice. With `checkOnly` nothing is kept. */
@@ -172,17 +192,69 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   /** Up to `size` records, 1,000 at most, and what to give as `after` for the next ones. There are no more when `next` is
    * null. A page can have fewer records than you asked for and still not be the last one. */
   async page(size = 100, after: string | null = null): Promise<Page<T>> {
-    const all = Object.entries(this.type.props), names = this.way.names;
-    const props = names ? all.filter(([n]) => names.includes(n)) : all;
     const got = await this.client.call("POST", "objects", this.query({
-      size, columns: props.map(([, p]) => p.property), ...(after !== null && { after }), ...this.way.sort,
-    })) as { objects: Found[]; next: string | null };
-    return { records: got.objects.map((o) => this.made(o, props)), next: got.next };
+      size, columns: this.props().map(([, p]) => p.property), ...(after !== null && { after }), ...this.way.sort,
+    })) as { objects: Found[]; next: string | null; hidden?: string[] };
+    return { records: this.all(got.objects, got.hidden), next: got.next };
   }
 
-  private made(o: Found, props: [string, Prop<any>][]): T {
-    const row: { [name: string]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {} };
-    for (const [name, p] of props) row[name] = checked(o.values[p.property] ?? null, p.kind);
+  /** Tells `onChange` what there is now, all of it as `added`, and then each change to these records, 1,000 at most. Call what it
+   * gives back to stop. DataGram is asked every few seconds, so what changes and changes back in between is not seen. While it
+   * cannot be reached the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
+  watch(onChange: (change: Change<T>) => void, how: Watching = {}): () => void {
+    const every = Math.max(2, how.every ?? 5) * 1000;
+    let on = true, wait = every, seen: string | null = null, before = new Map<string, [string, T]>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = async (): Promise<void> => {
+      if (seen !== null && (globalThis as { document?: { hidden: boolean } }).document?.hidden) return;
+      let got: { mark: string; objects: Found[] | null; hidden?: string[] };
+      try {
+        got = await this.client.call("POST", "watch", this.query({ columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...this.way.sort })) as typeof got;
+      } catch (e) {
+        if (!(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500)) throw e;
+        wait = Math.min(60_000, wait * 2);
+        return;
+      }
+      wait = every;
+      if (!on || got.objects === null) return;
+      const found = got.objects, rows = this.all(found, got.hidden);
+      const now = new Map(rows.map((r, n) => [r.$id, [JSON.stringify([found[n], r.$hidden]), r] as [string, T]]));
+      const change: Change<T> = {
+        records: rows, added: rows.filter((r) => !before.has(r.$id)), gone: [...before.values()].map(([, r]) => r).filter((r) => !now.has(r.$id)),
+        changed: rows.filter((r) => before.has(r.$id) && before.get(r.$id)![0] !== now.get(r.$id)![0]),
+      };
+      seen = got.mark;
+      before = now;
+      onChange(change);
+    };
+    const next = (): void => {
+      ask().then(() => { if (on) timer = setTimeout(next, wait); }, (e: unknown) => {
+        if (!on) return;
+        on = false;
+        if (!how.onError || !(e instanceof DataGramError)) throw e;
+        how.onError(e);
+      });
+    };
+    next();
+    return () => { on = false; clearTimeout(timer); };
+  }
+
+  private props(): [string, Prop<any>][] {
+    const all = Object.entries(this.type.props), names = this.way.names;
+    return names ? all.filter(([n]) => names.includes(n)) : all;
+  }
+
+  private all(found: Found[], closed: string[] = []): T[] {
+    const props = this.props(), hidden = props.filter(([, p]) => closed.includes(p.property)).map(([n]) => n);
+    return found.map((o) => this.made(o, props, hidden));
+  }
+
+  private made(o: Found, props: [string, Prop<any>][], $hidden: string[]): T {
+    const row: { [name: string]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {}, $hidden };
+    for (const [name, p] of props) {
+      const v = checked(o.values[p.property] ?? null, p.kind);
+      row[name] = v === null ? null : p.kind === "file" ? attachedTo(o, v) : p.kind === "list of file" ? (v as unknown[]).map((x) => attachedTo(o, x)) : v;
+    }
     return row as unknown as T;
   }
 
@@ -268,21 +340,22 @@ export class Client {
   private readonly types: ObjectType<any>[];
   private readonly version: string;
   private readonly base: string;
-  private readonly token: string;
+  private readonly token: string | (() => Promise<string>);
   private readonly timeout: number;
 
-  constructor(options: { token: string; url?: string; timeout?: number }, url: string, version: string, types: ObjectType<any>[]) {
+  constructor(options: { token: string | (() => Promise<string>); url?: string; timeout?: number }, url: string, version: string, types: ObjectType<any>[]) {
     this.types = types;
     this.version = version;
     const to = (options.url ?? url).replace(/\/+$/, "");
-    if (!options.token?.trim()) throw new DataGramError("Give a token of the workspace");
+    const token = typeof options.token === "string" ? options.token.trim() : options.token;
+    if (!token) throw new DataGramError("Give a token of the workspace");
     let at: URL;
     try { at = new URL(to); } catch { throw new DataGramError("Give the address of DataGram as url"); }
     if (at.protocol !== "https:" && !(at.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(at.hostname))) {
       throw new DataGramError("The address of DataGram starts with https://, so that nobody on the way can read the token");
     }
     this.base = `${to}/api/dg/v1/`;
-    this.token = options.token.trim();
+    this.token = token;
     this.timeout = options.timeout ?? 60_000;
   }
 
@@ -295,19 +368,22 @@ export class Client {
 
   /** @internal */
   async call(method: "GET" | "POST", path: string, body?: object): Promise<unknown> {
-    let answer: Response;
-    try {
-      answer = await fetch(this.base + path, {
-        method, redirect: "error", signal: AbortSignal.timeout(this.timeout), // a redirect would send the token to wherever it points
-        headers: { authorization: `Bearer ${this.token}`, accept: "application/json", "content-type": "application/json" },
-        ...(body && { body: JSON.stringify(body) }),
-      });
-    } catch (e) {
-      throw new DataGramError(`DataGram could not be reached: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    const said: unknown = await answer.json().catch(() => null);
-    if (!answer.ok) throw new DataGramError(why(said) || `DataGram answered ${answer.status}`, answer.status);
-    return said;
+    return sent(this.base + path, {
+      method, headers: { ...await this.signed(), accept: "application/json", "content-type": "application/json" },
+      ...(body && { body: JSON.stringify(body) }),
+    }, this.timeout);
+  }
+
+  private async signed(): Promise<{ authorization: string }> {
+    return { authorization: `Bearer ${typeof this.token === "string" ? this.token : await this.token()}` };
+  }
+
+  /** What is in a file that a record holds, 10 MB at most. It does not say what kind of file it is: show one on a page only if
+   * you know what it is. */
+  async read(file: AttachedFile): Promise<Blob> {
+    if (file.fileId === null) throw new DataGramError(`${file.name} is only a name, no file was attached`);
+    const path = ["objects", file.typeId, file.objectId, "files", file.fileId].map(encodeURIComponent).join("/");
+    return taken(this.base + path, { headers: await this.signed() }, this.timeout, (answer) => answer.blob());
   }
 
   /** The records of a type, or those among them with these DataGram ids. */
@@ -354,6 +430,26 @@ export class Client {
   }
 }
 
+async function sent(url: string, how: RequestInit, timeout = 60_000): Promise<unknown> {
+  return taken(url, how, timeout, (answer) => answer.json());
+}
+
+async function taken<V>(url: string, how: RequestInit, timeout: number, read: (answer: Response) => Promise<V>): Promise<V> {
+  let answer: Response;
+  try { // a redirect would send the token to wherever it points
+    answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(timeout) });
+    if (answer.ok) return await read(answer);
+  } catch (e) {
+    throw new DataGramError(`DataGram could not be reached: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  throw new DataGramError(why(await answer.json().catch(() => null)) || `DataGram answered ${answer.status}`, answer.status);
+}
+
+function attachedTo(o: Found, v: unknown): AttachedFile {
+  const said = /^(.+) \[(at_[0-9a-z]+)\]$/s.exec(String(v));
+  return { name: said?.[1] ?? String(v), fileId: said?.[2] ?? null, objectId: o.id, typeId: o.type_id };
+}
+
 function isDays(v: unknown): v is Days { return typeof v === "object" && v !== null && "fromToday" in v; }
 function text(v: unknown): string | null { return v === null || v === undefined ? null : String(v); }
 function result(v: unknown, kind: Kind): unknown { return v === null || v === undefined ? null : kind === "integer" ? checked(Number(v), kind) : String(v); }
@@ -386,6 +482,6 @@ function ran(said: unknown): Run {
 }
 
 function why(said: unknown): string {
-  const detail = (said as { detail?: unknown } | null)?.detail;
+  const answer = said as { detail?: unknown; error_description?: unknown } | null, detail = answer?.detail ?? answer?.error_description;
   return Array.isArray(detail) ? detail.map((d: { loc?: unknown[]; msg?: string }) => `${(d.loc ?? []).slice(1).join(".")}: ${d.msg ?? ""}`).join("; ") : typeof detail === "string" ? detail : "";
 }

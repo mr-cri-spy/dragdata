@@ -4,15 +4,15 @@ import { del, post } from "../api";
 import { num, stamp } from "../format";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
-type Part = "types" | "actions" | "functions" | "metrics";
-type Chosen = Record<Part, string[]>;
+export type Part = "types" | "actions" | "functions" | "metrics";
+export type Chosen = Record<Part, string[]>;
 type Parts = Record<Part, { id?: string; name: string; title?: string }[]>;
-const NOTHING: Chosen = { types: [], actions: [], functions: [], metrics: [] };
+export const NOTHING: Chosen = { types: [], actions: [], functions: [], metrics: [] };
 const PARTS: [Part, string][] = [["types", "Types"], ["actions", "Actions"], ["functions", "Functions"], ["metrics", "Metrics"]];
 
-/** What a program may use. Nothing is chosen at first, so that each part is a decision. */
-function Choose({ ws, chosen, onChange }: { ws: string; chosen: Chosen; onChange: (c: Chosen) => void }) {
-  const state = useApi<Parts>(`/workspaces/${ws}/library`, [ws]);
+/** What a program or a web page may use. Nothing is chosen at first, so that each part is a decision. */
+export function Choose({ ws, chosen, onChange, people }: { ws: string; chosen: Chosen; onChange: (c: Chosen) => void; people?: boolean }) {
+  const state = useApi<Parts>(`/workspaces/${ws}/library${people ? "?for_people=true" : ""}`, [ws, people]);
   return (
     <Async state={state}>
       {(d) => <div style={{ maxHeight: 260, overflowY: "auto" }}>{PARTS.filter(([p]) => d[p].length > 0).map(([p, title]) => (
@@ -77,7 +77,7 @@ export function AgentsPanel({ ws }: { ws: string }) {
           <label className="check"><input type="checkbox" checked={form.propose} onChange={(e) => setForm({ ...form, propose: e.target.checked })} /> May propose changes for a person to approve</label>
           <label className="check"><input type="checkbox" checked={only !== null} onChange={(e) => setOnly(e.target.checked ? NOTHING : null)} /> For a program, and only for the parts I choose</label>
           {only && <Choose ws={ws} chosen={only} onChange={setOnly} />}
-          <p className="small muted">{only ? "It opens nothing else, and an AI agent cannot connect with it. An action, function or metric still works as it was made, also where it reads other types." : "It can read everything in this workspace that has no label and is not hidden."} The token stops working if you leave the workspace or stop being an owner.</p>
+          <p className="small muted">{only ? "It opens nothing else, and the address for AI agents (MCP) refuses it. An action, function or metric still works as it was made, also where it reads other types." : "It can read everything in this workspace that has no label and is not hidden."} The token stops working if you leave the workspace or stop being an owner.</p>
         </Modal>
       )}
       {token && (

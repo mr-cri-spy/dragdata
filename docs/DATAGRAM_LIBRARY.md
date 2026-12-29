@@ -1,11 +1,11 @@
 # Libraries for developers
 
 A developer can build a program of their own on a workspace: a script that chases late invoices, a job that fills a
-report, or the server of an app. DataGram writes a library for it in Python or TypeScript, with a class for every type
+report, the server of an app, or [a web page where your team signs in](#a-web-page-where-people-sign-in). DataGram writes a library for it in Python or TypeScript, with a class for every type
 of that workspace, so that an editor completes the names and a type check finds a wrong one before the program runs.
 
-It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts` and
-`programs.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`.
+It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_page.ts`,
+`programs.py`, `watching.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_files.py` and `test_own_pages.py`.
 
 ## Start
 
@@ -47,6 +47,8 @@ for await (const i of late.select("amount", "due")) console.log(i.amount, i.due)
 | Follow links | `.to(Invoice.links.x)` for all, `invoice.linked(...)` for one, up to three in a row | `.to(...)`, `dg.linked(invoice, ...)` |
 | Add up | `.count()`, `.sum(p)`, `.avg(p)`, `.min(p)`, `.max(p)`, `.percentile(p)`, `.different(p)` | the same |
 | Groups | `.split(p, every="month").groups("sum", q)` | `.split(p, { every: "month" }).groups("sum", q)` |
+| [News of changes](#news-of-changes) | `for change in records.watch(): ...` | `const stop = records.watch((change) => ...)` |
+| [Attached files](#attached-files) | `deal.contract.read()` | `await dg.read(deal.contract)` |
 | Metrics | `dg.metrics.name()` | the same |
 | Functions in code | `dg.functions.name(customer=c)`, which gives a value or typed records | `dg.functions.name({ customer: c })` |
 | Actions | `dg.actions.name(record, limit=5, why="...")` | `dg.actions.name(record, { limit: 5 }, { why: "..." })` |
@@ -62,14 +64,53 @@ no value, and also where the value is not what the type says, such as "to follow
 **When the types change**, download the file again. `dg.changed()` says whether it is time to. A property that was renamed
 or removed gives an error with its name, never an empty value.
 
+## News of changes
+
+A list on a screen should follow the data without a reload, and a job should act when an invoice becomes late.
+
+```python
+for change in late.watch():             # waits, and gives each change
+    for invoice in change.added:
+        print("now late:", invoice)
+```
+
+```ts
+const stop = late.watch(({ records }) => show(records), { every: 5, onError: (e) => tell(e.message) });
+```
+
+- Each change has all `records` as they are now, and which of them were `added`, `changed` or are `gone`. The first one is what there is at
+  the start, all of it as `added`.
+- The library asks every 5 seconds, or as often as you say, but not more often than every 2. News is therefore some seconds old, and what
+  changes and changes back in between is not seen.
+- A change to something that whoever asks may not see is not told, not even that there was one. A record that they may no longer see is `gone`.
+- Up to 1,000 records can be watched at a time. For more, narrow them down. Read only the properties you need with `.select(...)`: then a change to
+  another one is no news.
+- While DataGram cannot be reached the library goes on trying, up to a minute apart, also before the first answer. When a token ends or a person's session is over it says so and stops.
+- A browser tab in the background does not ask, and catches up once it is looked at again.
+- A condition that depends on the day, a changed definition or a changed right can take a minute longer to show.
+
+This works by asking again, not over an open connection, because a small server has few places for those.
+
+## Attached files
+
+A property that holds a [file](DATAGRAM_MODELLING.md) gives its `name`, and what is in it once you ask: `bytes` in Python and a `Blob`
+in TypeScript, 10 MB at most. Its `file_id` or `fileId` is empty where the data only names a file that nobody attached.
+
+- Only the file that the record has now can be read. Earlier ones are for people who work in DataGram.
+- Whoever may not see the record or the property does not get the file. If a [label](DATAGRAM_LABELS.md) covers a kind of content, a program gets
+  no files at all, because nobody has looked for that content inside them. The same goes for the visitor of a web page who is not an owner.
+- Each time one is read, it is in the audit log with the name of the token or page, and the person if there is one.
+- The answer does not say what kind of file it is. A page must not show one that somebody else attached as if it were its own content.
+- Files can be read here but not attached.
+
 ## What a program may see
 
 - The token decides the workspace, and works like an agent's: it expires, an owner can revoke it at once, and it sees no
   property that is [hidden](DATAGRAM_PROPERTY_VISIBILITY.md) or [labelled](DATAGRAM_LABELS.md). The library does not contain their names either.
 - A token can be for [chosen parts only](#a-token-for-chosen-parts).
 - Where a label closes a whole kind of record, programs get nothing, because a sum could tell of what is closed.
-- A token must not reach a browser: whoever opens the page could read it. Requests from other web pages are refused, and
-  so the TypeScript library is for servers.
+- A token must not reach a browser: whoever opens the page could read it. Requests with a token from other web pages are refused.
+  A page in a browser has [a library of its own](#a-web-page-where-people-sign-in), without a token.
 - Both libraries only talk to an `https://` address, or to your own computer, and follow no redirect with the token.
 - Names and descriptions come from files. They are written as quoted texts or as one line of comment, and a name in code
   has only letters, digits and underscores, so a column cannot smuggle code into the file.
@@ -92,6 +133,50 @@ the list of tokens has a library with only them.
 - The choice cannot be changed later. Add another token and revoke the first.
 - It limits which types, not which records: a program with a type sees every record of it.
 
+## A web page where people sign in
+
+A page for the sales team should show each person what they may see, and nothing in it may be secret. So the page sends people to
+DataGram to sign in, and then reads and acts with their rights.
+
+1. An owner opens **Integrations, Your own web pages** and adds one: its name, the addresses that people come back to, and the
+   types, actions, functions and metrics that it may use. Addresses start with `https://`, or with `http://localhost` while the page is built.
+2. The list has a TypeScript library for that page. It already knows the page and its addresses.
+
+```ts
+import { DataGram, Invoice, SignIn } from "./datagram_client";
+
+const signIn = new SignIn();
+const dg = new DataGram(signIn);
+
+const person = await signIn.ready();                 // when the page opens; finishes a sign-in that comes back
+if (person) for await (const i of dg.objects(Invoice)) console.log(i.amount);
+else button.onclick = () => signIn.start();          // goes to DataGram, which asks the person
+```
+
+**What a page gets** is what was chosen for it and, of that, only what the person may see. Members who see
+[only some records](DATAGRAM_ROW_LIMITS.md) get only those, and as in DataGram itself no functions or actions, and only the metrics that they were
+given. A property that is hidden from the person is empty and named in `$hidden`, so the page can say so and does not take it for a missing value.
+
+**An action is done as the person.** It needs the role that it needs in DataGram, is applied at once if it needs no approval, and stands in the
+history under their name, with the name of the page.
+
+**A session lasts 12 hours at most** and ends with the tab. It also ends when the person signs out of the page, changes the password or leaves the
+workspace, and when an owner changes or closes the page. Coming back to the workspace does not bring it back. Signing out of the page does not sign out of DataGram, nor the other way round.
+
+- Any member of the workspace can sign in to its pages. Nobody else can, and they are not told that the page exists.
+- People say yes to what DataGram showed them. If an owner changes the page before they answer, they are asked again.
+- `start(returnTo)` takes a registered address of the site that the person is on.
+- Sign-in is OAuth with PKCE. A code works once, within two minutes. Refresh tokens are replaced at each use, and one that comes back later ends the
+  session. That also happens to a tab that was duplicated: it asks to sign in again.
+- Browsers let a page of another site ask only if its site is registered, only at the addresses for programs, and never with DataGram's own cookie.
+- The session is kept in the `sessionStorage` of the tab. A script that somebody smuggles into your page could use it as long as it lasts, so
+  the page needs the same care as any page that shows company data.
+- The library holds no data and no secret, but it does name the chosen types, properties and actions, and whoever opens the page can read those names.
+- The server must know its public address (`DATAGRAM_PUBLIC_URL`). A workspace has 20 pages at most.
+- After a change to the types, `dg.changed()` says that the library is old. It is the same for everybody, whatever each person sees.
+
+It was tried in Chromium with a page on another port of the same computer. No company has used it yet.
+
 ## Without a library
 
 Any program that speaks HTTP can use the same address, with `Authorization: Bearer <token>`:
@@ -100,22 +185,24 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 |---|---|
 | `GET /api/dg/v1/ontology` | The types, links, actions, functions and metrics, with their ids and a version |
 | `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `columns`, `sort`, `size` and `after` |
+| `POST /api/dg/v1/watch` | The same `steps`, `ids`, `columns` and `sort`. Gives a `mark` with up to 1,000 records. Send it as `seen` next time: `objects` is null if nothing changed |
+| `GET /api/dg/v1/objects/{type}/{record}/files/{file}` | What is in a file that the record has now. The id of the file is in the value, as `contract.pdf [at_...]` |
 | `POST /api/dg/v1/aggregate` | The same `steps`, with `aggregate`, `property` and how to split |
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
 | `POST /api/dg/v1/actions/{name}`, `GET /api/dg/v1/runs/{id}` | Ask for an action, and see what became of it |
+| `GET /api/dg/v1/me`, `POST /api/dg/v1/sign-out` | Only for a page: who signed in, and the end of the session |
 | `GET /api/dg/v1/library/python` | The library, for a build that loads it by itself. Also `typescript` |
 
 ## Speed and limits
 
 100,000 invoices on local PostgreSQL, on a development machine on 29 December 2026: all of them in 6.4 seconds, in pages of 1,000
 that each take about as long. A total took 0.9 seconds, one record by its key 0.7, and a page in a sort order 2.2, because the
-whole list is sorted each time. A page holds 1,000 records at most, and groups are shown up to 50.
+whole list is sorted each time. Watching 100 of them took 0.4 seconds at first, and 0.05 each time that nothing in the workspace had changed. A page holds 1,000 records at most, and groups are shown up to 50.
 
 Records that change while a list is read are read as they are at that moment. There is no snapshot of the whole list.
 
 ## What Palantir's SDK has and this does not
 
-Compared with its public documentation on 29 December 2026, not in a tenant. It also has: sign-in for the people who use an app, so
-that a page in the browser reads with their own rights; news of changes as they happen; one fixed view of the data while paging; interfaces, attached
-files and media; sets that are joined or taken away from each other; values worked out for one query; many actions in one call; a Java library, and packages with versions in a registry.
+Compared with its public documentation on 29 December 2026, not in a tenant. It also has: changes that are sent at once over an open connection; one fixed view of the data while paging; interfaces and
+media sets; attaching files; sets that are joined or taken away from each other; values worked out for one query; many actions in one call; a Java library, and packages with versions in a registry.
 Links between two records of the same type are here only possible where the link has details.

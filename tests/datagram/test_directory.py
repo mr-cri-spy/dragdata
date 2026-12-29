@@ -94,8 +94,11 @@ def test_a_group_lets_someone_in_and_leaving_it_takes_them_out(co):
     assert co.role("meera") == "editor"
     co.visit("meera", ["Managers", "Sales"])
     assert co.role("meera") == "viewer"  # the first rule that fits decides
-    co.visit("meera", [])
-    assert co.role("meera") is None
+    left = []
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(D.own_pages, "leave", lambda conn, ws, uid: left.append(ws))
+        co.visit("meera", [])
+    assert co.role("meera") is None and left == [co.ws]  # their sessions on web pages end too
     co.call("GET", "overview", status=404, client=c)  # also in the browser where they were signed in
 
 
