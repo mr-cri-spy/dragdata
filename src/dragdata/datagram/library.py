@@ -1,7 +1,7 @@
 """Libraries for developers: one file in Python or TypeScript with a class for each type of a workspace, made from
-``programs.describe``.
+``programs.describe``. For a web page where people sign in (``own_pages.py``) the TypeScript one also holds the sign-in.
 
-The file is a fixed part, ``client_base.py`` or ``client_base.ts``, and after it what this module writes. Names and
+The file is a fixed part, ``client_base.py`` or ``client_base.ts`` (and ``client_page.ts``), and after it what this module writes. Names and
 descriptions come from uploaded files and from people, so they are never written as code: a name is made of letters,
 digits and underscores, and everything else is a quoted text or a comment on one line without signs that nobody can see.
 """
@@ -35,7 +35,21 @@ _JS_WORDS = set(
     "never string number boolean bigint symbol object undefined arguments eval constructor prototype".split())
 _JS_THERE = set(  # what the fixed part uses from outside itself
     "Object Array Promise Symbol Error Map Set String Number Boolean URL Response JSON Math Date Function RegExp AbortSignal AsyncIterable AsyncIterator "
-    "Pick Exclude Partial Record Omit Actions Functions Metrics DataGram".split())
+    "Pick Exclude Partial Record Omit Actions Functions Metrics DataGram "
+    "URLSearchParams TextEncoder Uint8Array RequestInit SignIn".split())
+ON_SERVER = (''' *     const dg = new DataGram({ token: process.env.DATAGRAM_TOKEN! });
+ *
+ * Use it on a server. Whoever has the token can read the workspace, so it must never reach a browser, and DataGram refuses
+ * requests from other web pages.
+''')
+ON_PAGE = (''' *     const signIn = new SignIn();
+ *     const dg = new DataGram(signIn);
+ *     const person = await signIn.ready();        // when the page opens
+ *     button.onclick = () => signIn.start();      // if person is null
+ *
+ * It is for the web page that an owner registered in DataGram, and it holds nothing secret: each person signs in with their
+ * own account, and reads and does here what they may in DataGram, as far as the page was given it.
+''')
 
 
 # --------------------------------------------------------------------------- names
@@ -88,9 +102,19 @@ def _p(v: str) -> str:
 
 
 # --------------------------------------------------------------------------- what the file is made of
-def write(language: Language, what: dict, url: str) -> str:
-    base = Path(__file__).with_name(BASE[language]).read_text(encoding="utf-8")
-    return base + "\n\n" + "\n".join((_python if language == "python" else _typescript)(base, what, url)) + "\n"
+def write(language: Language, what: dict, url: str, page: dict | None = None) -> str:
+    """``page`` is the registered web page that it is for, which is always TypeScript."""
+    base = _fixed(BASE[language])
+    if page is not None:
+        if ON_SERVER not in base:
+            raise RuntimeError("client_base.ts no longer says where it is used")  # it would be wrong for a page
+        base = base.replace(ON_SERVER, ON_PAGE).replace("import { DataGram }", "import { DataGram, SignIn }") + _fixed("client_page.ts")
+    said = _python(base, what, url) if language == "python" else _typescript(base, what, url, page)
+    return base + "\n\n" + "\n".join(said) + "\n"
+
+
+def _fixed(name: str) -> str:
+    return Path(__file__).with_name(name).read_text(encoding="utf-8")
 
 
 def _python_type(kind: str) -> str:
@@ -218,7 +242,7 @@ def _python_metric(name: str, m: dict, named: dict[str, str], by_name: dict[str,
 
 
 # --------------------------------------------------------------------------- TypeScript
-def _typescript(base: str, what: dict, url: str) -> list[str]:
+def _typescript(base: str, what: dict, url: str, page: dict | None = None) -> list[str]:
     there = set(re.findall(r"^(?:export )?(?:abstract )?(?:class|interface|type|const|function) (\w+)", base, re.M))
     classes = Names({*_JS_WORDS, *_JS_THERE, *there})
     named = {t["id"]: classes.new(t["name"], "pascal") for t in what["types"]}
@@ -234,7 +258,8 @@ def _typescript(base: str, what: dict, url: str) -> list[str]:
         out += ["}", f"export const {cls} = define<{cls}>()({{", f"  typeId: {_q(t['id'])}, typeName: {_q(t['name'])}, key: {_q(t['key']) if t['key'] else 'null'},", "  props: {",
                 *(f"    {n}: new Prop<{_typescript_type(p['type'])}>({_q(p['name'])}, {_q(p['type'])})," for n, p in props), "  },", "  links: {",
                 *(f"    {n}: new Link<{named[x['type_id']]}>({_q(x['id'])}, {_q(x['type_id'])}{', true' if x['back'] else ''})," for n, x in ends), "  },", "});"]
-    for title, items, about in (("Actions", what["actions"], "What can be asked for. A person approves it before anything changes."),
+    for title, items, about in (("Actions", what["actions"], "What can be asked for. A person approves it before anything changes." if page is None else
+                                 "What the person can do. It is done with their role, at once or after an approval, as in DataGram."),
                                 ("Functions", _usable(what, by_name), "The functions in code of this workspace."), ("Metrics", what["metrics"], "The saved metrics, with their value now.")):
         names = Names({*_JS_WORDS, "client"})
         out += ["", f"/** {about} */", f"export class {title} {{", "  private readonly client: Client;", "  constructor(client: Client) { this.client = client; }"]
@@ -242,10 +267,15 @@ def _typescript(base: str, what: dict, url: str) -> list[str]:
             made = {"Actions": _typescript_action, "Functions": _typescript_function, "Metrics": _typescript_metric}[title]
             out += ["", *made(names.new(x["name"], "camel"), x, named, by_name)]
         out.append("}")
+    ends_with = f"{_q(url)}, {_q(what['version'])}, [{', '.join(named.values())}]);"
+    if page is None:
+        opens = ["  constructor(options: { token: string; url?: string; timeout?: number }) {", f"    super(options, {ends_with}"]
+    else:
+        out += ["", f"/** The sign-in of the page {_line(page['name'])}. */", "export class SignIn extends PageSignIn {",
+                f"  constructor() {{ super({_q(url)}, {_q(page['id'])}, [{', '.join(map(_q, page['returns']))}]); }}", "}"]
+        opens = ["  constructor(signIn: SignIn, options: { timeout?: number } = {}) {", f"    super({{ ...options, token: signIn.token }}, {ends_with}"]
     return [*out, "", "/** The connection to this workspace. */", "export class DataGram extends Client {",
-            "  readonly actions: Actions;", "  readonly functions: Functions;", "  readonly metrics: Metrics;",
-            "  constructor(options: { token: string; url?: string; timeout?: number }) {",
-            f"    super(options, {_q(url)}, {_q(what['version'])}, [{', '.join(named.values())}]);",
+            "  readonly actions: Actions;", "  readonly functions: Functions;", "  readonly metrics: Metrics;", *opens,
             "    this.actions = new Actions(this);", "    this.functions = new Functions(this);", "    this.metrics = new Metrics(this);", "  }", "}"]
 
 

@@ -5,6 +5,7 @@ import { Badge, ErrorBox, Field, Loading, useAction } from "../components/ui";
 import { LAST_WS_KEY } from "../state";
 
 const FIELDS = ["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "resource", "scope", "state"];
+interface PageAsk { page: true; name: string; returns_to: string; workspace: string; email: string; hours: number; types: string[]; actions: string[]; others: number }
 interface Ask { name: string; host: string; returns_to: string; this_computer: boolean; scopes: string[]; workspaces: { id: string; name: string }[]; email: string }
 
 /** An AI app sent the person here. They choose the workspace and what the app may do, or say no. */
@@ -14,6 +15,7 @@ export function Connect() {
     return Object.fromEntries(FIELDS.filter((f) => q.has(f)).map((f) => [f, q.get(f)]));
   });
   const [ask, setAsk] = useState<Ask | null>(null);
+  const [page, setPage] = useState<PageAsk | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ws, setWs] = useState("");
   const [propose, setPropose] = useState(false);
@@ -21,14 +23,15 @@ export function Connect() {
   const { run, busy } = useAction();
   useEffect(() => {
     document.title = "Connect an app · DataGram";
-    post<Ask>("/oauth/request", asked).then((a) => {
+    post<Ask | PageAsk>("/oauth/request", asked).then((a) => {
+      if ("page" in a) { document.title = `${a.name} · DataGram`; setPage(a); return; }
       setAsk(a);
       setPropose(a.scopes.includes("propose"));
       const last = localStorage.getItem(LAST_WS_KEY);
       setWs(a.workspaces.find((w) => w.id === last)?.id ?? a.workspaces[0]?.id ?? "");
     }).catch((e: Error) => setError(e.message));
   }, [asked]);
-  const decide = (approve: boolean) => run(() => post<{ redirect_to: string }>("/oauth/decision", {
+  const decide = (approve: boolean) => run(() => post<{ redirect_to: string }>("/oauth/decision", page ? { ...asked, approve } : {
     ...asked, approve, workspace_id: ws, scopes: propose ? ["read", "propose"] : ["read"], expires_in_days: Number(days),
   })).then((r) => { if (r) window.location.assign(r.redirect_to); });
   return (
@@ -36,6 +39,18 @@ export function Connect() {
       <div className="row" style={{ gap: 10, marginBottom: 20 }}><Mark size={26} /><span style={{ fontSize: 17, fontWeight: 600 }}>DataGram</span></div>
       <div className="panel" data-testid="connect"><div className="stack" style={{ padding: 20 }}>
         {error ? <><h2>This app cannot be connected</h2><ErrorBox error={error} /><p className="small muted">Nothing was shared. Close this page, or try again from the app.</p></>
+          : page ? <>
+            <h2>Sign in to {page.name}?</h2>
+            <p className="small">It is a web page of the workspace <strong>{page.workspace}</strong> at <strong className="mono">{page.returns_to}</strong>. An owner of the workspace registered it.</p>
+            <p className="small">For {page.hours} hours it can read here what you may see of {page.types.join(", ") || "its records, which is nothing now"}.
+              {page.actions.length > 0 && <> It can also do this in your name: {page.actions.join(", ")}.</>}
+              {page.others > 0 && <> It can use {page.others} saved {page.others === 1 ? "function or metric" : "functions and metrics"} too.</>}</p>
+            <div className="row">
+              <button className="btn primary" disabled={busy} onClick={() => decide(true)}>Continue</button>
+              <button className="btn" disabled={busy} onClick={() => decide(false)}>Cancel</button>
+            </div>
+            <p className="xs muted">Signed in as {page.email}. The page does not learn your password.</p>
+          </>
           : !ask ? <Loading rows={4} label="Reading what the app asks for" /> : <>
             <h2>Let {ask.name} use a workspace?</h2>
             <p className="small">The app is published by <strong className="mono">{ask.host}</strong>, and you will go back to <strong className="mono">{ask.returns_to}</strong>. It chose its own name, so check that you know these addresses.</p>

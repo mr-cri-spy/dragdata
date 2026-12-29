@@ -1,11 +1,11 @@
 # Libraries for developers
 
 A developer can build a program of their own on a workspace: a script that chases late invoices, a job that fills a
-report, or the server of an app. DataGram writes a library for it in Python or TypeScript, with a class for every type
+report, the server of an app, or [a web page where your team signs in](#a-web-page-where-people-sign-in). DataGram writes a library for it in Python or TypeScript, with a class for every type
 of that workspace, so that an editor completes the names and a type check finds a wrong one before the program runs.
 
-It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts` and
-`programs.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`.
+It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_page.ts`,
+`programs.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py` and `test_own_pages.py`.
 
 ## Start
 
@@ -68,8 +68,8 @@ or removed gives an error with its name, never an empty value.
   property that is [hidden](DATAGRAM_PROPERTY_VISIBILITY.md) or [labelled](DATAGRAM_LABELS.md). The library does not contain their names either.
 - A token can be for [chosen parts only](#a-token-for-chosen-parts).
 - Where a label closes a whole kind of record, programs get nothing, because a sum could tell of what is closed.
-- A token must not reach a browser: whoever opens the page could read it. Requests from other web pages are refused, and
-  so the TypeScript library is for servers.
+- A token must not reach a browser: whoever opens the page could read it. Requests with a token from other web pages are refused.
+  A page in a browser has [a library of its own](#a-web-page-where-people-sign-in), without a token.
 - Both libraries only talk to an `https://` address, or to your own computer, and follow no redirect with the token.
 - Names and descriptions come from files. They are written as quoted texts or as one line of comment, and a name in code
   has only letters, digits and underscores, so a column cannot smuggle code into the file.
@@ -92,6 +92,48 @@ the list of tokens has a library with only them.
 - The choice cannot be changed later. Add another token and revoke the first.
 - It limits which types, not which records: a program with a type sees every record of it.
 
+## A web page where people sign in
+
+A page for the sales team should show each person what they may see, and nothing in it may be secret. So the page sends people to
+DataGram to sign in, and then reads and acts with their rights.
+
+1. An owner opens **Integrations, Your own web pages** and adds one: its name, the addresses that people come back to, and the
+   types, actions, functions and metrics that it may use. Addresses start with `https://`, or with `http://localhost` while the page is built.
+2. The list has a TypeScript library for that page. It already knows the page and its addresses.
+
+```ts
+import { DataGram, Invoice, SignIn } from "./datagram_client";
+
+const signIn = new SignIn();
+const dg = new DataGram(signIn);
+
+const person = await signIn.ready();                 // when the page opens; finishes a sign-in that comes back
+if (person) for await (const i of dg.objects(Invoice)) console.log(i.amount);
+else button.onclick = () => signIn.start();          // goes to DataGram, which asks the person
+```
+
+**What a page gets** is what was chosen for it and, of that, only what the person may see. Members who see
+[only some records](DATAGRAM_ROW_LIMITS.md) get only those, and as in DataGram itself no functions or actions, and only the metrics that they were
+given. A property that is hidden from the person is empty and named in `$hidden`, so the page can say so and does not take it for a missing value.
+
+**An action is done as the person.** It needs the role that it needs in DataGram, is applied at once if it needs no approval, and stands in the
+history under their name, with the name of the page.
+
+**A session lasts 12 hours at most** and ends with the tab. It also ends when the person signs out of the page, changes the password or leaves the
+workspace, and when an owner changes or closes the page. Signing out of the page does not sign out of DataGram, nor the other way round.
+
+- Any member of the workspace can sign in to its pages. Nobody else can, and they are not told that the page exists.
+- Sign-in is OAuth with PKCE. A code works once, within two minutes. Refresh tokens are replaced at each use, and one that comes back later ends the
+  session. That also happens to a tab that was duplicated: it asks to sign in again.
+- Browsers let a page of another site ask only if its site is registered, only at the addresses for programs, and never with DataGram's own cookie.
+- The session is kept in the `sessionStorage` of the tab. A script that somebody smuggles into your page could use it as long as it lasts, so
+  the page needs the same care as any page that shows company data.
+- The library holds no data and no secret, but it does name the chosen types, properties and actions, and whoever opens the page can read those names.
+- The server must know its public address (`DATAGRAM_PUBLIC_URL`). A workspace has 20 pages at most.
+- After a change to the types, `dg.changed()` says that the library is old. It is the same for everybody, whatever each person sees.
+
+It was tried in Chromium with a page on another port of the same computer. No company has used it yet.
+
 ## Without a library
 
 Any program that speaks HTTP can use the same address, with `Authorization: Bearer <token>`:
@@ -103,6 +145,7 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 | `POST /api/dg/v1/aggregate` | The same `steps`, with `aggregate`, `property` and how to split |
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
 | `POST /api/dg/v1/actions/{name}`, `GET /api/dg/v1/runs/{id}` | Ask for an action, and see what became of it |
+| `GET /api/dg/v1/me`, `POST /api/dg/v1/sign-out` | Only for a page: who signed in, and the end of the session |
 | `GET /api/dg/v1/library/python` | The library, for a build that loads it by itself. Also `typescript` |
 
 ## Speed and limits
@@ -115,7 +158,6 @@ Records that change while a list is read are read as they are at that moment. Th
 
 ## What Palantir's SDK has and this does not
 
-Compared with its public documentation on 29 December 2026, not in a tenant. It also has: sign-in for the people who use an app, so
-that a page in the browser reads with their own rights; news of changes as they happen; one fixed view of the data while paging; interfaces, attached
+Compared with its public documentation on 29 December 2026, not in a tenant. It also has: news of changes as they happen; one fixed view of the data while paging; interfaces, attached
 files and media; sets that are joined or taken away from each other; values worked out for one query; many actions in one call; a Java library, and packages with versions in a registry.
 Links between two records of the same type are here only possible where the link has details.

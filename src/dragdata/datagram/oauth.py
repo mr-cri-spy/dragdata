@@ -12,6 +12,8 @@ listed, counted and revoked in the same place, and stops when that person is no 
 * **Public clients only**: PKCE with S256 is required, codes work once, and refresh tokens are replaced
   at each use. A code or refresh token that comes back later ends the whole connection.
 * Codes and tokens are random and stored only as SHA-256 digests.
+* **A web page of a workspace's own** (``own_pages.py``) sends people through the same doors. It is known by the id that an owner
+  got for it, any member may use it, and what comes out is a session with that person's own rights, not an agent's token.
 """
 from __future__ import annotations
 
@@ -188,13 +190,17 @@ def check_ask(clients: Clients, base: str, a: AskBody) -> tuple[dict, list[str]]
     client = clients.get(a.client_id)
     if not redirect_allowed(a.redirect_uri, client["redirect_uris"]):
         raise OAuthError("invalid_request", "The return address is not one that the app has published")
+    check_shape(a)
+    _check_resource(a.resource, base)
+    asked = set(a.scope.split())
+    return client, [s for s in SCOPES if not asked or s in asked or s == "read"]
+
+
+def check_shape(a: AskBody) -> None:
     if a.response_type != "code":
         raise OAuthError("unsupported_response_type", "The app asked for a kind of answer that is not supported")
     if a.code_challenge_method != "S256" or not re.fullmatch(r"[A-Za-z0-9_-]{43}", a.code_challenge):
         raise OAuthError("invalid_request", "The app did not send the S256 code challenge that is required")
-    _check_resource(a.resource, base)
-    asked = set(a.scope.split())
-    return client, [s for s in SCOPES if not asked or s in asked or s == "read"]
 
 
 def _return_to(a: AskBody, base: str, **answer: str) -> str:
@@ -205,6 +211,9 @@ def _return_to(a: AskBody, base: str, **answer: str) -> str:
 
 # --------------------------------------------------------------------------- codes and tokens
 def _revoke(conn: Connection, grant_id: str) -> None:
+    from . import own_pages as OP  # it builds on this module
+    if grant_id.startswith(OP.SESSION):
+        return OP.end(conn, grant_id)
     t = T.agent_tokens
     conn.execute(t.update().where(t.c.id == grant_id, t.c.revoked_at.is_(None)).values(revoked_at=T.now()))
 
@@ -231,13 +240,17 @@ def exchange_code(conn: Connection, f: dict[str, str]) -> dict | str:
     challenge = base64.urlsafe_b64encode(hashlib.sha256(f.get("code_verifier", "").encode()).digest()).rstrip(b"=").decode()
     if not hmac.compare_digest(challenge, row["code_challenge"]):
         return bad
-    grant_id = T.new_id("agt")
+    from . import own_pages as OP  # it builds on this module
+    of_page = row["client_id"].startswith(OP.PREFIX)
+    grant_id = T.new_id(OP.SESSION.rstrip("_") if of_page else "agt")
     if not conn.execute(C.update().where(C.c.id == row["id"], C.c.used_at.is_(None), C.c.expires_at > T.now()).values(
             used_at=T.now(), grant_id=grant_id)).rowcount:
         # Read again: the first use may have finished while this one waited for it.
         if used := conn.execute(sa.select(C.c.grant_id).where(C.c.id == row["id"])).scalar():
             _revoke(conn, used)
         return bad
+    if of_page:
+        return OP.start(conn, row["client_id"], row["user_id"], grant_id) or bad
     user = {"id": row["user_id"]}
     try:
         require_role(conn, row["workspace_id"], user, "owner")
@@ -256,6 +269,9 @@ def exchange_code(conn: Connection, f: dict[str, str]) -> dict | str:
 
 
 def refresh(conn: Connection, f: dict[str, str]) -> dict | str:
+    from . import own_pages as OP  # it builds on this module
+    if f.get("refresh_token", "").startswith(OP.REFRESH):
+        return OP.refresh(conn, f["refresh_token"], f.get("client_id", ""))
     row = conn.execute(sa.select(K).where(K.c.token_hash == token_digest(f.get("refresh_token", "")),
                                           K.c.kind == "refresh")).mappings().first()
     bad = "The refresh token is not valid, has expired or was revoked. Connect again"
@@ -280,6 +296,7 @@ def build_oauth_router(rt: Runtime) -> APIRouter:
     base = rt.settings.public_url
     if not base:
         return router
+    from . import own_pages as OP  # it builds on this module
     known = Clients()
 
     @router.get(METADATA_PATH)
@@ -307,9 +324,27 @@ def build_oauth_router(rt: Runtime) -> APIRouter:
         except OAuthError as exc:
             raise HTTPException(422, str(exc)) from exc
 
+    def page_asked(conn: Connection, a: AskBody, user: dict) -> dict:
+        try:
+            return OP.asked(conn, a, user)
+        except OAuthError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    def new_code(conn: Connection, ws: str, a: AskBody, user: dict, name: str, scopes: list[str], days: int) -> str:
+        code = secrets.token_urlsafe(32)
+        conn.execute(C.delete().where(C.c.expires_at < T.now() - timedelta(days=1)))
+        conn.execute(C.insert().values(
+            id=T.new_id("oac"), workspace_id=ws, code_hash=token_digest(code), user_id=user["id"], client_id=a.client_id, client_name=name,
+            redirect_uri=a.redirect_uri, code_challenge=a.code_challenge, scopes=scopes, grant_days=days, created_at=T.now(),
+            expires_at=T.now() + timedelta(seconds=CODE_SECONDS)))
+        return code
+
     @router.post("/api/dg/oauth/request")
     def ask(body: AskBody, user: dict = Depends(current_user)) -> dict:
         """What the consent page shows. Only someone signed in can make this server read an app's document."""
+        if body.client_id.startswith(OP.PREFIX):
+            with rt.engine.connect() as conn:
+                return OP.shown(conn, page_asked(conn, body, user), body.redirect_uri, user)
         client, scopes = checked(body)
         back = urllib.parse.urlsplit(body.redirect_uri).hostname
         w, m = T.workspaces, T.memberships
@@ -321,19 +356,19 @@ def build_oauth_router(rt: Runtime) -> APIRouter:
 
     @router.post("/api/dg/oauth/decision")
     def decide(body: DecisionBody, user: dict = Depends(current_user)) -> dict:
+        if body.client_id.startswith(OP.PREFIX):
+            with rt.engine.begin() as conn:
+                page = page_asked(conn, body, user)
+                if not body.approve:
+                    return {"redirect_to": _return_to(body, base, error="access_denied")}
+                return {"redirect_to": _return_to(body, base, code=new_code(conn, page["workspace_id"], body, user, page["name"], ["read"], 1))}
         client, scopes = checked(body)
         if not body.approve:
             return {"redirect_to": _return_to(body, base, error="access_denied")}
-        code = secrets.token_urlsafe(32)
         with rt.engine.begin() as conn:
             require_role(conn, body.workspace_id, user, "owner")
             AA.check_room(conn, body.workspace_id)
-            conn.execute(C.delete().where(C.c.expires_at < T.now() - timedelta(days=1)))
-            conn.execute(C.insert().values(
-                id=T.new_id("oac"), workspace_id=body.workspace_id, code_hash=token_digest(code), user_id=user["id"],
-                client_id=client["client_id"], client_name=client["name"], redirect_uri=body.redirect_uri,
-                code_challenge=body.code_challenge, scopes=[s for s in scopes if s == "read" or s in body.scopes],
-                grant_days=body.expires_in_days, created_at=T.now(), expires_at=T.now() + timedelta(seconds=CODE_SECONDS)))
+            code = new_code(conn, body.workspace_id, body, user, client["name"], [s for s in scopes if s == "read" or s in body.scopes], body.expires_in_days)
         return {"redirect_to": _return_to(body, base, code=code)}
 
     def answer(raw: bytes) -> JSONResponse:

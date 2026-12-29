@@ -9,8 +9,10 @@
 * **A token can be for chosen parts only**: some types, actions, functions and metrics. What is not among them is refused in
   the same words as what does not exist. A chosen metric, function, action or calculated property still works as its
   owner made it, also where it reads other types: picking it is saying that its result may be known.
-* **Where a label closes a whole kind of record, everything here is closed.** A sum could tell of records that nobody
-  may name to a program.
+* **A page where people sign in** (``own_pages.py``) asks here too. Then the chosen parts are the most it gets, and of them
+  only what that person may see: their properties, their records, their labels. An action is run as them, with their role.
+* **For a token, where a label closes a whole kind of record, everything here is closed.** A sum could
+  tell of records that nobody may name to a program.
 * **A long list is read in parts.** Without a sort order each part starts after the last id of the one before, so the
   hundredth part costs as much as the first. Records that change in between are read as they are then.
 """
@@ -44,13 +46,15 @@ from . import graphops as G
 from . import library, lists, splits
 from . import linked as L
 from . import measures as M
+from . import own_pages as OP
 from .actions import ActionError, PropName, _number, _Strict
 from .agent_access import Chosen, authenticate, reach_of
-from .auth import require_csrf, require_role, user_from_request
+from .auth import ROLES, require_csrf, require_role, user_from_request
 from .pipeline import jsonable
+from .row_limits import CLOSED as NOT_FOR_LIMITED
 from .row_limits import Rows
 from .runtime import Runtime
-from .visibility import View, guard
+from .visibility import EVERYTHING, View, guard
 
 MAX_PAGE, MAX_IDS = 1000, 1000
 PART, PARTS = 500, 40  # so many records are looked at together, and so many times for one answer
@@ -128,9 +132,9 @@ def _within(conn: Connection, ws: str, q: Set, only: Chosen | None) -> None:
         raise ActionError("This token does not open that link", 403)
 
 
-def check_chosen(conn: Connection, ws: str, only: Chosen, propose: bool) -> None:
+def check_chosen(conn: Connection, ws: str, only: Chosen, propose: bool, view: View | None = None) -> None:
     """Before a token is made: everything it names is there, and what it names fits together."""
-    what = describe(conn, ws)
+    what = describe(conn, ws, view=view)
     for part, key in (("types", "id"), ("actions", "name"), ("functions", "name"), ("metrics", "name")):
         if odd := set(getattr(only, part)) - {x[key] for x in what[part]}:
             raise HTTPException(422, f"There is no {part[:-1]} {min(odd)!r} that a program could use")
@@ -152,15 +156,23 @@ def limited(what: dict, only: Chosen) -> dict:
             "actions": [{**a, "applies_to": [i for i in a["applies_to"] if i in there]} for a in what["actions"] if a["name"] in only.actions]}
 
 
+def _eyes(conn: Connection, g: dict) -> tuple[View, Rows]:
+    """What may be seen: by the person who signed in to a page, or by an agent."""
+    ws, user = g["workspace_id"], g.get("user")
+    if user is None:
+        return View.load(conn, ws), E.EVERY_ROW  # ``grant`` refuses it where a label closes a kind of record
+    return View.load(conn, ws, g["role"], user["id"]), Rows.load(conn, ws, user["id"], g["role"])
+
+
 # --------------------------------------------------------------------------- reading
-def _onward(conn: Connection, ws: str, q: Set, view: View) -> set[str] | None:
+def _onward(conn: Connection, ws: str, q: Set, view: View, rows: Rows) -> set[str] | None:
     """Which objects the last step may find, or None if any."""
     if len(q.steps) == 1:
         return None if q.ids is None else set(q.ids)
     before, last = q.steps[:-1], q.steps[-1]
-    _, found, _, _ = E._walk(conn, ws, before, view, E.EVERY_ROW, start=None if q.ids is None else set(q.ids))
+    _, found, _, _ = E._walk(conn, ws, before, view, rows, start=None if q.ids is None else set(q.ids))
     _, about = E._about(conn, ws, last, view)
-    return E.onward(conn, ws, last, before[-1].object_type_id, about, {o.id for o, _ in found}, view, E.EVERY_ROW)[0]
+    return E.onward(conn, ws, last, before[-1].object_type_id, about, {o.id for o, _ in found}, view, rows)[0]
 
 
 def said(kind: str | None, v: Any) -> Any:
@@ -205,26 +217,36 @@ def _record(o: Any, values: dict, columns: dict[str, str | None]) -> dict:
     return {**out, "unreadable": odd} if odd else out
 
 
-def page(conn: Connection, ws: str, q: Page, view: View) -> dict:
+def page(conn: Connection, ws: str, q: Page, view: View, rows: Rows = E.EVERY_ROW, tell_hidden: bool = False) -> dict:
+    """``tell_hidden``: columns that this reader may not see are named instead of refused. A page is made once for people with
+    different rights, and has to tell an empty value from one that is not shown."""
+    E._only_theirs(E.Exploration.model_construct(steps=q.steps, against=None), rows)
     d, about = E._about(conn, ws, q.steps[-1], view)
-    kinds = {p["name"]: p.get("type") for p in E._seen(about, view)}
+    kinds = {p["name"]: p.get("type") for p in E._seen(about, view, rows)}
     columns = [*kinds] if q.columns is None else list(dict.fromkeys(q.columns))
+    hidden = [c for c in columns if c not in kinds and c in {p["name"] for p in about.properties}] if tell_hidden else []
+    columns = [c for c in columns if c not in hidden]
+    out = _page(conn, ws, q, view, rows, d, about, kinds, columns)
+    return {**out, "hidden": hidden} if tell_hidden else out
+
+
+def _page(conn: Connection, ws: str, q: Page, view: View, rows: Rows, d: M.MeasureDefinition, about: Any, kinds: dict[str, str | None], columns: list[str]) -> dict:
     if odd := next((c for c in (*columns, *([q.sort] if q.sort else [])) if c not in kinds), None):
         raise ActionError(f"{odd!r} is not a property of {about.name}")
     chosen = {c: kinds[c] for c in columns}
-    among = _onward(conn, ws, q, view)
+    among = _onward(conn, ws, q, view, rows)
     if q.sort:
         start = _place(q.after)
         x = E.Exploration.model_construct(sort=q.sort, descending=q.descending)
-        found = E._sorted([*M._matching(conn, ws, d, about, Counter(), also=[*columns, q.sort], of=None if among is None else E._Given(among))], x, {*kinds})
+        found = E._sorted([*M._matching(conn, ws, d, about, Counter(), also=[*columns, q.sort], seen=rows, of=None if among is None else E._Given(among))], x, {*kinds})
         return {"objects": [_record(o, v, chosen) for o, v in found[start:start + q.size]],
                 "next": str(start + q.size) if start + q.size < len(found) else None}
     last, out = q.after or "", []
-    waiting = None if among is None else sorted(among)
+    waiting = None if among is None else sorted(rows.among(conn, ws, among))
     for _ in range(PARTS):
-        part = M.after(conn, ws, d, about, last, PART) if waiting is None else [i for i in waiting if i > last][:PART]
+        part = M.after(conn, ws, d, about, last, PART, rows) if waiting is None else [i for i in waiting if i > last][:PART]
         if part:
-            out += sorted(M._matching(conn, ws, d, about, Counter(), also=columns, of=E._Given({*part})), key=lambda r: r[0].id)
+            out += sorted(M._matching(conn, ws, d, about, Counter(), also=columns, seen=rows, of=E._Given({*part})), key=lambda r: r[0].id)
         if len(out) > q.size:
             out = out[:q.size]
             return {"objects": [_record(o, v, chosen) for o, v in out], "next": out[-1][0].id}
@@ -244,16 +266,17 @@ def _place(after: str | None) -> int:
     return int(after)
 
 
-def total(conn: Connection, ws: str, q: Sum, view: View) -> dict:
+def total(conn: Connection, ws: str, q: Sum, view: View, rows: Rows = E.EVERY_ROW) -> dict:
+    E._only_theirs(E.Exploration.model_construct(steps=q.steps, against=None), rows)
     s = q.steps[-1]
     try:
         d = M.MeasureDefinition(kind="metric", name="asked_for", title="Asked for", object_type_id=s.object_type_id, conditions=s.conditions,
                                 **q.model_dump(exclude={"steps", "ids"}))
     except ValidationError as exc:  # such as a sum that does not say of what
         raise ActionError("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()), 422) from exc
-    among = _onward(conn, ws, q, view)
-    out = M._public(M._tally(conn, ws, d, view=view, of=None if among is None else E._Given(among)))
-    return {k: _whole(v) for k, v in out.items()}
+    among = _onward(conn, ws, q, view, rows)
+    out = M._public(M._tally(conn, ws, d, view=view, seen=rows, of=None if among is None else E._Given(among)))
+    return {k: _whole(v) for k, v in (M.for_limited(out) if rows.limited else out).items()}
 
 
 def _whole(v: Any) -> Any:
@@ -263,6 +286,22 @@ def _whole(v: Any) -> Any:
     if isinstance(v, list):
         return [_whole(x) for x in v]
     return format(v, "f") if isinstance(v, Decimal) else AX.exact(v)
+
+
+def run_as(conn: Connection, g: dict, name: str, body: Asked, view: View, rows: Rows) -> dict:
+    """An action of the person who signed in to a page: done at once or waiting, as it would be in DataGram."""
+    ws, user = g["workspace_id"], g["user"]
+    if rows.limited:
+        raise ActionError(NOT_FOR_LIMITED, 403)
+    if ROLES[g["role"]] < ROLES["editor"]:
+        raise ActionError("This action needs the editor role", 403)
+    who = hashlib.sha256(f"{g['page_id']} {user['id']}".encode()).hexdigest()[:12]
+    run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user, role=g["role"], view=view, note=body.why, only_try=body.check_only,
+                    idempotency_key=f"page:{who}:{body.key}" if body.key and not body.check_only else None)
+    if not run["repeated"]:
+        conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=user["id"], action=f"action_run.{run['status']}", target=run["id"],
+                                                    detail=jsonable({"action": name, "object_id": body.object_id, "web_page": g["name"]}), created_at=T.now()))
+    return _state(run)
 
 
 def request(conn: Connection, ws: str, name: str, body: Asked, g: dict, view: View) -> dict:
@@ -315,10 +354,10 @@ def _state(run: Any) -> dict:
 
 
 # --------------------------------------------------------------------------- what there is
-def describe(conn: Connection, ws: str, only: Chosen | None = None) -> dict:
+def describe(conn: Connection, ws: str, only: Chosen | None = None, view: View | None = None) -> dict:
     """The types, links, actions, functions and metrics as a program sees them, in an order that stays the same, with a
-    ``version`` that changes when any of it does."""
-    view, types, links = View.load(conn, ws), G._type_map(conn, ws), G._link_type_map(conn, ws)
+    ``version`` that changes when any of it does. A program sees what an agent sees, unless ``view`` says more."""
+    view, types, links = View.load(conn, ws) if view is None else view, G._type_map(conn, ws), G._link_type_map(conn, ws)
     ways, kinds = DL.ways(conn, ws), []
     for t in sorted((t for t in types.values() if t["status"] != "rejected"), key=lambda t: (t["name"].casefold(), t["id"])):
         if (about := F.target(conn, ws, t["id"])) is None:
@@ -348,6 +387,23 @@ def describe(conn: Connection, ws: str, only: Chosen | None = None) -> dict:
     return {"version": hashlib.sha256(json.dumps(jsonable(out), sort_keys=True).encode()).hexdigest()[:12], **out}
 
 
+def of_page(conn: Connection, ws: str, only: Chosen) -> dict:
+    """What the library of a page is made from. The same for everybody, so it also names properties that some people will not see."""
+    return describe(conn, ws, only, EVERYTHING)
+
+
+def for_person(conn: Connection, g: dict) -> dict:
+    """What there is on a page for the person who signed in, with the version of the page's library."""
+    ws, only, (view, rows) = g["workspace_id"], g["only"], _eyes(conn, g)
+    if rows.limited:
+        given = {m["name"] for m in M.for_member(conn, ws, g["user"]["id"], view, rows)}
+        only = only.model_copy(update={"types": [t for t in only.types if t in rows.types], "actions": [], "functions": [],
+                                       "metrics": [m for m in only.metrics if m in given]})
+    may = {d["name"] for d in AX.list_action_types(conn, ws, view) if ROLES[g["role"]] >= ROLES[d["required_role"]]}
+    only = only.model_copy(update={"actions": [a for a in only.actions if a in may]})
+    return {**describe(conn, ws, only, view), "version": of_page(conn, ws, g["only"])["version"]}
+
+
 def _measures(conn: Connection, ws: str, view: View) -> list[dict]:
     """The metrics a program may ask for. Their values are not worked out for a list of names."""
     out = []
@@ -367,15 +423,24 @@ def build_program_router(rt: Runtime) -> APIRouter:
     router = APIRouter(prefix="/api/dg", tags=["DataGram programs"], dependencies=[Depends(guard(rt.engine))])
 
     def grant(request: Request) -> dict:
-        """The token's workspace and scopes. A page of another site cannot use one: whoever opened it could read it there."""
+        """The token's workspace and scopes. Another site cannot use one, because whoever opened the page could read it there,
+        but the site of a registered page can use the session of the person who signed in to it."""
         origin = request.headers.get("origin")
-        if origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
-            raise HTTPException(403, "Requests from other web pages are not accepted")
+        elsewhere = origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        token = token.strip() if scheme.lower() == "bearer" else ""
+        of_person = token.startswith(OP.ACCESS)
+        if elsewhere and not of_person:
+            raise HTTPException(403, "Requests from other web pages are not accepted")
         with rt.engine.begin() as conn:
-            found = authenticate(conn, token.strip()) if scheme.lower() == "bearer" and token.strip() else None
+            found = OP.authenticate(conn, token) if of_person else authenticate(conn, token) if token else None
             if found is None:
-                raise HTTPException(401, "Send a token that is valid as: Authorization: Bearer <token>", {"www-authenticate": 'Bearer realm="datagram"'})
+                raise HTTPException(401, "The session has ended. Sign in again" if of_person else "Send a token that is valid as: Authorization: Bearer <token>",
+                                    {"www-authenticate": 'Bearer realm="datagram"'})
+            if of_person:
+                if elsewhere and origin not in {OP.origin_of(u) for u in found["returns"]}:
+                    raise HTTPException(403, "This session belongs to another web page")
+                return found
             t = T.agent_tokens
             conn.execute(t.update().where(t.c.id == found["id"]).values(last_used_at=T.now(), calls=t.c.calls + 1))
             if Rows.load(conn, found["workspace_id"], None, "viewer").limited:
@@ -390,18 +455,36 @@ def build_program_router(rt: Runtime) -> APIRouter:
         except ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
 
-    def write(ws: str, language: library.Language, conn: Connection, only: Chosen | None) -> Response:
-        text = library.write(language, describe(conn, ws, only), rt.settings.public_url or "")
+    def write(ws: str, language: library.Language, conn: Connection, only: Chosen | None, page: dict | None = None) -> Response:
+        text = library.write(language, describe(conn, ws, only) if page is None else of_page(conn, ws, Chosen.model_validate(page["chosen"])),
+                             rt.settings.public_url or "", page)
         return PlainTextResponse(text, headers={"content-disposition": f'attachment; filename="{library.FILES[language]}"', "cache-control": "no-store",
                                                 "x-content-type-options": "nosniff"})
 
     @router.get("/v1/ontology")
     def ontology(g: dict = Depends(grant)) -> dict:
         with reading() as conn:
-            return jsonable(describe(conn, g["workspace_id"], g["only"]))
+            return jsonable(for_person(conn, g) if "user" in g else describe(conn, g["workspace_id"], g["only"]))
+
+    @router.get("/v1/me")
+    def me(g: dict = Depends(grant)) -> dict:
+        """Who signed in to the page. A program is nobody."""
+        if "user" not in g:
+            raise HTTPException(404, "This token belongs to a program, not to a person")
+        return jsonable({"name": g["user"]["name"], "email": g["user"]["email"], "role": g["role"], "until": g["expires_at"]})
+
+    @router.post("/v1/sign-out")
+    def sign_out(g: dict = Depends(grant)) -> dict:
+        if "user" not in g:
+            raise HTTPException(404, "This token belongs to a program, not to a person")
+        with rt.engine.begin() as conn:
+            OP.end(conn, g["id"])
+        return {"ok": True}
 
     @router.get("/v1/library/{language}")
     def own_library(language: library.Language, g: dict = Depends(grant)) -> Response:
+        if "user" in g:
+            raise HTTPException(403, "An owner downloads the library of a page")
         with reading() as conn:
             return write(g["workspace_id"], language, conn, g["only"])
 
@@ -409,27 +492,32 @@ def build_program_router(rt: Runtime) -> APIRouter:
     def objects(body: Page, g: dict = Depends(grant)) -> dict:
         with reading() as conn:
             _within(conn, g["workspace_id"], body, g["only"])
-            return jsonable(page(conn, g["workspace_id"], body, View.load(conn, g["workspace_id"])))
+            return jsonable(page(conn, g["workspace_id"], body, *_eyes(conn, g), tell_hidden="user" in g))
 
     @router.post("/v1/aggregate")
     def aggregate(body: Sum, g: dict = Depends(grant)) -> dict:
         with reading() as conn:
             _within(conn, g["workspace_id"], body, g["only"])
-            return jsonable(total(conn, g["workspace_id"], body, View.load(conn, g["workspace_id"])))
+            return jsonable(total(conn, g["workspace_id"], body, *_eyes(conn, g)))
 
     @router.post("/v1/functions/{name}")
     def function(name: str, body: ASK.AskBody, g: dict = Depends(grant)) -> dict:
         with reading() as conn:
             _allow(g["only"], "functions", name)
             _still_fits(conn, g["workspace_id"], name, g["only"])
-            out = ASK.ask(conn, g["workspace_id"], name, body.inputs, View.load(conn, g["workspace_id"]))
+            view, rows = _eyes(conn, g)
+            if rows.limited:
+                raise ActionError(NOT_FOR_LIMITED, 403)
+            out = ASK.ask(conn, g["workspace_id"], name, body.inputs, view)
             return jsonable(out if g["only"] is None else _without_others(conn, g["workspace_id"], out, g["only"]))
 
     @router.get("/v1/metrics/{name}")
     def metric(name: str, g: dict = Depends(grant)) -> dict:
         with reading() as conn:
             _allow(g["only"], "metrics", name)
-            found = M.list_measures(conn, g["workspace_id"], View.load(conn, g["workspace_id"]), name)
+            view, rows = _eyes(conn, g)
+            found = [m for m in M.for_member(conn, g["workspace_id"], g["user"]["id"], view, rows) if m["name"] == name] if rows.limited else M.list_measures(
+                conn, g["workspace_id"], view, name)
             if not found or found[0]["kind"] != "metric":
                 raise ActionError(f"There is no metric named {name!r}", 404)
             if found[0]["problem"] or found[0]["result"] is None:
@@ -444,7 +532,8 @@ def build_program_router(rt: Runtime) -> APIRouter:
         with reading() as conn, conn.begin() as work:
             _allow(g["only"], "actions", name)
             _about_chosen(conn, ws, body, g["only"])
-            out = request(conn, ws, name, body, g, View.load(conn, ws))
+            view, rows = _eyes(conn, g)
+            out = run_as(conn, g, name, body, view, rows) if "user" in g else request(conn, ws, name, body, g, view)
             if body.check_only:
                 work.rollback()
                 return {"id": None, "action": name, "status": "possible", "object_id": body.object_id}
@@ -452,36 +541,47 @@ def build_program_router(rt: Runtime) -> APIRouter:
 
     @router.get("/v1/runs/{rid}")
     def run(rid: str, g: dict = Depends(grant)) -> dict:
-        """What became of an action that this token asked for."""
+        """What became of an action that this token, or this person, asked for."""
         r, by = T.action_runs.c, T.token_runs.c
+        ask = sa.select(T.action_runs).where(r.workspace_id == g["workspace_id"], r.id == rid)
+        ask = ask.where(r.submitted_by_id == g["user"]["id"], r.action_name.in_(g["only"].actions)) if "user" in g else ask.join(
+            T.token_runs, by.run_id == r.id).where(by.token_id == g["id"])
         with reading() as conn:
-            found = conn.execute(sa.select(T.action_runs).join(T.token_runs, by.run_id == r.id).where(
-                r.workspace_id == g["workspace_id"], r.id == rid, by.token_id == g["id"])).mappings().first()
+            found = conn.execute(ask).mappings().first()
             if found is None:
                 raise ActionError("This token has not asked for that", 404)
             return jsonable(_state(found))
 
     @contextmanager
-    def owned(ws: str, request: Request) -> Iterator[Connection]:
+    def owned(ws: str, request: Request, for_people: bool = False) -> Iterator[tuple[Connection, dict]]:
+        """``for_people``: for a page, where a label closes a kind of record only to those who do not hold it."""
         require_csrf(request)
+        user = user_from_request(rt.engine, request)
         with reading() as conn:
-            require_role(conn, ws, user_from_request(rt.engine, request), "owner")
-            if Rows.load(conn, ws, None, "viewer").limited:
+            require_role(conn, ws, user, "owner")
+            if for_people:
+                OP.check_owner(conn, ws, user["id"])
+            elif Rows.load(conn, ws, None, "viewer").limited:
                 raise ActionError(CLOSED, 409)
-            yield conn
+            yield conn, user
 
     @router.get("/workspaces/{ws}/library")
-    def parts(ws: str, request: Request) -> dict:
-        """What an owner can choose from for a token that opens only some parts."""
-        with owned(ws, request) as conn:
-            what = describe(conn, ws)
+    def parts(ws: str, request: Request, for_people: bool = False) -> dict:
+        """What an owner can choose from for a token that opens only some parts, or for a page where people sign in. There it is
+        what the owner sees, also where no agent may."""
+        with owned(ws, request, for_people) as (conn, user):
+            what = describe(conn, ws, view=View.load(conn, ws, "owner", user["id"]) if for_people else None)
         return {"types": [{"id": t["id"], "name": t["name"]} for t in what["types"]], "functions": [{"name": f["name"]} for f in what["functions"]],
                 **{k: [{"name": x["name"], "title": x["title"]} for x in what[k]] for k in ("actions", "metrics")}}
 
     @router.get("/workspaces/{ws}/library/{language}")
-    def for_an_owner(ws: str, language: library.Language, request: Request, token: str | None = None) -> Response:
-        """The library of the whole workspace, or with the id of a token of what that one opens."""
-        with owned(ws, request) as conn:
+    def for_an_owner(ws: str, language: library.Language, request: Request, token: str | None = None, page: str | None = None) -> Response:
+        """The library of the whole workspace, or with the id of a token or a web page of what that one opens."""
+        with owned(ws, request, page is not None) as (conn, _):
+            if page is not None:
+                if language != "typescript":
+                    raise ActionError("A web page runs TypeScript, so its library is only there in that", 422)
+                return write(ws, language, conn, None, OP.one(conn, ws, page))
             t = T.agent_tokens.c
             if token is not None and conn.execute(sa.select(t.id).where(t.workspace_id == ws, t.id == token)).first() is None:
                 raise ActionError("There is no token with that id", 404)

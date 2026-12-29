@@ -38,6 +38,8 @@ export interface Row {
   readonly $type: string;
   readonly $typeId: string;
   readonly $unreadable: { readonly [property: string]: string };
+  /** Properties that whoever asks may not see. They are null here, whatever their value is. */
+  readonly $hidden: readonly string[];
 }
 
 /** A record of a type, whichever of its properties were read. */
@@ -120,7 +122,8 @@ export interface Metric {
   readonly groups: Groups<string>;
 }
 
-/** An action that was asked for. A person decides, so it is `waiting` at first. `possible` is the answer to a check. */
+/** An action that was asked for. It is `waiting` until a person decides, or `applied` if it was done at once. `possible` is the
+ * answer to a check. */
 export interface Run { readonly id: string | null; readonly action: string; readonly status: string; readonly objectId: string | null }
 
 /** `why` is read by the person who decides. The same `key` never asks twice. With `checkOnly` nothing is kept. */
@@ -176,12 +179,13 @@ export class Records<T extends Row> implements AsyncIterable<T> {
     const props = names ? all.filter(([n]) => names.includes(n)) : all;
     const got = await this.client.call("POST", "objects", this.query({
       size, columns: props.map(([, p]) => p.property), ...(after !== null && { after }), ...this.way.sort,
-    })) as { objects: Found[]; next: string | null };
-    return { records: got.objects.map((o) => this.made(o, props)), next: got.next };
+    })) as { objects: Found[]; next: string | null; hidden?: string[] };
+    const hidden = props.filter(([, p]) => got.hidden?.includes(p.property)).map(([n]) => n);
+    return { records: got.objects.map((o) => this.made(o, props, hidden)), next: got.next };
   }
 
-  private made(o: Found, props: [string, Prop<any>][]): T {
-    const row: { [name: string]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {} };
+  private made(o: Found, props: [string, Prop<any>][], $hidden: string[]): T {
+    const row: { [name: string]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {}, $hidden };
     for (const [name, p] of props) row[name] = checked(o.values[p.property] ?? null, p.kind);
     return row as unknown as T;
   }
@@ -268,21 +272,22 @@ export class Client {
   private readonly types: ObjectType<any>[];
   private readonly version: string;
   private readonly base: string;
-  private readonly token: string;
+  private readonly token: string | (() => Promise<string>);
   private readonly timeout: number;
 
-  constructor(options: { token: string; url?: string; timeout?: number }, url: string, version: string, types: ObjectType<any>[]) {
+  constructor(options: { token: string | (() => Promise<string>); url?: string; timeout?: number }, url: string, version: string, types: ObjectType<any>[]) {
     this.types = types;
     this.version = version;
     const to = (options.url ?? url).replace(/\/+$/, "");
-    if (!options.token?.trim()) throw new DataGramError("Give a token of the workspace");
+    const token = typeof options.token === "string" ? options.token.trim() : options.token;
+    if (!token) throw new DataGramError("Give a token of the workspace");
     let at: URL;
     try { at = new URL(to); } catch { throw new DataGramError("Give the address of DataGram as url"); }
     if (at.protocol !== "https:" && !(at.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(at.hostname))) {
       throw new DataGramError("The address of DataGram starts with https://, so that nobody on the way can read the token");
     }
     this.base = `${to}/api/dg/v1/`;
-    this.token = options.token.trim();
+    this.token = token;
     this.timeout = options.timeout ?? 60_000;
   }
 
@@ -295,19 +300,11 @@ export class Client {
 
   /** @internal */
   async call(method: "GET" | "POST", path: string, body?: object): Promise<unknown> {
-    let answer: Response;
-    try {
-      answer = await fetch(this.base + path, {
-        method, redirect: "error", signal: AbortSignal.timeout(this.timeout), // a redirect would send the token to wherever it points
-        headers: { authorization: `Bearer ${this.token}`, accept: "application/json", "content-type": "application/json" },
-        ...(body && { body: JSON.stringify(body) }),
-      });
-    } catch (e) {
-      throw new DataGramError(`DataGram could not be reached: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    const said: unknown = await answer.json().catch(() => null);
-    if (!answer.ok) throw new DataGramError(why(said) || `DataGram answered ${answer.status}`, answer.status);
-    return said;
+    const token = typeof this.token === "string" ? this.token : await this.token();
+    return sent(this.base + path, {
+      method, headers: { authorization: `Bearer ${token}`, accept: "application/json", "content-type": "application/json" },
+      ...(body && { body: JSON.stringify(body) }),
+    }, this.timeout);
   }
 
   /** The records of a type, or those among them with these DataGram ids. */
@@ -354,6 +351,18 @@ export class Client {
   }
 }
 
+async function sent(url: string, how: RequestInit, timeout = 60_000): Promise<unknown> {
+  let answer: Response;
+  try { // a redirect would send the token to wherever it points
+    answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(timeout) });
+  } catch (e) {
+    throw new DataGramError(`DataGram could not be reached: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const said: unknown = await answer.json().catch(() => null);
+  if (!answer.ok) throw new DataGramError(why(said) || `DataGram answered ${answer.status}`, answer.status);
+  return said;
+}
+
 function isDays(v: unknown): v is Days { return typeof v === "object" && v !== null && "fromToday" in v; }
 function text(v: unknown): string | null { return v === null || v === undefined ? null : String(v); }
 function result(v: unknown, kind: Kind): unknown { return v === null || v === undefined ? null : kind === "integer" ? checked(Number(v), kind) : String(v); }
@@ -386,6 +395,6 @@ function ran(said: unknown): Run {
 }
 
 function why(said: unknown): string {
-  const detail = (said as { detail?: unknown } | null)?.detail;
+  const answer = said as { detail?: unknown; error_description?: unknown } | null, detail = answer?.detail ?? answer?.error_description;
   return Array.isArray(detail) ? detail.map((d: { loc?: unknown[]; msg?: string }) => `${(d.loc ?? []).slice(1).join(".")}: ${d.msg ?? ""}`).join("; ") : typeof detail === "string" ? detail : "";
 }

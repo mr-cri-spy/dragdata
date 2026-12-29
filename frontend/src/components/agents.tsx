@@ -4,15 +4,15 @@ import { del, post } from "../api";
 import { num, stamp } from "../format";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
-type Part = "types" | "actions" | "functions" | "metrics";
-type Chosen = Record<Part, string[]>;
+export type Part = "types" | "actions" | "functions" | "metrics";
+export type Chosen = Record<Part, string[]>;
 type Parts = Record<Part, { id?: string; name: string; title?: string }[]>;
-const NOTHING: Chosen = { types: [], actions: [], functions: [], metrics: [] };
+export const NOTHING: Chosen = { types: [], actions: [], functions: [], metrics: [] };
 const PARTS: [Part, string][] = [["types", "Types"], ["actions", "Actions"], ["functions", "Functions"], ["metrics", "Metrics"]];
 
-/** What a program may use. Nothing is chosen at first, so that each part is a decision. */
-function Choose({ ws, chosen, onChange }: { ws: string; chosen: Chosen; onChange: (c: Chosen) => void }) {
-  const state = useApi<Parts>(`/workspaces/${ws}/library`, [ws]);
+/** What a program or a web page may use. Nothing is chosen at first, so that each part is a decision. */
+export function Choose({ ws, chosen, onChange, people }: { ws: string; chosen: Chosen; onChange: (c: Chosen) => void; people?: boolean }) {
+  const state = useApi<Parts>(`/workspaces/${ws}/library${people ? "?for_people=true" : ""}`, [ws, people]);
   return (
     <Async state={state}>
       {(d) => <div style={{ maxHeight: 260, overflowY: "auto" }}>{PARTS.filter(([p]) => d[p].length > 0).map(([p, title]) => (
