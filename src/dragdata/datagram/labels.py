@@ -19,6 +19,8 @@ out reliably, so it stays closed to them.
 
 A label can also ask for a **reason**. Then those who may see what it covers, owners too, do so only for some hours after they
 said why, and the people who change the label read what was said.
+
+Someone can also choose a kind of work, which leaves only some of their labels open (``working.py``).
 """
 from __future__ import annotations
 
@@ -29,7 +31,7 @@ from datetime import datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
-from . import content, folders
+from . import content, folders, working
 from . import db as T
 
 L, ON, WHO, RULED, KEEP, FILE = (T.labels.c, T.label_properties.c, T.label_people.c, T.directory_labels.c, T.label_keepers.c,
@@ -206,6 +208,11 @@ def _may_open(conn: Connection, ws: str, user_id: str | None, role: str) -> tupl
     return every, held | (every - keepers(conn, ws).keys() if role == "owner" else set())
 
 
+def may_open(conn: Connection, ws: str, user_id: str, role: str) -> set[str]:
+    """The labels someone holds or needs not hold, whatever they work on now and whether or not a reason is asked."""
+    return _may_open(conn, ws, user_id, role)[1]
+
+
 def _opened(conn: Connection, user_id: str | None, among: set[str]) -> dict[str, datetime]:
     """Until when the labels are open for someone who said why."""
     return {lid: until for lid, until in conn.execute(sa.select(OP.label_id, sa.func.max(OP.until)).where(
@@ -219,13 +226,16 @@ def _asking(conn: Connection, among: set[str]) -> dict[str, int]:
 def _shut(conn: Connection, ws: str, user_id: str | None, role: str) -> set[str]:
     """The labels whose content someone does not see now. Without a person nobody can say why."""
     every, may = _may_open(conn, ws, user_id, role)
+    if may and (work := working.left_open(conn, ws, user_id, role)) is not None:
+        may = may & work
     asking = _asking(conn, may).keys()
     return every - may | (asking - _opened(conn, user_id, set(asking)).keys())
 
 
 def to_open(conn: Connection, ws: str, user_id: str, role: str) -> list[dict]:
     """The labels that ask this person for a reason, and until when each is open."""
-    asking = _asking(conn, _may_open(conn, ws, user_id, role)[1])
+    may, work = _may_open(conn, ws, user_id, role)[1], working.left_open(conn, ws, user_id, role)
+    asking = _asking(conn, may if work is None else may & work)
     until = _opened(conn, user_id, set(asking))
     return [{"id": r.id, "name": r.name, "hours": asking[r.id], "open_until": until.get(r.id)} for r in conn.execute(
         sa.select(L.id, L.name).where(L.id.in_(asking)).order_by(L.name))]
@@ -254,8 +264,12 @@ def shut_again(conn: Connection, ws: str, user_id: str, lid: str | None = None) 
 
 
 def refusal(conn: Connection, ws: str, user_id: str, role: str) -> str | None:
-    """What to do about a page that is closed because of labels, if a reason is all that is missing."""
+    """What to do about a page that is closed because of labels, if a reason or another choice of work is all that is missing."""
     every, may = _may_open(conn, ws, user_id, role)
+    if every and every == may and (work := working.left_open(conn, ws, user_id, role)) is not None and every - work:
+        if not working.chosen(conn, ws, user_id):
+            return working.CHOOSE
+        return f"{working.OUTSIDE}. {SAY_WHY}" if _shut(conn, ws, user_id, role) - (every - work) else working.OUTSIDE
     return SAY_WHY if every == may and _shut(conn, ws, user_id, role) else None
 
 
@@ -388,7 +402,7 @@ def delete(conn: Connection, ws: str, lid: str, by: str = "") -> str | None:
     name = conn.execute(sa.select(L.name).where(L.workspace_id == ws, L.id == lid)).scalar()
     if name is not None:
         conn.execute(T.label_properties.delete().where(ON.label_id == lid))
-        for table in (T.label_files, T.label_folders, T.label_types, T.label_asks, T.label_openings):
+        for table in (T.label_files, T.label_folders, T.label_types, T.label_asks, T.label_openings, T.work_labels):
             conn.execute(table.delete().where(table.c.label_id == lid))
         conn.execute(T.label_people.delete().where(WHO.label_id == lid))
         conn.execute(T.directory_labels.delete().where(RULED.label_id == lid))
@@ -400,6 +414,7 @@ def delete(conn: Connection, ws: str, lid: str, by: str = "") -> str | None:
 def leave(conn: Connection, ws: str, user_id: str) -> None:
     """Someone who is taken out of the workspace gives their labels back."""
     shut_again(conn, ws, user_id)
+    working.leave(conn, ws, user_id)
     here = sa.select(L.id).where(L.workspace_id == ws)
     conn.execute(T.label_people.delete().where(WHO.user_id == user_id, WHO.label_id.in_(here)))
     conn.execute(T.directory_labels.delete().where(RULED.user_id == user_id, RULED.label_id.in_(here)))
@@ -475,6 +490,10 @@ def audited(conn: Connection, ws: str, user_id: str, role: str) -> Callable[[dic
         elif action in ("label.opened", "label.closed"):
             if line["actor_id"] != user_id and not may(line["target"], then):
                 return None
+        elif action == "work.chosen":  # it takes holding every label of the work
+            if line["actor_id"] != user_id and not all(may(x, (then or {}).get(x)) for x in detail.get("labels", ())):
+                return None
+            detail = {k: v for k, v in detail.items() if k != "keepers"}
         elif action == "workspace.labels_given":
             open_to = {x for x in {*detail.get("labels", ()), *detail.get("changed", ())} if may(x, (then or {}).get(x))}
             changed = detail.get("changed", detail.get("labels", []))

@@ -18,7 +18,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -585,6 +585,30 @@ label_openings = sa.Table(
     sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
     sa.Column("reason", sa.String(500), nullable=False),
     _ts("opened_at"), _ts("until"))
+
+# Kinds of work, the labels that stay open during each, what each person chose, and who has to choose. See working.py.
+works = sa.Table(
+    "works", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_work_name"))
+
+work_labels = sa.Table(
+    "work_labels", metadata,
+    sa.Column("work_id", sa.String(40), sa.ForeignKey("works.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("label_id", sa.String(40), sa.ForeignKey("security_labels.id", ondelete="CASCADE"), primary_key=True))
+
+work_choices = sa.Table(
+    "work_choices", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("user_id", sa.String(40), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("work_id", sa.String(40), nullable=False),  # no foreign key: when the work is deleted, the choice stays and opens nothing
+    _ts("chosen_at"))
+
+work_rules = sa.Table(
+    "work_rules", metadata,
+    sa.Column("workspace_id", sa.String(40), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("must", sa.String(10), nullable=False))  # nobody | members | everyone
 
 # Labels that a rule of the company directory gave, so that it takes back those and not what an owner gave by hand.
 directory_labels = sa.Table(

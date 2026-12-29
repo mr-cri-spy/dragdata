@@ -31,7 +31,7 @@ from . import measures as M
 from . import proposals as P
 from . import directory as DIR
 from . import drafts as DR
-from . import attached, attached_text, code_functions, detailed_links, file_checks, folders, formulas, impact, knowledge, labels, link_limits, linked, matching, own_pages, row_limits, shared_properties
+from . import attached, attached_text, code_functions, detailed_links, file_checks, folders, formulas, impact, knowledge, labels, link_limits, linked, matching, own_pages, row_limits, shared_properties, working
 from . import search as S
 from . import valid_time as V
 from .ai import ask_question, provider_status
@@ -146,6 +146,22 @@ class LabelBody(BaseModel):
     reason_hours: int | None = Field(default=None, ge=0, le=labels.MOST_HOURS)
     types: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(default=None, max_length=500)
     folders: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(default=None, max_length=folders.MOST)
+
+
+class WorkBody(BaseModel):
+    """``id`` null makes a new kind of work. ``labels`` are ids of the security labels that stay open during it."""
+    id: str | None = Field(default=None, max_length=40)
+    name: str = Field(min_length=1, max_length=60)
+    labels: list[Annotated[str, Field(min_length=1, max_length=40)]] = Field(default=[], max_length=200)
+
+
+class WorkChoice(BaseModel):
+    """``id`` null goes back to everything that this person may see."""
+    id: str | None = Field(max_length=40)
+
+
+class WorkRule(BaseModel):
+    must: Literal["nobody", "members", "everyone"]
 
 
 class FolderBody(BaseModel):
@@ -693,7 +709,7 @@ def build_router(rt: Runtime) -> APIRouter:
             changed(conn, ws)
 
     @contextmanager
-    def _in_folders() -> Iterator[None]:
+    def _said_plainly() -> Iterator[None]:
         try:
             yield
         except PermissionError as exc:
@@ -712,7 +728,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.put("/workspaces/{ws}/folders")
     def save_folder(ws: str, body: FolderBody, user: dict = Depends(current_user)) -> dict:
         """Make a folder for files, or rename or move one."""
-        with engine.begin() as conn, _in_folders():
+        with engine.begin() as conn, _said_plainly():
             role = ws_guard(conn, ws, user, "editor")
             did, touched = folders.save(conn, ws, body.id, body.name, body.parent_id, user["id"], role)
             _covers(conn, ws, touched)
@@ -722,7 +738,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.delete("/workspaces/{ws}/folders/{did}")
     def delete_folder(ws: str, did: str, user: dict = Depends(current_user)) -> dict:
         """The files in it stay, in the folder around it."""
-        with engine.begin() as conn, _in_folders():
+        with engine.begin() as conn, _said_plainly():
             role = ws_guard(conn, ws, user, "editor")
             name, touched = folders.delete(conn, ws, did, user["id"], role)
             _covers(conn, ws, touched)
@@ -732,7 +748,7 @@ def build_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/folders/files")
     def move_files(ws: str, body: ToFolder, user: dict = Depends(current_user)) -> dict:
         """Move files, with every version of them, or take them out of their folder."""
-        with engine.begin() as conn, _in_folders():
+        with engine.begin() as conn, _said_plainly():
             role = ws_guard(conn, ws, user, "editor")
             f = T.files.c
             found = dict(conn.execute(sa.select(f.id, f.filename).where(f.workspace_id == ws, f.id.in_(body.files), f.deleted_at.is_(None))).all())
@@ -790,6 +806,54 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user)
             labels.shut_again(conn, ws, user["id"], lid)
             audit(conn, ws, user, "label.closed", lid, {"keepers": labels.keepers_of(conn, ws, lid)})
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/work/mine")
+    def work_to_choose(ws: str, user: dict = Depends(current_user)) -> dict:
+        """The kinds of work this person can choose, and what they chose."""
+        with engine.connect() as conn:
+            role = ws_guard(conn, ws, user)
+            return working.mine(conn, ws, user["id"], role, labels.may_open(conn, ws, user["id"], role))
+
+    @router.post("/workspaces/{ws}/work/choose")
+    def choose_work(ws: str, body: WorkChoice, user: dict = Depends(current_user)) -> dict:
+        """See only what one kind of work leaves open, or everything again."""
+        with engine.begin() as conn, _said_plainly():
+            role = ws_guard(conn, ws, user)
+            name = working.choose(conn, ws, user["id"], role, body.id, labels.may_open(conn, ws, user["id"], role))
+            opens = sorted(working.left_open(conn, ws, user["id"], role) or ())
+            audit(conn, ws, user, "work.chosen", body.id or ws, {"name": name, "labels": opens, "keepers": {x: labels.keepers_of(conn, ws, x) for x in opens}})
+        return {"ok": True}
+
+    @router.get("/workspaces/{ws}/work")
+    def kinds_of_work(ws: str, user: dict = Depends(current_user)) -> dict:
+        with engine.connect() as conn:
+            ws_guard(conn, ws, user, "owner")
+            return working.listed(conn, ws)
+
+    @router.put("/workspaces/{ws}/work")
+    def save_work(ws: str, body: WorkBody, user: dict = Depends(current_user)) -> dict:
+        """Name a kind of work and say which labels stay open during it."""
+        with engine.begin() as conn, _said_plainly():
+            ws_guard(conn, ws, user, "owner")
+            wid = working.save(conn, ws, body.id, body.name, body.labels, labels.of_others(conn, ws, user["id"]))
+            audit(conn, ws, user, "work.saved", wid, {"name": body.name.strip(), "labels": sorted(set(body.labels))})
+        return {"id": wid}
+
+    @router.put("/workspaces/{ws}/work/rule")
+    def save_work_rule(ws: str, body: WorkRule, user: dict = Depends(current_user)) -> dict:
+        """Say who has to choose what they work on before any label opens to them."""
+        with engine.begin() as conn, _said_plainly():
+            ws_guard(conn, ws, user, "owner")
+            working.ask(conn, ws, body.must)
+            audit(conn, ws, user, "work.rule_saved", ws, {"must": body.must})
+        return {"ok": True}
+
+    @router.delete("/workspaces/{ws}/work/{kid}")
+    def delete_work(ws: str, kid: str, user: dict = Depends(current_user)) -> dict:
+        with engine.begin() as conn, _said_plainly():
+            ws_guard(conn, ws, user, "owner")
+            audit(conn, ws, user, "work.deleted", kid, {"name": working.delete(conn, ws, kid)})
         return {"ok": True}
 
     @router.delete("/workspaces/{ws}/labels/{lid}")

@@ -146,6 +146,33 @@ interaction, with prompts and answers an administrator designs. Here it is one q
 `GET /api/dg/workspaces/{ws}/labels/mine` lists the labels that ask you, `POST .../labels/{id}/open` with `{"reason": "..."}` opens one, and
 `POST .../labels/{id}/close` closes it.
 
+## Kinds of work
+
+Someone who holds several labels sees everything they cover at once, and a salary can get into a customer report by accident. An owner can name
+kinds of work, such as "Year-end audit", each with the labels that stay open during it, on the Administration page under "Kinds of work". People
+choose one with the button at the top of the page, which then shows its name:
+
+- **All their other labels are closed**, for owners too, until they choose again. What has no label stays open. A work with no labels closes
+  all protected data, for example to share a screen.
+- A choice gives nobody a label. Someone can choose only a work whose labels they may all open, and does not see the names of the others.
+  A label they lose, or one that asks for a reason, is as closed during a work as without one.
+- The choice counts for the person in that workspace, in every browser and in a [web page of your own](DATAGRAM_LIBRARY.md#a-web-page-where-people-sign-in),
+  until they choose again. It does not end when they sign out.
+- An owner can say that viewers and editors, or everyone, **must choose**. Until they do, all their labels are closed. If a work is deleted while
+  somebody is in it, all their labels are closed too, until they choose again.
+- Only those who look after a label can leave it open in a work. Any owner can take it out of one.
+- The audit log has each choice. If the work leaves a label open that somebody looks after, only they and the person who chose read that line.
+
+This separates what is on the screen. It does not stop someone from remembering a value, or from writing it somewhere else during another work.
+The news that DataGram sends somebody by email follows their choice as well.
+
+It is the counterpart of Palantir's [scoped sessions](https://www.palantir.com/docs/foundry/administration/configure-scoped-sessions/). Those
+belong to one sign-in, can be asked for at each login, and an administrator can allow chosen groups to go without. Here the choice stays
+until it is changed, and who may go without is decided by role.
+
+`GET /api/dg/workspaces/{ws}/work/mine` lists what you can choose, and `POST .../work/choose` with `{"id": "..."}` or `{"id": null}` chooses. For
+owners: `GET` and `PUT .../work`, `DELETE .../work/{id}`, and `PUT .../work/rule` with `{"must": "nobody" | "members" | "everyone"}`.
+
 ## Limits
 
 - **Owners see everything**, unless somebody looks after the label.
@@ -155,8 +182,8 @@ interaction, with prompts and answers an administrator designs. Here it is one q
   found. The label's page lists what it covers now, so check it.
 - A label covers a kind of record, not some records of it. For those, see [who can see an object](DATAGRAM_ROW_LIMITS.md). Text inside an
   uploaded PDF or Word file is covered only by a label on that file.
-- Going back to an older version of DataGram ignores labels, does not know those on whole kinds of records, or opens those that keep owners out to every owner and those that ask for a reason without one.
+- Going back to an older version of DataGram ignores labels, does not know those on whole kinds of records or in folders, forgets which work people chose, or opens those that keep owners out to every owner and those that ask for a reason without one.
 
 ## How it is built
 
-`content.py` tells what a column holds, `labels.py` holds the labels, and `visibility.py` applies them.
+`content.py` tells what a column holds, `labels.py` holds the labels, `folders.py` the folders and `working.py` the kinds of work, and `visibility.py` applies them.

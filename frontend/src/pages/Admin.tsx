@@ -4,6 +4,7 @@ import { KeyRound, Trash2, UserPlus } from "lucide-react";
 import { del, patch, post, put } from "../api";
 import { DirectoryPanel } from "../components/directory";
 import { LabelsPanel } from "../components/labels";
+import { WorkPanel } from "../components/working";
 import { GroupSees, MemberSees, type Group, type Sees } from "../components/limited";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Field, Modal, Tabs, useAction, useApi, useToast } from "../components/ui";
@@ -150,6 +151,7 @@ function WorkspaceSettings({ ws }: { ws: string }) {
       </section>
 
       {isOwner && <LabelsPanel key={`${members.data?.items.length} ${rulesSaved}`} ws={ws} people={members.data?.items ?? []} onSaved={() => setLabelsSaved((n) => n + 1)} />}
+      {isOwner && <WorkPanel ws={ws} changed={labelsSaved} />}
 
       {isOwner && <DirectoryPanel key={`rules ${labelsSaved}`} ws={ws} onSaved={() => { again(); setRulesSaved((n) => n + 1); }} />}
 
