@@ -7,7 +7,7 @@ and when objects and links appeared or went away. No daily copies are kept.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time
 
@@ -54,13 +54,14 @@ def end_of(day: date) -> datetime:
 
 
 class Past:
-    def __init__(self, conn: Connection, ws: str, type_ids: list[str], link_type_ids: set[str] | None = None):
+    def __init__(self, conn: Connection, ws: str, type_ids: list[str], link_type_ids: set[str] | None = None, others: Collection[str] = ()):
+        """``others`` are types to know the records of besides, which a function in code searches."""
         self.conn, self.ws = conn, ws
         self.types = G._type_map(conn, ws)
         ltypes = G._link_type_map(conn, ws)
         ends = {ltypes[i][k] for i in link_type_ids or () for k in ("source_type_id", "target_type_id")}
         o, v = T.objects.c, T.object_versions.c
-        about = [o.workspace_id == ws, o.object_type_id.in_({*type_ids, *ends})]
+        about = [o.workspace_id == ws, o.object_type_id.in_({*type_ids, *ends, *others})]
         joined = T.object_versions.join(T.objects, o.id == v.object_id)
         size = sum(conn.execute(sa.select(sa.func.count()).select_from(f).where(*about)).scalar() or 0
                    for f in (T.objects, joined))
@@ -136,6 +137,10 @@ class Past:
             s = self._at(life, at)
             if s and s.object_type_id in self.wanted:
                 yield s
+
+    def every(self, type_id: str, at: datetime) -> Iterator[State]:
+        """All that was there of one type."""
+        return (s for x in self.lives.values() if x.type_id == type_id and (s := self._at(x, at)))
 
     def degree(self, at: datetime) -> dict[tuple[str, str], Counter]:
         """How many links of each type left ("out") and reached ("in") every object, of those between objects that were there."""

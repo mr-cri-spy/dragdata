@@ -239,7 +239,7 @@ class DataGramMCP:
             ltypes = G._link_type_map(conn, self.ws)
             shapes = I.list_interfaces(conn, self.ws)
             held, detailed = link_limits.in_words(conn, self.ws), detailed_links.in_words(conn, self.ws)
-            written = [{"use": use, "what": what} for _, use, what in CF.own(conn, self.ws).values()]
+            written = [{"use": use, "what": what} for _, use, what in CF.own(conn, self.ws).values()] + CF.for_a_record(conn, self.ws)
             made, shared = F.listed(conn, self.ws), shared_properties.described(conn, self.ws)
             counts = dict(conn.execute(sa.select(T.objects.c.object_type_id, sa.func.count()).where(
                 T.objects.c.workspace_id == self.ws, T.objects.c.status == "active")

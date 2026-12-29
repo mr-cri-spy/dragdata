@@ -46,6 +46,7 @@ A formula can use other formulas of the same type, but not in a circle.
 | `latest(Reading, takenAt, pressure)` | the value of the record with the latest date or time. `earliest` gives the first one |
 | `series(Reading, takenAt, pressure)` | all of them in order, as a line on the page of the record |
 | `my_function(list(Invoice, amount))` | the value of each, handed to a [function in code](DATAGRAM_CODE_FUNCTIONS.md#a-list-from-linked-records) |
+| `my_function(this)` | the record itself, handed to a [function in code that reads other records](DATAGRAM_CODE_FUNCTIONS.md#a-formula-that-hands-over-its-record) |
 
 The first word says which records: the name of the linked type, or the name of the link when several links lead to that
 type. The form has a button for each. What follows is about each linked record, and can use the formulas of its type.

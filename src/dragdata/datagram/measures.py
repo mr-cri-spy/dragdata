@@ -678,8 +678,8 @@ class _History:
             made = t.calculated
             money = {n for n in made.ready if CURRENCY.fullmatch(n)} if made and d.aggregate in OF_AMOUNTS else set()  # as _matching
             read = made.linked_of({*d.properties(), *also, *money}) if made else {}
-            self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {x.way.link_type_id for s in read.values() for x in s.reach()}
-                             | (self.of.link_type_ids if self.of else set()))
+            self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {i for s in read.values() for x in s.reach() for i in x.follows}
+                             | (self.of.link_type_ids if self.of else set()), {i for s in read.values() for x in s.reach() for i, _, _ in x.by_type()})
         except TooMuchHistory as exc:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day

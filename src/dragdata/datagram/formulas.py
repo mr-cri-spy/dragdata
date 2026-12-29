@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Context, Decimal, DecimalException, localcontext, ROUND_HALF_UP
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 from pydantic import Field
@@ -30,6 +30,9 @@ from .actions import ActionError, _number, _plain, _Strict
 from .pipeline import _record_ontology_change
 from .row_limits import Rows
 from .visibility import View
+
+if TYPE_CHECKING:
+    from .this_record import Asked
 
 NUMBER, TEXT, DATE, YESNO, EMPTY = "number", "text", "date", "yes or no", "empty"
 # What a property type is called here, and what the kinds are called as property types.
@@ -47,6 +50,7 @@ class FormulaError(ActionError):
 
 
 Own = dict[str, tuple[Callable[[list[Any]], Any], str, str]]  # like FUNCTIONS
+Asks = Callable[[str], "Asked | None"]  # what a type's formulas need to hand their record to the function of this name
 Env = tuple[Callable[[str], Any], date]  # how to get a property's value, and which day is today
 
 
@@ -222,12 +226,14 @@ def _plus_days(d: date, n: Decimal) -> date | None:
 
 
 class _Parser:
-    def __init__(self, text: str, kinds: dict[str, str], ways: Callable[[str], L.Way] | None = None, own: Own | None = None):
+    def __init__(self, text: str, kinds: dict[str, str], ways: Callable[[str], L.Way] | None = None, own: Own | None = None,
+                 asks: Asks | None = None):
         if len(text) > MAX_LENGTH:
             raise FormulaError(f"A formula can have {MAX_LENGTH} characters")
         self.functions = {**FUNCTIONS, **(own or {})}
         self.kinds, self.inputs, self.tokens, self.at, self.depth = kinds, set[str](), list(tokens(text)), 0, 0
-        self.ways, self.linked, self.within = ways, list[L.Linked](), None  # type: tuple[Any, list, L.Way | None]
+        self.ways, self.linked, self.within = ways, [], None  # type: tuple[Any, list[L.Linked | Asked], L.Way | None]
+        self.asks = asks
 
     def peek(self, *ops: str) -> str | None:
         kind, value = self.tokens[self.at] if self.at < len(self.tokens) else ("end", "")
@@ -358,6 +364,8 @@ class _Parser:
                 raise FormulaError(self.not_linked(value, self.within))
             if value not in self.kinds:
                 near = next((k for k in self.kinds if k.casefold() == value.casefold()), None)
+                if value.lower() == "this" and not near:
+                    raise FormulaError("this is the whole record, which can only be handed to a function in code that reads records, as in owes(this)")
                 raise FormulaError(f"There is no property {value!r}" + (f". Did you mean {near}?" if near else ""))
             if self.kinds[value] == series.KIND:
                 raise FormulaError(_WHOLE)
@@ -377,6 +385,8 @@ class _Parser:
         if name.lower() in L.FUNCTIONS:
             return self.over_linked(name.lower())
         found = self.functions.get(name.lower())
+        if found is None and self.asks and (asked := self.asks(name.lower())):
+            return self.on_this(asked)
         if found is None:
             raise FormulaError(f"There is no function {name!r}. You can use {', '.join([*self.functions, *(L.FUNCTIONS if self.ways else ())])}")
         in_code = name.lower() not in FUNCTIONS
@@ -387,6 +397,30 @@ class _Parser:
                 args.append(self.handed(in_code))
         self.close()
         return found[0](args)
+
+    def on_this(self, asked: Asked) -> Expr:
+        """``late_fee(this, 30)``: a function in code that reads records, starting at the one that the formula belongs to."""
+        f = asked.f
+        if self.within:
+            raise FormulaError(f"{f.name} reads records, so it cannot be used about linked ones. Give {self.within.type_name} a formula with it, and use that one here")
+        record = CF.P.record_of(next(iter(asked.types.values())))
+        args: list[Expr] = []
+        while not self.peek(")"):
+            if args and not self.take(","):
+                break
+            if len(args) < len(f.inputs) and f.inputs[len(args)][1].endswith(CF.P.RECORD) and self.tokens[self.at:self.at + 1] == [("name", "this")]:
+                self.at += 1
+                args.append(Expr(record, lambda env: "this"))
+            else:
+                args.append(self.handed(True))
+        self.close()
+        CF.fits(f, args)
+        self.linked.append(asked)
+
+        def run(env: Env) -> Any:
+            ask = env[0](asked.key)
+            return None if ask is None else ask([a.run(env) for a in args], env[1])
+        return Expr(f.gives, run)
 
     def handed(self, in_code: bool) -> Expr:
         """One value for a function. One in code can also get a list of linked values, and nothing else can."""
@@ -507,7 +541,7 @@ class Calculated:
     needs: dict[str, set[str]] = field(default_factory=dict)  # formula -> the stored properties behind it, usable or not
     problems: dict[str, str] = field(default_factory=dict)
     uses: dict[str, set[str]] = field(default_factory=dict)  # formula -> every other formula behind it
-    linked: dict[str, list[L.Linked]] = field(default_factory=dict)  # formula -> what it reads itself from linked records
+    linked: dict[str, list[L.Linked | Asked]] = field(default_factory=dict)  # formula -> what it reads itself from linked records
 
     @property
     def properties(self) -> list[dict]:
@@ -523,7 +557,7 @@ class Calculated:
         """The stored properties and the formulas that can be used."""
         return {k: v for k, v in self.kinds.items() if k not in self.problems} | {n: e.kind for n, e in self.ready.items()}
 
-    def linked_of(self, names: Iterable[str]) -> dict[str, L.Linked]:
+    def linked_of(self, names: Iterable[str]) -> dict[str, L.Linked | Asked]:
         """What the named formulas need from linked records, also through each other."""
         return {s.key: s for n in names if n in self.ready for x in (n, *sorted(self.uses.get(n, ()))) for s in self.linked.get(x, ())}
 
@@ -564,9 +598,10 @@ class Calculated:
         return get
 
 
-def build(properties: list[dict], formulas: dict[str, str], ways: Callable[[str], L.Way] | None = None, own: Own | None = None) -> Calculated:
+def build(properties: list[dict], formulas: dict[str, str], ways: Callable[[str], L.Way] | None = None, own: Own | None = None,
+          asks: Asks | None = None) -> Calculated:
     """Read every formula of a type, those that others use first. ``ways`` finds the linked records that a word stands for,
-    and ``own`` holds the functions that the workspace wrote in code."""
+    ``own`` holds the functions that the workspace wrote in code, and ``asks`` finds those that read the record itself."""
     out = Calculated({p["name"]: kind_of(p) for p in properties})
     stored, named = set(out.kinds), {n: names_in(text) for n, text in formulas.items()}
     # A name stays the formula's even if a file brings a property called the same. Otherwise the ones that use it
@@ -596,7 +631,7 @@ def build(properties: list[dict], formulas: dict[str, str], ways: Callable[[str]
                 return
             kinds[other] = out.ready[other].kind
         try:
-            p = _Parser(formulas[name], kinds, ways, own)
+            p = _Parser(formulas[name], kinds, ways, own, asks)
             expr = p.whole()
         except FormulaError as exc:
             out.problems[name] = str(exc)
@@ -700,8 +735,27 @@ def _texts(conn: Connection, ws: str, type_id: str) -> dict[str, str]:
         F.c.workspace_id == ws, F.c.object_type_id == type_id).order_by(F.c.created_at, F.c.name))}
 
 
+class _Code:
+    """The functions in code of a workspace, for the formulas of its types."""
+
+    def __init__(self, conn: Connection, ws: str):
+        self.conn, self.ws = conn, ws
+        self.own, self.ready, self.meter = CF.for_types(conn, ws)
+        self.maps: tuple[dict[str, dict], list[dict]] | None = None
+
+    def asks(self, type_id: str) -> Asks:
+        def asked(name: str) -> Asked | None:
+            f = self.ready.get(name)
+            if f is None or not f.on_records:
+                return None
+            from . import this_record  # it builds on this module
+            self.maps = self.maps or _maps(self.conn, self.ws)
+            return this_record.reach(f, self.ready, self.meter, *self.maps, type_id)
+        return asked
+
+
 def _ways(conn: Connection, ws: str, type_id: str, instead: dict[str, dict[str, str]] | None = None, far: int = L.FAR,
-          own: Own | None = None) -> Callable[[str], L.Way]:
+          code: _Code | None = None) -> Callable[[str], L.Way]:
     """Finds linked records by name. ``instead`` holds formulas to use in place of the saved ones, by type. ``far`` is how many
     links can follow each other, which also ends formulas of two types that read each other."""
     ends: list[L.End] | None = None
@@ -720,15 +774,15 @@ def _ways(conn: Connection, ws: str, type_id: str, instead: dict[str, dict[str, 
         if e.type_id not in read:
             texts = (instead or {}).get(e.type_id)
             read[e.type_id] = build(types[e.type_id]["properties"], _texts(conn, ws, e.type_id) if texts is None else texts,
-                                    _ways(conn, ws, e.type_id, instead, far - 1, own), own)
+                                    _ways(conn, ws, e.type_id, instead, far - 1, code), code and code.own, code and code.asks(e.type_id))
         return L.Way(e.link_type_id, e.link, e.own, e.type_id, e.type_name, read[e.type_id])
     return way
 
 
 def _built(conn: Connection, ws: str, type_id: str, properties: list[dict], texts: dict[str, str],
            instead: dict[str, dict[str, str]] | None = None) -> Calculated:
-    own = CF.own(conn, ws)
-    return build(properties, texts, _ways(conn, ws, type_id, instead, own=own), own)
+    code = _Code(conn, ws)
+    return build(properties, texts, _ways(conn, ws, type_id, instead, code=code), code.own, code.asks(type_id))
 
 
 def target(conn: Connection, ws: str, ident: str) -> I.Target | None:
@@ -757,8 +811,17 @@ def _linked_reads(made: Calculated, name: str) -> list[dict]:
     """The types a formula reads over one link or more, with the properties. A plain count reads none."""
     out: dict[str, dict] = {}
     for x in (y for s in made.linked_of([name]).values() for y in s.reach()):
-        out.setdefault(x.way.type_id, {"type_id": x.way.type_id, "type": x.way.type_name, "properties": set()})["properties"] |= {p for _, p in x.near}
+        for tid, called, props in x.by_type():
+            out.setdefault(tid, {"type_id": tid, "type": called, "properties": set()})["properties"] |= props
     return [{**x, "properties": sorted(x["properties"])} for x in out.values()]
+
+
+def troubles(conn: Connection, ws: str) -> dict[str, str]:
+    """The formulas that cannot be used, and why."""
+    if not conn.execute(sa.select(F.c.id).where(F.c.workspace_id == ws).limit(1)).first():
+        return {}
+    types = G._type_map(conn, ws)
+    return {f"{types[tid]['name']}.{f['name']}": f["problem"] for tid, fs in listed(conn, ws).items() for f in fs if f["problem"]}
 
 
 def reaching(conn: Connection, ws: str) -> dict[tuple[str, str], set[str]]:
@@ -780,7 +843,8 @@ def on_object(conn: Connection, ws: str, detail: dict, view: View, rows: Rows | 
     found = L.load(conn, ws, made, seen, today, [o["id"]])
     values = made.values(o["properties"], seen, today, found.of(o["id"]))
     return [{"name": n, "value": values[n], "type": _TYPE[made.ready[n].kind], "formula": texts[n], "reads": sorted(made.needs[n]),
-             "linked": [{"type": s.way.type_name, "records": found.records(o["id"], k)} for k, s in made.linked_of([n]).items()]}
+             "linked": [x for k, s in made.linked_of([n]).items() for x in (
+                 [{"type": s.way.type_name, "records": found.records(o["id"], k)}] if isinstance(s, L.Linked) else found.companies[k].seen(o["id"]))]}
             for n in seen]
 
 
@@ -837,7 +901,7 @@ def preview(conn: Connection, ws: str, type_id: str, body: FormulaBody, view: Vi
         if len(shown) < 5:
             shown.append({"id": r.id, "title": r.title, "value": v})
     return {"type": _TYPE[made.ready[body.name].kind], "reads": sorted(made.needs[body.name]), "linked": _linked_reads(made, body.name), "looked_at": total, "empty": empty,
-            "objects": shown}
+            "why": next((c.why for c in found.companies.values() if c.why), None), "objects": shown}
 
 
 def save(conn: Connection, ws: str, type_id: str, body: FormulaBody, view: View, user: dict) -> None:

@@ -78,8 +78,26 @@ def _current(conn: Connection, ws: str) -> list[Any]:
 def own(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, str]]:
     """The functions of a workspace as ``formulas.FUNCTIONS`` lists its own. All that is worked out with one such list
     shares one limit of steps, and so does all that ``one_answer`` holds."""
+    return for_types(conn, ws)[0]
+
+
+def for_types(conn: Connection, ws: str) -> tuple[dict[str, tuple[Callable, str, str]], dict[str, P.Function], P.Meter]:
+    """``own``, with every function by name and the steps that are left, for the formulas of a type: they can also hand
+    their record to a function that reads records."""
     meter, all_of_them = _ANSWER.get() or P.Meter(), _ready(_current(conn, ws))
-    return {f.name: (_called(f, meter, all_of_them), f.use, f.about or _BY_AN_OWNER) for f in all_of_them.values() if not f.on_records}
+    return ({f.name: (_called(f, meter, all_of_them), f.use, f.about or _BY_AN_OWNER) for f in all_of_them.values() if not f.on_records},
+            all_of_them, meter)
+
+
+def for_a_record(conn: Connection, ws: str) -> list[dict]:
+    """The functions on records that a formula can call, as it writes them, with the type whose formulas can. None is any type."""
+    out = []
+    for f in ready(conn, ws).values():
+        kinds = {k for _, k, _ in f.inputs if k.endswith(P.RECORD)}
+        if f.on_records and f.gives in P.KINDS.values() and len(kinds) < 2:
+            use = f"{f.name}({', '.join('this' if k.endswith(P.RECORD) else n for n, k, _ in f.inputs)})"
+            out.append({"use": use, "what": f.about or _BY_AN_OWNER, "type": min(kinds).removesuffix(P.RECORD) if kinds else None})
+    return out
 
 
 def own_for_rows(conn: Connection, ws: str) -> dict[str, tuple[Callable, str, str]]:
@@ -130,15 +148,22 @@ def _ready(rows: Iterable[Any]) -> dict[str, P.Function]:
     return dict(sorted(out.items()))
 
 
+def fits(f: P.Function, args: list[Any]) -> None:
+    """Refuse values of another number or kind than the function takes."""
+    from .formulas import EMPTY, FormulaError  # it builds on this module
+    if len(args) != len(f.inputs):
+        raise FormulaError(f"{f.use} takes {len(f.inputs)} value{'' if len(f.inputs) == 1 else 's'}, not {len(args)}")
+    for a, (name, kind, _) in zip(args, f.inputs):
+        if a.kind.casefold() != kind.casefold() and a.kind != EMPTY:
+            raise FormulaError(f"{name} of {f.name} is a {kind}, and got a {a.kind}" + (
+                ". Write this for the record itself" if kind.endswith(P.RECORD) and not a.kind.endswith(P.RECORD) else ""))
+
+
 def _called(f: P.Function, meter: P.Meter, others: dict[str, P.Function]) -> Callable[[list[Any]], Any]:
-    from .formulas import EMPTY, Expr, FormulaError  # it builds on this module
+    from .formulas import Expr  # it builds on this module
 
     def make(args: list[Any]) -> Any:
-        if len(args) != len(f.inputs):
-            raise FormulaError(f"{f.use} takes {len(f.inputs)} value{'' if len(f.inputs) == 1 else 's'}, not {len(args)}")
-        for a, (name, kind, _) in zip(args, f.inputs):
-            if a.kind not in (kind, EMPTY):
-                raise FormulaError(f"{name} of {f.name} is a {kind}, and got a {a.kind}")
+        fits(f, args)
 
         def run(env: tuple[Callable[[str], Any], date]) -> Any:
             try:
@@ -434,7 +459,11 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
     for name in sorted(follow):
         if wrong := _wrong(have[name].code, [Example(**e) for e in have[name].examples], others):
             raise ActionError(f"{name} calls {f.name}, and would no longer give what its examples say. {wrong}", 409)
+    from .formulas import troubles
+    before = troubles(conn, ws) if old and f.on_records else {}
     version = _add(conn, ws, f.name, body.code, [e.model_dump(mode="json") for e in body.examples], user)
+    if old and f.on_records and (new := {k: why for k, why in troubles(conn, ws).items() if k not in before}):
+        raise ActionError("{} uses it and would stop working: {}".format(*min(new.items())), 409)
     if old and old.code != body.code:
         _make_again(conn, ws, {f.name, *follow})
     return {"name": f.name, "version": version}

@@ -1331,6 +1331,7 @@ def build_router(rt: Runtime) -> APIRouter:
             labelled = labels.on_properties(conn, ws)
             interfaces, shared = list_interfaces(conn, ws), shared_properties.listed(conn, ws)
             calculated, written = formulas.listed(conn, ws), code_functions.own(conn, ws)
+            for_a_record = code_functions.for_a_record(conn, ws)
             sizes, detailed = link_limits.summary(conn, ws), detailed_links.listed(conn, ws)
             by_id = {t["id"]: dict(t) for t in types}
             versions = conn.execute(sa.select(T.ontology_changes).where(T.ontology_changes.c.workspace_id == ws)
@@ -1342,7 +1343,7 @@ def build_router(rt: Runtime) -> APIRouter:
                                  for t in types],
                 "interfaces": interfaces, "shared_properties": shared,
                 "formula_functions": [{"use": use, "what": what} for _, use, what in {**formulas.FUNCTIONS, **written}.values()]
-                + [{"use": use, "what": what} for use, what in linked.FUNCTIONS.values()],
+                + [{"use": use, "what": what} for use, what in linked.FUNCTIONS.values()] + for_a_record,
                 "detailed_links": detailed,
                 "link_types": [{**dict(lk), "link_count": lcounts.get(lk["id"], 0), "one_target": False, "one_source": False,
                                 "most_targets": 0, "most_sources": 0, "over_limit": 0, **sizes.get(lk["id"], {})} for lk in ltypes],

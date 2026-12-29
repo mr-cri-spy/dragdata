@@ -581,7 +581,7 @@ def test_a_currency_from_linked_records_is_read_for_the_past_only_where_it_matte
     _cmetric(links, name="how_many", title="How many", aggregate="count", property=None)
     read, guarded = [], []
     start, renamed = past.Past.__init__, past.Past.renamed_on
-    monkeypatch.setattr(past.Past, "__init__", lambda self, conn, ws, tids, ways=None: read.append(ways) or start(self, conn, ws, tids, ways))
+    monkeypatch.setattr(past.Past, "__init__", lambda self, conn, ws, tids, ways=None, others=(): read.append(ways) or start(self, conn, ws, tids, ways, others))
     monkeypatch.setattr(past.Past, "renamed_on", lambda self, pairs: guarded.append((links.inv["id"], "amount") in pairs) or renamed(self, pairs))
     assert links.get("measures/how_many/history")["points"][-1]["value"] == 3
     links.get("measures/all_owed/history")

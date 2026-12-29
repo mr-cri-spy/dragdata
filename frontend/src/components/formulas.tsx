@@ -9,8 +9,8 @@ import { Badge, Field, Modal, useAction } from "./ui";
 export interface Formula { name: string; formula: string; description: string; type: string | null; reads: string[]; linked: LinkedReads[]; problem: string | null }
 export interface LinkedReads { type_id: string; type: string; properties: string[] }
 export interface LinkedName { use: string; type_id: string; type: string; link: string }
-export interface FormulaFunction { use: string; what: string }
-interface Preview { type: string; reads: string[]; looked_at: number; empty: number; objects: { id: string; title: string; value: unknown }[] }
+export interface FormulaFunction { use: string; what: string; type?: string | null }  // type: only formulas of this one can use it
+interface Preview { type: string; reads: string[]; looked_at: number; empty: number; why: string | null; objects: { id: string; title: string; value: unknown }[] }
 type About = { id: string; name: string; properties: { name: string; type: string }[]; formulas: Formula[]; linked: LinkedName[] };
 
 const PLAIN = /^[A-Za-z_]\w*$/;
@@ -62,15 +62,15 @@ function EditFormula({ type, functions, old, onClose, onSaved }: { type: About; 
         {result?.error && <p style={{ color: "var(--bad)" }}>{result.error}.</p>}
         {d && (
           <div className="stack tight">
-            <p>It gives a {d.type === "decimal" ? "number" : d.type === "boolean" ? "yes or no" : d.type === "time series" ? "line of values over time, for the page of a record" : d.type}. {d.empty > 0 ? `${num(d.empty)} of the ${num(d.looked_at)} objects tried have no value, because something it needs is missing.` : `All ${num(d.looked_at)} objects tried have a value.`}</p>
+            <p>It gives a {d.type === "decimal" ? "number" : d.type === "boolean" ? "yes or no" : d.type === "time series" ? "line of values over time, for the page of a record" : d.type}. {d.empty > 0 ? `${num(d.empty)} of the ${num(d.looked_at)} objects tried have no value, because something it needs is missing${d.why ? ` or the function could not go on: ${d.why}` : ""}.` : `All ${num(d.looked_at)} objects tried have a value.`}</p>
             {d.objects.length > 0 && <table className="data"><tbody>{d.objects.map((o) => <tr key={o.id}><td>{o.title}</td><td className="num">{isSeries(o.value) ? inWords(o.value) : show(o.value)}</td></tr>)}</tbody></table>}
           </div>
         )}
       </div>
       <Field label="What it means (optional)"><input className="input" value={description} maxLength={300} onChange={(e) => setDescription(e.target.value)} /></Field>
       <details className="more"><summary>What a formula can do</summary>
-        <p className="small">Use + - * / and brackets, compare with = != &lt; &lt;= &gt; &gt;=, and join conditions with and, or, not. Put text in quotes. Taking one date from another gives days. To add up linked records, name them first, then the value of each one: <span className="mono">total(Invoice, amount - paid, due &lt; today())</span>. The value can be a formula of theirs, which may read what is linked to them.</p>
-        <table className="data"><tbody>{functions.map((f) => <tr key={f.use}><td><button type="button" className="btn sm ghost mono xs" onClick={() => insert(f.use)}>{f.use}</button></td><td className="small">{f.what}</td></tr>)}</tbody></table>
+        <p className="small">Use + - * / and brackets, compare with = != &lt; &lt;= &gt; &gt;=, and join conditions with and, or, not. Put text in quotes. Taking one date from another gives days. To add up linked records, name them first, then the value of each one: <span className="mono">total(Invoice, amount - paid, due &lt; today())</span>. The value can be a formula of theirs, which may read what is linked to them. A function in code that reads records gets the whole record as <span className="mono">this</span>.</p>
+        <table className="data"><tbody>{functions.filter((f) => !f.type || f.type.toLowerCase() === type.name.toLowerCase()).map((f) => <tr key={f.use}><td><button type="button" className="btn sm ghost mono xs" onClick={() => insert(f.use)}>{f.use}</button></td><td className="small">{f.what}</td></tr>)}</tbody></table>
       </details>
     </Modal>
   );

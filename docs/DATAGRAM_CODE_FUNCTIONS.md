@@ -120,8 +120,34 @@ def owes(customer: Customer) -> number:
 
 An action uses it as a [value that is looked up](DATAGRAM_ACTIONS.md#values-from-a-function), to refuse the action or to
 write it. People and agents can [ask it](#asking-a-function) too. One that gives a list of records can say which ones a
-[metric or rule](DATAGRAM_METRICS_AND_RULES.md#objects-that-a-function-lists) is about. A formula and a table cannot call it.
+[metric or rule](DATAGRAM_METRICS_AND_RULES.md#objects-that-a-function-lists) is about. A table cannot call it.
 It has the limits and no examples, as above.
+
+## A formula that hands over its record
+
+A [formula](DATAGRAM_FORMULAS.md) of the type can call such a function too. `this` stands for the record that the formula
+belongs to, and the other inputs are values as always:
+
+```
+round(owes(this) / limit, 2)
+```
+
+So the answer is a property like any other: on the page of the record, in lists, metrics, rules, charts, Explore, SQL and
+for agents.
+
+- **Nothing is asked twice.** What the function needs for one record is read for all of them in one go. So a metric over
+  ten thousand records does not ask the database ten thousand times.
+- **Who may see it is decided from the code.** The result counts as made from every property that the code names, on every
+  type it can get to. If one of them is hidden from someone, so is the result. For this, the code has to name each property
+  itself, as in `invoice.paid` or `invoice["Paid on"]`. If only a run shows which one it reads, the value stays blank.
+- **It reads stored properties**, not other formulas, so two formulas can never wait for each other. Hand it the value of
+  another formula as an input instead.
+- About a linked record, give that type a formula with the function first: `risk` on Invoice, then `total(Invoice, risk)`.
+- A past day uses the records, links and values of that day, also for `find`.
+- Where the code cannot go on, the value is blank. The form says why for the first record where that happens.
+- One answer can read up to 200,000 records together. With more, the page says so.
+- A member who is shown [only some records](DATAGRAM_ROW_LIMITS.md) does not see the value, as others may have gone into it.
+- While a formula uses the function, a new version that it could not work with is not saved.
 
 ## Asking a function
 
@@ -223,7 +249,6 @@ that the formula hands it and nothing else (one that works on records asks DataG
 
 ## What it cannot do
 
-Read records for a formula, which hands it values instead, or give a metric its number: it can only list the objects that the
-metric is about. Call a web service, use a library, or merge records. Foundry's functions can do these.
+Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Call a web service, use a library, or merge records. Foundry's functions can do these.
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

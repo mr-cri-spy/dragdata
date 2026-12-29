@@ -88,7 +88,7 @@ def test_what_is_refused_on_saving(w):
     assert "There is no type of record called Bill" in _code(w, "def f(c: Customer) -> list[Bill]:\n    return []\n", 422)["detail"]
     assert _code(w, "def f(c: Customer) -> list[Invoice]:\n    delete(c)\n    return []\n", 422)["detail"]
     _code(w, LATE)
-    assert "no function" in w.call("PUT", f"ontology/types/{w.type_id}/formulas", {"name": "x", "formula": "late(1, 2)"}, 422)["detail"]
+    assert "gives a list of Invoice record, and a formula needs a value" in w.call("PUT", f"ontology/types/{w.type_id}/formulas", {"name": "x", "formula": "late(1, 2)"}, 422)["detail"]
     assert "no other function can call it" in _code(w, "def g(x: number) -> number:\n    return late(x, x)\n", 422)["detail"]
 
 
