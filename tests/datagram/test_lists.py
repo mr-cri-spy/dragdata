@@ -158,7 +158,7 @@ def test_a_list_as_one_text_is_read_back_as_the_same(values):
 
 def test_a_record_counts_once_in_a_bar(w):
     from dragdata.datagram.explore import _chart
-    chart = _chart("n", [("a", {"n": ["1", "1.0", "x"]}), ("b", {"n": ["1"]})], None, "list of text")
+    chart = _chart("n", ([(["1", "1.0", "x"], 1), (["1"], 1)], 0), None, "list of text")  # each value with how many records have it
     assert {b["label"]: b["count"] for b in chart["bars"]} == {"1": 2, "x": 1}
 
 

@@ -28,6 +28,10 @@ def w(dg):
     return c
 
 
+def _chart(name, here, there=None, typed=None):
+    return E._chart(name, E._held(here, name), E._held(there, name) if there is not None else None, typed)
+
+
 def _ask(w, *steps, client=None, status=200, **over):
     return w.call("POST", "explore", {"steps": list(steps), **over}, status, client)
 
@@ -150,7 +154,7 @@ def test_a_link_counts_only_objects_that_it_leads_to(w, dg):
 
 @pytest.mark.parametrize("values, kind", [([10**24, 2 * 10**24], "number"), ([10**29, 1e-29], "number"), ([0, 1e-30], "text"), ([1, 10**30], "text")])
 def test_very_large_and_very_small_numbers(values, kind):
-    c = E._chart("n", [(None, {"n": v}) for v in values])
+    c = _chart("n", [(None, {"n": v}) for v in values])
     assert c and c["kind"] == kind and sum(b["count"] for b in c["bars"]) == len(values)
     for b in c["bars"]:
         assert sum(all(compare(v, o["op"], o["value"]) for o in b["only"]) for v in values) == b["count"], b
@@ -161,7 +165,7 @@ def test_very_large_and_very_small_numbers(values, kind):
 
 @pytest.mark.parametrize("values", [[1, 2], [0, 100], [-5, 5], [0.1, 0.35, 0.9], [1, 1_000_000_000], [99, 101], [-0.003, 12.5, 7], [3, 3], [0, 9], [10, 80]])
 def test_ranges_cover_every_number_once(values):
-    bars, _ = E._numbers(E._tally(values))
+    bars, _ = E._numbers(E._tally((v, 1) for v in values))
     assert 1 <= len(bars) <= E.MAX_BARS and sum(b["count"] for b in bars) == len(values)
     for v in values if len(bars) > 1 else []:
         assert sum(Decimal(str(b["label"])) <= Decimal(str(v)) < Decimal(str(b["to"])) for b in bars) == 1
@@ -170,7 +174,7 @@ def test_ranges_cover_every_number_once(values):
 @pytest.mark.parametrize("values, n", [(["2026-01-31", "2026-02-02"], 3), (["2024-02-29", "2026-01-01"], 24), (["1990-01-01", "2026-05-05"], 37),
                                        (["2026-01-01", "9999-12-31"], 2), (["9999-12-31", "9999-12-31"], 1), (["9999-01-01", "9999-12-31"], 12)])
 def test_dates_of_any_span(values, n):
-    bars, more = E._dates(E._tally(values))
+    bars, more = E._dates(E._tally((v, 1) for v in values))
     assert len(bars) == n and sum(b["count"] for b in bars) + more == 2
 
 
@@ -215,7 +219,7 @@ def test_each_bar_counts_both_sets_as_its_filter_does(w):
                                           (["2026-01-31"], ["2026-02-02", "2025-12-01T10:00:00"]), (["9999-12-31"], ["2026-01-01"]), (["a", "A"], ["b", "1", 1])])
 def test_both_sets_share_the_bars(ours, theirs):
     here, there = ([(None, {"n": v}) for v in vs] for vs in (ours, theirs))
-    c = E._chart("n", here, there)
+    c = _chart("n", here, there)
     assert sum(b["count"] for b in c["bars"]) == len(ours) and sum(b["other"] for b in c["bars"]) == len(theirs)
 
 
@@ -249,20 +253,20 @@ def test_amounts_that_cashflow_keeps_as_text_are_charted_as_numbers(w):
         if b["count"]:
             assert _ask(w, {"object_type_id": inv, "conditions": [{"property": "amount", **o} for o in b["only"]]})["total"] == b["count"]
     # Digits in a text property stay text: a code is not an amount.
-    assert E._chart("n", [(None, {"n": "7"}), (None, {"n": "8"})], typed="text")["kind"] == "text"
-    assert E._chart("n", [(None, {"n": "7"}), (None, {"n": "x"})], typed="decimal")["kind"] == "text"
+    assert _chart("n", [(None, {"n": "7"}), (None, {"n": "8"})], typed="text")["kind"] == "text"
+    assert _chart("n", [(None, {"n": "7"}), (None, {"n": "x"})], typed="decimal")["kind"] == "text"
     # So do numbers that a browser would round when a bar is clicked.
     for long in ("9007199254740993", "1." + "0" * 98 + "1"):
-        assert E._chart("n", [(None, {"n": long}), (None, {"n": "8"})], typed="decimal")["kind"] == "text"
-    assert E._chart("n", [(None, {"n": "0.10"}), (None, {"n": "12500000000.00"})], typed="decimal")["kind"] == "number"
+        assert _chart("n", [(None, {"n": long}), (None, {"n": "8"})], typed="decimal")["kind"] == "text"
+    assert _chart("n", [(None, {"n": "0.10"}), (None, {"n": "12500000000.00"})], typed="decimal")["kind"] == "number"
 
 
 def test_values_that_are_equal_but_not_the_same_are_counted_apart_and_in_their_order():
     values = ["b", 1, True, 1.0, "1", "b", {"x": 1}, {"x": 1}, 1]
-    got = E._tally(values)
+    got = E._tally((v, 1) for v in values)
     assert [(type(v), v, n) for v, n in got] == [(str, "b", 2), (int, 1, 2), (bool, True, 1), (float, 1.0, 1), (str, "1", 1), (dict, {"x": 1}, 2)]
-    c = E._chart("n", [(None, {"n": v}) for v in ["Open", "paid", "open", "OPEN", "paid"]])
-    assert [(b["label"], b["count"]) for b in c["bars"]] == [("Open", 3), ("paid", 2)]
+    c = _chart("n", [(None, {"n": v}) for v in ["Open", "paid", "open", "OPEN", "paid"]])
+    assert [(b["label"], b["count"]) for b in c["bars"]] == [("OPEN", 3), ("paid", 2)]  # the one written like this comes first in the alphabet
 
 
 @pytest.mark.parametrize("said", ['{"a": [1, 2.5, null, true], "b": "\\u20b9 5"}', "[]", '[{"x": ""}]', "null", '"é"', "12345678901234567890"])
