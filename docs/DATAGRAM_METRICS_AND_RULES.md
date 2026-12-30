@@ -227,8 +227,12 @@ If a property that a definition uses is renamed, the definition follows
   plain numbers, so a thousand open invoices of one month are looked at once. What a value means is still decided by the same
   code as for one object, so the result is the same. On a 4-core container with PostgreSQL 16, a total over 100,000 made-up
   invoices took 0.3 seconds and one over a million about 3. Free hosting is slower, and loading a million has not been tried.
-- Objects are still read one by one for a metric with a condition on links, on a saved query or a function, with a formula,
-  or on a past day. That suits a hundred thousand objects.
+- The same goes for a condition on how many links an object has, and for a formula over the object's own values: the formula
+  is worked out once for objects with the same values of what it uses. Over 100,000 made-up invoices this took 0.2 to 0.6
+  seconds instead of 0.3 to 2.6, and over a million 2 to 5 instead of 14 to 27. Adding up a formula of an amount that is
+  different on nearly every invoice saves almost nothing (2.4 seconds instead of 2.7).
+- Objects are still read one by one for a metric with a formula over linked records, with a condition on a saved query or a
+  function, or on a past day. That suits a hundred thousand objects.
 - A count of different values reads each of them, so counting a million different numbers takes longer.
 - The past is what DataGram *knew*, by the day it was told. An old file uploaded today counts from today.
   What a file says was true on a date is a different question, answered by [valid time](DATAGRAM_VALID_TIME.md).

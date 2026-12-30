@@ -24,7 +24,7 @@ from sqlalchemy.engine import Connection
 from . import db as T
 from . import narrow
 from .conditions import number
-from .interfaces import Target
+from .interfaces import Target, Way
 from .row_limits import Rows
 
 OBJ = T.objects.c
@@ -43,6 +43,7 @@ class Alike:
     props: dict[str, Any]
     holds: dict[int, bool] = field(default_factory=dict)
     added: tuple[Decimal, Decimal, Decimal] | None = None
+    links: tuple[int, ...] = ()  # how many links each of them has, for each entry of ``counted``
 
 
 def possible(conn: Connection, t: Target, props: Collection[str]) -> bool:
@@ -52,11 +53,12 @@ def possible(conn: Connection, t: Target, props: Collection[str]) -> bool:
 
 
 def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Rows, worth: Any | None,
-         add: Sequence[str] = (), compared: Sequence[tuple[str, str, Any]] = ()) -> Iterator[Alike]:
+         add: Sequence[str] = (), compared: Sequence[tuple[str, str, Any]] = (), counted: Sequence[Mapping[str, Way | None]] = ()) -> Iterator[Alike]:
     """The active records of ``t`` with their values of ``props``.
 
     ``add`` is the property to add up, or two that are multiplied first, and ``compared`` holds (property, op, value) for
-    numbers. A property that is only in these two is left out of ``props`` when its values are plain numbers."""
+    numbers. A property that is only in these two is left out of ``props`` when its values are plain numbers. ``counted`` holds,
+    for each kind of link to count, what it is on each object type: records with as many links are alike."""
     postgres = conn.dialect.name == "postgresql"
     tests = [(i, p, op, n) for i, (p, op, v) in enumerate(compared) if op in _COMPARED and (n := number(v)) is not None]
     amounts = list(dict.fromkeys([*add, *(p for _, p, _, _ in tests)])) if postgres else []
@@ -65,24 +67,29 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
         amounts, tests = [], []
     for type_id, names in t.maps.items():
         own = {p: name for p in every if (name := p if names is None else names.get(p)) is not None}
-        found = sa.select(OBJ.is_stub, OBJ.properties, (sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
+        links = [_links(ws, w, i) if (w := each.get(type_id)) else None for i, each in enumerate(counted)]
+        many = [f"l{i}" for i in range(len(links))]
+        found = sa.select(OBJ.is_stub, OBJ.properties, *(sa.func.coalesce(x.c.n, 0).label(n) if x is not None else sa.literal_column("0").label(n) for n, x in zip(many, links)), (sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
             OBJ.workspace_id == ws, OBJ.object_type_id == type_id, OBJ.status == "active", *([worth] if worth is not None else []),
             *([seen.where()] if seen.limited else []))
+        for x in links:
+            if x is not None:
+                found = found.outerjoin(x, x.c.id == OBJ.id)
         rows = _apart(found, postgres, "o")
-        raw = sa.select(rows.c.is_stub, sa.case((rows.c.shut, sa.cast(rows.c.properties, sa.Text))).label("whole"), *(
+        raw = sa.select(rows.c.is_stub, *(rows.c[n] for n in many), sa.case((rows.c.shut, sa.cast(rows.c.properties, sa.Text))).label("whole"), *(
             sa.case((rows.c.shut, None), else_=sa.cast(rows.c.properties.op("->")(
                 sa.literal(name if postgres else f'$."{name}"', sa.String)), sa.Text)).label(f"p{i}") for i, name in enumerate(own.values())))
         r = _apart(raw, postgres, "r")
         col = {p: r.c[f"p{i}"] for i, p in enumerate(own)}
         exact = bool(amounts) and all(p in col for p in amounts)
-        by: list[Any] = [r.c.is_stub, r.c.whole]
+        by: list[Any] = [r.c.is_stub, r.c.whole, *(r.c[n] for n in many)]
         sums: list[Any] = []
         if exact:
             text = _apart(sa.select(r, *(sa.func.btrim(col[p], '"').label(f"n{i}") for i, p in enumerate(amounts))), postgres, "n")
             numbers = [text.c[f"n{i}"] for i in range(len(amounts))]
             sure = _apart(sa.select(text, sa.func.coalesce(sa.and_(*(sa.func.length(x) <= LONGEST for x in numbers), *(
                 x.bool_op("~")(_PLAIN) for x in numbers)), sa.false()).label("plain")), postgres, "s")
-            col, plain, by = {p: sure.c[c.name] for p, c in col.items()}, sure.c.plain, [sure.c.is_stub, sure.c.whole]
+            col, plain, by = {p: sure.c[c.name] for p, c in col.items()}, sure.c.plain, [sure.c.is_stub, sure.c.whole, *(sure.c[n] for n in many)]
             num = {p: sa.cast(sure.c[f"n{i}"], sa.Numeric) for i, p in enumerate(amounts)}
             by += [plain.label("plain"), *(sa.case((plain, _COMPARED[op](num[p], sa.literal(n, sa.Numeric)))).label(f"t{i}") for i, p, op, n in tests)]
             only = [p for p in amounts if p not in props]
@@ -97,13 +104,23 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
         total = [f(g.c.amount) for f in (sa.func.sum, sa.func.min, sa.func.max)] if sums else []
         for row in conn.execute(sa.select(*keys, sa.func.count(), *total).group_by(*keys)):
             m = row._mapping
+            linked = tuple(int(m[n]) for n in many)
             if m["whole"] is not None:
-                yield Alike(row[len(keys)], row.is_stub, t.read(type_id, json.loads(m["whole"])))
+                yield Alike(row[len(keys)], row.is_stub, t.read(type_id, json.loads(m["whole"])), links=linked)
                 continue
             values = {p: _value(v) for i, p in enumerate(own) if (v := m[f"v{i}"]) is not None}
             known = exact and m["plain"]
             yield Alike(row[len(keys)], row.is_stub, values, {i: m[f"t{i}"] for i, _, _, _ in tests} if known else {},
-                        (row[-3], row[-2], row[-1]) if known and sums else None)
+                        (row[-3], row[-2], row[-1]) if known and sums else None, linked)
+
+
+def _links(ws: str, w: Way, i: int) -> Any:
+    """How many links of one kind each record has that has any."""
+    k = T.links.c
+    ends = [sa.select(end.label("id")).where(k.workspace_id == ws, k.link_type_id == w.link_type_id, k.status == "active")
+            for way, end in (("out", k.source_id), ("in", k.target_id)) if w.direction in (None, way)]
+    each = (sa.union_all(*ends) if len(ends) > 1 else ends[0]).subquery(f"e{i}")
+    return sa.select(each.c.id, sa.func.count().label("n")).group_by(each.c.id).subquery(f"d{i}")
 
 
 def spread(conn: Connection, t: Target, here: Sequence[Any], props: Collection[str]) -> dict[str, list[tuple[Any, int]]]:

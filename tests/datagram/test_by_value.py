@@ -229,3 +229,77 @@ def test_a_comparison_counts_a_record_in_both_sets_once(many):
         step = [{"object_type_id": many.inv["id"], "conditions": []}]
         d = E.run(conn, many.ws, E.Exploration(steps=step, against=step), EVERYTHING)
         assert [c["property"] for c in d["charts"]] == ["status"]
+
+
+# --------------------------------------------------------------------------- links and formulas
+def _linked(conn, w) -> list[str]:  # noqa: F811
+    """Three more kinds of link between the 400 invoices. One leads from a record to itself, and some are no longer active."""
+    pick, now, own = random.Random(3), T.now(), w.inv["id"]
+    names = [f"lt_{n}" for n in ("a", "b", "none")]
+    like = dict(conn.execute(sa.select(T.link_types).where(T.link_types.c.workspace_id == w.ws)).first()._mapping)
+    conn.execute(T.link_types.insert(), [{**like, "id": n, "name": n, "source_type_id": own, "target_type_id": own} for n in names])
+    pairs = {(n, f"o{pick.randrange(60)}", f"o{pick.randrange(400)}") for n in names[:2] for _ in range(300)} | {("lt_a", "o7", "o7")}
+    conn.execute(T.links.insert(), [{"id": f"l{i}", "workspace_id": w.ws, "link_type_id": n, "source_id": a, "target_id": b, "status": "active" if i % 7 else "rejected",
+                                     "evidence": [], "created_at": now, "updated_at": now} for i, (n, a, b) in enumerate(sorted(pairs))])
+    return names
+
+
+def test_conditions_on_how_many_links(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        a, b, none = _linked(conn, many)
+        some = [[{"link_type_id": a, "op": "gte", "value": 2}], [{"link_type_id": a, "op": "is_empty"}], [{"link_type_id": none, "op": "is_empty"}],
+                [{"link_type_id": none, "op": "eq", "value": 0}], [{"link_type_id": a, "op": "is_set"}, {"link_type_id": b, "op": "lt", "value": 3}, {"link_type_id": a, "op": "ne", "value": 1}],
+                [{"link_type_id": b, "op": "eq", "value": 1}, {"property": "amount", "op": "gt", "value": 1}, {"property": "status", "op": "eq", "value": "open"}]]
+        for conditions in some:
+            for result in RESULTS:
+                _both(conn, many, monkeypatch, **result, group_by="status", conditions=conditions)
+        assert _both(conn, many, monkeypatch, aggregate="count", conditions=some[0])["value"] > 5
+
+
+def test_links_that_types_name_and_point_differently(many, monkeypatch):
+    """On an interface a kind of link has a direction, and a type may be without it."""
+    other = next(t for t in many.onto["object_types"] if t["id"] != many.inv["id"])
+    with many.dg.rt.engine.begin() as conn:
+        a, b, _ = _linked(conn, many)
+        for ways in ({"to": I.Way(a, "out")}, {"to": I.Way(b, "in")}, {"to": I.Way(a, None)}):
+            both = I.Target("if_x", "Thing", [{"name": "kind", "type": "text"}], {many.inv["id"]: {"kind": "status"}, other["id"]: {"kind": "name"}},
+                            links={many.inv["id"]: ways, other["id"]: {}}, link_names=["to"])
+            monkeypatch.setattr(F, "target", lambda *a, both=both: both)
+            for op in ({"op": "is_empty"}, {"op": "gte", "value": 2}, {"op": "eq", "value": 0}):
+                _both(conn, many, monkeypatch, aggregate="count", group_by="kind", conditions=[{"link_type_id": "to", **op}])
+
+
+FORMULAS = {"twice": "amount * 2", "net": "round(twice - first(qty, 0), 2)", "late": "dueDate < today()", "size": "if(amount > 100, 'large', 'small')", "due": "dueDate"}
+
+
+def test_formulas_over_a_record_of_its_own(many, monkeypatch):
+    for name, formula in FORMULAS.items():
+        many.call("PUT", f"ontology/types/{many.inv['id']}/formulas", {"name": name, "formula": formula})
+    with many.dg.rt.engine.begin() as conn:
+        for over in ({"aggregate": "sum", "property": "twice"}, {"aggregate": "avg", "property": "net", "group_by": "size"}, {"aggregate": "count", "group_by": "late", "then_by": "size"},
+                     {"aggregate": "sum", "property": "amount", "times": "net"}, {"aggregate": "sum", "property": "amount", "group_by": "size"}, {"aggregate": "max", "property": "due"},
+                     {"aggregate": "count_distinct", "property": "net"}, {"aggregate": "count", "group_by": "due", "group_every": "month"}):
+            for conditions in ([], [{"property": "net", "op": "gt", "value": 5}], [{"property": "late", "op": "eq", "value": True}, {"property": "amount", "op": "gt", "value": 1}],
+                               [{"property": "twice", "op": "is_empty"}]):
+                _both(conn, many, monkeypatch, **over, conditions=conditions)
+        assert _both(conn, many, monkeypatch, aggregate="count", conditions=[{"property": "size", "op": "eq", "value": "large"}])["value"] > 5
+
+
+def test_a_formula_is_worked_out_once_for_records_that_are_alike(many, monkeypatch):
+    many.call("PUT", f"ontology/types/{many.inv['id']}/formulas", {"name": "shut", "formula": "status = 'paid'"})
+    with many.dg.rt.engine.begin() as conn:
+        _put(conn, many, [{"status": "open" if i % 3 else "paid", "amount": i} for i in range(300)])
+        asked, real = [], F.Calculated.values
+        monkeypatch.setattr(F.Calculated, "values", lambda self, props, *a: asked.append(props) or real(self, props, *a))
+        d = M.MeasureDefinition(kind="metric", name="shut", title="Shut", object_type_id=many.inv["id"], aggregate="count", conditions=[{"property": "shut", "op": "eq", "value": True}])
+        assert M.evaluate(conn, many.ws, d)["value"] == 100
+        assert len(asked) == 2
+
+
+def test_a_formula_over_linked_records_is_still_worked_out_for_each(many):
+    customer = next(t for t in many.onto["object_types"] if t["name"] == "Customer")
+    many.call("PUT", f"ontology/types/{customer['id']}/formulas", {"name": "bills", "formula": "count(Invoice)"})
+    with many.dg.rt.engine.begin() as conn:
+        d = M.MeasureDefinition(kind="metric", name="bills", title="Bills", object_type_id=customer["id"], aggregate="sum", property="bills")
+        t = M._check_references(conn, many.ws, d, EVERYTHING)
+        assert M._together(conn, many.ws, d, t, M.Counter(), None, M.EVERY_ROW) is None

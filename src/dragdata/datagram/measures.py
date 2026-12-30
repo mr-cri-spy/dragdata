@@ -428,6 +428,10 @@ def _left(c: Condition, props: dict, degree: dict[tuple[str, str], Counter], o: 
         return props.get(c.property)
     own = t.way(o.object_type_id, c.link_type_id or "")
     n = sum(degree[own.link_type_id, way][o.id] for way in ("out", "in") if own.direction in (None, way)) if own else 0
+    return _links(c, n)
+
+
+def _links(c: Condition, n: int) -> int | None:
     return None if n == 0 and c.op in ("is_set", "is_empty") else n  # "is empty" means "has no such link"
 
 
@@ -508,30 +512,39 @@ FIRST = 200  # objects read to show some of them; all are read if too few of the
 def _together(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter, currency: str | None,
               seen: Rows) -> Iterator[by_value.Alike] | None:
     """The same objects as from ``_matching``, those that are alike at once, or None if each has to be looked at on its own."""
-    if any(c.link_type_id or c.by_list() for c in d.conditions):
+    if any(c.by_list() for c in d.conditions):
         return None
-    if t.calculated and worked_out(t.calculated, d.properties()):
+    made, today = t.calculated, T.now().date()
+    formulas = worked_out(made, d.properties()) if made else []
+    if made and made.linked_of(formulas):
         return None
-    numbers = {p["name"] for p in t.properties if p.get("type") in ("integer", "decimal")}
-    tests, of_parts = _asked(d, T.now().date())
+    numbers = {p["name"] for p in t.properties if p.get("type") in ("integer", "decimal")}.difference(formulas)
+    tests, of_parts = _asked(d, today)
+    ways = list(dict.fromkeys(c.link_type_id for c, _ in tests if c.link_type_id))
     inside = [i for i, (c, v) in enumerate(tests) if c.property in numbers and c.op in ("eq", "ne", "gt", "gte", "lt", "lte") and _number(v) is not None]
-    adds = d.aggregate in ("sum", "avg", "min", "max") and not _dated(t, d)
+    adds = d.aggregate in ("sum", "avg", "min", "max") and not _dated(t, d) and not {d.property, d.times}.intersection(formulas)
     add = [p for p in (d.property, d.times) if p] if adds else []
     whole = {p for p in (d.group_by, d.then_by, currency, *of_parts, *(c.property for i, (c, _) in enumerate(tests) if i not in inside)) if p}
     if d.property and not adds:
         whole |= {p for p in (d.property, d.times) if p}
-    if not by_value.possible(conn, t, {*whole, *d.properties()}):
+    if made and formulas:  # records with the same values of what a formula uses have the same result, so it is worked out once for them
+        whole = whole.difference(formulas).union(*(made.needs[n] for n in formulas))
+    if not by_value.possible(conn, t, whole.union(d.properties()).difference(formulas)):
         return None
     left = inside if conn.dialect.name == "postgresql" else []  # what the database compares anyway
     worth = narrow.where(conn, t.maps, [(c.property, c.op, v) for i, (c, v) in enumerate(tests) if c.property and i not in left], t.calculated.ready if t.calculated else ())
 
     def found() -> Iterator[by_value.Alike]:
-        for a in by_value.read(conn, ws, t, sorted(whole), seen, worth, add, [(tests[i][0].property or "", tests[i][0].op, tests[i][1]) for i in inside]):
+        for a in by_value.read(conn, ws, t, sorted(whole), seen, worth, add, [(tests[i][0].property or "", tests[i][0].op, tests[i][1]) for i in inside],
+                               [{tid: t.way(tid, w) for tid in t.type_ids} for w in ways]):
             if a.is_stub:  # as in ``_matching``
                 left_out["referenced_only"] += a.n
                 continue
+            if made and formulas:
+                a.props = {**a.props, **made.values(a.props, formulas, today)}
             known = {i: a.holds[at] for at, i in enumerate(inside) if at in a.holds}
-            if all(known[i] if i in known else compare(a.props.get(c.property or ""), c.op, v) for i, (c, v) in enumerate(tests)) and all(
+            have = dict(zip(ways, a.links))
+            if all(known[i] if i in known else compare(a.props.get(c.property) if c.property else _links(c, have[c.link_type_id or ""]), c.op, v) for i, (c, v) in enumerate(tests)) and all(
                     lists.meets(a.props.get(p), asked) for p, asked in of_parts.items()):
                 yield a
     return found()
