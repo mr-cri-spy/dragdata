@@ -12,13 +12,14 @@ from __future__ import annotations
 import csv
 import io
 import re
+import secrets
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from functools import partial
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import sqlalchemy as sa
 from pydantic import Field, model_serializer, model_validator
@@ -135,7 +136,11 @@ def _over(conn: Connection, ws: str, s: Step, before: str, found: set[str], view
     if s.details:
         ids = {o.id for o, _ in M._matching(conn, ws, d, about, Counter(), also=[], of=_Given(ids), seen=rows)}
     return (M.Of._before(conn, ws, way.far, "target" if way.far_own == "source" else "source", ids, None),
-            {"name": way.name, "type": about.name, "properties": [{"name": p["name"], "type": p.get("type")} for p in _seen(about, view, rows)]})
+            _through(way, about, view, rows))
+
+
+def _through(way: DL.Way, about: I.Target, view: View, rows: Rows) -> dict:
+    return {"name": way.name, "type": about.name, "properties": [{"name": p["name"], "type": p.get("type")} for p in _seen(about, view, rows)]}
 
 
 def onward(conn: Connection, ws: str, s: Step, before: str, about: I.Target, found: set[str], view: View, rows: Rows) -> tuple[set[str], dict | None]:
@@ -208,12 +213,12 @@ def run(conn: Connection, ws: str, x: Exploration, view: View, rows: Rows = EVER
     also = [n for n in formulas if n in asked or None in (x.columns, x.charts)]
     kind = G._type_map(conn, ws).get(last.id) or {}
     own: set[str | None] = {kind.get("key_property"), kind.get("title_property")}
-    if not also and _currency(last, view) not in formulas and (whole := _whole(conn, ws, x, last, own, rows)):
-        total, left, held, here_ = whole
-        charts, columns = _shown(conn, ws, x, last, seen, own, held, None, view, lambda c: _paid_in(conn, ws, last, c, view, held, rows, here_))
-        page = _page(conn, x, last, names, here_)
-        return _said(last, x, seen, formulas, names, total, left, [{"type": last.name, "total": total}], None, columns, charts,
-                     [] if last.is_interface else _links(conn, ws, last.id, None, rows), page)
+    if not also and _currency(last, view) not in formulas and (all_ := _whole(conn, ws, x, last, own, view, rows)):
+        charts, columns = _shown(conn, ws, x, last, seen, own, all_.held, all_.others, view, lambda c: _paid_in(conn, ws, last, c, view, all_.every or all_.held, rows, all_.either),
+                                 all_.listed, all_.every if x.charts is None else None)
+        few = None if all_.total > COUNT_LINKS_UP_TO else {*conn.execute(sa.select(OBJ.id).where(*all_.kept)).scalars()}
+        return _said(last, x, seen, formulas, names, all_.total, all_.here.left_out, all_.here.trail, all_.compared, columns, charts,
+                     [] if last.is_interface or x.keep else _links(conn, ws, last.id, few, rows), _page(conn, x, last, names, all_.kept))
     about, here, left_out, trail = _walk(conn, ws, x.steps, view, rows, also)
     there, compared = None, None
     if x.against:
@@ -254,38 +259,141 @@ def _said(about: I.Target, x: Exploration, seen: list[dict], formulas: list[str]
 
 
 # --------------------------------------------------------------------------- all objects of a large type
-def _whole(conn: Connection, ws: str, x: Exploration, about: I.Target, own: set[str | None], rows: Rows) -> tuple[int, dict, dict[str, Held], list[Any]] | None:
-    """How many objects there are, how many are left out, the values of each property, and what the objects have to meet,
-    without reading every object. None for a set that is read faster at once, such as a small one, and for one with steps or
-    a filter on something else than a few values. SQLite is for small workspaces."""
-    if len(x.steps) > 1 or x.against or conn.dialect.name != "postgresql":
+class _Set(NamedTuple):
+    """The objects that some steps find, as what the database has to look for."""
+    meets: list[Any]
+    total: int
+    left_out: dict
+    trail: list[dict]
+
+
+class _All(NamedTuple):
+    """What a page tells about large sets."""
+    here: _Set
+    total: int  # objects in the list
+    kept: list[Any]  # what these have to meet
+    either: list[Any]  # and those of both sets
+    held: dict[str, Held]
+    compared: dict | None = None
+    others: dict[str, Held] | None = None
+    listed: dict[str, Held] | None = None
+    every: dict[str, Held] | None = None
+
+
+def _whole(conn: Connection, ws: str, x: Exploration, about: I.Target, own: set[str | None], view: View, rows: Rows) -> _All | None:
+    """What a page tells, without reading every object. None for what is read faster at once, such as a small set, and for a
+    filter on something else than a few values. SQLite is for small workspaces."""
+    if conn.dialect.name != "postgresql" or x.keep == "either":  # these are sorted by their names together, in Python
         return None
-    conditions = x.steps[0].conditions
+    here = _set(conn, ws, x.steps, view, rows)
+    there = _set(conn, ws, x.against, view, rows) if here and x.against else None
+    if here is None or (x.against and there is None) or max(t["total"] for t in (*here.trail, *(there.trail if there else []))) <= COUNT_LINKS_UP_TO:
+        return None
+    # Every record has its own key and title, so they are only read for a chart that somebody asks for. A currency is read for the warning.
+    names = [p["name"] for p in about.properties if p["name"] not in own or p["name"] in (x.charts or []) or M.CURRENCY.fullmatch(p["name"])]
+
+    def held(of: by_value.Spread, total: int, *which: int) -> dict[str, Held]:
+        each = of(*which)
+        return {p["name"]: _weighed(each.get(p["name"], []), total) for p in about.properties}
+    if there is None:
+        return _All(here, here.total, here.meets, here.meets, held(by_value.spread(conn, about, here.meets, names), here.total, 0))
+    # Which of the two sets each object is in: 1, 2, or 3 for both. Each object is then read once for everything that is told.
+    k = sa.union_all(*(sa.select(OBJ.id, sa.literal_column(str(n)).label("part")).where(*one.meets) for n, one in ((1, here), (2, there)))).subquery()
+    parts = _noted(conn, sa.select(k.c.id, sa.func.sum(k.c.part)).group_by(k.c.id))
+    n = dict(conn.execute(sa.select(parts.c.part, sa.func.count()).group_by(parts.c.part)).all())
+    of = by_value.spread(conn, about, [], names, parts)
+    both, only, other = n.get(3, 0), n.get(1, 0), n.get(2, 0)
+    which = {"both": (3,), "here": (1,), "there": (2,)}.get(x.keep or "", (1, 3))
+    total = sum(n.get(w, 0) for w in which)
+    return _All(here, total, [_in(parts, *which)], [_in(parts)], held(of, here.total, 1, 3), {
+        "total": there.total, "both": both, "here": only, "there": other, "left_out": there.left_out, "steps": there.trail},
+        held(of, there.total, 2, 3), held(of, total, *which) if x.keep else None, held(of, both + only + other, 1, 2, 3))
+
+
+def _set(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows) -> _Set | None:
+    """Where the steps lead, each worked out by the database from the one before. None if one of them has to be read."""
+    meets: list[Any] = []
+    trail: list[dict] = []
+    counts: dict[bool, int] = {}
+    for i, s in enumerate(steps):
+        _, about = _about(conn, ws, s, view)
+        here = [OBJ.workspace_id == ws, OBJ.object_type_id.in_(about.type_ids), OBJ.status == "active", *([rows.where()] if rows.limited else [])]
+        through = None
+        if s.link:
+            led = _led(conn, ws, s, steps[i - 1].object_type_id, about, meets, view, rows)
+            if led is None:
+                return None
+            here, through = [*here, led[0]], led[1]
+        elif about.is_interface and len(steps) > 1:
+            return None
+        elif len(steps) == 1 and _how_many(conn, here) <= COUNT_LINKS_UP_TO:
+            return None
+        found = _passing(conn, about, s.conditions, here)
+        if found is None:
+            return None
+        counts = {bool(stub): n for stub, n in conn.execute(sa.select(OBJ.is_stub, sa.func.count()).where(*found).group_by(OBJ.is_stub))}
+        meets = [*found, OBJ.is_stub.is_(False)]
+        trail.append({"type": about.name, "total": counts.get(False, 0), **({"through": through} if through else {})})
+    return _Set(meets, trail[-1]["total"], {"referenced_only": n} if (n := counts.get(True)) else {}, trail)
+
+
+def _passing(conn: Connection, about: I.Target, conditions: list[M.Condition], here: list[Any]) -> list[Any] | None:
+    """What the objects in ``here`` have to meet as well, or None if they have to be read for it."""
+    if not conditions:
+        return here
     if any(c.link_type_id or c.by_list() or c.part or about.calculated and c.property in about.calculated.ready for c in conditions):
         return None
     numbers = {p["name"] for p in about.properties if p.get("type") in NUMERIC}
     if any(c.property in numbers and c.op in ("gt", "gte", "lt", "lte") for c in conditions):  # too many different values, and most records are left out before they are read
         return None
-    here = [OBJ.workspace_id == ws, OBJ.object_type_id.in_(about.type_ids), OBJ.status == "active", *([rows.where()] if rows.limited else [])]
-    if (conn.execute(sa.select(sa.func.count()).where(*here)).scalar() or 0) <= COUNT_LINKS_UP_TO:
+    d = M.MeasureDefinition(kind="metric", name="explored", title="Explored", object_type_id=about.id, conditions=conditions)
+    asked: dict[str, list[tuple[str, Any]]] = {}
+    for c, v in M._asked(d, T.now().date())[0]:
+        asked.setdefault(c.property or "", []).append((c.op, v))
+    only = by_value.passing(conn, about, here, {p: partial(_meets, tests) for p, tests in asked.items()})
+    return None if only is None else [*here, only]
+
+
+def _led(conn: Connection, ws: str, s: Step, before: str, about: I.Target, meets: list[Any], view: View, rows: Rows) -> tuple[Any, dict | None] | None:
+    """The same as ``onward`` for the objects of the type ``before`` that meet ``meets``."""
+    if about.is_interface:
         return None
-    if conditions:
-        d = M.MeasureDefinition(kind="metric", name="explored", title="Explored", object_type_id=about.id, conditions=conditions)
-        asked: dict[str, list[tuple[str, Any]]] = {}
-        for c, v in M._asked(d, T.now().date())[0]:
-            asked.setdefault(c.property or "", []).append((c.op, v))
-        only = by_value.passing(conn, about, here, {p: partial(_meets, tests) for p, tests in asked.items()})
-        if only is None:
+    if (s.link or "").startswith("dl_"):
+        way, mid = between(conn, ws, s, before)
+        if rows.limited and way.through not in rows.types:
             return None
-        here.append(only)
-    counts = {bool(stub): n for stub, n in conn.execute(sa.select(OBJ.is_stub, sa.func.count()).where(*here).group_by(OBJ.is_stub))}
-    total = counts.get(False, 0)
-    if total <= COUNT_LINKS_UP_TO:
-        return None
-    # Every record has its own key and title, so they are only read for a chart that somebody asks for. A currency is read for the warning.
-    each = by_value.spread(conn, about, [*here, OBJ.is_stub.is_(False)], [p["name"] for p in about.properties if p["name"] not in own or p["name"] in (x.charts or []) or M.CURRENCY.fullmatch(p["name"])])
-    held = {p["name"]: _weighed(each.get(p["name"], []), total) for p in about.properties}
-    return total, {"referenced_only": n} if (n := counts.get(True)) else {}, held, here
+        _, over = _about(conn, ws, mid, view)
+        inside: list[Any] | None = [OBJ.workspace_id == ws, OBJ.status == "active", _in(_linked(conn, ws, way.near, way.near_own, meets)), *([rows.where()] if rows.limited else [])]
+        if s.details:
+            inside = _passing(conn, over, s.details, [*(inside or []), OBJ.object_type_id.in_(over.type_ids), OBJ.is_stub.is_(False)])
+        return None if inside is None else (_in(_linked(conn, ws, way.far, "target" if way.far_own == "source" else "source", inside)), _through(way, over, view, rows))
+    end = next((e for e in L.ends(G._type_map(conn, ws), G._link_type_map(conn, ws).values(), before) if e.link_type_id == s.link and e.type_id == about.id), None)
+    return None if end is None else (_in(_linked(conn, ws, end.link_type_id, "target" if end.own == "source" else "source", meets)), None)
+
+
+def _linked(conn: Connection, ws: str, link_type_id: str, own: str, to: list[Any]) -> sa.Table:
+    """The objects at the end ``own`` of a link that leads to one of the objects that meet ``to``."""
+    k = T.links.c
+    a, b = (k.source_id, k.target_id) if own == "source" else (k.target_id, k.source_id)
+    return _noted(conn, sa.select(a).distinct().join(T.objects, OBJ.id == b).where(k.workspace_id == ws, k.link_type_id == link_type_id, k.status == "active", *to))
+
+
+def _noted(conn: Connection, ids: Any) -> sa.Table:
+    """Ids that the questions after this one use, in a table that is gone when the connection is done. The database works each
+    set out once, and knows how large it is, without which it may choose a way that takes minutes."""
+    t = sa.Table(f"explored_{secrets.token_hex(6)}", sa.MetaData(), sa.Column("id", sa.Text), sa.Column("part", sa.Integer), prefixes=["TEMPORARY"], postgresql_on_commit="DROP")
+    t.create(conn)
+    conn.execute(t.insert().from_select(["id", "part"][:len(ids.selected_columns)], ids))
+    conn.exec_driver_sql(f"ANALYZE {t.name}")
+    return t
+
+
+def _in(t: sa.Table, *parts: int) -> Any:
+    return sa.exists().where(t.c.id == OBJ.id, *([t.c.part.in_(parts)] if parts else []))
+
+
+def _how_many(conn: Connection, meets: list[Any]) -> int:
+    return conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(*meets)).scalar() or 0
 
 
 def _meets(tests: list[tuple[str, Any]], value: Any) -> bool:
@@ -299,7 +407,7 @@ def _weighed(values: Tally, total: int) -> Held:
 
 def _page(conn: Connection, x: Exploration, about: I.Target, names: set[str], here: list[Any]) -> list[tuple[Any, dict]]:
     """One page of the list."""
-    here, order = [*here, OBJ.is_stub.is_(False)], (OBJ.title, OBJ.id)
+    order = (OBJ.title, OBJ.id)
     if not x.sort or x.sort not in names:
         found = conn.execute(sa.select(*M._READ).where(*here).order_by(*order).offset(x.page * x.size).limit(x.size)).all()
         return [(o, about.read(o.object_type_id, o.properties)) for o in found]

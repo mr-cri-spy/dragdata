@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import pytest
 
+from dragdata.datagram import explore
+from dragdata.datagram.row_limits import Rows
+from dragdata.datagram.visibility import EVERYTHING
+
 from .test_actions import Client, _mcp
 
 LINES = b"line_id,customer_id,product_id,quantity,sold_on\nL1,C1,P1,5,2026-01-02\nL2,C1,P2,50,2026-02-03\nL3,C2,P1,7,2026-03-04\nL4,C1,P1,9,2026-04-05\n"
@@ -75,6 +79,23 @@ def test_explore_follows_it_and_filters_by_the_details(b):
     assert [o["id"] for o in back["objects"]] == [b.ids["C2"]]
     # The details are asked of one and the same line, and only of lines of the objects in the step before.
     assert _explore(b, {"property": "quantity", "op": "eq", "value": 7}, conditions=[{"property": "name", "op": "eq", "value": "nobody"}])["total"] == 0
+
+
+@pytest.mark.parametrize("sees", [None, ("C1", "C2"), ("C2",)])
+def test_the_database_finds_the_same_as_when_every_record_is_read(b, monkeypatch, sees):
+    rows = Rows() if sees is None else Rows([{"object_type_id": b.lines, "property": "customerId", "values": [*sees]}, *(
+        {"object_type_id": b.t[n], "property": None, "values": []} for n in ("Customer", "Product"))])
+    monkeypatch.setattr(explore, "COUNT_LINKS_UP_TO", 0)
+    whole, used = explore._whole, []
+    with b.dg.rt.engine.begin() as conn:
+        for start, end in (("Customer", "Product"), ("Product", "Customer")):
+            for details in ([], [{"property": "quantity", "op": "eq", "value": 7}], [{"property": "quantity", "op": "in", "value": [5, 50]}, {"property": "soldOn", "op": "gte", "value": "2026-02-01"}]):
+                x = explore.Exploration(steps=[{"object_type_id": b.t[start]}, {"object_type_id": b.t[end], "link": b.bought, "details": details}])
+                monkeypatch.setattr(explore, "_whole", lambda *a: used.append(whole(*a)) or used[-1])
+                quick = explore.run(conn, b.ws, x, EVERYTHING, rows)
+                monkeypatch.setattr(explore, "_whole", lambda *a: None)
+                assert quick == explore.run(conn, b.ws, x, EVERYTHING, rows), (start, details)
+        assert all((u is not None) == (conn.dialect.name == "postgresql") for u in used) and len(used) == 6
 
 
 def test_a_step_that_makes_no_sense_is_refused(b):

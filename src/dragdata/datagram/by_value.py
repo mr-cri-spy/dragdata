@@ -168,27 +168,36 @@ def reached(conn: Connection, ws: str, link_type_id: str, own: str, type_id: str
     return found()
 
 
-def spread(conn: Connection, t: Target, here: Sequence[Any], props: Collection[str]) -> dict[str, list[tuple[Any, int]]]:
+Spread = Callable[..., dict[str, list[tuple[Any, int]]]]
+
+
+def spread(conn: Connection, t: Target, here: Sequence[Any], props: Collection[str], parts: sa.Table | None = None) -> Spread:
     """Each different value of these properties of the records in ``here``, and how many have it. One look at each record is
-    enough for all of its properties. For PostgreSQL only."""
-    out: dict[str, Counter] = {}
+    enough for all of its properties. ``parts`` has the ``id`` and the ``part`` of each record, and what comes back then tells
+    it for the parts that it is asked about, such as ``of(1, 3)``. For PostgreSQL only."""
+    out: dict[str, dict[int, Counter]] = {}
     whole = sa.cast(OBJ.properties, sa.Text)
     shut = whole.bool_op("~*")(narrow.CANNOT_OPEN)
+    part = parts.c.part if parts is not None else sa.literal_column("0")
+    among: Any = T.objects if parts is None else T.objects.join(parts, parts.c.id == OBJ.id)
     for type_id, names in t.maps.items():
         called: dict[str, list[str]] = {}
         for p in props:
             if (own := p if names is None else names.get(p)) is not None:
                 called.setdefault(own, []).append(p)
         mine = [*here, OBJ.object_type_id == type_id]
-        o = _apart(sa.select(OBJ.properties, shut.label("shut")).where(*mine), True, "o")
+        o = _apart(sa.select(OBJ.properties, part.label("part"), shut.label("shut")).select_from(among).where(*mine), True, "o")
         pair = sa.func.json_each(sa.case((o.c.shut, sa.literal("{}", sa.Text).cast(sa.JSON)), else_=o.c.properties)).table_valued("key", "value").render_derived(name="pair")
-        one = _apart(sa.select(pair.c.key, sa.cast(pair.c.value, sa.Text).label("raw")).select_from(o.join(pair, sa.true())).where(pair.c.key.in_([*called])), True, "one")
-        found = [*conn.execute(sa.select(one.c.key, one.c.raw, sa.func.count()).group_by(one.c.key, one.c.raw)),
-                 *((k, json.dumps(v), 1) for text in conn.execute(sa.select(whole).where(*mine, shut)).scalars() for k, v in json.loads(text).items())]
-        for key, raw, n in found:
+        one = _apart(sa.select(o.c.part, pair.c.key, sa.cast(pair.c.value, sa.Text).label("raw")).select_from(o.join(pair, sa.true())).where(pair.c.key.in_([*called])), True, "one")
+        found = [*conn.execute(sa.select(one.c.part, one.c.key, one.c.raw, sa.func.count()).group_by(one.c.part, one.c.key, one.c.raw)),
+                 *((w, k, json.dumps(v), 1) for w, text in conn.execute(sa.select(part, whole).select_from(among).where(*mine, shut)) for k, v in json.loads(text).items())]
+        for w, key, raw, n in found:
             for p in called.get(key, ()):
-                out.setdefault(p, Counter())[raw] += n
-    return {p: [(json.loads(raw), n) for raw, n in c.items()] for p, c in out.items()}
+                out.setdefault(p, {}).setdefault(w, Counter())[raw] += n
+
+    def of(*which: int) -> dict[str, list[tuple[Any, int]]]:
+        return {p: [(json.loads(raw), n) for raw, n in sum((c for w, c in each.items() if w in which), Counter()).items()] for p, each in out.items()}
+    return of
 
 
 def in_order(conn: Connection, t: Target, prop: str, here: Sequence[Any], order: Sequence[Any], key: Callable[[Any], tuple],

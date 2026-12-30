@@ -398,3 +398,59 @@ def test_who_sees_only_some_records_gets_no_formula_over_linked_ones(many):
         assert M.evaluate(conn, many.ws, d)["value"] > 0
         with pytest.raises(M.ActionError, match="linked records"):
             M.evaluate(conn, many.ws, d, seen=Rows([{"object_type_id": many.inv["id"], "property": "currency", "values": ["USD"]}]))
+
+
+# --------------------------------------------------------------------------- Explore: steps, and two sets
+def _same_exploration(conn, w, monkeypatch, steps, used=True, rows=M.EVERY_ROW, view=EVERYTHING, **over) -> dict:  # noqa: F811
+    x = E.Exploration(**{"steps": steps, **over})
+    with monkeypatch.context() as m:
+        found, whole = [], E._whole
+        m.setattr(E, "COUNT_LINKS_UP_TO", 20)
+        m.setattr(E, "_whole", lambda *a: found.append(whole(*a)) or found[-1])
+        quick = E.run(conn, w.ws, x, view, rows)
+        m.setattr(E, "_whole", lambda *a: None)
+        slow = E.run(conn, w.ws, x, view, rows)
+    assert (found[0] is not None) == (used and conn.dialect.name == "postgresql"), (steps, over)
+    assert quick == slow, (steps, over)
+    return quick
+
+
+def test_steps_to_linked_objects(many, monkeypatch):
+    inv = many.inv["id"]
+    with many.dg.rt.engine.begin() as conn:
+        _without_odd_letters(conn)
+        cust, link, _ = _to_customers(conn, many)
+        def on(kind, *conditions, **more) -> dict:
+            return {"object_type_id": kind, "conditions": [{"property": p, "op": op, **({"value": v} if v is not None else {})} for p, op, v in conditions], **more}
+        pune, open_ = ("city", "eq", "Pune"), ("status", "eq", "open")
+        to, back = {"link": link}, {"link": link}
+        d = _same_exploration(conn, many, monkeypatch, [on(inv, open_), on(cust, **to)])
+        assert 3 < d["total"] <= 12 and len(d["steps"]) == 2 and d["links"][0]["count"] is not None
+        d = _same_exploration(conn, many, monkeypatch, [on(cust, pune), on(inv, **back)])
+        assert 20 < d["total"] < 380 and d["left_out"]["referenced_only"] > 0
+        for over in ({"sort": "amount"}, {"sort": "status", "descending": True, "page": 2, "size": 10}, {"charts": ["amount", "status"], "columns": ["qty"]}):
+            _same_exploration(conn, many, monkeypatch, [on(cust, pune), on(inv, open_, **back)], **over)
+        _same_exploration(conn, many, monkeypatch, [on(inv, open_), on(cust, pune, **to), on(inv, **back)])
+        _same_exploration(conn, many, monkeypatch, [on(cust, ("city", "eq", "Oslo")), on(inv, **back)], used=False)
+        _same_exploration(conn, many, monkeypatch, [on(inv, ("qty", "gt", 1)), on(cust, **to)], used=False)
+        for sees in ([{"object_type_id": inv, "property": "currency", "values": ["USD"]}, {"object_type_id": cust, "property": None, "values": []}],
+                     [{"object_type_id": inv, "property": None, "values": []}, {"object_type_id": cust, "property": "city", "values": ["Goa"]}]):
+            for steps in ([on(inv, open_), on(cust, **to)], [on(cust), on(inv, **back)]):
+                _same_exploration(conn, many, monkeypatch, steps, rows=Rows(sees))
+
+
+@pytest.mark.parametrize("keep", [None, "both", "here", "there", "either"])
+def test_two_sets(many, monkeypatch, keep):
+    inv = many.inv["id"]
+    with many.dg.rt.engine.begin() as conn:
+        _without_odd_letters(conn)
+        cust, link, _ = _to_customers(conn, many)
+        a = [{"object_type_id": inv, "conditions": [{"property": "status", "op": "eq", "value": "open"}]}]
+        b = [{"object_type_id": inv, "conditions": [{"property": "currency", "op": "in", "value": ["INR", "USD"]}]}]
+        c = [{"object_type_id": cust, "conditions": [{"property": "city", "op": "is_set"}]}, {"object_type_id": inv, "link": link}]
+        for here, there in ((a, b), (b, a), (a, c), (c, b), (b, b)):
+            for over in ({}, {"sort": "amount", "page": 1, "size": 10}, {"charts": ["amount", "currency"], "columns": ["status"]}):
+                d = _same_exploration(conn, many, monkeypatch, here, against=there, keep=keep, used=keep != "either", **over)
+        assert d["against"]["here"] == d["against"]["there"] == 0 < d["against"]["both"]
+        to = {"object_type_id": cust, "link": link}
+        _same_exploration(conn, many, monkeypatch, [*a, to], against=[*b, to], keep=keep, used=keep != "either")
