@@ -1498,7 +1498,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
            user: dict | None, role: str | None, view: View, note: str = "",
            idempotency_key: str | None = None, via: str = "agent", rule: dict | None = None,
            expected: list[list[str]] | None = None, worked_out: dict | None = None, task: str | None = None,
-           fits: list[str | None] | None = None, only_try: bool = False) -> dict:
+           fits: list[str | None] | None = None, only_try: bool = False, files: bool = False) -> dict:
     """Submit an action. ``user`` is None for an agent or a rule (``via``), whose run always waits for approval.
     ``object_id`` is None for an action that starts from nothing.
 
@@ -1506,7 +1506,8 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
     ``expected`` is the linked records the person was shown, and ``worked_out`` the values of lookups; if they are not
     the same any more, nothing is done. The same goes for ``fits``, the records that are changed instead of created.
     ``task`` is the request for approval that this run is one part of. The caller writes it.
-    ``only_try`` checks it as it is now, also if the same was asked before. The caller rolls it back."""
+    ``only_try`` checks it as it is now, also if the same was asked before. The caller rolls it back.
+    ``files``: this agent is a program, which can send a file before it asks."""
     via = "app" if user else via
     row = conn.execute(sa.select(T.action_types).where(
         T.action_types.c.workspace_id == ws, T.action_types.c.name == name,
@@ -1576,7 +1577,7 @@ def submit(conn: Connection, ws: str, name: str, object_id: str | None, paramete
     for p in d.parameters:
         if p.type != "file" or p.name not in params:
             continue
-        if user is None:
+        if user is None and not files:
             raise ActionError(f"{p.label or p.name} is a file. A person has to run this action with it")
         if why := attached.hold(conn, ws, params[p.name], rid, p.name, submitted_by):
             raise ActionError(f"{p.label or p.name}: {why}", 409)

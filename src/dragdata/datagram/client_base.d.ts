@@ -47,6 +47,12 @@ export interface AttachedFile {
     readonly objectId: string;
     readonly typeId: string;
 }
+/** A file to give to an action, 10 MB at most. For one that a person chose on a page: `new NewFile(file.name, file)`. */
+export declare class NewFile {
+    readonly name: string;
+    readonly content: Blob;
+    constructor(name: string, content: Blob);
+}
 /** A record of a type, whichever of its properties were read. */
 export type Ref<T extends Row> = Pick<T, keyof Row>;
 declare abstract class Asked<V> {
@@ -143,7 +149,7 @@ export interface Metric {
     readonly groups: Groups<string>;
 }
 /** An action that was asked for. It is `waiting` until a person decides, or `applied` if it was done at once. `possible` is the
- * answer to a check. */
+ * answer to a check, and `collected` means that `together` sends it. */
 export interface Run {
     readonly id: string | null;
     readonly action: string;
@@ -253,6 +259,8 @@ export declare class Client {
     private readonly token;
     private readonly timeout;
     private open;
+    private many;
+    private readonly files;
     constructor(options: {
         token: string | (() => Promise<string>);
         url?: string;
@@ -281,6 +289,13 @@ export declare class Client {
     changed(): Promise<boolean>;
     /** @internal */
     act(name: string, record: Row | null, given: object, ask: Ask): Promise<Run>;
+    /** Collects the actions that `ask` asks for, 20 at most, and then asks for all of them, or for none if one is refused. `ask` does
+     * not wait for anything: `dg.together(() => { dg.actions.pay(a, {}, { why }); dg.actions.pay(b, {}, { why }); })`. */
+    together(ask: () => void, how?: {
+        readonly checkOnly?: boolean;
+    }): Promise<Run[]>;
+    private send;
+    private give;
     /** @internal */
     ask(name: string, given: object): Promise<unknown>;
     /** @internal */

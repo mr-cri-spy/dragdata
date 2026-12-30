@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections.abc import AsyncIterator, Callable
 from datetime import timedelta
 from typing import Any
 
@@ -28,6 +29,7 @@ MOST = 50  # files in one property
 MAX_BYTES = 10 * 1024 * 1024  # it passes through the memory of the service
 MAX_SHOWN = 5 * 1024 * 1024  # a larger picture is only downloaded
 _VALUE = re.compile(r"(.+) \[(at_[0-9a-z]{4,40})\]", re.S)
+_UNSAFE = re.compile(r"[^A-Za-z0-9._ -]+")
 F, A = T.attached_files.c, T.assertions.c
 
 
@@ -41,6 +43,11 @@ def clean_name(filename: str) -> str:
     """The name of a file as its owner wrote it, in any script, without what a path or the mark around its number uses."""
     last = filename.replace("\\", "/").split("/")[-1]
     return " ".join(re.sub(r'[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\[\]"<>|:*?]+', "_", last).split())[-200:] or "file"
+
+
+def safe_name(filename: str) -> str:
+    """For a place in the storage and for a download."""
+    return _UNSAFE.sub("_", filename.replace("\\", "/").split("/")[-1]).strip() or "file"
 
 
 class Held(str):
@@ -142,6 +149,49 @@ def hold(conn: Connection, ws: str, v: str, run_id: str, name: str, by: str) -> 
     took = conn.execute(T.attached_files.update().where(
         F.id == row["id"], F.object_id == "", F.uploaded_by == by, F.deleted_at.is_(None)).values(object_id=run_id, property=name)).rowcount
     return None if took == 1 else "this file was used already or is not there any more. Choose it again"
+
+
+async def taken_in(parts: AsyncIterator[bytes], most: int) -> bytes:
+    """The file in the body of a request. It is refused as soon as it is too large, whatever its header said."""
+    most, buf = min(most, MAX_BYTES), bytearray()
+    async for part in parts:
+        buf += part
+        if len(buf) > most:
+            raise AttachError(f"An attached file can have up to {most // (1024 * 1024)} MB", 413)
+    if not buf:
+        raise AttachError("The file is empty")
+    return bytes(buf)
+
+
+def stored_as(ws: str, aid: str, name: str) -> str:
+    return f"ws/{ws}/attached/{aid}/{safe_name(name)}"
+
+
+def put(engine: Engine, store: ObjectStore, aid: str, key: str, body: bytes) -> None:
+    """It is on the list by now, so whatever stops this, nothing is stored that no list knows."""
+    try:
+        store.write(key, body, "application/octet-stream")
+    except (StorageError, OSError) as exc:
+        give_up(engine, aid)
+        raise AttachError("The file could not be stored. Try again", 502) from exc
+
+
+def wait_for_action(engine: Engine, store: ObjectStore, ws: str, name: str, body: bytes, by: str, allowed: Callable[[Connection, int], None],
+                    tell: Callable[[Connection, str], None]) -> dict:
+    """Keep a file until ``by`` asks for an action with it. ``allowed`` looks once more at who sends it and whether there is room."""
+    aid = T.new_id("at")
+    key = stored_as(ws, aid, name)
+    with engine.begin() as conn:
+        allowed(conn, len(body))
+        keep(conn, ws, aid, "", "", name, body, key, by)
+        tell(conn, aid)
+    put(engine, store, aid, key, body)
+    return {"value": value(name, aid), "filename": name, "size_bytes": len(body)}
+
+
+def waiting(conn: Connection, ws: str, by: str) -> int:
+    """How many files somebody sent that no action holds yet."""
+    return int(conn.execute(sa.select(sa.func.count()).where(F.workspace_id == ws, F.object_id == "", F.uploaded_by == by, F.deleted_at.is_(None))).scalar() or 0)
 
 
 def let_go(conn: Connection, run_id: str) -> None:

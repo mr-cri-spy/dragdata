@@ -7,6 +7,11 @@ export class DataGramError extends Error {
     }
 }
 export const days = (fromToday) => ({ fromToday });
+export class NewFile {
+    name;
+    content;
+    constructor(name, content) { this.name = name; this.content = content; }
+}
 class Asked {
     cond(op, value) {
         if (isDays(value))
@@ -215,6 +220,8 @@ export class Client {
     token;
     timeout;
     open = 0;
+    many = null;
+    files = new WeakMap();
     constructor(options, url, version, types) {
         this.types = types;
         this.version = version;
@@ -273,9 +280,67 @@ export class Client {
     async run(id) { return ran(await this.call("GET", `runs/${encodeURIComponent(id)}`)); }
     async changed() { return (await this.call("GET", "ontology")).version !== this.version; }
     async act(name, record, given, ask) {
-        return ran(await this.call("POST", `actions/${name}`, {
-            object_id: record?.$id ?? null, parameters: filled(given), why: ask.why, key: ask.key ?? null, check_only: ask.checkOnly ?? false,
-        }));
+        const one = { action: name, object_id: record?.$id ?? null, given, why: ask.why, key: ask.key ?? null };
+        if (this.many === null)
+            return (await this.send([one], ask.checkOnly ?? false, false))[0];
+        if (ask.checkOnly)
+            throw new DataGramError("Say checkOnly for all of them, as the second input of together");
+        this.many.push(one);
+        return { id: null, action: name, status: "collected", objectId: one.object_id };
+    }
+    async together(ask, how = {}) {
+        if (this.many !== null)
+            throw new DataGramError("One block of actions cannot be inside another");
+        const many = this.many = [];
+        try {
+            ask();
+        }
+        finally {
+            this.many = null;
+        }
+        return many.length ? this.send(many, how.checkOnly ?? false, true) : [];
+    }
+    async send(many, checkOnly, together) {
+        const used = [];
+        const forget = () => used.forEach(([file, at]) => this.files.get(file)?.delete(at));
+        let got;
+        try {
+            const asks = [];
+            for (const [n, { given, ...rest }] of many.entries()) {
+                const parameters = filled(given);
+                for (const [k, v] of Object.entries(parameters)) {
+                    if (!(v instanceof NewFile))
+                        continue;
+                    const at = JSON.stringify([n, rest.action, rest.object_id, k]), sentBefore = this.files.get(v) ?? new Map();
+                    this.files.set(v, sentBefore);
+                    used.push([v, at]);
+                    if (!sentBefore.has(at))
+                        sentBefore.set(at, await this.give(rest.action, v));
+                    parameters[k] = sentBefore.get(at);
+                }
+                asks.push({ ...rest, parameters });
+            }
+            if (together)
+                got = (await this.call("POST", "batch", { asks, check_only: checkOnly })).runs;
+            else {
+                const { action, ...one } = asks[0];
+                got = [await this.call("POST", `actions/${action}`, { ...one, check_only: checkOnly })];
+            }
+        }
+        catch (e) {
+            if (e instanceof DataGramError && e.status !== 0 && e.status < 500)
+                forget();
+            throw e;
+        }
+        if (!checkOnly)
+            forget();
+        return got.map(ran);
+    }
+    async give(action, file) {
+        const got = await sent(`${this.base}actions/${action}/files?filename=${encodeURIComponent(file.name)}`, {
+            method: "POST", headers: { ...await this.signed(), accept: "application/json", "content-type": "application/octet-stream" }, body: file.content,
+        }, this.timeout);
+        return got.value;
     }
     async ask(name, given) {
         return (await this.call("POST", `functions/${encodeURIComponent(name)}`, { inputs: filled(given) })).value;

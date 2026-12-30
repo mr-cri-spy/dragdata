@@ -41,7 +41,7 @@ _JS_WORDS = set(
     "super switch this throw true try typeof var void while with yield let static implements interface package private protected public await async of any unknown "
     "never string number boolean bigint symbol object undefined arguments eval constructor prototype".split())
 _JS_THERE = set(  # what the fixed part uses from outside itself
-    "Object Array Promise Symbol Error Map Set String Number Boolean URL Response JSON Math Date Function RegExp AbortSignal AsyncIterable AsyncIterator "
+    "Object Array Promise Symbol Error Map Set String Number Boolean URL Response JSON Math Date Function RegExp AbortSignal AbortController WeakMap AsyncIterable AsyncIterator "
     "Pick Exclude Partial Record Omit ReturnType Actions Functions Metrics DataGram "
     "URLSearchParams TextEncoder Uint8Array RequestInit Blob SignIn".split())
 _JAVA_WORDS = set(
@@ -238,11 +238,11 @@ def _links(t: dict, named: dict[str, str], names: Names, style: Style) -> list[t
 
 def _python_action(name: str, a: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
     names = Names(f"inputs of the action {a['name']}", {*keyword.kwlist, *named.values(), "self", "record", "why", "key", "check_only", "str", "int", "float", "bool", "list"})
-    given = [(names.new(p["name"], "snake"), p) for p in a["parameters"] if p["type"] != "file"]
-    one = [(names.new("type of record", "snake"), a["one_of"])] if a["one_of"] else []
+    given = [(names.new(p["name"], "snake"), p) for p in a["parameters"]]
+    one = [(names.new("type of record", "snake", "_type"), a["one_of"])] if a["one_of"] else []
 
     def kind(p: dict) -> str:
-        k = {"number": "_Decimal | int | float", "boolean": "bool", "date": "_date"}.get(p["type"], "str")
+        k = {"number": "_Decimal | int | float", "boolean": "bool", "date": "_date", "file": "NewFile"}.get(p["type"], "str")
         if p["type"] == "choice":
             k = f"Literal[{', '.join(_p(c) for c in p['choices'])}]"
         elif p["type"] == "object":
@@ -366,13 +366,13 @@ def _typescript(base: str, what: dict, url: str, page: dict | None = None, form:
 
 def _typescript_action(name: str, a: dict, named: dict[str, str], by_name: dict[str, str]) -> _Method:
     def kind(p: dict) -> str:
-        k = {"number": "string | number", "boolean": "boolean"}.get(p["type"], "string")
+        k = {"number": "string | number", "boolean": "boolean", "file": "NewFile"}.get(p["type"], "string")
         if p["type"] == "choice":
             k = " | ".join(map(_q, p["choices"]))
         elif p["type"] == "object":
             k = _ref(named.get(p["object_type_id"] or "", "Row"))
         return f"({k})[]" if p["several"] else k
-    given = [p for p in a["parameters"] if p["type"] != "file"]
+    given = a["parameters"]
     fields = [*([f"_type: {' | '.join(map(_q, a['one_of']))}"] if a["one_of"] else []),
               *(f"{_q(p['name'])}{'' if p['needed'] else '?'}: {kind(p)}{'' if p['needed'] else ' | null'}" for p in given)]
     on = " | ".join(_ref(named[i]) for i in a["applies_to"]) or "Row"
@@ -502,11 +502,9 @@ def _java_action(name: str, cls: str, a: dict, named: dict[str, str]) -> list[st
     out = [f"    /** {_doc(a['title'] + '.', a['description'])} */", f"    public static final class {cls} extends Asking<{cls}> {{",
            f"      private {cls}(Client client, Row record) {{ super(client, {_q(a['name'])}, record); }}"]
     if a["one_of"]:
-        out += [f"      /** Needed. One of: {_doc(', '.join(a['one_of']))} */", f"      public {cls} {names.new('type of record', 'camel')}(String value) {{ return give$(\"_type\", value); }}"]
+        out += [f"      /** Needed. One of: {_doc(', '.join(a['one_of']))} */", f"      public {cls} {names.new('type of record', 'camel', '_type')}(String value) {{ return give$(\"_type\", value); }}"]
     for p in a["parameters"]:
-        if p["type"] == "file":
-            continue
-        kind = named.get(p["object_type_id"] or "", "Row") if p["type"] == "object" else {"number": "Number", "boolean": "Boolean", "date": "LocalDate"}.get(p["type"], "String")
+        kind = named.get(p["object_type_id"] or "", "Row") if p["type"] == "object" else {"number": "Number", "boolean": "Boolean", "date": "LocalDate", "file": "NewFile"}.get(p["type"], "String")
         one_of = f"One of: {', '.join(p['choices'])}" if p["type"] == "choice" else ""
         if d := _doc("Needed." if p["needed"] else "", p["description"] and p["description"] + ".", one_of):
             out.append(f"      /** {d} */")

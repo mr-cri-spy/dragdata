@@ -79,7 +79,7 @@ An input of the kind **A file** takes a file, such as a signed contract, for a p
   deletes it, and a file that no action took is deleted a day after the upload. If the
   storage does not answer then, the file goes on counting for the workspace's storage, and DataGram tries again every hour.
 - Undo takes the file off the record. It stays in the record's earlier files, as with any attached file.
-- Agents and rules cannot give a file. An action that asks for one runs on one object at a time.
+- AI agents and rules cannot give a file. A [program](DATAGRAM_LIBRARY.md#attached-files) can. An action that asks for one runs on one object at a time.
 
 ## Checks with alternatives
 

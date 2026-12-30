@@ -5,7 +5,7 @@ report, the server of an app, or [a web page where your team signs in](#a-web-pa
 of that workspace, so that an editor completes the names and a type check finds a wrong one before the program runs.
 
 It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_base.java`, `client_page.ts`,
-`programs.py`, `packages.py`, `watching.py`, `waking.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_java.py`, `test_library_files.py`, `test_packages.py`, `test_waking.py` and `test_own_pages.py`.
+`programs.py`, `packages.py`, `watching.py`, `waking.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_java.py`, `test_library_files.py`, `test_library_asks.py`, `test_packages.py`, `test_waking.py` and `test_own_pages.py`.
 
 ## Start
 
@@ -77,6 +77,33 @@ DataGram, and anew for each page of a long list.
 the inputs and checks are tried and nothing is kept. With a `key` of your own, a program that tries again after a lost
 connection does not ask twice.
 
+**A file for an action** is a `NewFile`: its name and what is in it, or `NewFile.of(path)` in Python and Java. The library sends it before it asks.
+
+```python
+dg.actions.sign(deal, contract=NewFile.of("signed.pdf"), why="The buyer signed today")
+```
+
+**Several actions in one call** are all asked for, or none if one of them is refused. The error says which one.
+
+```python
+with dg.together() as many:
+    dg.actions.sign(deal, contract=file, why="The buyer signed today")
+    dg.actions.close(deal, why="It is signed")
+print(many.runs)
+```
+
+```ts
+const runs = await dg.together(() => {
+  dg.actions.sign(deal, { contract: new NewFile("signed.pdf", blob) }, { why: "The buyer signed today" });
+  dg.actions.close(deal, {}, { why: "It is signed" });
+});
+```
+
+- 20 actions at most. "All or none" is about asking: in the review queue each of them is approved or refused by itself.
+- They are done one after the other. On a web page, where an action can be done at once, a later one finds what an earlier one did.
+- If two such calls change the same records in another order, one of them gets an error with the status 409 and can be sent again.
+- In TypeScript the function that asks must not wait for anything, so no `await` in it.
+
 **Values keep every digit.** An amount is a `Decimal` in Python, a `BigDecimal` in Java and a text in TypeScript. A property is empty where the record has
 no value, and also where the value is not what the type says, such as "to follow" for an amount. That text is then in
 `object_unreadable` or `$unreadable`: a program can tell the two apart. A sum over amounts in several currencies is refused.
@@ -93,6 +120,7 @@ The file goes into `src/main/java/datagram/` as `DataGramClient.java`, and needs
   For a day or a time it is `.avgTime(p)` and `.percentileTime(p, 50)`.
 - Sets are joined one at a time: `a.union(b).union(c)`.
 - An action takes what it needs by name: `dg.actions.raiseLimit(customer).limit(5).key("mine").ask("why")`, or `.check("why")` to only try it.
+  Several in one call are `dg.together("why", dg.actions.sign(deal).contract(file), dg.actions.close(deal))`, or `checkTogether` to only try them.
   A value that is missing or not one of the choices is refused by DataGram, not by the compiler.
 - A function takes its inputs in order, those that can be left out last: `dg.functions.owes(customer)`.
 - `for (Change<Invoice> c : late.watch())` waits in the thread that it runs in, and ends when you leave the loop or interrupt that thread.
@@ -181,7 +209,9 @@ in TypeScript, 10 MB at most. Its `file_id` or `fileId` is empty where the data 
   no files at all, because nobody has looked for that content inside them. The same goes for the visitor of a web page who is not an owner.
 - Each time one is read, it is in the audit log with the name of the token or page, and the person if there is one.
 - The answer does not say what kind of file it is. A page must not show one that somebody else attached as if it were its own content.
-- Files can be read here but not attached.
+- To attach one, [give it to an action](#what-it-can-do) that has an input for a file. Whoever approves the action can open the file first. A file is used once and
+  only by the token or person that sent it. It is deleted if the action is refused, and after a day if none asked for it. 100 can wait for an action.
+- An AI agent still cannot give a file to an action.
 
 ## What a program may see
 
@@ -270,6 +300,8 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 | `POST /api/dg/v1/aggregate` | The same `steps`, with `aggregate`, `property` and how to split |
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
 | `POST /api/dg/v1/actions/{name}`, `GET /api/dg/v1/runs/{id}` | Ask for an action, and see what became of it |
+| `POST /api/dg/v1/actions/{name}/files?filename=signed.pdf` | Send a file, as the body, for an input of this action. The `value` in the answer is what the action is then given |
+| `POST /api/dg/v1/batch` | `asks`, a list of actions, each with `action` and what one action takes. All are asked for, or none |
 | `GET /api/dg/v1/me`, `POST /api/dg/v1/sign-out` | Only for a page: who signed in, and the end of the session |
 | `GET /api/dg/v1/packages/...` | The [packages](#a-package-with-version-numbers), in the form that pip and npm ask for |
 | `GET /api/dg/v1/library/python` | The library, for a build that loads it by itself. Also `typescript` and `java` |
@@ -286,5 +318,5 @@ Records that change while a list is read are read as they are at that moment. Th
 ## What Palantir's SDK has and this does not
 
 Compared with its public documentation on 29 December 2026, not in a tenant. It also has: one connection for the changes to many lists; one fixed view of the data while paging; interfaces and
-media sets; attaching files; values worked out for one query; many actions in one call; and packages for Conda and Maven that are ready to use.
+media sets; values worked out for one query; and packages for Conda and Maven that are ready to use.
 Links between two records of the same type are here only possible where the link has details.

@@ -19,6 +19,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -37,6 +39,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -173,6 +176,15 @@ public final class DataGramClient {
       if (fileId == null) throw new DataGramException(name + " is only a name, no file was attached");
       return record.client$.send("GET", "objects/" + part(record.kind$.typeId) + "/" + part(record.objectId()) + "/files/" + part(fileId), null);
     }
+    @Override public String toString() { return name; }
+  }
+
+  /** A file to give to an action, 10 MB at most. */
+  public static final class NewFile {
+    final String name;
+    final byte[] content;
+    public NewFile(String name, byte[] content) { this.name = name; this.content = content.clone(); }
+    public static NewFile of(Path path) throws IOException { return new NewFile(path.getFileName().toString(), Files.readAllBytes(path)); }
     @Override public String toString() { return name; }
   }
 
@@ -514,10 +526,12 @@ public final class DataGramClient {
     private final String action$;
     private final Row record$;
     private final Map<String, Object> given$ = new LinkedHashMap<>();
+    final Map<String, String> files$ = new LinkedHashMap<>();  // that DataGram has, while it is not known whether the action took them
     private String key$;
     Asking(Client client, String action, Row record) { client$ = client; action$ = action; record$ = record; }
     @SuppressWarnings("unchecked")
     final A give$(String name, Object value) {
+      files$.remove(name);
       if (value == null) given$.remove(name);
       else given$.put(name, value);
       return (A) this;
@@ -530,12 +544,27 @@ public final class DataGramClient {
     /** Try the inputs and the checks, and keep nothing. */
     public final Run check(String why) { return send$(why, true); }
     private Run send$(String why, boolean checkOnly) {
-      Map<String, Object> ask = map("object_id", record$ == null ? null : record$.objectId());
-      ask.put("parameters", given$);
+      return client$.sent(List.of(this), checkOnly, () -> {
+        Map<String, Object> ask = said$(why);
+        ask.remove("action");
+        ask.put("check_only", checkOnly);
+        return client$.asked(client$.ask("POST", "actions/" + part(action$), ask));
+      });
+    }
+    private Map<String, Object> said$(String why) {
+      Map<String, Object> given = new LinkedHashMap<>(given$);
+      given$.forEach((name, value) -> {
+        if (!(value instanceof NewFile file)) return;
+        // It is sent once, also if the program has to ask again after a lost connection.
+        if (!files$.containsKey(name)) files$.put(name, client$.give(action$, file));
+        given.put(name, files$.get(name));
+      });
+      Map<String, Object> ask = map("action", action$);
+      ask.put("object_id", record$ == null ? null : record$.objectId());
+      ask.put("parameters", given);
       ask.put("why", why);
       ask.put("key", key$);
-      ask.put("check_only", checkOnly);
-      return client$.asked(client$.ask("POST", "actions/" + part(action$), ask));
+      return ask;
     }
   }
 
@@ -572,10 +601,13 @@ public final class DataGramClient {
     }
 
     final byte[] send(String method, String path, Map<String, Object> body) {
+      return send(method, path, "application/json", body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(Json.write(body)));
+    }
+    private byte[] send(String method, String path, String type, HttpRequest.BodyPublisher body) {
       HttpRequest ask = HttpRequest.newBuilder(URI.create(base + path)).timeout(timeout)
-          .header("authorization", "Bearer " + token).header("content-type", "application/json").header("accept", "application/json")
+          .header("authorization", "Bearer " + token).header("content-type", type).header("accept", "application/json")
           .header("user-agent", "datagram-client/" + (version.isEmpty() ? "0" : version))
-          .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(Json.write(body))).build();
+          .method(method, body).build();
       HttpResponse<byte[]> answer;
       try {
         answer = http.send(ask, HttpResponse.BodyHandlers.ofByteArray());
@@ -624,6 +656,37 @@ public final class DataGramClient {
     public final Run run(String runId) { return asked(ask("GET", "runs/" + part(runId), null)); }
     /** Whether the types changed since this library was written. */
     public final boolean changed() { return !version.equals(ask("GET", "ontology", null).get("version")); }
+
+    /** Ask for all of these actions, 20 at most, or for none if one is refused: {@code together("why", actions.pay(a), actions.pay(b))}. */
+    public final List<Run> together(String why, Asking<?>... asks) { return together(List.of(asks), why, false); }
+    /** Try all of them, one after the other, and keep nothing. */
+    public final List<Run> checkTogether(String why, Asking<?>... asks) { return together(List.of(asks), why, true); }
+    private List<Run> together(List<Asking<?>> asks, String why, boolean checkOnly) {
+      if (asks.isEmpty()) return List.of();
+      return sent(asks, checkOnly, () -> {
+        List<Object> said = new ArrayList<>();
+        for (Asking<?> one : asks) said.add(one.said$(why));
+        Map<String, Object> ask = map("asks", said);
+        ask.put("check_only", checkOnly);
+        return list(ask("POST", "batch", ask).get("runs")).stream().map(r -> asked(object(r))).toList();
+      });
+    }
+    /** What was sent, and the files forgotten once it is certain what became of them. */
+    final <T> T sent(List<? extends Asking<?>> asks, boolean checkOnly, Supplier<T> how) {
+      T out;
+      try {
+        out = how.get();
+      } catch (DataGramException exc) {
+        if (exc.status() != 0 && exc.status() < 500) asks.forEach(a -> a.files$.clear());
+        throw exc;
+      }
+      if (!checkOnly) asks.forEach(a -> a.files$.clear());
+      return out;
+    }
+    final String give(String action, NewFile file) {
+      byte[] raw = send("POST", "actions/" + part(action) + "/files?filename=" + part(file.name), "application/octet-stream", HttpRequest.BodyPublishers.ofByteArray(file.content));
+      return (String) object(Json.read(raw)).get("value");
+    }
 
     final Run asked(Map<String, Object> got) {
       return new Run((String) got.get("id"), (String) got.get("action"), (String) got.get("status"), (String) got.get("object_id"));

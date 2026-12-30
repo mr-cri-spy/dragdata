@@ -48,11 +48,7 @@ from .runtime import Runtime
 from .storage import LocalObjectStore, StorageError
 from .visibility import EVERYTHING, HIDDEN, View, guard, no_title
 
-SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
-
-
-def _safe_name(filename: str) -> str:
-    return SAFE_NAME.sub("_", filename.replace("\\", "/").split("/")[-1]).strip() or "file"
+_safe_name = attached.safe_name
 
 
 class ChatMessage(BaseModel):
@@ -1787,22 +1783,16 @@ def build_router(rt: Runtime) -> APIRouter:
         return a
 
     async def _file_in(request: Request) -> bytes:
-        most, buf = min(settings.max_file_bytes, attached.MAX_BYTES), bytearray()
-        async for chunk in request.stream():
-            buf += chunk
-            if len(buf) > most:
-                raise HTTPException(413, f"An attached file can have up to {most // (1024 * 1024)} MB")
-        if not buf:
-            raise HTTPException(422, "The file is empty")
-        return bytes(buf)
+        try:
+            return await attached.taken_in(request.stream(), settings.max_file_bytes)
+        except attached.AttachError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
 
     def _store(aid: str, key: str, body: bytes) -> None:
-        """It is on the list by now, so whatever stops this, nothing is stored that no list knows."""
         try:
-            store.write(key, body, "application/octet-stream")
-        except (StorageError, OSError) as exc:
-            attached.give_up(engine, aid)
-            raise HTTPException(502, "The file could not be stored. Try again") from exc
+            attached.put(engine, store, aid, key, body)
+        except attached.AttachError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
 
     def _clear_away(ws: str) -> None:
         attached.clear_away(engine, store, ws)
@@ -1827,15 +1817,14 @@ def build_router(rt: Runtime) -> APIRouter:
         name, body = attached.clean_name(filename), await _file_in(request)
 
         def save() -> dict:
-            aid = T.new_id("at")
-            key = f"ws/{ws}/attached/{aid}/{_safe_name(name)}"
-            with engine.begin() as conn:
+            def again(conn, size: int) -> None:
                 ws_guard(conn, ws, user, "editor")
-                allowed(conn, len(body))
-                attached.keep(conn, ws, aid, "", "", name, body, key, user["email"])
-                audit(conn, ws, user, "action.file_uploaded", aid, {"size": len(body)})
-            _store(aid, key, body)
-            return {"value": attached.value(name, aid), "filename": name, "size_bytes": len(body)}
+                allowed(conn, size)
+            try:
+                return attached.wait_for_action(engine, store, ws, name, body, user["email"], again,
+                                                lambda conn, aid: audit(conn, ws, user, "action.file_uploaded", aid, {"size": len(body)}))
+            except attached.AttachError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
         return await run_in_threadpool(save)
 
     @router.get("/workspaces/{ws}/action-runs/{rid}/files/{aid}")
@@ -1891,7 +1880,7 @@ def build_router(rt: Runtime) -> APIRouter:
 
         def save() -> dict:
             aid = T.new_id("at")
-            key = f"ws/{ws}/attached/{aid}/{_safe_name(name)}"
+            key = attached.stored_as(ws, aid, name)
             with engine.begin() as conn:  # again, now that its size is known, and before anything is stored
                 allowed(conn, len(body))
                 attached.keep(conn, ws, aid, "", "", name, body, key, user["email"])

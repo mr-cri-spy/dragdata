@@ -51,6 +51,13 @@ export interface AttachedFile {
   readonly typeId: string;
 }
 
+/** A file to give to an action, 10 MB at most. For one that a person chose on a page: `new NewFile(file.name, file)`. */
+export class NewFile {
+  readonly name: string;
+  readonly content: Blob;
+  constructor(name: string, content: Blob) { this.name = name; this.content = content; }
+}
+
 /** A record of a type, whichever of its properties were read. */
 export type Ref<T extends Row> = Pick<T, keyof Row>;
 
@@ -140,7 +147,7 @@ export interface Metric {
 }
 
 /** An action that was asked for. It is `waiting` until a person decides, or `applied` if it was done at once. `possible` is the
- * answer to a check. */
+ * answer to a check, and `collected` means that `together` sends it. */
 export interface Run { readonly id: string | null; readonly action: string; readonly status: string; readonly objectId: string | null }
 
 /** `why` is read by the person who decides. The same `key` never asks twice. With `checkOnly` nothing is kept. */
@@ -149,6 +156,7 @@ export interface Ask { readonly why: string; readonly key?: string; readonly che
 export type Every = "hour" | "day" | "week" | "month" | "quarter" | "year";
 export interface Split { readonly every?: Every; readonly yearStarts?: number; readonly bands?: number[]; readonly width?: number }
 
+interface Collected { readonly action: string; readonly object_id: string | null; readonly given: object; readonly why: string; readonly key: string | null }
 interface Step { object_type_id: string; link?: string; back?: true; conditions?: Condition[]; details?: Condition[] }
 interface Joined { readonly op: "union" | "intersect" | "subtract"; readonly sets: object[] }
 interface Way {
@@ -370,6 +378,8 @@ export class Client {
   private readonly token: string | (() => Promise<string>);
   private readonly timeout: number;
   private open = 0;
+  private many: Collected[] | null = null;
+  private readonly files = new WeakMap<NewFile, Map<string, string>>(); // that DataGram has, while it is not known whether an action took them
 
   constructor(options: { token: string | (() => Promise<string>); url?: string; timeout?: number }, url: string, version: string, types: ObjectType<any>[]) {
     this.types = types;
@@ -443,9 +453,59 @@ export class Client {
 
   /** @internal */
   async act(name: string, record: Row | null, given: object, ask: Ask): Promise<Run> {
-    return ran(await this.call("POST", `actions/${name}`, {
-      object_id: record?.$id ?? null, parameters: filled(given), why: ask.why, key: ask.key ?? null, check_only: ask.checkOnly ?? false,
-    }));
+    const one: Collected = { action: name, object_id: record?.$id ?? null, given, why: ask.why, key: ask.key ?? null };
+    if (this.many === null) return (await this.send([one], ask.checkOnly ?? false, false))[0]!;
+    if (ask.checkOnly) throw new DataGramError("Say checkOnly for all of them, as the second input of together");
+    this.many.push(one);
+    return { id: null, action: name, status: "collected", objectId: one.object_id };
+  }
+
+  /** Collects the actions that `ask` asks for, 20 at most, and then asks for all of them, or for none if one is refused. `ask` does
+   * not wait for anything: `dg.together(() => { dg.actions.pay(a, {}, { why }); dg.actions.pay(b, {}, { why }); })`. */
+  async together(ask: () => void, how: { readonly checkOnly?: boolean } = {}): Promise<Run[]> {
+    if (this.many !== null) throw new DataGramError("One block of actions cannot be inside another");
+    const many: Collected[] = this.many = [];
+    try { ask(); } finally { this.many = null; }
+    return many.length ? this.send(many, how.checkOnly ?? false, true) : [];
+  }
+
+  private async send(many: Collected[], checkOnly: boolean, together: boolean): Promise<Run[]> {
+    const used: [NewFile, string][] = [];
+    const forget = (): void => used.forEach(([file, at]) => this.files.get(file)?.delete(at));
+    let got: unknown[];
+    try {
+      const asks: object[] = [];
+      for (const [n, { given, ...rest }] of many.entries()) {
+        const parameters = filled(given) as { [name: string]: unknown };
+        for (const [k, v] of Object.entries(parameters)) {
+          if (!(v instanceof NewFile)) continue;
+          const at = JSON.stringify([n, rest.action, rest.object_id, k]), sentBefore = this.files.get(v) ?? new Map<string, string>();
+          this.files.set(v, sentBefore);
+          used.push([v, at]);
+          // It is sent once, also if the program has to ask again after a lost connection.
+          if (!sentBefore.has(at)) sentBefore.set(at, await this.give(rest.action, v));
+          parameters[k] = sentBefore.get(at);
+        }
+        asks.push({ ...rest, parameters });
+      }
+      if (together) got = (await this.call("POST", "batch", { asks, check_only: checkOnly }) as { runs: unknown[] }).runs;
+      else {
+        const { action, ...one } = asks[0] as { action: string };
+        got = [await this.call("POST", `actions/${action}`, { ...one, check_only: checkOnly })];
+      }
+    } catch (e) {
+      if (e instanceof DataGramError && e.status !== 0 && e.status < 500) forget();
+      throw e;
+    }
+    if (!checkOnly) forget();
+    return got.map(ran);
+  }
+
+  private async give(action: string, file: NewFile): Promise<string> {
+    const got = await sent(`${this.base}actions/${action}/files?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST", headers: { ...await this.signed(), accept: "application/json", "content-type": "application/octet-stream" }, body: file.content,
+    }, this.timeout) as { value: string };
+    return got.value;
   }
 
   /** @internal */

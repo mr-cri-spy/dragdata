@@ -13,6 +13,7 @@ import http.client
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -141,6 +142,18 @@ class AttachedFile:
         return got
 
 
+@dataclass(frozen=True, eq=False)
+class NewFile:
+    """A file to give to an action, 10 MB at most."""
+    name: str
+    content: bytes = field(repr=False)
+
+    @classmethod
+    def of(cls, path: str | os.PathLike[str]) -> NewFile:
+        with open(path, "rb") as f:
+            return cls(os.path.basename(path), f.read())
+
+
 class Record:
     """A record as it was read. A property is ``None`` where the record has no value, or one that is not what its type
     says, such as "to follow" for an amount: those are in ``object_unreadable``, as they were written."""
@@ -214,7 +227,8 @@ class Metric:
 
 @dataclass(frozen=True)
 class Run:
-    """An action that was asked for. A person decides, so it is ``waiting`` at first. ``possible`` is the answer to a check."""
+    """An action that was asked for. A person decides, so it is ``waiting`` at first. ``possible`` is the answer to a check, and
+    ``collected`` means that it is sent at the end of ``together``."""
     id: str | None
     action: str
     status: str
@@ -429,6 +443,26 @@ class Records(Generic[R]):
         return _groups(_result(aggregate, prop), self._sum(aggregate, prop))
 
 
+class Together:
+    """What ``Client.together`` collects. ``runs`` has what became of each action, in the same order, once the block has ended."""
+
+    def __init__(self, client: Client, check_only: bool):
+        self.runs: list[Run] = []
+        self._client, self._check_only = client, check_only
+        self._asks: list[dict[str, Any]] = []
+
+    def __enter__(self) -> Together:
+        if getattr(self._client._here, "together", None) is not None:
+            raise DataGramError("One block of actions cannot be inside another")
+        self._client._here.together = self
+        return self
+
+    def __exit__(self, failed: Any, *_: Any) -> None:
+        self._client._here.together = None
+        if failed is None and self._asks:
+            self.runs = self._client._send(self._asks, self._check_only, together=True)
+
+
 class Client:
     """The connection to one workspace."""
     _types: ClassVar[dict[str, Any]] = {}
@@ -445,10 +479,13 @@ class Client:
             raise DataGramError("Set DATAGRAM_URL to the address of DataGram. It starts with https://, so that nobody on the way can read the token")
         self._base, self._timeout = f"{base}/api/dg/v1/", timeout
         self._opener = urllib.request.build_opener(_NoRedirect)
+        self._here = threading.local()  # so that one thread does not collect the actions of another
+        self._files: dict[tuple[Any, ...], tuple[NewFile, str]] = {}  # that DataGram has, while it is not known whether an action took them
 
-    def _call(self, method: str, path: str, body: dict[str, Any] | None = None, raw: bool = False) -> Any:
-        ask = urllib.request.Request(self._base + path, None if body is None else json.dumps(body).encode(), method=method, headers={
-            "authorization": f"Bearer {self._token}", "content-type": "application/json", "accept": "application/json",
+    def _call(self, method: str, path: str, body: dict[str, Any] | bytes | None = None, raw: bool = False) -> Any:
+        sent = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
+        ask = urllib.request.Request(self._base + path, sent, method=method, headers={
+            "authorization": f"Bearer {self._token}", "content-type": "application/octet-stream" if isinstance(body, bytes) else "application/json", "accept": "application/json",
             "user-agent": f"datagram-client/{self._version or '0'}"})
         try:
             with self._opener.open(ask, timeout=self._timeout) as answer:
@@ -472,9 +509,46 @@ class Client:
         return bool(self._call("GET", "ontology")["version"] != self._version)
 
     def _act(self, name: str, record: Record | None, given: dict[str, Any], why: str, key: str | None, check_only: bool) -> Run:
-        return Run(**self._call("POST", f"actions/{name}", {
-            "object_id": record.object_id if record else None, "parameters": {k: _sent(v) for k, v in given.items() if v is not None},
-            "why": why, "key": key, "check_only": check_only}))
+        ask: dict[str, Any] = {"action": name, "object_id": record.object_id if record else None,
+               "parameters": {k: v if isinstance(v, NewFile) else _sent(v) for k, v in given.items() if v is not None}, "why": why, "key": key}
+        if (many := getattr(self._here, "together", None)) is None:
+            return self._send([ask], check_only)[0]
+        if check_only:
+            raise DataGramError("Say check_only for all of them, with together(check_only=True)")
+        many._asks.append(ask)
+        return Run(None, name, "collected", ask["object_id"])
+
+    def together(self, check_only: bool = False) -> Together:
+        """Collects the actions that are asked for in the ``with`` block, 20 at most, and asks for all of them at its end, or for
+        none if one is refused."""
+        return Together(self, check_only)
+
+    def _send(self, asks: list[dict[str, Any]], check_only: bool, together: bool = False) -> list[Run]:
+        used, asks = [], [{**a, "parameters": {**a["parameters"]}} for a in asks]
+        try:
+            for n, a in enumerate(asks):
+                for k, v in a["parameters"].items():
+                    if isinstance(v, NewFile):  # sent once, also if the program has to ask again after a lost connection
+                        used.append(at := (id(v), n, a["action"], a["object_id"], k))
+                        if at not in self._files:
+                            self._files[at] = v, self._call("POST", f"actions/{a['action']}/files?{urllib.parse.urlencode({'filename': v.name})}", v.content)["value"]
+                        a["parameters"][k] = self._files[at][1]
+            if together:
+                got = self._call("POST", "batch", {"asks": asks, "check_only": check_only})["runs"]
+            else:
+                name = asks[0].pop("action")
+                got = [self._call("POST", f"actions/{name}", {**asks[0], "check_only": check_only})]
+        except DataGramError as exc:
+            if exc.status and exc.status < 500:
+                self._forget(used)
+            raise
+        if not check_only:
+            self._forget(used)
+        return [Run(**r) for r in got]
+
+    def _forget(self, used: list[tuple[Any, ...]]) -> None:
+        for at in used:
+            self._files.pop(at, None)
 
     def _ask(self, name: str, given: dict[str, Any], gives: str, kind: type[Record] | None = None) -> Any:
         got = self._call("POST", f"functions/{urllib.parse.quote(name, safe='')}", {"inputs": {k: _sent(v) for k, v in given.items() if v is not None}})
