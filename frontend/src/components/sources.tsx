@@ -22,7 +22,7 @@ const PAGES: [string, string, string, string][] = [
   ["link", "With a Link header", "", ""],
 ];
 const KEYS: [string, string, string][] = [["bearer", "As a bearer token (most common)", ""], ["header", "In a header of its own", "Name of the header, such as X-Api-Key"], ["basic", "As user:password (Basic)", ""], ["address", "In the address", "Name in the address, such as api_key"]];
-interface Seen { file?: string; pages?: { rows_at: string; first: number; second: number }; tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
+interface Seen { file?: string; files?: number; pages?: { rows_at: string; first: number; second: number }; tables?: { schema: string; table: string }[]; columns?: string[]; rows?: string[][] }
 const EVERY: [string, string][] = [["hour", "Every hour"], ["day", "Every day"], ["week", "Every week"], ["", "Only by hand"]];
 const SENT: [string, string][] = [["arrival", "Soon after they arrive"], ...EVERY];
 interface Door { id: string; token: string; path: string; key: string[] }
@@ -103,7 +103,7 @@ function HowToSend({ door, onClose }: { door: Door; onClose: () => void }) {
 }
 
 function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSaved: (door?: Door) => void }) {
-  const [f, setF] = useState({ kind: "web", url: "", host: "", port: "5432", database: "", user: "", ca: "", secret: "", at: "", name: "", every: "day", rows: "", secret_in: "bearer", secret_name: "", pages: "one", next: "", param: "", region: "", bucket: "", path: "" });
+  const [f, setF] = useState({ kind: "web", url: "", host: "", port: "5432", database: "", user: "", ca: "", secret: "", at: "", name: "", every: "day", rows: "", secret_in: "bearer", secret_name: "", pages: "one", next: "", param: "", region: "", bucket: "", path: "", all: false });
   const [seen, setSeen] = useState<Seen | null>(null);
   const [tables, setTables] = useState<{ schema: string; table: string }[]>([]);
   const [skip, setSkip] = useState<string[]>([]);
@@ -114,6 +114,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
   const unsaid = api && ((keyName && !f.secret_name.trim()) || (where && !f.next.trim()) || (param && !f.param.trim()));
   const [keys, setKeys] = useState("");
   const key = keys.split(",").map((k) => k.trim()).filter(Boolean);
+  const every = f.all && f.path.includes("*");
   const open = () => run(() => post<Door>(`/workspaces/${ws}/sources/push`, { name: f.name, key, every: f.every || null }), "Table added. It waits for the first rows.")
     .then((r) => { if (r) onSaved({ ...r, key }); });
   /** Any change to the connection makes the last check out of date. */
@@ -121,7 +122,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
   const config = (at: string, columns: string[]) => {
     const [schema, table] = at ? JSON.parse(at) as [string, string] : ["public", ""];
     if (api) return { kind: "api", url: f.url, rows: f.rows.trim(), secret_in: f.secret_in, secret_name: keyName ? f.secret_name.trim() : "", pages: f.pages, next: where ? f.next.trim() : "", param: param ? f.param.trim() : "" };
-    if (store) return { kind: "bucket", url: f.url, region: f.region.trim(), bucket: f.bucket.trim(), path: f.path.trim(), user: f.user.trim() };
+    if (store) return { kind: "bucket", url: f.url, region: f.region.trim(), bucket: f.bucket.trim(), path: f.path.trim(), user: f.user.trim(), every_file: every, key: every ? key : [] };
     if (f.kind === "mysql") return { kind: "mysql", host: f.host, port: Number(f.port), database: f.database, user: f.user, table, columns, ca_certificate: f.ca };
     return web ? { kind: "web", url: f.url } : { kind: "postgres", host: f.host, port: Number(f.port), database: f.database, user: f.user, schema, table, columns, ca_certificate: f.ca };
   };
@@ -135,7 +136,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
   return (
     <Modal title="Add source" wide onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      {!push && <button className="btn" disabled={busy || (web ? f.url.length < 9 || !!unsaid || (store && (!f.bucket.trim() || !f.path.trim() || !f.user.trim() || !f.secret)) : !f.host || !f.database || !f.user)} onClick={() => look(f.at)}>Check</button>}
+      {!push && <button className="btn" disabled={busy || (web ? f.url.length < 9 || !!unsaid || (store && (!f.bucket.trim() || !f.path.trim() || !f.user.trim() || !f.secret || (every && key.length > 3))) : !f.host || !f.database || !f.user)} onClick={() => look(f.at)}>Check</button>}
       {push ? <button className="btn primary" disabled={busy || !f.name || key.length === 0 || key.length > 3} onClick={open}>Save</button> :
       <button className="btn primary" disabled={busy || !seen || !f.name || seen.columns?.length === skip.length} onClick={save}>Save</button>}
     </>}>
@@ -159,7 +160,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
         </div>
         <p className="note-box">Do not type the key into the address: it is kept encrypted only in its own field. Use a key that can only read, if the system has one.</p>
       </> : store ? <>
-        <p className="small muted">For a system that leaves an export in a bucket, often under a new name every night. Each pull reads the newest file that fits the path.</p>
+        <p className="small muted">For a system that leaves an export in a bucket, often under a new name every night. Each pull reads the newest file that fits the path, or all of them.</p>
         <div className="grid-2">
           <Field label="Address of the store, without the bucket"><input className="input" type="url" placeholder="https://s3.ap-south-1.amazonaws.com" value={f.url} onChange={(e) => set({ url: e.target.value })} /></Field>
           <Field label="Bucket"><input className="input" value={f.bucket} onChange={(e) => set({ bucket: e.target.value })} /></Field>
@@ -167,7 +168,10 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
           <Field label="Region, only if the address does not say it"><input className="input" value={f.region} onChange={(e) => set({ region: e.target.value })} /></Field>
           <Field label="Access key ID"><input className="input" autoComplete="off" value={f.user} onChange={(e) => set({ user: e.target.value })} /></Field>
           <Field label="Secret key"><input className="input" type="password" autoComplete="new-password" value={f.secret} onChange={(e) => set({ secret: e.target.value })} /></Field>
+          {f.path.includes("*") && <Field label="Which files are read"><select className="input" value={f.all ? "all" : "newest"} onChange={(e) => set({ all: e.target.value === "all" })}><option value="newest">The newest, which holds all rows</option><option value="all">Every file, as each holds only some rows</option></select></Field>}
+          {every && <Field label="Columns that tell rows apart, with commas (optional)"><input className="input" placeholder="order_id" value={keys} onChange={(e) => { setKeys(e.target.value); setSeen(null); }} /></Field>}
         </div>
+        {every && <p className="small muted">With these columns, a row in a later file replaces the earlier one. Without them every row is kept.</p>}
         <p className="note-box">Use a key that can only read this bucket. It needs to list the files only if the path has a *.</p>
       </> : web ? <>
         <Field label="Link (CSV, JSON or Excel file, or a Google Sheet)"><input className="input" type="url" placeholder="https://" value={f.url} onChange={(e) => set({ url: e.target.value })} /></Field>
@@ -183,7 +187,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
         {tables.length > 0 && <Field label="Table or view"><select className="input" value={f.at} onChange={(e) => { set({ at: e.target.value }); if (e.target.value) look(e.target.value); }}><option value="">Choose one</option>{tables.map((t) => <option key={`${t.schema}.${t.table}`} value={JSON.stringify([t.schema, t.table])}>{f.kind === "mysql" ? "" : `${t.schema}.`}{t.table}</option>)}</select></Field>}
       </>}
       {seen?.pages && <p className="small" data-testid="api-pages">Found {num(seen.pages.first)} {seen.pages.first === 1 ? "row" : "rows"} {seen.pages.rows_at ? <>at <code>{seen.pages.rows_at}</code></> : "in the answer"}{f.pages === "one" ? ". If the system has more than these, say how the next page is asked for." : seen.pages.second ? `, and ${num(seen.pages.second)} on the second page. A pull reads all pages.` : ". There is no second page."}</p>}
-      {seen?.file && <p className="small" data-testid="bucket-file">This is <code>{seen.file}</code>{f.path.includes("*") && ", the newest file that fits"}.</p>}
+      {seen?.file && <p className="small" data-testid="bucket-file">{every ? <>{num(seen.files ?? 1)} {seen.files === 1 ? "file fits" : "files fit"}. The newest is <code>{seen.file}</code>.</> : <>This is <code>{seen.file}</code>{f.path.includes("*") && ", the newest file that fits"}.</>}</p>}
       {seen?.columns && <>
         <div className="table-wrap"><table className="data" data-testid="source-preview">
           <thead><tr>{seen.columns.map((c) => <th key={c}>{web ? c : <label className="check"><input type="checkbox" checked={!skip.includes(c)} onChange={(e) => setSkip(e.target.checked ? skip.filter((x) => x !== c) : [...skip, c])} /> {c}</label>}</th>)}</tr></thead>

@@ -2,6 +2,8 @@
 
 * **The newest file that fits.** Many systems leave an export under a new name every night, such as ``orders-2026-12-30.csv``.
   A ``*`` in the path stands for the part that changes. It never stands for a ``/``, so files in deeper folders are not taken.
+* **Or every file that fits**, for a system that leaves only the new rows each time. The rows of a later file replace earlier ones
+  with the same key.
 * **Which file it was is said** with every pull, so an export that stopped coming is seen.
 * **The secret key never leaves** DataGram: it signs addresses that work for one minute, and they go to no other host, as a
   redirect is not followed. The signing is the one of our own store (``storage``).
@@ -12,17 +14,20 @@ import os
 import re
 import time
 import zlib
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 
+from . import source_reading as R
 from . import sources as S
 from .config import Settings
 from .storage import S3ObjectStore
 from .webhooks import check_url
 
 MAX_LISTS = 20  # of a thousand names each
+MAX_FILES = 400  # read together: a year of days, and some
 _FORMATS = ("csv", "json", "jsonl", "xlsx", "xls", "parquet")
 _HOST = re.compile(r"^s3[.-]([a-z]{2,}-[a-z0-9-]*[0-9])\.")  # s3.ap-south-1.amazonaws.com, s3.us-west-004.backblazeb2.com
 
@@ -92,11 +97,11 @@ class _Store:
             raise _refused(self.c, status, body)
         return body
 
-    def newest(self) -> str:
-        """The file that was changed last among those that fit. Of two from the same moment, the later name."""
+    def fitting(self) -> list[str]:
+        """The files that fit, the one that was changed last at the end. Of two from the same moment, the later name comes later."""
         fits = re.compile("[^/]*".join(map(re.escape, self.c.path.split("*"))))
         query = {"list-type": "2", "prefix": self.c.path.split("*")[0]}
-        best: tuple[datetime, str] | None = None
+        out: list[tuple[datetime, str]] = []
         for _ in range(MAX_LISTS):
             try:
                 found = ET.fromstring(self.get("", query, 10_000_000))
@@ -108,13 +113,12 @@ class _Store:
             for e in found.iter(f"{space}Contents"):
                 key = e.findtext(f"{space}Key") or ""
                 if fits.fullmatch(key):
-                    this = _moment(e.findtext(f"{space}LastModified") or ""), key
-                    best = this if best is None else max(best, this)
+                    out.append((_moment(e.findtext(f"{space}LastModified") or ""), key))
             token = found.findtext(f"{space}NextContinuationToken") or ""
             if found.findtext(f"{space}IsTruncated") != "true" or not token:
-                if best is None:
+                if not out:
                     raise S.SourceError(f"No file fits {self.c.path}")
-                return best[1]
+                return [key for _, key in sorted(out)]
             query["continuation-token"] = token
         raise S.SourceError(f"More than {MAX_LISTS * 1000:,} files begin with {query['prefix'] or 'anything'}. Write more of the path before the *")
 
@@ -136,13 +140,63 @@ def _unpacked(body: bytes, max_bytes: int) -> bytes:
     return out
 
 
-def read(c: S.Bucket, secret: str, settings: Settings, opener: S.Opener | None = None) -> tuple[bytes, str]:
-    store = _Store(c, secret, opener)
-    c._file = key = store.newest() if "*" in c.path else c.path
+def _kind(key: str) -> tuple[str, bool]:
+    """What a file is by its name, and whether it is packed."""
     name, ext = os.path.splitext(key.lower())
     packed = ext == ".gz"
     ext = (os.path.splitext(name)[1] if packed else ext).lstrip(".")
     if ext not in _FORMATS:
         raise S.SourceError(f"{key} is not a CSV, JSON, Excel or Parquet file by its name")
-    body = store.get(key, {}, settings.max_file_bytes)
-    return (_unpacked(body, settings.max_file_bytes) if packed else body), ext
+    return ext, packed
+
+
+def read(c: S.Bucket, secret: str, settings: Settings, opener: S.Opener | None = None) -> tuple[bytes, str]:
+    store, most = _Store(c, secret, opener), settings.max_file_bytes
+    keys = store.fitting() if "*" in c.path else [c.path]
+    if not c.every_file:
+        del keys[:-1]
+    if len(keys) > MAX_FILES:
+        raise S.SourceError(f"{len(keys):,} files fit {c.path}, and at most {MAX_FILES} can be read together. Write more of the path before the *")
+    c._file, c._files = keys[-1], len(keys)
+    kinds = [_kind(key) for key in keys]  # before any of them is fetched
+
+    def one(key: str, packed: bool) -> bytes:
+        body = store.get(key, {}, most)
+        return _unpacked(body, most) if packed else body
+    if not c.every_file:
+        return one(keys[0], kinds[0][1]), kinds[0][0]
+    return _together(c, settings, ((key, one(key, packed), ext) for key, (ext, packed) in zip(keys, kinds))), "csv"
+
+
+def _together(c: S.Bucket, settings: Settings, files: Iterable[tuple[str, bytes, str]]) -> bytes:
+    """The rows of all files, those of the oldest first. A row with the same key as an earlier one takes its place."""
+    names: dict[str, None] = {}  # every column that a file has, in the order they came
+    rows: dict[tuple[str, ...] | int, dict[str, str]] = {}
+    size = 0
+    for file, body, ext in files:
+        size += len(body)
+        if size > settings.max_file_bytes:
+            raise S.SourceError(f"The files are larger than {settings.max_file_bytes // (1024 * 1024)} MB together")
+        if not body.strip():
+            continue  # a day without rows
+        try:
+            t = S._table(body, ext, settings)
+        except S.SourceError as exc:
+            raise S.SourceError(f"{file}: {exc}") from exc
+        if missing := next((k for k in c.key if k not in t.columns), None):
+            raise S.SourceError(f"{file} has no column {missing}, which tells the rows apart")
+        if names and not names.keys() & set(t.columns):
+            raise S.SourceError(f"{file} has none of the columns of the files before it")
+        names |= dict.fromkeys(t.columns)
+        for r in t.rows:
+            row = {n: R._text(r.get(n)) for n in t.columns}
+            key = tuple(row[k].strip() for k in c.key)
+            rows[key if any(key) else len(rows)] = row
+        if len(rows) > settings.max_rows_per_file:
+            raise S.SourceError(f"The files have more than {settings.max_rows_per_file:,} rows together")
+    if not names:
+        raise S.SourceError("The files hold no table")
+    body = S.as_written(list(names), [[r.get(n, "") for n in names] for r in rows.values()]).encode()
+    if len(body) > settings.max_file_bytes:
+        raise S.SourceError(f"The files are larger than {settings.max_file_bytes // (1024 * 1024)} MB together")
+    return body
