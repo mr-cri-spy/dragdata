@@ -318,9 +318,12 @@ class Sandbox:
     def _guard(self, seen: Any = lambda table, column: None) -> None:
         """Only reading, and only the tables of the list."""
         columns = {t.name: {c.name for c in t.columns} for t in self.known.values()}
+        # SQLite says a table's name as it is, but as the query wrote it when no column is read, as in count(*).
+        real = {name.casefold(): name for name in columns}
 
         def allowed(action: int, a: str | None, b: str | None, *_: Any) -> int:
             if action == sqlite3.SQLITE_READ:
+                a = real.get((a or "").casefold(), a)
                 if a in columns and (not b or b in columns[a]):
                     seen(a, b or "")
                     return sqlite3.SQLITE_OK
