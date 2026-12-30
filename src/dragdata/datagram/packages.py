@@ -60,20 +60,18 @@ class NewPackage(_Strict):
 
 class NewVersion(_Strict):
     number: str = Field(max_length=30)  # what the owner was shown, so that nobody makes another one than they looked at
+    source: str = Field(default="", max_length=64)  # the same for what is in it, where two changes would have one number
     note: str = Field(default="", max_length=300)
 
 
 # --------------------------------------------------------------------------- what is different
-def _names(what: dict) -> set[tuple[str, str]]:
-    """How the library writes each name, by the class that it is in."""
-    out, cls = set[tuple[str, str]](), ""
-    for line in library.write("python", what, "").split(" this workspace\n", 1)[1].splitlines():
-        if m := re.match(r"class (\w+)", line):
-            cls = m[1]
-            out.add(("", cls))
-        elif m := re.match(r"    (?:def )?(\w+)(?: = Prop\[|: Link\[|\()", line):
-            out.add((cls, m[1]))
-    return out
+def _moved(old: dict, new: dict) -> bool:
+    """Whether something is written differently in one of the languages: ``a_b`` is then another property than it was."""
+    for language in library.BASE:
+        was, now = library.names_of(language, old), library.names_of(language, new)
+        if any(was[k] != now[k] for k in was.keys() & now.keys()):
+            return True
+    return False
 
 
 def _by(items: Iterable[dict], *keys: str) -> dict[Any, dict]:
@@ -129,7 +127,7 @@ def changes(old: dict, new: dict) -> list[dict]:
             say(f"The function {a['name']} has other inputs", True)
     for _ in pairs(_by(old["metrics"], "name"), _by(new["metrics"], "name"), lambda m: f"Metric {m['name']}"):
         pass
-    if not any(c["breaks"] for c in out) and _names(old) - _names(new):
+    if not any(c["breaks"] for c in out) and _moved(old, new):
         say("Something new has nearly the same name as something else, which is now written differently", True)
     return sorted(out, key=lambda c: (not c["breaks"], c["text"]))
 
@@ -211,6 +209,11 @@ def _maven(name: str, number: str, what: dict, url: str) -> bytes:
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
+  <build><plugins><plugin>
+    <groupId>org.apache.maven.plugins</groupId>
+    <artifactId>maven-compiler-plugin</artifactId>
+    <version>3.10.1</version>
+  </plugin></plugins></build>
 </project>
 """
     return _zip({f"datagram-{name}-{number}/pom.xml": pom, f"datagram-{name}-{number}/src/main/java/datagram/{library.FILES['java']}": library.write("java", what, url)})
@@ -265,13 +268,14 @@ def _reach(package: dict) -> Chosen | None:
 def _next(conn: Connection, ws: str, package: dict, versions: list[dict], url: str) -> tuple[dict, dict | None]:
     """What a version would hold now, and what it would be called, or None if it would be the same as the last one."""
     what = P.describe(conn, ws, _reach(package))
+    source = _made_from(what, url)
     if not versions:
-        return what, {"number": "1.0.0", "changes": []}
+        return what, {"number": "1.0.0", "changes": [], "source": source}
     last = versions[0]
-    if last["source"] == _made_from(what, url) and last["withdrawn_at"] is None:
+    if last["source"] == source and last["withdrawn_at"] is None:
         return what, None
     different = changes(last["what"], what)
-    return what, {"number": _following(last["number"], different), "changes": different}
+    return what, {"number": _following(last["number"], different), "changes": different, "source": source}
 
 
 def _suggested(name: str) -> str:
@@ -311,8 +315,10 @@ def add_routes(router: APIRouter, rt: Runtime, installer: Callable[..., dict]) -
             raise ActionError(f"Nothing is different since {versions[0]['number']}", 409)
         if new["number"] != body.number:
             raise ActionError(f"Something changed since you looked. The next version is now {new['number']}", 409)
+        if body.source and body.source != new["source"]:
+            raise ActionError("Something else changed since you looked. See what is different now", 409)
         conn.execute(T.library_versions.insert().values(
-            id=T.new_id("lbv"), package_id=package["id"], **new, note=" ".join(body.note.split()), what=jsonable(what), source=_made_from(what, url),
+            id=T.new_id("lbv"), package_id=package["id"], **new, note=" ".join(body.note.split()), what=jsonable(what),
             made_by=user["id"], made_at=T.now(), **files_of(package["name"], new["number"], what, url)))
         audit(conn, ws, user["id"], "library.version_made", package["id"], package=package["name"], number=new["number"])
         return new

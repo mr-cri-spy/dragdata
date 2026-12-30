@@ -11,6 +11,7 @@ import sys
 import zipfile
 
 import sqlalchemy as sa
+import pytest
 from fastapi.testclient import TestClient
 
 from dragdata.datagram import db as T
@@ -124,7 +125,10 @@ def test_the_number_says_what_is_different(w):
     assert "Nothing is different since 1.0.0" in str(w.call("POST", f"packages/{p}/versions", {"number": "1.0.1"}, 409))
     _code(w, OWES)
     new = _packages(w)[0]["next"]
-    assert new == {"number": "1.1.0", "changes": [{"text": "Function owes is new", "breaks": False}]}
+    assert (new["number"], new["changes"]) == ("1.1.0", [{"text": "Function owes is new", "breaks": False}])
+    w.call("PUT", f"ontology/types/{w.types['Invoice']['id']}/properties", {"name": "remark", "type": "text"})  # which has the same number
+    stale = w.call("POST", f"packages/{p}/versions", {"number": "1.1.0", "source": new["source"]}, 409)
+    assert "Something else changed" in str(stale) and len(_packages(w)[0]["next"]["changes"]) == 2
     assert "now 1.1.0" in str(w.call("POST", f"packages/{p}/versions", {"number": "2.0.0"}, 409))
     _next(w, "With  what a customer owes")
     invoice = w.types["Invoice"]["id"]
@@ -150,15 +154,44 @@ def test_what_could_stop_a_program():
     assert said(of(), of(props=[prop("amount")])) == [("Property amount of Invoice is new", False)]
     assert said(of(props=[prop("amount")]), of(props=[prop("amount", "decimal")])) == [("Property amount of Invoice was text and is now decimal", True)]
     # "a b" comes first now, so it takes the name that "a-b" had
-    assert said(of(props=[prop("a-b")]), of(props=[prop("a b"), prop("a-b")]))[0][1] is False  # both had a_b and still have it
+    moved = ("Something new has nearly the same name as something else, which is now written differently", True)
+    assert said(of(props=[prop("a-b")]), of(props=[prop("a b"), prop("a-b")])) == [moved, ("Property a b of Invoice is new", False)]
+    assert said(of(props=[prop("a-b")]), of(props=[prop("a-b"), prop("a b")])) == [("Property a b of Invoice is new", False)]
     ask = {"name": "raise", "title": "Raise", "description": "", "applies_to": ["t"], "needs_object": True, "one_of": [],
            "parameters": [{"name": "limit", "type": "number", "choices": None, "several": False, "object_type_id": None, "description": "", "needed": False}]}
     needed = {**ask, "parameters": [{**ask["parameters"][0], "needed": True}]}
     assert said(of(actions=[ask]), of(actions=[needed])) == [("Input limit of the action raise takes something else", True)]
     assert said(of(actions=[needed]), of(actions=[ask])) == [("Input limit of the action raise takes more", False)]
+    first = {**ask, "parameters": [{**ask["parameters"][0], "name": "LIMIT"}, *ask["parameters"]]}
+    assert said(of(actions=[ask]), of(actions=[first]))[0] == moved and said(of(actions=[ask]), of(actions=[{**ask, "name": "RAISE"}, ask]))[0] == moved
     assert said(of(actions=[{**ask, "parameters": []}]), of(actions=[ask])) == [("Input limit of the action raise is new", False)]
     f = {"name": "f", "description": "", "gives": "number", "inputs": [{"name": "a", "kind": "text", "blank": False}]}
     assert said(of(functions=[f]), of(functions=[{**f, "gives": "text"}]))[0] == ("The function f gave number and now gives text", True)
+
+
+def test_a_property_that_comes_back_takes_no_name_unnoticed(w):
+    invoice = w.types["Invoice"]["id"]
+    for name in ("aB", "a_b"):
+        w.call("PUT", f"ontology/types/{invoice}/properties", {"name": name, "type": "text"})
+    w.call("PUT", f"ontology/types/{invoice}/visibility", {"property": "aB", "visible_to": "editor"})
+    _new(w)
+    w.call("PUT", f"ontology/types/{invoice}/visibility", {"property": "aB", "visible_to": "viewer"})
+    assert _packages(w)[0]["next"]["number"] == "2.0.0"
+
+
+@pytest.mark.parametrize("language", ["python", "typescript", "java"])
+def test_every_name_has_its_own_place(language):
+    """Two things under one key would hide that one of them is written differently."""
+    seen, real = [], library.Names.new
+
+    def new(self, name, style, about=None):
+        out = real(self, name, style, about)
+        seen.append(((self.of, name if about is None else about), out))
+        return out
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(library.Names, "new", new)
+        assert library.names_of(language, NASTY) == dict(seen)
+    assert len(seen) == len(dict(seen)) > 20
 
 
 # --------------------------------------------------------------------------- who gets what

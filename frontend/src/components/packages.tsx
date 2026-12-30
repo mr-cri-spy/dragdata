@@ -6,8 +6,8 @@ import { Choose, NOTHING, type Chosen } from "./agents";
 import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
 interface Change { text: string; breaks: boolean }
-interface Next { number: string; changes: Change[] }
-interface Version extends Next { note: string; made_by: string | null; made_at: string; withdrawn_at: string | null }
+interface Next { number: string; changes: Change[]; source: string }
+interface Version extends Omit<Next, "source"> { note: string; made_by: string | null; made_at: string; withdrawn_at: string | null }
 interface Package { id: string; name: string; only: Chosen | null; python: string; npm: string; module: string; next: Next | null; versions: Version[] }
 const FILES = [["python", "Python"], ["typescript", "npm"], ["java", "Java"]] as const;
 
@@ -22,16 +22,17 @@ export function PackagesPanel({ ws }: { ws: string }) {
   const state = useApi<{ items: Package[]; suggested: string }>(`/workspaces/${ws}/packages`, [ws]);
   const [name, setName] = useState<string | null>(null);
   const [only, setOnly] = useState<Chosen | null>(null);
-  const [making, setMaking] = useState<Package | null>(null);
+  const [chosen, setMaking] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [away, setAway] = useState<{ p: Package; number: string } | null>(null);
   const { run, busy } = useAction();
   const here = `${window.location.host}/api/dg/v1/packages`;
   const shown = state.data?.items.find((p) => p.id === open);
+  const making = state.data?.items.find((p) => p.id === chosen);
   const add = () => run(() => post(`/workspaces/${ws}/packages`, { name, only }), "Version 1.0.0 is ready").then((r) => { if (r) { setName(null); setOnly(null); state.reload(); } });
-  const make = () => making?.next && run(() => post(`/workspaces/${ws}/packages/${making.id}/versions`, { number: making.next!.number, note }), `Version ${making.next.number} is ready`)
-    .then((r) => { setMaking(null); setNote(""); state.reload(); return r; });
+  const make = () => making?.next && run(() => post(`/workspaces/${ws}/packages/${making.id}/versions`, { number: making.next!.number, source: making.next!.source, note }), `Version ${making.next.number} is ready`)
+    .then((r) => { if (r) { setMaking(null); setNote(""); } state.reload(); });  // after an error the dialog stays, with what is different by now
   const withdraw = () => away && run(() => del(`/workspaces/${ws}/packages/${away.p.id}/versions/${away.number}`), "Version withdrawn").then(() => { setAway(null); state.reload(); });
   return (
     <div className="panel" data-testid="packages">
@@ -47,7 +48,7 @@ export function PackagesPanel({ ws }: { ws: string }) {
               <span className="xs muted">{p.only ? `Only ${p.only.types.length} ${p.only.types.length === 1 ? "type" : "types"}` : "The whole workspace"}</span>
               <span style={{ flex: 1 }} />
               <button className="btn sm" onClick={() => setOpen(p.id)}>How to install {p.name}</button>
-              {p.next ? <button className="btn sm primary" onClick={() => setMaking(p)}>Make version {p.next.number}</button> : <span className="xs muted">Up to date</span>}
+              {p.next ? <button className="btn sm primary" onClick={() => setMaking(p.id)}>Make version {p.next.number}</button> : <span className="xs muted">Up to date</span>}
             </div>
             <div className="table-wrap" style={{ marginTop: 10 }}><table className="data">
               <thead><tr><th>Version</th><th>What is different</th><th>Made</th><th>Files</th><th /></tr></thead>
