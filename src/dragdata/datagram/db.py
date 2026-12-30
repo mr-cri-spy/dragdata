@@ -6,6 +6,8 @@ for algorithms (paths, neighbourhoods); nothing lives only in memory.
 from __future__ import annotations
 
 import json
+import random
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -18,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -50,6 +52,14 @@ def new_id(prefix: str) -> str:
     if given := _ids.get():
         return f"{prefix}_{next(given)[:20]}"
     return f"{prefix}_{uuid.uuid4().hex[:20]}"
+
+
+def row_id(prefix: str) -> str:
+    """A new id that comes after the ones made before it. For what a load writes in hundreds of thousands: PostgreSQL then adds
+    to the end of the index of ids, where random ones would touch all of it."""
+    if _ids.get():
+        return new_id(prefix)
+    return f"{prefix}_{time.time_ns() // 1000:013x}{random.getrandbits(36):09x}"
 
 
 def _ts(name: str, nullable: bool = False) -> sa.Column:
@@ -281,8 +291,7 @@ links = sa.Table(
 
 records = sa.Table(
     "extracted_records", metadata, _id(), _ws(),
-    sa.Column("dataset_id", sa.String(40), sa.ForeignKey("datasets.id", ondelete="CASCADE"),
-              nullable=False, index=True),
+    sa.Column("dataset_id", sa.String(40), sa.ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False),  # see ix_records_ds_row
     sa.Column("file_id", sa.String(40), sa.ForeignKey("file_assets.id", ondelete="CASCADE"),
               nullable=False, index=True),
     sa.Column("row_number", sa.Integer, nullable=False),
@@ -295,8 +304,7 @@ records = sa.Table(
 
 assertions = sa.Table(
     "source_assertions", metadata, _id(), _ws(),
-    sa.Column("object_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"),
-              nullable=False, index=True),
+    sa.Column("object_id", sa.String(40), sa.ForeignKey("graph_objects.id", ondelete="CASCADE"), nullable=False),  # see ix_assert_obj_prop
     sa.Column("original_object_id", sa.String(40), nullable=False),
     sa.Column("property", sa.String(120), nullable=False),
     sa.Column("value", sa.JSON),
@@ -1171,13 +1179,19 @@ def hold(conn: Connection, table: sa.Table, *which: sa.ColumnElement[bool]) -> b
     return conn.execute(sa.select(key).where(*which).with_for_update(key_share=True)).first() is not None
 
 
+# Indexes of before version 41. Others start with the same column, so these were only work for every row that is loaded.
+COVERED = ("ix_source_assertions_object_id", "ix_extracted_records_dataset_id")
+
+
 def migrate(engine: Engine) -> None:
-    """Create tables (and one index) that do not exist and record the schema version (idempotent)."""
+    """Create tables (and one index) that do not exist, drop indexes that others cover, and record the schema version (idempotent)."""
     with engine.begin() as conn:
         if conn.dialect.name == "postgresql":  # the web service and the worker can start together
             conn.execute(sa.text("SELECT pg_advisory_xact_lock(7265198)"))
         metadata.create_all(conn)
         assert_record.create(conn, checkfirst=True)  # added later, and create_all leaves existing tables alone
+        for name in COVERED:
+            conn.exec_driver_sql(f"DROP INDEX IF EXISTS {name}")
         have = conn.execute(sa.select(schema_migrations.c.version)).scalars().all()
         if SCHEMA_VERSION not in have:
             conn.execute(schema_migrations.insert().values(version=SCHEMA_VERSION, applied_at=now()))

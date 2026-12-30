@@ -226,7 +226,8 @@ If a property that a definition uses is renamed, the definition follows
   value. Then it puts together those with the same values of the properties that the metric uses, and PostgreSQL adds up
   plain numbers, so a thousand open invoices of one month are looked at once. What a value means is still decided by the same
   code as for one object, so the result is the same. On a 4-core container with PostgreSQL 16, a total over 100,000 made-up
-  invoices took 0.3 seconds and one over a million about 3. Free hosting is slower, and loading a million has not been tried.
+  invoices took 0.3 seconds and one over a million about 3. It took as long over a million
+  that were loaded from files. Free hosting is slower.
 - The same goes for a condition on how many links an object has, and for a formula over the object's own values: the formula
   is worked out once for objects with the same values of what it uses. Over 100,000 made-up invoices this took 0.2 to 0.6
   seconds instead of 0.3 to 2.6, and over a million 2 to 5 instead of 14 to 27. Adding up a formula of an amount that is
