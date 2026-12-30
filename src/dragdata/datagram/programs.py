@@ -180,7 +180,8 @@ def _within(conn: Connection, ws: str, q: Set, only: Chosen | None) -> None:
     may = {i: {x["id"] for x in _links(types, links, ways, i, there)} for ids in own.values() for i in ids}
     used = [(i, way.link_type_id) for s in q.steps for c in s.conditions if c.link_type_id and (about := abouts[s.object_type_id])
             for i in own[s.object_type_id] if (way := about.way(i, c.link_type_id))]
-    used += [(before.object_type_id, s.link) for before, s in zip(q.steps, q.steps[1:]) if s.link]
+    # A shared link of an interface leads from types that are open to one that is open, and nothing is in between.
+    used += [(before.object_type_id, s.link) for before, s in zip(q.steps, q.steps[1:]) if s.link and not abouts[before.object_type_id]]
     if any(link not in may.get(i, ()) for i, link in used) or any(c.link_type_id for s in q.steps for c in s.details):
         raise ActionError("This token does not open that link", 403)
 
@@ -206,6 +207,7 @@ def limited(what: dict, only: Chosen) -> dict:
     there = set(only.types)
     shapes = [i for i in what["interfaces"] if set(i["types"]) <= there]
     there |= {i["id"] for i in shapes}
+    shapes = [{**i, "links": [x for x in i["links"] if x["type_id"] in there]} for i in shapes]
     return {**what, "types": [t for t in what["types"] if t["id"] in there], "interfaces": shapes, "functions": [f for f in what["functions"] if f["name"] in only.functions],
             "metrics": [m for m in what["metrics"] if m["name"] in only.metrics],
             "actions": [{**a, "applies_to": [i for i in a["applies_to"] if i in there]} for a in what["actions"] if a["name"] in only.actions]}
@@ -511,6 +513,9 @@ def describe(conn: Connection, ws: str, only: Chosen | None = None, view: View |
             shapes.append({"id": i["id"], "name": i["name"], "description": i["description"], "types": covers,
                            "properties": [{"name": p["name"], "type": p.get("type") or "text", "description": ""} for p in E._seen(about, view)]})
     there |= {i["id"] for i in shapes}
+    shared = I.leads(conn, ws) if shapes else {}
+    for i in shapes:
+        i["links"] = [{"id": x.name, "name": x.name, "type_id": x.type_id, "back": False} for x in shared.get(i["id"], ()) if x.type_id in there]
     actions = [{"name": d["name"], "title": d["title"], "description": d["description"], "applies_to": [i for i in (*d["applies_to"], *([d["object_type_id"]] if d["starts_from"] == "object" and d["object_type_id"].startswith("if_") else [])) if i in there],
                 "needs_object": d["starts_from"] == "object", "one_of": d["applies_to_names"] if d["starts_from"] != "object" and d["object_type_id"].startswith("if_") else [],
                 "parameters": [{**p.model_dump(include={"name", "type", "choices", "several", "object_type_id"}),

@@ -482,6 +482,32 @@ class Target:
         return values if m is None else {k: values[v] for k, v in m.items() if v in values}
 
 
+class Lead(NamedTuple):
+    """Where a shared link leads: to one object type, or to the interface that it names."""
+    name: str
+    type_id: str
+    type_name: str
+    ends: tuple[tuple[str, str], ...]  # each link type that stands for it, and the end that it leads to
+
+
+def leads(conn: Connection, ws: str) -> dict[str, list[Lead]]:
+    """The shared links of each interface that can be used. One that may lead to anything is there once for each type it leads to."""
+    types, links, rows = G._type_map(conn, ws), G._link_type_map(conn, ws), {r["id"]: r for r in list_interfaces(conn, ws) if r["problem"] is None}
+    out: dict[str, list[Lead]] = {}
+    for iid, row in rows.items():
+        found: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        for i in row["implementations"]:
+            for x in row["links"]:
+                if own := i["links"].get(x["name"]):
+                    end = "target" if own["direction"] == "out" else "source"
+                    to = x["to"] if x.get("to") in rows else links[own["link_type_id"]][f"{end}_type_id"]
+                    if to in rows or not (x.get("to") or "").startswith("if_"):  # else the interface there needs a repair
+                        found.setdefault((x["name"], to), set()).add((own["link_type_id"], end))
+        out[iid] = sorted((Lead(name, to, (rows.get(to) or types[to])["name"], tuple(sorted(ends))) for (name, to), ends in found.items()),
+                          key=lambda x: (x.name.casefold(), x.type_name.casefold(), x.type_id))
+    return out
+
+
 def _of_interface(row: dict) -> Target:
     return Target(row["id"], row["name"], row["properties"],
                   {i["object_type_id"]: i["properties"] for i in row["implementations"]}, row["problem"],

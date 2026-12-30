@@ -183,9 +183,9 @@ def _usable(what: dict, by_name: dict[str, str]) -> list[dict]:
 
 
 def _kinds(what: dict) -> list[dict]:
-    """The types, and after them the interfaces as types without a key or links. In this order an interface never takes the name of a type."""
+    """The types, and after them the interfaces as types without a key. In this order an interface never takes the name of a type."""
     names = {t["id"]: t["name"] for t in what["types"]}
-    return [*what["types"], *({**i, "key": None, "links": [], "description": f"An interface over {', '.join(names[t] for t in i['types'])}. {i['description']}"}
+    return [*what["types"], *({"links": [], **i, "key": None, "description": f"An interface over {', '.join(names[t] for t in i['types'])}. {i['description']}"}
                               for i in what.get("interfaces", []))]
 
 

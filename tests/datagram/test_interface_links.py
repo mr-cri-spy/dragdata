@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from rdflib import OWL, RDF, RDFS
 
 from dragdata.datagram import db as T
+from dragdata.datagram import explore as E
 from dragdata.datagram import impact
 from dragdata.datagram.semantic_export import DG, ontology_rdf, workspace_ns
 
@@ -348,3 +349,78 @@ def test_usage_agents_and_the_export_show_the_shared_link(w):
     shared = workspace_ns(w.ws)["interface.Party.documents.link"]
     below = list(g.subjects(RDFS.subPropertyOf, shared))
     assert len(below) == 2 and all((p, OWL.inverseOf, None) in g or not str(p).endswith(".back") for p in below)
+
+
+# --------------------------------------------------------------------------- following it
+def _document(w):
+    """Document covers invoices and bills, and has the party that each belongs to. Documents of a Party lead to it."""
+    turned = {n: {**way, "direction": "in" if way["direction"] == "out" else "out"} for n, way in w.links.items()}
+    body = {"name": "Document", "properties": [{"name": "amount", "type": "integer"}, {"name": "status"}], "links": [{"name": "party"}],
+            "implementations": [{"object_type_id": w.types[far], "properties": {"amount": "amount", "status": "status"}, "links": {"party": turned[near]}}
+                                for near, far in (("Customer", "Invoice"), ("Supplier", "Bill"))]}
+    iid = w.call("PUT", "ontology/interfaces", body)["id"]
+    _rule(w, to=iid)
+    return iid
+
+
+def _explore(w, *steps, status=200, client=None, **over):
+    return w.call("POST", "explore", {"steps": [{"object_type_id": t, "link": link, "conditions": c} for t, link, c in steps], **over}, status, client)
+
+
+def _titles(w, out):
+    keys = {i: k for k, i in w.ids.items()}
+    return sorted(keys[o["id"]] for o in out["objects"])
+
+
+@pytest.fixture(params=["read", "database"])
+def way(request, monkeypatch):
+    if request.param == "database":
+        monkeypatch.setattr(E, "COUNT_LINKS_UP_TO", -1)
+
+
+def test_explore_goes_on_over_a_shared_link(w, way):
+    pune = [{"property": "city", "op": "eq", "value": "Pune"}]
+    at_first = _explore(w, (w.party, None, pune))
+    assert {(x["link"], x["type"]) for x in at_first["links"]} == {("documents", "Bill"), ("documents", "Invoice")}
+    assert {x["count"] for x in at_first["links"]} <= {2, 3, None}
+    bills = _explore(w, (w.party, None, pune), (w.types["Bill"], "documents", [{"property": "amount", "op": "gt", "value": 55}]))
+    assert _titles(w, bills) == ["B2", "B3"] and [s["total"] for s in bills["steps"]] == [2, 2]
+
+    document = _document(w)
+    assert [(x["link"], x["type"]) for x in _explore(w, (w.party, None, []))["links"]] == [("documents", "Document")]
+    both = _explore(w, (w.party, None, pune), (document, "documents", [{"property": "status", "op": "eq", "value": "open"}]))
+    assert _titles(w, both) == ["B1", "B2", "B3", "I1"] and both["type"]["name"] == "Document"
+    back = _explore(w, (document, None, [{"property": "amount", "op": "gte", "value": 200}]), (w.types["Customer"], "party", []), (w.types["Invoice"], w.links["Customer"]["link_type_id"], []))
+    assert _titles(w, back) == ["I1", "I2", "I3"]
+    assert "no such link" in _explore(w, (w.party, None, []), (w.types["Bill"], "documents", []), status=422)["detail"]
+    assert "no such link" in _explore(w, (document, None, []), (w.party, "party", []), status=422)["detail"]  # it does not say that it leads to one
+    assert "no such link" in _explore(w, (w.types["Customer"], None, []), (document, w.links["Customer"]["link_type_id"], []), status=422)["detail"]
+    assert "no such link" in _explore(w, (w.party, None, []), (w.types["Invoice"], w.links["Customer"]["link_type_id"], []), status=422)["detail"]
+
+
+def test_both_directions_of_one_link_type_are_told_apart(w):
+    """The same link type stands for one shared link on both of its ends."""
+    lt = w.links["Customer"]
+    end = {"Customer": lt, "Invoice": {**lt, "direction": "in" if lt["direction"] == "out" else "out"}}
+    iid = w.call("PUT", "ontology/interfaces", {"name": "Either", "properties": [{"name": "said"}], "links": [{"name": "other"}], "implementations": [
+        {"object_type_id": w.types[n], "properties": {"said": p}, "links": {"other": end[n]}} for n, p in (("Customer", "city"), ("Invoice", "status"))]})["id"]
+    of = [{"property": "said", "op": "in", "value": ["Goa", "paid"]}]
+    assert _titles(w, _explore(w, (iid, None, of), (w.types["Invoice"], "other", []))) == ["I3"]
+    assert _titles(w, _explore(w, (iid, None, of), (w.types["Customer"], "other", []))) == ["C1"]
+
+
+def test_a_saved_page_says_when_the_shared_link_is_gone(w):
+    w.call("PUT", "explorations", {"name": "Bills", "explored": {"steps": [
+        {"object_type_id": w.party, "conditions": []}, {"object_type_id": w.types["Bill"], "link": "documents", "conditions": []}]}})
+    assert w.get("explorations")["items"][0]["problem"] is None
+    _interface(w, own={}, links=[])
+    assert w.get("explorations")["items"][0]["problem"]
+
+
+def test_a_member_who_sees_only_some_records_follows_no_shared_link(w):
+    viewer = w.member("v@example.com", "viewer")
+    steps = (w.party, None, []), (w.types["Bill"], "documents", [])
+    assert _explore(w, *steps, client=viewer)["total"] == 3
+    uid = next(m["id"] for m in w.get("members")["items"] if m["email"] == "v@example.com")
+    w.call("PUT", f"members/{uid}/limit", {"sees": [{"object_type_id": w.types["Customer"], "property": "city", "values": ["Pune"]}], "measures": []})
+    _explore(w, *steps, status=404, client=viewer)

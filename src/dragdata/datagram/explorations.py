@@ -58,8 +58,9 @@ def listed(conn: Connection, ws: str, view: View, editor: bool = True) -> list[d
     out = []
     for r in conn.execute(sa.select(X).where(X.c.workspace_id == ws).order_by(sa.func.lower(X.c.name), X.c.id)):
         x = E.Exploration.model_validate(r.definition)
-        problem = False
-        for s in _steps(conn, ws, x):
+        problem = any(b.object_type_id.startswith("if_") and not E.leads(conn, ws, s, b.object_type_id)
+                      for steps in (x.steps, x.against or []) for b, s in zip(steps, steps[1:]))
+        for s in () if problem else _steps(conn, ws, x):
             try:
                 about = E._about(conn, ws, s, view)[1]
                 if (s.link or "").startswith("dl_"):

@@ -78,7 +78,9 @@ narrowed down, split, added up, joined and watched. An action over an interface 
 An input that is a record of an interface takes one of each of its types too (in Java any record; the workspace checks it).
 
 - `dg.objects(Customer).with_id(party.object_id)` gives the whole customer, or nothing if the party is a supplier. In TypeScript it is `dg.objects(Customer, [party.$id]).first()`.
-- An interface has no key and no links here, also where it has [shared links](DATAGRAM_INTERFACES.md#links-that-the-types-share).
+- Its [shared links](DATAGRAM_INTERFACES.md#links-that-the-types-share) are there: `parties.to(Party.links.documents)` gives the invoices of the customers and the bills of the
+  suppliers, as `Document` if the link says that it leads to that interface. A link that says nothing about where it leads is there once for each type it leads to.
+- An interface has no key.
 - It is left out while it needs a repair, for a token that does not open all of its types, and for a visitor of a web page who sees only some records.
 
 **An action is only asked for.** It waits in the review queue, and `dg.run(id)` says what became of it. With `check_only`
@@ -325,6 +327,6 @@ Records that change while a list is read are read as they are at that moment. Th
 
 ## What Palantir's SDK has and this does not
 
-Compared with its public documentation on 29 December 2026, not in a tenant. It also has: one connection for the changes to many lists; one fixed view of the data while paging; the links
-of an interface; media sets; values worked out for one query; and packages for Conda and Maven that are ready to use.
+Compared with its public documentation on 29 December 2026, not in a tenant. It also has: one connection for the changes to many lists; one fixed view of the data while paging;
+media sets; values worked out for one query; and packages for Conda and Maven that are ready to use.
 Links between two records of the same type are here only possible where the link has details.
