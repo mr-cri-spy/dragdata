@@ -72,6 +72,17 @@ def test_rows_become_a_stable_csv(erp):
     assert _read(erp.of(table="Open Invoices", columns=["paid", "id"]), erp)[0] == ["id", "paid"]
 
 
+def test_a_new_row_does_not_move_the_others(dg):
+    """MySQL has no order of its own either, so a row stays where the last file had it."""
+    w = Work(dg)
+    sid = w.add(config={"kind": "mysql", "host": "db.example.com", "database": "erp", "user": "reader", "table": "inv"})
+    w.pull(b"id,n\nb,1\nc,2\n")
+    w.again(sid, b"id,n\na,0\nb,1\nc,2\n")
+    with dg.rt.engine.connect() as conn:
+        file = S.in_use(conn, {"id": sid, "workspace_id": w.ws}, "Invoices.csv")
+    assert dg.rt.store.read(file.storage_key, 1000) == b"id,n\nb,1\nc,2\na,0\n"
+
+
 def test_every_kind_of_value_is_text(erp):
     erp.execute("""CREATE TABLE kinds (big bigint unsigned, money decimal(30,4), f double, d date, dt datetime(6), t time, y year, j json, b varbinary(9), bits bit(9),
             word enum('yes','no'), text_ varchar(90), `a``b %s` int, p point);
