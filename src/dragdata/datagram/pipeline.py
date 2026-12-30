@@ -202,6 +202,9 @@ class Rules:
             type_props[t], groups[t] = (key, title), [*together.of(defined).values()]
         return cls(type_props, groups, View.load(conn, ws))
 
+    def of(self, type_id: str) -> tuple:
+        return self.type_props.get(type_id), self.groups.get(type_id)
+
     def title(self, type_id: str, now: str, is_stub: bool, props: dict) -> str:
         tp = self.type_props.get(type_id, (None, None))[1]
         if tp and props.get(tp) not in (None, "") and not self.view.hides(type_id, tp):
@@ -384,6 +387,14 @@ class GraphWriter:
                                  "changed": changed, "job_id": self.job_id, "reason": f"ingested {self.filename}", "created_at": T.now()})
                 self.settled.add(oid)
         return versions
+
+    def follow(self, rules: Rules | None) -> None:
+        """Work records out by these rules from now on. A table can give its type a title that it did not have, and then what was
+        compared before says nothing about how those records are called now."""
+        if self.rules is not None and (rules is None or any(rules.of(t) != self.rules.of(t) for t in self.rules.type_props)):
+            self.differs |= self.same
+            self.same = set()
+        self.rules = rules
 
     def compare(self) -> None:
         """Note which known objects already show all that this file says about them. They stay as they are. Working one out reads
@@ -596,7 +607,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     for concept, keys in ref_keys.items():
         w.preload(type_id_for(ws, concept), keys)
 
-    w.rules = Rules.load(conn, ws) if w.quick else None
+    w.follow(Rules.load(conn, ws) if w.quick else None)
     if w.quick and w.settles:
         # A key that two rows share, or that another row points to, has more said about it later.
         elsewhere = ref_keys.get(plan.concept, set())
@@ -1364,7 +1375,7 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
         T.objects.c.workspace_id == ws, T.objects.c.merged_into.is_not(None))).scalars())
     w.touched = {_resolve_owner_object(conn, ws, o) if o in merged else o for o in w.touched}
     if w.rules is not None:
-        w.rules = Rules.load(conn, ws)
+        w.follow(Rules.load(conn, ws))
         w.compare()
     rstats = recompute_objects(conn, ws, w.touched - w.settled - (w.same - withdrawn), job_id, f"ingested {file_row.filename}", withdrawn)
     w.stats["objects_updated"] = max(rstats["objects_updated"] + len(w.settled) - w.stats["objects_created"] - w.stats["stubs_created"], 0)

@@ -2,6 +2,9 @@
 as if every record had been worked out from all that is known about it."""
 from __future__ import annotations
 
+import io
+
+import openpyxl
 import pytest
 import sqlalchemy as sa
 
@@ -143,3 +146,33 @@ def test_indexes_that_others_cover_are_dropped(dg):
     assert "ix_source_assertions_object_id" in there()
     T.migrate(dg.rt.engine)
     assert {"ix_assert_obj_prop", "ix_records_ds_row"} <= there() and not there() & {*T.COVERED}
+
+
+def test_a_title_that_a_later_table_brings_is_given_to_all(dg, monkeypatch):
+    """The first table of the second file is compared when its type has no title yet, and the second table brings one."""
+    monkeypatch.setattr(P, "KNOWN_AT_ONCE", 1)
+    first = "client_id,city\n" + "".join(f"C{i},Place {i}\n" for i in range(30))
+    workbook = openpyxl.Workbook()
+    for sheet, column, ids in ((workbook.active, "city", range(30)), (workbook.create_sheet("More"), "label", range(30, 40))):
+        sheet.append(["client_id", column])
+        for i in ids:
+            sheet.append([f"C{i}", f"Place {i}"])
+    both = io.BytesIO()
+    workbook.save(both)
+    found = []
+    for name in ("a", "b"):
+        if name == "b":
+            slowly(monkeypatch)
+        ws = dg.workspace(name)
+        dg.upload(ws, [("clients.csv", first.encode())])
+        t = dg.client.get(f"/api/dg/workspaces/{ws}/ontology").json()["object_types"][0]
+        assert t["title_property"] is None
+        r = dg.client.post(f"/api/dg/workspaces/{ws}/ontology/types/{t['id']}/rename-property", json={"property": "city", "to": "label"}, headers=H)
+        assert r.status_code == 200, r.text
+        dg.upload(ws, [("clients.xlsx", both.getvalue())])
+        found.append(stored(dg, ws))
+        with dg.rt.engine.connect() as conn:
+            assert conn.execute(sa.select(T.object_types.c.title_property).where(T.object_types.c.id == t["id"])).scalar() == "label"
+            assert "Place 0" in conn.execute(sa.select(T.objects.c.title).where(T.objects.c.workspace_id == ws)).scalars().all()
+    for part in found[0]:
+        assert found[0][part] == found[1][part], part
