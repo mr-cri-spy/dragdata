@@ -9,7 +9,7 @@ import { Async, Badge, Empty, Field, Modal, useAction, useApi } from "./ui";
 
 type Every = "arrival" | "hour" | "day" | "week" | null;
 export interface Run { id: string; status: "loaded" | "unchanged" | "held" | "failed"; message: string; rows: number | null; started_at: string }
-export interface Source { id: string; name: string; config: { kind: "postgres" | "web" | "api" | "push"; host?: string; schema?: string; table?: string; url?: string; key?: string[] }; sent: { rows: number; last_at: string | null; hint: string } | null; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; checks: ChecksOf | null; runs: Run[] }
+export interface Source { id: string; name: string; config: { kind: "postgres" | "mysql" | "web" | "api" | "push"; host?: string; schema?: string; table?: string; url?: string; key?: string[] }; sent: { rows: number; last_at: string | null; hint: string } | null; every: Every; next_run_at: string | null; stopped: boolean; cashflow: Feed | null; reading: Reading | null; checks: ChecksOf | null; runs: Run[] }
 export interface Feed { record_type: RecordType; mapping: Record<string, string> }
 /** How a web API is asked for the next page, and what has to be said for it. */
 const PAGES: [string, string, string, string][] = [
@@ -53,7 +53,7 @@ export function SourcesPanel({ ws }: { ws: string }) {
               return (
                 <tr key={s.id}>
                   <td style={{ fontWeight: 500 }}>{s.name}{s.cashflow && <div><Badge tone="ok">In CashFlow</Badge></div>}{s.reading && <div className="xs muted">{[s.reading.steps.length > 0 && `${s.reading.steps.length} cleaning ${s.reading.steps.length === 1 ? "step" : "steps"}`, s.reading.key && "Reads only what changed"].filter(Boolean).join(". ")}</div>}<ChecksBadge of={s.checks} /></td>
-                  <td className="mono xs">{s.config.kind === "push" ? <span className="small" style={{ fontFamily: "inherit" }}>Sent by another system. {s.sent?.last_at ? `${num(s.sent.rows)} ${s.sent.rows === 1 ? "row" : "rows"} now, last sent ${stamp(s.sent.last_at)}` : "Nothing has come yet"}</span> : s.config.kind === "postgres" ? `${s.config.host} ${s.config.schema}.${s.config.table}` : new URL(s.config.url ?? "https://x").hostname}</td>
+                  <td className="mono xs">{s.config.kind === "push" ? <span className="small" style={{ fontFamily: "inherit" }}>Sent by another system. {s.sent?.last_at ? `${num(s.sent.rows)} ${s.sent.rows === 1 ? "row" : "rows"} now, last sent ${stamp(s.sent.last_at)}` : "Nothing has come yet"}</span> : s.config.kind === "postgres" ? `${s.config.host} ${s.config.schema}.${s.config.table}` : s.config.kind === "mysql" ? `${s.config.host} ${s.config.table}` : new URL(s.config.url ?? "https://x").hostname}</td>
                   <td><select className="input" aria-label={`Schedule of ${s.name}`} value={s.every ?? ""} disabled={busy} onChange={(e) => run(() => patch(`/workspaces/${ws}/sources/${s.id}`, { every: e.target.value || null }), "Schedule saved").then(state.reload)}>{(s.config.kind === "push" ? SENT : EVERY).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                     {s.stopped && <div className="xs" style={{ color: "var(--bad)" }}>Stopped after 5 failures in a row</div>}</td>
                   <td className="small">{last ? <><Badge tone={TONE[last.status]}>{last.status}</Badge> {last.rows != null && `${num(last.rows)} ${last.rows === 1 ? "row" : "rows"}, `}<span className="muted">{stamp(last.started_at)}</span>{last.message && <div>{last.message}{last.status === "held" && ". The earlier data is still in use."}</div>}</> : s.config.kind === "push" ? "Waiting for the first rows" : "Waiting for the first pull"}</td>
@@ -121,6 +121,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
   const config = (at: string, columns: string[]) => {
     const [schema, table] = at ? JSON.parse(at) as [string, string] : ["public", ""];
     if (api) return { kind: "api", url: f.url, rows: f.rows.trim(), secret_in: f.secret_in, secret_name: keyName ? f.secret_name.trim() : "", pages: f.pages, next: where ? f.next.trim() : "", param: param ? f.param.trim() : "" };
+    if (f.kind === "mysql") return { kind: "mysql", host: f.host, port: Number(f.port), database: f.database, user: f.user, table, columns, ca_certificate: f.ca };
     return web ? { kind: "web", url: f.url } : { kind: "postgres", host: f.host, port: Number(f.port), database: f.database, user: f.user, schema, table, columns, ca_certificate: f.ca };
   };
   const look = (at: string) => run(() => post<Seen>(`/workspaces/${ws}/sources/look`, { config: config(at, []), secret: f.secret })).then((r) => {
@@ -137,7 +138,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
       {push ? <button className="btn primary" disabled={busy || !f.name || key.length === 0 || key.length > 3} onClick={open}>Save</button> :
       <button className="btn primary" disabled={busy || !seen || !f.name || seen.columns?.length === skip.length} onClick={save}>Save</button>}
     </>}>
-      <Field label="Where the data is"><select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value, secret: "", every: e.target.value === "push" ? "arrival" : "day" })}><option value="web">Google Sheet or file on the web</option><option value="api">Web API of another system (JSON)</option><option value="postgres">PostgreSQL database</option><option value="push">Another system sends the rows</option></select></Field>
+      <Field label="Where the data is"><select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value, secret: "", every: e.target.value === "push" ? "arrival" : "day", port: e.target.value === "mysql" ? "3306" : "5432" })}><option value="web">Google Sheet or file on the web</option><option value="api">Web API of another system (JSON)</option><option value="postgres">PostgreSQL database</option><option value="mysql">MySQL or MariaDB database</option><option value="push">Another system sends the rows</option></select></Field>
       {push ? <>
         <p className="small muted">For a system that can call a web address, such as a shop, a form or your own program. You get an address and a token for it.</p>
         <div className="grid-2"><Field label="What the rows are, such as Orders"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
@@ -167,7 +168,7 @@ function Add({ ws, onClose, onSaved }: { ws: string; onClose: () => void; onSave
           <Field label="User (one that can only read is safest)"><input className="input" autoComplete="off" value={f.user} onChange={(e) => set({ user: e.target.value })} /></Field></div>
         <Field label="Password"><input className="input" type="password" autoComplete="new-password" value={f.secret} onChange={(e) => set({ secret: e.target.value })} /></Field>
         <Field label="CA certificate, only if your provider gives you one"><textarea className="input mono xs" rows={2} value={f.ca} onChange={(e) => set({ ca: e.target.value })} /></Field>
-        {tables.length > 0 && <Field label="Table or view"><select className="input" value={f.at} onChange={(e) => { set({ at: e.target.value }); if (e.target.value) look(e.target.value); }}><option value="">Choose one</option>{tables.map((t) => <option key={`${t.schema}.${t.table}`} value={JSON.stringify([t.schema, t.table])}>{t.schema}.{t.table}</option>)}</select></Field>}
+        {tables.length > 0 && <Field label="Table or view"><select className="input" value={f.at} onChange={(e) => { set({ at: e.target.value }); if (e.target.value) look(e.target.value); }}><option value="">Choose one</option>{tables.map((t) => <option key={`${t.schema}.${t.table}`} value={JSON.stringify([t.schema, t.table])}>{f.kind === "mysql" ? "" : `${t.schema}.`}{t.table}</option>)}</select></Field>}
       </>}
       {seen?.pages && <p className="small" data-testid="api-pages">Found {num(seen.pages.first)} {seen.pages.first === 1 ? "row" : "rows"} {seen.pages.rows_at ? <>at <code>{seen.pages.rows_at}</code></> : "in the answer"}{f.pages === "one" ? ". If the system has more than these, say how the next page is asked for." : seen.pages.second ? `, and ${num(seen.pages.second)} on the second page. A pull reads all pages.` : ". There is no second page."}</p>}
       {seen?.columns && <>

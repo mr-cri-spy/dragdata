@@ -6,6 +6,7 @@ Integrations, "Scheduled pulls". It uses no paid service.
 | Source | What it reads |
 |---|---|
 | PostgreSQL | One table or view. The owner can leave columns out |
+| MySQL, MariaDB | One table or view of a database, in the same way. Days written as `0000-00-00` become empty cells, and bytes come as hexadecimal digits |
 | A file on the web | A CSV, JSON or Excel file at an HTTPS address, with an optional access token |
 | A web API | The rows that another system answers with as JSON, [page by page](#rows-from-a-web-api) |
 | Google Sheet | One tab, through its share link. The sheet must be open to anyone with the link |
@@ -131,7 +132,7 @@ first 1,000 rows. Saving starts a pull of everything.
 
 ## Reading only what changed
 
-For a PostgreSQL table, an owner can choose two columns in the same window: one that changes when a row does, such as
+For a table in PostgreSQL, MySQL or MariaDB, an owner can choose two columns in the same window: one that changes when a row does, such as
 `updated_at` or a number that goes up, and one that is different for every row. A pull then reads:
 
 - the rows changed since the last pull, and a little before it (an hour for times, more for times without a zone, one
@@ -183,7 +184,7 @@ Good to know:
 
 ## Safety
 
-- PostgreSQL is read in a read-only transaction. There is no place to type SQL. Use a view for a
+- A database is read in one read-only transaction, so all rows are from the same moment (in MySQL not those of an old MyISAM table). There is no place to type SQL. Use a view for a
   filter or a join, and a login that can only read.
 - The server must be on the public internet and its TLS certificate must be valid. A provider that
   signs its own certificate needs its CA certificate pasted in.
@@ -230,7 +231,7 @@ All paths start with `/api/dg/workspaces/{ws}`, and all need the owner role.
 - CashFlow takes at most 5,000 rows from one source. A larger pull fails with that message. Use a view, such as
   open invoices only.
 - Reading a real Google Sheet has not been tested, because the test environment cannot reach Google.
-  PostgreSQL was tested over verified TLS against a local server.
+  PostgreSQL, MariaDB 10.11 and MySQL 8.0 were tested over verified TLS against a local server, not at a provider.
 
 ## A newer version of a file
 

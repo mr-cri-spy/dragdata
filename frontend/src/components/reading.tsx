@@ -130,7 +130,7 @@ export function ReadingEditor({ ws, source, onClose, onSaved }: { ws: string; so
             );
           })}
           <div><button className="btn sm" disabled={drafts.length >= 20} onClick={() => { change([...drafts, { id: next, op: "keep", ...EMPTY }]); setNext(next + 1); }}><Plus size={13} /> Add a step</button></div>
-          {source.config.kind === "postgres" && <>
+          {(source.config.kind === "postgres" || source.config.kind === "mysql") && <>
             <h3>Read only what changed</h3>
             <p className="small muted">Leave both empty to read the whole table at every pull. Deleted rows are noticed too, and everything is read again once a week.</p>
             <div className="grid-2">
