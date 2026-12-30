@@ -231,8 +231,11 @@ If a property that a definition uses is renamed, the definition follows
   is worked out once for objects with the same values of what it uses. Over 100,000 made-up invoices this took 0.2 to 0.6
   seconds instead of 0.3 to 2.6, and over a million 2 to 5 instead of 14 to 27. Adding up a formula of an amount that is
   different on nearly every invoice saves almost nothing (2.4 seconds instead of 2.7).
-- Objects are still read one by one for a metric with a formula over linked records, with a condition on a saved query or a
-  function, or on a past day. That suits a hundred thousand objects.
+- A formula over linked records is worked out once for objects that are linked to the same records, such as the invoices of one
+  customer, and linked records with the same values are read once. With 100,000 made-up invoices of 5,000 customers, the
+  total of a formula took 0.4 to 0.9 seconds instead of 1.4 to 2.5.
+- Objects are still read one by one for a metric with a formula that hands over its record or reads values over time, with a
+  condition on a saved query or a function, or on a past day. That suits a hundred thousand objects.
 - A count of different values reads each of them, so counting a million different numbers takes longer.
 - The past is what DataGram *knew*, by the day it was told. An old file uploaded today counts from today.
   What a file says was true on a date is a different question, answered by [valid time](DATAGRAM_VALID_TIME.md).

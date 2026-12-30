@@ -44,6 +44,7 @@ class Alike:
     holds: dict[int, bool] = field(default_factory=dict)
     added: tuple[Decimal, Decimal, Decimal] | None = None
     links: tuple[int, ...] = ()  # how many links each of them has, for each entry of ``counted``
+    one: str | None = None  # the id of one of them, where ``follows`` was given
 
 
 def possible(conn: Connection, t: Target, props: Collection[str]) -> bool:
@@ -53,12 +54,14 @@ def possible(conn: Connection, t: Target, props: Collection[str]) -> bool:
 
 
 def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Rows, worth: Any | None,
-         add: Sequence[str] = (), compared: Sequence[tuple[str, str, Any]] = (), counted: Sequence[Mapping[str, Way | None]] = ()) -> Iterator[Alike]:
+         add: Sequence[str] = (), compared: Sequence[tuple[str, str, Any]] = (), counted: Sequence[Mapping[str, Way | None]] = (),
+         follows: Sequence[tuple[str, str]] = ()) -> Iterator[Alike]:
     """The active records of ``t`` with their values of ``props``.
 
     ``add`` is the property to add up, or two that are multiplied first, and ``compared`` holds (property, op, value) for
     numbers. A property that is only in these two is left out of ``props`` when its values are plain numbers. ``counted`` holds,
-    for each kind of link to count, what it is on each object type: records with as many links are alike."""
+    for each kind of link to count, what it is on each object type: records with as many links are alike. ``follows`` holds
+    (link type, the end that these records are at): records are then alike only if they are linked to the very same ones."""
     postgres = conn.dialect.name == "postgresql"
     tests = [(i, p, op, n) for i, (p, op, v) in enumerate(compared) if op in _COMPARED and (n := number(v)) is not None]
     amounts = list(dict.fromkeys([*add, *(p for _, p, _, _ in tests)])) if postgres else []
@@ -69,27 +72,30 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
         own = {p: name for p in every if (name := p if names is None else names.get(p)) is not None}
         links = [_links(ws, w, i) if (w := each.get(type_id)) else None for i, each in enumerate(counted)]
         many = [f"l{i}" for i in range(len(links))]
-        found = sa.select(OBJ.is_stub, OBJ.properties, *(sa.func.coalesce(x.c.n, 0).label(n) if x is not None else sa.literal_column("0").label(n) for n, x in zip(many, links)), (sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
+        same = [_same(ws, link, own, i) for i, (link, own) in enumerate(follows)]
+        whom = [f"w{i}" for i in range(len(same))]
+        apart = [*many, *whom, *(["id"] if same else [])]
+        found = sa.select(OBJ.is_stub, OBJ.properties, *([OBJ.id] if same else []), *(sa.func.coalesce(x.c.ids, "").label(n) for n, x in zip(whom, same)), *(sa.func.coalesce(x.c.n, 0).label(n) if x is not None else sa.literal_column("0").label(n) for n, x in zip(many, links)), (sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
             OBJ.workspace_id == ws, OBJ.object_type_id == type_id, OBJ.status == "active", *([worth] if worth is not None else []),
             *([seen.where()] if seen.limited else []))
-        for x in links:
+        for x in [*links, *same]:
             if x is not None:
                 found = found.outerjoin(x, x.c.id == OBJ.id)
         rows = _apart(found, postgres, "o")
-        raw = sa.select(rows.c.is_stub, *(rows.c[n] for n in many), sa.case((rows.c.shut, sa.cast(rows.c.properties, sa.Text))).label("whole"), *(
+        raw = sa.select(rows.c.is_stub, *(rows.c[n] for n in apart), sa.case((rows.c.shut, sa.cast(rows.c.properties, sa.Text))).label("whole"), *(
             sa.case((rows.c.shut, None), else_=sa.cast(rows.c.properties.op("->")(
                 sa.literal(name if postgres else f'$."{name}"', sa.String)), sa.Text)).label(f"p{i}") for i, name in enumerate(own.values())))
         r = _apart(raw, postgres, "r")
         col = {p: r.c[f"p{i}"] for i, p in enumerate(own)}
         exact = bool(amounts) and all(p in col for p in amounts)
-        by: list[Any] = [r.c.is_stub, r.c.whole, *(r.c[n] for n in many)]
+        by: list[Any] = [r.c.is_stub, r.c.whole, *(r.c[n] for n in apart)]
         sums: list[Any] = []
         if exact:
             text = _apart(sa.select(r, *(sa.func.btrim(col[p], '"').label(f"n{i}") for i, p in enumerate(amounts))), postgres, "n")
             numbers = [text.c[f"n{i}"] for i in range(len(amounts))]
             sure = _apart(sa.select(text, sa.func.coalesce(sa.and_(*(sa.func.length(x) <= LONGEST for x in numbers), *(
                 x.bool_op("~")(_PLAIN) for x in numbers)), sa.false()).label("plain")), postgres, "s")
-            col, plain, by = {p: sure.c[c.name] for p, c in col.items()}, sure.c.plain, [sure.c.is_stub, sure.c.whole, *(sure.c[n] for n in many)]
+            col, plain, by = {p: sure.c[c.name] for p, c in col.items()}, sure.c.plain, [sure.c.is_stub, sure.c.whole, *(sure.c[n] for n in apart)]
             num = {p: sa.cast(sure.c[f"n{i}"], sa.Numeric) for i, p in enumerate(amounts)}
             by += [plain.label("plain"), *(sa.case((plain, _COMPARED[op](num[p], sa.literal(n, sa.Numeric)))).label(f"t{i}") for i, p, op, n in tests)]
             only = [p for p in amounts if p not in props]
@@ -100,18 +106,20 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
         else:
             by += [c.label(f"v{i}") for i, c in enumerate(col.values())]
         g = _apart(sa.select(*by, *sums), postgres, "g")
-        keys = [c for c in g.c if c.name != "amount"]
+        keys = [c for c in g.c if c.name not in ("amount", "id", *whom)]
         total = [f(g.c.amount) for f in (sa.func.sum, sa.func.min, sa.func.max)] if sums else []
-        for row in conn.execute(sa.select(*keys, sa.func.count(), *total).group_by(*keys)):
+        one = [sa.func.min(g.c.id).label("one")] if same else []
+        for row in conn.execute(sa.select(*keys, sa.func.count(), *one, *total).group_by(*keys, *(g.c[n] for n in whom))):
             m = row._mapping
+            first = m["one"] if same else None
             linked = tuple(int(m[n]) for n in many)
             if m["whole"] is not None:
-                yield Alike(row[len(keys)], row.is_stub, t.read(type_id, json.loads(m["whole"])), links=linked)
+                yield Alike(row[len(keys)], row.is_stub, t.read(type_id, json.loads(m["whole"])), links=linked, one=first)
                 continue
             values = {p: _value(v) for i, p in enumerate(own) if (v := m[f"v{i}"]) is not None}
             known = exact and m["plain"]
             yield Alike(row[len(keys)], row.is_stub, values, {i: m[f"t{i}"] for i, _, _, _ in tests} if known else {},
-                        (row[-3], row[-2], row[-1]) if known and sums else None, linked)
+                        (row[-3], row[-2], row[-1]) if known and sums else None, linked, first)
 
 
 def _links(ws: str, w: Way, i: int) -> Any:
@@ -121,6 +129,44 @@ def _links(ws: str, w: Way, i: int) -> Any:
             for way, end in (("out", k.source_id), ("in", k.target_id)) if w.direction in (None, way)]
     each = (sa.union_all(*ends) if len(ends) > 1 else ends[0]).subquery(f"e{i}")
     return sa.select(each.c.id, sa.func.count().label("n")).group_by(each.c.id).subquery(f"d{i}")
+
+
+def _same(ws: str, link_type_id: str, own: str, i: int) -> Any:
+    """The records that each record is linked to, as one text. In another order it would only put fewer records together."""
+    k = T.links.c
+    here, there = (k.source_id, k.target_id) if own == "source" else (k.target_id, k.source_id)
+    each = sa.select(here.label("id"), there.label("other")).where(k.workspace_id == ws, k.link_type_id == link_type_id, k.status == "active").order_by(here, there).subquery(f"f{i}")
+    return sa.select(each.c.id, sa.func.aggregate_strings(each.c.other, ",").label("ids")).group_by(each.c.id).subquery(f"s{i}")
+
+
+def reached(conn: Connection, ws: str, link_type_id: str, own: str, type_id: str, props: Collection[str]) -> Iterator[tuple[str, int, tuple, dict | None]] | None:
+    """For each record at the ``own`` end of a kind of link: how many of the active records at the other end have the same values
+    of ``props``, what these are as one key, and as values. None instead of the values of records that are only referred to.
+    The result as a whole is None if the database cannot look for one of these names."""
+    postgres = conn.dialect.name == "postgresql"
+    names = sorted(props)
+    if not postgres and any(c in p for p in names for c in '"\\'):
+        return None
+    k = T.links.c
+    here, there = (k.source_id, k.target_id) if own == "source" else (k.target_id, k.source_id)
+    whole = sa.cast(OBJ.properties, sa.Text)
+    rows = _apart(sa.select(here.label("owner"), OBJ.is_stub, OBJ.properties, (whole.bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).join(
+        T.links, there == OBJ.id).where(k.workspace_id == ws, k.link_type_id == link_type_id, k.status == "active", OBJ.workspace_id == ws,
+                                        OBJ.object_type_id == type_id, OBJ.status == "active"), postgres, "o")
+    shut = sa.or_(rows.c.shut, rows.c.is_stub)
+    one = _apart(sa.select(rows.c.owner, rows.c.is_stub, sa.case((sa.and_(rows.c.shut, sa.not_(rows.c.is_stub)), sa.cast(rows.c.properties, sa.Text))).label("whole"), *(
+        sa.case((shut, None), else_=sa.cast(rows.c.properties.op("->")(sa.literal(p if postgres else f'$."{p}"', sa.String)), sa.Text)).label(f"p{i}")
+        for i, p in enumerate(names))), postgres, "r")
+
+    def found() -> Iterator[tuple[str, int, tuple, dict | None]]:
+        known: dict[tuple, dict | None] = {}
+        for owner, *key, n in conn.execute(sa.select(*one.c, sa.func.count()).group_by(*one.c)):
+            raw = tuple(key)
+            if raw not in known:
+                stub, text, *each = raw
+                known[raw] = None if stub else json.loads(text) if text is not None else {p: _value(v) for p, v in zip(names, each) if v is not None}
+            yield owner, n, raw, known[raw]
+    return found()
 
 
 def spread(conn: Connection, t: Target, here: Sequence[Any], props: Collection[str]) -> dict[str, list[tuple[Any, int]]]:

@@ -361,7 +361,6 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     if made and seen.limited and made.linked_of(formulas):  # they can lead to objects outside ``seen``
         raise ActionError("It reads linked records")
     among = of.ids(conn, ws, past) if of else None
-    found = L.load(conn, ws, made, formulas, today, [only] if only else among, past) if made and formulas else None
     tests, of_parts = _asked(d, today)
     degree = past[0].degree(end_of(today)) if past else {
         (lt, way): Counter({oid: n for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
@@ -378,7 +377,9 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else []), *([worth] if worth is not None else []),
         *([T.objects.c.id.in_(among)] if among is not None and len(among) <= 500 else []),
         *([seen.where()] if seen.limited else [])).order_by(T.objects.c.title, T.objects.c.id).limit(first))
-    for o in rows:
+    these: Iterable[sa.Row | State] = [*rows] if first else rows
+    found = L.load(conn, ws, made, formulas, today, [only] if only else [o.id for o in these] if first else among, past) if made and formulas else None
+    for o in these:
         if among is not None and o.id not in among:
             continue
         if o.is_stub:  # only referred to by another record, so its properties are unknown, not empty
@@ -506,7 +507,16 @@ def _aggregate(d: MeasureDefinition, values: _Values) -> int | float | str | Non
     return _plain(values.total if kind == "sum" else values.low if kind == "min" else values.high)
 
 
+SOME = 5_000  # objects for which linked records are looked for one by one; for more, all links are read
 FIRST = 200  # objects read to show some of them; all are read if too few of these count
+
+
+def _many(conn: Connection, ws: str, t: I.Target, links: list[str]) -> bool:
+    """Whether the objects have so many links that hardly two of them are linked to the same ones, as customers and their invoices."""
+    def n(table: sa.Table, *of: Any) -> int:
+        return conn.execute(sa.select(sa.func.count()).select_from(table).where(table.c.workspace_id == ws, table.c.status == "active", *of)).scalar_one()
+    k = T.links.c
+    return n(T.links, k.link_type_id.in_(links)) > 2 * len(links) * n(T.objects, T.objects.c.object_type_id.in_(t.type_ids))
 
 
 def _together(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter, currency: str | None,
@@ -516,7 +526,9 @@ def _together(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
         return None
     made, today = t.calculated, T.now().date()
     formulas = worked_out(made, d.properties()) if made else []
-    if made and made.linked_of(formulas):
+    linked = [*made.linked_of(formulas).values()] if made else []
+    follows = list(dict.fromkeys((s.way.link_type_id, s.way.own) for s in linked if isinstance(s, L.Linked)))
+    if linked and (seen.limited or not all(isinstance(s, L.Linked) for s in linked) or _many(conn, ws, t, [link for link, _ in follows])):
         return None
     numbers = {p["name"] for p in t.properties if p.get("type") in ("integer", "decimal")}.difference(formulas)
     tests, of_parts = _asked(d, today)
@@ -535,13 +547,18 @@ def _together(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     worth = narrow.where(conn, t.maps, [(c.property, c.op, v) for i, (c, v) in enumerate(tests) if c.property and i not in left], t.calculated.ready if t.calculated else ())
 
     def found() -> Iterator[by_value.Alike]:
-        for a in by_value.read(conn, ws, t, sorted(whole), seen, worth, add, [(tests[i][0].property or "", tests[i][0].op, tests[i][1]) for i in inside],
-                               [{tid: t.way(tid, w) for tid in t.type_ids} for w in ways]):
+        alike: Iterable[by_value.Alike] = by_value.read(conn, ws, t, sorted(whole), seen, worth, add, [
+            (tests[i][0].property or "", tests[i][0].op, tests[i][1]) for i in inside], [{tid: t.way(tid, w) for tid in t.type_ids} for w in ways], follows)
+        if made and linked:
+            alike = [*alike]
+            ones = [a.one for a in alike if a.one and not a.is_stub]
+            further = L.load(conn, ws, made, formulas, today, ones if len(ones) <= SOME else None)
+        for a in alike:
             if a.is_stub:  # as in ``_matching``
                 left_out["referenced_only"] += a.n
                 continue
             if made and formulas:
-                a.props = {**a.props, **made.values(a.props, formulas, today)}
+                a.props = {**a.props, **made.values(a.props, formulas, today, further.of(a.one or "") if linked else None)}
             known = {i: a.holds[at] for at, i in enumerate(inside) if at in a.holds}
             have = dict(zip(ways, a.links))
             if all(known[i] if i in known else compare(a.props.get(c.property) if c.property else _links(c, have[c.link_type_id or ""]), c.op, v) for i, (c, v) in enumerate(tests)) and all(

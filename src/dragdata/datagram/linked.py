@@ -176,6 +176,8 @@ def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], tod
         out.companies[s.key] = Company(conn, ws, s, ids, past)
     for specs in groups.values():
         way = specs[0].way
+        if ids is None and past is None and _at_once(conn, ws, way, specs, today, out):
+            continue
         owners: dict[str, set[str]] = defaultdict(set)
         for a, b in _pairs(conn, ws, way, ids, past):
             owners[b].add(a)
@@ -202,6 +204,33 @@ def load(conn: Connection, ws: str, made: Calculated, wanted: Iterable[str], tod
         for s, tally in zip(specs, tallies):
             out.found[s.key] = {owner: (len(v), _together(s.how, v)) for owner, v in tally.items()}
     return out
+
+
+def _at_once(conn: Connection, ws: str, way: Way, specs: list[Linked], today: date, out: Values) -> bool:
+    """The same for all objects, with linked records that are alike read once. False if each has to be looked at on its own:
+    their order counts, or they are worked out from records one link further."""
+    reads = {n for s in specs for n in s.names}
+    if any(s.how == "list" or s.at is not None for s in specs) or way.calculated.linked_of(reads):
+        return False
+    from . import by_value  # it builds on this module
+    found = by_value.reached(conn, ws, way.link_type_id, way.own, way.type_id, {p for n in reads for p in way.calculated.behind(n)})
+    if found is None:
+        return False
+    tallies: list[dict[str, list]] = [defaultdict(list) for _ in specs]
+    known: dict[tuple, list[tuple[bool, Any]]] = {}  # for each value to work out, whether such a record counts, and what it gives
+    for owner, n, key, props in found:
+        if (each := known.get(key)) is None:
+            get = way.calculated.reader(props or {}, reads, today)
+            each = known[key] = []
+            for s in specs:
+                counts = True if s.only is None else _run(s.only, get, today)
+                each.append((counts is not False, None if counts is None or counts is False else Decimal(1) if s.value is None else _run(s.value, get, today)))
+        for (counted, value), tally in zip(each, tallies):
+            if counted:
+                tally[owner].extend([value] * n)
+    for s, tally in zip(specs, tallies):
+        out.found[s.key] = {owner: (len(v), _together(s.how, v)) for owner, v in tally.items()}
+    return True
 
 
 def read_for(made: Calculated, wanted: Iterable[str]) -> Iterator[End]:
