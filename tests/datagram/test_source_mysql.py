@@ -267,6 +267,12 @@ def test_days_that_are_none_are_no_mark(e, kind):
     e.db.execute("UPDATE inv SET amount = 6, changed = UTC_TIMESTAMP() - INTERVAL 1 DAY WHERE invoice_id = 'I3'")
     e.now()
     assert e.read == [2] and e.file()["I3"]["amount"] == "6.00"  # now there is one
+    e.db.execute("UPDATE inv SET amount = 7, changed = 0")
+    e.now()
+    assert e.read == [0, None] and e.file()["I4"]["amount"] == "7.00"  # and now none again
+    e.db.execute("UPDATE inv SET amount = 8, changed = UTC_TIMESTAMP() - INTERVAL 9 DAY WHERE invoice_id = 'I5'")
+    e.now()
+    assert e.read == [None] and e.file()["I5"]["amount"] == "8.00"
 
 
 def test_the_longest_name_of_a_column_can_say_what_changed(e):
