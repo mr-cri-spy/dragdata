@@ -77,9 +77,11 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
 - With more than 5,000 objects left after the filter on PostgreSQL, each different value is read once with how many objects have it, and of the
   objects only the page that is shown. On a 4-core container with PostgreSQL 16 a page took 0.6 seconds for 100,000 made-up
   invoices, with a filter on their status too, and about 5 for a million, or 9 when sorted by the amount. Free hosting is slower.
-- Objects are still read one by one after a step to linked objects, when two sets are compared, with a formula among the
+- Steps to linked objects and two sets work the same way there, if one of the steps finds more than 5,000 objects. Each took 0.7 to 1.4 seconds
+  where 100,000 invoices link to 5,000 customers, instead of 1.3 to 2.9. Over a million invoices the steps took 2 to 5 seconds and comparing two sets 13 to 14.
+- Objects are still read one by one for a list of what is in either of two sets, with a formula among the
   properties, and with a filter on links, on a range of numbers, or on a property with more than 2,000 different values. The database first leaves out those that surely do not meet
-  the filter. Following 50,000 links took about two seconds. An export stops at 100,000 objects.
+  the filter. An export stops at 100,000 objects.
 - Objects that other records only mention are left out and counted.
 
 API: `POST /api/dg/workspaces/{ws}/explore` and `.../explore/export.csv` with `steps`, `columns`, `charts`, `sort`,
