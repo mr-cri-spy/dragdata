@@ -23,7 +23,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import narrow
-from .conditions import number
+from .conditions import compare, number
 from .interfaces import Target, Way
 from .row_limits import Rows
 
@@ -44,6 +44,7 @@ class Alike:
     holds: dict[int, bool] = field(default_factory=dict)
     added: tuple[Decimal, Decimal, Decimal] | None = None
     links: tuple[int, ...] = ()  # how many links each of them has, for each entry of ``counted``
+    during: tuple[int, int] = (0, 1)  # the first of several days on which they were there, and the first after that on which they were not
     one: str | None = None  # the id of one of them, where ``follows`` was given
 
 
@@ -54,13 +55,14 @@ def possible(conn: Connection, t: Target, props: Collection[str]) -> bool:
 
 def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Rows, worth: Any | None,
          add: Sequence[str] = (), compared: Sequence[tuple[str, str, Any]] = (), counted: Sequence[Mapping[str, Way | None]] = (),
-         follows: Sequence[tuple[str, str]] = ()) -> Iterator[Alike]:
+         follows: Sequence[tuple[str, str]] = (), there: tuple[Sequence[Any], Any, Any] | None = None) -> Iterator[Alike]:
     """The active records of ``t`` with their values of ``props``.
 
     ``add`` is the property to add up, or two that are multiplied first, and ``compared`` holds (property, op, value) for
     numbers. A property that is only in these two is left out of ``props`` when its values are plain numbers. ``counted`` holds,
     for each kind of link to count, what it is on each object type: records with as many links are alike. ``follows`` holds
-    (link type, the end that these records are at): records are then alike only if they are linked to the very same ones."""
+    (link type, the end that these records are at): records are then alike only if they are linked to the very same ones. ``there`` replaces "active" by conditions of its own,
+    with the two numbers for ``during``."""
     postgres = conn.dialect.name == "postgresql"
     tests = [(i, p, op, n) for i, (p, op, v) in enumerate(compared) if op in _COMPARED and (n := number(v)) is not None]
     amounts = list(dict.fromkeys([*add, *(p for _, p, _, _ in tests)])) if postgres else []
@@ -73,9 +75,9 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
         many = [f"l{i}" for i in range(len(links))]
         same = [_same(ws, link, own, i) for i, (link, own) in enumerate(follows)]
         whom = [f"w{i}" for i in range(len(same))]
-        apart = [*many, *whom, *(["id"] if same else [])]
-        found = sa.select(OBJ.is_stub, OBJ.properties, *([OBJ.id] if same else []), *(sa.func.coalesce(x.c.ids, "").label(n) for n, x in zip(whom, same)), *(sa.func.coalesce(x.c.n, 0).label(n) if x is not None else sa.literal_column("0").label(n) for n, x in zip(many, links)), (sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
-            OBJ.workspace_id == ws, OBJ.object_type_id == type_id, OBJ.status == "active", *([worth] if worth is not None else []),
+        apart = [*many, *whom, *(["id"] if same else []), *(["since", "until"] if there else [])]
+        found = sa.select(OBJ.is_stub, OBJ.properties, *([there[1].label("since"), there[2].label("until")] if there else []), *([OBJ.id] if same else []), *(sa.func.coalesce(x.c.ids, "").label(n) for n, x in zip(whom, same)), *(sa.func.coalesce(x.c.n, 0).label(n) if x is not None else sa.literal_column("0").label(n) for n, x in zip(many, links)), (sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
+            OBJ.workspace_id == ws, OBJ.object_type_id == type_id, *(there[0] if there else [OBJ.status == "active"]), *([worth] if worth is not None else []),
             *([seen.where()] if seen.limited else []))
         for x in [*links, *same]:
             if x is not None:
@@ -112,13 +114,14 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
             m = row._mapping
             first = m["one"] if same else None
             linked = tuple(int(m[n]) for n in many)
+            during = (m["since"], m["until"]) if there else (0, 1)
             if m["whole"] is not None:
-                yield Alike(row[len(keys)], row.is_stub, t.read(type_id, json.loads(m["whole"])), links=linked, one=first)
+                yield Alike(row[len(keys)], row.is_stub, t.read(type_id, json.loads(m["whole"])), links=linked, during=during, one=first)
                 continue
             values = {p: _value(v) for i, p in enumerate(own) if (v := m[f"v{i}"]) is not None}
             known = exact and m["plain"]
             yield Alike(row[len(keys)], row.is_stub, values, {i: m[f"t{i}"] for i, _, _, _ in tests} if known else {},
-                        (row[-3], row[-2], row[-1]) if known and sums else None, linked, first)
+                        (row[-3], row[-2], row[-1]) if known and sums else None, linked, during, first)
 
 
 def _links(ws: str, w: Way, i: int) -> Any:
@@ -252,25 +255,35 @@ def in_order(conn: Connection, t: Target, prop: str, here: Sequence[Any], order:
 FEW = 2_000  # different values of one property that a condition is worked out for
 
 
-def passing(conn: Connection, t: Target, here: Sequence[Any], tests: Mapping[str, Callable[[Any], bool]]) -> Any | None:
+def passing(conn: Connection, t: Target, here: Sequence[Any], tests: Mapping[str, Sequence[tuple[str, Any]]]) -> Any | None:
     """The records in ``here`` whose properties pass, as a condition for the database: each different value of a property is
-    checked once, in Python. None if there are too many, or if the database cannot open a record. For PostgreSQL only."""
+    checked once, in Python, and plain numbers are compared with a number by the database. ``tests`` holds (op, value). None if there are too many, or if the database cannot open a record. For PostgreSQL only."""
     if conn.execute(sa.select(OBJ.id).where(*here, sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN)).limit(1)).first():
         return None
     kinds = []
     for type_id, names in t.maps.items():
         these = [OBJ.object_type_id == type_id]
-        for p, holds in tests.items():
+        for p, asked in tests.items():
             own = p if names is None else names.get(p)
             raw = sa.cast(OBJ.properties.op("->")(sa.literal(own, sa.String)), sa.Text) if own is not None else sa.null()
-            one = _apart(sa.select(raw.label("raw")).where(*here, *these[:1], OBJ.is_stub.is_(False)), True, "one")
+            limits = [(op, n) for op, v in asked if op in _COMPARED and (n := number(v)) is not None]
+            text = sa.func.btrim(raw, '"')
+            plain = sa.func.coalesce(sa.and_(sa.func.length(text) <= LONGEST, text.bool_op("~")(_PLAIN)), sa.false()) if own is not None and len(limits) == len(asked) else None
+            one = _apart(sa.select(raw.label("raw")).where(*here, *these[:1], OBJ.is_stub.is_(False), *([sa.not_(plain)] if plain is not None else [])), True, "one")
             found = conn.execute(sa.select(one.c.raw).distinct().limit(FEW + 1)).scalars().all()
             if len(found) > FEW:
                 return None
-            good = [v for v in found if holds(None if v is None else _value(v))]
-            these.append(sa.or_(raw.in_([v for v in good if v is not None]), *([raw.is_(None)] if None in good else [])))
+            good = [v for v in found if _meets(None if v is None else _value(v), asked)]
+            passes = sa.or_(raw.in_([v for v in good if v is not None]), *([raw.is_(None)] if None in good else []))
+            if plain is not None:
+                passes = sa.case((plain, sa.and_(*(_COMPARED[op](sa.cast(text, sa.Numeric), sa.literal(n, sa.Numeric)) for op, n in limits))), else_=passes)
+            these.append(passes)
         kinds.append(sa.and_(*these))
     return sa.or_(OBJ.is_stub, *kinds)
+
+
+def _meets(value: Any, tests: Sequence[tuple[str, Any]]) -> bool:
+    return all(compare(value, op, right) for op, right in tests)
 
 
 def _apart(q: Any, postgres: bool, name: str) -> Any:

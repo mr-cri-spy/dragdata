@@ -79,8 +79,11 @@ Numbers of 30 digits or more, and ones that small, are charted as text, because 
   invoices, with a filter on their status too, and about 5 for a million, or 9 when sorted by the amount. Free hosting is slower.
 - Steps to linked objects and two sets work the same way there, if one of the steps finds more than 5,000 objects. Each took 0.7 to 1.4 seconds
   where 100,000 invoices link to 5,000 customers, instead of 1.3 to 2.9. Over a million invoices the steps took 2 to 5 seconds and comparing two sets 13 to 14.
+- A filter on a range of numbers, such as an amount over 100, works the same way there: 1.0 to 1.6 seconds for 100,000 invoices instead of 2, and
+  7 to 12 for a million instead of 20 to 30. A filter that leaves less than about a fifth of the objects is answered by reading those, as before.
+- One page is about one moment: someone who changes a record meanwhile does not change half of it.
 - Objects are still read one by one for a list of what is in either of two sets, with a formula among the
-  properties, and with a filter on links, on a range of numbers, or on a property with more than 2,000 different values. The database first leaves out those that surely do not meet
+  properties, and with a filter on links, or on a property with more than 2,000 different values that are no plain numbers. The database first leaves out those that surely do not meet
   the filter. An export stops at 100,000 objects.
 - Objects that other records only mention are left out and counted.
 

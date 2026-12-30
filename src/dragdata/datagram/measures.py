@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Context, Decimal, localcontext
 from functools import partial
-from itertools import islice, pairwise
+from itertools import chain, islice, pairwise
 from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
@@ -37,7 +37,7 @@ from . import series
 from . import splits
 from .actions import ActionError, Name, PropName, Scalar, _number, _plain, _rounded, _Strict, compare
 from .conditions import WIDE, typed
-from .past import Past, State, TooMuchHistory, end_of
+from .past import Past, State, TooMuchHistory, can_be_quick, end_of
 from .pipeline import _record_ontology_change
 from .row_limits import Rows
 from .visibility import EVERYTHING, View
@@ -347,11 +347,12 @@ def _asked(d: MeasureDefinition, today: date) -> tuple[list[tuple[Condition, Any
 
 def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter,
               only: str | None = None, past: tuple[Past, date] | None = None, seen: Rows = EVERY_ROW, also: Iterable[str] = (),
-              of: Of | None = None, first: int | None = None) -> Iterator[tuple[sa.Row | State, dict]]:
+              of: Of | None = None, first: int | None = None, ordered: bool = False) -> Iterator[tuple[sa.Row | State, dict]]:
     """Each object (or just ``only``) that meets the conditions, with its properties under the names the definition uses.
 
     ``also`` names formulas to work out besides those it uses. With ``past``, the objects are those known at the end of that day, and "today" in a condition is that day.
-    ``first`` reads only so many objects, before those that do not meet the conditions are left out.
+    ``first`` reads only so many objects, before those that do not meet the conditions are left out. Of a past that was read quickly
+    these are only the objects that changed, unless ``ordered`` asks for all.
     """
     today = past[1] if past else T.now().date()
     made = t.calculated
@@ -370,9 +371,9 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     if past and any(c.by_list() for c in d.conditions):
         raise ActionError(f"Nothing is known before today: {ONLY_TODAY}", 404)
     listed_by = [(_listed(conn, ws, c), c.op == "in") for c in d.conditions if c.by_list()]
-    worth = None if past or only else narrow.where(
+    worth = None if past and not ordered or only else narrow.where(
         conn, t.maps, [(c.property, c.op, v) for c, v in tests if c.property], made.ready if made else ())
-    rows = past[0].objects(end_of(today)) if past else conn.execute(sa.select(*_READ).where(
+    rows = past[0].in_order(end_of(today), worth, first) if past and ordered else past[0].objects(end_of(today)) if past else conn.execute(sa.select(*_READ).where(
         T.objects.c.workspace_id == ws, T.objects.c.object_type_id.in_(t.type_ids),
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else []), *([worth] if worth is not None else []),
         *([T.objects.c.id.in_(among)] if among is not None and len(among) <= 500 else []),
@@ -507,6 +508,7 @@ def _aggregate(d: MeasureDefinition, values: _Values) -> int | float | str | Non
     return _plain(values.total if kind == "sum" else values.low if kind == "min" else values.high)
 
 
+ALIKE = 5  # objects that are read together in about the time that one takes on its own
 SOME = 5_000  # objects for which linked records are looked for one by one; for more, all links are read
 FIRST = 200  # objects read to show some of them; all are read if too few of these count
 
@@ -519,12 +521,17 @@ def _many(conn: Connection, ws: str, t: I.Target, links: list[str]) -> bool:
     return n(T.links, k.link_type_id.in_(links)) > 2 * len(links) * n(T.objects, T.objects.c.object_type_id.in_(t.type_ids))
 
 
+def _by_day(d: MeasureDefinition) -> bool:
+    return any(c.days_from_today is not None for c in d.conditions)
+
+
 def _together(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter, currency: str | None,
-              seen: Rows) -> Iterator[by_value.Alike] | None:
-    """The same objects as from ``_matching``, those that are alike at once, or None if each has to be looked at on its own."""
-    if any(c.by_list() for c in d.conditions):
+              seen: Rows, past: tuple[Past, date] | None = None) -> Iterator[by_value.Alike] | None:
+    """The same objects as from ``_matching``, those that are alike at once, or None if each has to be looked at on its own.
+    On a past day these are the objects that never changed, if the past was read quickly."""
+    if past and past[0].changed is None or any(c.by_list() for c in d.conditions):
         return None
-    made, today = t.calculated, T.now().date()
+    made, today = t.calculated, past[1] if past else T.now().date()
     formulas = worked_out(made, d.properties()) if made else []
     linked = [*made.linked_of(formulas).values()] if made else []
     follows = list(dict.fromkeys((s.way.link_type_id, s.way.own) for s in linked if isinstance(s, L.Linked)))
@@ -546,9 +553,20 @@ def _together(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     left = inside if conn.dialect.name == "postgresql" else []  # what the database compares anyway
     worth = narrow.where(conn, t.maps, [(c.property, c.op, v) for i, (c, v) in enumerate(tests) if c.property and i not in left], t.calculated.ready if t.calculated else ())
 
+    def read(there: tuple[list[Any], Any, Any] | None = None) -> Iterable[by_value.Alike]:
+        return by_value.read(conn, ws, t, sorted(whole), seen, worth, add, [
+            (tests[i][0].property or "", tests[i][0].op, tests[i][1]) for i in inside], [{tid: t.way(tid, w) for tid in t.type_ids} for w in ways], follows, there)
+
+    def then(p: Past, day: date) -> Iterable[by_value.Alike]:
+        """What is asked is the same for every day, unless a condition is about today. Then one look is enough for all of them."""
+        days = p.asked if day in p.asked and not _by_day(d) else [day]
+        if p.unchanged_on is None or p.unchanged_on[0] != days:
+            p.unchanged_on = days, [*read(p.unchanged(days))]
+        i = days.index(day)
+        return (a for a in p.unchanged_on[1] if a.during[0] <= i < a.during[1])
+
     def found() -> Iterator[by_value.Alike]:
-        alike: Iterable[by_value.Alike] = by_value.read(conn, ws, t, sorted(whole), seen, worth, add, [
-            (tests[i][0].property or "", tests[i][0].op, tests[i][1]) for i in inside], [{tid: t.way(tid, w) for tid in t.type_ids} for w in ways], follows)
+        alike: Iterable[by_value.Alike] = then(*past) if past else read()
         if made and linked:
             alike = [*alike]
             ones = [a.one for a in alike if a.one and not a.is_stub]
@@ -747,8 +765,11 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
     def shown(o: sa.Row | State, props: dict, v: Any) -> dict:
         return {**G.node_view(o, types), "value": _plain(v) if d.times else props.get(d.property) if d.property else None}
 
-    alike = None if past or of else _together(conn, ws, d, t, left_out, currency, seen)
-    each = alike if alike is not None else ((o, props) for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen, of=of))
+    alike = None if of else _together(conn, ws, d, t, left_out, currency, seen, past)
+    each: Iterable[by_value.Alike | tuple[Any, dict]] = alike if alike is not None else ()
+    assert alike is not None or not past or past[0].changed is None  # ``_alone`` saw to it, else most objects would be missed
+    if alike is None or past:
+        each = chain(each, ((o, props) for o, props in _matching(conn, ws, d, t, left_out, past=past, seen=seen, of=of)))
     for x in each:
         o, props, n, added = (None, x.props, x.n, x.added) if isinstance(x, by_value.Alike) else (x[0], x[1], 1, None)
         v, why = (None, None) if added else value(props)
@@ -766,11 +787,11 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
             into += [*(groups[g] for g in mine), *(columns[h] for h in then), *(cells[g, h] for h in then for g in mine)]
         for one in into:
             one.add(n, v, added, keep, numbers)
-        if o is not None and len(nodes) < sample:
+        if o is not None and alike is None and len(nodes) < sample:
             nodes.append(shown(o, props, v))
     if alike is not None and sample and values.n:
         for first in (FIRST, None):
-            nodes = [*islice((shown(o, props, v) for o, props in _matching(conn, ws, d, t, Counter(), seen=seen, first=first)
+            nodes = [*islice((shown(o, props, v) for o, props in _matching(conn, ws, d, t, Counter(), past=past, seen=seen, first=first, ordered=past is not None)
                               for v, why in [value(props)] if not why), sample)]
             if len(nodes) >= min(sample, values.n):
                 break
@@ -797,11 +818,18 @@ def _tally(conn: Connection, ws: str, d: MeasureDefinition, sample: int = 0,
 
 
 # --------------------------------------------------------------------------- the past
+def _alone(conn: Connection, t: I.Target, d: MeasureDefinition) -> bool:
+    """Whether it is only about values that the objects themselves hold, under names that the database can look for."""
+    return not (link_types(t, d) or any(c.by_list() for c in d.conditions) or t.calculated and worked_out(t.calculated, d.properties())) and by_value.possible(
+        conn, t, {*d.properties(), *(p["name"] for p in t.properties if CURRENCY.fullmatch(p["name"]))})
+
+
 class _History:
     """One measure on earlier days. The definition is today's; the objects, values and links are the ones known then."""
 
     def __init__(self, conn: Connection, ws: str, d: MeasureDefinition, view: View, formula: _Formula | None = None,
-                 also: Iterable[str] = ()):
+                 also: Iterable[str] = (), listed: bool = False):
+        """``listed`` is for a list of objects, which reads each of them."""
         self.conn, self.ws, self.d, self.view = conn, ws, d, view
         t = _check_references(conn, ws, d, view)
         formula = formula or _formula(conn, ws, d, view)
@@ -811,7 +839,8 @@ class _History:
             money = {n for n in made.ready if CURRENCY.fullmatch(n)} if made and d.aggregate in OF_AMOUNTS else set()  # as _matching
             read = made.linked_of({*d.properties(), *also, *money}) if made else {}
             self.past = Past(conn, ws, t.type_ids, link_types(t, d) | {i for s in read.values() for x in s.reach() for i in x.follows}
-                             | (self.of.link_type_ids if self.of else set()), {i for s in read.values() for x in s.reach() for i, _, _ in x.by_type()})
+                             | (self.of.link_type_ids if self.of else set()), {i for s in read.values() for x in s.reach() for i, _, _ in x.by_type()},
+                             quick=not listed and self.of is None and _alone(conn, t, d) and can_be_quick(conn, ws, t.type_ids))
         except TooMuchHistory as exc:
             raise ActionError(str(exc), 413) from exc
         self.first_day = self.past.first_day
@@ -834,8 +863,13 @@ class _History:
 
     @property
     def size(self) -> int:
-        """Objects read to work out one day."""
-        return len(self.past.lives) + sum(h.size for _, h in self.parts)
+        """Objects read to work out one day. Those that never changed are read once for all days, or many at a time."""
+        return len(self.past.lives) + (self.past.never_changed // ALIKE if _by_day(self.d) else 0) + sum(h.size for _, h in self.parts)
+
+    def for_days(self, days: list[date]) -> None:
+        self.past.asked = days
+        for _, h in self.parts:
+            h.for_days(days)
 
     @property
     def why(self) -> str:
@@ -882,6 +916,7 @@ def history(conn: Connection, ws: str, name: str, view: View, days: int = 30) ->
     if start < asked[0]:
         asked = [start, *asked]  # so that the first known day is always there
     points = []
+    past.for_days([day for day in asked if day < today])
     for day in asked:
         r = past.on(day)
         points.append({"on": day.isoformat(), "value": r["value"], "objects_used": r["objects_used"],

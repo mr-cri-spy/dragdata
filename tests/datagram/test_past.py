@@ -203,12 +203,58 @@ def test_people_and_agents_get_the_same_history(w):
 
 
 def test_too_much_history_says_so(w, monkeypatch):
-    monkeypatch.setattr("dragdata.datagram.past.MAX_STATES", 2)
     w.metric()
+    w.edit("i1", "amount", 100.5)
+    w.edit("i1", "amount", 100)
+    monkeypatch.setattr("dragdata.datagram.past.MAX_STATES", 2)
     assert "past values to read" in w.call("GET", "measures/total_open/history", status=413)["detail"]
     assert w.get("measures/total_open")["result"]["value"] == 300
     asked = w.call("POST", "ask", {"question": "trend of total open amount"})["answer"]
     assert "300" in asked and "cannot be shown" in asked
+
+
+def _metrics(w):
+    def on(p, op, value=None, **over):
+        return {"property": p, "op": op, **({"value": value} if value is not None else {}), **over}
+    kinds = [{"aggregate": "count"}, *({"aggregate": a, "property": "amount"} for a in ("sum", "avg", "min", "max", "count_distinct")), {"aggregate": "percentile", "property": "amount", "percentile": 50},
+             {"aggregate": "sum", "property": "amount", "group_by": "status"}, {"aggregate": "count", "group_by": "dueDate", "group_every": "month"},
+             {"aggregate": "max", "property": "dueDate"}]
+    asked = [[], [on("status", "eq", "open")], [on("amount", "gt", 150)], [on("dueDate", "lt", days_from_today=0)], [on("status", "is_empty")],
+             [on("amount", "gte", 7), on("dueDate", "gte", days_from_today=-10)]]
+    return [M.MeasureDefinition(kind="metric", name="x_y", title="Any", object_type_id=w.inv["id"], conditions=c, **k) for k in kinds for c in asked]
+
+
+def test_a_quick_past_is_the_same_as_the_whole_one(w, monkeypatch):
+    """The database puts together the objects that never changed, and only the others are read. Reading all of them gives the same."""
+    merge = w.call("POST", f"objects/{w.key('i1')}/merge", {"other_id": w.key("i2")})
+    w.settle(17)
+    w.rows("b.csv", "invoice_id,customer_id,amount,status,due_date\n" + "".join(
+        f"J{i},C{i % 3},{'x' if i == 7 else i * 30},{('open', 'paid', '')[i % 3]},{_day(i)}\n" for i in range(12)))
+    w.settle(14)
+    w.call("POST", f"merges/{merge['merge_id']}/undo")
+    w.edit("j3", "amount", 5)
+    w.settle(12)
+    w.edit("i3", "status", "paid")
+    w.settle(9)
+    fid = next(f["id"] for f in w.get("files")["items"] if f["filename"] == "b.csv")
+    w.call("DELETE", f"files/{fid}")
+    w.settle(6)
+    w.rows("c.csv", f"invoice_id,customer_id,amount,status,due_date\nJ1,C1,30,open,{_day(1)}\nK1,C1,8,open,{_day(3)}\n")
+    w.settle(3)
+    with w.dg.rt.engine.begin() as conn:
+        postgres = conn.dialect.name == "postgresql"
+        for d in _metrics(w):
+            quick = M._History(conn, w.ws, d, EVERYTHING)
+            assert (quick.past.changed is not None) == postgres
+            with monkeypatch.context() as m:
+                m.setattr(M, "can_be_quick", lambda *a: False)
+                whole = M._History(conn, w.ws, d, EVERYTHING)
+            assert quick.first_day == whole.first_day and (not postgres or 0 < len(quick.past.lives) < len(whole.past.lives))
+            days = [TODAY - timedelta(days=n) for n in (20, 18, 17, 15, 14, 13, 12, 9, 7, 6, 4, 3, 1)]
+            alone = [quick.on(day, 50) for day in days[::4]]
+            quick.for_days(days)
+            assert [quick.on(day) for day in days] == [whole.on(day) for day in days], d
+            assert alone == [whole.on(day, 50) for day in days[::4]], d
 
 
 def test_history_needs_the_same_access(w):
