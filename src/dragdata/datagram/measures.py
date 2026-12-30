@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Container, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, localcontext
 from functools import partial
 from itertools import islice, pairwise
 from typing import Annotated, Any, Literal
@@ -431,6 +431,9 @@ def _left(c: Condition, props: dict, degree: dict[tuple[str, str], Counter], o: 
     return None if n == 0 and c.op in ("is_set", "is_empty") else n  # "is empty" means "has no such link"
 
 
+EXACT = Context(prec=1000)  # for a total: two products of numbers can be 120 digits apart, and the larger one may cancel out later
+
+
 class _Values:
     """The values of one group. For most results their number, total and ends are enough, and the values are not kept."""
     __slots__ = ("n", "total", "low", "high", "each")
@@ -447,8 +450,8 @@ class _Values:
         if keep:
             self.each.extend([v] * n)
         elif numbers:
-            total, low, high = added or (WIDE.multiply(v, Decimal(n)), v, v)
-            self.total = WIDE.add(self.total, total)  # exact, so the order in which they come changes nothing
+            total, low, high = added or (EXACT.multiply(v, Decimal(n)), v, v)
+            self.total = EXACT.add(self.total, total)  # exact, so the order in which they come changes nothing
             self.low = low if self.low is None else min(self.low, low)
             self.high = high if self.high is None else max(self.high, high)
 

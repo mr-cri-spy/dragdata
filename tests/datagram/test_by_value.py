@@ -179,3 +179,53 @@ def test_types_together_are_explored_the_same(many, monkeypatch):
         _without_odd_letters(conn)
         _explored(conn, many, monkeypatch, sort="size")
         _explored(conn, many, monkeypatch, {"property": "kind", "op": "ne", "value": "paid"})
+
+
+def _put(conn, w, props: list[dict]) -> None:  # noqa: F811
+    now = T.now()
+    conn.execute(T.objects.delete().where(T.objects.c.object_type_id == w.inv["id"]))
+    conn.execute(T.objects.insert(), [{
+        "id": f"q{i:03}", "workspace_id": w.ws, "object_type_id": w.inv["id"], "key_value": f"q{i}", "title": f"q{i:03}", "properties": p, "conflicts": [], "status": "active",
+        "version": 1, "source_count": 1, "is_stub": False, "created_at": now, "updated_at": now} for i, p in enumerate(props)])
+
+
+def test_a_total_does_not_depend_on_the_order(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        _put(conn, many, [{"amount": "-1e29", "qty": "1e29"}, {"amount": "1e29", "qty": "1e29"}, {"amount": "-1e-29", "qty": "1e-29"}])
+        assert float(_both(conn, many, monkeypatch, aggregate="sum", property="amount", times="qty")["value"]) == -1e-58
+
+
+def test_the_warning_about_currencies_when_the_currency_is_the_title(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        _put(conn, many, [{"amount": i, "currency": "INR" if i % 2 else "USD"} for i in range(40)])
+        conn.execute(T.object_types.update().where(T.object_types.c.id == many.inv["id"]).values(title_property="currency"))
+        d = _explored(conn, many, monkeypatch, charts=["amount"])
+        assert d["charts"][0]["warning"] == "This mixes amounts in INR, USD"
+
+
+def test_the_warning_about_currencies_when_the_currency_is_a_formula(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        conn.execute(T.object_types.update().where(T.object_types.c.id == many.inv["id"]).values(properties=[{"name": "amount", "type": "decimal"}, {"name": "code", "type": "text"}]))
+        _put(conn, many, [{"amount": i, "code": "INR" if i % 2 else "USD"} for i in range(40)])
+    many.call("PUT", f"ontology/types/{many.inv['id']}/formulas", {"name": "currency", "formula": "code"})
+    with many.dg.rt.engine.begin() as conn:
+        with monkeypatch.context() as m:
+            m.setattr(E, "COUNT_LINKS_UP_TO", 0)
+            d = E.run(conn, many.ws, E.Exploration(steps=[{"object_type_id": many.inv["id"]}], columns=["amount"], charts=["amount"]), EVERYTHING)
+        assert d["charts"][0]["warning"] == "This mixes amounts in INR, USD"
+
+
+def test_years_that_are_as_frequent_come_in_the_same_order():
+    days = [f"{y}-05-01" for y in range(1900, 1965, 5)]
+    assert E._dates([(d, 1) for d in days]) == E._dates([(d, 1) for d in reversed(days)])
+
+
+def test_a_comparison_counts_a_record_in_both_sets_once(many):
+    with many.dg.rt.engine.begin() as conn:
+        names = [f"text{i}" for i in range(6)]
+        conn.execute(T.object_types.update().where(T.object_types.c.id == many.inv["id"]).values(
+            properties=[{"name": n, "type": "text"} for n in (*names, "status")], title_property=None, key_property=None))
+        _put(conn, many, [{**{n: f"{n} of {i}" for n in names}, "status": "open" if i % 2 else "paid"} for i in range(50)])
+        step = [{"object_type_id": many.inv["id"], "conditions": []}]
+        d = E.run(conn, many.ws, E.Exploration(steps=step, against=step), EVERYTHING)
+        assert [c["property"] for c in d["charts"]] == ["status"]

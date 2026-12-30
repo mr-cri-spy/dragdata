@@ -208,7 +208,7 @@ def run(conn: Connection, ws: str, x: Exploration, view: View, rows: Rows = EVER
     also = [n for n in formulas if n in asked or None in (x.columns, x.charts)]
     kind = G._type_map(conn, ws).get(last.id) or {}
     own: set[str | None] = {kind.get("key_property"), kind.get("title_property")}
-    if not also and (whole := _whole(conn, ws, x, last, own, rows)):
+    if not also and _currency(last, view) not in formulas and (whole := _whole(conn, ws, x, last, own, rows)):
         total, left, held, here_ = whole
         charts, columns = _shown(conn, ws, x, last, seen, own, held, None, view, lambda c: _paid_in(conn, ws, last, c, view, held, rows, here_))
         page = _page(conn, x, last, names, here_)
@@ -226,17 +226,19 @@ def run(conn: Connection, ws: str, x: Exploration, view: View, rows: Rows = EVER
     held = {p["name"]: _held(here, p["name"]) for p in seen}
     others = {p["name"]: _held(there, p["name"]) for p in seen} if there is not None else None
     listed = {p["name"]: _held(found, p["name"]) for p in seen} if x.against and x.keep else held
-    charts, columns = _shown(conn, ws, x, about, seen, own, held, others, view, lambda c: _mixed(about, c, either, view), listed)
+    charts, columns = _shown(conn, ws, x, about, seen, own, held, others, view, lambda c: _mixed(about, c, either, view), listed,
+                             {p["name"]: _held(either, p["name"]) for p in seen} if there is not None and x.charts is None else None)
     page = _sorted(found, x, names)[x.page * x.size:(x.page + 1) * x.size]
     links = [] if about.is_interface or x.keep else _links(conn, ws, about.id, {o.id for o, _ in found} if len(found) <= COUNT_LINKS_UP_TO else None, rows)
     return _said(about, x, seen, formulas, names, len(found), dict(left_out), trail, compared, columns, charts, links, page)
 
 
 def _shown(conn: Connection, ws: str, x: Exploration, about: I.Target, seen: list[dict], own: set[str | None], here: dict[str, Held],
-           there: dict[str, Held] | None, view: View, mixed: Callable[[str], str | None], listed: dict[str, Held] | None = None) -> tuple[list[dict], list[str]]:
-    """The charts, and the names of the columns. ``listed`` has the values of the objects in the list, where these are others than ``here``."""
+           there: dict[str, Held] | None, view: View, mixed: Callable[[str], str | None], listed: dict[str, Held] | None = None, every: dict[str, Held] | None = None) -> tuple[list[dict], list[str]]:
+    """The charts, and the names of the columns. ``listed`` has the values of the objects in the list, where these are others than ``here``,
+    and ``every`` those of both sets, with an object that is in both once."""
     typed = {p["name"]: p.get("type") for p in seen}
-    charts = [c for n in x.charts if n in typed and (c := _chart(n, here[n], there and there[n], typed[n]))] if x.charts is not None else _pick(seen, own, here, there)
+    charts = [c for n in x.charts if n in typed and (c := _chart(n, here[n], there and there[n], typed[n]))] if x.charts is not None else _pick(seen, own, here, there, every)
     charts = [{**c, "warning": w} if c["kind"] == "number" and (w := mixed(c["property"])) else c for c in charts]
     return charts, [n for n in x.columns if n in typed] if x.columns is not None else _columns(
         seen, own, listed or here, formats.listed(conn, ws, view).get(about.id, {}))
@@ -280,8 +282,8 @@ def _whole(conn: Connection, ws: str, x: Exploration, about: I.Target, own: set[
     total = counts.get(False, 0)
     if total <= COUNT_LINKS_UP_TO:
         return None
-    # Every record has its own key and title, so they are only read for a chart that somebody asks for.
-    each = by_value.spread(conn, about, [*here, OBJ.is_stub.is_(False)], [p["name"] for p in about.properties if p["name"] not in own or p["name"] in (x.charts or [])])
+    # Every record has its own key and title, so they are only read for a chart that somebody asks for. A currency is read for the warning.
+    each = by_value.spread(conn, about, [*here, OBJ.is_stub.is_(False)], [p["name"] for p in about.properties if p["name"] not in own or p["name"] in (x.charts or []) or M.CURRENCY.fullmatch(p["name"])])
     held = {p["name"]: _weighed(each.get(p["name"], []), total) for p in about.properties}
     return total, {"referenced_only": n} if (n := counts.get(True)) else {}, held, here
 
@@ -421,14 +423,14 @@ def _is_day(v: str) -> bool:
         return False
 
 
-def _pick(seen: list[dict], own: set[str | None], here: dict[str, Held], there: dict[str, Held] | None = None) -> list[dict]:
+def _pick(seen: list[dict], own: set[str | None], here: dict[str, Held], there: dict[str, Held] | None = None, every: dict[str, Held] | None = None) -> list[dict]:
     """Charts of the properties that say something about the whole: not names or keys, where every object has its own,
     and not text that a program wrote for another one."""
     out = []
     for p in seen:
         if lists.fields(p.get("type")) or p["name"] in own:
             continue
-        tally = _tally((x, n) for held in (here, there or {}) if p["name"] in held for v, n in held[p["name"]][0] for x in lists.each(v))
+        tally = _tally((x, n) for v, n in (every or here)[p["name"]][0] for x in lists.each(v))
         values, total = [v for v, _ in tally], sum(n for _, n in tally)
         different = len({str(v).casefold() for v in values})
         kind = _kind_of(values, p.get("type"))
@@ -566,7 +568,7 @@ def _dates(values: Tally) -> tuple[list[dict], int]:
             return None  # nothing comes after the year 9999
     counts = _added((start(d), n) for d, n in days.items())
     if size == 4 and high.year - low.year >= 40:
-        shown = sorted(d for d, _ in counts.most_common(MAX_BARS))
+        shown = sorted(sorted(counts, key=lambda d: (-counts[d], d))[:MAX_BARS])  # the first ones where years are alike, however they were read
     else:
         shown, at = [], start(low)
         while at and at <= high:
