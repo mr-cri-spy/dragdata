@@ -60,6 +60,7 @@ def _reading(c: S.MySQL, password: str) -> Iterator[Any]:
     except OSError as exc:
         raise S.SourceError(f"Could not connect ({type(exc).__name__})") from exc
     held = socket.socket(fileno=os.dup(wire.fileno()))  # TLS takes the first one over
+    # Given a context, PyMySQL refuses a server that offers no TLS before it says who it is. Versions before 1.2 went on without.
     conn = pymysql.connect(host=c.host, port=c.port, user=c.user, password=password.encode(), database=c.database, ssl=ctx, charset="utf8mb4",
                            cursorclass=SSCursor, program_name="DataGram", defer_connect=True)
     ready = False
@@ -140,10 +141,12 @@ def read(c: S.MySQL, password: str, max_rows: int, max_bytes: int, sample: int =
 
 
 def newest(conn: Any, c: S.MySQL, by: str, kind: str) -> str | None:
-    """The mark of a pull: the highest value of the column, but none from the future."""
-    latest, top = MARKS[kind][2], f"MAX({_name(by)})"
+    """The mark of a pull: the highest value of the column, but none from the future. MySQL cannot count back from a day like
+    0000-00-00, so that is no mark, and the next pull reads every row."""
+    read_as, twice, latest = MARKS[kind]
+    top = f"MAX({_name(by)})"
     if latest:
-        top = f"IF({top} IS NULL OR {top} > {latest}, {latest}, {top})"
+        top = f"CASE WHEN {top} IS NULL OR {top} > {latest} THEN {latest} WHEN CAST({top} AS {read_as}) - {twice} IS NOT NULL THEN {top} END"
     return ask(conn, f"SELECT CAST({top} AS CHAR) FROM {_name(c.table)}")[0][0]
 
 

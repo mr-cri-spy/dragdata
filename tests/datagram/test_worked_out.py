@@ -80,6 +80,23 @@ def test_after_a_link_and_in_joined_sets(w):
     assert "in two ways" in _api(w, token, "objects", {**rest, "worked_out": other}, 422).json()["detail"]
 
 
+def test_one_can_use_another_over_a_link(w):
+    customer, invoice = w.types["Customer"]["id"], w.types["Invoice"]["id"]
+    token = _token(w)["token"]
+    link = next(x["id"] for t in _api(w, token, "ontology").json()["types"] if t["id"] == customer for x in t["links"] if x["type_id"] == invoice)
+    net, both = {"object_type_id": invoice, "name": "net", "formula": "amount * 2"}, {"object_type_id": customer, "name": "both", "formula": "total(Invoice, net)"}
+    amounts = {"object_type_id": customer, "name": "once", "formula": "total(Invoice, amount)"}
+
+    def ask(*worked, status=200):
+        q = {"steps": [{"object_type_id": invoice}, {"object_type_id": customer, "link": link}], "worked_out": list(worked)}
+        return _api(w, token, "objects", q, status).json()
+    values = [o["values"] for o in ask(net, both, amounts)["objects"]]
+    assert values and all(Decimal(v["both"]) == 2 * Decimal(v["once"]) for v in values) and any(Decimal(v["both"]) for v in values)
+    assert "net" in ask(both, status=422)["detail"]  # only for the question that brings it
+    w.call("PUT", f"ontology/types/{invoice}/visibility", {"property": "amount", "visible_to": "editor"})
+    assert "hidden" in ask(net, both, status=403)["detail"] and "hidden" in ask(both, net, status=403)["detail"]
+
+
 @pytest.mark.parametrize("name, formula, why", [
     ("x", "total(Nothing, amount)", "no linked records"), ("x", "1 +", "cannot be worked out"), ("customerId", "1", "already has a property"),
     ("CUSTOMERID", "1", "already has a property"), ("x", {"formula": "today()", "type": "decimal"}, "gives a date, not a number"),
@@ -167,14 +184,19 @@ const c = await all.select("customerId").where(open.gt(100)).orderBy(open, true)
 const amount: string | null = open.of(c!), yes: boolean | null = busy.of({ ...c! });
 let why = "";
 try { open.of((await dg.objects(Customer).first())!); } catch (e) { why = (e as Error).message; }
-console.log(JSON.stringify([c!.customerId, Number(amount), yes, Number(await all.sum(open)), await all.count(), why.includes("was not worked out")]));
+const real = globalThis.fetch;  // answers as it would for a visitor of a web page who may not see the amounts
+globalThis.fetch = async () => Response.json({ objects: [{ id: "x", title: "x", type_id: c!.$typeId, values: { busy: true } }], next: null, hidden: ["open_amount"] });
+const [seen] = (await all.select("customerId").page(1)).records;
+globalThis.fetch = real;
+console.log(JSON.stringify([c!.customerId, Number(amount), yes, Number(await all.sum(open)), await all.count(), why.includes("was not worked out"),
+  open.of(seen!), busy.of(seen!), seen!.$hidden, c!.$hidden]));
 """)
     _compiles(tmp_path)
     token = _token(w)["token"]
     if shutil.which("node"):
         r = subprocess.run(["node", "--experimental-strip-types", "--no-warnings", "app.ts"], cwd=tmp_path, capture_output=True, text=True, timeout=120,
                            env={**os.environ, "DATAGRAM_TOKEN": token, "DATAGRAM_URL": address})
-        assert r.stdout.strip() == '["C1",600,true,600,3,true]', r.stderr
+        assert r.stdout.strip() == '["C1",600,true,600,3,true,null,true,["open_amount"],[]]', r.stderr
     assert _compile(tmp_path, _file(w, "java"), App="""import datagram.DataGramClient.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;

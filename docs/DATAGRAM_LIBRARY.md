@@ -357,7 +357,7 @@ print(customers.sum(owes))
 - `Worked.number`, `.day`, `.text` and `.yes_no` (`.yesNo` in TypeScript and Java) say what the formula gives. If it gives something else the question is refused, with the reason.
 - `owes.of(record)` is empty where the value cannot be known, by the [same rules](DATAGRAM_FORMULAS.md#adding-up-linked-records) as for a saved formula: unknown is not zero.
 - Conditions, sorting, sums, groups, watching, joined sets and `.fixed()` take it like a property. Its name must not be that of a property.
-- 10 values at most in one question, for the records of a type. An interface has none.
+- 10 values at most in one question, for the records of a type. An interface has none. One can use another, also over a link if the question goes there.
 - **It opens nothing.** A formula that uses a hidden property is refused, or left empty for a visitor of a web page. With a token for chosen parts it can only read types and use functions that the token opens.
   A visitor who sees only some records gets no value from linked ones.
 - On 30 December 2026, on the machine and invoices [above](#speed-and-limits): the total of each of 5,000 customers over 100,000 invoices took 0.5 seconds in the database's part of the work, also to sort by it or to add it up.

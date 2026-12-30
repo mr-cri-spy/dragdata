@@ -82,7 +82,8 @@ def test_one_file_by_its_name_needs_no_list(dg, store):
     assert B.read(bucket(path="a/b.CSV.gz"), "secret", dg.settings, s.opened) == (CSV, "csv")
 
 
-@pytest.mark.parametrize(("body", "said"), [(gzip.compress(b"x" * 3_000_000), "larger than 2 MB"), (gzip.compress(CSV)[:-9], "not complete"), (CSV, "could not be unpacked")])
+@pytest.mark.parametrize(("body", "said"), [(gzip.compress(b"x" * 3_000_000), "larger than 2 MB"), (gzip.compress(CSV)[:-9], "not complete"), (CSV, "could not be unpacked")],
+                         ids=["large", "cut off", "not packed"])
 def test_a_packed_file_that_is_not_right(store, dg, body, said):
     s = store({"a.csv.gz": ("", body)})
     small = replace(dg.settings, max_file_bytes=2 * 1024 * 1024)

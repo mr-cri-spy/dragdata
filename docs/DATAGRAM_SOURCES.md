@@ -157,7 +157,7 @@ For a table in PostgreSQL, MySQL or MariaDB, an owner can choose two columns in 
 
 The changed rows are put into the last file, and the result is one whole file again. Lineage, checks and history work as
 for any other pull. Everything is read again when a row was added with an old date, when the columns or steps change,
-after a held pull is accepted, and once a week.
+after a held pull is accepted, and once a week. The same goes for every pull while no row of a MySQL table has a real date in that column.
 
 A row that changes while its date does not is only found by that weekly reading, or by a pull with `"everything": true`.
 
@@ -203,7 +203,7 @@ Good to know:
 - A database is read in one read-only transaction, so all rows are from the same moment (in MySQL not those of an old MyISAM table). There is no place to type SQL. Use a view for a
   filter or a join, and a login that can only read.
 - The server must be on the public internet and its TLS certificate must be valid. A provider that
-  signs its own certificate needs its CA certificate pasted in.
+  signs its own certificate needs its CA certificate pasted in. A database that offers no TLS is refused before the login is sent.
 - Addresses are checked and pinned as for [webhooks](DATAGRAM_ACTIONS.md), also at every redirect. An
   access token is never sent on to another host. The secret key of a bucket is not sent at all: it signs each request,
   for one minute.

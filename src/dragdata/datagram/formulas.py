@@ -709,6 +709,7 @@ class FormulaBody(_Strict):
 
 
 F = T.calculated_properties
+_ALSO: ContextVar[dict[str, dict[str, str]] | None] = ContextVar("formulas_of_one_question", default=None)
 
 
 def _lock(conn: Connection, ws: str, ids: Iterable[str]) -> None:
@@ -735,6 +736,11 @@ def _maps(conn: Connection, ws: str) -> tuple[dict[str, dict], list[dict]]:
 def _texts(conn: Connection, ws: str, type_id: str) -> dict[str, str]:
     return {r.name: r.formula for r in conn.execute(sa.select(F.c.name, F.c.formula).where(
         F.c.workspace_id == ws, F.c.object_type_id == type_id).order_by(F.c.created_at, F.c.name))}
+
+
+def _now(conn: Connection, ws: str, type_id: str) -> dict[str, str]:
+    """The saved formulas of a type, and those that the question being answered brings."""
+    return {**_texts(conn, ws, type_id), **(_ALSO.get() or {}).get(type_id, {})}
 
 
 class _Code:
@@ -775,7 +781,7 @@ def _ways(conn: Connection, ws: str, type_id: str, instead: dict[str, dict[str, 
             raise FormulaError(e)
         if e.type_id not in read:
             texts = (instead or {}).get(e.type_id)
-            read[e.type_id] = build(types[e.type_id]["properties"], _texts(conn, ws, e.type_id) if texts is None else texts,
+            read[e.type_id] = build(types[e.type_id]["properties"], _now(conn, ws, e.type_id) if texts is None else texts,
                                     _ways(conn, ws, e.type_id, instead, far - 1, code), code and code.own, code and code.asks(e.type_id))
         return L.Way(e.link_type_id, e.link, e.own, e.type_id, e.type_name, read[e.type_id])
     return way
@@ -785,9 +791,6 @@ def _built(conn: Connection, ws: str, type_id: str, properties: list[dict], text
            instead: dict[str, dict[str, str]] | None = None) -> Calculated:
     code = _Code(conn, ws)
     return build(properties, texts, _ways(conn, ws, type_id, instead, code=code), code.own, code.asks(type_id))
-
-
-_ALSO: ContextVar[dict[str, dict[str, str]] | None] = ContextVar("formulas_of_one_question", default=None)
 
 
 @contextmanager
@@ -818,7 +821,7 @@ def own_functions(conn: Connection, ws: str) -> set[str]:
 def target(conn: Connection, ws: str, ident: str) -> I.Target | None:
     """What a metric or rule is about. An object type also has its calculated properties, an interface does not."""
     t = I.target(conn, ws, ident)
-    if t and not t.is_interface and (texts := {**_texts(conn, ws, ident), **(_ALSO.get() or {}).get(ident, {})}):
+    if t and not t.is_interface and (texts := _now(conn, ws, ident)):
         t.calculated = _built(conn, ws, ident, t.properties, texts)
         t.properties = [*t.properties, *t.calculated.properties]
     return t

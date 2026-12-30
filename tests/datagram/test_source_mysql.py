@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import os
+import socket
 import ssl
+import struct
+import threading
 from urllib.parse import urlsplit
 
 import pymysql
 import pytest
+from pymysql.constants import CLIENT
 
 from dragdata.datagram import mysql as M
 from dragdata.datagram import source_reading as R
@@ -135,6 +139,29 @@ def test_only_a_server_with_a_valid_certificate_gets_the_password(server):
         M.tables(server.of(ca_certificate="PEM"), server.password)
 
 
+def test_a_server_without_tls_gets_no_name_and_no_password(monkeypatch):
+    """Anyone on the way can take the offer of TLS out of the greeting, which nothing protects."""
+    monkeypatch.setattr(M, "resolve", lambda host: "127.0.0.1")
+    heard: list[bytes] = []
+    with socket.create_server(("127.0.0.1", 0)) as door:
+        def greet():
+            line, _ = door.accept()
+            with line:
+                can = CLIENT.CAPABILITIES & ~CLIENT.SSL | CLIENT.PLUGIN_AUTH
+                hello = b"\x0a8.4.0\0" + struct.pack("<I", 1) + b"12345678\0" + struct.pack("<HBHH", can & 0xFFFF, 45, 2, can >> 16) + b"\x15" + bytes(10) \
+                    + b"123456789012\0mysql_native_password\0"
+                line.sendall(struct.pack("<I", len(hello)) + hello)
+                line.settimeout(10)
+                heard.append(line.recv(1000))
+        t = threading.Thread(target=greet, daemon=True)
+        t.start()
+        c = S.MySQL.model_validate({"kind": "mysql", "host": "db.example.com", "port": door.getsockname()[1], "database": "erp", "user": "reader"})
+        with pytest.raises(S.SourceError, match="SSL is required but the server doesn't support it"):
+            M.tables(c, "secret")
+        t.join(10)
+    assert heard == [b""]
+
+
 def test_the_certificate_of_the_customer(server, monkeypatch):
     path = os.environ.get("DATAGRAM_TEST_MYSQL_CA", "")
     if not path:
@@ -227,3 +254,22 @@ def test_a_date_in_the_future_or_none_at_all(e):
     e.db.execute("UPDATE inv SET changed = NULL")
     e.now()
     assert e.now()["status"] == "unchanged" and e.read == [40]  # nothing says what changed, so all are read
+
+
+@pytest.mark.parametrize("kind", ["date", "datetime(6)", "timestamp NULL"])
+def test_days_that_are_none_are_no_mark(e, kind):
+    """MySQL cannot count back from 0000-00-00, so nothing would ever be newer than it."""
+    e.db.execute(f"ALTER TABLE inv DROP changed; ALTER TABLE inv ADD changed {kind}; UPDATE inv SET changed = 0")
+    e.save()
+    e.db.execute("UPDATE inv SET amount = 5, changed = UTC_TIMESTAMP() - INTERVAL 2 DAY WHERE invoice_id = 'I2'")
+    e.now()
+    assert e.read == [None] and e.file()["I2"]["amount"] == "5.00"
+    e.db.execute("UPDATE inv SET amount = 6, changed = UTC_TIMESTAMP() - INTERVAL 1 DAY WHERE invoice_id = 'I3'")
+    e.now()
+    assert e.read == [2] and e.file()["I3"]["amount"] == "6.00"  # now there is one
+
+
+def test_the_longest_name_of_a_column_can_say_what_changed(e):
+    name = "c" * 64
+    e.db.execute(f"ALTER TABLE inv ADD {name} datetime(6) DEFAULT '2026-01-01'")
+    assert e.save(changed_by=name)["rows"] == 40

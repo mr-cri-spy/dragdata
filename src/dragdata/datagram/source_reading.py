@@ -50,8 +50,8 @@ _KINDS = {**dict.fromkeys((20, 21, 23, 700, 701, 1700), "number"), **dict.fromke
 
 class Reading(_Strict):
     steps: list[C.Step] = Field(default_factory=list, max_length=C.MAX_STEPS)
-    changed_by: str = Field(default="", max_length=63)  # a time or a number that goes up when a row changes
-    key: str = Field(default="", max_length=63)  # different for every row
+    changed_by: str = Field(default="", max_length=64)  # a time or a number that goes up when a row changes
+    key: str = Field(default="", max_length=64)  # different for every row
 
     @model_validator(mode="after")
     def _both(self) -> Reading:

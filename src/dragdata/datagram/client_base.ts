@@ -300,6 +300,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
 
   private all(found: Found[], closed: string[] = []): T[] {
     const props = this.props(), hidden = props.filter(([, p]) => closed.includes(p.property)).map(([n]) => n);
+    hidden.push(...this.worked().filter((n) => closed.includes(n)));
     return found.map((o) => this.made(o, props, hidden));
   }
 

@@ -139,6 +139,7 @@ export class Records {
     }
     all(found, closed = []) {
         const props = this.props(), hidden = props.filter(([, p]) => closed.includes(p.property)).map(([n]) => n);
+        hidden.push(...this.worked().filter((n) => closed.includes(n)));
         return found.map((o) => this.made(o, props, hidden));
     }
     made(o, props, $hidden) {
