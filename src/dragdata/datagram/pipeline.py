@@ -181,6 +181,36 @@ def ensure_link_type(conn: Connection, ws: str, src: str, tgt: str, via: str, na
     return lid
 
 
+ROWS_AT_ONCE = 1_000   # written together
+KNOWN_AT_ONCE = 5_000  # compared with what is stored
+
+
+@dataclass
+class Rules:
+    """How the records of a workspace are worked out from what is said about them."""
+    type_props: dict[str, tuple[str | None, str | None]]  # by type: its key and its title
+    groups: dict[str, list[list[str]]]
+    view: View  # everyone sees a title, so nothing hidden becomes one
+
+    @classmethod
+    def load(cls, conn: Connection, ws: str) -> Rules:
+        from . import together  # it builds on this module
+        type_props, groups = {}, {}
+        for t, key, title, defined in conn.execute(sa.select(
+                T.object_types.c.id, T.object_types.c.key_property, T.object_types.c.title_property, T.object_types.c.properties)
+                .where(T.object_types.c.workspace_id == ws)):
+            type_props[t], groups[t] = (key, title), [*together.of(defined).values()]
+        return cls(type_props, groups, View.load(conn, ws))
+
+    def title(self, type_id: str, now: str, is_stub: bool, props: dict) -> str:
+        tp = self.type_props.get(type_id, (None, None))[1]
+        if tp and props.get(tp) not in (None, "") and not self.view.hides(type_id, tp):
+            return str(lists.text(props[tp]))
+        if not is_stub and props.get("name") and not self.view.hides(type_id, "name"):
+            return str(props["name"])
+        return now
+
+
 # ---------------------------------------------------------------------------
 # Graph write context: batches inserts for one job inside one transaction
 # ---------------------------------------------------------------------------
@@ -204,6 +234,15 @@ class GraphWriter:
     assertion_rows: list[dict] = field(default_factory=list)
     period_rows: list[dict] = field(default_factory=list)
     stayed: bool = False  # the rows that did not change are as they were, so little was written
+    quick: bool = False    # nothing has dates of its own, so what counts does not depend on the day
+    settles: bool = False  # all of the file is one table, so nothing later in it says more about a record
+    rules: Rules | None = None  # how records are worked out; without it that is only done at the end
+    alone: set[str] = field(default_factory=set)      # one row says all about each of these
+    settled: set[str] = field(default_factory=set)    # new, and written as they will be
+    said: dict[str, dict[str, set[str]]] = field(default_factory=dict)  # known objects: what this file says, not compared yet
+    same: set[str] = field(default_factory=set)       # all that was said about them is what they show
+    differs: set[str] = field(default_factory=set)
+    linked: set[str] = field(default_factory=set)     # their links were written before
 
     def preload(self, type_id: str, keys: set[str]) -> None:
         missing = [object_id_for(self.ws, type_id, k) for k in keys]
@@ -265,7 +304,9 @@ class GraphWriter:
         Links keep collecting evidence until the end of a table, so they are written once, not per batch.
         """
         new = list(self.object_rows.values())
+        versions = self._settle()
         bulk.insert(self.conn, T.objects, new)
+        bulk.insert(self.conn, T.object_versions, versions)
         for i in range(0, len(self.enriched), 500):
             self.conn.execute(T.objects.update().where(T.objects.c.id.in_(self.enriched[i:i + 500])).values(is_stub=False))
             self.conn.execute(T.object_described.insert(), [
@@ -276,7 +317,7 @@ class GraphWriter:
         bulk.insert(self.conn, T.assertions, self.assertion_rows)
         if links and self.link_rows:
             # Found by their ends, not their id: a merge can have moved a link onto these objects.
-            sources = sorted({src for _, src, _ in self.link_rows})
+            sources = sorted(src for src in {src for _, src, _ in self.link_rows} if src not in self.created or src in self.linked)
             existing = {}
             for i in range(0, len(sources), 500):
                 for r in self.conn.execute(sa.select(T.links).where(T.links.c.source_id.in_(sources[i:i + 500]))):
@@ -300,6 +341,7 @@ class GraphWriter:
                                 "target_id": tgt, "status": state, "evidence": jsonable(row["evidence"]),
                                 "job_id": self.job_id, "created_at": T.now(), "updated_at": T.now()})
             bulk.insert(self.conn, T.links, inserts)
+            self.linked.update(src for _, src, _ in self.link_rows)
             if updates:
                 back = {r.id for r in existing.values() if r.status == "removed"}
                 link_history.changing_ids(self.conn, [u["id"] for u in updates if u["id"] in back])
@@ -307,13 +349,80 @@ class GraphWriter:
                 bulk.update(self.conn, T.links, updates)
             self.stats["links_created"] += len(inserts)
         self.record_rows, self.assertion_rows, self.period_rows = [], [], []
+        if len(self.said) > KNOWN_AT_ONCE:  # so that a file about many known objects does not need more memory
+            self.compare()
+
+    def _settle(self) -> list[dict]:
+        """Give new objects about which only one row speaks their properties now, so that they are written once and not read
+        again. Whatever takes more thought, such as two values for one property, is left to ``recompute_objects``."""
+        rules, versions = self.rules, []
+        if rules is None or not self.alone:
+            return versions
+        told: dict[str, list[dict]] = defaultdict(list)
+        for a in self.assertion_rows:
+            if a["object_id"] in self.object_rows and a["object_id"] in self.alone:
+                told[a["object_id"]].append(a)
+        for oid, rows in told.items():
+            obj = self.object_rows[oid]
+            if rules.groups.get(obj["object_type_id"]):
+                continue
+            props: dict = {}
+            for a in rows:
+                if a["value"] is None:
+                    props.setdefault(a["property"], None)
+                elif props.get(a["property"]) is None:
+                    props[a["property"]] = a["value"]
+                else:
+                    break
+            else:
+                changed = {k: {"from": None, "to": v} for k, v in props.items() if v is not None}
+                if not changed:
+                    continue
+                obj.update(properties=props, version=1, source_count=1, title=rules.title(
+                    obj["object_type_id"], obj["title"], obj["is_stub"], props)[:400])
+                versions.append({"id": T.row_id("ver"), "workspace_id": self.ws, "object_id": oid, "version": 1, "properties": props,
+                                 "changed": changed, "job_id": self.job_id, "reason": f"ingested {self.filename}", "created_at": T.now()})
+                self.settled.add(oid)
+        return versions
+
+    def compare(self) -> None:
+        """Note which known objects already show all that this file says about them. They stay as they are. Working one out reads
+        every value ever read for it, and a customer has one for each invoice."""
+        rules, said = self.rules, self.said
+        self.said = {}
+        if rules is None:
+            return
+        ids, o = sorted(said.keys() - self.differs), T.objects.c
+        agree: set[str] = set()
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            joined = set(self.conn.execute(sa.select(T.merges.c.survivor_id).where(T.merges.c.survivor_id.in_(chunk),
+                                                                                  T.merges.c.undone_at.is_(None))).scalars())
+            for r in self.conn.execute(sa.select(o.id, o.object_type_id, o.title, o.is_stub, o.status, o.properties, o.conflicts)
+                                       .where(o.id.in_(chunk))):
+                if (r.status == "active" and not r.conflicts and r.id not in joined and not rules.groups.get(r.object_type_id)
+                        and all(p in r.properties and values <= {_NOTHING, _exact(r.properties[p])} for p, values in said[r.id].items())
+                        and rules.title(r.object_type_id, r.title, r.is_stub, r.properties)[:400] == r.title):
+                    agree.add(r.id)
+        self.differs.update(oid for oid in ids if oid not in agree)
+        self.same = (self.same | agree) - self.differs
+
+
+def _exact(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)  # 1 and True are the same to Python
+
+
+_NOTHING = _exact(None)
 
 
 def _assert(w: GraphWriter, oid: str, prop: str, value, record_id: str | None, column: str | None,
             transform: str, location: dict) -> None:
+    value = jsonable(value)
+    if w.rules is not None and oid not in w.created and oid not in w.differs:
+        w.said.setdefault(oid, {}).setdefault(prop, set()).add(_exact(value))
     w.assertion_rows.append({
-        "id": T.new_id("as"), "workspace_id": w.ws, "object_id": oid, "original_object_id": oid,
-        "property": prop, "value": jsonable(value), "record_id": record_id, "file_id": w.file_id,
+        "id": T.row_id("as"), "workspace_id": w.ws, "object_id": oid, "original_object_id": oid,
+        "property": prop, "value": value, "record_id": record_id, "file_id": w.file_id,
         "source_column": column, "transform": transform, "location": location, "active": True,
         "job_id": w.job_id, "created_at": T.now()})
 
@@ -487,6 +596,12 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
     for concept, keys in ref_keys.items():
         w.preload(type_id_for(ws, concept), keys)
 
+    w.rules = Rules.load(conn, ws) if w.quick else None
+    if w.quick and w.settles:
+        # A key that two rows share, or that another row points to, has more said about it later.
+        elsewhere = ref_keys.get(plan.concept, set())
+        w.alone = {object_id_for(ws, type_id, k) for k, n in Counter(k for k in row_keys if k).items() if n == 1 and k not in elsewhere}
+
     title_col = plan.title_column
     if title_col and View.load(conn, ws).hides(type_id, property_name(title_col)):
         title_col = None  # everyone sees a title, so the key is the name
@@ -495,7 +610,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
         if idx - 1 in same:
             continue
         normalized, key = normalized_rows[idx - 1], row_keys[idx - 1]
-        rec_id = T.new_id("rec")
+        rec_id = T.row_id("rec")
         location = jsonable({"file": w.filename, **loc})  # one for the row and all it says
         oid = None
         if key:
@@ -535,7 +650,7 @@ def ingest_table(w: GraphWriter, table: Table, kind_profiles: dict[str, dict], p
                 _assert(w, linked_objects[m.through], m.property_name,
                         several[m.column][idx - 1] if m.column in several else normalized.get(m.column), rec_id, m.column,
                         m.transform, location)
-        if len(w.record_rows) >= 1000:
+        if len(w.record_rows) >= ROWS_AT_ONCE:
             w.flush(links=False)
     w.stats["rows"] += len(table.rows)
     w.stats["rows_without_key"] += missing_keys
@@ -825,11 +940,8 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     leave: set[str] = set()
     back: set[str] = set()
     ids = sorted(object_ids)
-    type_props, groups = {}, {}
-    for t, key, title, defined in conn.execute(sa.select(
-            T.object_types.c.id, T.object_types.c.key_property, T.object_types.c.title_property, T.object_types.c.properties)
-            .where(T.object_types.c.workspace_id == ws)):
-        type_props[t], groups[t] = (key, title), [*together.of(defined).values()]
+    rules = Rules.load(conn, ws)
+    type_props, groups = rules.type_props, rules.groups
     open_conflicts: dict[str, list] = defaultdict(list)
     for task in conn.execute(sa.select(T.review_tasks.c.id, T.review_tasks.c.payload).where(
             T.review_tasks.c.workspace_id == ws, T.review_tasks.c.kind == "conflict",
@@ -839,7 +951,6 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
     said = sa.select(*(c for c in T.assertions.c if c.name != "location"), sa.cast(T.assertions.c.location, sa.Text).label("location"))
     names = dict(conn.execute(sa.select(T.files.c.id, T.files.c.filename).where(T.files.c.workspace_id == ws)).all())
     dated = V.in_use(conn, ws)
-    view = View.load(conn, ws)  # everyone sees a title, so nothing hidden becomes one
     updates: list[dict] = []
     versions: list[dict] = []
     for i in range(0, len(ids), 300):
@@ -891,12 +1002,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                     conflicts.append({"property": prop, "values": [
                         {"value": json.loads(v), "sources": [{**x, "location": json.loads(x["location"])} for x in srcs[:5]]}
                         for v, srcs in variants.items()]})
-            title = obj.title
-            tp = tprops[1]
-            if tp and props.get(tp) not in (None, "") and not view.hides(obj.object_type_id, tp):
-                title = str(lists.text(props[tp]))
-            elif not obj.is_stub and props.get("name") and not view.hides(obj.object_type_id, "name"):
-                title = str(props["name"])
+            title = rules.title(obj.object_type_id, obj.title, obj.is_stub, props)
             changed = {k: {"from": obj.properties.get(k), "to": v} for k, v in props.items()
                        if obj.properties.get(k) != v}
             changed.update({k: {"from": v, "to": None} for k, v in obj.properties.items() if k not in props})
@@ -906,7 +1012,7 @@ def recompute_objects(conn: Connection, ws: str, object_ids: set[str], job_id: s
                                 "title": title[:400], "version": version, "source_count": len(files),
                                 "updated_at": T.now()})
                 if changed:
-                    versions.append({"id": T.new_id("ver"), "workspace_id": ws, "object_id": oid, "version": version,
+                    versions.append({"id": T.row_id("ver"), "workspace_id": ws, "object_id": oid, "version": version,
                                      "properties": jsonable(props), "changed": jsonable(changed), "job_id": job_id,
                                      "reason": reason, "created_at": T.now()})
                 stats["objects_updated"] += 1
@@ -1194,7 +1300,8 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
         m.dataset_id.in_([d["id"] for d in old_ds]), m.object_type_id.is_not(None), m.property_name.is_not(None)))])
     old_by_part = {d["source_part"] or d["name"]: d for d in old_ds}
     settle(conn, ws, fid, plans)
-    w = GraphWriter(conn, ws, job_id, fid, file_row.filename)
+    w = GraphWriter(conn, ws, job_id, fid, file_row.filename, quick=not any(p.period for p in plans) and not V.in_use(conn, ws),
+                    settles=len(extraction.tables) == 1 and not extraction.blocks)
     dataset_ids = []
     for t, prof, plan in zip(extraction.tables, profiles, plans):
         cols = list(prof.values())
@@ -1256,8 +1363,11 @@ def write_extraction(conn: Connection, ws: str, job_id: str, file_row: Any, extr
     merged = set(conn.execute(sa.select(T.objects.c.id).where(
         T.objects.c.workspace_id == ws, T.objects.c.merged_into.is_not(None))).scalars())
     w.touched = {_resolve_owner_object(conn, ws, o) if o in merged else o for o in w.touched}
-    rstats = recompute_objects(conn, ws, w.touched, job_id, f"ingested {file_row.filename}", withdrawn)
-    w.stats["objects_updated"] = max(rstats["objects_updated"] - w.stats["objects_created"] - w.stats["stubs_created"], 0)
+    if w.rules is not None:
+        w.rules = Rules.load(conn, ws)
+        w.compare()
+    rstats = recompute_objects(conn, ws, w.touched - w.settled - (w.same - withdrawn), job_id, f"ingested {file_row.filename}", withdrawn)
+    w.stats["objects_updated"] = max(rstats["objects_updated"] + len(w.settled) - w.stats["objects_created"] - w.stats["stubs_created"], 0)
     w.stats["conflicts"] = rstats["conflicts"]
     w.stats["objects_retired"] = rstats["objects_retired"]
     w.stats["objects_touched"] = len(w.touched)
