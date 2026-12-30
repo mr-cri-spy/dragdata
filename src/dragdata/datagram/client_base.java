@@ -261,9 +261,10 @@ public final class DataGramClient {
     private final List<String> columns;
     private final Map<String, Object> sort;
     private final Map<String, Object> split;
+    private final boolean fixed;
 
     Records(Client client, Kind<R> kind, List<Map<String, Object>> steps, List<String> ids, Map<String, Object> among, List<String> columns,
-            Map<String, Object> sort, Map<String, Object> split) {
+            Map<String, Object> sort, Map<String, Object> split, boolean fixed) {
       this.client = client;
       this.kind = kind;
       this.steps = steps;
@@ -272,9 +273,10 @@ public final class DataGramClient {
       this.columns = columns;
       this.sort = sort;
       this.split = split;
+      this.fixed = fixed;
     }
     private Records<R> with(List<String> onlyIds, List<String> read, Map<String, Object> sorted, Map<String, Object> groups) {
-      return new Records<>(client, kind, steps, onlyIds, among, read, sorted, groups);
+      return new Records<>(client, kind, steps, onlyIds, among, read, sorted, groups, fixed);
     }
     private Map<String, Object> query() {
       Map<String, Object> out = map("steps", steps);
@@ -299,7 +301,7 @@ public final class DataGramClient {
       last.put("conditions", all);
       List<Map<String, Object>> now = new ArrayList<>(steps.subList(0, steps.size() - 1));
       now.add(last);
-      return new Records<>(client, kind, now, ids, among, columns, sort, split);
+      return new Records<>(client, kind, now, ids, among, columns, sort, split, fixed);
     }
     /** What these are linked to, each record once. The details are conditions on what is in between, for a link with details. */
     public <S extends Row> Records<S> to(Link<S> link, Condition... details) {
@@ -309,7 +311,7 @@ public final class DataGramClient {
       if (details.length > 0) step.put("details", Arrays.stream(details).map(c -> c.said).toList());
       List<Map<String, Object>> now = new ArrayList<>(steps);
       now.add(step);
-      return new Records<>(client, client.kind(link), now, ids, among, null, Map.of(), Map.of());
+      return new Records<>(client, client.kind(link), now, ids, among, null, Map.of(), Map.of(), false);
     }
     /** Those that are in this set or in the other, each record once. At most 20 sets can be joined, one after the other. */
     public Records<R> union(Records<R> other) { return joined("union", other); }
@@ -324,7 +326,7 @@ public final class DataGramClient {
       sets.add(other.query());
       Map<String, Object> all = map("op", op);
       all.put("sets", sets);
-      return new Records<>(client, kind, start, null, all, columns, sort, split);
+      return new Records<>(client, kind, start, null, all, columns, sort, split, fixed);
     }
     /** Read only these properties, which is quicker. */
     public Records<R> select(Prop<?, ?>... props) { return with(ids, Arrays.stream(props).map(p -> p.name).toList(), sort, split); }
@@ -337,6 +339,13 @@ public final class DataGramClient {
       return with(ids, columns, by, split);
     }
 
+    /**
+     * Read them as they all are when the reading starts, whatever changes meanwhile. At most 100,000 records, within 10 minutes. In
+     * a sort order this is also quicker, because the list is sorted once.
+     */
+    public Records<R> fixed() { return asFixed(true); }
+    private Records<R> asFixed(boolean on) { return new Records<>(client, kind, steps, ids, among, columns, sort, split, on); }
+
     // ---------------------------------------------------------- reading them
     /**
      * Up to {@code size} records, 1,000 at most, from the start or after what the last page gave as {@code next}. A page can have fewer
@@ -345,6 +354,7 @@ public final class DataGramClient {
     public Page<R> page(int size, String after) {
       Map<String, Object> ask = reading();
       ask.put("size", size);
+      if (fixed) ask.put("fixed", true);
       if (after != null) ask.put("after", after);
       Map<String, Object> got = client.ask("POST", "objects", ask);
       return new Page<>(list(got.get("objects")).stream().map(o -> kind.make.apply(client, object(o))).toList(), (String) got.get("next"));
@@ -376,7 +386,7 @@ public final class DataGramClient {
     /** The first {@code n} of them. */
     public List<R> take(int n) {
       List<R> out = new ArrayList<>();
-      new Reading(n).forEachRemaining(out::add);
+      (n > 1000 ? this : asFixed(false)).new Reading(n).forEachRemaining(out::add);
       return out;
     }
     public Optional<R> first() { return take(1).stream().findFirst(); }
@@ -649,7 +659,7 @@ public final class DataGramClient {
     public final <R extends Row> Records<R> objects(Kind<R> kind) { return objects(kind, null); }
     /** Those among them with these DataGram ids. */
     public final <R extends Row> Records<R> objects(Kind<R> kind, List<String> ids) {
-      return new Records<>(this, kind, List.of(map("object_type_id", kind.typeId)), ids, null, null, Map.of(), Map.of());
+      return new Records<>(this, kind, List.of(map("object_type_id", kind.typeId)), ids, null, null, Map.of(), Map.of(), false);
     }
     /** What became of an action that was asked for: waiting, applied, rejected, undone or withdrawn. */
     public final Run run(String runId) { return asked(ask("GET", "runs/" + part(runId), null)); }

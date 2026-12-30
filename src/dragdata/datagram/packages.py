@@ -100,6 +100,8 @@ def changes(old: dict, new: dict) -> list[dict]:
         for p, q in pairs(_by(a["properties"], "name"), _by(b["properties"], "name"), lambda p, t=b: f"Property {p['name']} of {t['name']}"):  # type: ignore[misc]
             if p["type"] != q["type"]:
                 say(f"Property {p['name']} of {b['name']} was {p['type']} and is now {q['type']}", True)
+        for _ in pairs(_by(a.get("links", []), "id", "type_id"), _by(b.get("links", []), "id", "type_id"), lambda x, t=b: f"Link {x['name']} of {t['name']}"):  # type: ignore[misc]
+            pass
     for a, b in pairs(_by(old["types"], "id"), _by(new["types"], "id"), lambda t: f"Type {t['name']}"):
         if a["name"] != b["name"]:
             say(f"Type {a['name']} is now called {b['name']}", True)

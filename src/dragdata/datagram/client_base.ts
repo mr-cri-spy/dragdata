@@ -165,6 +165,7 @@ interface Way {
   readonly among?: Joined | undefined;
   readonly names?: string[];
   readonly sort?: { sort: string; descending: boolean };
+  readonly fixed?: boolean;
   readonly split?: { [part: string]: unknown };
 }
 
@@ -217,11 +218,15 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   /** Records without a value come last. In a long list each page then takes as long as the whole. */
   orderBy(prop: Prop<any>, descending = false): Records<T> { return this.changed({ sort: { sort: prop.property, descending } }); }
 
+  /** Read them as they all are when the reading starts, whatever changes meanwhile. At most 100,000 records, within 10 minutes.
+   * In a sort order this is also quicker, because the list is sorted once. */
+  fixed(): Records<T> { return this.changed({ fixed: true }); }
+
   /** Up to `size` records, 1,000 at most, and what to give as `after` for the next ones. There are no more when `next` is
    * null. A page can have fewer records than you asked for and still not be the last one. */
   async page(size = 100, after: string | null = null): Promise<Page<T>> {
     const got = await this.client.call("POST", "objects", this.query({
-      size, columns: this.props().map(([, p]) => p.property), ...(after !== null && { after }), ...this.way.sort,
+      size, columns: this.props().map(([, p]) => p.property), ...(this.way.fixed && { fixed: true }), ...(after !== null && { after }), ...this.way.sort,
     })) as { objects: Found[]; next: string | null; hidden?: string[] };
     return { records: this.all(got.objects, got.hidden), next: got.next };
   }
@@ -304,10 +309,10 @@ export class Records<T extends Row> implements AsyncIterable<T> {
 
   /** The first `n` of them. */
   async take(n: number): Promise<T[]> {
-    const out: T[] = [];
+    const out: T[] = [], these = n > 1000 ? this : this.changed({ fixed: false });
     let after: string | null = null;
     while (out.length < n) {
-      const got: Page<T> = await this.page(Math.min(1000, n - out.length), after);
+      const got: Page<T> = await these.page(Math.min(1000, n - out.length), after);
       out.push(...got.records);
       after = got.next;
       if (after === null) break;

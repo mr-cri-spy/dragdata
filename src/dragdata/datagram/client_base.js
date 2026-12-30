@@ -81,9 +81,10 @@ export class Records {
         return new Records(this.client, this.type, { ...this.way, names });
     }
     orderBy(prop, descending = false) { return this.changed({ sort: { sort: prop.property, descending } }); }
+    fixed() { return this.changed({ fixed: true }); }
     async page(size = 100, after = null) {
         const got = await this.client.call("POST", "objects", this.query({
-            size, columns: this.props().map(([, p]) => p.property), ...(after !== null && { after }), ...this.way.sort,
+            size, columns: this.props().map(([, p]) => p.property), ...(this.way.fixed && { fixed: true }), ...(after !== null && { after }), ...this.way.sort,
         }));
         return { records: this.all(got.objects, got.hidden), next: got.next };
     }
@@ -166,10 +167,10 @@ export class Records {
         } while (after !== null);
     }
     async take(n) {
-        const out = [];
+        const out = [], these = n > 1000 ? this : this.changed({ fixed: false });
         let after = null;
         while (out.length < n) {
-            const got = await this.page(Math.min(1000, n - out.length), after);
+            const got = await these.page(Math.min(1000, n - out.length), after);
             out.push(...got.records);
             after = got.next;
             if (after === null)

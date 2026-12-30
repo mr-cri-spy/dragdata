@@ -8,6 +8,7 @@ down, and go on to what is linked.
 2. Click a bar to keep only those objects, or add a filter by hand. Every chart and the list follow.
 3. Go to what is linked. From "open invoices above 20,000" one click leads to the customers who have them. Up to four
    kinds of object can follow each other, and each can have its own filters. A
+   [link that the types of an interface share](DATAGRAM_INTERFACES.md#links-that-the-types-share) leads on from all of them at once. A
    [link with details](DATAGRAM_DETAILED_LINKS.md) can also be filtered by those: products that were bought more than 20 at a time.
 4. Keep the result. **Save** keeps [the page for your team](#saving-a-page), or makes a metric or a rule, which dashboards,
    the ask box and agents can then use.
@@ -35,7 +36,7 @@ both sets are shown side by side: large invoices with open ones, or the customer
 - One that filters by a property hidden from a reader is not listed for that reader, since a filter tells what values
   there are. If only a chart or a column is hidden from them, they get the page without it.
 - It follows when a property gets a new name, and it is listed under
-  [what uses a type](DATAGRAM_IMPACT.md). One that uses something that is gone says so to an
+  [what uses a type](DATAGRAM_IMPACT.md). One that uses something that is gone, such as a shared link, says so to an
   editor from whom nothing is hidden, who can delete it.
 - A workspace keeps up to 200.
 

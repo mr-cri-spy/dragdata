@@ -38,7 +38,8 @@ limit. Every type that Buyer covers also counts as a Party, and each object is c
 ## Links that the types share
 
 An interface can also name links. `documents` of Party can be the invoices of a customer and the bills of
-a supplier. A metric or a rule can then count them, and an action can change them, on every type at once.
+a supplier. A metric or a rule can then count them, an action can change them, and
+[Explore](DATAGRAM_EXPLORE.md) and the [developer library](DATAGRAM_LIBRARY.md) can follow them, on every type at once.
 
 ```json
 "links": [{"name": "documents"}],
@@ -57,6 +58,8 @@ a supplier. A metric or a rule can then count them, and an action can change the
   | `one` | `false` | Each object has at most one. Each type's own link must have that [limit](DATAGRAM_LINK_LIMITS.md), which then cannot be taken away |
   | `required` | `true` | Every type must say which of its links is meant |
 
+- Explore and the library follow a link with `to` to that type or interface. One without it is offered once for each type it
+  leads to. Nobody follows one who [sees only some records](DATAGRAM_ROW_LIMITS.md), because they do not read an interface.
 - A type without an optional link counts as having none of them, and an action over that link leaves the type out.
 - An interface that extends two others with the same link keeps the stricter rules of both. If they lead to
   different things, that is refused.

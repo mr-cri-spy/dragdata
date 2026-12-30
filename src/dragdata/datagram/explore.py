@@ -146,14 +146,20 @@ def _through(way: DL.Way, about: I.Target, view: View, rows: Rows) -> dict:
 
 def onward(conn: Connection, ws: str, s: Step, before: str, about: I.Target, found: set[str], view: View, rows: Rows) -> tuple[set[str], dict | None]:
     """Where the link of a step leads from ``found``, objects of the type ``before``. With what is in between, for a link with details."""
-    if about.is_interface:
-        raise ActionError(f"{about.name} is an interface. Choose one object type to follow its links")
     if (s.link or "").startswith("dl_"):
         return _over(conn, ws, s, before, found, view, rows)
-    end = next((e for e in L.ends(G._type_map(conn, ws), G._link_type_map(conn, ws).values(), before) if e.link_type_id == s.link and e.type_id == about.id), None)
-    if end is None:
+    if not (ends := leads(conn, ws, s, before)):
         raise ActionError(f"There is no such link to {about.name}")
-    return M.Of._before(conn, ws, end.link_type_id, "target" if end.own == "source" else "source", found, None), None
+    return {i for link_type_id, end in ends for i in M.Of._before(conn, ws, link_type_id, end, found, None)}, None
+
+
+def leads(conn: Connection, ws: str, s: Step, before: str) -> list[tuple[str, str]]:
+    """The link types that a step follows from the type or interface ``before``, each with the end that it leads to. A shared link
+    of an interface can stand for another one on each type. Not for a link with details."""
+    if before.startswith("if_"):
+        return [e for x in I.leads(conn, ws).get(before, ()) if (x.name, x.type_id) == (s.link, s.object_type_id) for e in x.ends]
+    return [(e.link_type_id, "target" if e.own == "source" else "source") for e in L.ends(G._type_map(conn, ws), G._link_type_map(conn, ws).values(), before)
+            if e.link_type_id == s.link and e.type_id == s.object_type_id]
 
 
 def _walk(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, also: list[str] | None = None, start: set[str] | None = None
@@ -165,8 +171,6 @@ def _walk(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, 
     trail: list[dict] = []
     for i, s in enumerate(steps):
         d, about = _about(conn, ws, s, view)
-        if about.is_interface and len(steps) > 1:
-            raise ActionError(f"{about.name} is an interface. Choose one object type to follow its links")
         over = None
         if s.link:
             ids, over = onward(conn, ws, s, steps[i - 1].object_type_id, about, {o.id for o, _ in found}, view, rows)
@@ -219,7 +223,7 @@ def run(conn: Connection, ws: str, x: Exploration, view: View, rows: Rows = EVER
                                  all_.listed, all_.every if x.charts is None else None)
         few = None if all_.total > COUNT_LINKS_UP_TO else {*conn.execute(sa.select(OBJ.id).where(*all_.kept)).scalars()}
         return _said(last, x, seen, formulas, names, all_.total, all_.here.left_out, all_.here.trail, all_.compared, columns, charts,
-                     [] if last.is_interface or x.keep else _links(conn, ws, last.id, few, rows), _page(conn, x, last, names, all_.kept))
+                     [] if x.keep else _links(conn, ws, last.id, few, rows), _page(conn, x, last, names, all_.kept))
     about, here, left_out, trail = _walk(conn, ws, x.steps, view, rows, also)
     there, compared = None, None
     if x.against:
@@ -235,7 +239,7 @@ def run(conn: Connection, ws: str, x: Exploration, view: View, rows: Rows = EVER
     charts, columns = _shown(conn, ws, x, about, seen, own, held, others, view, lambda c: _mixed(about, c, either, view), listed,
                              {p["name"]: _held(either, p["name"]) for p in seen} if there is not None and x.charts is None else None)
     page = _sorted(found, x, names)[x.page * x.size:(x.page + 1) * x.size]
-    links = [] if about.is_interface or x.keep else _links(conn, ws, about.id, {o.id for o, _ in found} if len(found) <= COUNT_LINKS_UP_TO else None, rows)
+    links = [] if x.keep else _links(conn, ws, about.id, {o.id for o, _ in found} if len(found) <= COUNT_LINKS_UP_TO else None, rows)
     return _said(about, x, seen, formulas, names, len(found), dict(left_out), trail, compared, columns, charts, links, page)
 
 
@@ -327,8 +331,6 @@ def _set(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, a
             if led is None:
                 return None
             here, through = [*here, led[0]], led[1]
-        elif about.is_interface and len(steps) > 1:
-            return None
         elif len(steps) == 1:
             n_all = _how_many(conn, here)
             if n_all <= COUNT_LINKS_UP_TO:
@@ -375,8 +377,6 @@ def _by_property(about: I.Target, conditions: list[M.Condition]) -> dict[str, li
 
 def _led(conn: Connection, ws: str, s: Step, before: str, about: I.Target, meets: list[Any], view: View, rows: Rows) -> tuple[Any, dict | None] | None:
     """The same as ``onward`` for the objects of the type ``before`` that meet ``meets``."""
-    if about.is_interface:
-        return None
     if (s.link or "").startswith("dl_"):
         way, mid = between(conn, ws, s, before)
         if rows.limited and way.through not in rows.types:
@@ -386,8 +386,8 @@ def _led(conn: Connection, ws: str, s: Step, before: str, about: I.Target, meets
         if s.details:
             inside = _passing(conn, over, s.details, [*(inside or []), OBJ.object_type_id.in_(over.type_ids), OBJ.is_stub.is_(False)])
         return None if inside is None else (_in(_linked(conn, ws, way.far, "target" if way.far_own == "source" else "source", inside)), _through(way, over, view, rows))
-    end = next((e for e in L.ends(G._type_map(conn, ws), G._link_type_map(conn, ws).values(), before) if e.link_type_id == s.link and e.type_id == about.id), None)
-    return None if end is None else (_in(_linked(conn, ws, end.link_type_id, "target" if end.own == "source" else "source", meets)), None)
+    ends = leads(conn, ws, s, before)
+    return (sa.or_(*(_in(_linked(conn, ws, link_type_id, end, meets)) for link_type_id, end in ends)), None) if ends else None
 
 
 def _linked(conn: Connection, ws: str, link_type_id: str, own: str, to: list[Any]) -> sa.Table:
@@ -478,6 +478,10 @@ def _cell(v: Any) -> Any:
 # --------------------------------------------------------------------------- what is linked
 def _links(conn: Connection, ws: str, type_id: str, ids: set[str] | None, rows: Rows) -> list[dict]:
     """Where the links of these objects lead, with how many objects are there, or without if ``ids`` is None."""
+    if type_id.startswith("if_"):  # nobody gets here who sees only some objects, see ``_only_theirs``
+        return [{"link": x.name, "name": x.name, "type_id": x.type_id, "type": x.type_name,
+                 "count": None if ids is None else len({i for link_type_id, end in x.ends for i in M.Of._before(conn, ws, link_type_id, end, ids, None, known=True)})}
+                for x in I.leads(conn, ws).get(type_id, ())]
     return [{"link": e.link_type_id, "name": e.link, "type_id": e.type_id, "type": e.type_name,
              "count": None if ids is None else len(rows.among(conn, ws, M.Of._before(conn, ws, e.link_type_id, "target" if e.own == "source" else "source", ids, None, known=True)))}
             for e in L.ends(G._type_map(conn, ws), list(G._link_type_map(conn, ws).values()), type_id) if not rows.limited or e.type_id in rows.types] + _detailed(conn, ws, type_id, ids, rows)

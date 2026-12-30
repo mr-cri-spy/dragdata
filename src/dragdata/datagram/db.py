@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -484,6 +484,20 @@ library_versions = sa.Table(
     sa.Column("made_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
     _ts("made_at"), _ts("withdrawn_at", nullable=True),
     sa.UniqueConstraint("package_id", "number", name="uq_library_version_number"))
+
+# A long list that a program reads page by page as it was at one moment, for some minutes. See fixed_lists.py.
+fixed_lists = sa.Table(
+    "fixed_lists", metadata, _id(), _ws(),
+    sa.Column("asked_by", sa.String(40), nullable=False, index=True),  # a person or a token
+    sa.Column("asked", sa.String(64), nullable=False),  # SHA-256 of the question
+    sa.Column("may_see", sa.String(64), nullable=False),  # and of what the reader could see
+    _ts("created_at"))
+
+fixed_pages = sa.Table(
+    "fixed_pages", metadata,
+    sa.Column("list_id", sa.String(40), sa.ForeignKey("fixed_lists.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("number", sa.Integer, primary_key=True),
+    sa.Column("body", sa.LargeBinary, nullable=False))
 
 # An agent that signs in gets a row in agent_tokens, the grant, and short-lived tokens here that lead to it.
 oauth_codes = sa.Table(

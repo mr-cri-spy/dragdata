@@ -243,6 +243,7 @@ class _Way:
     columns: tuple[str, ...] | None = None
     sort: str | None = None
     descending: bool = False
+    fixed: bool = False
     split: dict[str, Any] = field(default_factory=dict)
 
 
@@ -313,13 +314,18 @@ class Records(Generic[R]):
         """Records without a value come last. In a long list each page then takes as long as the whole."""
         return self._with(sort=prop.name, descending=descending)
 
+    def fixed(self) -> Records[R]:
+        """Read them as they all are when the reading starts, whatever changes meanwhile. At most 100,000 records, within 10 minutes.
+        In a sort order this is also quicker, because the list is sorted once."""
+        return self._with(fixed=True)
+
     # ------------------------------------------------------------ reading them
     def page(self, size: int = 100, after: str | None = None) -> tuple[list[R], str | None]:
         """Up to ``size`` records, 1,000 at most, and what to give as ``after`` for the next ones. There are no more when that is
         None. A page can have fewer records than you asked for and still not be the last one."""
         w = self._way
         got = self._client._call("POST", "objects", self._query(
-            size=size, **({"after": after} if after else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
+            size=size, **({"fixed": True} if w.fixed else {}), **({"after": after} if after else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
             **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
         return [self._kind(self._client, o) for o in got["objects"]], got["next"]
 
@@ -359,9 +365,9 @@ class Records(Generic[R]):
     def take(self, n: int) -> list[R]:
         """The first ``n`` of them."""
         out: list[R] = []
-        after = None
+        after, these = None, self if n > 1000 else self._with(fixed=False)
         while len(out) < n:
-            found, after = self.page(min(1000, n - len(out)), after)
+            found, after = these.page(min(1000, n - len(out)), after)
             out += found
             if after is None:
                 break
