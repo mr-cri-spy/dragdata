@@ -47,7 +47,7 @@ from .visibility import EVERYTHING
 
 MAX_PACKAGES, MAX_VERSIONS = 20, 50  # versions of one package that have files
 SCOPE = "@datagram"
-PARTS = (("types", "id"), ("actions", "name"), ("functions", "name"), ("metrics", "name"))
+PARTS = (("types", "id"), ("interfaces", "id"), ("actions", "name"), ("functions", "name"), ("metrics", "name"))
 NO_STORE = {"cache-control": "private, no-store", "x-content-type-options": "nosniff"}
 _THEN = (1980, 1, 1, 0, 0, 0)  # the same files give the same package
 Name = Annotated[str, Field(min_length=2, max_length=50, pattern=r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")]
@@ -92,6 +92,14 @@ def changes(old: dict, new: dict) -> list[dict]:
             say(f"{called(now[k])} is new")
         yield from ((was[k], now[k]) for k in was.keys() & now.keys())
 
+    for a, b in pairs(_by(old.get("interfaces", []), "id"), _by(new.get("interfaces", []), "id"), lambda t: f"Interface {t['name']}"):
+        if a["name"] != b["name"]:
+            say(f"Interface {a['name']} is now called {b['name']}", True)
+        if set(a["types"]) != set(b["types"]):
+            say(f"Interface {b['name']} covers {'other' if set(a['types']) - set(b['types']) else 'more'} types", bool(set(a["types"]) - set(b["types"])))
+        for p, q in pairs(_by(a["properties"], "name"), _by(b["properties"], "name"), lambda p, t=b: f"Property {p['name']} of {t['name']}"):  # type: ignore[misc]
+            if p["type"] != q["type"]:
+                say(f"Property {p['name']} of {b['name']} was {p['type']} and is now {q['type']}", True)
     for a, b in pairs(_by(old["types"], "id"), _by(new["types"], "id"), lambda t: f"Type {t['name']}"):
         if a["name"] != b["name"]:
             say(f"Type {a['name']} is now called {b['name']}", True)
@@ -232,12 +240,12 @@ class Open:
 
     def has(self, what: dict) -> bool:
         for part, key in PARTS:
-            named = {x[key] for x in what[part]}
+            named = {x[key] for x in what.get(part, [])}
             now, there = ({x[key] for x in of[part]} for of in (self.now, self.there))
-            if named & there - now or self.only is not None and named - set(getattr(self.only, part)):
+            if named & there - now or self.only is not None and part != "interfaces" and named - set(getattr(self.only, part)):
                 return False
-        now, there = ({(t["id"], p["name"]) for t in of["types"] for p in t["properties"]} for of in (self.now, self.there))
-        return not {(t["id"], p["name"]) for t in what["types"] for p in t["properties"]} & there - now
+        now, there, named = ({(t["id"], p["name"]) for t in (*of["types"], *of.get("interfaces", [])) for p in t["properties"]} for of in (self.now, self.there, what))
+        return not named & there - now
 
 
 # --------------------------------------------------------------------------- kept

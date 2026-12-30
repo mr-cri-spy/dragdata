@@ -182,6 +182,13 @@ def _usable(what: dict, by_name: dict[str, str]) -> list[dict]:
         not (lists.element(k) or k).endswith(RECORD) or _record_kind(k, by_name) for k in (f["gives"], *(i["kind"] for i in f["inputs"])))]
 
 
+def _kinds(what: dict) -> list[dict]:
+    """The types, and after them the interfaces as types without a key or links. In this order an interface never takes the name of a type."""
+    names = {t["id"]: t["name"] for t in what["types"]}
+    return [*what["types"], *({**i, "key": None, "links": [], "description": f"An interface over {', '.join(names[t] for t in i['types'])}. {i['description']}"}
+                              for i in what.get("interfaces", []))]
+
+
 def usable(what: dict) -> list[dict]:
     return _usable(what, {t["name"].casefold(): t["name"] for t in what["types"]})
 
@@ -193,13 +200,13 @@ def _python(base: str, what: dict, url: str) -> list[str]:
         t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
     words = {*keyword.kwlist, *keyword.softkwlist}
     classes = Names("types", {*words, *there, *dir(builtins), "DataGram", "Actions", "Functions", "Metrics"})
-    named = {t["id"]: classes.new(t["name"], "pascal", t["id"]) for t in what["types"]}
+    named = {t["id"]: classes.new(t["name"], "pascal", t["id"]) for t in _kinds(what)}
     by_name = {t["name"].casefold(): named[t["id"]] for t in what["types"]}
     # A name inside a class hides the same one outside it from what follows, so what is used there has one that nothing else gets.
     inside = {*words, *named.values(), "property", "str", "int", "float", "bool", "list", "dict", "self"}
     out = ["# --------------------------------------------------------------------------- this workspace",
            "_Any = Any", "_Decimal = Decimal", "_date = date", "_datetime = datetime", ""]
-    for t in what["types"]:
+    for t in _kinds(what):
         cls, names = named[t["id"]], Names(f"properties of {t['id']}", {*inside, "props", "links", "linked", "object_id", "object_title", "object_unreadable"})
         props = [(names.new(p["name"], "snake"), p) for p in t["properties"]]
         ends = _links(t, named, Names(f"links of {t['id']}", inside), "snake")
@@ -310,10 +317,10 @@ class _Method:
 def _typescript(base: str, what: dict, url: str, page: dict | None = None, form: Form = "ts") -> list[str]:
     there = set(re.findall(r"^(?:export )?(?:abstract )?(?:class|interface|type|const|function) (\w+)", base, re.M))
     classes = Names("types", {*_JS_WORDS, *_JS_THERE, *there})
-    named = {t["id"]: classes.new(t["name"], "pascal", t["id"]) for t in what["types"]}
+    named = {t["id"]: classes.new(t["name"], "pascal", t["id"]) for t in _kinds(what)}
     by_name = {t["name"].casefold(): named[t["id"]] for t in what["types"]}
     out = ["// --------------------------------------------------------------------------- this workspace"]
-    for t in what["types"]:
+    for t in _kinds(what):
         cls, names = named[t["id"]], Names(f"properties of {t['id']}", {"constructor", "prototype", "toString", "valueOf", "hasOwnProperty"})
         props = [(names.new(p["name"], "camel"), p) for p in t["properties"]]
         ends = _links(t, named, Names(f"links of {t['id']}", {"constructor", "prototype", "toString", "valueOf", "hasOwnProperty"}), "camel")
@@ -453,10 +460,10 @@ def _java_prop(p: dict) -> str:
 def _java(base: str, what: dict, url: str) -> list[str]:
     code = re.sub(r"/\*.*?\*/|//[^\n]*", " ", base, flags=re.S)
     classes = Names("types", {*_JAVA_WORDS, *_JAVA_THERE, *re.findall(r"\b[A-Z]\w*", code)}, one_case=True)
-    named = {t["id"]: _java_class(classes, t["name"], t["id"]) for t in what["types"]}
+    named = {t["id"]: _java_class(classes, t["name"], t["id"]) for t in _kinds(what)}
     by_name = {t["name"].casefold(): named[t["id"]] for t in what["types"]}
     out = ["  // ------------------------------------------------------------ this workspace"]
-    for t in what["types"]:
+    for t in _kinds(what):
         cls = named[t["id"]]
         # A getter and the field of the property have one name, so what is kept for either is kept for both.
         names = Names(f"properties of {t['id']}", {*_JAVA_WORDS, *_JAVA_OBJECT, "objectId", "objectTitle", "objectUnreadable", "linked"})

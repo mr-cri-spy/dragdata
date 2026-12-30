@@ -16,6 +16,7 @@ property, so deleting it changes no object.
 | Actions | One action, such as "Correct the phone", changes customers and suppliers, each under its own property |
 | Search and ask | "How many parties are in Pune" reads both types |
 | MCP | `datagram_ontology` lists interfaces, and `datagram_search` accepts one as its `type` |
+| [Library for developers](DATAGRAM_LIBRARY.md#what-it-can-do) | `dg.objects(Party)` reads every type under the shared names, in Python, TypeScript and Java |
 | OWL export | The interface is a class, its types are subclasses, and their properties are subproperties |
 
 ## One interface over another
