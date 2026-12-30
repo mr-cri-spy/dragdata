@@ -36,7 +36,7 @@ def _new(w, name="acme", **more):
 
 def _next(w, note="", status=200):
     p = _packages(w)[0]
-    return w.call("POST", f"packages/{p['id']}/versions", {"number": p["next"]["number"], "note": note}, status)
+    return w.call("POST", f"packages/{p['id']}/versions", {"number": p["next"]["number"], "source": p["next"]["source"], "note": note}, status)
 
 
 def _ask(w, token, path, status=200, basic=False):
@@ -122,14 +122,16 @@ def test_the_number_says_what_is_different(w):
     _new(w)
     assert _packages(w)[0]["next"] is None
     p = _packages(w)[0]["id"]
-    assert "Nothing is different since 1.0.0" in str(w.call("POST", f"packages/{p}/versions", {"number": "1.0.1"}, 409))
+    assert "Nothing is different since 1.0.0" in str(w.call("POST", f"packages/{p}/versions", {"number": "1.0.1", "source": "x"}, 409))
     _code(w, OWES)
     new = _packages(w)[0]["next"]
     assert (new["number"], new["changes"]) == ("1.1.0", [{"text": "Function owes is new", "breaks": False}])
     w.call("PUT", f"ontology/types/{w.types['Invoice']['id']}/properties", {"name": "remark", "type": "text"})  # which has the same number
     stale = w.call("POST", f"packages/{p}/versions", {"number": "1.1.0", "source": new["source"]}, 409)
     assert "Something else changed" in str(stale) and len(_packages(w)[0]["next"]["changes"]) == 2
-    assert "now 1.1.0" in str(w.call("POST", f"packages/{p}/versions", {"number": "2.0.0"}, 409))
+    assert "now 1.1.0" in str(w.call("POST", f"packages/{p}/versions", {"number": "2.0.0", "source": new["source"]}, 409))
+    for nothing in ({}, {"source": ""}):  # which would make a version of what nobody looked at
+        w.call("POST", f"packages/{p}/versions", {"number": "1.1.0", **nothing}, 422)
     _next(w, "With  what a customer owes")
     invoice = w.types["Invoice"]["id"]
     w.call("POST", f"ontology/types/{invoice}/rename-property", {"property": "state", "to": "status"})
@@ -211,7 +213,7 @@ def test_a_token_gets_only_versions_that_name_nothing_closed_to_it(w):
         _ask(w, whole, path, 403)  # the name is closed to programs now
     p = next(p for p in _packages(w) if p["name"] == "acme")
     assert p["next"]["number"] == "2.0.0"
-    w.call("POST", f"packages/{p['id']}/versions", {"number": "2.0.0"})
+    _next(w)
     assert list(_ask(w, whole, "npm/@datagram/acme").json()["versions"]) == ["2.0.0"]
     listed = _ask(w, whole, "python/simple/datagram-acme/", basic=True).text
     assert "2.0.0" in listed and "1.0.0-py3" not in listed

@@ -60,7 +60,7 @@ class NewPackage(_Strict):
 
 class NewVersion(_Strict):
     number: str = Field(max_length=30)  # what the owner was shown, so that nobody makes another one than they looked at
-    source: str = Field(default="", max_length=64)  # the same for what is in it, where two changes would have one number
+    source: str = Field(min_length=1, max_length=64)  # the same for what is in it, where two changes would have one number
     note: str = Field(default="", max_length=300)
 
 
@@ -313,7 +313,8 @@ def add_routes(router: APIRouter, rt: Runtime, installer: Callable[..., dict]) -
     def audit(conn: Connection, ws: str, user: str | None, action: str, target: str, **detail: Any) -> None:
         conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=user, action=action, target=target, detail=detail, created_at=T.now()))
 
-    def make(conn: Connection, ws: str, user: dict, package: dict, body: NewVersion) -> dict:
+    def make(conn: Connection, ws: str, user: dict, package: dict, body: NewVersion | None = None) -> dict:
+        """``body`` is None for the first version, which comes with the package and has nothing before it to look at."""
         T.hold(conn, T.library_packages, T.library_packages.c.id == package["id"])
         versions = _versions(conn, package["id"])
         if sum(v["withdrawn_at"] is None for v in versions) >= MAX_VERSIONS:
@@ -321,12 +322,12 @@ def add_routes(router: APIRouter, rt: Runtime, installer: Callable[..., dict]) -
         what, new = _next(conn, ws, package, versions, url)
         if new is None:
             raise ActionError(f"Nothing is different since {versions[0]['number']}", 409)
-        if new["number"] != body.number:
+        if body and new["number"] != body.number:
             raise ActionError(f"Something changed since you looked. The next version is now {new['number']}", 409)
-        if body.source and body.source != new["source"]:
+        if body and body.source != new["source"]:
             raise ActionError("Something else changed since you looked. See what is different now", 409)
         conn.execute(T.library_versions.insert().values(
-            id=T.new_id("lbv"), package_id=package["id"], **new, note=" ".join(body.note.split()), what=jsonable(what),
+            id=T.new_id("lbv"), package_id=package["id"], **new, note=" ".join(body.note.split()) if body else "", what=jsonable(what),
             made_by=user["id"], made_at=T.now(), **files_of(package["name"], new["number"], what, url)))
         audit(conn, ws, user["id"], "library.version_made", package["id"], package=package["name"], number=new["number"])
         return new
@@ -358,7 +359,7 @@ def add_routes(router: APIRouter, rt: Runtime, installer: Callable[..., dict]) -
                     conn.execute(p.insert().values(**package))
             except IntegrityError as exc:
                 raise ActionError(f"There is already a package called {body.name}", 409) from exc
-            return {"id": package["id"], **make(conn, ws, user, package, NewVersion(number="1.0.0"))}
+            return {"id": package["id"], **make(conn, ws, user, package)}
 
     @router.post("/workspaces/{ws}/packages/{package}/versions")
     def new_version(ws: str, package: str, body: NewVersion, request: Request) -> dict:
