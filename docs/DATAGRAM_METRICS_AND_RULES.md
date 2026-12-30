@@ -235,11 +235,17 @@ If a property that a definition uses is renamed, the definition follows
   customer, and linked records with the same values are read once. With 100,000 made-up invoices of 5,000 customers, the
   total of a formula took 0.4 to 0.9 seconds instead of 1.4 to 2.5.
 - Objects are still read one by one for a metric with a formula that hands over its record or reads values over time, with a
-  condition on a saved query or a function, or on a past day. That suits a hundred thousand objects.
+  condition on a saved query or a function. That suits a hundred thousand objects.
+- For past days, PostgreSQL finds the objects that never changed since the load that made them, and puts them together as for today, once for
+  all days of a chart. Only the objects that changed are read one by one. The 30 last days of a metric took 0.8 to 1.1 seconds over 100,000
+  made-up invoices that never changed, and 4 to 6 over a million. A condition on "today" is worked out for each day, so its chart takes
+  longer: 6 days over a million took 11 seconds. A metric on links or with a formula, and one on a property that got another name,
+  still reads the past of every object, and so does a list on a dashboard.
 - A count of different values reads each of them, so counting a million different numbers takes longer.
 - The past is what DataGram *knew*, by the day it was told. An old file uploaded today counts from today.
   What a file says was true on a date is a different question, answered by [valid time](DATAGRAM_VALID_TIME.md).
-- A type with over 10,000 objects gets fewer points on the chart, and over 100,000 stored values none.
+- With over 10,000 changed objects a chart gets fewer points, and with over 100,000 stored values of these none. Where the past of every
+  object is read, all objects count for this.
 - If a link was removed and later came back, the gap is not shown. The day on which an object that was only
   mentioned got a row of its own is recorded from this release on; before that it counts as having had one.
 - A rule can ask for an action by itself, with a person's approval ([details](DATAGRAM_AUTOMATIONS.md)). It does not

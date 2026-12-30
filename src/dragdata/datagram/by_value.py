@@ -44,6 +44,7 @@ class Alike:
     holds: dict[int, bool] = field(default_factory=dict)
     added: tuple[Decimal, Decimal, Decimal] | None = None
     links: tuple[int, ...] = ()  # how many links each of them has, for each entry of ``counted``
+    during: tuple[int, int] = (0, 1)  # the first of several days on which they were there, and the first after that on which they were not
     one: str | None = None  # the id of one of them, where ``follows`` was given
 
 
@@ -54,13 +55,14 @@ def possible(conn: Connection, t: Target, props: Collection[str]) -> bool:
 
 def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Rows, worth: Any | None,
          add: Sequence[str] = (), compared: Sequence[tuple[str, str, Any]] = (), counted: Sequence[Mapping[str, Way | None]] = (),
-         follows: Sequence[tuple[str, str]] = ()) -> Iterator[Alike]:
+         follows: Sequence[tuple[str, str]] = (), there: tuple[Sequence[Any], Any, Any] | None = None) -> Iterator[Alike]:
     """The active records of ``t`` with their values of ``props``.
 
     ``add`` is the property to add up, or two that are multiplied first, and ``compared`` holds (property, op, value) for
     numbers. A property that is only in these two is left out of ``props`` when its values are plain numbers. ``counted`` holds,
     for each kind of link to count, what it is on each object type: records with as many links are alike. ``follows`` holds
-    (link type, the end that these records are at): records are then alike only if they are linked to the very same ones."""
+    (link type, the end that these records are at): records are then alike only if they are linked to the very same ones. ``there`` replaces "active" by conditions of its own,
+    with the two numbers for ``during``."""
     postgres = conn.dialect.name == "postgresql"
     tests = [(i, p, op, n) for i, (p, op, v) in enumerate(compared) if op in _COMPARED and (n := number(v)) is not None]
     amounts = list(dict.fromkeys([*add, *(p for _, p, _, _ in tests)])) if postgres else []
@@ -73,9 +75,9 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
         many = [f"l{i}" for i in range(len(links))]
         same = [_same(ws, link, own, i) for i, (link, own) in enumerate(follows)]
         whom = [f"w{i}" for i in range(len(same))]
-        apart = [*many, *whom, *(["id"] if same else [])]
-        found = sa.select(OBJ.is_stub, OBJ.properties, *([OBJ.id] if same else []), *(sa.func.coalesce(x.c.ids, "").label(n) for n, x in zip(whom, same)), *(sa.func.coalesce(x.c.n, 0).label(n) if x is not None else sa.literal_column("0").label(n) for n, x in zip(many, links)), (sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
-            OBJ.workspace_id == ws, OBJ.object_type_id == type_id, OBJ.status == "active", *([worth] if worth is not None else []),
+        apart = [*many, *whom, *(["id"] if same else []), *(["since", "until"] if there else [])]
+        found = sa.select(OBJ.is_stub, OBJ.properties, *([there[1].label("since"), there[2].label("until")] if there else []), *([OBJ.id] if same else []), *(sa.func.coalesce(x.c.ids, "").label(n) for n, x in zip(whom, same)), *(sa.func.coalesce(x.c.n, 0).label(n) if x is not None else sa.literal_column("0").label(n) for n, x in zip(many, links)), (sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN) if postgres else sa.false()).label("shut")).where(
+            OBJ.workspace_id == ws, OBJ.object_type_id == type_id, *(there[0] if there else [OBJ.status == "active"]), *([worth] if worth is not None else []),
             *([seen.where()] if seen.limited else []))
         for x in [*links, *same]:
             if x is not None:
@@ -112,13 +114,14 @@ def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Row
             m = row._mapping
             first = m["one"] if same else None
             linked = tuple(int(m[n]) for n in many)
+            during = (m["since"], m["until"]) if there else (0, 1)
             if m["whole"] is not None:
-                yield Alike(row[len(keys)], row.is_stub, t.read(type_id, json.loads(m["whole"])), links=linked, one=first)
+                yield Alike(row[len(keys)], row.is_stub, t.read(type_id, json.loads(m["whole"])), links=linked, during=during, one=first)
                 continue
             values = {p: _value(v) for i, p in enumerate(own) if (v := m[f"v{i}"]) is not None}
             known = exact and m["plain"]
             yield Alike(row[len(keys)], row.is_stub, values, {i: m[f"t{i}"] for i, _, _, _ in tests} if known else {},
-                        (row[-3], row[-2], row[-1]) if known and sums else None, linked, first)
+                        (row[-3], row[-2], row[-1]) if known and sums else None, linked, during, first)
 
 
 def _links(ws: str, w: Way, i: int) -> Any:
