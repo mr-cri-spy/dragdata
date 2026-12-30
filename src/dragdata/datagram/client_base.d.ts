@@ -78,6 +78,21 @@ export declare class Prop<V> extends Asked<V> {
     isEmpty(): Condition;
     like(shape: string): Condition;
 }
+/** A value that DataGram works out for each record of one question, with a formula as on the Ontology page:
+ *
+ *     const overdue = Worked.number("overdue", "total(Invoice, amount, due < today())");
+ *     for await (const c of dg.objects(Customer).workOut(overdue).where(overdue.gt("1000"))) console.log(c.$title, overdue.of(c));
+ */
+export declare class Worked<V> extends Prop<V> {
+    readonly formula: string;
+    constructor(name: string, formula: string, kind: Kind);
+    static number(name: string, formula: string): Worked<string | number>;
+    static day(name: string, formula: string): Worked<string>;
+    static text(name: string, formula: string): Worked<string>;
+    static yesNo(name: string, formula: string): Worked<boolean>;
+    /** The value of a record that was read with it, a number as text. Null if it cannot be known, or if whoever asks may not see it. */
+    of(record: Row): Exclude<V, number> | null;
+}
 /** How many records of one link a record has. */
 export declare class Count extends Asked<number> {
     private readonly linkId;
@@ -193,6 +208,13 @@ interface Way {
     readonly split?: {
         [part: string]: unknown;
     };
+    readonly worked?: WorkedOut[] | undefined;
+}
+interface WorkedOut {
+    readonly object_type_id: string;
+    readonly name: string;
+    readonly formula: string;
+    readonly type: string;
 }
 /** Some records of a type. Nothing is read until they are looped over, counted or added up, and each call gives a new set,
  * so one can be kept and narrowed down in several ways. */
@@ -214,6 +236,9 @@ export declare class Records<T extends Row> implements AsyncIterable<T> {
     /** Those that are in this set and in none of the others. */
     subtract(...others: Records<Row & Pick<T, "$type">>[]): Records<T>;
     private join;
+    /** Work these out for each record, 10 at most in one question. Then conditions, sorting, sums and groups can use them too, and
+     * `value.of(record)` gives them. For the records of one type, not of an interface. */
+    workOut(...values: Worked<any>[]): Records<T>;
     /** Read only these properties, which is quicker. */
     select<K extends Exclude<keyof T, keyof Row> & string>(...names: K[]): Records<Pick<T, K | keyof Row>>;
     /** Records without a value come last. In a long list each page then takes as long as the whole. */
@@ -229,6 +254,8 @@ export declare class Records<T extends Row> implements AsyncIterable<T> {
      * because a browser has few connections. What changes and changes back at once is not seen. While DataGram cannot be reached
      * the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
     watch(onChange: (change: Change<T>) => void, how?: Watching): () => void;
+    private worked;
+    private columns;
     private props;
     private all;
     private made;

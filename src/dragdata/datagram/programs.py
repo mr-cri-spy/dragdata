@@ -51,6 +51,7 @@ from . import labels, library, lists, splits
 from . import linked as L
 from . import measures as M
 from . import own_pages as OP
+from . import worked_out as WO
 from .actions import ActionError, PropName, _number, _Strict
 from .agent_access import Chosen, authenticate, reach_of
 from .auth import ROLES, require_csrf, require_role, user_from_request
@@ -74,6 +75,7 @@ class Set(_Strict):
     steps: list[E.Step] = Field(min_length=1, max_length=E.MAX_STEPS)
     ids: list[Id] | None = Field(default=None, max_length=MAX_IDS)  # the first step finds only these
     among: Joined | None = None  # and only those that are in this
+    worked_out: list[WO.WorkedOut] = Field(default_factory=list, max_length=WO.MOST)  # values that only this question knows
 
     @model_validator(mode="after")
     def _shape(self) -> Set:
@@ -222,6 +224,15 @@ def _eyes(conn: Connection, g: dict) -> tuple[View, Rows]:
     return View.load(conn, ws, g["role"], user["id"]), Rows.load(conn, ws, user["id"], g["role"])
 
 
+@contextmanager
+def asked(conn: Connection, g: dict, q: Set) -> Iterator[tuple[View, Rows]]:
+    """Who asks may ask this, and inside the values are known that the question works out for itself."""
+    _within(conn, g["workspace_id"], q, g["only"])
+    view, rows = _eyes(conn, g)
+    with WO.using(conn, g["workspace_id"], q, view, g["only"], tell_hidden="user" in g):
+        yield view, rows
+
+
 # --------------------------------------------------------------------------- reading
 def _only_theirs(q: Set, rows: Rows) -> None:
     for s in q.every():
@@ -362,7 +373,7 @@ def total(conn: Connection, ws: str, q: Sum, view: View, rows: Rows = E.EVERY_RO
     s = q.steps[-1]
     try:
         d = M.MeasureDefinition(kind="metric", name="asked_for", title="Asked for", object_type_id=s.object_type_id, conditions=s.conditions,
-                                **q.model_dump(exclude={"steps", "ids", "among"}))
+                                **q.model_dump(exclude={"steps", "ids", "among", "worked_out"}))
     except ValidationError as exc:  # such as a sum that does not say of what
         raise ActionError("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()), 422) from exc
     among = onward(conn, ws, q, view, rows)
@@ -656,12 +667,12 @@ def build_program_router(rt: Runtime) -> APIRouter:
     @router.post("/v1/objects")
     def objects(body: Page, g: dict = Depends(bearer)) -> dict:
         with reading(body.fixed) as conn:
-            _within(conn, g["workspace_id"], body, g["only"])
-            if body.fixed:
-                who = g["user"]["id"] if "user" in g else g["id"]
-                return FL.go_on(conn, g["workspace_id"], body, who, *_eyes(conn, g), g["only"], "user" in g) if body.after else FL.begin(
-                    rt.engine, conn, g["workspace_id"], body, who, *_eyes(conn, g), g["only"], "user" in g)
-            return jsonable(page(conn, g["workspace_id"], body, *_eyes(conn, g), tell_hidden="user" in g))
+            with asked(conn, g, body) as (view, rows):
+                if body.fixed:
+                    who = g["user"]["id"] if "user" in g else g["id"]
+                    return FL.go_on(conn, g["workspace_id"], body, who, view, rows, g["only"], "user" in g) if body.after else FL.begin(
+                        rt.engine, conn, g["workspace_id"], body, who, view, rows, g["only"], "user" in g)
+                return jsonable(page(conn, g["workspace_id"], body, view, rows, tell_hidden="user" in g))
 
     @router.get("/v1/objects/{type_id}/{oid}/files/{aid}")
     def attached_file(type_id: Id, oid: Id, aid: Id, g: dict = Depends(bearer)) -> Response:
@@ -698,16 +709,14 @@ def build_program_router(rt: Runtime) -> APIRouter:
 
         def ask(first: bool) -> dict:
             now = g if first else grant(request, again=True)
-            with reading() as conn:
-                _within(conn, now["workspace_id"], body, now["only"])
-                return W.news(conn, now["workspace_id"], body, who, *_eyes(conn, now), tell_hidden="user" in now)
+            with reading() as conn, asked(conn, now, body) as (view, rows):
+                return W.news(conn, now["workspace_id"], body, who, view, rows, tell_hidden="user" in now)
         return await W.held(ask, who, request, body.wait, body.seen) if body.wait else await run_in_threadpool(ask, True)
 
     @router.post("/v1/aggregate")
     def aggregate(body: Sum, g: dict = Depends(bearer)) -> dict:
-        with reading() as conn:
-            _within(conn, g["workspace_id"], body, g["only"])
-            return jsonable(total(conn, g["workspace_id"], body, *_eyes(conn, g)))
+        with reading() as conn, asked(conn, g, body) as (view, rows):
+            return jsonable(total(conn, g["workspace_id"], body, view, rows))
 
     @router.post("/v1/functions/{name}")
     def function(name: str, body: ASK.AskBody, g: dict = Depends(bearer)) -> dict:

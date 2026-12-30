@@ -90,6 +90,29 @@ export class Prop<V> extends Asked<V> {
   like(shape: string): Condition { return this.cond("like", shape); }
 }
 
+const WORKED = Symbol("worked out");
+
+/** A value that DataGram works out for each record of one question, with a formula as on the Ontology page:
+ *
+ *     const overdue = Worked.number("overdue", "total(Invoice, amount, due < today())");
+ *     for await (const c of dg.objects(Customer).workOut(overdue).where(overdue.gt("1000"))) console.log(c.$title, overdue.of(c));
+ */
+export class Worked<V> extends Prop<V> {
+  readonly formula: string;
+  constructor(name: string, formula: string, kind: Kind) { super(name, kind); this.formula = formula; }
+  static number(name: string, formula: string): Worked<string | number> { return new Worked<string | number>(name, formula, "decimal"); }
+  static day(name: string, formula: string): Worked<string> { return new Worked<string>(name, formula, "date"); }
+  static text(name: string, formula: string): Worked<string> { return new Worked<string>(name, formula, "text"); }
+  static yesNo(name: string, formula: string): Worked<boolean> { return new Worked<boolean>(name, formula, "boolean"); }
+
+  /** The value of a record that was read with it, a number as text. Null if it cannot be known, or if whoever asks may not see it. */
+  of(record: Row): Exclude<V, number> | null {
+    const known = (record as { [WORKED]?: { [name: string]: unknown } })[WORKED];
+    if (!known || !(this.property in known)) throw new DataGramError(`${this.property} was not worked out for this record. Say workOut() before it is read`);
+    return checked(known[this.property] ?? null, this.kind) as Exclude<V, number> | null;
+  }
+}
+
 /** How many records of one link a record has. */
 export class Count extends Asked<number> {
   private readonly linkId: string;
@@ -167,7 +190,9 @@ interface Way {
   readonly sort?: { sort: string; descending: boolean };
   readonly fixed?: boolean;
   readonly split?: { [part: string]: unknown };
+  readonly worked?: WorkedOut[] | undefined;
 }
+interface WorkedOut { readonly object_type_id: string; readonly name: string; readonly formula: string; readonly type: string }
 
 /** Some records of a type. Nothing is read until they are looped over, counted or added up, and each call gives a new set,
  * so one can be kept and narrowed down in several ways. */
@@ -178,7 +203,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   constructor(client: Client, type: ObjectType<any>, way: Way) { this.client = client; this.type = type; this.way = way; }
 
   private changed(more: Partial<Way>): Records<T> { return new Records(this.client, this.type, { ...this.way, ...more }); }
-  private query(more: object): object { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...(this.way.among && { among: this.way.among }), ...more }; }
+  private query(more: object): object { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...(this.way.among && { among: this.way.among }), ...(this.way.worked && { worked_out: this.way.worked }), ...more }; }
 
   /** Those that meet every one of the conditions. */
   where(...conditions: Condition[]): Records<T> {
@@ -190,7 +215,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   /** What these are linked to, each record once. `details` are conditions on what is in between, for a link with details. */
   to<S extends Row>(link: Link<S>, ...details: Condition[]): Records<S> {
     const step: Step = { object_type_id: link.typeId, link: link.linkId, ...(link.back && { back: true as const }), ...(details.length > 0 && { details }) };
-    return new Records<S>(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids, among: this.way.among });
+    return new Records<S>(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids, among: this.way.among, worked: this.way.worked });
   }
 
   /** Those that are in this set or in any of the others, each record once. At most 20 sets can be joined. */
@@ -210,6 +235,13 @@ export class Records<T extends Row> implements AsyncIterable<T> {
     return this.changed({ steps: [{ object_type_id: this.type.typeId }], ids: undefined, among: { op, sets: [...soFar, ...others.map((o) => o.query({}))] } });
   }
 
+  /** Work these out for each record, 10 at most in one question. Then conditions, sorting, sums and groups can use them too, and
+   * `value.of(record)` gives them. For the records of one type, not of an interface. */
+  workOut(...values: Worked<any>[]): Records<T> {
+    const made = values.map((v) => ({ object_type_id: this.type.typeId, name: v.property, formula: v.formula, type: v.kind }));
+    return this.changed({ worked: [...(this.way.worked ?? []), ...made] });
+  }
+
   /** Read only these properties, which is quicker. */
   select<K extends Exclude<keyof T, keyof Row> & string>(...names: K[]): Records<Pick<T, K | keyof Row>> {
     return new Records<Pick<T, K | keyof Row>>(this.client, this.type, { ...this.way, names });
@@ -226,7 +258,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
    * null. A page can have fewer records than you asked for and still not be the last one. */
   async page(size = 100, after: string | null = null): Promise<Page<T>> {
     const got = await this.client.call("POST", "objects", this.query({
-      size, columns: this.props().map(([, p]) => p.property), ...(this.way.fixed && { fixed: true }), ...(after !== null && { after }), ...this.way.sort,
+      size, columns: this.columns(), ...(this.way.fixed && { fixed: true }), ...(after !== null && { after }), ...this.way.sort,
     })) as { objects: Found[]; next: string | null; hidden?: string[] };
     return { records: this.all(got.objects, got.hidden), next: got.next };
   }
@@ -246,7 +278,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
       try {
         asked = new AbortController();
         got = await this.client.call("POST", "watch", this.query({
-          columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...(held && { wait: held }), ...this.way.sort,
+          columns: this.columns(), ...(seen !== null && { seen }), ...(held && { wait: held }), ...this.way.sort,
         }), asked.signal) as typeof got;
       } catch (e) {
         if (!(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500)) throw e;
@@ -279,6 +311,9 @@ export class Records<T extends Row> implements AsyncIterable<T> {
     return () => { on = false; clearTimeout(timer); asked?.abort(); };
   }
 
+  private worked(): string[] { return (this.way.worked ?? []).filter((w) => w.object_type_id === this.type.typeId).map((w) => w.name); }
+  private columns(): string[] { return [...this.props().map(([, p]) => p.property), ...this.worked()]; }
+
   private props(): [string, Prop<any>][] {
     const all = Object.entries(this.type.props), names = this.way.names;
     return names ? all.filter(([n]) => names.includes(n)) : all;
@@ -290,11 +325,13 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   }
 
   private made(o: Found, props: [string, Prop<any>][], $hidden: string[]): T {
-    const row: { [name: string]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {}, $hidden };
+    const row: { [name: string | symbol]: unknown } = { $id: o.id, $title: o.title, $type: this.type.typeName, $typeId: o.type_id, $unreadable: o.unreadable ?? {}, $hidden };
     for (const [name, p] of props) {
       const v = checked(o.values[p.property] ?? null, p.kind);
       row[name] = v === null ? null : p.kind === "file" ? attachedTo(o, v) : p.kind === "list of file" ? (v as unknown[]).map((x) => attachedTo(o, x)) : v;
     }
+    const worked = this.worked();
+    if (worked.length > 0) row[WORKED] = Object.fromEntries(worked.map((n) => [n, o.values[n] ?? null]));
     return row as unknown as T;
   }
 

@@ -109,7 +109,7 @@ public final class DataGramClient {
   }
 
   /** A property of a type, for conditions, sorting and sums. It holds a V. */
-  public static final class Prop<V, A> extends Asked<A> {
+  public static class Prop<V, A> extends Asked<A> {
     final String name;
     final String kind;
     Prop(String name, String kind) { this.name = name; this.kind = kind; }
@@ -117,6 +117,25 @@ public final class DataGramClient {
     public Condition isSet() { return cond("is_set", null); }
     public Condition isEmpty() { return cond("is_empty", null); }
     public Condition like(String shape) { return cond("like", shape); }
+  }
+
+  /**
+   * A value that DataGram works out for each record of one question, with a formula as on the Ontology page:
+   * {@code Worked.number("overdue", "total(Invoice, amount, due < today())")}.
+   */
+  public static final class Worked<V, A> extends Prop<V, A> {
+    final String formula;
+    private Worked(String name, String formula, String kind) { super(name, kind); this.formula = formula; }
+    public static Worked<BigDecimal, Number> number(String name, String formula) { return new Worked<>(name, formula, "decimal"); }
+    public static Worked<LocalDate, LocalDate> day(String name, String formula) { return new Worked<>(name, formula, "date"); }
+    public static Worked<String, String> text(String name, String formula) { return new Worked<>(name, formula, "text"); }
+    public static Worked<Boolean, Boolean> yesNo(String name, String formula) { return new Worked<>(name, formula, "boolean"); }
+    /** The value of a record that was read with it, or null if it cannot be known. */
+    @SuppressWarnings("unchecked")
+    public V of(Row record) {
+      if (!record.values$.containsKey(name)) throw new NoSuchElementException(name + " was not worked out for this record. Say workOut before it is read");
+      return (V) made(kind, record.values$.get(name));
+    }
   }
 
   /** How many records of one link a record has. */
@@ -262,9 +281,10 @@ public final class DataGramClient {
     private final Map<String, Object> sort;
     private final Map<String, Object> split;
     private final boolean fixed;
+    private final List<Map<String, Object>> worked;
 
     Records(Client client, Kind<R> kind, List<Map<String, Object>> steps, List<String> ids, Map<String, Object> among, List<String> columns,
-            Map<String, Object> sort, Map<String, Object> split, boolean fixed) {
+            Map<String, Object> sort, Map<String, Object> split, boolean fixed, List<Map<String, Object>> worked) {
       this.client = client;
       this.kind = kind;
       this.steps = steps;
@@ -274,19 +294,21 @@ public final class DataGramClient {
       this.sort = sort;
       this.split = split;
       this.fixed = fixed;
+      this.worked = worked;
     }
     private Records<R> with(List<String> onlyIds, List<String> read, Map<String, Object> sorted, Map<String, Object> groups) {
-      return new Records<>(client, kind, steps, onlyIds, among, read, sorted, groups, fixed);
+      return new Records<>(client, kind, steps, onlyIds, among, read, sorted, groups, fixed, worked);
     }
     private Map<String, Object> query() {
       Map<String, Object> out = map("steps", steps);
       if (ids != null) out.put("ids", ids);
       if (among != null) out.put("among", among);
+      if (!worked.isEmpty()) out.put("worked_out", worked);
       return out;
     }
     private Map<String, Object> reading() {
       Map<String, Object> out = query();
-      if (columns != null) out.put("columns", columns);
+      if (columns != null) out.put("columns", Stream.concat(columns.stream(), worked.stream().filter(w -> kind.typeId.equals(w.get("object_type_id"))).map(w -> w.get("name"))).toList());
       out.putAll(sort);
       return out;
     }
@@ -301,7 +323,7 @@ public final class DataGramClient {
       last.put("conditions", all);
       List<Map<String, Object>> now = new ArrayList<>(steps.subList(0, steps.size() - 1));
       now.add(last);
-      return new Records<>(client, kind, now, ids, among, columns, sort, split, fixed);
+      return new Records<>(client, kind, now, ids, among, columns, sort, split, fixed, worked);
     }
     /** What these are linked to, each record once. The details are conditions on what is in between, for a link with details. */
     public <S extends Row> Records<S> to(Link<S> link, Condition... details) {
@@ -311,7 +333,7 @@ public final class DataGramClient {
       if (details.length > 0) step.put("details", Arrays.stream(details).map(c -> c.said).toList());
       List<Map<String, Object>> now = new ArrayList<>(steps);
       now.add(step);
-      return new Records<>(client, client.kind(link), now, ids, among, null, Map.of(), Map.of(), false);
+      return new Records<>(client, client.kind(link), now, ids, among, null, Map.of(), Map.of(), false, worked);
     }
     /** Those that are in this set or in the other, each record once. At most 20 sets can be joined, one after the other. */
     public Records<R> union(Records<R> other) { return joined("union", other); }
@@ -326,7 +348,22 @@ public final class DataGramClient {
       sets.add(other.query());
       Map<String, Object> all = map("op", op);
       all.put("sets", sets);
-      return new Records<>(client, kind, start, null, all, columns, sort, split, fixed);
+      return new Records<>(client, kind, start, null, all, columns, sort, split, fixed, worked);
+    }
+    /**
+     * Work these out for each record, 10 at most in one question. Then conditions, sorting, sums and groups can use them too, and
+     * {@code value.of(record)} gives them. For the records of one type, not of an interface.
+     */
+    public Records<R> workOut(Worked<?, ?>... values) {
+      List<Map<String, Object>> now = new ArrayList<>(worked);
+      for (Worked<?, ?> v : values) {
+        Map<String, Object> one = map("object_type_id", kind.typeId);
+        one.put("name", v.name);
+        one.put("formula", v.formula);
+        one.put("type", v.kind);
+        now.add(one);
+      }
+      return new Records<>(client, kind, steps, ids, among, columns, sort, split, fixed, now);
     }
     /** Read only these properties, which is quicker. */
     public Records<R> select(Prop<?, ?>... props) { return with(ids, Arrays.stream(props).map(p -> p.name).toList(), sort, split); }
@@ -344,7 +381,7 @@ public final class DataGramClient {
      * a sort order this is also quicker, because the list is sorted once.
      */
     public Records<R> fixed() { return asFixed(true); }
-    private Records<R> asFixed(boolean on) { return new Records<>(client, kind, steps, ids, among, columns, sort, split, on); }
+    private Records<R> asFixed(boolean on) { return new Records<>(client, kind, steps, ids, among, columns, sort, split, on, worked); }
 
     // ---------------------------------------------------------- reading them
     /**
@@ -659,7 +696,7 @@ public final class DataGramClient {
     public final <R extends Row> Records<R> objects(Kind<R> kind) { return objects(kind, null); }
     /** Those among them with these DataGram ids. */
     public final <R extends Row> Records<R> objects(Kind<R> kind, List<String> ids) {
-      return new Records<>(this, kind, List.of(map("object_type_id", kind.typeId)), ids, null, null, Map.of(), Map.of(), false);
+      return new Records<>(this, kind, List.of(map("object_type_id", kind.typeId)), ids, null, null, Map.of(), Map.of(), false, List.of());
     }
     /** What became of an action that was asked for: waiting, applied, rejected, undone or withdrawn. */
     public final Run run(String runId) { return asked(ask("GET", "runs/" + part(runId), null)); }

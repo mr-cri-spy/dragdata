@@ -36,6 +36,21 @@ export class Prop extends Asked {
     isEmpty() { return this.cond("is_empty"); }
     like(shape) { return this.cond("like", shape); }
 }
+const WORKED = Symbol("worked out");
+export class Worked extends Prop {
+    formula;
+    constructor(name, formula, kind) { super(name, kind); this.formula = formula; }
+    static number(name, formula) { return new Worked(name, formula, "decimal"); }
+    static day(name, formula) { return new Worked(name, formula, "date"); }
+    static text(name, formula) { return new Worked(name, formula, "text"); }
+    static yesNo(name, formula) { return new Worked(name, formula, "boolean"); }
+    of(record) {
+        const known = record[WORKED];
+        if (!known || !(this.property in known))
+            throw new DataGramError(`${this.property} was not worked out for this record. Say workOut() before it is read`);
+        return checked(known[this.property] ?? null, this.kind);
+    }
+}
 export class Count extends Asked {
     linkId;
     constructor(linkId) { super(); this.linkId = linkId; }
@@ -55,7 +70,7 @@ export class Records {
     way;
     constructor(client, type, way) { this.client = client; this.type = type; this.way = way; }
     changed(more) { return new Records(this.client, this.type, { ...this.way, ...more }); }
-    query(more) { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...(this.way.among && { among: this.way.among }), ...more }; }
+    query(more) { return { steps: this.way.steps, ...(this.way.ids && { ids: this.way.ids }), ...(this.way.among && { among: this.way.among }), ...(this.way.worked && { worked_out: this.way.worked }), ...more }; }
     where(...conditions) {
         if (conditions.length === 0)
             return this;
@@ -64,7 +79,7 @@ export class Records {
     }
     to(link, ...details) {
         const step = { object_type_id: link.typeId, link: link.linkId, ...(link.back && { back: true }), ...(details.length > 0 && { details }) };
-        return new Records(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids, among: this.way.among });
+        return new Records(this.client, this.client.type(link.typeId), { steps: [...this.way.steps, step], ids: this.way.ids, among: this.way.among, worked: this.way.worked });
     }
     union(...others) { return this.join("union", others); }
     intersect(...others) { return this.join("intersect", others); }
@@ -77,6 +92,10 @@ export class Records {
         const soFar = plain && among?.op === op ? among.sets : [this.query({})];
         return this.changed({ steps: [{ object_type_id: this.type.typeId }], ids: undefined, among: { op, sets: [...soFar, ...others.map((o) => o.query({}))] } });
     }
+    workOut(...values) {
+        const made = values.map((v) => ({ object_type_id: this.type.typeId, name: v.property, formula: v.formula, type: v.kind }));
+        return this.changed({ worked: [...(this.way.worked ?? []), ...made] });
+    }
     select(...names) {
         return new Records(this.client, this.type, { ...this.way, names });
     }
@@ -84,7 +103,7 @@ export class Records {
     fixed() { return this.changed({ fixed: true }); }
     async page(size = 100, after = null) {
         const got = await this.client.call("POST", "objects", this.query({
-            size, columns: this.props().map(([, p]) => p.property), ...(this.way.fixed && { fixed: true }), ...(after !== null && { after }), ...this.way.sort,
+            size, columns: this.columns(), ...(this.way.fixed && { fixed: true }), ...(after !== null && { after }), ...this.way.sort,
         }));
         return { records: this.all(got.objects, got.hidden), next: got.next };
     }
@@ -102,7 +121,7 @@ export class Records {
             try {
                 asked = new AbortController();
                 got = await this.client.call("POST", "watch", this.query({
-                    columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...(held && { wait: held }), ...this.way.sort,
+                    columns: this.columns(), ...(seen !== null && { seen }), ...(held && { wait: held }), ...this.way.sort,
                 }), asked.signal);
             }
             catch (e) {
@@ -142,6 +161,8 @@ export class Records {
         next();
         return () => { on = false; clearTimeout(timer); asked?.abort(); };
     }
+    worked() { return (this.way.worked ?? []).filter((w) => w.object_type_id === this.type.typeId).map((w) => w.name); }
+    columns() { return [...this.props().map(([, p]) => p.property), ...this.worked()]; }
     props() {
         const all = Object.entries(this.type.props), names = this.way.names;
         return names ? all.filter(([n]) => names.includes(n)) : all;
@@ -156,6 +177,9 @@ export class Records {
             const v = checked(o.values[p.property] ?? null, p.kind);
             row[name] = v === null ? null : p.kind === "file" ? attachedTo(o, v) : p.kind === "list of file" ? v.map((x) => attachedTo(o, x)) : v;
         }
+        const worked = this.worked();
+        if (worked.length > 0)
+            row[WORKED] = Object.fromEntries(worked.map((n) => [n, o.values[n] ?? null]));
         return row;
     }
     async *[Symbol.asyncIterator]() {

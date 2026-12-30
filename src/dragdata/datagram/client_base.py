@@ -105,6 +105,42 @@ class Prop(_Asked[V]):
         return self.cond("like", shape)
 
 
+class Worked(Prop[V]):
+    """A value that DataGram works out for each record of one question, with a formula as on the Ontology page:
+
+        overdue = Worked.number("overdue", "total(Invoice, amount, due < today())")
+        for c in dg.objects(Customer).work_out(overdue).where(overdue.gt(1000)):
+            print(c.object_title, overdue.of(c))
+    """
+
+    def __init__(self, name: str, formula: str, kind: str):
+        super().__init__(name, kind)
+        self.formula = formula
+
+    @classmethod
+    def number(cls, name: str, formula: str) -> Worked[Decimal]:
+        return Worked(name, formula, "decimal")
+
+    @classmethod
+    def day(cls, name: str, formula: str) -> Worked[date]:
+        return Worked(name, formula, "date")
+
+    @classmethod
+    def text(cls, name: str, formula: str) -> Worked[str]:
+        return Worked(name, formula, "text")
+
+    @classmethod
+    def yes_no(cls, name: str, formula: str) -> Worked[bool]:
+        return Worked(name, formula, "boolean")
+
+    def of(self, record: Record) -> V | None:
+        """The value of a record that was read with it, or None if it cannot be known."""
+        if self.name not in record._values:
+            raise LookupError(f"{self.name} was not worked out for this record. Say .work_out() before it is read")
+        out: V | None = _made(self.kind, record._values[self.name])
+        return out
+
+
 class Count(_Asked[int]):
     """How many records of one link a record has."""
 
@@ -245,6 +281,7 @@ class _Way:
     descending: bool = False
     fixed: bool = False
     split: dict[str, Any] = field(default_factory=dict)
+    worked: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -270,7 +307,12 @@ class Records(Generic[R]):
 
     def _query(self, **more: Any) -> dict[str, Any]:
         w = self._way
-        return {"steps": list(w.steps), **({} if w.ids is None else {"ids": list(w.ids)}), **({"among": w.among} if w.among else {}), **more}
+        return {"steps": list(w.steps), **({} if w.ids is None else {"ids": list(w.ids)}), **({"among": w.among} if w.among else {}),
+                **({"worked_out": list(w.worked)} if w.worked else {}), **more}
+
+    def _columns(self) -> dict[str, Any]:
+        w = self._way
+        return {} if w.columns is None else {"columns": [*w.columns, *(x["name"] for x in w.worked if x["object_type_id"] == self._kind._type_id)]}
 
     # ------------------------------------------------------------ which ones
     def where(self, *conditions: Condition) -> Records[R]:
@@ -285,7 +327,7 @@ class Records(Generic[R]):
         step = {"object_type_id": link.type_id, "link": link.link_id, **({"back": True} if link.back else {}),
                 **({"details": [c.said for c in details]} if details else {})}
         kind: type[S] = self._client._types[link.type_id]
-        return Records(self._client, kind, _way=_Way((*self._way.steps, step), self._way.ids, self._way.among))
+        return Records(self._client, kind, _way=_Way((*self._way.steps, step), self._way.ids, self._way.among, worked=self._way.worked))
 
     def union(self, *others: Records[R]) -> Records[R]:
         """Those that are in this set or in any of the others, each record once. At most 20 sets can be joined."""
@@ -306,6 +348,11 @@ class Records(Generic[R]):
         so_far = w.among["sets"] if w.among and w.among["op"] == op and w.steps == steps and w.ids is None else [self._query()]
         return self._with(steps=steps, ids=None, among={"op": op, "sets": [*so_far, *(o._query() for o in others)]})
 
+    def work_out(self, *values: Worked[Any]) -> Records[R]:
+        """Work these out for each record, 10 at most in one question. Then conditions, sorting, sums and groups can use them too, and
+        ``value.of(record)`` gives them. For the records of one type, not of an interface."""
+        return self._with(worked=(*self._way.worked, *({"object_type_id": self._kind._type_id, "name": v.name, "formula": v.formula, "type": v.kind} for v in values)))
+
     def select(self, *props: Prop[Any]) -> Records[R]:
         """Read only these properties, which is quicker."""
         return self._with(columns=tuple(p.name for p in props))
@@ -325,7 +372,7 @@ class Records(Generic[R]):
         None. A page can have fewer records than you asked for and still not be the last one."""
         w = self._way
         got = self._client._call("POST", "objects", self._query(
-            size=size, **({"fixed": True} if w.fixed else {}), **({"after": after} if after else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
+            size=size, **({"fixed": True} if w.fixed else {}), **({"after": after} if after else {}), **self._columns(),
             **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
         return [self._kind(self._client, o) for o in got["objects"]], got["next"]
 
@@ -339,7 +386,7 @@ class Records(Generic[R]):
         while True:
             try:
                 got = self._client._call("POST", "watch", self._query(
-                    **({"seen": seen} if seen else {}), **({"wait": held} if held else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
+                    **({"seen": seen} if seen else {}), **({"wait": held} if held else {}), **self._columns(),
                     **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
             except DataGramError as exc:
                 if not (exc.status in (0, 429) or exc.status >= 500):

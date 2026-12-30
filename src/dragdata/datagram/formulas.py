@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Context, Decimal, DecimalException, localcontext, ROUND_HALF_UP
@@ -37,7 +39,7 @@ if TYPE_CHECKING:
 NUMBER, TEXT, DATE, YESNO, EMPTY = "number", "text", "date", "yes or no", "empty"
 # What a property type is called here, and what the kinds are called as property types.
 _KIND = {"integer": NUMBER, "decimal": NUMBER, "date": DATE, "datetime": DATE, "boolean": YESNO}
-_TYPE = {NUMBER: "decimal", DATE: "date", YESNO: "boolean", TEXT: "text", series.KIND: series.TYPE}
+TYPES = {NUMBER: "decimal", DATE: "date", YESNO: "boolean", TEXT: "text", series.KIND: series.TYPE}
 RESERVED = {"and", "or", "not", "yes", "no", "true", "false", "empty"}  # a property with such a name goes in [brackets]
 MAX_LENGTH, MAX_DEPTH, MAX_PER_TYPE = 1000, 40, 30
 BIGGEST = Decimal(10) ** 25
@@ -546,7 +548,7 @@ class Calculated:
     @property
     def properties(self) -> list[dict]:
         """Those that hold one value. Values over time are for the page of a record, not to filter, sort or add up by."""
-        return [{"name": n, "type": _TYPE[e.kind], "calculated": True} for n, e in self.ready.items() if e.kind != series.KIND]
+        return [{"name": n, "type": TYPES[e.kind], "calculated": True} for n, e in self.ready.items() if e.kind != series.KIND]
 
     def behind(self, prop: str) -> set[str]:
         """The stored properties that ``prop`` tells something about."""
@@ -785,10 +787,38 @@ def _built(conn: Connection, ws: str, type_id: str, properties: list[dict], text
     return build(properties, texts, _ways(conn, ws, type_id, instead, code=code), code.own, code.asks(type_id))
 
 
+_ALSO: ContextVar[dict[str, dict[str, str]] | None] = ContextVar("formulas_of_one_question", default=None)
+
+
+@contextmanager
+def also(texts: dict[str, dict[str, str]]) -> Iterator[None]:
+    """Inside, these formulas stand beside the saved ones of each type. ``worked_out.using`` checks them first."""
+    before = _ALSO.set(texts)
+    try:
+        yield
+    finally:
+        _ALSO.reset(before)
+
+
+def called(text: str) -> set[str]:
+    """The names in a formula that are followed by a bracket, in small letters."""
+    try:
+        found = list(tokens(text))
+    except FormulaError:
+        return set()
+    return {word.lower() for (kind, word), after in zip(found, found[1:]) if kind == "name" and after == ("op", "(")}
+
+
+def own_functions(conn: Connection, ws: str) -> set[str]:
+    """The functions in code that a formula can use here."""
+    code = _Code(conn, ws)
+    return {*code.own, *code.ready}
+
+
 def target(conn: Connection, ws: str, ident: str) -> I.Target | None:
     """What a metric or rule is about. An object type also has its calculated properties, an interface does not."""
     t = I.target(conn, ws, ident)
-    if t and not t.is_interface and (texts := _texts(conn, ws, ident)):
+    if t and not t.is_interface and (texts := {**_texts(conn, ws, ident), **(_ALSO.get() or {}).get(ident, {})}):
         t.calculated = _built(conn, ws, ident, t.properties, texts)
         t.properties = [*t.properties, *t.calculated.properties]
     return t
@@ -802,7 +832,7 @@ def listed(conn: Connection, ws: str) -> dict[str, list[dict]]:
         mine = [r for r in rows if r["object_type_id"] == tid]
         made = _built(conn, ws, tid, types[tid]["properties"], {r["name"]: r["formula"] for r in mine})
         out[tid] = [{"name": r["name"], "formula": r["formula"], "description": r["description"],
-                     "type": _TYPE[made.ready[r["name"]].kind] if r["name"] in made.ready else None,
+                     "type": TYPES[made.ready[r["name"]].kind] if r["name"] in made.ready else None,
                      "reads": sorted(made.needs.get(r["name"], ())), "linked": _linked_reads(made, r["name"]), "problem": made.problems.get(r["name"])} for r in mine]
     return out
 
@@ -842,7 +872,7 @@ def on_object(conn: Connection, ws: str, detail: dict, view: View, rows: Rows | 
     seen = [n for n in made.ready if not made.hidden(view, tid, n) and not (rows and rows.limited and made.linked_of([n]))]
     found = L.load(conn, ws, made, seen, today, [o["id"]])
     values = made.values(o["properties"], seen, today, found.of(o["id"]))
-    return [{"name": n, "value": values[n], "type": _TYPE[made.ready[n].kind], "formula": texts[n], "reads": sorted(made.needs[n]),
+    return [{"name": n, "value": values[n], "type": TYPES[made.ready[n].kind], "formula": texts[n], "reads": sorted(made.needs[n]),
              "linked": [x for k, s in made.linked_of([n]).items() for x in (
                  [{"type": s.way.type_name, "records": found.records(o["id"], k)}] if isinstance(s, L.Linked) else found.companies[k].seen(o["id"]))]}
             for n in seen]
@@ -900,7 +930,7 @@ def preview(conn: Connection, ws: str, type_id: str, body: FormulaBody, view: Vi
         total, empty = total + 1, empty + (v is None)
         if len(shown) < 5:
             shown.append({"id": r.id, "title": r.title, "value": v})
-    return {"type": _TYPE[made.ready[body.name].kind], "reads": sorted(made.needs[body.name]), "linked": _linked_reads(made, body.name), "looked_at": total, "empty": empty,
+    return {"type": TYPES[made.ready[body.name].kind], "reads": sorted(made.needs[body.name]), "linked": _linked_reads(made, body.name), "looked_at": total, "empty": empty,
             "why": next((c.why for c in found.companies.values() if c.why), None), "objects": shown}
 
 
