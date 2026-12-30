@@ -18,7 +18,6 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
-from functools import partial
 from typing import Any, Literal, NamedTuple
 
 import sqlalchemy as sa
@@ -30,7 +29,7 @@ from . import formats
 from . import graphops as G
 from . import interfaces as I
 from . import linked as L
-from . import areas, by_value, lists, places
+from . import areas, by_value, lists, narrow, places
 from . import db as T
 from . import measures as M
 from .actions import WIDE, ActionError, PropName, _number, _plain, _rounded, _Strict
@@ -43,6 +42,8 @@ OBJ = T.objects.c
 NUMERIC = ("integer", "decimal", "number", "currency")
 MAX_STEPS, MAX_CHARTS, MAX_BARS, MAX_EXPORT = 4, 8, 12, 100_000
 COUNT_LINKS_UP_TO = 5_000  # objects; beyond that it would take longer than the page itself
+SOME = 2_000  # objects
+FEW_OF = 5  # a filter that leaves less than a fifth of the objects is answered by reading them
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 _PLAIN = frozenset((str, int, float, bool))
 
@@ -285,7 +286,9 @@ def _whole(conn: Connection, ws: str, x: Exploration, about: I.Target, own: set[
     filter on something else than a few values. SQLite is for small workspaces."""
     if conn.dialect.name != "postgresql" or x.keep == "either":  # these are sorted by their names together, in Python
         return None
-    here = _set(conn, ws, x.steps, view, rows)
+    if not any(_many(conn, ws, s, view, rows) for s in {s.object_type_id: s for s in [*x.steps, *(x.against or [])]}.values()):
+        return None  # before links are looked up, only to do it again in Python
+    here = _set(conn, ws, x.steps, view, rows, alone=not x.against)
     there = _set(conn, ws, x.against, view, rows) if here and x.against else None
     if here is None or (x.against and there is None) or max(t["total"] for t in (*here.trail, *(there.trail if there else []))) <= COUNT_LINKS_UP_TO:
         return None
@@ -310,7 +313,7 @@ def _whole(conn: Connection, ws: str, x: Exploration, about: I.Target, own: set[
         held(of, there.total, 2, 3), held(of, total, *which) if x.keep else None, held(of, both + only + other, 1, 2, 3))
 
 
-def _set(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows) -> _Set | None:
+def _set(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows, alone: bool = False) -> _Set | None:
     """Where the steps lead, each worked out by the database from the one before. None if one of them has to be read."""
     meets: list[Any] = []
     trail: list[dict] = []
@@ -326,8 +329,14 @@ def _set(conn: Connection, ws: str, steps: list[Step], view: View, rows: Rows) -
             here, through = [*here, led[0]], led[1]
         elif about.is_interface and len(steps) > 1:
             return None
-        elif len(steps) == 1 and _how_many(conn, here) <= COUNT_LINKS_UP_TO:
-            return None
+        elif len(steps) == 1:
+            n_all = _how_many(conn, here)
+            if n_all <= COUNT_LINKS_UP_TO:
+                return None
+            # A small part of them is read faster than the database answers each question about it. How many it is about, is told by some of them.
+            worth = narrow.where(conn, about.maps, [(p, op, v) for p, tests in _by_property(about, s.conditions).items() for op, v in tests]) if alone and s.conditions and _simple(about, s.conditions) else None
+            if worth is not None and _how_many(conn, [OBJ.id.in_(sa.select(OBJ.id).where(*here).order_by(OBJ.id).limit(SOME)), worth]) < min(n_all, SOME) // FEW_OF:
+                return None
         found = _passing(conn, about, s.conditions, here)
         if found is None:
             return None
@@ -341,17 +350,27 @@ def _passing(conn: Connection, about: I.Target, conditions: list[M.Condition], h
     """What the objects in ``here`` have to meet as well, or None if they have to be read for it."""
     if not conditions:
         return here
-    if any(c.link_type_id or c.by_list() or c.part or about.calculated and c.property in about.calculated.ready for c in conditions):
+    if not _simple(about, conditions):
         return None
-    numbers = {p["name"] for p in about.properties if p.get("type") in NUMERIC}
-    if any(c.property in numbers and c.op in ("gt", "gte", "lt", "lte") for c in conditions):  # too many different values, and most records are left out before they are read
-        return None
+    asked = _by_property(about, conditions)
+    # First those that surely fail are left out, in the way that a question which reads every object does it too.
+    worth = narrow.where(conn, about.maps, [(p, op, v) for p, tests in asked.items() for op, v in tests])
+    here = here if worth is None else [*here, worth]
+    only = by_value.passing(conn, about, here, asked)
+    return None if only is None else [*here, only]
+
+
+def _simple(about: I.Target, conditions: list[M.Condition]) -> bool:
+    """Whether each of them is about a value that the object itself holds."""
+    return not any(c.link_type_id or c.by_list() or c.part or about.calculated and c.property in about.calculated.ready for c in conditions)
+
+
+def _by_property(about: I.Target, conditions: list[M.Condition]) -> dict[str, list[tuple[str, Any]]]:
     d = M.MeasureDefinition(kind="metric", name="explored", title="Explored", object_type_id=about.id, conditions=conditions)
     asked: dict[str, list[tuple[str, Any]]] = {}
     for c, v in M._asked(d, T.now().date())[0]:
         asked.setdefault(c.property or "", []).append((c.op, v))
-    only = by_value.passing(conn, about, here, {p: partial(_meets, tests) for p, tests in asked.items()})
-    return None if only is None else [*here, only]
+    return asked
 
 
 def _led(conn: Connection, ws: str, s: Step, before: str, about: I.Target, meets: list[Any], view: View, rows: Rows) -> tuple[Any, dict | None] | None:
@@ -392,12 +411,14 @@ def _in(t: sa.Table, *parts: int) -> Any:
     return sa.exists().where(t.c.id == OBJ.id, *([t.c.part.in_(parts)] if parts else []))
 
 
+def _many(conn: Connection, ws: str, s: Step, view: View, rows: Rows) -> bool:
+    """Whether there are more objects of the type of this step than are read at once."""
+    here = [OBJ.workspace_id == ws, OBJ.object_type_id.in_(_about(conn, ws, s, view)[1].type_ids), OBJ.status == "active", *([rows.where()] if rows.limited else [])]
+    return conn.execute(sa.select(OBJ.id).where(*here).offset(max(COUNT_LINKS_UP_TO, 0)).limit(1)).first() is not None
+
+
 def _how_many(conn: Connection, meets: list[Any]) -> int:
     return conn.execute(sa.select(sa.func.count()).select_from(T.objects).where(*meets)).scalar() or 0
-
-
-def _meets(tests: list[tuple[str, Any]], value: Any) -> bool:
-    return all(M.compare(value, op, right) for op, right in tests)
 
 
 def _weighed(values: Tally, total: int) -> Held:

@@ -23,7 +23,7 @@ from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import narrow
-from .conditions import number
+from .conditions import compare, number
 from .interfaces import Target, Way
 from .row_limits import Rows
 
@@ -252,25 +252,35 @@ def in_order(conn: Connection, t: Target, prop: str, here: Sequence[Any], order:
 FEW = 2_000  # different values of one property that a condition is worked out for
 
 
-def passing(conn: Connection, t: Target, here: Sequence[Any], tests: Mapping[str, Callable[[Any], bool]]) -> Any | None:
+def passing(conn: Connection, t: Target, here: Sequence[Any], tests: Mapping[str, Sequence[tuple[str, Any]]]) -> Any | None:
     """The records in ``here`` whose properties pass, as a condition for the database: each different value of a property is
-    checked once, in Python. None if there are too many, or if the database cannot open a record. For PostgreSQL only."""
+    checked once, in Python, and plain numbers are compared with a number by the database. ``tests`` holds (op, value). None if there are too many, or if the database cannot open a record. For PostgreSQL only."""
     if conn.execute(sa.select(OBJ.id).where(*here, sa.cast(OBJ.properties, sa.Text).bool_op("~*")(narrow.CANNOT_OPEN)).limit(1)).first():
         return None
     kinds = []
     for type_id, names in t.maps.items():
         these = [OBJ.object_type_id == type_id]
-        for p, holds in tests.items():
+        for p, asked in tests.items():
             own = p if names is None else names.get(p)
             raw = sa.cast(OBJ.properties.op("->")(sa.literal(own, sa.String)), sa.Text) if own is not None else sa.null()
-            one = _apart(sa.select(raw.label("raw")).where(*here, *these[:1], OBJ.is_stub.is_(False)), True, "one")
+            limits = [(op, n) for op, v in asked if op in _COMPARED and (n := number(v)) is not None]
+            text = sa.func.btrim(raw, '"')
+            plain = sa.func.coalesce(sa.and_(sa.func.length(text) <= LONGEST, text.bool_op("~")(_PLAIN)), sa.false()) if own is not None and len(limits) == len(asked) else None
+            one = _apart(sa.select(raw.label("raw")).where(*here, *these[:1], OBJ.is_stub.is_(False), *([sa.not_(plain)] if plain is not None else [])), True, "one")
             found = conn.execute(sa.select(one.c.raw).distinct().limit(FEW + 1)).scalars().all()
             if len(found) > FEW:
                 return None
-            good = [v for v in found if holds(None if v is None else _value(v))]
-            these.append(sa.or_(raw.in_([v for v in good if v is not None]), *([raw.is_(None)] if None in good else [])))
+            good = [v for v in found if _meets(None if v is None else _value(v), asked)]
+            passes = sa.or_(raw.in_([v for v in good if v is not None]), *([raw.is_(None)] if None in good else []))
+            if plain is not None:
+                passes = sa.case((plain, sa.and_(*(_COMPARED[op](sa.cast(text, sa.Numeric), sa.literal(n, sa.Numeric)) for op, n in limits))), else_=passes)
+            these.append(passes)
         kinds.append(sa.and_(*these))
     return sa.or_(OBJ.is_stub, *kinds)
+
+
+def _meets(value: Any, tests: Sequence[tuple[str, Any]]) -> bool:
+    return all(compare(value, op, right) for op, right in tests)
 
 
 def _apart(q: Any, postgres: bool, name: str) -> Any:

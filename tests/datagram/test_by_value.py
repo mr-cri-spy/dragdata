@@ -120,10 +120,11 @@ def test_few_rows_come_from_the_database(many):
         assert sum(r.n for r in by_value.read(conn, many.ws, t, ["status"], M.EVERY_ROW, first)) == 150
 
 
-def _explored(conn, w, monkeypatch, *conditions, used=True, rows=M.EVERY_ROW, **over) -> dict:  # noqa: F811
+def _explored(conn, w, monkeypatch, *conditions, used=True, rows=M.EVERY_ROW, few_of=10**9, **over) -> dict:  # noqa: F811
     x = E.Exploration(**{"steps": [{"object_type_id": w.inv["id"], "conditions": [*conditions]}], **over})
     with monkeypatch.context() as m:
-        m.setattr(E, "COUNT_LINKS_UP_TO", 0)
+        m.setattr(E, "COUNT_LINKS_UP_TO", -1)
+        m.setattr(E, "FEW_OF", few_of)
         found, whole = [], E._whole
         m.setattr(E, "_whole", lambda *a: found.append(whole(*a)) or found[-1])
         quick = E.run(conn, w.ws, x, EVERYTHING, rows)
@@ -157,7 +158,23 @@ def test_a_large_type_is_explored_without_reading_every_record(many, monkeypatch
         for conditions in ([("status", "eq", "OPEN")], [("status", "ne", "open")], [("status", "is_empty", None)], [("status", "in", ["paid", "5"])], [("qty", "eq", 2)],
                            [("dueDate", "gte", "2026-01-10"), ("dueDate", "lt", "2026-04-01"), ("currency", "is_set", None)]):
             _explored(conn, many, monkeypatch, *({"property": p, "op": op, **({"value": v} if v is not None else {})} for p, op, v in conditions))
-        _explored(conn, many, monkeypatch, {"property": "qty", "op": "gt", "value": 1}, used=False)
+        _explored(conn, many, monkeypatch, {"property": "qty", "op": "gt", "value": 1})
+        for c in TYPED:
+            _explored(conn, many, monkeypatch, c, {"property": "qty", "op": "lte", "value": 2})
+
+
+def test_a_filter_that_leaves_few_objects_is_answered_by_reading_them(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        _put(conn, many, [{"amount": i} for i in range(100)])
+        assert _explored(conn, many, monkeypatch, {"property": "amount", "op": "gte", "value": 80}, few_of=5)["total"] == 20
+        assert _explored(conn, many, monkeypatch, {"property": "amount", "op": "gte", "value": 81}, few_of=5, used=False)["total"] == 19
+
+
+def test_a_small_filter_beside_a_large_set_is_not_read(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        _put(conn, many, [{"amount": i} for i in range(100)])
+        few = [{"object_type_id": many.inv["id"], "conditions": [{"property": "amount", "op": "gte", "value": 95}]}]
+        assert _explored(conn, many, monkeypatch, few_of=5, against=few)["against"]["total"] == 5
 
 
 def test_an_exploration_keeps_to_what_someone_sees(many, monkeypatch):
@@ -211,7 +228,7 @@ def test_the_warning_about_currencies_when_the_currency_is_a_formula(many, monke
     many.call("PUT", f"ontology/types/{many.inv['id']}/formulas", {"name": "currency", "formula": "code"})
     with many.dg.rt.engine.begin() as conn:
         with monkeypatch.context() as m:
-            m.setattr(E, "COUNT_LINKS_UP_TO", 0)
+            m.setattr(E, "COUNT_LINKS_UP_TO", -1)
             d = E.run(conn, many.ws, E.Exploration(steps=[{"object_type_id": many.inv["id"]}], columns=["amount"], charts=["amount"]), EVERYTHING)
         assert d["charts"][0]["warning"] == "This mixes amounts in INR, USD"
 
@@ -415,6 +432,16 @@ def _same_exploration(conn, w, monkeypatch, steps, used=True, rows=M.EVERY_ROW, 
     return quick
 
 
+def test_small_sets_are_read_without_noting_links(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        cust, link, _ = _to_customers(conn, many)
+        def never(*a):
+            raise AssertionError("noted")
+        monkeypatch.setattr(E, "_noted", never)
+        x = E.Exploration(steps=[{"object_type_id": many.inv["id"]}, {"object_type_id": cust, "link": link}])
+        assert E.run(conn, many.ws, x, EVERYTHING)["total"] == 12
+
+
 def test_steps_to_linked_objects(many, monkeypatch):
     inv = many.inv["id"]
     with many.dg.rt.engine.begin() as conn:
@@ -432,7 +459,7 @@ def test_steps_to_linked_objects(many, monkeypatch):
             _same_exploration(conn, many, monkeypatch, [on(cust, pune), on(inv, open_, **back)], **over)
         _same_exploration(conn, many, monkeypatch, [on(inv, open_), on(cust, pune, **to), on(inv, **back)])
         _same_exploration(conn, many, monkeypatch, [on(cust, ("city", "eq", "Oslo")), on(inv, **back)], used=False)
-        _same_exploration(conn, many, monkeypatch, [on(inv, ("qty", "gt", 1)), on(cust, **to)], used=False)
+        _same_exploration(conn, many, monkeypatch, [on(inv, ("qty", "gt", 1), ("amount", "lt", 100)), on(cust, **to)])
         for sees in ([{"object_type_id": inv, "property": "currency", "values": ["USD"]}, {"object_type_id": cust, "property": None, "values": []}],
                      [{"object_type_id": inv, "property": None, "values": []}, {"object_type_id": cust, "property": "city", "values": ["Goa"]}]):
             for steps in ([on(inv, open_), on(cust, **to)], [on(cust), on(inv, **back)]):
@@ -454,3 +481,22 @@ def test_two_sets(many, monkeypatch, keep):
         assert d["against"]["here"] == d["against"]["there"] == 0 < d["against"]["both"]
         to = {"object_type_id": cust, "link": link}
         _same_exploration(conn, many, monkeypatch, [*a, to], against=[*b, to], keep=keep, used=keep != "either")
+
+
+def test_a_page_is_about_one_moment(many, monkeypatch):
+    """Someone changes the invoices after they were counted: the list still has the values that the charts are about."""
+    with many.dg.rt.engine.begin() as conn:
+        _put(conn, many, [{"amount": 5} for _ in range(30)])
+    links, edited = E._links, []
+
+    def after_an_edit(*a):
+        if not edited:
+            edited.append(1)
+            with many.dg.rt.engine.begin() as other:
+                other.execute(T.objects.update().where(T.objects.c.object_type_id == many.inv["id"]).values(properties={"amount": 999}))
+        return links(*a)
+    monkeypatch.setattr(E, "COUNT_LINKS_UP_TO", 0)
+    monkeypatch.setattr(E, "_links", after_an_edit)
+    x = {"steps": [{"object_type_id": many.inv["id"]}], "columns": ["amount"]}
+    assert {o["values"][0] for o in many.call("POST", "explore", x)["objects"]} == {5} and edited
+    assert {o["values"][0] for o in many.call("POST", "explore", x)["objects"]} == {999}

@@ -424,7 +424,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/explore")
     def explore(ws: str, body: E.Exploration, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """The objects that the steps lead to, with charts of their values. It changes nothing."""
-        with reading(ws, user, draft) as conn:
+        with DR.reading(rt.engine, ws, user, draft) if draft else one_moment() as conn:  # the charts, the list and what someone may see agree
             role = require_role(conn, ws, user, "viewer")
             view, rows = View.load(conn, ws, role, user["id"]), _rows(conn, ws, user, role, draft)
             return jsonable(E.run(conn, ws, body, view, rows))
