@@ -302,6 +302,35 @@ OVER_LINKS = {"count": ("count(Invoice)", "count(Invoice, amount > 100)", "count
               "words": ("different(Invoice, status)", "values_of(Invoice, first(status, 'none'))", "value_of(Invoice, currency)"), "time": ("latest(Invoice, dueDate, amount)",)}
 
 
+def test_properties_with_names_in_other_letters(many, monkeypatch):
+    """An older SQLite does not find them by a path, because they are stored in another way."""
+    assert [narrow.findable(False, n) for n in ("it's a", "a.b", "café", "प्रकार", 'a"b', "a\\b")] == [True, True, False, False, False, False]
+    own, names = many.inv["id"], ("café", "प्रकार", 'a"b', "a\\b", "a.b", "a[0]")
+    with many.dg.rt.engine.begin() as conn:
+        customer, _, _ = _to_customers(conn, many)
+        rows = conn.execute(sa.select(T.objects.c.id, T.objects.c.properties).where(T.objects.c.object_type_id == own)).all()
+        for i, r in enumerate(rows):
+            conn.execute(T.objects.update().where(T.objects.c.id == r.id).values(properties={"amount": 2, **{n: i % 4 for n in names}}))
+        conn.execute(T.object_types.update().where(T.object_types.c.id == own).values(properties=[{"name": n, "type": "decimal"} for n in ("amount", *names)]))
+    many.call("PUT", f"ontology/types/{own}/formulas", {"name": "twice", "formula": "café * amount"})
+    many.call("PUT", f"ontology/types/{customer}/formulas", {"name": "all", "formula": "total(Invoice, café)"})
+    with many.dg.rt.engine.begin() as conn:
+        d = {"kind": "metric", "name": "cups", "title": "Cups", "object_type_id": own}
+        def value(m, **over) -> float:
+            return float(M.evaluate(conn, many.ws, M.MeasureDefinition(**{**d, **over}))["value"])
+        for quick in (True, False):
+            with monkeypatch.context() as m:
+                if not quick:
+                    m.setattr(M, "_together", lambda *a: None)
+                    m.setattr(L, "_at_once", lambda *a: False)
+                got = [value(m, aggregate="sum", property=n, conditions=[{"property": n, "op": "gte", "value": 1}]) for n in names]
+                got += [value(m, aggregate="sum", property="twice"), value(m, aggregate="sum", property="all", object_type_id=customer),
+                        value(m, aggregate="count", conditions=[{"property": "café", "op": "is_set"}])]
+            if quick:
+                first = got
+        assert first == got and len(set(got[:6])) == 1 and got[0] > 100 and got[6] == 2 * got[0] and got[7] > 0
+
+
 def _to_customers(conn, w) -> tuple[str, str, int]:  # noqa: F811
     """The 400 invoices are of 12 customers, some of more than one."""
     pick, now = random.Random(5), T.now()

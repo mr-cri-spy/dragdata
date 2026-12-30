@@ -29,6 +29,9 @@ def w(dg_with):
     w = base.party.__wrapped__(base.w.__wrapped__(dg_with(public_url=BASE)))
     w.call("PUT", "action-types", {"name": "correct_phone", "title": "Correct the phone", "object_type_id": w.party, "requires_approval": False,
                                    "parameters": [{"name": "phone"}], "edits": [{"op": "set_property", "property": "phone", "parameter": "phone"}]})
+    w.call("PUT", "action-types", {"name": "refer", "title": "Say who referred them", "object_type_id": w.types["Customer"]["id"], "requires_approval": False,
+                                   "parameters": [{"name": "by", "type": "object", "object_type_id": w.party}],
+                                   "edits": [{"op": "add_link", "name": "referred by", "parameter": "by"}]})
     w.maps = next(i["properties"] for i in w.get("ontology")["interfaces"][0]["implementations"] if i["object_type_id"] == w.types["Supplier"]["id"])
     return w
 
@@ -126,6 +129,45 @@ def test_an_interface_never_takes_the_name_of_a_type(tmp_path):
     (tmp_path / "datagram_client.ts").write_text(library.write("typescript", odd, ""))
     _compiles(tmp_path)
     assert _compile(tmp_path, library.write("java", odd, "")) == ""
+
+
+PYTHON = """
+from datagram_client import Customer, DataGram, Party, Supplier
+def ask(dg: DataGram, c: Customer, s: Supplier, p: Party) -> None:
+    for by in (c, s, p):
+        dg.actions.refer(c, by=by, why="They said so")
+    dg.actions.refer(c, by=s, why="They said so")
+    dg.actions.refer(c, by="S1", why="They said so")  # type: ignore[arg-type]
+"""
+JAVA = """import datagram.DataGramClient.*;
+class Ask {
+  static void ask(DataGram dg, Customer c, Supplier s, Party p) {
+    for (Row by : java.util.List.of(c, s, p)) dg.actions.refer(c).by(by).ask("They said so");
+    dg.actions.refer(c).by(s).by(p).ask("They said so");
+  }
+}
+"""
+
+
+def test_an_input_of_an_interface_takes_a_record_of_each_of_its_types(w, tmp_path, address):
+    lib = _load(_file(w), tmp_path)
+    (tmp_path / "app.py").write_text(PYTHON)
+    assert _strict(tmp_path / "app.py") == ""
+    dg = lib.DataGram(_token(w, "read", "propose")["token"], address)
+    first = dg.objects(lib.Customer).get("C1")
+    kohinoor = dg.objects(lib.Supplier).get("S1")
+    assert dg.actions.refer(first, by=kohinoor, why=WHY).status == "waiting"
+    assert dg.actions.refer(first, by=dg.objects(lib.Party, [kohinoor.object_id]).first(), why=WHY, check_only=True)
+    assert _compile(tmp_path, _file(w, "java"), Ask=JAVA) == ""
+    (tmp_path / "datagram_client.ts").write_text(_file(w, "typescript"))
+    (tmp_path / "ask.ts").write_text('''import { Customer, DataGram, Party, Supplier } from "./datagram_client.ts";
+export async function ask(dg: DataGram, c: Customer, s: Supplier, p: Party) {
+  for (const by of [c, s, p]) await dg.actions.refer(c, { by }, { why: "They said so" });
+  // @ts-expect-error a key is not a record
+  await dg.actions.refer(c, { by: "S1" }, { why: "They said so" });
+}
+''')
+    _compiles(tmp_path)
 
 
 def test_the_python_library(w, tmp_path, address):

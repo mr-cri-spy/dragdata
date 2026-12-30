@@ -75,6 +75,7 @@ DataGram, and anew for each page of a long list.
 
 **An interface is there like a type.** If `Party` [covers customers and suppliers](DATAGRAM_INTERFACES.md), `dg.objects(Party)` reads both under the shared names, and can be
 narrowed down, split, added up, joined and watched. An action over an interface takes such a record.
+An input that is a record of an interface takes one of each of its types too (in Java any record; the workspace checks it).
 
 - `dg.objects(Customer).with_id(party.object_id)` gives the whole customer, or nothing if the party is a supplier. In TypeScript it is `dg.objects(Customer, [party.$id]).first()`.
 - An interface has no key and no links here, also where it has [shared links](DATAGRAM_INTERFACES.md#links-that-the-types-share).

@@ -48,9 +48,8 @@ class Alike:
 
 
 def possible(conn: Connection, t: Target, props: Collection[str]) -> bool:
-    """SQLite finds a property by a path, in which these two characters mean something."""
-    return conn.dialect.name == "postgresql" or not any(
-        c in own for p in props for m in t.maps.values() if (own := p if m is None else m.get(p)) for c in '"\\')
+    postgres = conn.dialect.name == "postgresql"
+    return all(narrow.findable(postgres, own) for p in props for m in t.maps.values() if (own := p if m is None else m.get(p)))
 
 
 def read(conn: Connection, ws: str, t: Target, props: Collection[str], seen: Rows, worth: Any | None,
@@ -145,7 +144,7 @@ def reached(conn: Connection, ws: str, link_type_id: str, own: str, type_id: str
     The result as a whole is None if the database cannot look for one of these names."""
     postgres = conn.dialect.name == "postgresql"
     names = sorted(props)
-    if not postgres and any(c in p for p in names for c in '"\\'):
+    if not all(narrow.findable(postgres, p) for p in names):
         return None
     k = T.links.c
     here, there = (k.source_id, k.target_id) if own == "source" else (k.target_id, k.source_id)

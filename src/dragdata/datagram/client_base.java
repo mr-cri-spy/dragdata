@@ -671,9 +671,9 @@ public final class DataGramClient {
       });
     }
     /** Not one of Java's own, whose name a type of the workspace could have. */
-    interface Sending<T> { T send(); }
+    interface sending<T> { T send(); }
     /** What was sent, and the files forgotten once it is certain what became of them. */
-    final <T> T sent(List<? extends Asking<?>> asks, boolean checkOnly, Sending<T> how) {
+    final <T> T sent(List<? extends Asking<?>> asks, boolean checkOnly, sending<T> how) {
       T out;
       try {
         out = how.send();

@@ -54,10 +54,11 @@ def test_most_of_what_does_not_pass_is_not_read(w):  # noqa: F811
         assert not _found(conn, w, [("it's a", "gte", "2026-01-01")]) & {at["'2025-12-31'"], at["5"], "none"}
         unopened = {at[repr(v)] for v in ("a\x00b", "\ud83d\ude00", "\ud800")} if conn.dialect.name == "postgresql" else set()
         assert _found(conn, w, [("it's a", "is_empty", None)]) - unopened == {at["None"], at["''"], at["[]"], "none"}
-        # A formula, a name that would end the path early, and a type that has no such property are left to the check in Python.
+        # A formula, a name that would end the path early on SQLite, and a type that has no such property are left to the check in Python.
         everything = {f"o{i}" for i in range(len(STORED))} | {"none"}
         assert _found(conn, w, [("it's a", "gt", 6)], calculated={"it's a"}) == everything
-        assert _found(conn, w, [('it"s', "gt", 6)]) == everything
+        nobody = _found(conn, w, [("nothing", "gt", 6)])
+        assert _found(conn, w, [('it"s', "gt", 6)]) == (nobody if conn.dialect.name == "postgresql" else everything) and nobody < everything
         assert _found(conn, w, [("size", "gt", 6)], {w.inv["id"]: {}}) == everything
         assert _found(conn, w, [("size", "gt", 6)], {w.inv["id"]: {"size": "it's a"}}) == _found(conn, w, [("it's a", "gt", 6)])
 

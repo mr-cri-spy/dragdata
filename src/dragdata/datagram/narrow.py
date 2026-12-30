@@ -30,6 +30,12 @@ CANNOT_OPEN = r"\\u(0000|d[89a-f])"
 _EMPTY = ("null", '""', "[]")
 
 
+def findable(postgres: bool, name: str) -> bool:
+    """Whether the database can look for a property of this name in the JSON of a record. SQLite does so by a path, and an older one
+    compares it with the name as it is stored, where quotation marks, ``\\`` and letters outside ASCII are written in another way."""
+    return postgres or json.dumps(name) == f'"{name}"'
+
+
 def where(conn: Connection, maps: Mapping[str, Mapping[str, str] | None], tests: Iterable[tuple[str, str, Any]],
           calculated: Collection[str] = ()) -> Any | None:
     """What a record must be like to be worth reading, or None if the database cannot tell.
@@ -44,7 +50,7 @@ def where(conn: Connection, maps: Mapping[str, Mapping[str, str] | None], tests:
     for type_id, names in maps.items():
         own = [(p if names is None else names.get(p), op, v) for p, op, v in known]
         kinds.append(sa.and_(OBJ.object_type_id == type_id, *(
-            _one(postgres, name, op, v) for name, op, v in own if name is not None and '"' not in name and "\\" not in name)))
+            _one(postgres, name, op, v) for name, op, v in own if name is not None and findable(postgres, name))))
     worth = sa.or_(OBJ.is_stub, *kinds)
     return sa.case((sa.cast(OBJ.properties, sa.Text).op("~*")(CANNOT_OPEN), sa.true()), else_=worth) if postgres else worth
 
