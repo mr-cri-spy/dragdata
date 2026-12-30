@@ -201,6 +201,10 @@ class Worker:
                     self._stop.wait(max(self.poll, wait))
         threading.Thread(target=loop, name=f"datagram-{what}", daemon=True).start()
 
+    def _forget(self) -> None:
+        from .fixed_lists import clear_away  # it builds on the runtime, which starts this
+        clear_away(self.engine)
+
     def _erase(self) -> None:
         attached.erase_workspaces(self.engine, self.store)
 
@@ -213,6 +217,7 @@ class Worker:
             self._beside("duplicates", lambda: look_one(self.engine), 15)
             self._beside("attached files", lambda: attached_text.read_one(self.engine, self.store), 15)
             self._beside("left-over files", lambda: attached.clear_away(self.engine, self.store), 3600)
+            self._beside("lists for programs", self._forget, 300)
             self._beside("deleted workspaces", self._erase, 3600)
             if settings.emails:
                 self._beside("emails", lambda: mail_one(self.engine, settings))

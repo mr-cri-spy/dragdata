@@ -61,6 +61,7 @@ The [Java library](#in-java) differs a little from the other two.
 | Narrow down | `.where(...)` with `eq`, `gt`, `one_of`, `is_empty`, `like`, a day counted from today, or how many links there are | the same, in camel case |
 | Follow links | `.to(Invoice.links.x)` for all, `invoice.linked(...)` for one, up to three in a row | `.to(...)`, `dg.linked(invoice, ...)` |
 | Join sets | `.union(b)`, `.intersect(b)`, `.subtract(b)`, also with several | the same |
+| [A long list as it is now](#a-long-list-as-it-was-at-one-moment) | `for x in records.fixed()` | the same, with `for await` |
 | Add up | `.count()`, `.sum(p)`, `.avg(p)`, `.min(p)`, `.max(p)`, `.percentile(p)`, `.different(p)` | the same |
 | Groups | `.split(p, every="month").groups("sum", q)` | `.split(p, { every: "month" }).groups("sum", q)` |
 | [News of changes](#news-of-changes) | `for change in records.watch(): ...` | `const stop = records.watch((change) => ...)` |
@@ -304,7 +305,7 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 | | |
 |---|---|
 | `GET /api/dg/v1/ontology` | The types, links, actions, functions and metrics, with their ids and a version |
-| `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `among` if it is only about a joined set (`{"op": "union", "sets": [...]}`, also `intersect` and `subtract`, each set with its own `steps`), `columns`, `sort`, `size` and `after` |
+| `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `among` if it is only about a joined set (`{"op": "union", "sets": [...]}`, also `intersect` and `subtract`, each set with its own `steps`), `columns`, `sort`, `size` and `after`. With `fixed`, send the same question for each page, and all of them are from the moment that `as_of` in the answer says |
 | `POST /api/dg/v1/watch` | The same `steps`, `ids`, `among`, `columns` and `sort`. Gives a `mark` with up to 1,000 records. Send it as `seen` next time: `objects` is null if nothing changed. With `wait`, 25 at most, the answer can take so many seconds, until there is news. If `held` is false in it, ask again only after some seconds |
 | `GET /api/dg/v1/objects/{type}/{record}/files/{file}` | What is in a file that the record has now. The id of the file is in the value, as `contract.pdf [at_...]` |
 | `POST /api/dg/v1/aggregate` | The same `steps`, with `aggregate`, `property` and how to split |
@@ -323,10 +324,19 @@ that each take about as long. A total took 0.9 seconds, one record by its key 0.
 whole list is sorted each time. Watching 100 of them took 0.4 seconds at first, and 0.05 each time that nothing in the workspace had changed. With four records and 200 open questions, a change on PostgreSQL reached the
 first reader after 0.1 seconds and the last after 4, and another request in between took 0.1. A page holds 1,000 records at most, and groups are shown up to 50.
 
-Records that change while a list is read are read as they are at that moment. There is no snapshot of the whole list.
+## A long list as it was at one moment
+
+Records that change while a list is read page by page are read as they are at that moment. In a sort order such a record can then be missing, or come twice.
+`records.fixed()` reads all pages as the list is when the first one is asked for, so an export or a total fits one moment.
+
+- DataGram reads and sorts the list once and keeps its pages for 10 minutes, for this reader alone. After that the reading stops with an error (410), and starts again from the first page.
+- 100,000 records at most, and 10 lists for each reader. The oldest makes room for a new one.
+- If what the reader may see changes meanwhile, or a type does, the rest is refused (409). A record that was deleted meanwhile is still in the pages until they are gone.
+- On the machine and invoices [below](#speed-and-limits), on 30 December 2026: all 100,000 in the order of their amount took 3.5 seconds in the database's part of the work, 3 of them for the first page.
+  Page by page without `fixed`, each of the 100 pages takes 2. The kept pages took 5 MB.
 
 ## What Palantir's SDK has and this does not
 
-Compared with its public documentation on 29 December 2026, not in a tenant. It also has: one connection for the changes to many lists; one fixed view of the data while paging;
+Compared with its public documentation on 29 December 2026, not in a tenant. It also has: one connection for the changes to many lists;
 media sets; values worked out for one query; and packages for Conda and Maven that are ready to use.
 Links between two records of the same type are here only possible where the link has details.

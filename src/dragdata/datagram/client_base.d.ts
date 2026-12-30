@@ -189,6 +189,7 @@ interface Way {
         sort: string;
         descending: boolean;
     };
+    readonly fixed?: boolean;
     readonly split?: {
         [part: string]: unknown;
     };
@@ -217,6 +218,9 @@ export declare class Records<T extends Row> implements AsyncIterable<T> {
     select<K extends Exclude<keyof T, keyof Row> & string>(...names: K[]): Records<Pick<T, K | keyof Row>>;
     /** Records without a value come last. In a long list each page then takes as long as the whole. */
     orderBy(prop: Prop<any>, descending?: boolean): Records<T>;
+    /** Read them as they all are when the reading starts, whatever changes meanwhile. At most 100,000 records, within 10 minutes.
+     * In a sort order this is also quicker, because the list is sorted once. */
+    fixed(): Records<T>;
     /** Up to `size` records, 1,000 at most, and what to give as `after` for the next ones. There are no more when `next` is
      * null. A page can have fewer records than you asked for and still not be the last one. */
     page(size?: number, after?: string | null): Promise<Page<T>>;

@@ -110,6 +110,7 @@ class Columns(Set):
 class Page(Columns):
     after: str | None = Field(default=None, max_length=40)  # ``next`` of the page before
     size: int = Field(default=100, ge=1, le=MAX_PAGE)
+    fixed: bool = False  # all pages as the list is when the first one is asked for
 
 
 class Watch(Columns):
@@ -566,7 +567,8 @@ def _measures(conn: Connection, ws: str, view: View) -> list[dict]:
 
 # --------------------------------------------------------------------------- the routes
 def build_program_router(rt: Runtime) -> APIRouter:
-    from . import packages  # they build on this module
+    from . import fixed_lists as FL  # they build on this module
+    from . import packages
     from . import watching as W
     router = APIRouter(prefix="/api/dg", tags=["DataGram programs"], dependencies=[Depends(guard(rt.engine))])
 
@@ -611,9 +613,9 @@ def build_program_router(rt: Runtime) -> APIRouter:
         return found
 
     @contextmanager
-    def reading() -> Iterator[Connection]:
+    def reading(one_moment: bool = False) -> Iterator[Connection]:
         try:
-            with rt.engine.connect() as conn:
+            with T.one_moment(rt.engine) if one_moment else rt.engine.connect() as conn:
                 yield conn
         except ActionError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
@@ -653,8 +655,12 @@ def build_program_router(rt: Runtime) -> APIRouter:
 
     @router.post("/v1/objects")
     def objects(body: Page, g: dict = Depends(bearer)) -> dict:
-        with reading() as conn:
+        with reading(body.fixed) as conn:
             _within(conn, g["workspace_id"], body, g["only"])
+            if body.fixed:
+                who = g["user"]["id"] if "user" in g else g["id"]
+                return FL.go_on(conn, g["workspace_id"], body, who, *_eyes(conn, g), g["only"], "user" in g) if body.after else FL.begin(
+                    rt.engine, conn, g["workspace_id"], body, who, *_eyes(conn, g), g["only"], "user" in g)
             return jsonable(page(conn, g["workspace_id"], body, *_eyes(conn, g), tell_hidden="user" in g))
 
     @router.get("/v1/objects/{type_id}/{oid}/files/{aid}")
