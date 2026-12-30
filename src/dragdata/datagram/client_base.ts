@@ -51,6 +51,13 @@ export interface AttachedFile {
   readonly typeId: string;
 }
 
+/** A file to give to an action, 10 MB at most. For one that a person chose on a page: `new NewFile(file.name, file)`. */
+export class NewFile {
+  readonly name: string;
+  readonly content: Blob;
+  constructor(name: string, content: Blob) { this.name = name; this.content = content; }
+}
+
 /** A record of a type, whichever of its properties were read. */
 export type Ref<T extends Row> = Pick<T, keyof Row>;
 
@@ -120,7 +127,7 @@ export interface Page<T> { readonly records: T[]; readonly next: string | null }
  * conditions, was removed, or may no longer be seen. */
 export interface Change<T> { readonly records: T[]; readonly added: T[]; readonly changed: T[]; readonly gone: T[] }
 
-/** `every` is in seconds, 5 if you do not say and 2 at least. `onError` gets what ended the watching. Without it that is
+/** With `every` DataGram is asked only every so many seconds, 2 at least. Without it news comes at once. `onError` gets what ended the watching. Without it that is
  * thrown where nobody catches it, so that it is not lost. */
 export interface Watching { readonly every?: number; readonly onError?: (error: DataGramError) => void }
 
@@ -140,7 +147,7 @@ export interface Metric {
 }
 
 /** An action that was asked for. It is `waiting` until a person decides, or `applied` if it was done at once. `possible` is the
- * answer to a check. */
+ * answer to a check, and `collected` means that `together` sends it. */
 export interface Run { readonly id: string | null; readonly action: string; readonly status: string; readonly objectId: string | null }
 
 /** `why` is read by the person who decides. The same `key` never asks twice. With `checkOnly` nothing is kept. */
@@ -149,6 +156,7 @@ export interface Ask { readonly why: string; readonly key?: string; readonly che
 export type Every = "hour" | "day" | "week" | "month" | "quarter" | "year";
 export interface Split { readonly every?: Every; readonly yearStarts?: number; readonly bands?: number[]; readonly width?: number }
 
+interface Collected { readonly action: string; readonly object_id: string | null; readonly given: object; readonly why: string; readonly key: string | null }
 interface Step { object_type_id: string; link?: string; back?: true; conditions?: Condition[]; details?: Condition[] }
 interface Joined { readonly op: "union" | "intersect" | "subtract"; readonly sets: object[] }
 interface Way {
@@ -219,23 +227,30 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   }
 
   /** Tells `onChange` what there is now, all of it as `added`, and then each change to these records, 1,000 at most. Call what it
-   * gives back to stop. DataGram is asked every few seconds, so what changes and changes back in between is not seen. While it
-   * cannot be reached the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
+   * gives back to stop. News usually comes within a second. From the fourth list that one client watches it takes some seconds,
+   * because a browser has few connections. What changes and changes back at once is not seen. While DataGram cannot be reached
+   * the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
   watch(onChange: (change: Change<T>) => void, how: Watching = {}): () => void {
     const every = Math.max(2, how.every ?? 5) * 1000;
     let on = true, wait = every, seen: string | null = null, before = new Map<string, [string, T]>();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined, asked: AbortController | undefined;
     const ask = async (): Promise<void> => {
-      if (seen !== null && (globalThis as { document?: { hidden: boolean } }).document?.hidden) return;
-      let got: { mark: string; objects: Found[] | null; hidden?: string[] };
+      if (seen !== null && (globalThis as { document?: { hidden: boolean } }).document?.hidden) { wait = every; return; }
+      let got: { mark: string; objects: Found[] | null; hidden?: string[]; held?: boolean };
+      const held = how.every === undefined ? this.client.leaveOpen() : 0; // seconds that the answer may take
       try {
-        got = await this.client.call("POST", "watch", this.query({ columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...this.way.sort })) as typeof got;
+        asked = new AbortController();
+        got = await this.client.call("POST", "watch", this.query({
+          columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...(held && { wait: held }), ...this.way.sort,
+        }), asked.signal) as typeof got;
       } catch (e) {
         if (!(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500)) throw e;
-        wait = Math.min(60_000, wait * 2);
+        wait = Math.min(60_000, Math.max(every, wait) * 2);
         return;
+      } finally {
+        if (held) this.client.closed();
       }
-      wait = every;
+      wait = !got.held ? every : got.objects === null ? 0 : 500;
       if (!on || got.objects === null) return;
       const found = got.objects, rows = this.all(found, got.hidden);
       const now = new Map(rows.map((r, n) => [r.$id, [JSON.stringify([found[n], r.$hidden]), r] as [string, T]]));
@@ -256,7 +271,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
       });
     };
     next();
-    return () => { on = false; clearTimeout(timer); };
+    return () => { on = false; clearTimeout(timer); asked?.abort(); };
   }
 
   private props(): [string, Prop<any>][] {
@@ -362,6 +377,9 @@ export class Client {
   private readonly base: string;
   private readonly token: string | (() => Promise<string>);
   private readonly timeout: number;
+  private open = 0;
+  private many: Collected[] | null = null;
+  private readonly files = new WeakMap<NewFile, Map<string, string>>(); // that DataGram has, while it is not known whether an action took them
 
   constructor(options: { token: string | (() => Promise<string>); url?: string; timeout?: number }, url: string, version: string, types: ObjectType<any>[]) {
     this.types = types;
@@ -387,12 +405,23 @@ export class Client {
   }
 
   /** @internal */
-  async call(method: "GET" | "POST", path: string, body?: object): Promise<unknown> {
+  async call(method: "GET" | "POST", path: string, body?: object, end?: AbortSignal): Promise<unknown> {
     return sent(this.base + path, {
       method, headers: { ...await this.signed(), accept: "application/json", "content-type": "application/json" },
-      ...(body && { body: JSON.stringify(body) }),
+      ...(body && { body: JSON.stringify(body) }), ...(end && { signal: end }),
     }, this.timeout);
   }
+
+  /** For so many seconds a question may stay open until there is news, or 0 if enough are open. Tell `closed` when it is over.
+   * @internal */
+  leaveOpen(): number {
+    const seconds = this.open < 3 ? Math.min(25, Math.floor(this.timeout / 2000)) : 0;
+    if (seconds) this.open++;
+    return seconds;
+  }
+
+  /** @internal */
+  closed(): void { this.open--; }
 
   private async signed(): Promise<{ authorization: string }> {
     return { authorization: `Bearer ${typeof this.token === "string" ? this.token : await this.token()}` };
@@ -424,9 +453,59 @@ export class Client {
 
   /** @internal */
   async act(name: string, record: Row | null, given: object, ask: Ask): Promise<Run> {
-    return ran(await this.call("POST", `actions/${name}`, {
-      object_id: record?.$id ?? null, parameters: filled(given), why: ask.why, key: ask.key ?? null, check_only: ask.checkOnly ?? false,
-    }));
+    const one: Collected = { action: name, object_id: record?.$id ?? null, given, why: ask.why, key: ask.key ?? null };
+    if (this.many === null) return (await this.send([one], ask.checkOnly ?? false, false))[0]!;
+    if (ask.checkOnly) throw new DataGramError("Say checkOnly for all of them, as the second input of together");
+    this.many.push(one);
+    return { id: null, action: name, status: "collected", objectId: one.object_id };
+  }
+
+  /** Collects the actions that `ask` asks for, 20 at most, and then asks for all of them, or for none if one is refused. `ask` does
+   * not wait for anything: `dg.together(() => { dg.actions.pay(a, {}, { why }); dg.actions.pay(b, {}, { why }); })`. */
+  async together(ask: () => void, how: { readonly checkOnly?: boolean } = {}): Promise<Run[]> {
+    if (this.many !== null) throw new DataGramError("One block of actions cannot be inside another");
+    const many: Collected[] = this.many = [];
+    try { ask(); } finally { this.many = null; }
+    return many.length ? this.send(many, how.checkOnly ?? false, true) : [];
+  }
+
+  private async send(many: Collected[], checkOnly: boolean, together: boolean): Promise<Run[]> {
+    const used: [NewFile, string][] = [];
+    const forget = (): void => used.forEach(([file, at]) => this.files.get(file)?.delete(at));
+    let got: unknown[];
+    try {
+      const asks: object[] = [];
+      for (const [n, { given, ...rest }] of many.entries()) {
+        const parameters = filled(given) as { [name: string]: unknown };
+        for (const [k, v] of Object.entries(parameters)) {
+          if (!(v instanceof NewFile)) continue;
+          const at = JSON.stringify([n, rest.action, rest.object_id, k]), sentBefore = this.files.get(v) ?? new Map<string, string>();
+          this.files.set(v, sentBefore);
+          used.push([v, at]);
+          // It is sent once, also if the program has to ask again after a lost connection.
+          if (!sentBefore.has(at)) sentBefore.set(at, await this.give(rest.action, v));
+          parameters[k] = sentBefore.get(at);
+        }
+        asks.push({ ...rest, parameters });
+      }
+      if (together) got = (await this.call("POST", "batch", { asks, check_only: checkOnly }) as { runs: unknown[] }).runs;
+      else {
+        const { action, ...one } = asks[0] as { action: string };
+        got = [await this.call("POST", `actions/${action}`, { ...one, check_only: checkOnly })];
+      }
+    } catch (e) {
+      if (e instanceof DataGramError && e.status !== 0 && e.status < 500) forget();
+      throw e;
+    }
+    if (!checkOnly) forget();
+    return got.map(ran);
+  }
+
+  private async give(action: string, file: NewFile): Promise<string> {
+    const got = await sent(`${this.base}actions/${action}/files?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST", headers: { ...await this.signed(), accept: "application/json", "content-type": "application/octet-stream" }, body: file.content,
+    }, this.timeout) as { value: string };
+    return got.value;
   }
 
   /** @internal */
@@ -455,10 +534,22 @@ async function sent(url: string, how: RequestInit, timeout = 60_000): Promise<un
   return taken(url, how, timeout, (answer) => answer.json());
 }
 
+/** Ends after so long, or when `end` does. */
+function until(timeout: number, end?: AbortSignal | null): AbortSignal {
+  const late = AbortSignal.timeout(timeout);
+  if (!end) return late;
+  const either = new AbortController();
+  for (const one of [late, end]) {
+    if (one.aborted) either.abort(one.reason);
+    one.addEventListener("abort", () => either.abort(one.reason), { once: true });
+  }
+  return either.signal;
+}
+
 async function taken<V>(url: string, how: RequestInit, timeout: number, read: (answer: Response) => Promise<V>): Promise<V> {
   let answer: Response;
   try { // a redirect would send the token to wherever it points
-    answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(timeout) });
+    answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: until(timeout, how.signal) });
     if (answer.ok) return await read(answer);
   } catch (e) {
     throw new DataGramError(`DataGram could not be reached: ${e instanceof Error ? e.message : String(e)}`);

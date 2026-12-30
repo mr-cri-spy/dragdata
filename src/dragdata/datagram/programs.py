@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import urllib.parse
@@ -29,11 +30,12 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import Field, ValidationError, model_validator
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
 
 from . import actions as AX
 from . import asking as ASK
@@ -60,6 +62,8 @@ from .visibility import EVERYTHING, View, guard
 
 MAX_PAGE, MAX_IDS, MAX_SETS = 1000, 1000, 20
 PART, PARTS = 500, 40  # so many records are looked at together, and so many times for one answer
+MAX_FILES = 100  # that somebody sent and no action holds yet
+ONLY_READS = "This token can only read. Ask a workspace owner for one that may propose changes"
 CLOSED = "A security label closes a kind of record in this workspace, so programs get nothing here"
 Id = Annotated[str, Field(min_length=1, max_length=40)]
 
@@ -109,6 +113,7 @@ class Page(Columns):
 
 class Watch(Columns):
     seen: str | None = Field(default=None, max_length=40)  # ``mark`` of the answer before
+    wait: int = Field(default=0, ge=0, le=25)  # seconds that the answer may take if there is nothing new yet
 
 
 class Sum(Set):
@@ -124,11 +129,24 @@ class Sum(Set):
     then_by: PropName | None = None
 
 
-class Asked(_Strict):
+class Input(_Strict):
     object_id: Id | None = None
     parameters: dict[str, Any] = Field(default_factory=dict, max_length=50)
     why: str = Field(min_length=10, max_length=500)  # read by the person who decides
     key: str | None = Field(default=None, min_length=8, max_length=80, pattern=r"^[\w.-]+$")  # the same key never asks twice
+
+
+class Asked(Input):
+    check_only: bool = False
+
+
+class OneOf(Input):
+    action: str = Field(min_length=1, max_length=120)
+
+
+class Together(_Strict):
+    """Actions that are all asked for, or none of them."""
+    asks: list[OneOf] = Field(min_length=1, max_length=20)
     check_only: bool = False
 
 
@@ -352,16 +370,44 @@ def _whole(v: Any) -> Any:
     return format(v, "f") if isinstance(v, Decimal) else AX.exact(v)
 
 
-def run_as(conn: Connection, g: dict, name: str, body: Asked, view: View, rows: Rows) -> dict:
-    """An action of the person who signed in to a page: done at once or waiting, as it would be in DataGram."""
-    ws, user = g["workspace_id"], g["user"]
+def ask(conn: Connection, g: dict, name: str, body: Input, only_try: bool) -> dict:
+    """Ask for an action, for the person of a page or for a program. The caller rolls it back after ``only_try``."""
+    _allow(g["only"], "actions", name)
+    _about_chosen(conn, g["workspace_id"], body, g["only"])
+    view, rows = _eyes(conn, g)
+    out = run_as(conn, g, name, body, view, rows, only_try) if "user" in g else request(conn, g["workspace_id"], name, body, g, view, only_try)
+    return {"id": None, "action": name, "status": "possible", "object_id": body.object_id} if only_try else out
+
+
+def takes_files(conn: Connection, g: dict, name: str) -> None:
+    """Refuse a file for an action that this token, or this person, cannot ask for or that takes none."""
+    if "propose" not in g["scopes"]:
+        raise ActionError(ONLY_READS, 403)
+    _allow(g["only"], "actions", name)
+    if "user" in g:
+        _may_act(g, _eyes(conn, g)[1])
+    a = T.action_types.c
+    d = conn.execute(sa.select(a.definition).where(a.workspace_id == g["workspace_id"], a.name == name, a.status == "active")).scalar()
+    if d is None:
+        raise ActionError(f"There is no action named {name!r}", 404)
+    if not any(p.type == "file" for p in AX.ActionDefinition.model_validate(d).parameters):
+        raise ActionError(f"The action {name!r} takes no file", 422)
+
+
+def _may_act(g: dict, rows: Rows) -> None:
     if rows.limited:
         raise ActionError(NOT_FOR_LIMITED, 403)
     if ROLES[g["role"]] < ROLES["editor"]:
         raise ActionError("This action needs the editor role", 403)
+
+
+def run_as(conn: Connection, g: dict, name: str, body: Input, view: View, rows: Rows, only_try: bool) -> dict:
+    """An action of the person who signed in to a page: done at once or waiting, as it would be in DataGram."""
+    ws, user = g["workspace_id"], g["user"]
+    _may_act(g, rows)
     who = hashlib.sha256(f"{g['page_id']} {user['id']}".encode()).hexdigest()[:12]
-    run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user, role=g["role"], view=view, note=body.why, only_try=body.check_only,
-                    idempotency_key=f"page:{who}:{body.key}" if body.key and not body.check_only else None)
+    run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=user["email"], user=user, role=g["role"], view=view, note=body.why, only_try=only_try,
+                    idempotency_key=f"page:{who}:{body.key}" if body.key and not only_try else None)
     if not run["repeated"]:
         conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=user["id"], action=f"action_run.{run['status']}", target=run["id"],
                                                     detail=jsonable({"action": name, "object_id": body.object_id, "web_page": g["name"]}), created_at=T.now()))
@@ -378,11 +424,16 @@ def _run_seen(conn: Connection, g: dict, run: Any) -> bool:
     return of_type is None or of_type in g["only"].types and run["object_id"] in rows.among(conn, ws, {run["object_id"]})
 
 
-def request(conn: Connection, ws: str, name: str, body: Asked, g: dict, view: View) -> dict:
-    actor = f"agent:{g['name']}"
+def _sender(g: dict) -> str:
+    """Who asks, as it stands on a run and on a file."""
+    return g["user"]["email"] if "user" in g else f"agent:{g['name']}"
+
+
+def request(conn: Connection, ws: str, name: str, body: Input, g: dict, view: View, only_try: bool) -> dict:
+    actor = _sender(g)
     run = AX.submit(conn, ws, name, body.object_id, body.parameters, submitted_by=actor, user=None, role=None, view=view,
-                    note=body.why, only_try=body.check_only,
-                    idempotency_key=f"api:{hashlib.sha256(actor.encode()).hexdigest()[:12]}:{body.key}" if body.key and not body.check_only else None)
+                    note=body.why, only_try=only_try, files=True,
+                    idempotency_key=f"api:{hashlib.sha256(actor.encode()).hexdigest()[:12]}:{body.key}" if body.key and not only_try else None)
     if not run["repeated"]:
         conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=None, action="api.action_submitted", target=run["id"],
                                                     detail=jsonable({"actor": actor, "action": name}), created_at=T.now()))
@@ -397,7 +448,7 @@ def request(conn: Connection, ws: str, name: str, body: Asked, g: dict, view: Vi
     return _state(run)
 
 
-def _about_chosen(conn: Connection, ws: str, body: Asked, only: Chosen | None) -> None:
+def _about_chosen(conn: Connection, ws: str, body: Input, only: Chosen | None) -> None:
     o = T.objects.c
     if only is not None and body.object_id is not None and conn.execute(
             sa.select(o.id).where(o.workspace_id == ws, o.id == body.object_id, o.object_type_id.in_(only.types))).first() is None:
@@ -452,7 +503,7 @@ def describe(conn: Connection, ws: str, only: Chosen | None = None, view: View |
                 "parameters": [{**p.model_dump(include={"name", "type", "choices", "several", "object_type_id"}),
                                 "description": p.label or p.name.replace("_", " "), "needed": p.required and not p.asked_if} for p in inputs]}
                for d in AX.list_action_types(conn, ws, view) if d["applies_to"]
-               for inputs in [[AX.Parameter.model_validate(p) for p in d["parameters"]]] if not any(p.type == "file" and p.required for p in inputs)]
+               for inputs in [[AX.Parameter.model_validate(p) for p in d["parameters"]]]]
     functions = [{"name": f.name, "description": f.about, "gives": f.gives, "inputs": CF._described(f)["inputs"]} for f in ASK.offered(conn, ws)]
     metrics = [{"name": m["name"], "title": m["title"], "description": m["description"]} for m in _measures(conn, ws, view)]
     out = {"types": kinds, **{k: sorted(v, key=lambda x: str(x["name"])) for k, v in (("actions", actions), ("functions", functions), ("metrics", metrics))}}
@@ -494,16 +545,31 @@ def _measures(conn: Connection, ws: str, view: View) -> list[dict]:
 
 # --------------------------------------------------------------------------- the routes
 def build_program_router(rt: Runtime) -> APIRouter:
-    from . import watching as W  # it builds on this module
+    from . import packages  # they build on this module
+    from . import watching as W
     router = APIRouter(prefix="/api/dg", tags=["DataGram programs"], dependencies=[Depends(guard(rt.engine))])
 
-    def grant(request: Request) -> dict:
+    def installer(request: Request) -> dict:
+        """The same for pip, which sends the token as the password of a name that does not matter."""
+        scheme, _, sent = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "basic":
+            return grant(request)
+        try:
+            return grant(request, base64.b64decode(sent, validate=True).decode().partition(":")[2])
+        except ValueError as exc:
+            raise HTTPException(401, "Send the token as the password", {"www-authenticate": 'Basic realm="datagram"'}) from exc
+
+    def bearer(request: Request) -> dict:
+        return grant(request)
+
+    def grant(request: Request, token: str | None = None, again: bool = False) -> dict:
         """The token's workspace and scopes. Another site cannot use one, because whoever opened the page could read it there,
-        but the site of a registered page can use the session of the person who signed in to it."""
+        but the site of a registered page can use the session of the person who signed in to it. ``again`` is for another look at a
+        request that was counted already."""
         origin = request.headers.get("origin")
         elsewhere = origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
-        scheme, _, token = request.headers.get("authorization", "").partition(" ")
-        token = token.strip() if scheme.lower() == "bearer" else ""
+        scheme, _, sent = request.headers.get("authorization", "").partition(" ")
+        token = (token if token is not None else sent if scheme.lower() == "bearer" else "").strip()
         of_person = token.startswith(OP.ACCESS)
         if elsewhere and not of_person:
             raise HTTPException(403, "Requests from other web pages are not accepted")
@@ -517,7 +583,8 @@ def build_program_router(rt: Runtime) -> APIRouter:
                     raise HTTPException(403, "This session belongs to another web page")
                 return found
             t = T.agent_tokens
-            conn.execute(t.update().where(t.c.id == found["id"]).values(last_used_at=T.now(), calls=t.c.calls + 1))
+            if not again:
+                conn.execute(t.update().where(t.c.id == found["id"]).values(last_used_at=T.now(), calls=t.c.calls + 1))
             if Rows.load(conn, found["workspace_id"], None, "viewer").limited:
                 raise HTTPException(403, CLOSED)
         return found
@@ -537,19 +604,19 @@ def build_program_router(rt: Runtime) -> APIRouter:
                                                 "x-content-type-options": "nosniff"})
 
     @router.get("/v1/ontology")
-    def ontology(g: dict = Depends(grant)) -> dict:
+    def ontology(g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             return jsonable(for_person(conn, g) if "user" in g else describe(conn, g["workspace_id"], g["only"]))
 
     @router.get("/v1/me")
-    def me(g: dict = Depends(grant)) -> dict:
+    def me(g: dict = Depends(bearer)) -> dict:
         """Who signed in to the page. A program is nobody."""
         if "user" not in g:
             raise HTTPException(404, "This token belongs to a program, not to a person")
         return jsonable({"name": g["user"]["name"], "email": g["user"]["email"], "role": g["role"], "until": g["expires_at"]})
 
     @router.post("/v1/sign-out")
-    def sign_out(g: dict = Depends(grant)) -> dict:
+    def sign_out(g: dict = Depends(bearer)) -> dict:
         if "user" not in g:
             raise HTTPException(404, "This token belongs to a program, not to a person")
         with rt.engine.begin() as conn:
@@ -557,20 +624,20 @@ def build_program_router(rt: Runtime) -> APIRouter:
         return {"ok": True}
 
     @router.get("/v1/library/{language}")
-    def own_library(language: library.Language, g: dict = Depends(grant)) -> Response:
+    def own_library(language: library.Language, g: dict = Depends(bearer)) -> Response:
         if "user" in g:
             raise HTTPException(403, "An owner downloads the library of a page")
         with reading() as conn:
             return write(g["workspace_id"], language, conn, g["only"])
 
     @router.post("/v1/objects")
-    def objects(body: Page, g: dict = Depends(grant)) -> dict:
+    def objects(body: Page, g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             _within(conn, g["workspace_id"], body, g["only"])
             return jsonable(page(conn, g["workspace_id"], body, *_eyes(conn, g), tell_hidden="user" in g))
 
     @router.get("/v1/objects/{type_id}/{oid}/files/{aid}")
-    def attached_file(type_id: Id, oid: Id, aid: Id, g: dict = Depends(grant)) -> Response:
+    def attached_file(type_id: Id, oid: Id, aid: Id, g: dict = Depends(bearer)) -> Response:
         """A file that the record has now. It is found by reading the record as ``/v1/objects`` does, so whoever cannot read the
         property there does not get the file here."""
         ws, user = g["workspace_id"], g.get("user")
@@ -597,20 +664,26 @@ def build_program_router(rt: Runtime) -> APIRouter:
             "content-disposition": "attachment", "cache-control": "private, no-store", "x-content-type-options": "nosniff"})
 
     @router.post("/v1/watch")
-    def watch(body: Watch, g: dict = Depends(grant)) -> dict:
-        """The same records again, if anything about them changed since the answer that ``seen`` names."""
-        with reading() as conn:
-            _within(conn, g["workspace_id"], body, g["only"])
-            return W.news(conn, g["workspace_id"], body, g["user"]["id"] if "user" in g else g["id"], *_eyes(conn, g), tell_hidden="user" in g)
+    async def watch(body: Watch, request: Request, g: dict = Depends(bearer)) -> dict:
+        """The same records again, if anything about them changed since the answer that ``seen`` names. With ``wait`` it comes as soon
+        as something did."""
+        who = g["user"]["id"] if "user" in g else g["id"]
+
+        def ask(first: bool) -> dict:
+            now = g if first else grant(request, again=True)
+            with reading() as conn:
+                _within(conn, now["workspace_id"], body, now["only"])
+                return W.news(conn, now["workspace_id"], body, who, *_eyes(conn, now), tell_hidden="user" in now)
+        return await W.held(ask, who, request, body.wait, body.seen) if body.wait else await run_in_threadpool(ask, True)
 
     @router.post("/v1/aggregate")
-    def aggregate(body: Sum, g: dict = Depends(grant)) -> dict:
+    def aggregate(body: Sum, g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             _within(conn, g["workspace_id"], body, g["only"])
             return jsonable(total(conn, g["workspace_id"], body, *_eyes(conn, g)))
 
     @router.post("/v1/functions/{name}")
-    def function(name: str, body: ASK.AskBody, g: dict = Depends(grant)) -> dict:
+    def function(name: str, body: ASK.AskBody, g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             _allow(g["only"], "functions", name)
             _still_fits(conn, g["workspace_id"], name, g["only"])
@@ -621,7 +694,7 @@ def build_program_router(rt: Runtime) -> APIRouter:
             return jsonable(out if g["only"] is None else _without_others(conn, g["workspace_id"], out, g["only"]))
 
     @router.get("/v1/metrics/{name}")
-    def metric(name: str, g: dict = Depends(grant)) -> dict:
+    def metric(name: str, g: dict = Depends(bearer)) -> dict:
         with reading() as conn:
             _allow(g["only"], "metrics", name)
             view, rows = _eyes(conn, g)
@@ -634,22 +707,66 @@ def build_program_router(rt: Runtime) -> APIRouter:
             return jsonable(_whole(found[0]["result"]))
 
     @router.post("/v1/actions/{name}")
-    def action(name: str, body: Asked, g: dict = Depends(grant)) -> dict:
+    def action(name: str, body: Asked, g: dict = Depends(bearer)) -> dict:
         if "propose" not in g["scopes"]:
-            raise HTTPException(403, "This token can only read. Ask a workspace owner for one that may propose changes")
-        ws = g["workspace_id"]
+            raise HTTPException(403, ONLY_READS)
         with reading() as conn, conn.begin() as work:
-            _allow(g["only"], "actions", name)
-            _about_chosen(conn, ws, body, g["only"])
-            view, rows = _eyes(conn, g)
-            out = run_as(conn, g, name, body, view, rows) if "user" in g else request(conn, ws, name, body, g, view)
+            out = ask(conn, g, name, body, body.check_only)
             if body.check_only:
                 work.rollback()
-                return {"id": None, "action": name, "status": "possible", "object_id": body.object_id}
         return jsonable(out)
 
+    @router.post("/v1/batch")
+    def batch(body: Together, g: dict = Depends(bearer)) -> dict:
+        """Several actions, one after the other: all of them are asked for, or none. A later one finds what an earlier one did, where
+        that needed no approval. Each that needs one is decided by itself."""
+        if "propose" not in g["scopes"]:
+            raise HTTPException(403, ONLY_READS)
+        runs = []
+        with reading() as conn, conn.begin() as work:
+            for n, one in enumerate(body.asks, 1):
+                try:
+                    runs.append(ask(conn, g, one.action, one, body.check_only))
+                except ActionError as exc:
+                    raise ActionError(f"Nothing was asked for, because of number {n}, {one.action}: {exc}", exc.status) from exc
+                except sa.exc.OperationalError as exc:  # two that change the same records in another order: PostgreSQL stops one
+                    if getattr(exc.orig, "sqlstate", None) != "40P01":
+                        raise
+                    raise ActionError("Nothing was asked for, because somebody else is changing the same records. Send it again", 409) from exc
+            if body.check_only:
+                work.rollback()
+        return jsonable({"runs": runs})
+
+    @router.post("/v1/actions/{name}/files")
+    async def file_for_action(name: str, request: Request, filename: str = Query(max_length=300), g: dict = Depends(bearer)) -> dict:
+        """Send a file for an input of an action. The value that this returns is what the action is given. Only who sent it can use
+        it, once, and without an action it is deleted after a day."""
+        ws, by = g["workspace_id"], _sender(g)
+
+        def allowed(conn: Connection, size: int) -> None:
+            takes_files(conn, g, name)
+            attached.room(conn, ws, size, rt.settings.workspace_quota_bytes)
+            if attached.waiting(conn, ws, by) >= MAX_FILES:
+                raise ActionError(f"{MAX_FILES} files wait for an action already. Ask for the actions first", 409)
+
+        def before() -> None:
+            attached.clear_away(rt.engine, rt.store, ws)  # first, as it can be what makes room
+            with rt.engine.connect() as conn:
+                allowed(conn, 0)
+
+        def tell(conn: Connection, aid: str) -> None:
+            conn.execute(T.audit_events.insert().values(
+                workspace_id=ws, actor_id=g["user"]["id"] if "user" in g else None, action="action.file_uploaded", target=aid,
+                detail={"action": name, "through": g["name"]}, created_at=T.now()))
+        try:
+            await run_in_threadpool(before)
+            clean, body = attached.clean_name(filename), await attached.taken_in(request.stream(), rt.settings.max_file_bytes)
+            return await run_in_threadpool(attached.wait_for_action, rt.engine, rt.store, ws, clean, body, by, allowed, tell)
+        except (ActionError, attached.AttachError) as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
     @router.get("/v1/runs/{rid}")
-    def run(rid: str, g: dict = Depends(grant)) -> dict:
+    def run(rid: str, g: dict = Depends(bearer)) -> dict:
         """What became of an action that this token, or this person, asked for."""
         r, by = T.action_runs.c, T.token_runs.c
         ask = sa.select(T.action_runs).where(r.workspace_id == g["workspace_id"], r.id == rid)
@@ -696,4 +813,5 @@ def build_program_router(rt: Runtime) -> APIRouter:
                 raise ActionError("There is no token with that id", 404)
             return write(ws, language, conn, None if token is None else reach_of(conn, token))
 
+    packages.add_routes(router, rt, installer)
     return router

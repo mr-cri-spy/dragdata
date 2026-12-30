@@ -18,7 +18,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -455,6 +455,27 @@ token_runs = sa.Table(
     "token_runs", metadata,
     sa.Column("run_id", sa.String(40), sa.ForeignKey("action_runs.id", ondelete="CASCADE"), primary_key=True),
     sa.Column("token_id", sa.String(40), sa.ForeignKey("agent_tokens.id", ondelete="CASCADE"), primary_key=True, index=True))
+
+# The library for developers as a package. A version never changes, so its files are kept as they were made.
+library_packages = sa.Table(
+    "library_packages", metadata, _id(), _ws(),
+    sa.Column("name", sa.String(60), nullable=False),
+    sa.Column("chosen", sa.JSON(none_as_null=True)),  # as in agent_token_reach, or nothing for the whole workspace
+    _ts("created_at"),
+    sa.UniqueConstraint("workspace_id", "name", name="uq_library_package_name"))
+
+library_versions = sa.Table(
+    "library_versions", metadata, _id(),
+    sa.Column("package_id", sa.String(40), sa.ForeignKey("library_packages.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("number", sa.String(30), nullable=False),
+    sa.Column("what", sa.JSON, nullable=False),  # what programs.describe said, to tell what is different in the next one
+    sa.Column("changes", sa.JSON, nullable=False),
+    sa.Column("note", sa.Text, nullable=False, default=""),
+    sa.Column("source", sa.String(64), nullable=False),  # SHA-256 of what the files were written from
+    sa.Column("python", sa.LargeBinary), sa.Column("typescript", sa.LargeBinary), sa.Column("java", sa.LargeBinary),  # empty once withdrawn
+    sa.Column("made_by", sa.String(40), sa.ForeignKey("users.id"), nullable=False),
+    _ts("made_at"), _ts("withdrawn_at", nullable=True),
+    sa.UniqueConstraint("package_id", "number", name="uq_library_version_number"))
 
 # An agent that signs in gets a row in agent_tokens, the grant, and short-lived tokens here that lead to it.
 oauth_codes = sa.Table(

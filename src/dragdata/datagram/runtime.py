@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.engine import Engine
 
+from . import waking
 from .config import Settings
 from .db import make_engine, migrate
 from .storage import LocalObjectStore, ObjectStore, S3ObjectStore
@@ -29,6 +30,7 @@ def build_store(settings: Settings) -> ObjectStore:
 def build_runtime(settings: Settings, start_worker: bool = True) -> Runtime:
     engine = make_engine(settings.database_url)
     migrate(engine)
+    waking.install(engine)
     store = build_store(settings)
     worker = None
     if start_worker and settings.worker_enabled:

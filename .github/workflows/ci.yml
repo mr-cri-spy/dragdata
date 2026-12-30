@@ -254,6 +254,7 @@ jobs:
           javac -version
           pytest -q tests/datagram/test_library.py -k typescript
           pytest -q tests/datagram/test_library_java.py
+          pytest -q tests/datagram/test_packages.py -k "npm or javascript or code"
       - name: Free TDS check in the browser, with the internet off
         env:
           DATAGRAM_ENABLED: "true"

@@ -146,7 +146,11 @@ def in_order(conn: Connection, t: Target, prop: str, here: Sequence[Any], order:
     for r, i, n in conn.execute(sa.select(one.c.raw, one.c.alone, sa.func.count()).group_by(one.c.raw, one.c.alone)):
         k = key(alone[i] if i else None if r is None else _value(r))
         raws, ids, so_far = blocks.get(k, ([], [], 0))
-        blocks[k] = ([*raws, *([] if i else [r])], [*ids, *([i] if i else [])], so_far + n)
+        if i:
+            ids.append(i)
+        else:
+            raws.append(r)
+        blocks[k] = (raws, ids, so_far + n)
 
     def records(some: list[tuple]) -> Any:
         raws, ids = [r for k in some for r in blocks[k][0]], [i for k in some for i in blocks[k][1]]
