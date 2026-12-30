@@ -361,7 +361,6 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
     if made and seen.limited and made.linked_of(formulas):  # they can lead to objects outside ``seen``
         raise ActionError("It reads linked records")
     among = of.ids(conn, ws, past) if of else None
-    found = L.load(conn, ws, made, formulas, today, [only] if only else among, past) if made and formulas else None
     tests, of_parts = _asked(d, today)
     degree = past[0].degree(end_of(today)) if past else {
         (lt, way): Counter({oid: n for oid, n in conn.execute(sa.select(end, sa.func.count()).where(
@@ -378,7 +377,9 @@ def _matching(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left
         T.objects.c.status == "active", *([T.objects.c.id == only] if only else []), *([worth] if worth is not None else []),
         *([T.objects.c.id.in_(among)] if among is not None and len(among) <= 500 else []),
         *([seen.where()] if seen.limited else [])).order_by(T.objects.c.title, T.objects.c.id).limit(first))
-    for o in rows:
+    these: Iterable[sa.Row | State] = [*rows] if first else rows
+    found = L.load(conn, ws, made, formulas, today, [only] if only else [o.id for o in these] if first else among, past) if made and formulas else None
+    for o in these:
         if among is not None and o.id not in among:
             continue
         if o.is_stub:  # only referred to by another record, so its properties are unknown, not empty
@@ -428,6 +429,10 @@ def _left(c: Condition, props: dict, degree: dict[tuple[str, str], Counter], o: 
         return props.get(c.property)
     own = t.way(o.object_type_id, c.link_type_id or "")
     n = sum(degree[own.link_type_id, way][o.id] for way in ("out", "in") if own.direction in (None, way)) if own else 0
+    return _links(c, n)
+
+
+def _links(c: Condition, n: int) -> int | None:
     return None if n == 0 and c.op in ("is_set", "is_empty") else n  # "is empty" means "has no such link"
 
 
@@ -502,36 +507,61 @@ def _aggregate(d: MeasureDefinition, values: _Values) -> int | float | str | Non
     return _plain(values.total if kind == "sum" else values.low if kind == "min" else values.high)
 
 
+SOME = 5_000  # objects for which linked records are looked for one by one; for more, all links are read
 FIRST = 200  # objects read to show some of them; all are read if too few of these count
+
+
+def _many(conn: Connection, ws: str, t: I.Target, links: list[str]) -> bool:
+    """Whether the objects have so many links that hardly two of them are linked to the same ones, as customers and their invoices."""
+    def n(table: sa.Table, *of: Any) -> int:
+        return conn.execute(sa.select(sa.func.count()).select_from(table).where(table.c.workspace_id == ws, table.c.status == "active", *of)).scalar_one()
+    k = T.links.c
+    return n(T.links, k.link_type_id.in_(links)) > 2 * len(links) * n(T.objects, T.objects.c.object_type_id.in_(t.type_ids))
 
 
 def _together(conn: Connection, ws: str, d: MeasureDefinition, t: I.Target, left_out: Counter, currency: str | None,
               seen: Rows) -> Iterator[by_value.Alike] | None:
     """The same objects as from ``_matching``, those that are alike at once, or None if each has to be looked at on its own."""
-    if any(c.link_type_id or c.by_list() for c in d.conditions):
+    if any(c.by_list() for c in d.conditions):
         return None
-    if t.calculated and worked_out(t.calculated, d.properties()):
+    made, today = t.calculated, T.now().date()
+    formulas = worked_out(made, d.properties()) if made else []
+    linked = [*made.linked_of(formulas).values()] if made else []
+    follows = list(dict.fromkeys((s.way.link_type_id, s.way.own) for s in linked if isinstance(s, L.Linked)))
+    if linked and (seen.limited or not all(isinstance(s, L.Linked) for s in linked) or _many(conn, ws, t, [link for link, _ in follows])):
         return None
-    numbers = {p["name"] for p in t.properties if p.get("type") in ("integer", "decimal")}
-    tests, of_parts = _asked(d, T.now().date())
+    numbers = {p["name"] for p in t.properties if p.get("type") in ("integer", "decimal")}.difference(formulas)
+    tests, of_parts = _asked(d, today)
+    ways = list(dict.fromkeys(c.link_type_id for c, _ in tests if c.link_type_id))
     inside = [i for i, (c, v) in enumerate(tests) if c.property in numbers and c.op in ("eq", "ne", "gt", "gte", "lt", "lte") and _number(v) is not None]
-    adds = d.aggregate in ("sum", "avg", "min", "max") and not _dated(t, d)
+    adds = d.aggregate in ("sum", "avg", "min", "max") and not _dated(t, d) and not {d.property, d.times}.intersection(formulas)
     add = [p for p in (d.property, d.times) if p] if adds else []
     whole = {p for p in (d.group_by, d.then_by, currency, *of_parts, *(c.property for i, (c, _) in enumerate(tests) if i not in inside)) if p}
     if d.property and not adds:
         whole |= {p for p in (d.property, d.times) if p}
-    if not by_value.possible(conn, t, {*whole, *d.properties()}):
+    if made and formulas:  # records with the same values of what a formula uses have the same result, so it is worked out once for them
+        whole = whole.difference(formulas).union(*(made.needs[n] for n in formulas))
+    if not by_value.possible(conn, t, whole.union(d.properties()).difference(formulas)):
         return None
     left = inside if conn.dialect.name == "postgresql" else []  # what the database compares anyway
     worth = narrow.where(conn, t.maps, [(c.property, c.op, v) for i, (c, v) in enumerate(tests) if c.property and i not in left], t.calculated.ready if t.calculated else ())
 
     def found() -> Iterator[by_value.Alike]:
-        for a in by_value.read(conn, ws, t, sorted(whole), seen, worth, add, [(tests[i][0].property or "", tests[i][0].op, tests[i][1]) for i in inside]):
+        alike: Iterable[by_value.Alike] = by_value.read(conn, ws, t, sorted(whole), seen, worth, add, [
+            (tests[i][0].property or "", tests[i][0].op, tests[i][1]) for i in inside], [{tid: t.way(tid, w) for tid in t.type_ids} for w in ways], follows)
+        if made and linked:
+            alike = [*alike]
+            ones = [a.one for a in alike if a.one and not a.is_stub]
+            further = L.load(conn, ws, made, formulas, today, ones if len(ones) <= SOME else None)
+        for a in alike:
             if a.is_stub:  # as in ``_matching``
                 left_out["referenced_only"] += a.n
                 continue
+            if made and formulas:
+                a.props = {**a.props, **made.values(a.props, formulas, today, further.of(a.one or "") if linked else None)}
             known = {i: a.holds[at] for at, i in enumerate(inside) if at in a.holds}
-            if all(known[i] if i in known else compare(a.props.get(c.property or ""), c.op, v) for i, (c, v) in enumerate(tests)) and all(
+            have = dict(zip(ways, a.links))
+            if all(known[i] if i in known else compare(a.props.get(c.property) if c.property else _links(c, have[c.link_type_id or ""]), c.op, v) for i, (c, v) in enumerate(tests)) and all(
                     lists.meets(a.props.get(p), asked) for p, asked in of_parts.items()):
                 yield a
     return found()

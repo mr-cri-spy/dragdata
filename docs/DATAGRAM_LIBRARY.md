@@ -5,7 +5,7 @@ report, the server of an app, or [a web page where your team signs in](#a-web-pa
 of that workspace, so that an editor completes the names and a type check finds a wrong one before the program runs.
 
 It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_base.java`, `client_page.ts`,
-`programs.py`, `packages.py`, `watching.py`, `waking.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_java.py`, `test_library_files.py`, `test_library_asks.py`, `test_packages.py`, `test_waking.py` and `test_own_pages.py`.
+`programs.py`, `packages.py`, `watching.py`, `waking.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_java.py`, `test_library_files.py`, `test_library_asks.py`, `test_library_interfaces.py`, `test_packages.py`, `test_waking.py` and `test_own_pages.py`.
 
 ## Start
 
@@ -72,6 +72,14 @@ The [Java library](#in-java) differs a little from the other two.
 **Sets of one type can be joined.** "Customers without an open invoice" is `dg.objects(Customer).subtract(open.to(Invoice.links.x))`. What comes out is a set
 like any other: it can be narrowed down, followed, added up, watched and joined again, with 20 sets at most in one question. It is worked out by
 DataGram, and anew for each page of a long list.
+
+**An interface is there like a type.** If `Party` [covers customers and suppliers](DATAGRAM_INTERFACES.md), `dg.objects(Party)` reads both under the shared names, and can be
+narrowed down, split, added up, joined and watched. An action over an interface takes such a record.
+An input that is a record of an interface takes one of each of its types too (in Java any record; the workspace checks it).
+
+- `dg.objects(Customer).with_id(party.object_id)` gives the whole customer, or nothing if the party is a supplier. In TypeScript it is `dg.objects(Customer, [party.$id]).first()`.
+- An interface has no key and no links here, also where it has [shared links](DATAGRAM_INTERFACES.md#links-that-the-types-share).
+- It is left out while it needs a repair, for a token that does not open all of its types, and for a visitor of a web page who sees only some records.
 
 **An action is only asked for.** It waits in the review queue, and `dg.run(id)` says what became of it. With `check_only`
 the inputs and checks are tried and nothing is kept. With a `key` of your own, a program that tries again after a lost
@@ -317,6 +325,6 @@ Records that change while a list is read are read as they are at that moment. Th
 
 ## What Palantir's SDK has and this does not
 
-Compared with its public documentation on 29 December 2026, not in a tenant. It also has: one connection for the changes to many lists; one fixed view of the data while paging; interfaces and
-media sets; values worked out for one query; and packages for Conda and Maven that are ready to use.
+Compared with its public documentation on 29 December 2026, not in a tenant. It also has: one connection for the changes to many lists; one fixed view of the data while paging; the links
+of an interface; media sets; values worked out for one query; and packages for Conda and Maven that are ready to use.
 Links between two records of the same type are here only possible where the link has details.

@@ -47,7 +47,7 @@ from .visibility import EVERYTHING
 
 MAX_PACKAGES, MAX_VERSIONS = 20, 50  # versions of one package that have files
 SCOPE = "@datagram"
-PARTS = (("types", "id"), ("actions", "name"), ("functions", "name"), ("metrics", "name"))
+PARTS = (("types", "id"), ("interfaces", "id"), ("actions", "name"), ("functions", "name"), ("metrics", "name"))
 NO_STORE = {"cache-control": "private, no-store", "x-content-type-options": "nosniff"}
 _THEN = (1980, 1, 1, 0, 0, 0)  # the same files give the same package
 Name = Annotated[str, Field(min_length=2, max_length=50, pattern=r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")]
@@ -60,7 +60,7 @@ class NewPackage(_Strict):
 
 class NewVersion(_Strict):
     number: str = Field(max_length=30)  # what the owner was shown, so that nobody makes another one than they looked at
-    source: str = Field(default="", max_length=64)  # the same for what is in it, where two changes would have one number
+    source: str = Field(min_length=1, max_length=64)  # the same for what is in it, where two changes would have one number
     note: str = Field(default="", max_length=300)
 
 
@@ -92,6 +92,14 @@ def changes(old: dict, new: dict) -> list[dict]:
             say(f"{called(now[k])} is new")
         yield from ((was[k], now[k]) for k in was.keys() & now.keys())
 
+    for a, b in pairs(_by(old.get("interfaces", []), "id"), _by(new.get("interfaces", []), "id"), lambda t: f"Interface {t['name']}"):
+        if a["name"] != b["name"]:
+            say(f"Interface {a['name']} is now called {b['name']}", True)
+        if set(a["types"]) != set(b["types"]):
+            say(f"Interface {b['name']} covers {'other' if set(a['types']) - set(b['types']) else 'more'} types", bool(set(a["types"]) - set(b["types"])))
+        for p, q in pairs(_by(a["properties"], "name"), _by(b["properties"], "name"), lambda p, t=b: f"Property {p['name']} of {t['name']}"):  # type: ignore[misc]
+            if p["type"] != q["type"]:
+                say(f"Property {p['name']} of {b['name']} was {p['type']} and is now {q['type']}", True)
     for a, b in pairs(_by(old["types"], "id"), _by(new["types"], "id"), lambda t: f"Type {t['name']}"):
         if a["name"] != b["name"]:
             say(f"Type {a['name']} is now called {b['name']}", True)
@@ -232,12 +240,12 @@ class Open:
 
     def has(self, what: dict) -> bool:
         for part, key in PARTS:
-            named = {x[key] for x in what[part]}
+            named = {x[key] for x in what.get(part, [])}
             now, there = ({x[key] for x in of[part]} for of in (self.now, self.there))
-            if named & there - now or self.only is not None and named - set(getattr(self.only, part)):
+            if named & there - now or self.only is not None and part != "interfaces" and named - set(getattr(self.only, part)):
                 return False
-        now, there = ({(t["id"], p["name"]) for t in of["types"] for p in t["properties"]} for of in (self.now, self.there))
-        return not {(t["id"], p["name"]) for t in what["types"] for p in t["properties"]} & there - now
+        now, there, named = ({(t["id"], p["name"]) for t in (*of["types"], *of.get("interfaces", [])) for p in t["properties"]} for of in (self.now, self.there, what))
+        return not named & there - now
 
 
 # --------------------------------------------------------------------------- kept
@@ -305,7 +313,8 @@ def add_routes(router: APIRouter, rt: Runtime, installer: Callable[..., dict]) -
     def audit(conn: Connection, ws: str, user: str | None, action: str, target: str, **detail: Any) -> None:
         conn.execute(T.audit_events.insert().values(workspace_id=ws, actor_id=user, action=action, target=target, detail=detail, created_at=T.now()))
 
-    def make(conn: Connection, ws: str, user: dict, package: dict, body: NewVersion) -> dict:
+    def make(conn: Connection, ws: str, user: dict, package: dict, body: NewVersion | None = None) -> dict:
+        """``body`` is None for the first version, which comes with the package and has nothing before it to look at."""
         T.hold(conn, T.library_packages, T.library_packages.c.id == package["id"])
         versions = _versions(conn, package["id"])
         if sum(v["withdrawn_at"] is None for v in versions) >= MAX_VERSIONS:
@@ -313,12 +322,12 @@ def add_routes(router: APIRouter, rt: Runtime, installer: Callable[..., dict]) -
         what, new = _next(conn, ws, package, versions, url)
         if new is None:
             raise ActionError(f"Nothing is different since {versions[0]['number']}", 409)
-        if new["number"] != body.number:
+        if body and new["number"] != body.number:
             raise ActionError(f"Something changed since you looked. The next version is now {new['number']}", 409)
-        if body.source and body.source != new["source"]:
+        if body and body.source != new["source"]:
             raise ActionError("Something else changed since you looked. See what is different now", 409)
         conn.execute(T.library_versions.insert().values(
-            id=T.new_id("lbv"), package_id=package["id"], **new, note=" ".join(body.note.split()), what=jsonable(what),
+            id=T.new_id("lbv"), package_id=package["id"], **new, note=" ".join(body.note.split()) if body else "", what=jsonable(what),
             made_by=user["id"], made_at=T.now(), **files_of(package["name"], new["number"], what, url)))
         audit(conn, ws, user["id"], "library.version_made", package["id"], package=package["name"], number=new["number"])
         return new
@@ -350,7 +359,7 @@ def add_routes(router: APIRouter, rt: Runtime, installer: Callable[..., dict]) -
                     conn.execute(p.insert().values(**package))
             except IntegrityError as exc:
                 raise ActionError(f"There is already a package called {body.name}", 409) from exc
-            return {"id": package["id"], **make(conn, ws, user, package, NewVersion(number="1.0.0"))}
+            return {"id": package["id"], **make(conn, ws, user, package)}
 
     @router.post("/workspaces/{ws}/packages/{package}/versions")
     def new_version(ws: str, package: str, body: NewVersion, request: Request) -> dict:

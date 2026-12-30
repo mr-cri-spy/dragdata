@@ -46,6 +46,7 @@ from . import detailed_links as DL
 from . import explore as E
 from . import formulas as F
 from . import graphops as G
+from . import interfaces as I
 from . import labels, library, lists, splits
 from . import linked as L
 from . import measures as M
@@ -171,13 +172,16 @@ def _within(conn: Connection, ws: str, q: Set, only: Chosen | None) -> None:
     for one in q.among.sets if q.among else ():
         _within(conn, ws, one, only)
     there = set(only.types)
-    if any(s.object_type_id not in there for s in q.steps):
+    abouts = {i: I.target(conn, ws, i) for i in {s.object_type_id for s in q.steps}}
+    own = {i: about.type_ids if about else [i] for i, about in abouts.items()}  # an interface is about several
+    if any(not set(ids) <= there for ids in own.values()):
         raise ActionError("This token does not open that type", 403)
     types, links, ways = G._type_map(conn, ws), G._link_type_map(conn, ws), DL.ways(conn, ws)
-    may = {i: {x["id"] for x in _links(types, links, ways, i, there)} for i in {s.object_type_id for s in q.steps}}
-    used = [(s.object_type_id, c.link_type_id) for s in q.steps for c in s.conditions if c.link_type_id]
+    may = {i: {x["id"] for x in _links(types, links, ways, i, there)} for ids in own.values() for i in ids}
+    used = [(i, way.link_type_id) for s in q.steps for c in s.conditions if c.link_type_id and (about := abouts[s.object_type_id])
+            for i in own[s.object_type_id] if (way := about.way(i, c.link_type_id))]
     used += [(before.object_type_id, s.link) for before, s in zip(q.steps, q.steps[1:]) if s.link]
-    if any(link not in may[i] for i, link in used) or any(c.link_type_id for s in q.steps for c in s.details):
+    if any(link not in may.get(i, ()) for i, link in used) or any(c.link_type_id for s in q.steps for c in s.details):
         raise ActionError("This token does not open that link", 403)
 
 
@@ -200,7 +204,9 @@ def check_chosen(conn: Connection, ws: str, only: Chosen, propose: bool, view: V
 def limited(what: dict, only: Chosen) -> dict:
     """What ``describe`` says, without the parts that are not chosen."""
     there = set(only.types)
-    return {**what, "types": [t for t in what["types"] if t["id"] in there], "functions": [f for f in what["functions"] if f["name"] in only.functions],
+    shapes = [i for i in what["interfaces"] if set(i["types"]) <= there]
+    there |= {i["id"] for i in shapes}
+    return {**what, "types": [t for t in what["types"] if t["id"] in there], "interfaces": shapes, "functions": [f for f in what["functions"] if f["name"] in only.functions],
             "metrics": [m for m in what["metrics"] if m["name"] in only.metrics],
             "actions": [{**a, "applies_to": [i for i in a["applies_to"] if i in there]} for a in what["actions"] if a["name"] in only.actions]}
 
@@ -498,7 +504,14 @@ def describe(conn: Connection, ws: str, only: Chosen | None = None, view: View |
     there = {t["id"] for t in kinds}
     for t in kinds:
         t["links"] = _links(types, links, ways, t["id"], there if only is None else there & set(only.types))
-    actions = [{"name": d["name"], "title": d["title"], "description": d["description"], "applies_to": [i for i in d["applies_to"] if i in there],
+    shapes = []
+    for i in sorted(I.list_interfaces(conn, ws), key=lambda i: (i["name"].casefold(), i["id"])):
+        covers = [x["object_type_id"] for x in i["implementations"]]
+        if i["problem"] is None and there.issuperset(covers) and (about := I.target(conn, ws, i["id"])):
+            shapes.append({"id": i["id"], "name": i["name"], "description": i["description"], "types": covers,
+                           "properties": [{"name": p["name"], "type": p.get("type") or "text", "description": ""} for p in E._seen(about, view)]})
+    there |= {i["id"] for i in shapes}
+    actions = [{"name": d["name"], "title": d["title"], "description": d["description"], "applies_to": [i for i in (*d["applies_to"], *([d["object_type_id"]] if d["starts_from"] == "object" and d["object_type_id"].startswith("if_") else [])) if i in there],
                 "needs_object": d["starts_from"] == "object", "one_of": d["applies_to_names"] if d["starts_from"] != "object" and d["object_type_id"].startswith("if_") else [],
                 "parameters": [{**p.model_dump(include={"name", "type", "choices", "several", "object_type_id"}),
                                 "description": p.label or p.name.replace("_", " "), "needed": p.required and not p.asked_if} for p in inputs]}
@@ -506,7 +519,7 @@ def describe(conn: Connection, ws: str, only: Chosen | None = None, view: View |
                for inputs in [[AX.Parameter.model_validate(p) for p in d["parameters"]]]]
     functions = [{"name": f.name, "description": f.about, "gives": f.gives, "inputs": CF._described(f)["inputs"]} for f in ASK.offered(conn, ws)]
     metrics = [{"name": m["name"], "title": m["title"], "description": m["description"]} for m in _measures(conn, ws, view)]
-    out = {"types": kinds, **{k: sorted(v, key=lambda x: str(x["name"])) for k, v in (("actions", actions), ("functions", functions), ("metrics", metrics))}}
+    out = {"types": kinds, "interfaces": shapes, **{k: sorted(v, key=lambda x: str(x["name"])) for k, v in (("actions", actions), ("functions", functions), ("metrics", metrics))}}
     if only is not None:
         out = limited(out, only)
     return {"version": hashlib.sha256(json.dumps(jsonable(out), sort_keys=True).encode()).hexdigest()[:12], **out}
@@ -526,7 +539,10 @@ def for_person(conn: Connection, g: dict) -> dict:
                                        "metrics": [m for m in only.metrics if m in given]})
     may = {d["name"] for d in AX.list_action_types(conn, ws, view) if ROLES[g["role"]] >= ROLES[d["required_role"]]}
     only = only.model_copy(update={"actions": [a for a in only.actions if a in may]})
-    return {**describe(conn, ws, only, view), "version": of_page(conn, ws, g["only"])["version"]}
+    out = describe(conn, ws, only, view)
+    if rows.limited:  # an interface is about several types, which nobody reads together who sees only some records
+        out["interfaces"] = []
+    return {**out, "version": of_page(conn, ws, g["only"])["version"]}
 
 
 def _measures(conn: Connection, ws: str, view: View) -> list[dict]:

@@ -11,6 +11,7 @@ from dragdata.datagram import db as T
 from dragdata.datagram import explore as E
 from dragdata.datagram import formulas as F
 from dragdata.datagram import interfaces as I
+from dragdata.datagram import linked as L
 from dragdata.datagram import measures as M
 from dragdata.datagram.row_limits import Rows
 from dragdata.datagram.visibility import EVERYTHING
@@ -229,3 +230,171 @@ def test_a_comparison_counts_a_record_in_both_sets_once(many):
         step = [{"object_type_id": many.inv["id"], "conditions": []}]
         d = E.run(conn, many.ws, E.Exploration(steps=step, against=step), EVERYTHING)
         assert [c["property"] for c in d["charts"]] == ["status"]
+
+
+# --------------------------------------------------------------------------- links and formulas
+def _linked(conn, w) -> list[str]:  # noqa: F811
+    """Three more kinds of link between the 400 invoices. One leads from a record to itself, and some are no longer active."""
+    pick, now, own = random.Random(3), T.now(), w.inv["id"]
+    names = [f"lt_{n}" for n in ("a", "b", "none")]
+    like = dict(conn.execute(sa.select(T.link_types).where(T.link_types.c.workspace_id == w.ws)).first()._mapping)
+    conn.execute(T.link_types.insert(), [{**like, "id": n, "name": n, "source_type_id": own, "target_type_id": own} for n in names])
+    pairs = {(n, f"o{pick.randrange(60)}", f"o{pick.randrange(400)}") for n in names[:2] for _ in range(300)} | {("lt_a", "o7", "o7")}
+    conn.execute(T.links.insert(), [{"id": f"l{i}", "workspace_id": w.ws, "link_type_id": n, "source_id": a, "target_id": b, "status": "active" if i % 7 else "rejected",
+                                     "evidence": [], "created_at": now, "updated_at": now} for i, (n, a, b) in enumerate(sorted(pairs))])
+    return names
+
+
+def test_conditions_on_how_many_links(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        a, b, none = _linked(conn, many)
+        some = [[{"link_type_id": a, "op": "gte", "value": 2}], [{"link_type_id": a, "op": "is_empty"}], [{"link_type_id": none, "op": "is_empty"}],
+                [{"link_type_id": none, "op": "eq", "value": 0}], [{"link_type_id": a, "op": "is_set"}, {"link_type_id": b, "op": "lt", "value": 3}, {"link_type_id": a, "op": "ne", "value": 1}],
+                [{"link_type_id": b, "op": "eq", "value": 1}, {"property": "amount", "op": "gt", "value": 1}, {"property": "status", "op": "eq", "value": "open"}]]
+        for conditions in some:
+            for result in RESULTS:
+                _both(conn, many, monkeypatch, **result, group_by="status", conditions=conditions)
+        assert _both(conn, many, monkeypatch, aggregate="count", conditions=some[0])["value"] > 5
+
+
+def test_links_that_types_name_and_point_differently(many, monkeypatch):
+    """On an interface a kind of link has a direction, and a type may be without it."""
+    other = next(t for t in many.onto["object_types"] if t["id"] != many.inv["id"])
+    with many.dg.rt.engine.begin() as conn:
+        a, b, _ = _linked(conn, many)
+        for ways in ({"to": I.Way(a, "out")}, {"to": I.Way(b, "in")}, {"to": I.Way(a, None)}):
+            both = I.Target("if_x", "Thing", [{"name": "kind", "type": "text"}], {many.inv["id"]: {"kind": "status"}, other["id"]: {"kind": "name"}},
+                            links={many.inv["id"]: ways, other["id"]: {}}, link_names=["to"])
+            monkeypatch.setattr(F, "target", lambda *a, both=both: both)
+            for op in ({"op": "is_empty"}, {"op": "gte", "value": 2}, {"op": "eq", "value": 0}):
+                _both(conn, many, monkeypatch, aggregate="count", group_by="kind", conditions=[{"link_type_id": "to", **op}])
+
+
+FORMULAS = {"twice": "amount * 2", "net": "round(twice - first(qty, 0), 2)", "late": "dueDate < today()", "size": "if(amount > 100, 'large', 'small')", "due": "dueDate"}
+
+
+def test_formulas_over_a_record_of_its_own(many, monkeypatch):
+    for name, formula in FORMULAS.items():
+        many.call("PUT", f"ontology/types/{many.inv['id']}/formulas", {"name": name, "formula": formula})
+    with many.dg.rt.engine.begin() as conn:
+        for over in ({"aggregate": "sum", "property": "twice"}, {"aggregate": "avg", "property": "net", "group_by": "size"}, {"aggregate": "count", "group_by": "late", "then_by": "size"},
+                     {"aggregate": "sum", "property": "amount", "times": "net"}, {"aggregate": "sum", "property": "amount", "group_by": "size"}, {"aggregate": "max", "property": "due"},
+                     {"aggregate": "count_distinct", "property": "net"}, {"aggregate": "count", "group_by": "due", "group_every": "month"}):
+            for conditions in ([], [{"property": "net", "op": "gt", "value": 5}], [{"property": "late", "op": "eq", "value": True}, {"property": "amount", "op": "gt", "value": 1}],
+                               [{"property": "twice", "op": "is_empty"}]):
+                _both(conn, many, monkeypatch, **over, conditions=conditions)
+        assert _both(conn, many, monkeypatch, aggregate="count", conditions=[{"property": "size", "op": "eq", "value": "large"}])["value"] > 5
+
+
+def test_a_formula_is_worked_out_once_for_records_that_are_alike(many, monkeypatch):
+    many.call("PUT", f"ontology/types/{many.inv['id']}/formulas", {"name": "shut", "formula": "status = 'paid'"})
+    with many.dg.rt.engine.begin() as conn:
+        _put(conn, many, [{"status": "open" if i % 3 else "paid", "amount": i} for i in range(300)])
+        asked, real = [], F.Calculated.values
+        monkeypatch.setattr(F.Calculated, "values", lambda self, props, *a: asked.append(props) or real(self, props, *a))
+        d = M.MeasureDefinition(kind="metric", name="shut", title="Shut", object_type_id=many.inv["id"], aggregate="count", conditions=[{"property": "shut", "op": "eq", "value": True}])
+        assert M.evaluate(conn, many.ws, d)["value"] == 100
+        assert len(asked) == 2
+
+
+OVER_LINKS = {"count": ("count(Invoice)", "count(Invoice, amount > 100)", "count(Invoice, status = 'open')"), "total": ("total(Invoice, amount)", "total(Invoice, amount * qty, status = 'open')", "total(Invoice, first(amount, 0))"),
+              "ends": ("average(Invoice, first(amount, 0), amount < 1000)", "smallest(Invoice, dueDate)", "largest(Invoice, first(qty, 1))"),
+              "words": ("different(Invoice, status)", "values_of(Invoice, first(status, 'none'))", "value_of(Invoice, currency)"), "time": ("latest(Invoice, dueDate, amount)",)}
+
+
+def test_properties_with_names_in_other_letters(many, monkeypatch):
+    """An older SQLite does not find them by a path, because they are stored in another way."""
+    assert [narrow.findable(False, n) for n in ("it's a", "a.b", "café", "प्रकार", 'a"b', "a\\b")] == [True, True, False, False, False, False]
+    own, names = many.inv["id"], ("café", "प्रकार", 'a"b', "a\\b", "a.b", "a[0]")
+    with many.dg.rt.engine.begin() as conn:
+        customer, _, _ = _to_customers(conn, many)
+        rows = conn.execute(sa.select(T.objects.c.id, T.objects.c.properties).where(T.objects.c.object_type_id == own)).all()
+        for i, r in enumerate(rows):
+            conn.execute(T.objects.update().where(T.objects.c.id == r.id).values(properties={"amount": 2, **{n: i % 4 for n in names}}))
+        conn.execute(T.object_types.update().where(T.object_types.c.id == own).values(properties=[{"name": n, "type": "decimal"} for n in ("amount", *names)]))
+    many.call("PUT", f"ontology/types/{own}/formulas", {"name": "twice", "formula": "café * amount"})
+    many.call("PUT", f"ontology/types/{customer}/formulas", {"name": "all", "formula": "total(Invoice, café)"})
+    with many.dg.rt.engine.begin() as conn:
+        d = {"kind": "metric", "name": "cups", "title": "Cups", "object_type_id": own}
+        def value(m, **over) -> float:
+            return float(M.evaluate(conn, many.ws, M.MeasureDefinition(**{**d, **over}))["value"])
+        for quick in (True, False):
+            with monkeypatch.context() as m:
+                if not quick:
+                    m.setattr(M, "_together", lambda *a: None)
+                    m.setattr(L, "_at_once", lambda *a: False)
+                got = [value(m, aggregate="sum", property=n, conditions=[{"property": n, "op": "gte", "value": 1}]) for n in names]
+                got += [value(m, aggregate="sum", property="twice"), value(m, aggregate="sum", property="all", object_type_id=customer),
+                        value(m, aggregate="count", conditions=[{"property": "café", "op": "is_set"}])]
+            if quick:
+                first = got
+        assert first == got and len(set(got[:6])) == 1 and got[0] > 100 and got[6] == 2 * got[0] and got[7] > 0
+
+
+def _to_customers(conn, w) -> tuple[str, str, int]:  # noqa: F811
+    """The 400 invoices are of 12 customers, some of more than one."""
+    pick, now = random.Random(5), T.now()
+    link = next(lt for lt in w.onto["link_types"] if lt["source_type_id"] == w.inv["id"])
+    some = [f"shop{i}" for i in range(12)]
+    conn.execute(T.objects.insert(), [{"id": c, "workspace_id": w.ws, "object_type_id": link["target_type_id"], "key_value": c, "title": c, "properties": {"name": f"Shop {i % 5}", "city": ["Pune", "Goa", None][i % 3]},
+                                       "conflicts": [], "status": "active" if i else "merged", "version": 1, "source_count": 1, "is_stub": i == 3, "created_at": now, "updated_at": now} for i, c in enumerate(some)])
+    pairs = sorted({(f"o{i}", pick.choice(some)) for i in range(380)} | {(f"o{i}", pick.choice(some)) for i in range(0, 380, 9)})
+    conn.execute(T.links.insert(), [{"id": f"m{i}", "workspace_id": w.ws, "link_type_id": link["id"], "source_id": a, "target_id": b, "status": "active" if i % 11 else "rejected",
+                                     "evidence": [], "created_at": now, "updated_at": now} for i, (a, b) in enumerate(pairs)])
+    conn.execute(T.object_types.update().where(T.object_types.c.id == link["target_type_id"]).values(properties=[{"name": "name", "type": "text"}, {"name": "city", "type": "text"}]))
+    return link["target_type_id"], link["id"], len(pairs)
+
+
+@pytest.mark.parametrize("kind", OVER_LINKS)
+def test_values_over_linked_records_are_the_same(many, monkeypatch, kind):
+    with many.dg.rt.engine.begin() as conn:
+        customer, _, _ = _to_customers(conn, many)
+    for i, formula in enumerate(OVER_LINKS[kind]):
+        many.call("PUT", f"ontology/types/{customer}/formulas", {"name": f"f{i}", "formula": formula})
+    with many.dg.rt.engine.begin() as conn:
+        made = F.target(conn, many.ws, customer).calculated
+        for names in ([f"f{i}" for i in range(len(OVER_LINKS[kind]))], ["f0"]):
+            done, real = [], L._at_once
+            monkeypatch.setattr(L, "_at_once", lambda *a, real=real, done=done: done.append(real(*a)) or done[-1])
+            quick = L.load(conn, many.ws, made, names, T.now().date())
+            monkeypatch.setattr(L, "_at_once", lambda *a: False)
+            slow = L.load(conn, many.ws, made, names, T.now().date())
+            monkeypatch.setattr(L, "_at_once", real)
+            assert done == [kind != "time"]
+            assert quick.found == slow.found and all(len(x) > 8 for x in quick.found.values())
+
+
+def test_a_metric_with_a_formula_over_linked_records(many, monkeypatch):
+    with many.dg.rt.engine.begin() as conn:
+        customer, _, _ = _to_customers(conn, many)
+    for on, name, formula in ((many.inv["id"], "place", "value_of(Customer, city)"), (many.inv["id"], "shop", "concat(values_of(Customer, name), ' ', status)"),
+                              (customer, "bills", "count(Invoice)"), (many.inv["id"], "share", "amount / value_of(Customer, bills)")):
+        many.call("PUT", f"ontology/types/{on}/formulas", {"name": name, "formula": formula})
+    with many.dg.rt.engine.begin() as conn:
+        for some in (0, 5_000):  # whether the links of a few invoices are read, or all
+            monkeypatch.setattr(M, "SOME", some)
+            for over in ({"aggregate": "sum", "property": "amount", "group_by": "place"}, {"aggregate": "count", "group_by": "shop", "then_by": "place"}, {"aggregate": "sum", "property": "share"},
+                         {"aggregate": "count_distinct", "property": "shop"}):
+                for conditions in ([], [{"property": "place", "op": "eq", "value": "Pune"}, {"property": "amount", "op": "gt", "value": 1}], [{"property": "place", "op": "is_empty"}]):
+                    _both(conn, many, monkeypatch, **over, conditions=conditions)
+        assert {g["group"] for g in _both(conn, many, monkeypatch, aggregate="count", group_by="place")["groups"]} == {"Pune", "Goa", None}
+
+
+def test_customers_with_many_invoices_are_looked_at_one_by_one(many):
+    """Hardly two of them have the same invoices, so there is nothing to put together."""
+    with many.dg.rt.engine.begin() as conn:
+        customer, _, _ = _to_customers(conn, many)
+    many.call("PUT", f"ontology/types/{customer}/formulas", {"name": "bills", "formula": "count(Invoice)"})
+    with many.dg.rt.engine.begin() as conn:
+        d = M.MeasureDefinition(kind="metric", name="bills", title="Bills", object_type_id=customer, aggregate="sum", property="bills")
+        t = M._check_references(conn, many.ws, d, EVERYTHING)
+        assert M._together(conn, many.ws, d, t, M.Counter(), None, M.EVERY_ROW) is None
+
+
+def test_who_sees_only_some_records_gets_no_formula_over_linked_ones(many):
+    many.call("PUT", f"ontology/types/{many.inv['id']}/formulas", {"name": "place", "formula": "value_of(Customer, customerId)"})
+    with many.dg.rt.engine.begin() as conn:
+        d = M.MeasureDefinition(kind="metric", name="places", title="Places", object_type_id=many.inv["id"], aggregate="count", group_by="place")
+        assert M.evaluate(conn, many.ws, d)["value"] > 0
+        with pytest.raises(M.ActionError, match="linked records"):
+            M.evaluate(conn, many.ws, d, seen=Rows([{"object_type_id": many.inv["id"], "property": "currency", "values": ["USD"]}]))

@@ -182,6 +182,18 @@ def _usable(what: dict, by_name: dict[str, str]) -> list[dict]:
         not (lists.element(k) or k).endswith(RECORD) or _record_kind(k, by_name) for k in (f["gives"], *(i["kind"] for i in f["inputs"])))]
 
 
+def _kinds(what: dict) -> list[dict]:
+    """The types, and after them the interfaces as types without a key or links. In this order an interface never takes the name of a type."""
+    names = {t["id"]: t["name"] for t in what["types"]}
+    return [*what["types"], *({**i, "key": None, "links": [], "description": f"An interface over {', '.join(names[t] for t in i['types'])}. {i['description']}"}
+                              for i in what.get("interfaces", []))]
+
+
+def _takes(what: dict, named: dict[str, str]) -> dict[str, list[str]]:
+    """The classes that an input of an action takes. One of an interface takes the records of its types as well, as the workspace does."""
+    return {t["id"]: [named[t["id"]]] for t in what["types"]} | {i["id"]: [named[x] for x in (i["id"], *i["types"])] for i in what.get("interfaces", [])}
+
+
 def usable(what: dict) -> list[dict]:
     return _usable(what, {t["name"].casefold(): t["name"] for t in what["types"]})
 
@@ -193,13 +205,13 @@ def _python(base: str, what: dict, url: str) -> list[str]:
         t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
     words = {*keyword.kwlist, *keyword.softkwlist}
     classes = Names("types", {*words, *there, *dir(builtins), "DataGram", "Actions", "Functions", "Metrics"})
-    named = {t["id"]: classes.new(t["name"], "pascal", t["id"]) for t in what["types"]}
+    named = {t["id"]: classes.new(t["name"], "pascal", t["id"]) for t in _kinds(what)}
     by_name = {t["name"].casefold(): named[t["id"]] for t in what["types"]}
     # A name inside a class hides the same one outside it from what follows, so what is used there has one that nothing else gets.
     inside = {*words, *named.values(), "property", "str", "int", "float", "bool", "list", "dict", "self"}
     out = ["# --------------------------------------------------------------------------- this workspace",
            "_Any = Any", "_Decimal = Decimal", "_date = date", "_datetime = datetime", ""]
-    for t in what["types"]:
+    for t in _kinds(what):
         cls, names = named[t["id"]], Names(f"properties of {t['id']}", {*inside, "props", "links", "linked", "object_id", "object_title", "object_unreadable"})
         props = [(names.new(p["name"], "snake"), p) for p in t["properties"]]
         ends = _links(t, named, Names(f"links of {t['id']}", inside), "snake")
@@ -219,7 +231,8 @@ def _python(base: str, what: dict, url: str) -> list[str]:
         groups += ["", f"class {title}:", f"    {_p(about)}", "", "    def __init__(self, client: Client):", "        self._client = client"]
         for x in items:
             made = {"Actions": _python_action, "Functions": _python_function, "Metrics": _python_metric}[title]
-            groups += ["", *made(names.new(x["name"], "snake"), x, named, by_name)]
+            others = _takes(what, named) if title == "Actions" else by_name
+            groups += ["", *made(names.new(x["name"], "snake"), x, named, others)]
         groups.append("")
     return [*out, *groups, "", "class DataGram(Client):", f"    {_p('The connection to this workspace.')}",
             "    _types = {" + ", ".join(f"{_p(i)}: {c}" for i, c in named.items()) + "}", f"    _version = {_p(what['version'])}", f"    _url = {_p(url)}", "",
@@ -236,7 +249,7 @@ def _links(t: dict, named: dict[str, str], names: Names, style: Style) -> list[t
     return [(names.new(f"{x['name']} {named[x['type_id']]}{' back' if x['back'] else ''}" if all_.count(of(x)) > 1 else x["name"], style, f"{x['id']} {x['type_id']} {x['back']}"), x) for x in t["links"]]
 
 
-def _python_action(name: str, a: dict, named: dict[str, str], by_name: dict[str, str]) -> list[str]:
+def _python_action(name: str, a: dict, named: dict[str, str], takes: dict[str, list[str]]) -> list[str]:
     names = Names(f"inputs of the action {a['name']}", {*keyword.kwlist, *named.values(), "self", "record", "why", "key", "check_only", "str", "int", "float", "bool", "list"})
     given = [(names.new(p["name"], "snake"), p) for p in a["parameters"]]
     one = [(names.new("type of record", "snake", "_type"), a["one_of"])] if a["one_of"] else []
@@ -246,7 +259,7 @@ def _python_action(name: str, a: dict, named: dict[str, str], by_name: dict[str,
         if p["type"] == "choice":
             k = f"Literal[{', '.join(_p(c) for c in p['choices'])}]"
         elif p["type"] == "object":
-            k = named.get(p["object_type_id"] or "", "Record")
+            k = " | ".join(takes.get(p["object_type_id"] or "", ["Record"]))
         return f"Sequence[{k}]" if p["several"] else k
     needed, rest = ([x for x in given if x[1]["needed"] == want] for want in (True, False))
     on = " | ".join(named[i] for i in a["applies_to"]) or "Record"
@@ -310,10 +323,10 @@ class _Method:
 def _typescript(base: str, what: dict, url: str, page: dict | None = None, form: Form = "ts") -> list[str]:
     there = set(re.findall(r"^(?:export )?(?:abstract )?(?:class|interface|type|const|function) (\w+)", base, re.M))
     classes = Names("types", {*_JS_WORDS, *_JS_THERE, *there})
-    named = {t["id"]: classes.new(t["name"], "pascal", t["id"]) for t in what["types"]}
+    named = {t["id"]: classes.new(t["name"], "pascal", t["id"]) for t in _kinds(what)}
     by_name = {t["name"].casefold(): named[t["id"]] for t in what["types"]}
     out = ["// --------------------------------------------------------------------------- this workspace"]
-    for t in what["types"]:
+    for t in _kinds(what):
         cls, names = named[t["id"]], Names(f"properties of {t['id']}", {"constructor", "prototype", "toString", "valueOf", "hasOwnProperty"})
         props = [(names.new(p["name"], "camel"), p) for p in t["properties"]]
         ends = _links(t, named, Names(f"links of {t['id']}", {"constructor", "prototype", "toString", "valueOf", "hasOwnProperty"}), "camel")
@@ -343,7 +356,8 @@ def _typescript(base: str, what: dict, url: str, page: dict | None = None, form:
             "d.ts": [f"export declare class {title} {{", "  private readonly client;", "  constructor(client: Client);"]}[form]]
         for x in items:
             made = {"Actions": _typescript_action, "Functions": _typescript_function, "Metrics": _typescript_metric}[title]
-            out += ["", *made(names.new(x["name"], "camel"), x, named, by_name).write(form)]
+            others = _takes(what, named) if title == "Actions" else by_name
+            out += ["", *made(names.new(x["name"], "camel"), x, named, others).write(form)]
         out.append("}")
     ends_with = f"{_q(url)}, {_q(what['version'])}, [{', '.join(named.values())}]);"
     parts = ("actions", "functions", "metrics")
@@ -364,13 +378,13 @@ def _typescript(base: str, what: dict, url: str, page: dict | None = None, form:
     return [*out, "", about, "export class DataGram extends Client {", *fields, *opens, *fills, "  }", "}"]
 
 
-def _typescript_action(name: str, a: dict, named: dict[str, str], by_name: dict[str, str]) -> _Method:
+def _typescript_action(name: str, a: dict, named: dict[str, str], takes: dict[str, list[str]]) -> _Method:
     def kind(p: dict) -> str:
         k = {"number": "string | number", "boolean": "boolean", "file": "NewFile"}.get(p["type"], "string")
         if p["type"] == "choice":
             k = " | ".join(map(_q, p["choices"]))
         elif p["type"] == "object":
-            k = _ref(named.get(p["object_type_id"] or "", "Row"))
+            k = " | ".join(map(_ref, takes.get(p["object_type_id"] or "", ["Row"])))
         return f"({k})[]" if p["several"] else k
     given = a["parameters"]
     fields = [*([f"_type: {' | '.join(map(_q, a['one_of']))}"] if a["one_of"] else []),
@@ -453,10 +467,10 @@ def _java_prop(p: dict) -> str:
 def _java(base: str, what: dict, url: str) -> list[str]:
     code = re.sub(r"/\*.*?\*/|//[^\n]*", " ", base, flags=re.S)
     classes = Names("types", {*_JAVA_WORDS, *_JAVA_THERE, *re.findall(r"\b[A-Z]\w*", code)}, one_case=True)
-    named = {t["id"]: _java_class(classes, t["name"], t["id"]) for t in what["types"]}
+    named = {t["id"]: _java_class(classes, t["name"], t["id"]) for t in _kinds(what)}
     by_name = {t["name"].casefold(): named[t["id"]] for t in what["types"]}
     out = ["  // ------------------------------------------------------------ this workspace"]
-    for t in what["types"]:
+    for t in _kinds(what):
         cls = named[t["id"]]
         # A getter and the field of the property have one name, so what is kept for either is kept for both.
         names = Names(f"properties of {t['id']}", {*_JAVA_WORDS, *_JAVA_OBJECT, "objectId", "objectTitle", "objectUnreadable", "linked"})
@@ -481,7 +495,7 @@ def _java(base: str, what: dict, url: str) -> list[str]:
         for x in items:
             name = names.new(_java_words(x["name"]), "camel", x["name"])
             if title == "Actions":
-                out += ["", *_java_action(name, _java_class(classes, x["name"], f"action {x['name']}"), x, named)]
+                out += ["", *_java_action(name, _java_class(classes, x["name"], f"action {x['name']}"), x, named, _takes(what, named))]
             elif title == "Functions":
                 out += ["", *_java_function(name, x, named, by_name)]
             else:
@@ -496,7 +510,7 @@ def _java(base: str, what: dict, url: str) -> list[str]:
             f"      super(token, url, timeout, {_q(url)}, {_q(what['version'])}, List.<Kind<?>>of({kinds}));", "    }", "  }", "}"]
 
 
-def _java_action(name: str, cls: str, a: dict, named: dict[str, str]) -> list[str]:
+def _java_action(name: str, cls: str, a: dict, named: dict[str, str], takes: dict[str, list[str]]) -> list[str]:
     """One method for each type that it can be done to, and a class that takes what it is asked with by name."""
     names = Names(f"inputs of the action {a['name']}", {*_JAVA_WORDS, *_JAVA_OBJECT, "ask", "check", "key"})
     out = [f"    /** {_doc(a['title'] + '.', a['description'])} */", f"    public static final class {cls} extends Asking<{cls}> {{",
@@ -504,7 +518,8 @@ def _java_action(name: str, cls: str, a: dict, named: dict[str, str]) -> list[st
     if a["one_of"]:
         out += [f"      /** Needed. One of: {_doc(', '.join(a['one_of']))} */", f"      public {cls} {names.new('type of record', 'camel', '_type')}(String value) {{ return give$(\"_type\", value); }}"]
     for p in a["parameters"]:
-        kind = named.get(p["object_type_id"] or "", "Row") if p["type"] == "object" else {"number": "Number", "boolean": "Boolean", "date": "LocalDate", "file": "NewFile"}.get(p["type"], "String")
+        one = takes.get(p["object_type_id"] or "", [])  # Java has no "one of these classes" for an input
+        kind = (one[0] if len(one) == 1 else "Row") if p["type"] == "object" else {"number": "Number", "boolean": "Boolean", "date": "LocalDate", "file": "NewFile"}.get(p["type"], "String")
         one_of = f"One of: {', '.join(p['choices'])}" if p["type"] == "choice" else ""
         if d := _doc("Needed." if p["needed"] else "", p["description"] and p["description"] + ".", one_of):
             out.append(f"      /** {d} */")

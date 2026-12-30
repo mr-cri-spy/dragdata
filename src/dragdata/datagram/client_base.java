@@ -39,7 +39,6 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.function.BiFunction;
-import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -671,11 +670,13 @@ public final class DataGramClient {
         return list(ask("POST", "batch", ask).get("runs")).stream().map(r -> asked(object(r))).toList();
       });
     }
+    /** Not one of Java's own, whose name a type of the workspace could have. */
+    interface sending<T> { T send(); }
     /** What was sent, and the files forgotten once it is certain what became of them. */
-    final <T> T sent(List<? extends Asking<?>> asks, boolean checkOnly, Supplier<T> how) {
+    final <T> T sent(List<? extends Asking<?>> asks, boolean checkOnly, sending<T> how) {
       T out;
       try {
-        out = how.get();
+        out = how.send();
       } catch (DataGramException exc) {
         if (exc.status() != 0 && exc.status() < 500) asks.forEach(a -> a.files$.clear());
         throw exc;
