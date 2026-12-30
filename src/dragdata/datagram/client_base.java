@@ -34,6 +34,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -265,6 +266,17 @@ public final class DataGramClient {
   /** What is different among watched records. {@code records} are all of them now. A record is gone when it no longer meets the conditions, was removed, or may no longer be seen. */
   public record Change<R>(List<R> records, List<R> added, List<R> changed, List<R> gone) {}
 
+  /** A change to one of several lists that are watched together. */
+  public static final class News {
+    private final Records<?> records;
+    private final Change<?> change;
+    private News(Records<?> records, Change<?> change) { this.records = records; this.change = change; }
+
+    /** The change, if it is one to these records. */
+    @SuppressWarnings("unchecked")
+    public <R extends Row> Optional<Change<R>> about(Records<R> asked) { return asked == records ? Optional.of((Change<R>) change) : Optional.empty(); }
+  }
+
   public enum Every { HOUR, DAY, WEEK, MONTH, QUARTER, YEAR }
 
   /**
@@ -443,41 +455,31 @@ public final class DataGramClient {
      * all of it as {@code added}. What changes and changes back at once is not seen. While DataGram cannot be reached the waiting
      * goes on, up to a minute at a time. It ends when you leave the loop or interrupt the thread.
      */
-    public Iterable<Change<R>> watch() { return () -> new Watching(5000, Math.min(25, client.timeout.toSeconds() / 2)); }
+    public Iterable<Change<R>> watch() { return changes(client.watch(List.of(this), null)); }
     /** The same, but DataGram is asked only every so often, every 2 seconds at most. */
-    public Iterable<Change<R>> watch(Duration every) { return () -> new Watching(Math.max(2000, every.toMillis()), 0); }
+    public Iterable<Change<R>> watch(Duration every) { return changes(client.watch(List.of(this), every)); }
+    private Iterable<Change<R>> changes(Iterable<News> all) {
+      return () -> {
+        Iterator<News> news = all.iterator();
+        return new Iterator<>() {
+          @Override public boolean hasNext() { return news.hasNext(); }
+          @Override public Change<R> next() { return news.next().about(Records.this).orElseThrow(); }
+        };
+      };
+    }
 
-    private final class Watching implements Iterator<Change<R>> {
-      private final long every;
-      private final long held;  // seconds that an answer may take
-      private long wait = 0;
+    private listening listen() { return new listening(); }
+    /** One of the lists that are watched together, and what it was like last. */
+    private final class listening {
       private Object seen;
       private Map<String, R> before = Map.of();
-      private Change<R> next;
-      Watching(long every, long held) { this.every = every; this.held = held; }
-      @Override public boolean hasNext() {
-        while (next == null) {
-          try {
-            Thread.sleep(wait);
-          } catch (InterruptedException ended) {
-            Thread.currentThread().interrupt();
-            return false;
-          }
-          Map<String, Object> ask = reading();
-          if (seen != null) ask.put("seen", seen);
-          if (held > 0) ask.put("wait", held);
-          try {
-            Map<String, Object> got = client.ask("POST", "watch", ask);
-            wait = !Boolean.TRUE.equals(got.get("held")) ? every : got.get("objects") == null ? 0 : 500;
-            if (got.get("objects") != null) look(got);
-          } catch (DataGramException exc) {
-            if (exc.status() != 0 && exc.status() != 429 && exc.status() < 500) throw exc;
-            wait = Math.min(60_000, Math.max(every, wait) * 2);
-          }
-        }
-        return true;
+
+      Map<String, Object> ask() {
+        Map<String, Object> ask = reading();
+        if (seen != null) ask.put("seen", seen);
+        return ask;
       }
-      private void look(Map<String, Object> got) {
+      News look(Map<String, Object> got) {
         Map<String, R> now = new LinkedHashMap<>();
         for (Object o : list(got.get("objects"))) {
           R row = kind.make.apply(client, object(o));
@@ -490,15 +492,9 @@ public final class DataGramClient {
           else if (!was.said$.equals(((Row) row).said$)) changed.add(row);
         });
         before.forEach((id, row) -> { if (!now.containsKey(id)) gone.add(row); });
-        next = new Change<>(List.copyOf(now.values()), added, changed, gone);
         seen = got.get("mark");
         before = now;
-      }
-      @Override public Change<R> next() {
-        if (!hasNext()) throw new NoSuchElementException();
-        Change<R> out = next;
-        next = null;
-        return out;
+        return new News(Records.this, new Change<>(List.copyOf(now.values()), added, changed, gone));
       }
     }
 
@@ -698,6 +694,63 @@ public final class DataGramClient {
     public final <R extends Row> Records<R> objects(Kind<R> kind, List<String> ids) {
       return new Records<>(this, kind, List.of(map("object_type_id", kind.typeId)), ids, null, null, Map.of(), Map.of(), false, List.of());
     }
+    /**
+     * Waits for changes to several lists, 20 at most, over one connection. Each is as with {@link Records#watch()}:
+     * {@code for (News n : dg.watch(late, held)) n.about(late).ifPresent(change -> ...)}.
+     */
+    public final Iterable<News> watch(Records<?>... lists) { return watch(List.of(lists), null); }
+    /** The same, but DataGram is asked only every so often, every 2 seconds at most, or at once where that is null. */
+    public final Iterable<News> watch(List<? extends Records<?>> lists, Duration every) {
+      List<Records<?>> all = List.copyOf(lists);
+      return () -> new watching(all, every == null ? 5000 : Math.max(2000, every.toMillis()), every == null ? Math.min(25, timeout.toSeconds() / 2) : 0);
+    }
+
+    private final class watching implements Iterator<News> {
+      private final List<Records<?>.listening> lists = new ArrayList<>();
+      private final long every;
+      private final long held;  // seconds that an answer may take
+      private long wait = 0;
+      private final List<News> next = new LinkedList<>();
+      watching(List<Records<?>> all, long every, long held) {
+        for (Records<?> one : all) lists.add(one.listen());
+        this.every = every;
+        this.held = held;
+      }
+      @Override public boolean hasNext() {
+        while (next.isEmpty()) {
+          if (lists.isEmpty()) return false;
+          try {
+            Thread.sleep(wait);
+          } catch (InterruptedException ended) {
+            Thread.currentThread().interrupt();
+            return false;
+          }
+          Map<String, Object> ask = map("lists", lists.stream().map(x -> x.ask()).toList());
+          if (held > 0) ask.put("wait", held);
+          try {
+            hear(ask("POST", "watch/many", ask));
+          } catch (DataGramException exc) {
+            if (exc.status() != 0 && exc.status() != 429 && exc.status() < 500) throw exc;
+            wait = Math.min(60_000, Math.max(every, wait) * 2);
+          }
+        }
+        return true;
+      }
+      private void hear(Map<String, Object> got) {
+        List<Object> said = list(got.get("lists"));
+        for (Object x : said) {
+          Map<String, Object> one = object(x);
+          if (one.get("problem") != null) throw new DataGramException(String.valueOf(one.get("problem")), ((Number) one.get("status")).intValue(), null);
+        }
+        for (int n = 0; n < said.size(); n++) if (object(said.get(n)).get("objects") != null) next.add(lists.get(n).look(object(said.get(n))));
+        wait = !Boolean.TRUE.equals(got.get("held")) ? every : next.isEmpty() ? 0 : 500;
+      }
+      @Override public News next() {
+        if (!hasNext()) throw new NoSuchElementException();
+        return next.remove(0);
+      }
+    }
+
     /** What became of an action that was asked for: waiting, applied, rejected, undone or withdrawn. */
     public final Run run(String runId) { return asked(ask("GET", "runs/" + part(runId), null)); }
     /** Whether the types changed since this library was written. */

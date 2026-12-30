@@ -5,9 +5,11 @@ see is different, the answer is short: the same mark and no records. Otherwise a
 
 * **The mark is made of the answer itself**, so it differs only when something that this reader sees differs. A change to a
   property or a record that is closed to them shows in nothing.
-* **Quiet times are cheap.** An answer is worked out again only if a record or a link of the workspace changed since (``_moment``),
+* **Quiet times are cheap.** An answer is worked out again only if a record or a link of the workspace changed since (``changes``),
   or after a minute, because a condition can depend on the day, on a definition or on a right. Who may ask at all is looked at
   every time.
+* **One question can be about several lists**, so that a page with many of them needs one connection. Each list counts where the
+  number of open questions is limited, because each is looked at after a change.
 * **A question can be left open** (``wait``) until there is news, for 25 seconds at most. It holds no worker and no connection to the
   database meanwhile, only a place in ``waking``. Who asks and what they may see is looked at again before each answer.
 """
@@ -36,7 +38,7 @@ from . import measures as M
 from . import waking
 from .actions import ActionError
 from .pipeline import jsonable
-from .programs import Watch, columns_for, in_order, onward, record
+from .programs import Followed, columns_for, in_order, onward, record
 from .row_limits import Rows
 from .visibility import View
 
@@ -50,7 +52,7 @@ AT_ONCE = 3
 _turns: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, CapacityLimiter] = weakref.WeakKeyDictionary()
 
 
-def _moment(conn: Connection, ws: str) -> list:
+def changes(conn: Connection, ws: str) -> list:
     """Something that is different after every change to a record or a link. It is not told to anyone."""
     o, k = T.objects.c, T.links.c
     active = sa.func.sum(sa.case((o.status == "active", 1), else_=0))
@@ -58,10 +60,11 @@ def _moment(conn: Connection, ws: str) -> list:
             *map(str, conn.execute(sa.select(sa.func.count(), sa.func.sum(sa.case((k.status == "active", 1), else_=0)), sa.func.max(k.updated_at)).where(k.workspace_id == ws)).one())]
 
 
-def news(conn: Connection, ws: str, q: Watch, who: str, view: View, rows: Rows, tell_hidden: bool = False) -> dict:
-    """``who`` is the person or the token that asks, because the same question has another answer for each."""
+def news(conn: Connection, ws: str, q: Followed, who: str, view: View, rows: Rows, tell_hidden: bool = False, moment: list | None = None) -> dict:
+    """``who`` is the person or the token that asks, because the same question has another answer for each. ``moment`` is given where
+    several lists are looked at together."""
     asked = hashlib.sha256(f"{ws} {who} {q.model_dump_json(exclude={'seen', 'wait'})}".encode()).hexdigest()
-    now, at = _moment(conn, ws), time.monotonic()
+    now, at = moment or changes(conn, ws), time.monotonic()
     if q.seen is not None:
         with _lock:
             kept = _known.get(asked)
@@ -82,16 +85,21 @@ def news(conn: Connection, ws: str, q: Watch, who: str, view: View, rows: Rows, 
     return {"mark": mark, **({"objects": None} if mark == q.seen else out)}
 
 
-async def held(ask: Callable[[bool], dict], who: str, request: Request, wait: int, seen: str | None) -> dict:
+def _quiet(out: dict) -> bool:
+    """Whether an answer says nothing new, about one list or about several."""
+    return all("problem" not in x and x["objects"] is None for x in out.get("lists", [out]))
+
+
+async def held(ask: Callable[[bool], dict], who: str, request: Request, wait: int, lists: int = 1) -> dict:
     """The first answer with news, or the last one when the time is over. ``ask`` gives the answer as it is now, and is told whether
     this is the first time. ``held`` in the answer says whether asking again at once makes sense: not if it could not be left open."""
     turns = _turns.setdefault(asyncio.get_running_loop(), CapacityLimiter(AT_ONCE))
     end = time.monotonic() + wait
-    with waking.place(who) as woken:  # taken before the first look, so that no change falls in between
+    with waking.place(who, lists) as woken:  # taken before the first look, so that no change falls in between
         out = await run_sync(ask, True)
         if woken is None:
             return {**out, "held": False}
-        while seen is not None and out["objects"] is None:
+        while _quiet(out):
             looked = time.monotonic()
             if looked >= end or await request.is_disconnected():
                 break

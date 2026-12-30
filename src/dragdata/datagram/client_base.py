@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -381,25 +381,12 @@ class Records(Generic[R]):
         now, all of it as ``added``. What changes and changes back at once is not seen. With ``every`` DataGram is asked only every
         so many seconds, 2 at least. While it cannot be reached the waiting goes on, up to a minute at a time. It ends when you
         leave the loop."""
-        w, seen, before, often = self._way, None, dict[str, tuple[Any, R]](), max(2.0, 5 if every is None else every)
-        wait, held = often, min(25, int(self._client._timeout / 2)) if every is None else 0  # how long an answer may take
-        while True:
-            try:
-                got = self._client._call("POST", "watch", self._query(
-                    **({"seen": seen} if seen else {}), **({"wait": held} if held else {}), **self._columns(),
-                    **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
-            except DataGramError as exc:
-                if not (exc.status in (0, 429) or exc.status >= 500):
-                    raise
-                wait = min(60.0, max(often, wait) * 2)
-            else:
-                wait = often if not got.get("held") else 0.5 if got["objects"] is not None else 0
-                if got["objects"] is not None:
-                    now = {o["id"]: (o, self._kind(self._client, o)) for o in got["objects"]}
-                    yield Change([r for _, r in now.values()], [r for i, (_, r) in now.items() if i not in before],
-                                 [r for i, (o, r) in now.items() if i in before and before[i][0] != o], [r for i, (_, r) in before.items() if i not in now])
-                    seen, before = got["mark"], now
-            time.sleep(wait)
+        for _, change in _watch(self._client, {"": self}, every):
+            yield change
+
+    def _followed(self) -> dict[str, Any]:
+        w = self._way
+        return self._query(**self._columns(), **({"sort": w.sort, "descending": w.descending} if w.sort else {}))
 
     def __iter__(self) -> Iterator[R]:
         after = None
@@ -496,6 +483,36 @@ class Records(Generic[R]):
         return _groups(_result(aggregate, prop), self._sum(aggregate, prop))
 
 
+def _watch(client: Client, lists: Mapping[str, Records[Any]], every: float | None) -> Iterator[tuple[str, Change[Any]]]:
+    """All of them with one question at a time."""
+    seen: dict[str, str] = {}
+    before: dict[str, dict[str, tuple[Any, Any]]] = {name: {} for name in lists}
+    often = max(2.0, 5 if every is None else every)
+    wait, held = often, min(25, int(client._timeout / 2)) if every is None else 0  # how long an answer may take
+    while lists:
+        try:
+            got = client._call("POST", "watch/many", {"lists": [{**r._followed(), **({"seen": seen[name]} if name in seen else {})} for name, r in lists.items()],
+                                                      **({"wait": held} if held else {})})
+        except DataGramError as exc:
+            if not (exc.status in (0, 429) or exc.status >= 500):
+                raise
+            wait = min(60.0, max(often, wait) * 2)
+        else:
+            wait = often if not got.get("held") else 0
+            for (name, r), said in zip(lists.items(), got["lists"]):
+                if "problem" in said:
+                    raise DataGramError(f"{name}: {said['problem']}" if name else said["problem"], said["status"])
+                if said["objects"] is None:
+                    continue
+                wait = wait or 0.5
+                was, now = before[name], {o["id"]: (o, r._kind(client, o)) for o in said["objects"]}
+                seen[name], before[name] = said["mark"], now
+                yield name, Change([x for _, x in now.values()], [x for i, (_, x) in now.items() if i not in was],
+                                   [x for i, (o, x) in now.items() if i in was and was[i][0] != o], [x for i, (_, x) in was.items() if i not in now])
+        if wait:
+            time.sleep(wait)
+
+
 class Together:
     """What ``Client.together`` collects. ``runs`` has what became of each action, in the same order, once the block has ended."""
 
@@ -552,6 +569,11 @@ class Client:
     def objects(self, kind: type[R], ids: Sequence[str] | None = None) -> Records[R]:
         """The records of a type, or those among them with these DataGram ids."""
         return Records(self, kind, ids)
+
+    def watch(self, lists: Mapping[str, Records[Any]], every: float | None = None) -> Iterator[tuple[str, Change[Any]]]:
+        """Waits for changes to several lists, 20 at most, over one connection: ``for name, change in dg.watch({"late": late, "new": new})``.
+        Each is as with ``Records.watch``."""
+        return _watch(self, dict(lists), every)
 
     def run(self, run_id: str) -> Run:
         """What became of an action that was asked for: waiting, applied, rejected, undone or withdrawn."""

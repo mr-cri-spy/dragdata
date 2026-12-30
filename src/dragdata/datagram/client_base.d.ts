@@ -250,9 +250,9 @@ export declare class Records<T extends Row> implements AsyncIterable<T> {
      * null. A page can have fewer records than you asked for and still not be the last one. */
     page(size?: number, after?: string | null): Promise<Page<T>>;
     /** Tells `onChange` what there is now, all of it as `added`, and then each change to these records, 1,000 at most. Call what it
-     * gives back to stop. News usually comes within a second. From the fourth list that one client watches it takes some seconds,
-     * because a browser has few connections. What changes and changes back at once is not seen. While DataGram cannot be reached
-     * the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
+     * gives back to stop. News usually comes within a second. All lists that one client watches share one connection, up to 20 of them.
+     * What changes and changes back at once is not seen. While DataGram cannot be reached the watching goes on, up to a minute
+     * between two tries, and a tab in the background does not ask. */
     watch(onChange: (change: Change<T>) => void, how?: Watching): () => void;
     private worked;
     private columns;
@@ -282,6 +282,24 @@ export declare class Records<T extends Row> implements AsyncIterable<T> {
     /** The groups of `split`, each with its count or with what `prop` adds up to. */
     groups(aggregate?: "count" | "sum" | "avg" | "min" | "max" | "count_distinct", prop?: Prop<any>): Promise<Groups<string>>;
 }
+interface Found {
+    id: string;
+    type_id: string;
+    title: string;
+    values: {
+        [property: string]: unknown;
+    };
+    unreadable?: {
+        [property: string]: string;
+    };
+}
+/** A list that somebody watches. `seen` is the mark of its last answer. */
+interface Followed {
+    readonly ask: () => object;
+    seen: string | null;
+    readonly got: (found: Found[], hidden: string[] | undefined) => void;
+    readonly ended: (error: unknown) => void;
+}
 /** The connection to one workspace. */
 export declare class Client {
     private readonly types;
@@ -289,7 +307,7 @@ export declare class Client {
     private readonly base;
     private readonly token;
     private readonly timeout;
-    private open;
+    private readonly ears;
     private many;
     private readonly files;
     constructor(options: {
@@ -301,11 +319,9 @@ export declare class Client {
     type(typeId: string): ObjectType<any>;
     /** @internal */
     call(method: "GET" | "POST", path: string, body?: object, end?: AbortSignal): Promise<unknown>;
-    /** For so many seconds a question may stay open until there is news, or 0 if enough are open. Tell `closed` when it is over.
+    /** Lists that wait for news at once share one question, 20 at most. One with its own pace has its own.
      * @internal */
-    leaveOpen(): number;
-    /** @internal */
-    closed(): void;
+    listen(one: Followed, every?: number): () => void;
     private signed;
     /** What is in a file that a record holds, 10 MB at most. It does not say what kind of file it is: show one on a page only if
      * you know what it is. */

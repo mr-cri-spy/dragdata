@@ -24,6 +24,7 @@ def ask(w, address, monkeypatch):  # noqa: F811
     with ThreadPoolExecutor(8) as pool:
         def later(token, body, timeout=30) -> Future:
             return pool.submit(lambda: httpx.post(f"{address}/api/dg/v1/watch", json=body, headers={"authorization": f"Bearer {token}"}, timeout=timeout, trust_env=False))
+        later.pool = pool
         yield later
 
 
@@ -111,6 +112,70 @@ def test_only_so_many_questions_stay_open(w, ask, monkeypatch):  # noqa: F811
     assert all(len(x.result(10).json()["objects"]) == 4 for x in (first, second))
     _open(0)
     assert not waking._each
+
+
+def test_one_question_is_about_many_lists(w, ask, address):  # noqa: F811
+    token = _token(w, "read")["token"]
+    late, rest = (_invoices(w, columns=[c]) for c in ("state", "amount"))
+    alone = [_api(w, token, "watch", x).json() for x in (late, rest)]
+    first = _api(w, token, "watch/many", {"lists": [late, rest]}).json()
+    assert first["lists"] == alone  # the same marks, so that it does not matter how somebody asks
+
+    def later(lists, wait=20) -> Future:
+        return ask.pool.submit(lambda: httpx.post(f"{address}/api/dg/v1/watch/many", json={"lists": lists, "wait": wait},
+                                                  headers={"authorization": f"Bearer {token}"}, timeout=30, trust_env=False))
+    seen = [{**x, "seen": a["mark"]} for x, a in zip((late, rest), alone, strict=True)]
+    waiting = later(seen)
+    _open(1)
+    assert waking._each.total() == 2  # each list counts
+    _set(w, "I1", state="held")
+    got = waiting.result(10).json()
+    assert got["held"] is True and len(got["lists"][0]["objects"]) == 4 and got["lists"][1] == {"mark": alone[1]["mark"], "objects": None}
+    _open(0)
+    seen[0]["seen"] = got["lists"][0]["mark"]
+    quiet = later(seen, 1).result(10).json()
+    assert [x["objects"] for x in quiet["lists"]] == [None, None] and quiet["held"] is True
+
+
+def test_a_wrong_list_spoils_no_other(w, monkeypatch):  # noqa: F811
+    token = _token(w, "read")["token"]
+    good = _invoices(w, columns=["state"])
+    got = _api(w, token, "watch/many", {"lists": [{**good, "sort": "nothing"}, good, {**good, "colour": "red"}, {**good, "wait": 3}], "wait": 20}).json()["lists"]
+    assert len(got[1]["objects"]) == 4 and [x.get("status") for x in got] == [422, None, 422, 422]
+    assert "colour" in got[2]["problem"] and "red" not in got[2]["problem"]
+    _api(w, token, "watch/many", {"lists": []}, 422)
+    _api(w, token, "watch/many", {"lists": [good] * 21}, 422)
+    _api(w, None, "watch/many", {"lists": [good]}, 401)
+    monkeypatch.setattr(waking, "MAX_EACH", 1)
+    marks = [{**good, "seen": got[1]["mark"]}] * 2
+    began = time.monotonic()
+    assert _api(w, token, "watch/many", {"lists": marks, "wait": 20}).json()["held"] is False and time.monotonic() - began < 5
+    assert not waking._each
+
+
+def test_the_python_library_watches_many_lists_at_once(w, tmp_path, address, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(waking, "LOOK", 60)
+    lib, dg = _python(w, tmp_path, address)
+    all_, state = dg.objects(lib.Invoice), lib.Invoice.props.state
+    news = dg.watch({"open": all_.where(state.eq("open")), "held": all_.where(state.eq("held"))})
+    assert [(n, len(c.added)) for n, c in (next(news), next(news))] == [("open", 3), ("held", 1)]
+    change = Timer(1, _set, (w, "I1"), {"state": "held"})
+    change.start()
+    (one, gone), (two, added) = next(news), next(news)
+    assert (one, two) == ("open", "held") and [r.object_id for r in gone.gone] == [r.object_id for r in added.added] == [w.ids["I1"]]
+    assert list(dg.watch({})) == []
+    wrong = dg.watch({"fine": all_, "far": all_.where(state.eq("open")).order_by(state)})
+    real = dg._call
+
+    def closed(*a):
+        out = real(*a)
+        out["lists"][1] = {"problem": "You may not read this", "status": 403}
+        return out
+    monkeypatch.setattr(dg, "_call", closed)
+    assert next(wrong)[0] == "fine"
+    with pytest.raises(lib.DataGramError, match="far: You may not") as said:
+        next(wrong)
+    assert said.value.status == 403
 
 
 def test_the_python_library_leaves_its_question_open(w, tmp_path, address, monkeypatch):  # noqa: F811

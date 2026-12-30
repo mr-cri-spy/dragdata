@@ -63,6 +63,7 @@ from .storage import StorageError
 from .visibility import EVERYTHING, View, guard
 
 MAX_PAGE, MAX_IDS, MAX_SETS = 1000, 1000, 20
+MAX_LISTS = 20  # that one question watches
 PART, PARTS = 500, 40  # so many records are looked at together, and so many times for one answer
 MAX_FILES = 100  # that somebody sent and no action holds yet
 ONLY_READS = "This token can only read. Ask a workspace owner for one that may propose changes"
@@ -115,9 +116,17 @@ class Page(Columns):
     fixed: bool = False  # all pages as the list is when the first one is asked for
 
 
-class Watch(Columns):
+class Followed(Columns):
     seen: str | None = Field(default=None, max_length=40)  # ``mark`` of the answer before
+
+
+class Watch(Followed):
     wait: int = Field(default=0, ge=0, le=25)  # seconds that the answer may take if there is nothing new yet
+
+
+class WatchMany(_Strict):
+    lists: list[dict[str, Any]] = Field(min_length=1, max_length=MAX_LISTS)  # each a ``Followed``, looked at one by one, so that a wrong one spoils no other
+    wait: int = Field(default=0, ge=0, le=25)
 
 
 class Sum(Set):
@@ -711,7 +720,30 @@ def build_program_router(rt: Runtime) -> APIRouter:
             now = g if first else grant(request, again=True)
             with reading() as conn, asked(conn, now, body) as (view, rows):
                 return W.news(conn, now["workspace_id"], body, who, view, rows, tell_hidden="user" in now)
-        return await W.held(ask, who, request, body.wait, body.seen) if body.wait else await run_in_threadpool(ask, True)
+        return await W.held(ask, who, request, body.wait) if body.wait else await run_in_threadpool(ask, True)
+
+    @router.post("/v1/watch/many")
+    async def watch_many(body: WatchMany, request: Request, g: dict = Depends(bearer)) -> dict:
+        """The same for several lists in one question. It is answered as soon as there is news about any of them. A list that cannot be
+        read says why in ``problem``, and the others go on."""
+        who = g["user"]["id"] if "user" in g else g["id"]
+
+        def one(conn: Connection, now: dict, said: dict, moment: list) -> dict:
+            try:
+                q = Followed.model_validate(said)
+                with asked(conn, now, q) as (view, rows):
+                    return W.news(conn, now["workspace_id"], q, who, view, rows, tell_hidden="user" in now, moment=moment)
+            except ValidationError as exc:
+                return {"problem": "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()), "status": 422}
+            except ActionError as exc:
+                return {"problem": str(exc), "status": exc.status}
+
+        def ask(first: bool) -> dict:
+            now = g if first else grant(request, again=True)
+            with reading() as conn:
+                moment = W.changes(conn, now["workspace_id"])  # before anything is read, so that no change is missed
+                return {"lists": [one(conn, now, x, moment) for x in body.lists]}
+        return await W.held(ask, who, request, body.wait, len(body.lists)) if body.wait else await run_in_threadpool(ask, True)
 
     @router.post("/v1/aggregate")
     def aggregate(body: Sum, g: dict = Depends(bearer)) -> dict:

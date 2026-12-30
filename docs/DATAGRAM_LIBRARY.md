@@ -205,11 +205,24 @@ The library leaves its question open: DataGram answers it as soon as a record or
 25 seconds without news, and then the library asks again. A question that is open holds no worker and no connection to the database. Before
 each answer DataGram looks again at who asks and what they may see.
 
-- 200 questions can be open at a time, and 20 for one token or person. A client in TypeScript leaves 3 open, because a browser has few
-  connections for one site. Whoever comes after that hears of changes by asking every 5 seconds.
+- 200 lists can be waited for at a time, and 20 for one token or person. Whoever comes after that hears of changes by asking every 5 seconds.
 - News comes at once if the same process stored the change, as with one server. With several, changes made by another one take up to 5 seconds.
-- This is not one connection for many lists, as with a WebSocket: each list has its own question. It needs nothing special from a proxy on the
-  way, except that it lets an answer take 25 seconds.
+- It is an ordinary request and not a WebSocket. It needs nothing special from a proxy on the way, except that it lets an answer take 25 seconds.
+
+### Many lists over one connection
+
+A page or a job that follows several lists needs only one open question for up to 20 of them. It is answered as soon as one of them has news.
+
+```python
+for name, change in dg.watch({"late": late, "held": held}):
+    print(name, len(change.added), "new")
+```
+
+- In TypeScript there is nothing to do: lists that one client watches share a connection, because a browser has few for one site. From the 21st on they
+  need another. A list with its own `every` asks for itself.
+- In Java: `for (News n : dg.watch(late, held)) n.about(late).ifPresent(change -> show(change.records()))`.
+- Each list has its own changes, and only those that are different are sent.
+- In TypeScript a list that can no longer be read ends alone and tells its `onError`. In Python and Java the loop ends with that error.
 
 ## Attached files
 
@@ -308,6 +321,7 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 | `GET /api/dg/v1/ontology` | The types, links, actions, functions and metrics, with their ids and a version |
 | `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `among` if it is only about a joined set (`{"op": "union", "sets": [...]}`, also `intersect` and `subtract`, each set with its own `steps`), `worked_out` for values of its own (each with `object_type_id`, `name`, `formula` and the `type` that you expect), `columns`, `sort`, `size` and `after`. With `fixed`, send the same question for each page, and all of them are from the moment that `as_of` in the answer says |
 | `POST /api/dg/v1/watch` | The same `steps`, `ids`, `among`, `worked_out`, `columns` and `sort`. Gives a `mark` with up to 1,000 records. Send it as `seen` next time: `objects` is null if nothing changed. With `wait`, 25 at most, the answer can take so many seconds, until there is news. If `held` is false in it, ask again only after some seconds |
+| `POST /api/dg/v1/watch/many` | `lists`, 20 at most, each as for `watch` with its own `seen`, and one `wait` for all. Gives `lists` in the same order. One that cannot be read has a `problem` and a `status` instead |
 | `GET /api/dg/v1/objects/{type}/{record}/files/{file}` | What is in a file that the record has now. The id of the file is in the value, as `contract.pdf [at_...]` |
 | `POST /api/dg/v1/aggregate` | The same `steps`, `ids`, `among` and `worked_out`, with `aggregate`, `property` and how to split |
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
@@ -361,6 +375,6 @@ Records that change while a list is read page by page are read as they are at th
 
 ## What Palantir's SDK has and this does not
 
-Compared with its public documentation on 29 December 2026, not in a tenant. It also has: one connection for the changes to many lists;
-media sets; and packages for Conda and Maven that are ready to use.
+Compared with its public documentation on 29 December 2026, not in a tenant. It also has media sets, and packages for Conda and
+Maven that are ready to use.
 Links between two records of the same type are here only possible where the link has details.

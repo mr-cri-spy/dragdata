@@ -19,7 +19,7 @@ from sqlalchemy.engine import Connection, Engine
 from . import db as T
 
 LOOK = 5.0  # seconds between two looks while nobody woke the waiting
-MAX_WAITING, MAX_EACH = 200, 20  # requests that are kept open, in all and for one token or person
+MAX_WAITING, MAX_EACH = 200, 20  # lists that open requests are about, in all and for one token or person
 WATCHED = (T.objects.name, T.links.name)
 _WRITES = re.compile(rf'\s*(?:INSERT INTO|UPDATE|DELETE FROM)\s+"?(?:{"|".join(WATCHED)})\b', re.I)
 _lock = threading.Lock()
@@ -55,20 +55,20 @@ def wake() -> None:
 
 
 @contextmanager
-def place(who: str) -> Iterator[asyncio.Event | None]:
-    """An event that is set after each change, or None if already enough requests are waiting."""
+def place(who: str, lists: int = 1) -> Iterator[asyncio.Event | None]:
+    """An event that is set after each change, or None if already enough is waited for."""
     event = asyncio.Event()
     with _lock:
-        free = len(_waiting) < MAX_WAITING and _each[who] < MAX_EACH
+        free = _each.total() + lists <= MAX_WAITING and _each[who] + lists <= MAX_EACH
         if free:
             _waiting[event] = asyncio.get_running_loop()
-            _each[who] += 1
+            _each[who] += lists
     try:
         yield event if free else None
     finally:
         if free:
             with _lock:
                 del _waiting[event]
-                _each[who] -= 1
+                _each[who] -= lists
                 if not _each[who]:
                     del _each[who]

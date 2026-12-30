@@ -108,58 +108,28 @@ export class Records {
         return { records: this.all(got.objects, got.hidden), next: got.next };
     }
     watch(onChange, how = {}) {
-        const every = Math.max(2, how.every ?? 5) * 1000;
-        let on = true, wait = every, seen = null, before = new Map();
-        let timer, asked;
-        const ask = async () => {
-            if (seen !== null && globalThis.document?.hidden) {
-                wait = every;
-                return;
-            }
-            let got;
-            const held = how.every === undefined ? this.client.leaveOpen() : 0;
-            try {
-                asked = new AbortController();
-                got = await this.client.call("POST", "watch", this.query({
-                    columns: this.columns(), ...(seen !== null && { seen }), ...(held && { wait: held }), ...this.way.sort,
-                }), asked.signal);
-            }
-            catch (e) {
-                if (!(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500))
-                    throw e;
-                wait = Math.min(60_000, Math.max(every, wait) * 2);
-                return;
-            }
-            finally {
-                if (held)
-                    this.client.closed();
-            }
-            wait = !got.held ? every : got.objects === null ? 0 : 500;
-            if (!on || got.objects === null)
-                return;
-            const found = got.objects, rows = this.all(found, got.hidden);
-            const now = new Map(rows.map((r, n) => [r.$id, [JSON.stringify([found[n], r.$hidden]), r]]));
-            const change = {
-                records: rows, added: rows.filter((r) => !before.has(r.$id)), gone: [...before.values()].map(([, r]) => r).filter((r) => !now.has(r.$id)),
-                changed: rows.filter((r) => before.has(r.$id) && before.get(r.$id)[0] !== now.get(r.$id)[0]),
-            };
-            seen = got.mark;
-            before = now;
-            onChange(change);
-        };
-        const next = () => {
-            ask().then(() => { if (on)
-                timer = setTimeout(next, wait); }, (e) => {
+        let on = true, before = new Map();
+        const stop = this.client.listen({
+            ask: () => this.query({ columns: this.columns(), ...this.way.sort }), seen: null,
+            got: (found, closed) => {
+                const rows = this.all(found, closed);
+                const now = new Map(rows.map((r, n) => [r.$id, [JSON.stringify([found[n], r.$hidden]), r]])), was = before;
+                before = now;
+                onChange({
+                    records: rows, added: rows.filter((r) => !was.has(r.$id)), gone: [...was.values()].map(([, r]) => r).filter((r) => !now.has(r.$id)),
+                    changed: rows.filter((r) => was.has(r.$id) && was.get(r.$id)[0] !== now.get(r.$id)[0]),
+                });
+            },
+            ended: (e) => {
                 if (!on)
                     return;
                 on = false;
                 if (!how.onError || !(e instanceof DataGramError))
                     throw e;
                 how.onError(e);
-            });
-        };
-        next();
-        return () => { on = false; clearTimeout(timer); asked?.abort(); };
+            },
+        }, how.every);
+        return () => { on = false; stop(); };
     }
     worked() { return (this.way.worked ?? []).filter((w) => w.object_type_id === this.type.typeId).map((w) => w.name); }
     columns() { return [...this.props().map(([, p]) => p.property), ...this.worked()]; }
@@ -238,13 +208,107 @@ export class Records {
         return grouped(await this.sums(aggregate, prop));
     }
 }
+class Ear {
+    client;
+    every;
+    held;
+    lists = [];
+    running = false;
+    wait = 0;
+    lost = 0;
+    stopped;
+    awake;
+    constructor(client, every, held) { this.client = client; this.every = every; this.held = held; }
+    get size() { return this.lists.length; }
+    add(one) {
+        this.lists.push(one);
+        if (this.running)
+            this.again();
+        else {
+            this.running = true;
+            void this.run();
+        }
+        return () => { this.drop(one); if (this.lists.length === 0)
+            this.again(); };
+    }
+    drop(one) { this.lists = this.lists.filter((x) => x !== one); }
+    again() { this.stopped?.abort(); this.awake?.(); }
+    end(one, error) {
+        if (!this.lists.includes(one))
+            return;
+        this.drop(one);
+        void Promise.resolve().then(() => one.ended(error));
+    }
+    async run() {
+        await Promise.resolve();
+        while (this.lists.length > 0) {
+            const lost = this.lost;
+            await this.ask();
+            if (this.wait > 0 && this.lists.length > 0 && (this.lost > lost || this.lists.every((x) => x.seen !== null))) {
+                await new Promise((done) => {
+                    const timer = setTimeout(done, this.wait);
+                    this.awake = () => { clearTimeout(timer); done(); };
+                });
+                this.awake = undefined;
+            }
+        }
+        this.running = false;
+    }
+    async ask() {
+        const away = globalThis.document?.hidden;
+        const these = away ? this.lists.filter((x) => x.seen === null) : [...this.lists];
+        if (these.length === 0) {
+            this.wait = this.every;
+            return;
+        }
+        const stopped = this.stopped = new AbortController();
+        let got;
+        try {
+            got = await this.client.call("POST", "watch/many", {
+                lists: these.map((x) => ({ ...x.ask(), ...(x.seen !== null && { seen: x.seen }) })), ...(this.held && { wait: this.held }),
+            }, stopped.signal);
+        }
+        catch (e) {
+            if (stopped.signal.aborted)
+                this.wait = 0;
+            else if (e instanceof DataGramError && (e.status === 0 || e.status === 429 || e.status >= 500)) {
+                this.lost++;
+                this.wait = Math.min(60_000, Math.max(this.every, this.wait) * 2);
+            }
+            else
+                these.forEach((x) => this.end(x, e));
+            return;
+        }
+        finally {
+            this.stopped = undefined;
+        }
+        this.wait = got.held ? 0 : this.every;
+        these.forEach((x, n) => {
+            const said = got.lists[n];
+            if (!this.lists.includes(x))
+                return;
+            if (said.problem !== undefined)
+                return this.end(x, new DataGramError(said.problem, said.status));
+            if (said.objects === null)
+                return;
+            this.wait ||= 500;
+            x.seen = said.mark;
+            try {
+                x.got(said.objects, said.hidden);
+            }
+            catch (e) {
+                this.end(x, e);
+            }
+        });
+    }
+}
 export class Client {
     types;
     version;
     base;
     token;
     timeout;
-    open = 0;
+    ears = [];
     many = null;
     files = new WeakMap();
     constructor(options, url, version, types) {
@@ -280,13 +344,14 @@ export class Client {
             ...(body && { body: JSON.stringify(body) }), ...(end && { signal: end }),
         }, this.timeout);
     }
-    leaveOpen() {
-        const seconds = this.open < 3 ? Math.min(25, Math.floor(this.timeout / 2000)) : 0;
-        if (seconds)
-            this.open++;
-        return seconds;
+    listen(one, every) {
+        if (every !== undefined)
+            return new Ear(this, Math.max(2, every) * 1000, 0).add(one);
+        let ear = this.ears.find((x) => x.size < 20);
+        if (!ear)
+            this.ears.push(ear = new Ear(this, 5000, Math.min(25, Math.floor(this.timeout / 2000))));
+        return ear.add(one);
     }
-    closed() { this.open--; }
     async signed() {
         return { authorization: `Bearer ${typeof this.token === "string" ? this.token : await this.token()}` };
     }
