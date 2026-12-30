@@ -120,7 +120,7 @@ export interface Page<T> { readonly records: T[]; readonly next: string | null }
  * conditions, was removed, or may no longer be seen. */
 export interface Change<T> { readonly records: T[]; readonly added: T[]; readonly changed: T[]; readonly gone: T[] }
 
-/** `every` is in seconds, 5 if you do not say and 2 at least. `onError` gets what ended the watching. Without it that is
+/** With `every` DataGram is asked only every so many seconds, 2 at least. Without it news comes at once. `onError` gets what ended the watching. Without it that is
  * thrown where nobody catches it, so that it is not lost. */
 export interface Watching { readonly every?: number; readonly onError?: (error: DataGramError) => void }
 
@@ -219,23 +219,30 @@ export class Records<T extends Row> implements AsyncIterable<T> {
   }
 
   /** Tells `onChange` what there is now, all of it as `added`, and then each change to these records, 1,000 at most. Call what it
-   * gives back to stop. DataGram is asked every few seconds, so what changes and changes back in between is not seen. While it
-   * cannot be reached the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
+   * gives back to stop. News usually comes within a second. From the fourth list that one client watches it takes some seconds,
+   * because a browser has few connections. What changes and changes back at once is not seen. While DataGram cannot be reached
+   * the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
   watch(onChange: (change: Change<T>) => void, how: Watching = {}): () => void {
     const every = Math.max(2, how.every ?? 5) * 1000;
     let on = true, wait = every, seen: string | null = null, before = new Map<string, [string, T]>();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined, asked: AbortController | undefined;
     const ask = async (): Promise<void> => {
-      if (seen !== null && (globalThis as { document?: { hidden: boolean } }).document?.hidden) return;
-      let got: { mark: string; objects: Found[] | null; hidden?: string[] };
+      if (seen !== null && (globalThis as { document?: { hidden: boolean } }).document?.hidden) { wait = every; return; }
+      let got: { mark: string; objects: Found[] | null; hidden?: string[]; held?: boolean };
+      const held = how.every === undefined ? this.client.leaveOpen() : 0; // seconds that the answer may take
       try {
-        got = await this.client.call("POST", "watch", this.query({ columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...this.way.sort })) as typeof got;
+        asked = new AbortController();
+        got = await this.client.call("POST", "watch", this.query({
+          columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...(held && { wait: held }), ...this.way.sort,
+        }), asked.signal) as typeof got;
       } catch (e) {
         if (!(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500)) throw e;
-        wait = Math.min(60_000, wait * 2);
+        wait = Math.min(60_000, Math.max(every, wait) * 2);
         return;
+      } finally {
+        if (held) this.client.closed();
       }
-      wait = every;
+      wait = !got.held ? every : got.objects === null ? 0 : 500;
       if (!on || got.objects === null) return;
       const found = got.objects, rows = this.all(found, got.hidden);
       const now = new Map(rows.map((r, n) => [r.$id, [JSON.stringify([found[n], r.$hidden]), r] as [string, T]]));
@@ -256,7 +263,7 @@ export class Records<T extends Row> implements AsyncIterable<T> {
       });
     };
     next();
-    return () => { on = false; clearTimeout(timer); };
+    return () => { on = false; clearTimeout(timer); asked?.abort(); };
   }
 
   private props(): [string, Prop<any>][] {
@@ -362,6 +369,7 @@ export class Client {
   private readonly base: string;
   private readonly token: string | (() => Promise<string>);
   private readonly timeout: number;
+  private open = 0;
 
   constructor(options: { token: string | (() => Promise<string>); url?: string; timeout?: number }, url: string, version: string, types: ObjectType<any>[]) {
     this.types = types;
@@ -387,12 +395,23 @@ export class Client {
   }
 
   /** @internal */
-  async call(method: "GET" | "POST", path: string, body?: object): Promise<unknown> {
+  async call(method: "GET" | "POST", path: string, body?: object, end?: AbortSignal): Promise<unknown> {
     return sent(this.base + path, {
       method, headers: { ...await this.signed(), accept: "application/json", "content-type": "application/json" },
-      ...(body && { body: JSON.stringify(body) }),
+      ...(body && { body: JSON.stringify(body) }), ...(end && { signal: end }),
     }, this.timeout);
   }
+
+  /** For so many seconds a question may stay open until there is news, or 0 if enough are open. Tell `closed` when it is over.
+   * @internal */
+  leaveOpen(): number {
+    const seconds = this.open < 3 ? Math.min(25, Math.floor(this.timeout / 2000)) : 0;
+    if (seconds) this.open++;
+    return seconds;
+  }
+
+  /** @internal */
+  closed(): void { this.open--; }
 
   private async signed(): Promise<{ authorization: string }> {
     return { authorization: `Bearer ${typeof this.token === "string" ? this.token : await this.token()}` };
@@ -455,10 +474,22 @@ async function sent(url: string, how: RequestInit, timeout = 60_000): Promise<un
   return taken(url, how, timeout, (answer) => answer.json());
 }
 
+/** Ends after so long, or when `end` does. */
+function until(timeout: number, end?: AbortSignal | null): AbortSignal {
+  const late = AbortSignal.timeout(timeout);
+  if (!end) return late;
+  const either = new AbortController();
+  for (const one of [late, end]) {
+    if (one.aborted) either.abort(one.reason);
+    one.addEventListener("abort", () => either.abort(one.reason), { once: true });
+  }
+  return either.signal;
+}
+
 async function taken<V>(url: string, how: RequestInit, timeout: number, read: (answer: Response) => Promise<V>): Promise<V> {
   let answer: Response;
   try { // a redirect would send the token to wherever it points
-    answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(timeout) });
+    answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: until(timeout, how.signal) });
     if (answer.ok) return await read(answer);
   } catch (e) {
     throw new DataGramError(`DataGram could not be reached: ${e instanceof Error ? e.message : String(e)}`);

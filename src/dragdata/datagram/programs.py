@@ -35,6 +35,7 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import Field, ValidationError, model_validator
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
 
 from . import actions as AX
 from . import asking as ASK
@@ -110,6 +111,7 @@ class Page(Columns):
 
 class Watch(Columns):
     seen: str | None = Field(default=None, max_length=40)  # ``mark`` of the answer before
+    wait: int = Field(default=0, ge=0, le=25)  # seconds that the answer may take if there is nothing new yet
 
 
 class Sum(Set):
@@ -512,9 +514,10 @@ def build_program_router(rt: Runtime) -> APIRouter:
     def bearer(request: Request) -> dict:
         return grant(request)
 
-    def grant(request: Request, token: str | None = None) -> dict:
+    def grant(request: Request, token: str | None = None, again: bool = False) -> dict:
         """The token's workspace and scopes. Another site cannot use one, because whoever opened the page could read it there,
-        but the site of a registered page can use the session of the person who signed in to it."""
+        but the site of a registered page can use the session of the person who signed in to it. ``again`` is for another look at a
+        request that was counted already."""
         origin = request.headers.get("origin")
         elsewhere = origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
         scheme, _, sent = request.headers.get("authorization", "").partition(" ")
@@ -532,7 +535,8 @@ def build_program_router(rt: Runtime) -> APIRouter:
                     raise HTTPException(403, "This session belongs to another web page")
                 return found
             t = T.agent_tokens
-            conn.execute(t.update().where(t.c.id == found["id"]).values(last_used_at=T.now(), calls=t.c.calls + 1))
+            if not again:
+                conn.execute(t.update().where(t.c.id == found["id"]).values(last_used_at=T.now(), calls=t.c.calls + 1))
             if Rows.load(conn, found["workspace_id"], None, "viewer").limited:
                 raise HTTPException(403, CLOSED)
         return found
@@ -612,11 +616,17 @@ def build_program_router(rt: Runtime) -> APIRouter:
             "content-disposition": "attachment", "cache-control": "private, no-store", "x-content-type-options": "nosniff"})
 
     @router.post("/v1/watch")
-    def watch(body: Watch, g: dict = Depends(bearer)) -> dict:
-        """The same records again, if anything about them changed since the answer that ``seen`` names."""
-        with reading() as conn:
-            _within(conn, g["workspace_id"], body, g["only"])
-            return W.news(conn, g["workspace_id"], body, g["user"]["id"] if "user" in g else g["id"], *_eyes(conn, g), tell_hidden="user" in g)
+    async def watch(body: Watch, request: Request, g: dict = Depends(bearer)) -> dict:
+        """The same records again, if anything about them changed since the answer that ``seen`` names. With ``wait`` it comes as soon
+        as something did."""
+        who = g["user"]["id"] if "user" in g else g["id"]
+
+        def ask(first: bool) -> dict:
+            now = g if first else grant(request, again=True)
+            with reading() as conn:
+                _within(conn, now["workspace_id"], body, now["only"])
+                return W.news(conn, now["workspace_id"], body, who, *_eyes(conn, now), tell_hidden="user" in now)
+        return await W.held(ask, who, request, body.wait, body.seen) if body.wait else await run_in_threadpool(ask, True)
 
     @router.post("/v1/aggregate")
     def aggregate(body: Sum, g: dict = Depends(bearer)) -> dict:

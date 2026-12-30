@@ -114,7 +114,7 @@ export interface Change<T> {
     readonly changed: T[];
     readonly gone: T[];
 }
-/** `every` is in seconds, 5 if you do not say and 2 at least. `onError` gets what ended the watching. Without it that is
+/** With `every` DataGram is asked only every so many seconds, 2 at least. Without it news comes at once. `onError` gets what ended the watching. Without it that is
  * thrown where nobody catches it, so that it is not lost. */
 export interface Watching {
     readonly every?: number;
@@ -215,8 +215,9 @@ export declare class Records<T extends Row> implements AsyncIterable<T> {
      * null. A page can have fewer records than you asked for and still not be the last one. */
     page(size?: number, after?: string | null): Promise<Page<T>>;
     /** Tells `onChange` what there is now, all of it as `added`, and then each change to these records, 1,000 at most. Call what it
-     * gives back to stop. DataGram is asked every few seconds, so what changes and changes back in between is not seen. While it
-     * cannot be reached the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
+     * gives back to stop. News usually comes within a second. From the fourth list that one client watches it takes some seconds,
+     * because a browser has few connections. What changes and changes back at once is not seen. While DataGram cannot be reached
+     * the watching goes on, up to a minute between two tries, and a tab in the background does not ask. */
     watch(onChange: (change: Change<T>) => void, how?: Watching): () => void;
     private props;
     private all;
@@ -251,6 +252,7 @@ export declare class Client {
     private readonly base;
     private readonly token;
     private readonly timeout;
+    private open;
     constructor(options: {
         token: string | (() => Promise<string>);
         url?: string;
@@ -259,7 +261,12 @@ export declare class Client {
     /** @internal */
     type(typeId: string): ObjectType<any>;
     /** @internal */
-    call(method: "GET" | "POST", path: string, body?: object): Promise<unknown>;
+    call(method: "GET" | "POST", path: string, body?: object, end?: AbortSignal): Promise<unknown>;
+    /** For so many seconds a question may stay open until there is news, or 0 if enough are open. Tell `closed` when it is over.
+     * @internal */
+    leaveOpen(): number;
+    /** @internal */
+    closed(): void;
     private signed;
     /** What is in a file that a record holds, 10 MB at most. It does not say what kind of file it is: show one on a page only if
      * you know what it is. */

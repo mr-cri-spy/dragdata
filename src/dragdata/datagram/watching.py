@@ -8,24 +8,32 @@ see is different, the answer is short: the same mark and no records. Otherwise a
 * **Quiet times are cheap.** An answer is worked out again only if a record or a link of the workspace changed since (``_moment``),
   or after a minute, because a condition can depend on the day, on a definition or on a right. Who may ask at all is looked at
   every time.
-* **Nobody waits on the server.** An open connection for each reader would hold one of its few workers.
+* **A question can be left open** (``wait``) until there is news, for 25 seconds at most. It holds no worker and no connection to the
+  database meanwhile, only a place in ``waking``. Who asks and what they may see is looked at again before each answer.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import threading
 import time
+import weakref
 from collections import Counter, OrderedDict
+from collections.abc import Callable
 from itertools import islice
 from typing import Any
 
 import sqlalchemy as sa
+from anyio import CapacityLimiter
+from anyio.to_thread import run_sync
+from fastapi import HTTPException, Request
 from sqlalchemy.engine import Connection
 
 from . import db as T
 from . import explore as E
 from . import measures as M
+from . import waking
 from .actions import ActionError
 from .pipeline import jsonable
 from .programs import Watch, columns_for, in_order, onward, record
@@ -33,9 +41,13 @@ from .row_limits import Rows
 from .visibility import View
 
 MAX_WATCHED = 1000
+PAUSE = 0.5  # seconds between two looks for one reader, however many changes there are
 KEPT, SECONDS = 1000, 60  # so many answers are remembered, for so long
 _known: OrderedDict[str, tuple[Any, float, str]] = OrderedDict()
 _lock = threading.Lock()
+# After a change everybody who waits looks again. They take turns, so that others still get a worker and a connection meanwhile.
+AT_ONCE = 3
+_turns: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, CapacityLimiter] = weakref.WeakKeyDictionary()
 
 
 def _moment(conn: Connection, ws: str) -> list:
@@ -48,7 +60,7 @@ def _moment(conn: Connection, ws: str) -> list:
 
 def news(conn: Connection, ws: str, q: Watch, who: str, view: View, rows: Rows, tell_hidden: bool = False) -> dict:
     """``who`` is the person or the token that asks, because the same question has another answer for each."""
-    asked = hashlib.sha256(f"{ws} {who} {q.model_dump_json(exclude={'seen'})}".encode()).hexdigest()
+    asked = hashlib.sha256(f"{ws} {who} {q.model_dump_json(exclude={'seen', 'wait'})}".encode()).hexdigest()
     now, at = _moment(conn, ws), time.monotonic()
     if q.seen is not None:
         with _lock:
@@ -68,3 +80,31 @@ def news(conn: Connection, ws: str, q: Watch, who: str, view: View, rows: Rows, 
         while len(_known) > KEPT:
             _known.popitem(last=False)
     return {"mark": mark, **({"objects": None} if mark == q.seen else out)}
+
+
+async def held(ask: Callable[[bool], dict], who: str, request: Request, wait: int, seen: str | None) -> dict:
+    """The first answer with news, or the last one when the time is over. ``ask`` gives the answer as it is now, and is told whether
+    this is the first time. ``held`` in the answer says whether asking again at once makes sense: not if it could not be left open."""
+    turns = _turns.setdefault(asyncio.get_running_loop(), CapacityLimiter(AT_ONCE))
+    end = time.monotonic() + wait
+    with waking.place(who) as woken:  # taken before the first look, so that no change falls in between
+        out = await run_sync(ask, True)
+        if woken is None:
+            return {**out, "held": False}
+        while seen is not None and out["objects"] is None:
+            looked = time.monotonic()
+            if looked >= end or await request.is_disconnected():
+                break
+            try:
+                await asyncio.wait_for(woken.wait(), min(waking.LOOK, end - looked))
+                await asyncio.sleep(max(0.0, PAUSE - (time.monotonic() - looked)))
+            except TimeoutError:
+                pass
+            woken.clear()
+            try:
+                out = await run_sync(ask, False, limiter=turns)
+            except HTTPException as exc:
+                if exc.status_code != 401:
+                    raise
+                break  # the token ended meanwhile. Asking again says so, or brings a new one
+    return {**out, "held": True}

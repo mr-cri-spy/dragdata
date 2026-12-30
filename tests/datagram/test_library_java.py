@@ -98,7 +98,7 @@ APP = HEAD + '''
     catch (DataGramException e) { say("refused", e.status() + " " + e.getMessage()); }
     say("changed", dg.changed());
     int n = 0;
-    for (Change<Invoice> c : all.select(props.state).watch(Duration.ofSeconds(2))) {
+    for (Change<Invoice> c : all.select(props.state).watch()) {
       say("change " + n, c.records().size() + " " + c.added().size() + " " + c.changed().size() + " " + c.gone().size());
       if (n++ == 1) break;
       java.net.URI.create(System.getenv("NUDGE")).toURL().openStream().close();

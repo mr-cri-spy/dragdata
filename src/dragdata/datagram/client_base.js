@@ -85,21 +85,31 @@ export class Records {
     watch(onChange, how = {}) {
         const every = Math.max(2, how.every ?? 5) * 1000;
         let on = true, wait = every, seen = null, before = new Map();
-        let timer;
+        let timer, asked;
         const ask = async () => {
-            if (seen !== null && globalThis.document?.hidden)
+            if (seen !== null && globalThis.document?.hidden) {
+                wait = every;
                 return;
+            }
             let got;
+            const held = how.every === undefined ? this.client.leaveOpen() : 0;
             try {
-                got = await this.client.call("POST", "watch", this.query({ columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...this.way.sort }));
+                asked = new AbortController();
+                got = await this.client.call("POST", "watch", this.query({
+                    columns: this.props().map(([, p]) => p.property), ...(seen !== null && { seen }), ...(held && { wait: held }), ...this.way.sort,
+                }), asked.signal);
             }
             catch (e) {
                 if (!(e instanceof DataGramError) || !(e.status === 0 || e.status === 429 || e.status >= 500))
                     throw e;
-                wait = Math.min(60_000, wait * 2);
+                wait = Math.min(60_000, Math.max(every, wait) * 2);
                 return;
             }
-            wait = every;
+            finally {
+                if (held)
+                    this.client.closed();
+            }
+            wait = !got.held ? every : got.objects === null ? 0 : 500;
             if (!on || got.objects === null)
                 return;
             const found = got.objects, rows = this.all(found, got.hidden);
@@ -124,7 +134,7 @@ export class Records {
             });
         };
         next();
-        return () => { on = false; clearTimeout(timer); };
+        return () => { on = false; clearTimeout(timer); asked?.abort(); };
     }
     props() {
         const all = Object.entries(this.type.props), names = this.way.names;
@@ -204,6 +214,7 @@ export class Client {
     base;
     token;
     timeout;
+    open = 0;
     constructor(options, url, version, types) {
         this.types = types;
         this.version = version;
@@ -231,12 +242,19 @@ export class Client {
             throw new DataGramError(`${typeId} is not a type of this library`);
         return found;
     }
-    async call(method, path, body) {
+    async call(method, path, body, end) {
         return sent(this.base + path, {
             method, headers: { ...await this.signed(), accept: "application/json", "content-type": "application/json" },
-            ...(body && { body: JSON.stringify(body) }),
+            ...(body && { body: JSON.stringify(body) }), ...(end && { signal: end }),
         }, this.timeout);
     }
+    leaveOpen() {
+        const seconds = this.open < 3 ? Math.min(25, Math.floor(this.timeout / 2000)) : 0;
+        if (seconds)
+            this.open++;
+        return seconds;
+    }
+    closed() { this.open--; }
     async signed() {
         return { authorization: `Bearer ${typeof this.token === "string" ? this.token : await this.token()}` };
     }
@@ -279,10 +297,22 @@ export class Client {
 async function sent(url, how, timeout = 60_000) {
     return taken(url, how, timeout, (answer) => answer.json());
 }
+function until(timeout, end) {
+    const late = AbortSignal.timeout(timeout);
+    if (!end)
+        return late;
+    const either = new AbortController();
+    for (const one of [late, end]) {
+        if (one.aborted)
+            either.abort(one.reason);
+        one.addEventListener("abort", () => either.abort(one.reason), { once: true });
+    }
+    return either.signal;
+}
 async function taken(url, how, timeout, read) {
     let answer;
     try {
-        answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(timeout) });
+        answer = await fetch(url, { ...how, redirect: "error", credentials: "omit", signal: until(timeout, how.signal) });
         if (answer.ok)
             return await read(answer);
     }

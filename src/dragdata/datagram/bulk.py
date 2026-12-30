@@ -15,6 +15,8 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from . import waking
+
 log = logging.getLogger("datagram.bulk")
 CHUNK = 1000
 _dumps = json.JSONEncoder().encode  # the encoder is made once, not for every value
@@ -51,6 +53,8 @@ def _stream(conn: Connection, target: str, columns: list[sa.Column], rows: Seque
                     last, text = v, _dumps(v)
                     v = text
             yield v
+    if target.strip('"') in waking.WATCHED:
+        waking.touched(conn)  # this way passes by SQLAlchemy, which would have told it
     with driver.cursor() as cur, cur.copy(f"COPY {target} ({names}) FROM STDIN") as copy:
         for row in rows:
             copy.write_row(tuple(cells(row)))

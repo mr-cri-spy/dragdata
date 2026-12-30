@@ -381,19 +381,22 @@ public final class DataGramClient {
     }
 
     /**
-     * Waits for changes to these records, 1,000 at most, and gives each one. The first is what there is now, all of it as
-     * {@code added}. DataGram is asked every so often, every 2 seconds at most, so what changes and changes back in between is not seen.
-     * While it cannot be reached the waiting goes on, up to a minute at a time. It ends when you leave the loop or interrupt the thread.
+     * Waits for changes to these records, 1,000 at most, and gives each one, usually within a second. The first is what there is now,
+     * all of it as {@code added}. What changes and changes back at once is not seen. While DataGram cannot be reached the waiting
+     * goes on, up to a minute at a time. It ends when you leave the loop or interrupt the thread.
      */
-    public Iterable<Change<R>> watch(Duration every) { return () -> new Watching(Math.max(2000, every.toMillis())); }
+    public Iterable<Change<R>> watch() { return () -> new Watching(5000, Math.min(25, client.timeout.toSeconds() / 2)); }
+    /** The same, but DataGram is asked only every so often, every 2 seconds at most. */
+    public Iterable<Change<R>> watch(Duration every) { return () -> new Watching(Math.max(2000, every.toMillis()), 0); }
 
     private final class Watching implements Iterator<Change<R>> {
       private final long every;
+      private final long held;  // seconds that an answer may take
       private long wait = 0;
       private Object seen;
       private Map<String, R> before = Map.of();
       private Change<R> next;
-      Watching(long every) { this.every = every; }
+      Watching(long every, long held) { this.every = every; this.held = held; }
       @Override public boolean hasNext() {
         while (next == null) {
           try {
@@ -404,9 +407,10 @@ public final class DataGramClient {
           }
           Map<String, Object> ask = reading();
           if (seen != null) ask.put("seen", seen);
+          if (held > 0) ask.put("wait", held);
           try {
             Map<String, Object> got = client.ask("POST", "watch", ask);
-            wait = every;
+            wait = !Boolean.TRUE.equals(got.get("held")) ? every : got.get("objects") == null ? 0 : 500;
             if (got.get("objects") != null) look(got);
           } catch (DataGramException exc) {
             if (exc.status() != 0 && exc.status() != 429 && exc.status() < 500) throw exc;

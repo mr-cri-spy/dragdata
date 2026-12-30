@@ -309,22 +309,24 @@ class Records(Generic[R]):
             **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
         return [self._kind(self._client, o) for o in got["objects"]], got["next"]
 
-    def watch(self, every: float = 5) -> Iterator[Change[R]]:
-        """Waits for changes to these records, 1,000 at most, and gives each one. The first is what there is now, all of it as
-        ``added``. DataGram is asked every so many seconds, 2 at least, so what changes and changes back in between is not seen.
-        While it cannot be reached the waiting goes on, up to a minute at a time. It ends when you leave the loop."""
-        w, seen, before, wait = self._way, None, dict[str, tuple[Any, R]](), max(2.0, every)
+    def watch(self, every: float | None = None) -> Iterator[Change[R]]:
+        """Waits for changes to these records, 1,000 at most, and gives each one, usually within a second. The first is what there is
+        now, all of it as ``added``. What changes and changes back at once is not seen. With ``every`` DataGram is asked only every
+        so many seconds, 2 at least. While it cannot be reached the waiting goes on, up to a minute at a time. It ends when you
+        leave the loop."""
+        w, seen, before, often = self._way, None, dict[str, tuple[Any, R]](), max(2.0, 5 if every is None else every)
+        wait, held = often, min(25, int(self._client._timeout / 2)) if every is None else 0  # how long an answer may take
         while True:
             try:
                 got = self._client._call("POST", "watch", self._query(
-                    **({"seen": seen} if seen else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
+                    **({"seen": seen} if seen else {}), **({"wait": held} if held else {}), **({"columns": list(w.columns)} if w.columns is not None else {}),
                     **({"sort": w.sort, "descending": w.descending} if w.sort else {})))
             except DataGramError as exc:
                 if not (exc.status in (0, 429) or exc.status >= 500):
                     raise
-                wait = min(60.0, wait * 2)
+                wait = min(60.0, max(often, wait) * 2)
             else:
-                wait = max(2.0, every)
+                wait = often if not got.get("held") else 0.5 if got["objects"] is not None else 0
                 if got["objects"] is not None:
                     now = {o["id"]: (o, self._kind(self._client, o)) for o in got["objects"]}
                     yield Change([r for _, r in now.values()], [r for i, (_, r) in now.items() if i not in before],

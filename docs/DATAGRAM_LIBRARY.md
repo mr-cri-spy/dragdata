@@ -5,7 +5,7 @@ report, the server of an app, or [a web page where your team signs in](#a-web-pa
 of that workspace, so that an editor completes the names and a type check finds a wrong one before the program runs.
 
 It is the counterpart of Palantir's Ontology SDK. Code: `library.py`, `client_base.py`, `client_base.ts`, `client_base.java`, `client_page.ts`,
-`programs.py`, `packages.py`, `watching.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_java.py`, `test_library_files.py`, `test_packages.py` and `test_own_pages.py`.
+`programs.py`, `packages.py`, `watching.py`, `waking.py` and `own_pages.py` in `src/dragdata/datagram/`. Tests: `tests/datagram/test_library.py`, `test_library_java.py`, `test_library_files.py`, `test_packages.py`, `test_waking.py` and `test_own_pages.py`.
 
 ## Start
 
@@ -95,7 +95,7 @@ The file goes into `src/main/java/datagram/` as `DataGramClient.java`, and needs
 - An action takes what it needs by name: `dg.actions.raiseLimit(customer).limit(5).key("mine").ask("why")`, or `.check("why")` to only try it.
   A value that is missing or not one of the choices is refused by DataGram, not by the compiler.
 - A function takes its inputs in order, those that can be left out last: `dg.functions.owes(customer)`.
-- `for (Change<Invoice> c : late.watch(Duration.ofSeconds(5)))` waits in the thread that it runs in, and ends when you leave the loop or interrupt that thread.
+- `for (Change<Invoice> c : late.watch())` waits in the thread that it runs in, and ends when you leave the loop or interrupt that thread.
 - A time is a `Moment`, which says whether the data named an offset. A time without one is not taken for UTC.
 - Import types by their name and not with `*`, because a type of yours can have the name of a class of Java, such as `Process`.
 
@@ -146,13 +146,14 @@ for change in late.watch():             # waits, and gives each change
 ```
 
 ```ts
-const stop = late.watch(({ records }) => show(records), { every: 5, onError: (e) => tell(e.message) });
+const stop = late.watch(({ records }) => show(records), { onError: (e) => tell(e.message) });
 ```
 
 - Each change has all `records` as they are now, and which of them were `added`, `changed` or are `gone`. The first one is what there is at
   the start, all of it as `added`.
-- The library asks every 5 seconds, or as often as you say, but not more often than every 2. News is therefore some seconds old, and what
-  changes and changes back in between is not seen.
+- News usually comes within a second. What changes and changes back at once is not seen, and many changes in a row come together, about
+  twice a second.
+- To hear of them less often, say how often in seconds: `watch(every=60)`, `{ every: 60 }` or `watch(Duration.ofMinutes(1))`. The least is 2.
 - A change to something that whoever asks may not see is not told, not even that there was one. A record that they may no longer see is `gone`.
 - Up to 1,000 records can be watched at a time. For more, narrow them down. Read only the properties you need with `.select(...)`: then a change to
   another one is no news.
@@ -160,7 +161,15 @@ const stop = late.watch(({ records }) => show(records), { every: 5, onError: (e)
 - A browser tab in the background does not ask, and catches up once it is looked at again.
 - A condition that depends on the day, a changed definition or a changed right can take a minute longer to show.
 
-This works by asking again, not over an open connection, because a small server has few places for those.
+The library leaves its question open: DataGram answers it as soon as a record or a link changed in a way that the reader may see, or after
+25 seconds without news, and then the library asks again. A question that is open holds no worker and no connection to the database. Before
+each answer DataGram looks again at who asks and what they may see.
+
+- 200 questions can be open at a time, and 20 for one token or person. A client in TypeScript leaves 3 open, because a browser has few
+  connections for one site. Whoever comes after that hears of changes by asking every 5 seconds.
+- News comes at once if the same process stored the change, as with one server. With several, changes made by another one take up to 5 seconds.
+- This is not one connection for many lists, as with a WebSocket: each list has its own question. It needs nothing special from a proxy on the
+  way, except that it lets an answer take 25 seconds.
 
 ## Attached files
 
@@ -256,7 +265,7 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 |---|---|
 | `GET /api/dg/v1/ontology` | The types, links, actions, functions and metrics, with their ids and a version |
 | `POST /api/dg/v1/objects` | `steps` (a type with conditions, then links), `ids` if the first step is only about these records, `among` if it is only about a joined set (`{"op": "union", "sets": [...]}`, also `intersect` and `subtract`, each set with its own `steps`), `columns`, `sort`, `size` and `after` |
-| `POST /api/dg/v1/watch` | The same `steps`, `ids`, `among`, `columns` and `sort`. Gives a `mark` with up to 1,000 records. Send it as `seen` next time: `objects` is null if nothing changed |
+| `POST /api/dg/v1/watch` | The same `steps`, `ids`, `among`, `columns` and `sort`. Gives a `mark` with up to 1,000 records. Send it as `seen` next time: `objects` is null if nothing changed. With `wait`, 25 at most, the answer can take so many seconds, until there is news. If `held` is false in it, ask again only after some seconds |
 | `GET /api/dg/v1/objects/{type}/{record}/files/{file}` | What is in a file that the record has now. The id of the file is in the value, as `contract.pdf [at_...]` |
 | `POST /api/dg/v1/aggregate` | The same `steps`, with `aggregate`, `property` and how to split |
 | `POST /api/dg/v1/functions/{name}`, `GET /api/dg/v1/metrics/{name}` | An answer |
@@ -269,12 +278,13 @@ Any program that speaks HTTP can use the same address, with `Authorization: Bear
 
 100,000 invoices on local PostgreSQL, on a development machine on 29 December 2026: all of them in 6.4 seconds, in pages of 1,000
 that each take about as long. A total took 0.9 seconds, one record by its key 0.7, and a page in a sort order 2.2, because the
-whole list is sorted each time. Watching 100 of them took 0.4 seconds at first, and 0.05 each time that nothing in the workspace had changed. A page holds 1,000 records at most, and groups are shown up to 50.
+whole list is sorted each time. Watching 100 of them took 0.4 seconds at first, and 0.05 each time that nothing in the workspace had changed. With four records and 200 open questions, a change on PostgreSQL reached the
+first reader after 0.1 seconds and the last after 4, and another request in between took 0.1. A page holds 1,000 records at most, and groups are shown up to 50.
 
 Records that change while a list is read are read as they are at that moment. There is no snapshot of the whole list.
 
 ## What Palantir's SDK has and this does not
 
-Compared with its public documentation on 29 December 2026, not in a tenant. It also has: changes that are sent at once over an open connection; one fixed view of the data while paging; interfaces and
+Compared with its public documentation on 29 December 2026, not in a tenant. It also has: one connection for the changes to many lists; one fixed view of the data while paging; interfaces and
 media sets; attaching files; values worked out for one query; many actions in one call; and packages for Conda and Maven that are ready to use.
 Links between two records of the same type are here only possible where the link has details.
