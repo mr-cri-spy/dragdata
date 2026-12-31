@@ -203,6 +203,7 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
           <p className="mono xs">change(invoice, paid=100) create(Booking, amount=100) link(booking, invoice) unlink(booking, invoice) delete(booking)</p>
           <p>One that gives a value can read, follow and search records too, and it can give records: <span className="mono">-&gt; list[Invoice]</span>. Members ask it on this page or on a record, and an action can look up a single value with it.</p>
           <p>It can ask another system that an owner added under Integrations, such as <span className="mono">ask_system("rates", currency="USD")</span>, and work on with the answer, as in <span className="mono">found["rate"]</span>. The answer is blank when that system knows nothing. A formula, metric or rule cannot use such a function.</p>
+          <p>If an owner allows it under Administration, it can ask a model: <span className="mono">ask_model("What does the customer want?", gives=["refund", "repair", "other"], message=note.text)</span>. The answer is one of these words, or <span className="mono">"number"</span>, <span className="mono">"text"</span>, <span className="mono">"date"</span>, <span className="mono">"yesno"</span> or a table of them, and blank when the values do not tell. A model can be wrong, so let a person approve what matters.</p>
           <p>Nothing changes while it runs. The list of changes is shown first, and all of them are made together, or none is.</p>
         </div>
       </details>

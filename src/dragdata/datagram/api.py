@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import EXTRACTION_VERSION
 from . import db as T
+from . import ask_model
 from . import assistant as A
 from . import actions as AX
 from . import graphops as G
@@ -574,7 +575,7 @@ def build_router(rt: Runtime) -> APIRouter:
             ws_guard(conn, ws, user, "owner")
             values = {k: v for k, v in body.model_dump().items() if v is not None}
             if "settings" in values:
-                allowed = {"auto_apply_deterministic", "external_ai", P.SETTING}
+                allowed = {"auto_apply_deterministic", "external_ai", ask_model.SETTING, P.SETTING}
                 cur = conn.execute(sa.select(T.workspaces.c.settings).where(T.workspaces.c.id == ws)).scalar() or {}
                 values["settings"] = {**cur, **{k: bool(v) for k, v in values["settings"].items() if k in allowed}}
             if values:

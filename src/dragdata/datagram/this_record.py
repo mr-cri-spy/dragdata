@@ -74,8 +74,8 @@ def reach(f: P.Function, others: dict[str, P.Function], meter: P.Meter, types: d
     """All that ``f`` can read when it starts at a record of ``type_id``, or a ``FormulaError`` if a name in it leads nowhere.
 
     It follows every link that the code names from every type it can get to, so it finds too much rather than too little."""
-    if f.asks:  # a list would ask it for every record, and a past day would get the answer of today
-        raise F.FormulaError(f"{f.name} asks another system, which a formula cannot do. Ask it on the page of the record, or use it in an action")
+    if f.elsewhere:  # a list would ask it for every record, and a past day would get the answer of today
+        raise F.FormulaError(f"{f.name} asks {f.elsewhere}, which a formula cannot do. Ask it on the page of the record, or use it in an action")
     if f.gives == P.CHANGES or f.gives.endswith(P.RECORD):
         raise F.FormulaError(f"{f.name} gives {'' if f.gives == P.CHANGES else 'a '}{f.gives}, and a formula needs a value")
     there = {t["id"]: t for t in types.values() if t["status"] != "rejected"}

@@ -20,7 +20,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-SCHEMA_VERSION = 45
+SCHEMA_VERSION = 46
 metadata = sa.MetaData()
 _decode = json.JSONDecoder().decode
 
@@ -738,6 +738,13 @@ dashboards = sa.Table(
     sa.Column("created_by", sa.String(40)), sa.Column("updated_by", sa.String(40)),
     _ts("created_at"), _ts("updated_at"),
     sa.UniqueConstraint("workspace_id", "name", name="uq_dashboard_name"))
+
+model_answers = sa.Table(  # what a language model answered a function, see ``ask_model``
+    "model_answers", metadata,
+    sa.Column("id", sa.String(64), primary_key=True),  # a digest of the whole question
+    _ws(),
+    sa.Column("answer", sa.Text, nullable=False),
+    _ts("created_at"))
 
 # The folder of a dashboard. One without a row is in none.
 folder_boards = sa.Table(

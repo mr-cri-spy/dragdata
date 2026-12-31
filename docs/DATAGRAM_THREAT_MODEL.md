@@ -31,7 +31,7 @@ availability of a free-tier service.
 | T8 | Formula injection in exported CSV (T) | Prefix dangerous leading characters | Implemented, tested |
 | T9 | Forged storage URLs (S/T) | SigV4 (S3) or HMAC (local) tokens bound to method, key and expiry | Implemented, tested |
 | T10 | Secrets leaking to git, frontend or logs (I) | Environment variables only; privacy scan in CI; write-only encrypted BYOK | Implemented; the privacy scan passes |
-| T11 | Private data sent to an LLM (I) | Pip sends no workspace data by default; summary only on per-message opt-in; never row values; audited | Implemented, tested |
+| T11 | Private data sent to an LLM (I) | Pip sends no workspace data by default; summary only on per-message opt-in; never row values; audited. A function with `ask_model` does send the values it is handed, once an owner switches that on; nothing that is closed to some members | Implemented, tested |
 | T12 | Abuse of the owner's Anthropic key (D, cost) | Per-user throttle, `max_tokens` cap, low effort, owner-only key management | Implemented |
 | T13 | Request floods (D) | Existing rate limiter, body limits, one active job per workspace, quota | Implemented; the free tier still limits capacity |
 | T14 | Lost work on restart or spin-down (D) | Durable jobs with leases and recovery; nothing permanent on local disk | Implemented, tested (restart recovery) |

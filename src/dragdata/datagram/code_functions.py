@@ -94,7 +94,7 @@ def for_a_record(conn: Connection, ws: str) -> list[dict]:
     out = []
     for f in ready(conn, ws).values():
         kinds = {k for _, k, _ in f.inputs if k.endswith(P.RECORD)}
-        if f.on_records and not f.asks and f.gives in P.KINDS.values() and len(kinds) < 2:
+        if f.on_records and not f.elsewhere and f.gives in P.KINDS.values() and len(kinds) < 2:
             use = f"{f.name}({', '.join('this' if k.endswith(P.RECORD) else n for n, k, _ in f.inputs)})"
             out.append({"use": use, "what": f.about or _BY_AN_OWNER, "type": min(kinds).removesuffix(P.RECORD) if kinds else None})
     return out
@@ -201,7 +201,7 @@ def listed(conn: Connection, ws: str) -> list[dict]:
 
 
 def _described(f: P.Function) -> dict:
-    return {"use": f.use, "about": f.about, "gives": f.gives, "on_records": f.on_records, "asks": sorted({n for n, _, _ in f.asks}), "inputs": [
+    return {"use": f.use, "about": f.about, "gives": f.gives, "on_records": f.on_records, "asks": sorted({n for n, _, _ in f.asks}), "asks_model": f.model, "inputs": [
         {"name": n, "kind": k, "blank": b or n in f.gaps} for n, k, b in f.inputs]}
 
 
@@ -261,7 +261,7 @@ def _strange(conn: Connection, ws: str, f: P.Function) -> str | None:
 def _attempt(code: str, examples: list[Example], others: dict[str, P.Function]) -> dict:
     f = P.read(code, others)
     if f.on_records and examples:
-        raise ActionError(f"{f.name} {'asks another system, so what it gives is not always the same' if f.asks else 'works on records, and an example holds none'}. {'The form of its action shows what it would change' if f.gives == P.CHANGES else 'Ask it instead' if f.asks else 'Ask it about a record instead'}")
+        raise ActionError(f"{f.name} {f'asks {f.elsewhere}, so what it gives is not always the same' if f.elsewhere else 'works on records, and an example holds none'}. {'The form of its action shows what it would change' if f.gives == P.CHANGES else 'Ask it instead' if f.elsewhere else 'Ask it about a record instead'}")
     out = []
     for n, e in enumerate(examples, 1):
         if len(e.given) != len(f.inputs):
@@ -471,8 +471,8 @@ def save(conn: Connection, ws: str, body: CodeBody, user: dict) -> dict:
         raise ActionError(f"{lost[0]} fills in the inputs of {f.name} by their names, and {lost[1]}. Keep that input as it is, or change {lost[0]} first", 409)
     if old and f.on_records and f.name in others and not others[f.name].on_records and (used := users(conn, ws, f.name)):
         raise ActionError(f"{used[0]} uses {f.name}, so it cannot begin to read or change records. Make another function for that", 409)
-    if f.asks and (used := _lists_for(conn, ws, f.name)):
-        raise ActionError(f"{used[0]} is about what {f.name} lists, so it cannot begin to ask another system. Make another function for that", 409)
+    if f.elsewhere and (used := _lists_for(conn, ws, f.name)):
+        raise ActionError(f"{used[0]} is about what {f.name} lists, so it cannot begin to ask {f.elsewhere}. Make another function for that", 409)
     others[f.name] = f
     follow = {name for name, other in others.items() if name != f.name and f.name in P.behind(other, others)}
     if old and dated(f, others) and (rows_of := next((who for who, called in (

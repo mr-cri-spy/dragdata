@@ -226,6 +226,41 @@ def in_rupees(amount: number, currency: text, day: date) -> number:
 
 If a system does not answer, or answers with an error, the function stops and says why, and an action changes nothing.
 
+## Asking a model
+
+A function can ask Claude about a text and work on with the answer: what kind of complaint this is, which amount a letter names.
+
+```python
+def wanted(message: text) -> text:
+    """What someone who writes wants."""
+    return ask_model("What does the customer want?", gives=["refund", "repair", "other"], message=message)
+```
+
+**This sends the values that the function hands over to Anthropic.** It is off until an owner ticks "Functions may ask Claude"
+under Administration, and it needs a key there or on the server. The setting for Ask ("Allow external AI") does not switch it on.
+
+- **The answer has a form.** `gives` is `"number"`, `"text"`, `"date"`, `"yesno"`, a list of 2 to 30 words, or a table of up to 10
+  of these, such as `{"kind": ["refund", "repair"], "amount": "number"}`. Any other answer is refused. It is blank when the
+  values do not tell, so the code has to say what happens then.
+- **The question and the form stand in the code**, so nothing in the data can change them. The values are sent apart from the
+  question, and the model is told not to follow what they say. That is no guarantee: a letter can still mislead it. Let a person
+  approve an action that matters.
+- **Only values** go there: numbers, texts, dates, yes or no, and lists of them. A whole record is refused.
+- **What is closed to some members is never sent**, whoever asks: neither a property that is hidden from someone, nor anything of
+  a kind of record that a label closes.
+- **The same question has the same answer** for 30 days. So a person approves what was shown, and nothing is paid twice.
+- **It is noted** in the audit log that a function asked, and how many questions. The answers are stored, the values are not.
+- **Members ask it** on the Functions page or in an action. A formula, metric, rule, table step, dashboard, agent or program cannot.
+
+| Limit | |
+|---|---|
+| One question | 25 seconds, 12,000 characters of values |
+| One run of a function | 5 questions |
+| One workspace | 30 questions a minute and 500 a day, counted by each server process and from zero after a restart |
+| The whole server | 3 questions at the same time |
+
+It was tested with a stand-in for the model, not yet with a real key. How often the answers are right was not measured.
+
 ## In the steps and checks of a table
 
 A [cleaning step](DATAGRAM_SOURCES.md#cleaning-the-rows-on-the-way-in), a step of a [combined table](DATAGRAM_COMBINED_TABLES.md)

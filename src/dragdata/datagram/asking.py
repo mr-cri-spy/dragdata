@@ -16,6 +16,7 @@ from . import code_functions as CF
 from . import db as T
 from . import small_python as P
 from .actions import ActionError, Scalar, _Strict
+from .ask_model import Asker
 from .by_function import Hidden, World
 from .pipeline import jsonable
 from .small_python import CodeError, Record
@@ -48,6 +49,8 @@ def check(conn: Connection, ws: str, name: str, given: dict[str, Any], takes: st
     gets the chosen record, which is of ``type_name``. Nobody changes a function until this is saved."""
     CF.hold_all(conn, ws)
     f = _found(CF.ready(conn, ws), name, [*given, *([takes] if takes else [])])
+    if f.model:
+        raise ActionError(f"{f.name} asks a model, and a page would do that whenever someone opens it")
     for n, kind, blank in sorted(f.inputs, key=lambda i: i[0] != takes):  # a wrong choice of that input is the better thing to say
         if n == takes:
             if kind.casefold() != P.record_of(type_name or "").casefold():
@@ -69,10 +72,17 @@ def _work_out(conn: Connection, ws: str, f: P.Function, ready: dict[str, P.Funct
         raise ActionError(f"{f.name} could not work it out: {exc}", 409) from exc
 
 
-def ask(conn: Connection, ws: str, name: str, given: dict[str, Any], view: View) -> dict:
+def ask(conn: Connection, ws: str, name: str, given: dict[str, Any], view: View, models: list[Asker] | None = None) -> dict:
+    """``models`` gets the one that asked a model, for the caller to note what it was told. Without it, no model is asked."""
     ready = CF.ready(conn, ws)
     f = _found(ready, name, given)
-    world, today = World(conn, ws, view, "you"), T.now().date()
+    if f.model and models is None:
+        raise ActionError(f"{f.name} asks a model, so only a person can ask it, on the Functions page or in an action", 409)
+    if f.model:  # what is sent there has to be open to every member, whoever asks
+        view = View.load(conn, ws)
+    world, today = World(conn, ws, view, "some members" if f.model else "you"), T.now().date()
+    if models is not None:
+        models.append(world.model)
     out, records = _work_out(conn, ws, f, ready, given, world)
 
     def shown(r: Any) -> dict:
@@ -114,8 +124,8 @@ def _records(world: World, f: P.Function, out: Any) -> list[Record] | None:
 # --------------------------------------------------------------------------- the objects of a metric or a rule
 def _lister(ready: dict[str, P.Function], name: str, given: dict[str, Any]) -> P.Function:
     f = ready.get(name)
-    if f and f.asks:
-        raise ActionError(f"{f.name} asks another system, and a metric or rule has to give the same for everyone at any time")
+    if f and f.elsewhere:
+        raise ActionError(f"{f.name} asks {f.elsewhere}, and a metric or rule has to give the same for everyone at any time")
     if f and not (f.gives.startswith(P.list_of("")) and f.gives.endswith(P.RECORD)):
         raise ActionError(f"{f.use} gives {'' if f.gives == P.CHANGES else 'a '}{f.gives}. For a condition it has to give a list of records, as in -> list[Invoice]")
     return _found(ready, name, given)

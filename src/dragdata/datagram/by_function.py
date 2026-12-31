@@ -28,7 +28,7 @@ from . import link_limits
 from . import linked as L
 from . import lists
 from . import lookups as LU
-from . import outside
+from . import ask_model, labels, outside
 from . import small_python as P
 from .actions import ActionDefinition, ActionError, CodeEdit, CreateEdit, LinkedError, Lookup
 from .pipeline import jsonable
@@ -62,6 +62,7 @@ class World:
         """``view`` is what the reader may see, and ``whose`` names them. Without it, what every member may. ``said`` is what other
         systems answered in a run before this one."""
         self.outside = outside.Asker(conn, ws, said)
+        self.model = ask_model.Asker(conn, ws, self.outside.said)
         self.conn, self.ws, self.view, self.whose = conn, ws, View.load(conn, ws) if view is None else view, whose
         self.types = {i: t for i, t in G._type_map(conn, ws).items() if t["status"] != "rejected"}
         self.links = [lt for lt in G._link_type_map(conn, ws).values() if lt["status"] != "rejected"]
@@ -184,6 +185,13 @@ class World:
 
     def ask_system(self, name: str, values: dict[str, Any]) -> Any:
         return self.outside.ask(name, values)
+
+    def ask_model(self, question: str, gives: Any, values: dict[str, Any]) -> Any:
+        """What it was read from has to be open to every member, whoever asks. ``view`` sees to that for properties."""
+        if (every := labels.open_types(self.conn, self.ws, None, "viewer")) is not None:
+            for tid in sorted({r.object_type_id for r in self.rows.values()} - every):
+                raise CodeError(f"A label closes {self.types[tid]['name']} to some members, so nothing that was read there goes to a model")
+        return self.model.ask(question, gives, values)
 
     # ----------------------------------------------------------------- changing
     def _fits(self, t: dict, p: dict, v: Any) -> None:
@@ -435,6 +443,7 @@ def work_out(conn: Connection, ws: str, d: ActionDefinition, obj: Any, given: di
         return [], []
     world, plan = _run(conn, ws, d, e, obj, given)
     if lock:
+        world.model.keep(e.function)
         _hold(conn, world)
         again, plan_now = _run(conn, ws, d, e, obj, given, world.outside.said)
         if plan_now != plan or _reaches_more(again, world):
@@ -486,6 +495,8 @@ def value(conn: Connection, ws: str, d: ActionDefinition, k: Lookup, obj: Any, g
     def run(said: dict[str, bytes] | None = None) -> tuple[World, Any]:
         return _work(conn, ws, d, k, k.function or "", LU._KINDS.get(k.type, F.TEXT), obj, given, said)
     world, v = run()
+    if lock:
+        world.model.keep(k.function or "")
     if lock and world.rows:
         _hold(conn, world)
         again, now = run(world.outside.said)

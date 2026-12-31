@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 
 from . import actions as AX
+from . import ask_model
 from . import automations as AU
 from . import cashflow_feed as F
 from . import checked as CQ
@@ -520,9 +521,16 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     @router.post("/workspaces/{ws}/functions/{name}/ask")
     def ask_function(ws: str, name: str, body: ASK.AskBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """What a function answers for these inputs, read as the person who asks. It changes nothing."""
-        with DR.reading(rt.engine, ws, user, draft) if draft else one_moment() as conn:
-            role = require_role(conn, ws, user, "viewer")
-            return ASK.ask(conn, ws, name, body.inputs, View.load(conn, ws, role, user["id"]))
+        models: list[ask_model.Asker] = []
+        try:
+            with DR.reading(rt.engine, ws, user, draft) if draft else one_moment() as conn:
+                role = require_role(conn, ws, user, "viewer")
+                return ASK.ask(conn, ws, name, body.inputs, View.load(conn, ws, role, user["id"]), models)
+        finally:  # also when the function stopped after it had asked
+            for m in models:
+                if m.new:
+                    with rt.engine.begin() as conn:
+                        m.keep(name, user["id"], conn)
 
     @router.put("/workspaces/{ws}/functions")
     def save_function(ws: str, body: CF.CodeBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
