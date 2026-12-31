@@ -213,7 +213,8 @@ def pages(c: S.WebApi, secret: str, settings: Settings, opener: Opener | None = 
             if status in (301, 302, 303, 307, 308):
                 raise S.SourceError(f"{which} leads to another one, which must not get your key. Use the final address")
             if status in (401, 403):
-                raise S.SourceError(f"{which} answered {status}. Check the key, and where it is sent")
+                raise S.SourceError(f"{which} answered {status}. " + (
+                    "Check the key, and where it is sent" if page == 1 else "The pages before it came, so the other system may allow only so many without another key"))
             if status == 429:
                 raise S.SourceError(f"{which} answered 429: it wants fewer requests. Pull less often, or ask for more rows in one page")
             if status != 200:
@@ -229,7 +230,8 @@ def pages(c: S.WebApi, secret: str, settings: Settings, opener: Opener | None = 
                 raise S.SourceError(f"{which} did not answer with JSON") from exc
             path, rows = rows_in(doc, path if page == 1 else c.rows or path)
             if c.pages in _ENDS and rows and rows == before:
-                raise S.SourceError(f"Page {page} holds the same rows as the one before. Check the name {c.param}")
+                raise S.SourceError(f"Page {page} holds the same rows as the one before. " + (
+                    f"Check the name {c.param}" if page == 2 else f"The other system may give only its first {read:,} rows in this way. Ask for fewer in the address"))
             read += len(rows)
             if read > settings.max_rows_per_file:
                 raise S.SourceError(f"There are more than {settings.max_rows_per_file:,} rows")

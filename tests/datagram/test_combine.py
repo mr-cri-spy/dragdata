@@ -83,6 +83,13 @@ def test_join_group_and_every_result_row_leads_to_its_source_rows(w):
     w.call("GET", "records/nothing/origins", expect=404)
 
 
+def test_nobody_chooses_the_key_of_a_combined_table(w):
+    """Its rows are known by what they are combined by, so the choice would have no effect."""
+    w.make(WITH_CUSTOMER, BY_REGION)
+    t = next(t for t in w.call("GET", "ontology")["object_types"] if t["key_property"] is None)
+    assert "is combined from other tables" in w.call("PATCH", f"ontology/types/{t['id']}", {"key_property": "total"}, 409)["detail"]
+
+
 def test_a_join_that_would_count_an_amount_twice_stops_unless_it_is_allowed(w):
     j = {"op": "join", "table": REC, "on": [{"left": "invoice_id", "right": "invoice"}], "take": ["paid"]}
     assert "Step 1: 1 row meets several rows of receipts.csv" in w.look(j, expect=422)["detail"]

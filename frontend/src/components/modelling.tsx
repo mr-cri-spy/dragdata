@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { Plus, Trash2 } from "lucide-react";
-import { del, put } from "../api";
+import { del, draftOf, patch, post, put } from "../api";
 import type { LinkType, ObjectType } from "../pages/Ontology";
 import { KINDS as ONE } from "./interfaces";
 import { FieldsEditor, GROUPS, fieldsOf, isGroups, lacks } from "./groups";
@@ -61,6 +61,39 @@ export function NewType({ folders, loose, onClose, onSaved }: { folders: Folders
       <p className="xs muted">Two records with the same value in the property that identifies them are one record. A file that comes later follows what you write here: its columns fill in the properties of the same name, and values are read as the kind you chose. A list is a cell such as “pump; spare”, and a list of groups one such as “Asha, 98200; Ravi, 98111”. An action can add records without a file.</p>
     </Modal>
   );
+}
+
+/** For a type whose files had no key that DataGram could tell: a person says which property it is, and the files are read again. */
+export function ChooseKey({ type, onChanged }: { type: ObjectType; onChanged: () => void }) {
+  const { ws = "" } = useParams();
+  const [key, setKey] = useState(""), [unread, setUnread] = useState<string[]>([]);  // files that could not be read again
+  const { run, busy } = useAction();
+  const could = type.properties.filter((p) => !isGroups(p.type) && !p.type.startsWith("list of ") && p.type !== "file" && p.type !== "area" && p.visible_to === "viewer" && !p.labels.length);
+  const save = () => run(async () => {
+    const done = await patch<{ files?: { id: string; name: string }[] }>(`/workspaces/${ws}/ontology/types/${type.id}`, { key_property: key });
+    const left: string[] = [];
+    if (!draftOf(ws)) for (const f of done.files ?? []) await post(`/workspaces/${ws}/files/${f.id}/reprocess`).catch(() => left.push(f.name));
+    setUnread(left);
+    return done;
+  }, `Each ${type.name} is identified by its ${key}`).then(() => { setKey(""); onChanged(); });
+  if (type.key_property) return <>
+    <span className="mono xs">{type.key_property}</span>
+    {unread.length > 0 && <p className="xs" style={{ color: "var(--warn)" }} role="alert">Not read again yet: {unread.join(", ")}. Choose Reprocess for {unread.length === 1 ? "it" : "them"} on the Uploads page.</p>}
+  </>;
+  return <>
+    <select className="input" style={{ height: 26 }} value="" disabled={busy} onChange={(e) => setKey(e.target.value)} aria-label={`Identity key for ${type.name}`}>
+      <option value="">none (known by all it says)</option>
+      {could.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+    </select>
+    {key && <Modal title={`Identify each ${type.name} by its ${key}?`} onClose={() => setKey("")} footer={<>
+      <button className="btn" onClick={() => setKey("")}>Cancel</button>
+      <button className="btn primary" disabled={busy} onClick={save}>Identify by {key}</button>
+    </>}>
+      <p className="small">Two rows with the same {key} are then one {type.name}, and one that changes in a later file stays the same record.</p>
+      <p className="small muted">The files about it are read again. The records that are here now are replaced, and what they said before stays with the old ones. This cannot be changed later.</p>
+      {draftOf(ws) && <p className="small muted">This is a draft. Once it is published, choose Reprocess on the Uploads page for the files about it.</p>}
+    </Modal>}
+  </>;
 }
 
 /** Adds a property to a type, or changes what one means and, while it has no values, its kind. */

@@ -33,7 +33,7 @@ from .interfaces import _one_at_a_time
 from .lists import GROUPED, element, fields, problem, read
 from .places import point
 from .pipeline import _record_ontology_change, ensure_link_type, ensure_object_type, jsonable, recompute_objects, type_id_for
-from .profiling import pascal, singular, table_concept, tokens
+from .profiling import normalize_key, pascal, singular, table_concept, tokens
 from .renames import FIXED, current_names
 from .shared_properties import types_with
 from .visibility import View
@@ -190,6 +190,73 @@ def save_property(conn: Connection, ws: str, type_id: str, d: NewProperty | AnyP
     if "title_property" in values:
         recompute_objects(conn, ws, set(conn.execute(sa.select(T.objects.c.id).where(T.objects.c.object_type_id == type_id)).scalars()), None, "title property chosen")
     return {}
+
+
+def _tells_apart(conn: Connection, dataset_id: str, column: str) -> bool:
+    """Whether every row of a table has its own value here, compared as keys are. A row without one would have no record."""
+    r, seen = T.records.c, set()
+    for data in conn.execute(sa.select(r.data).where(r.dataset_id == dataset_id).execution_options(yield_per=1000)).scalars():
+        k = normalize_key(data.get(column))
+        if k is None or k in seen:
+            return False
+        seen.add(k)
+    return True
+
+
+def choose_key(conn: Connection, ws: str, type_id: str, name: str, user: dict) -> list[dict]:
+    """Say what identifies the records of a type whose files had no key that DataGram could tell. Returns those files.
+
+    The records that are here were known by all they say. Once their files are read again they are known by this property,
+    and the old ones step back. What a person did to one of them would be left behind with it, so then it is refused."""
+    _one_at_a_time(conn, ws)
+    T.hold(conn, T.object_types, T.object_types.c.id == type_id)  # before the look at what was done by hand: see graphops.replaced_soon
+    t = _type(conn, ws, type_id)
+    if t["origin"] in FIXED:
+        raise ActionError(f"DataGram fills in {t['name']} itself, so what identifies it is fixed", 409)
+    if t["status"] == "rejected":
+        raise ActionError(f"{t['name']} was rejected. Approve it first", 409)
+    if t["key_property"]:
+        raise ActionError(f"Each {t['name']} is identified by its {t['key_property']} already", 409)
+    p = next((p for p in t["properties"] if p["name"] == name), None)
+    if p is None:
+        raise ActionError(f"{t['name']} has no property {name}", 404)
+    _may_see(conn, ws, t, name, user)
+    if View.load(conn, ws).hides(type_id, name):
+        raise ActionError(f"Some people cannot see {name}, so it cannot identify a record")
+    if element(p.get("type")) or fields(p.get("type")) or p.get("type") in NO_NAME:
+        raise ActionError(f"{name} does not hold one plain value, so it cannot identify a record")
+    a, o, m, d, f, lk = T.assertions.c, T.objects.c, T.mappings.c, T.datasets.c, T.files.c, T.links.c
+    ours = sa.select(o.id).where(o.object_type_id == type_id)
+    by_hand = set(conn.execute(sa.select(a.object_id).distinct().where(a.object_id.in_(ours), a.active.is_(True), a.file_id.is_(None))).scalars())
+    by_hand |= set(conn.execute(ours.where(o.status.in_(("merged", "deleted")))).scalars())
+    mine = set(conn.execute(ours).scalars())
+    for link in conn.execute(sa.select(lk.source_id, lk.target_id, lk.status, lk.evidence).where(
+            lk.workspace_id == ws, lk.status != "removed", sa.or_(lk.source_id.in_(ours), lk.target_id.in_(ours)))):
+        if link.status == "cut" or any(not e.get("file_id") for e in link.evidence):
+            by_hand |= {link.source_id, link.target_id} & mine
+    if by_hand:
+        raise ActionError(f"Somebody changed, linked, merged or deleted {_several(len(by_hand), 'record', 'records')} of {t['name']} by hand, and that would be lost "
+                          "when the files are read again", 409)
+    tables: dict[str, Any] = {}
+    fed: dict[str, list[str]] = defaultdict(list)
+    for r in conn.execute(sa.select(d.id, d.file_id, f.filename, m.source_column, m.property_name).select_from(
+            T.datasets.join(T.files, f.id == d.file_id).outerjoin(T.mappings, sa.and_(m.dataset_id == d.id, m.object_type_id == type_id, m.kind == "property"))).where(
+            d.workspace_id == ws, d.object_type_id == type_id, f.deleted_at.is_(None), f.status.not_in(("SUPERSEDED", "DUPLICATE"))).order_by(f.created_at, d.id)):
+        tables[r.id] = r
+        if r.property_name == name:
+            fed[r.id].append(r.source_column)
+    for i, r in tables.items():
+        if not fed[i]:
+            raise ActionError(f"{r.filename} has no column for {name}, so its rows could not be told apart", 409)
+        if conn.execute(sa.select(T.made_files.c.file_id).where(T.made_files.c.file_id == r.file_id)).first():
+            raise ActionError(f"{r.filename} is combined from other tables, and its rows are identified by what they are combined by", 409)
+        if not any(_tells_apart(conn, i, c) for c in fed[i]):
+            raise ActionError(f"{name} is empty in some rows of {r.filename}, or the same in several, so it does not identify them", 409)
+    props = [{**x, "identifies": True} if x["name"] == name else x for x in t["properties"]]
+    conn.execute(T.object_types.update().where(T.object_types.c.id == type_id).values(
+        properties=jsonable(props), key_property=name, version=t["version"] + 1, updated_at=T.now()))
+    _record_ontology_change(conn, ws, {"op": "choose_key", "type": t["name"], "property": name}, actor=user["email"])
+    return [{"id": i, "name": n} for i, n in {r.file_id: r.filename for r in tables.values()}.items()]
 
 
 def _name_free(conn: Connection, t: dict, name: str) -> None:
@@ -398,7 +465,7 @@ class Said:
             concept[r.id], target_keys[r.concept] = r.concept, r.key_property
             self.names[r.concept] = current_names(r.properties)
             self.kinds[r.concept] = {p["name"]: p["type"] for p in r.properties if p.get("declared")}
-            if r.origin == ORIGIN and r.key_property:
+            if r.key_property and (r.origin == ORIGIN or any(p.get("identifies") and p["name"] == r.key_property for p in r.properties)):
                 self.keys[r.concept] = r.key_property
         for link in conn.execute(sa.select(lk.id, lk.source_type_id, lk.target_type_id, lk.via_property).where(
                 lk.workspace_id == ws, lk.status != "rejected", lk.via_property.startswith(COLUMN, autoescape=True))):
@@ -430,8 +497,11 @@ class Said:
         return any(self.view.hides(self.ids.get(concept, ""), n) for p in own for n in (p, now.get(p, p)))
 
     def shows(self, plan: TablePlan) -> bool:
-        """Whether a link of this plan would show what not everyone may see."""
-        return any(m.kind == "link" and self._closed(plan.concept, m) for m in plan.mappings)
+        """Whether a key or a link of this plan would show what not everyone may see."""
+        return any(m.kind in ("key", "link") and self._closed(plan.concept, m) for m in plan.mappings)
+
+    def shows_key(self, plan: TablePlan) -> bool:
+        return any(m.kind == "key" and self._closed(plan.concept, m) for m in plan.mappings)
 
     def key_column(self, t: Table, profiles: dict[str, dict]) -> str | None:
         """The column that holds the key a person chose for the type this table is about."""
@@ -440,6 +510,11 @@ class Said:
             return None
         return next((c for c in t.columns if self.names[concept].get(property_name(c), property_name(c)) == key and profiles[c]["count"]
                      and profiles[c]["null_rate"] <= 0.05 and profiles[c]["uniqueness"] >= 0.98), None)
+
+    def known_column(self, t: Table) -> str | None:
+        """The column that identified the records of this type so far, without a person having chosen it."""
+        concept = self.concept_of(t.name)
+        return next((c for c in t.columns if self.names.get(concept, {}).get(property_name(c), property_name(c)) == self.target_keys.get(concept)), None)
 
     def follow(self, plan: TablePlan, profiles: dict[str, dict], plain: set[str]) -> None:
         """Change how a table is read to what was said by hand."""
@@ -492,8 +567,9 @@ class Said:
             m.property_name = key
 
 
-def plan_own(t: Table, profiles: dict[str, dict], concepts: set[str], about: str, key: str | None, repeats: set[str] | None = None) -> TablePlan:
-    return plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, own_key=key, about=about)
+def plan_own(t: Table, profiles: dict[str, dict], concepts: set[str], about: str, key: str | None, repeats: set[str] | None = None,
+             plain: set[str] | None = None, known: str | None = None) -> TablePlan:
+    return plan_table(t.name, t.columns, profiles, concepts, rows=t.rows, repeats=repeats, plain=plain, own_key=key, about=about, known=known)
 
 
 def misfits(plan: TablePlan, rows: list[dict], normal: Any) -> list[dict]:

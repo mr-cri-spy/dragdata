@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict, deque
 from datetime import datetime
+from typing import Any
 
 import networkx as nx
 import sqlalchemy as sa
@@ -391,6 +392,19 @@ def lineage(conn: Connection, ws: str, oid: str, prop: str | None, view: View) -
 # Governed actions: merge / unmerge
 # ---------------------------------------------------------------------------
 
+def replaced_soon(conn: Connection, o: Any) -> str | None:
+    """Why nobody may change this record by hand: what identifies its type was chosen since, so it goes once its file is read again."""
+    if not str(o.key_value or "").startswith("row:"):
+        return None
+    ot = T.object_types.c  # held, so that nobody chooses it between this look and the change
+    if conn.dialect.name == "sqlite":  # which passes over the lock below
+        T.hold(conn, T.object_types, ot.id == o.object_type_id)
+    t = conn.execute(sa.select(ot.name, ot.key_property, ot.properties).where(ot.id == o.object_type_id).with_for_update(key_share=True, read=True)).one()
+    if not any(p.get("identifies") and p["name"] == t.key_property for p in t.properties):
+        return None
+    return f"Each {t.name} is identified by its {t.key_property} now, and this one was read before that. Choose Reprocess for its file on the Uploads page first"
+
+
 def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: str,
                   review_task_id: str | None = None, together: bool = False) -> dict:
     """Merge the second object into the first. ``together`` is for one of many (see ``merging``): the caller works the survivors
@@ -405,6 +419,8 @@ def merge_objects(conn: Connection, ws: str, survivor: str, merged: str, actor: 
         raise ValueError("Both objects must be active")
     if a.object_type_id != b.object_type_id:
         raise ValueError("Only objects of the same type can be merged")
+    if why := replaced_soon(conn, a) or replaced_soon(conn, b):
+        raise ValueError(why)
     moved_assertions = list(conn.execute(sa.select(T.assertions.c.id).where(T.assertions.c.object_id == merged)).scalars())
     # A link removed by an undo stays removed: it neither moves nor hides a live duplicate.
     removed = sa.and_(T.links.c.status == "removed", sa.or_(T.links.c.source_id == survivor, T.links.c.target_id == survivor))

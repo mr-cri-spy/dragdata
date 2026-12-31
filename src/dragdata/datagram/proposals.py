@@ -56,6 +56,7 @@ class TypePatch(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     status: Literal["approved", "rejected", "proposed", "auto_approved"] | None = None
     title_property: str | None = Field(default=None, max_length=120)
+    key_property: str | None = Field(default=None, min_length=1, max_length=120)  # what identifies a record, if nothing does yet
 
 
 class MappingPatch(BaseModel):
@@ -184,7 +185,10 @@ def _update_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
     t = _row(conn, ws, T.object_types, at)
     if t is None:
         raise ActionError("Object type not found", 404)
-    values = _said(body)
+    values, found = _said(body), {}
+    if key := values.pop("key_property", None):
+        found = {"files": MD.choose_key(conn, ws, at, key, by.user)}  # to be read again
+        t = _row(conn, ws, T.object_types, at) or t
     if "title_property" in values and values["title_property"] not in {p["name"] for p in t["properties"]}:
         raise ActionError("Unknown property")
     if "title_property" in values and View.load(conn, ws).hides(at, values["title_property"]):
@@ -201,7 +205,7 @@ def _update_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:
         if "title_property" in values:
             ids = set(conn.execute(sa.select(T.objects.c.id).where(T.objects.c.object_type_id == at)).scalars())
             recompute_objects(conn, ws, ids, None, "title property changed")
-    return {}
+    return found
 
 
 def _save_type(conn: Connection, ws: str, at: str, body: Any, by: By) -> dict:

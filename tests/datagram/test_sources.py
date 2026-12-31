@@ -4,12 +4,14 @@ from __future__ import annotations
 import http.client
 import io
 import os
+import threading
 from datetime import timedelta
 
 import psycopg
 import pytest
 import sqlalchemy as sa
 
+from dragdata.datagram import actions, modelling
 from dragdata.datagram import db as T
 from dragdata.datagram import sources as S
 
@@ -62,6 +64,144 @@ class Work:
 
     def keys(self):
         return {n["key"] for n in self.call("GET", "graph")["nodes"]}
+
+
+def _gems(n, more=0, name="csv-gem-{}"):
+    return ("info,name,downloads\n" + "".join(f"A tool,{name.format(i)},{i * 10 + more}\n" for i in range(n))).encode()
+
+
+def _told(w):
+    with w.dg.rt.engine.connect() as conn:
+        found = conn.execute(sa.select(T.datasets.c.quality).where(T.datasets.c.workspace_id == w.ws)).scalars().all()
+    return {q["code"] for one in found for q in one or []}
+
+
+def test_rows_without_an_id_are_followed_by_a_technical_name(w):
+    """As a registry of packages answers. The records stay the same ones when a number in them changes."""
+    sid = w.add(name="Gems")
+    w.pull(_gems(20))
+    first = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert "csv-gem-3" in first.values() and len(first) == 20
+    assert w.again(sid, _gems(21, more=1))["status"] == "loaded"
+    now = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert first.items() <= now.items() and len(now) == 21
+    assert "NO_KEY" not in _told(w)
+
+
+@pytest.mark.parametrize("rows", [_gems(19), _gems(20, name="Asha Rao {}"), _gems(20) + b"Another,csv-gem-3,5\n"])
+def test_other_names_are_no_key_and_a_pull_without_one_says_so(w, rows):
+    w.add(name="Gems")
+    w.pull(rows)
+    assert not w.keys() & {"csv-gem-3", "asha rao 3", "Asha Rao 3"}
+    assert "NO_KEY" in _told(w)
+
+
+def test_a_technical_name_goes_on_identifying_a_shorter_table(w):
+    """Below the number that is enough to see it at first, so that nobody becomes a new record."""
+    sid = w.add(name="Gems")
+    w.pull(_gems(20))
+    first = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert w.again(sid, _gems(14, more=1))["status"] == "loaded"
+    now = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert len(now) == 14 and now.items() <= first.items()
+    assert w.again(sid, _gems(14, more=1) + b"Another,CSV-gem-1,5\n")["status"] == "loaded"
+    assert not w.keys() & {"csv-gem-1"} and "NO_KEY" in _told(w)
+
+
+def test_names_that_differ_only_in_capitals_are_no_key(w):
+    w.add(name="Gems")
+    w.pull(_gems(20) + b"Another,CSV-gem-3,5\n")
+    assert "csv-gem-3" not in w.keys() and len(w.keys()) == 21
+
+
+def test_a_column_that_is_hidden_from_some_becomes_no_key(w):
+    """Everyone sees a key. Below 20 rows it was a property, and an owner limited it."""
+    sid = w.add(name="Gems")
+    def slugs(n):
+        return _gems(n).replace(b"name", b"slug", 1)
+    w.pull(slugs(19))
+    t = _type_of(w, "Gem")
+    w.call("PATCH", f"ontology/types/{t['id']}", {"title_property": "info"})
+    w.call("PUT", f"ontology/types/{t['id']}/visibility", {"property": "slug", "visible_to": "owner"})
+    assert w.again(sid, slugs(25))["status"] == "loaded"
+    assert len(w.keys()) == 25 and all(k.startswith("row:") for k in w.keys())
+    assert _type_of(w, "Gem")["key_property"] is None
+
+
+def _type_of(w, name):
+    return next(t for t in w.call("GET", "ontology")["object_types"] if t["name"] == name)
+
+
+def _people(n, more=0, extra=b""):
+    return b"team,desk,full,points\n" + b"".join(f"North,Desk {i},Asha Rao {i},{i * 10 + more}\n".encode() for i in range(n)) + extra
+
+
+def test_a_person_says_what_identifies_the_rows(w):
+    """The file is read again, and from then on a row that changes stays the same record."""
+    sid = w.add(name="Guests")
+    w.pull(_people(5))
+    t = _type_of(w, "Guest")
+    assert t["key_property"] is None and "NO_KEY" in _told(w)
+    done = w.call("PATCH", f"ontology/types/{t['id']}", {"key_property": "desk"})
+    assert [f["name"] for f in done["files"]] == ["Guests.csv"]
+    old = w.call("GET", "graph")["nodes"][0]["id"]  # goes in a moment, and what a person did to it would go with it
+    assert "Choose Reprocess" in w.call("POST", f"objects/{old}/properties", {"property": "points", "value": 7}, 409)["detail"]
+    w.call("POST", f"files/{done['files'][0]['id']}/reprocess")
+    w.dg.drain()
+    first = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert len(first) == 5 and not any(k.startswith("row:") for k in first.values()) and "NO_KEY" not in _told(w)
+    assert w.again(sid, _people(6, more=1))["status"] == "loaded"
+    now = {n["id"]: n["key"] for n in w.call("GET", "graph")["nodes"]}
+    assert first.items() <= now.items() and len(now) == 6 == _type_of(w, "Guest")["object_count"]
+    assert "identified by its desk already" in w.call("PATCH", f"ontology/types/{t['id']}", {"key_property": "full"}, 409)["detail"]
+
+
+@pytest.mark.parametrize("last", [b"North,Desk 1,Ravi,5\n", b"North,desk 1,Ravi,5\n", b"North,,Ravi,5\n"])
+def test_what_does_not_identify_the_rows_is_refused(w, last):
+    """Also one row among many, as its record would be lost."""
+    w.add(name="Guests")
+    w.pull(_people(60, extra=last))
+    t = _type_of(w, "Guest")
+    at = f"ontology/types/{t['id']}"
+    assert "the same in several" in w.call("PATCH", at, {"key_property": "desk"}, 409)["detail"]
+    w.call("PATCH", at, {"key_property": "shoe"}, 404)
+    w.call("PUT", at + "/visibility", {"property": "full", "visible_to": "owner"})
+    assert "Some people cannot see full" in w.call("PATCH", at, {"key_property": "full"}, 422)["detail"]
+    w.call("PUT", at + "/visibility", {"property": "full", "visible_to": "viewer"})
+    one = w.call("GET", "graph")["nodes"][0]["id"]
+    w.call("POST", f"objects/{one}/properties", {"property": "points", "value": 7, "note": "counted again"})
+    assert "changed, linked, merged or deleted 1 record of Guest by hand" in w.call("PATCH", at, {"key_property": "full"}, 409)["detail"]
+    assert _type_of(w, "Guest")["key_property"] is None
+
+
+@pytest.mark.parametrize("edit_first", [True, False])
+def test_an_edit_and_the_choice_of_the_key_wait_for_each_other(w, edit_first):
+    """Whichever is second sees what the first one did, on both databases."""
+    w.add(name="Guests")
+    w.pull(_people(5))
+    t, one = _type_of(w, "Guest"), w.call("GET", "graph")["nodes"][0]["id"]
+    with w.dg.rt.engine.connect() as conn:
+        me = dict(conn.execute(sa.select(T.users)).mappings().first())
+    steps = [lambda c: actions.set_property(c, w.ws, one, "points", 7, me["email"]), lambda c: modelling.choose_key(c, w.ws, t["id"], "desk", me)]
+    first, then = steps if edit_first else reversed(steps)
+    done, went = [], []
+
+    def later():
+        try:
+            with w.dg.rt.engine.begin() as conn:
+                then(conn)
+        except actions.ActionError as exc:
+            went.append(str(exc))
+        done.append(1)
+    thread = threading.Thread(target=later)
+    with w.dg.rt.engine.begin() as conn:
+        first(conn)
+        thread.start()
+        thread.join(1)
+        assert not done
+    thread.join(20)
+    assert done and ("by hand" if edit_first else "Choose Reprocess") in went[0]
+    assert _type_of(w, "Guest")["key_property"] == (None if edit_first else "desk")
 
 
 # --------------------------------------------------------------------------- the schedule and the guards

@@ -221,7 +221,7 @@ def in_rupees(amount: number, currency: text, day: date) -> number:
 
 | Limit | |
 |---|---|
-| One question | 10 seconds, 500 characters in a gap of the address and 4,000 in one of the body, an answer of 256 KB with 5,000 values |
+| One question | 10 seconds, 500 characters in a gap of the address and 4,000 in one of the body, an answer of 1 MB, whose part that matters has up to 5,000 values |
 | One run of a function | 10 questions |
 | One workspace | 50 systems, 60 questions a minute that are not answered from memory |
 | The whole server | 4 questions at the same time; others wait up to 10 seconds |

@@ -157,7 +157,9 @@ def test_the_same_rows_in_another_order_are_the_same_file(dg, site):
 
 
 @pytest.mark.parametrize("how, page, why", [
-    ({"pages": "page", "param": "pg"}, lambda q, h: ORDERS, "the same rows as the one before"),
+    ({"pages": "page", "param": "pg"}, lambda q, h: ORDERS, "the same rows as the one before. Check the name pg"),
+    ({"pages": "offset", "param": "from"}, lambda q, h: ORDERS[min(int(q.get("from", 0)), 2):][:2], "give only its first 4 rows"),
+    ({"pages": "page", "param": "page"}, lambda q, h: by_two(q) if q.get("page") != "3" else (403, {}, b""), "Page 3 answered 403. The pages before it came"),
     ({"pages": "next", "next": "n"}, lambda q, h: {"d": ORDERS, "n": URL}, "already read"),
     ({"pages": "next", "next": "n"}, lambda q, h: {"d": ORDERS, "n": "https://other.example.com/x"}, "another host"),
     ({"pages": "next", "next": "n"}, lambda q, h: {"d": ORDERS, "n": "http://api.example.com/x"}, "https"),

@@ -40,6 +40,20 @@ if nobody wrote that down.
 
 Files that are here already keep how they were read. **Reprocess** on the Uploads page reads one again.
 
+## Choosing the key later
+
+Some files have no column that DataGram can tell is a key. Each record is then known by all that its row says, so a row that
+changes in the next file becomes a new record. If a person knows which property identifies the records, they choose it at
+**Identity key** on the card of the type. The files about the type are then read again, and from then on a row that changes stays
+the same record.
+
+It is refused, with the reason, when a file about the type has no column for the property, when the property is empty in any row or
+the same in two (capitals make no difference), or when the file is combined from other tables. It is also refused when somebody cannot see the property, or when a person already changed, linked, merged or deleted a
+record of the type by hand, because that would stay with the old records. Until its file is read again, an old
+record cannot be changed by hand. The key cannot be changed afterwards. What the records
+said before stays with the old ones. In a draft, or where an owner approves changes, choose **Reprocess** for the files on the
+Uploads page once the change is made.
+
 ## Properties that hold a list
 
 An asset can have several uses, and a customer several contacts. The cell `Water; Spare` then gives two values, each kept

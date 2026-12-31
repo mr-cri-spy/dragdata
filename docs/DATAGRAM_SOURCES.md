@@ -85,7 +85,14 @@ say, without code:
   carries the IDs of its row. With cleaning steps, only the rows themselves are loaded.
 - At most 1,000 pages, and the limits of [one pull](#limits). Signing in with OAuth is not supported, and neither is asking with POST.
 
-These ways were tested against a small server made for the tests, not against a real shop or CRM.
+These ways were tested against a small server made for the tests. On 31 December 2026 a pull was also tried with a real API, the
+public registry of RubyGems: 131 rows in several pages, and no new version when nothing had changed. The one of npm repeats its last
+page after some thousand rows, and the pull stops and says so. Both went through the proxy of the test environment and need no key. No
+real shop or CRM was tried.
+
+Where no column is an ID, a column of names such as `csv-import` tells the rows apart, if there are at least 20, all different, and none
+holds a space. It goes on doing so when a later pull has fewer rows. A column that is hidden from some people is never used. Without one, the file says that a row which changes becomes a new record. If a column does identify the rows, choose it as the
+identity key of the type on the [Ontology page](DATAGRAM_MODELLING.md#choosing-the-key-later).
 
 ## Rows that another system sends
 
