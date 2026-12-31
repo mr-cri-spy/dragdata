@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timedelta
+from collections.abc import Container
 from typing import Any
 
 import sqlalchemy as sa
@@ -188,17 +189,18 @@ def wake(conn: Connection, ws: str, automation_id: str | None = None) -> int:
     return conn.execute(q.values(next_check_at=T.now())).rowcount
 
 
-def overview(conn: Connection, ws: str) -> list[dict]:
+def overview(conn: Connection, ws: str, kept: Container[str] = ()) -> list[dict]:
+    """``kept`` are the names of the rules that a label keeps from the reader."""
     waiting = dict(conn.execute(sa.select(H.c.automation_id, sa.func.count()).select_from(
         H.join(T.action_runs, T.action_runs.c.id == H.c.run_id)).where(
         T.action_runs.c.workspace_id == ws, T.action_runs.c.status == "waiting").group_by(H.c.automation_id)).all())
     rows = conn.execute(sa.select(
-        A, T.measures.c.title.label("rule"), T.action_types.c.title.label("action")).select_from(
+        A, T.measures.c.title.label("rule"), T.measures.c.name.label("named"), T.action_types.c.title.label("action")).select_from(
         A.outerjoin(T.measures, T.measures.c.id == A.c.measure_id)
         .outerjoin(T.action_types, T.action_types.c.id == A.c.action_type_id)).where(
         A.c.workspace_id == ws).order_by(A.c.created_at)).mappings()
     return [{**{k: r[k] for k in ("id", "rule", "action", "parameters", "active", "checked_at", "result")},
-             "waiting": waiting.get(r["id"], 0)} for r in rows]
+             **({"rule": "A rule that a security label keeps from you"} if r["named"] in kept else {}), "waiting": waiting.get(r["id"], 0)} for r in rows]
 
 
 # --------------------------------------------------------------------------- checking

@@ -24,6 +24,7 @@ from . import drafts as DR
 from . import explorations as KE
 from . import explore as E
 from . import file_checks as FC
+from . import folders
 from . import forms as FO
 from . import asking as ASK
 from . import code_functions as CF
@@ -319,7 +320,10 @@ def build_actions_router(rt: Runtime) -> APIRouter:
         with reading(ws, user, draft) as conn:
             role = require_role(conn, ws, user, "viewer")
             view, rows = View.load(conn, ws, role, user["id"]), Rows.load(conn, ws, user["id"], role)
-            return {"items": jsonable(M.for_member(conn, ws, user["id"], view, rows) if rows.limited else M.list_measures(conn, ws, view))}
+            if rows.limited:
+                return {"items": jsonable(M.for_member(conn, ws, user["id"], view, rows))}
+            at, rights = folders.within(conn, ws, T.folder_measures), folders.Rights(conn, ws, user["id"], role)
+            return {"items": jsonable([{**m, "folder_id": at.get(m["id"]), "may_change": rights.may(at.get(m["id"]))} for m in M.list_measures(conn, ws, view)])}
 
     # ---------------------------------------------------------------- drafts of several changes
     @router.get("/workspaces/{ws}/drafts")
@@ -708,7 +712,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def try_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """What a formula gives on a few objects. Nothing is saved."""
         with reading(ws, user, draft) as conn:
-            return jsonable(FX.preview(conn, ws, tid, body, View.load(conn, ws, require_role(conn, ws, user, "editor"), user["id"])))
+            return jsonable(FX.preview(conn, ws, tid, body, View.load(conn, ws, P.may_ask(conn, ws, user), user["id"])))
 
     @router.put("/workspaces/{ws}/ontology/types/{tid}/formulas")
     def save_formula(ws: str, tid: str, body: FX.FormulaBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -745,8 +749,10 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             return jsonable(found)
 
     @router.put("/workspaces/{ws}/measures")
-    def save_measure(ws: str, body: M.MeasureDefinition, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
-        return P.ask(rt.engine, ws, user, "save_measure", body, draft=draft)
+    def save_measure(ws: str, body: M.MeasureDefinition, folder_id: str | None = Query(None, max_length=40),
+                     user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """``folder_id`` is where a new one is made. One that is there stays where it is."""
+        return P.ask(rt.engine, ws, user, "save_measure", body, folder_id or "", draft=draft)
 
     @router.delete("/workspaces/{ws}/measures/{name}")
     def delete_measure(ws: str, name: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
@@ -757,7 +763,7 @@ def build_actions_router(rt: Runtime) -> APIRouter:
     def automations(ws: str, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         with reading(ws, user, draft) as conn:
             require_role(conn, ws, user, "owner")
-            return {"items": jsonable(AU.overview(conn, ws))}
+            return {"items": jsonable(AU.overview(conn, ws, View.load(conn, ws, "owner", user["id"]).measures))}
 
     @router.post("/workspaces/{ws}/automations/preview")
     def preview_automation(ws: str, body: AU.AutomationBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:

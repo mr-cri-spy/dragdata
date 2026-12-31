@@ -77,22 +77,35 @@ the data flow or the audit log either. This closes nothing else for them.
 - The name of a hidden dashboard can still be guessed: a new one with the same name is refused. An owner also sees it where a function that it uses would be deleted.
 - A dashboard in a folder with a label cannot be changed in a [draft](DATAGRAM_DRAFTS.md), because everybody can read a draft. A change that was already in one stays readable there.
 
-Folders hold files, the tables that are pulled or combined, and dashboards. They do not hold types or metrics, which belong to the whole workspace.
+Folders hold files, the tables that are pulled or combined, dashboards, object types, and metrics and rules.
+
+**Object types** go into a folder on the Ontology page. A label on the folder then covers the type as a [whole kind of records](#whole-kinds-of-records), just as if it was chosen
+there, with all that this closes for whoever does not hold the label. Links, interfaces and shared properties lie in no folder.
+
+**Metrics and rules** go into a folder on their own page. The label hides them like dashboards, with their names. A tile on a dashboard that shows one stays empty for whoever does not hold the
+label, and nobody can make a metric or a tile from one that is hidden from them. The records it counts stay open, so this hides what is measured, not the data.
+
+- The name of a hidden metric can be guessed in the same way as that of a dashboard. It is also written in a metric that somebody else made from it, and named to whoever tries to delete something it uses.
+- An owner who does not hold the label still sees such names where they gave a metric to a member who sees only some records.
+- A change to a metric that a label covers is not kept in a draft, nor for approval, because others can read those. One that was already there stays readable.
 
 ### The team of a folder
 
 An owner can give a folder a team, with "Team" on the Uploads page. It counts in the folders inside it too.
 
-- **People in the team add files there and change dashboards there**, also if they are viewers. They may start a failed file again and move files and dashboards between folders of their own.
+- **People in the team add files there, and make and change the dashboards, object types, metrics and rules there**, also if they are viewers. They may start a failed file again and move all of these between folders of their own.
   Making, renaming and deleting folders stays with editors.
 - **With "Nobody else changes what is in it"** other editors only read. They cannot take something out of the folder, put something in, or upload a new version of a file that lies there.
 - **A team shows nobody more.** Labels and limits hold as before, and a member who sees only some records still changes nothing.
 - Moving or deleting a folder so that other people may then change what is in it is for owners.
 - A file that is uploaded fills the types of the whole workspace. So a team member's file can add records and new values outside the folder, as an editor's can.
+- A link is changed by whoever may change the types at both its ends. Interfaces and shared properties belong to the whole workspace, so they take an editor, who may also change each type that takes part.
+- Renaming a property still corrects the metrics, actions and dashboards that use it, wherever they lie.
+- Where an owner [approves changes](DATAGRAM_REVIEWED_CHANGES.md), those of a team wait for that too. Drafts stay with editors.
 - Who leaves the workspace leaves its teams.
 
-Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files` and `.../folders/dashboards`,
-`PUT .../dashboards/{id}?folder_id=` to change and move a dashboard at once, `PUT .../folders/{id}/team`, and `GET .../files?folder_id=` for the files in a folder and in those inside it.
+Code: `folders.py`. `GET` and `PUT /api/dg/workspaces/{ws}/folders`, `DELETE .../folders/{id}`, `POST .../folders/files` `.../folders/dashboards`, `.../folders/types` and `.../folders/measures`,
+`PUT .../dashboards/{id}?folder_id=` to change and move a dashboard at once, `PUT .../ontology/types?folder_id=` and `PUT .../measures?folder_id=` to make something new in a folder, `PUT .../folders/{id}/team`, and `GET .../files?folder_id=` for the files in a folder and in those inside it.
 
 ## Whole kinds of records
 
@@ -142,7 +155,7 @@ calculations and combined tables, not what a person copies. Whoever runs the ser
 label leaves the company, whoever runs the server has to add another in the table `security_label_keepers`.
 
 This is the part of Palantir's [markings](https://www.palantir.com/docs/foundry/security/markings/) where the owner role does not open what is
-marked. Markings also cover folders and projects. A label here covers properties, files, folders with their files and dashboards, kinds of records and a workspace. Only
+marked. Markings also cover folders and projects. A label here covers properties, files, folders with all that is in them, kinds of records and a workspace. Only
 the last two hide that something exists, and whoever does not hold them loses the right to edit the rest, which a marking does not take.
 
 ## Asking for a reason

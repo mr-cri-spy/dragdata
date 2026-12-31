@@ -123,7 +123,7 @@ function Editor({ ws, label, kinds: known, people, onDone, onClose }: { ws: stri
           <h3>And whole folders</h3>
           <Async state={folders} rows={1}>{() => <>
             <div className="row wrap" style={{ maxHeight: 180, overflowY: "auto" }}>{folders.items.map((f) => <label key={f.id} className="check"><input type="checkbox" checked={inFolders.includes(f.id)} onChange={(e) => setInFolders(toggle(inFolders, f.id, e.target.checked))} /> {f.path}</label>)}</div>
-            <p className="small muted">{folders.items.length ? "Covers every file in them and in the folders inside, as if each was named above, also those that come later." : "There are no folders yet. You make them on the Uploads page."}</p>
+            <p className="small muted">{folders.items.length ? "Covers every file, object type, metric and dashboard in them and in the folders inside, also those that come later." : "There are no folders yet. You make them on the Uploads page."}</p>
           </>}</Async>
           {!folders.data && folders.error && inFolders.length > 0 && <p className="small muted">The label covers {inFolders.length === 1 ? "1 folder" : `${inFolders.length} folders`} now, and still does after you save.</p>}
         </div>

@@ -281,6 +281,9 @@ class _Formula:
     of: Of | None = None
 
 
+KEPT = "A security label keeps a metric or rule from you that this needs"
+
+
 def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: tuple[str, ...] = (),
              count: Counter | None = None, only: list[Condition] | None = None,
              of: Callable[[MeasureDefinition], Of] | None = None) -> _Formula:
@@ -294,6 +297,8 @@ def _formula(conn: Connection, ws: str, d: MeasureDefinition, view: View, path: 
         count["parts"] += 1
         if count["parts"] > MAX_PARTS:
             raise ActionError(f"It is worked out from more than {MAX_PARTS} other metrics")
+        if name in view.measures:
+            raise ActionError(KEPT, 403)
         found = _saved(conn, ws, name)
         if found is None or found[0].kind != "metric":
             raise ActionError(f"There is no metric named {name!r} to {DOES[role]}")
@@ -904,7 +909,7 @@ def _saved(conn: Connection, ws: str, name: str) -> tuple[MeasureDefinition, sa.
 def history(conn: Connection, ws: str, name: str, view: View, days: int = 30) -> dict | None:
     """The value at the end of up to 31 evenly spaced days, and now. A large type gets fewer days."""
     found = _saved(conn, ws, name)
-    if found is None:
+    if found is None or name in view.measures:
         return None
     d, row = found
     past = _History(conn, ws, d, view)
@@ -955,6 +960,8 @@ def _shown(v: int | float | str | None, percent: bool = False, unit: str = "%") 
 
 # --------------------------------------------------------------------------- definitions
 def save(conn: Connection, ws: str, d: MeasureDefinition, user: dict, view: View) -> str:
+    if d.name in view.measures:
+        raise ActionError(f"Something else already uses the name {d.name!r}", 409)
     if any(c.function for c in d.conditions):
         CF.hold_all(conn, ws)  # nobody changes or deletes one until this is saved
     t = _check_references(conn, ws, d, view)
@@ -997,6 +1004,12 @@ def asking(conn: Connection, ws: str, qid: str) -> list[str]:
             if any(c.get("query") == qid for c in r.definition.get("conditions", ()))]
 
 
+def told(change: dict, known: Container[str], view: View, sees_all: bool) -> bool:
+    """Whether a reader may know of this change of the ontology, by what it says of a metric or rule. Nobody can tell any more which folder
+    a deleted one was in, and so not which label covered it."""
+    return not str(change.get("op")).endswith(("_metric", "_rule")) or change.get("name") not in view.measures and (sees_all or change.get("name") in known)
+
+
 def used_by(conn: Connection, ws: str, name: str) -> list[str]:
     """Titles of the metrics that add, take away or divide by ``name``."""
     m = T.measures.c
@@ -1016,6 +1029,8 @@ def list_measures(conn: Connection, ws: str, view: View, name: str | None = None
         sa.select(m.c.name, m.c.definition).where(m.c.workspace_id == ws))}
     out, reaching, shown = [], F.reaching(conn, ws), formats.listed(conn, ws, view)
     for r in conn.execute(q.order_by(m.c.kind, m.c.title)).mappings().all():
+        if r["name"] in view.measures:
+            continue
         item = {**r["definition"], "id": r["id"], "version": r["version"],
                 "object_type": names.get(r["object_type_id"]), "result": None, "problem": None}
         d = MeasureDefinition.model_validate(r["definition"])
@@ -1081,6 +1096,8 @@ def for_member(conn: Connection, ws: str, user_id: str, view: View, seen: Rows) 
         T.member_measures.join(T.measures, m.id == g.measure_id)).where(g.workspace_id == ws, g.user_id == user_id)
     for r in conn.execute(given.order_by(m.title)).all():
         d = MeasureDefinition.model_validate(r.definition)
+        if d.name in view.measures:
+            continue
         about = I.target(conn, ws, d.object_type_id)  # an interface is about several kinds
         if view.closed and (set(about.type_ids) if about else {d.object_type_id}) <= view.closed:  # its title would tell of them
             continue
@@ -1173,7 +1190,7 @@ def match_question(conn: Connection, ws: str, question: str, view: View, day: da
     for r in conn.execute(sa.select(T.measures.c.name, T.measures.c.title).where(T.measures.c.workspace_id == ws)
                           .order_by(T.measures.c.name)):
         words = _bag(r.title)
-        if words and words <= asked and (best is None or len(words) > best[0]):
+        if r.name not in view.measures and words and words <= asked and (best is None or len(words) > best[0]):
             best = (len(words), r.name)
     return list_measures(conn, ws, view, best[1], sample=50, day=day)[0] if best else None
 

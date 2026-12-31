@@ -6,6 +6,7 @@ import { del, put } from "../api";
 import type { LinkType, ObjectType } from "../pages/Ontology";
 import { KINDS as ONE } from "./interfaces";
 import { FieldsEditor, GROUPS, fieldsOf, isGroups, lacks } from "./groups";
+import { ChooseFolder, type Folders } from "./folders";
 import { Field, Modal, useAction } from "./ui";
 
 const KINDS: [string, string][] = [...ONE, ["place", "Place on a map"], ["area", "Area or line on a map"], ["file", "Attached file"], ["list of file", "Several attached files"], ["list of text", "List of texts"], ["list of decimal", "List of numbers"], ["list of date", "List of dates"], ["list of place", "List of places on a map"], [GROUPS, "List of groups of fields"]];
@@ -18,10 +19,11 @@ export const FIXED = ["system", "domain_pack", "cashflow_domain_pack"];
 interface Row { name: string; type: string; description: string }
 const BLANK: Row = { name: "", type: "text", description: "" };
 
-export function NewType({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+export function NewType({ folders, loose, onClose, onSaved }: { folders: Folders; loose: boolean; onClose: () => void; onSaved: () => void }) {
   const { ws = "" } = useParams();
   const [name, setName] = useState(""), [description, setDescription] = useState("");
   const [rows, setRows] = useState<Row[]>([{ ...BLANK }, { ...BLANK }]);
+  const [folder, setFolder] = useState<string | null>(null);
   const [key, setKey] = useState(0), [title, setTitle] = useState<number | null>(1);
   const { run, busy } = useAction();
   const change = (i: number, x: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...x } : r)));
@@ -30,15 +32,16 @@ export function NewType({ onClose, onSaved }: { onClose: () => void; onSaved: ()
   const twice = filled.find((r, i) => filled.findIndex((x) => x.name.toLowerCase() === r.name.toLowerCase()) !== i);
   const wrong = filled.find((r) => !NAME.test(r.name));
   const problem = twice ? `${twice.name} is there twice` : wrong ? `${wrong.name} has to start with a letter` : !named[key]?.name ? "Say which property identifies a record" : filled.map((r) => lacks(r.type)).find(Boolean) ?? null;
-  const save = () => run(() => put(`/workspaces/${ws}/ontology/types`, {
+  const save = () => run(() => put(`/workspaces/${ws}/ontology/types${folder ? `?folder_id=${folder}` : ""}`, {
     name, description, key: named[key].name, title: title !== null && named[title]?.name ? named[title].name : null, properties: filled,
   }), "Object type added").then((r) => { if (r) onSaved(); });
   const drop = (i: number) => { setRows(rows.filter((_, j) => j !== i)); setKey(key === i ? 0 : key > i ? key - 1 : key); setTitle(title === null || title === i ? null : title > i ? title - 1 : title); };
   return (
     <Modal wide={rows.some((r) => isGroups(r.type))} title="New object type" onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={busy || !name.trim() || !!problem} onClick={save}>Add</button>
+      <button className="btn primary" disabled={busy || !name.trim() || !!problem || (!loose && !folder)} onClick={save}>Add</button>
     </>}>
+      <ChooseFolder folders={folders} value={folder} loose={loose} onChange={setFolder} />
       <Field label="What one of them is called (such as Asset)"><input className="input" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></Field>
       <Field label="What it is (optional)"><input className="input" maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
       <div className="table-wrap"><table className="data" data-testid="new-type-properties">

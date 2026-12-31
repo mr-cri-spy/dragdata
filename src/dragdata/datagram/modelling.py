@@ -319,6 +319,7 @@ def delete_type(conn: Connection, ws: str, type_id: str, user: dict) -> None:
         if type_id in (lt["source_type_id"], lt["target_type_id"]):
             _link_unused(conn, ws, lt)
     conn.execute(T.label_types.delete().where(T.label_types.c.object_type_id == type_id))
+    conn.execute(T.folder_types.delete().where(T.folder_types.c.object_type_id == type_id))
     conn.execute(T.object_types.delete().where(T.object_types.c.id == type_id))
     _record_ontology_change(conn, ws, {"op": "delete_object_type", "type": t["name"]}, actor=user["email"])
 

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Plus, Sparkles, Trash2 } from "lucide-react";
-import { del, put, type NodeView } from "../api";
+import { del, draftOf, post, put, type NodeView } from "../api";
 import { PageHead } from "../components/Shell";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "../components/ui";
 import { PLACEHOLDER, SHAPE, show } from "../format";
@@ -9,6 +9,7 @@ import { useOnEvents, useSession } from "../state";
 import { Value, useFormats, type Format } from "../values";
 import { AutomationsPanel } from "../components/automations";
 import { canAsk, isList, isPlain, plainInputs, type CodeFunction } from "../components/code";
+import { ChooseFolder, Place, useFolders, type Folders } from "../components/folders";
 import { DraftButton } from "../components/drafts";
 import { PartOf, isGroups } from "../components/groups";
 import { InputFields, isOpen, typed, type Inputs, type SavedQuery, type Scalar } from "../components/savedsql";
@@ -22,7 +23,7 @@ interface Definition { kind: "metric" | "rule"; name: string; title: string; des
 interface Part { name: string; title: string; value: number | string | null; objects_used: number; left_out: Record<string, number> }
 interface Group { group: string | null; value: number | string | null; objects: number }
 export interface Result { divided?: number | string | null; over?: Part; own?: number | string | null; parts?: (Part & { role: "plus" | "minus" })[]; value: number | string | null; objects_used: number; left_out: Record<string, number>; warning: string | null; groups?: Group[]; groups_hidden?: number; columns?: Group[]; columns_hidden?: number; cells?: (number | string | null)[][]; objects?: (NodeView & { value: unknown })[] }
-export interface Measure extends Definition { id: string; object_type: string | null; version: number; result: Result | null; problem: string | null; format?: Format }
+export interface Measure extends Definition { id: string; folder_id?: string | null; may_change?: boolean; object_type: string | null; version: number; result: Result | null; problem: string | null; format?: Format }
 interface Suggestion { definition: Definition; object_type: string; why: string; result: Result }
 interface LinkType { id: string; name: string; source_type_id: string; target_type_id: string; status: string }
 
@@ -119,7 +120,7 @@ const byList = (subject: string) => subject.startsWith(QUERY) || subject.startsW
 
 type About = Pick<ObjectType, "id" | "name"> & { properties: { name: string; type?: string | null }[]; links?: { name: string }[]; implementations?: { object_type_id: string }[] };
 
-function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; types: About[]; links: LinkType[]; metrics: Measure[]; onDone: () => void; onClose: () => void }) {
+function Define({ ws, folders, loose, types, links, metrics, onDone, onClose }: { ws: string; folders: Folders; loose: boolean; types: About[]; links: LinkType[]; metrics: Measure[]; onDone: () => void; onClose: () => void }) {
   const [f, setF] = useState({ kind: "metric" as "metric" | "rule", title: "", typeId: types[0]?.id ?? "", aggregate: "count", place: "90", property: "", times: "", groupBy: "", every: "", starts: "1", bands: "", width: "", thenBy: "", over: "", percent: true, severity: "medium" });
   const [rows, setRows] = useState<Row[]>([]);
   const [terms, setTerms] = useState<{ role: "plus" | "minus"; name: string }[]>([]);
@@ -156,7 +157,8 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
   const name = f.title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+|_+$/g, "").slice(0, 60);
   const open = filled.some((r) => asksOf(r.subject).some((i) => (r.inputs?.[i.name]?.value ? isOpen(r.inputs[i.name]) : !i.blank)));
   const ready = !open && name.length >= 2 && f.title.length >= 3 && f.typeId && (isRule ? filled.length > 0 : !wrong && (!numeric || !f.width.trim() || !!width) && placed && (f.aggregate === "count" || f.property));
-  const save = () => run(() => put(`/workspaces/${ws}/measures`, {
+  const [folder, setFolder] = useState<string | null>(null);
+  const save = () => run(() => put(`/workspaces/${ws}/measures${folder ? `?folder_id=${folder}` : ""}`, {
     kind: f.kind, name, title: f.title, object_type_id: f.typeId, severity: f.severity,
     ...(isRule ? {} : { aggregate: place === null ? f.aggregate : "percentile", percentile: place, group_bands: bands, group_width: width, property: f.aggregate === "count" ? null : f.property, times: multiplies ? f.times || null : null, group_by: f.groupBy || null, group_every: f.every || null, year_starts: yearly && f.starts !== "1" ? Number(f.starts) : null, then_by: f.thenBy || null, plus: terms.filter((t) => bases.length && t.name && t.role === "plus").map((t) => t.name), minus: terms.filter((t) => bases.length && t.name && t.role === "minus").map((t) => t.name), over: (bases.length && f.over) || null, percent: !!bases.length && !!f.over && f.percent }),
     conditions: filled.map((r) => byList(r.subject) ? {
@@ -168,7 +170,8 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
     })),
   }), "Saved").then((r) => { if (r) { onDone(); onClose(); } });
   return (
-    <Modal title="New metric or rule" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !ready} onClick={save}>Save</button></>}>
+    <Modal title="New metric or rule" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !ready || (!loose && !folder)} onClick={save}>Save</button></>}>
+      <ChooseFolder folders={folders} value={folder} loose={loose} onChange={setFolder} />
       <Field label="What do you want?"><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value as "metric" | "rule" })}><option value="metric">A number to watch</option><option value="rule">A list of things that need attention</option></select></Field>
       <Field label="Title"><input className="input" placeholder={isRule ? "Overdue invoices" : "Total open amount"} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
       <Field label="About which objects?"><select className="input" value={f.typeId} onChange={(e) => { setF({ ...f, typeId: e.target.value, property: "", times: "", groupBy: "", every: "", bands: "", width: "", thenBy: "", over: "" }); setRows([]); setTerms([]); }}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
@@ -234,8 +237,9 @@ function Define({ ws, types, links, metrics, onDone, onClose }: { ws: string; ty
 export function Measures() {
   const { ws = "" } = useParams();
   const { workspaces } = useSession();
-  const role = workspaces.find((w) => w.id === ws)?.role ?? "viewer";
+  const own = workspaces.find((w) => w.id === ws), role = own?.role ?? "viewer";
   const canEdit = role !== "viewer";
+  const folders = useFolders(ws, own?.limited), adds = canEdit || folders.items.some((f) => f.may_change); // the team of a folder defines them in it
   const state = useApi<{ items: Measure[] }>(`/workspaces/${ws}/measures`, [ws]);
   const ideas = useApi<{ items: Suggestion[] }>(canEdit ? `/workspaces/${ws}/measures/suggestions` : null, [ws, canEdit]);
   const onto = useApi<{ object_types: ObjectType[]; interfaces: Interface[]; link_types: LinkType[] }>(`/workspaces/${ws}/ontology`, [ws]);
@@ -243,15 +247,17 @@ export function Measures() {
   const [behind, setBehind] = useState<{ m: Measure; day: string | null } | null>(null);
   const [days, setDays] = useState(30);
   const { run, busy } = useAction();
-  const reload = () => { state.reload(); ideas.reload(); onto.reload(); };
+  const reload = () => { state.reload(); folders.reload(); ideas.reload(); onto.reload(); };
   useOnEvents(reload, 3000);
   const types = (onto.data?.object_types ?? []).filter((t) => t.status !== "rejected");
   const about: About[] = [...types.map((t) => ({ ...t, properties: [...t.properties, ...t.formulas.filter((f) => !f.problem)] })), ...(onto.data?.interfaces ?? []).filter((i) => !i.problem)];
-  const remove = (m: Measure) => canEdit && <button className="btn sm ghost icon" aria-label={`Delete ${m.title}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/measures/${m.name}`), "Deleted").then((r) => { if (r) reload(); })}><Trash2 size={13} /></button>;
+  const place = (m: Measure) => m.folder_id !== undefined && <Place name={m.title} at={m.folder_id} folders={folders} canEdit={canEdit} fixed={!!draftOf(ws)}
+    onMove={(to) => run(() => post(`/workspaces/${ws}/folders/measures`, { name: m.name, folder_id: to }), `${m.title} moved`).then(reload)} />;
+  const remove = (m: Measure) => m.may_change && <button className="btn sm ghost icon" aria-label={`Delete ${m.title}`} disabled={busy} onClick={() => run(() => del(`/workspaces/${ws}/measures/${m.name}`), "Deleted").then((r) => { if (r) reload(); })}><Trash2 size={13} /></button>;
   return (
     <>
       <PageHead title="Metrics and rules" sub="Numbers to watch and lists that need attention. Each one leads back to its objects, and from there to the source rows. People, the ask box and AI agents all get the same number."
-        actions={canEdit && types.length > 0 && <><DraftButton ws={ws} /><button className="btn primary" onClick={() => setDefining(true)}><Plus /> New metric or rule</button></>} />
+        actions={adds && types.length > 0 && <>{canEdit && <DraftButton ws={ws} />}<button className="btn primary" onClick={() => setDefining(true)}><Plus /> New metric or rule</button></>} />
       <Async state={state}>{(d) => {
         const metrics = d.items.filter((m) => m.kind === "metric"), rules = d.items.filter((m) => m.kind === "rule");
         return (
@@ -274,6 +280,7 @@ export function Measures() {
                       {m.result.warning && <p className="small" style={{ color: "var(--warn)" }}>{m.result.warning}.</p>}
                       {!!m.result.groups?.length && <Groups r={m.result} every={m.group_every} bands={m.group_bands} width={m.group_width} percent={m.percent} format={m.format} />}
                     </> : <p className="small" style={{ color: "var(--warn)" }}>{m.problem}.</p>}
+                    <div className="small">{place(m)}</div>
                   </div>
                 </section>
               ))}
@@ -284,7 +291,7 @@ export function Measures() {
                 <tbody>{rules.map((m) => (
                   <tr key={m.id}><td style={{ fontWeight: 500 }}>{m.title}</td><td><TypeChip name={m.object_type} /></td><td><Badge tone={TONE[m.severity]}>{m.severity}</Badge></td>
                     <td>{m.result ? (m.result.value ? <button className="btn sm" onClick={() => setBehind({ m, day: null })}>{number(m.result.value)} to look at</button> : <span className="row"><Badge tone="ok">None</Badge><button className="btn sm ghost" aria-label={`See the past of ${m.title}`} onClick={() => setBehind({ m, day: null })}>See the past</button></span>) : <span className="small">{m.problem}.</span>}</td>
-                    <td>{remove(m)}</td></tr>
+                    <td className="small"><span className="row wrap">{place(m)}{remove(m)}</span></td></tr>
                 ))}</tbody>
               </table></div></div>}
             {role === "owner" && <AutomationsPanel ws={ws} rules={rules} interfaces={onto.data?.interfaces ?? []} />}
@@ -299,7 +306,7 @@ export function Measures() {
           </div>
         );
       }}</Async>
-      {defining && <Define ws={ws} types={about} links={onto.data?.link_types ?? []} metrics={(state.data?.items ?? []).filter((m) => m.kind === "metric")} onDone={reload} onClose={() => setDefining(false)} />}
+      {defining && <Define ws={ws} folders={folders} loose={canEdit} types={about} links={onto.data?.link_types ?? []} metrics={(state.data?.items ?? []).filter((m) => m.kind === "metric")} onDone={reload} onClose={() => setDefining(false)} />}
       {behind && <Behind ws={ws} m={behind.m} day={behind.day} days={days} onClose={() => setBehind(null)} />}
     </>
   );

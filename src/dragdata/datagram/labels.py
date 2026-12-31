@@ -112,6 +112,9 @@ def whole(conn: Connection, ws: str) -> dict[str, set[str]]:
     chosen: dict[str, set[str]] = defaultdict(set)
     for lid, tid in conn.execute(sa.select(KIND.label_id, KIND.object_type_id).join(T.labels, L.id == KIND.label_id).where(L.workspace_id == ws)):
         chosen[lid].add(tid)
+    for lid, ids in folders.labelled_in(conn, ws, T.folder_types).items():
+        if ids:
+            chosen[lid] |= ids
     if not chosen:
         return {}
     types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.key_property, OT.title_property).where(OT.workspace_id == ws))}
@@ -282,9 +285,19 @@ def closed_files(conn: Connection, ws: str, user_id: str | None, role: str = "vi
 
 def closed_boards(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
     """The dashboards that someone does not see, because of a label on their folder."""
+    return _closed_in(conn, ws, user_id, role, T.folder_boards)
+
+
+def closed_measures(conn: Connection, ws: str, user_id: str | None, role: str = "viewer") -> set[str]:
+    """The names of the metrics and rules that someone does not see, for the same reason."""
+    ids, m = _closed_in(conn, ws, user_id, role, T.folder_measures), T.measures.c
+    return set(conn.execute(sa.select(m.name).where(m.workspace_id == ws, m.id.in_(ids))).scalars()) if ids else set()
+
+
+def _closed_in(conn: Connection, ws: str, user_id: str | None, role: str, table: sa.Table) -> set[str]:
     if not (shut := _shut(conn, ws, user_id, role)):
         return set()
-    return {b for lid, ids in folders.labelled_boards(conn, ws).items() if lid in shut for b in ids}
+    return {x for lid, ids in folders.labelled_in(conn, ws, table).items() if lid in shut for x in ids}
 
 
 def sees_all(conn: Connection, ws: str, user_id: str, role: str) -> bool:
@@ -334,7 +347,7 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
     """``kept_by`` are its keepers. None leaves them as they are, and an empty list opens the label to every owner. ``whole``
     are the names of files that it covers, which need not be there yet. None leaves those as they are too.
     ``hours`` is for how long a reason opens the label, and 0 asks for none. ``whole_types`` are the kinds of records that it covers
-    with their names, or ``ALL``. ``in_folders`` are the ids of folders whose files it covers."""
+    with their names, or ``ALL``. ``in_folders`` are the ids of folders, which it covers with what is in them."""
     if not name:
         raise ValueError("Give the label a name")
     folders.in_turn(conn, ws)  # or a file is taken out of a folder by someone who did not see this label on it
@@ -346,7 +359,9 @@ def save(conn: Connection, ws: str, lid: str | None, name: str, kinds: list[str]
     if unknown := set(kinds) - content.KINDS.keys():
         raise ValueError(f"Unknown kind of content: {sorted(unknown)[0]}")
     # Held, so that a file that is being loaded is there before this or sees it. A kind of content can be in any type.
-    conn.execute(sa.select(OT.id).where(OT.workspace_id == ws, sa.true() if kinds else OT.id.in_({*(t for t, _ in properties), *(whole_types or ())}))
+    lies, below = (folders.within(conn, ws, T.folder_types), folders.inside(conn, ws)) if in_folders else ({}, {})
+    there = {tid for tid, at in lies.items() if any(at in below.get(f, ()) for f in in_folders or ())}
+    conn.execute(sa.select(OT.id).where(OT.workspace_id == ws, sa.true() if kinds else OT.id.in_({*(t for t, _ in properties), *(whole_types or ()), *there}))
                  .order_by(OT.id).with_for_update()).all()
     types = {t.id: t for t in conn.execute(sa.select(OT.id, OT.name, OT.key_property, OT.title_property, OT.properties)
                                            .where(OT.workspace_id == ws))}

@@ -1,4 +1,4 @@
-"""Folders for the files and dashboards of a workspace, which a security label can cover as a whole.
+"""Folders for the files, dashboards, kinds of records and metrics of a workspace, which a security label can cover as a whole.
 
 What lies in a folder is a file's **name**, as with a label on a file: every version of it is then in the same place, and the next one is
 covered before it is read. The tables that DataGram pulls or makes have such a name as well. A name is in one folder at most.
@@ -7,7 +7,10 @@ A label on a folder covers the files in it and in the folders inside it. So putt
 show or close values, and where a label comes or goes only those may do it who can change that label. There is one exception:
 anybody who may upload can add a file with a new name to a folder that has a label, because that shows nothing.
 
-A folder can have a **team**, which owners choose. Its people may change the dashboards and upload the files in the folder and in those
+A dashboard, a kind of record, and a metric or rule lie in a folder by their id. A label then covers the kind with all its records, and hides
+the dashboard or metric altogether.
+
+A folder can have a **team**, which owners choose. Its people may change all of these and upload the files in the folder and in those
 inside it, also when they can only read the rest of the workspace. With ``only_team`` nobody else but an owner may. A team gives no
 right to see anything: labels, hidden properties and limits are decided elsewhere, as for everybody.
 """
@@ -23,7 +26,8 @@ from sqlalchemy.engine import Connection
 from . import db as T
 
 F, IN, ON = T.folders.c, T.folder_names.c, T.label_folders.c
-WHO, BOARD, CLOSED = T.folder_people.c, T.folder_boards.c, T.folders_closed.c
+WHO, CLOSED = T.folder_people.c, T.folders_closed.c
+BY_ID = (T.folder_boards, T.folder_types, T.folder_measures)  # what lies in a folder by its id, which is the first column of each
 NOT_YOURS = "Only the team of that folder and the owners can change what is in it"
 MOST, DEEPEST = 500, 8
 
@@ -70,10 +74,10 @@ def labels_at(conn: Connection, ws: str, fid: str | None) -> set[str]:
     return set() if fid is None else set(conn.execute(sa.select(ON.label_id).where(ON.folder_id.in_(_path(_parents(conn, ws), fid)))).scalars())
 
 
-def labelled_boards(conn: Connection, ws: str) -> dict[str, set[str]]:
-    """The ids of the dashboards that each label covers."""
+def labelled_in(conn: Connection, ws: str, table: sa.Table) -> dict[str, set[str]]:
+    """The ids of what each label covers of one of ``BY_ID``."""
     out: dict[str, set[str]] = defaultdict(set)
-    at = conn.execute(sa.select(BOARD.dashboard_id, BOARD.folder_id).join(T.folders, F.id == BOARD.folder_id).where(F.workspace_id == ws)).all()
+    at = within(conn, ws, table).items()
     on = conn.execute(sa.select(ON.folder_id, ON.label_id).join(T.folders, F.id == ON.folder_id).where(F.workspace_id == ws)).all() if at else ()
     below = inside(conn, ws) if on else {}
     for fid, lid in on:
@@ -224,10 +228,12 @@ def delete(conn: Connection, ws: str, fid: str, by: str, role: str) -> tuple[str
     conn.execute(T.folders.update().where(F.parent_id == fid).values(parent_id=parent))
     if parent:
         conn.execute(T.folder_names.update().where(IN.folder_id == fid).values(folder_id=parent))
-        conn.execute(T.folder_boards.update().where(BOARD.folder_id == fid).values(folder_id=parent))
+        for table in BY_ID:
+            conn.execute(table.update().where(table.c.folder_id == fid).values(folder_id=parent))
     else:
         conn.execute(T.folder_names.delete().where(IN.folder_id == fid))
-        conn.execute(T.folder_boards.delete().where(BOARD.folder_id == fid))
+        for table in BY_ID:
+            conn.execute(table.delete().where(table.c.folder_id == fid))
     conn.execute(T.label_folders.delete().where(ON.folder_id == fid))
     conn.execute(T.folder_people.delete().where(WHO.folder_id == fid))
     conn.execute(T.folders_closed.delete().where(CLOSED.folder_id == fid))
@@ -256,22 +262,42 @@ def _set(conn: Connection, ws: str, name: str, fid: str | None) -> None:
         conn.execute(T.folder_names.insert().values(workspace_id=ws, name=name.casefold(), folder_id=fid))
 
 
+def within(conn: Connection, ws: str, table: sa.Table) -> dict[str, str]:
+    """The folder of each thing that is in one, for one of ``BY_ID``."""
+    thing, at = _which(table), table.c.folder_id
+    return {x: f for x, f in conn.execute(sa.select(thing, at).join(T.folders, F.id == at).where(F.workspace_id == ws))}
+
+
+def _which(table: sa.Table) -> sa.ColumnElement[str]:
+    return next(iter(table.primary_key))
+
+
 def boards(conn: Connection, ws: str) -> dict[str, str]:
     """The folder of each dashboard that is in one."""
-    return {b: f for b, f in conn.execute(sa.select(BOARD.dashboard_id, BOARD.folder_id).join(T.folders, F.id == BOARD.folder_id).where(F.workspace_id == ws))}
+    return within(conn, ws, T.folder_boards)
 
 
-def put_board(conn: Connection, ws: str, board: str, fid: str | None, by: str, role: str) -> set[str]:
-    """Move a dashboard, or take it out with None. Returns the labels that now cover something else."""
+def decides(conn: Connection, ws: str) -> bool:
+    """Whether who may change something depends here on the folder it is in, and not on the role alone."""
+    return any(conn.execute(sa.select(c).join(T.folders, F.id == c).where(F.workspace_id == ws).limit(1)).first() for c in (WHO.folder_id, CLOSED.folder_id))
+
+
+def made_in(conn: Connection, table: sa.Table, thing: str, fid: str) -> None:
+    """Something new is made in this folder. The caller has seen to it that the person may do that, and that the folder stays."""
+    conn.execute(table.insert().values({_which(table): thing, table.c.folder_id: fid}))
+
+
+def put_in(conn: Connection, ws: str, table: sa.Table, thing: str, fid: str | None, by: str, role: str) -> set[str]:
+    """Move one thing of ``BY_ID``, or take it out with None. Returns the labels that now cover something else."""
     in_turn(conn, ws)
     stays(conn, ws, fid)
-    was = boards(conn, ws).get(board)
+    was = within(conn, ws, table).get(thing)
     for at in (was, fid):
         _need(conn, ws, at, by, role)
     touched = _may(conn, ws, by, role, labels_at(conn, ws, was), labels_at(conn, ws, fid))
-    conn.execute(T.folder_boards.delete().where(BOARD.dashboard_id == board))
+    conn.execute(table.delete().where(_which(table) == thing))
     if fid is not None:
-        conn.execute(T.folder_boards.insert().values(dashboard_id=board, folder_id=fid))
+        made_in(conn, table, thing, fid)
     return touched
 
 
