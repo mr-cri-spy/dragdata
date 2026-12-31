@@ -105,7 +105,7 @@ def read(shape: Any, body: bytes) -> Any:
 def _sent(name: str, v: Any, left: list[int], deep: int = 0) -> Any:
     """The value as it is sent. ``left`` counts the characters that there is still room for, before anything is copied: a list that holds
     another one twice, and so on, is small here and endless when it is written out."""
-    left[0] -= len(v) if isinstance(v, str) else 1
+    left[0] -= len(v) + 2 if isinstance(v, str) else 1  # with its quotes, so that an empty text counts too
     if left[0] < 0:
         raise CodeError(f"The model can be handed {MAX_SENT:,} characters at once, and these are more")
     if isinstance(v, list):

@@ -225,6 +225,12 @@ def test_lists_that_grow_when_they_are_written_out(w):
     assert "at once" in w.ask("big", 409)["detail"] and not w.asked
 
 
+def test_empty_texts_use_up_room_too():
+    """They are nothing to read, and still something to copy."""
+    with pytest.raises(M.CodeError, match="at once"):
+        M._sent("a", [[""] * 1_000] * 13, [M.MAX_SENT])
+
+
 def test_a_plain_value_of_a_closed_record_is_not_sent(w):
     """The function gets the name alone, which a label leaves readable, so nothing in it says which record it is of."""
     _ready(w, '''def by_name(who: text) -> text:
