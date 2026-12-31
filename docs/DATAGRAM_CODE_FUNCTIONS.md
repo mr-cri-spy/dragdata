@@ -25,6 +25,8 @@ and automatic requests, over linked records as in `total(Invoice, late_fee(amoun
 [inside an action](DATAGRAM_ACTIONS.md#values-from-a-formula). Agents see its name and what it is for. The rates above
 are made up.
 
+An owner who does not write code [puts the same kind of function together from steps](#a-function-from-steps-without-code).
+
 ## A list from linked records
 
 An input can be a list: `amounts: list[number]`. A formula fills it with a value of each linked record, which is how a
@@ -261,7 +263,76 @@ under Administration, and it needs a key there or on the server. The setting for
 | One workspace | 30 questions a minute and 500 a day, counted by each server process and from zero after a restart |
 | The whole server | 3 questions at the same time |
 
+### Records that the model looks up by itself
+
+```python
+def meant(mail: text) -> text:
+    """The invoice that a mail means."""
+    return ask_model("Which invoice does this mail mean? Give its number.", gives="text",
+                     reads={"Invoice": ["number", "amount", "due"], "Customer": ["name", "city"]}, mail=mail)
+```
+
+With `reads` the model searches these records as often as it needs before it answers: by conditions on the properties, in an
+order, and along the links between the types that are named. It decides which search comes next from what the last one found.
+
+- **It sees only the types and properties that the code names**, not even the titles of the records. All of them have to be open
+  to every member. Otherwise the function stops before anything is sent.
+- **It can only read.** What it finds is data for it, like the values. A text in a record can still mislead it.
+- **You see what it did.** Below the answer stands each search, how many records it found and the first of them.
+- **The same answer is used again only while the records are the same.** The searches are made again first. When one of them finds something
+  else, the model is asked anew. While an action is applied it is not asked again, and the action is refused instead.
+- A search that makes no sense goes back to the model with the reason, so that it can correct it.
+
+| Limit | |
+|---|---|
+| Named in the code | 5 types with 10 properties each |
+| One question | 12 searches, 60 seconds and 24,000 characters of records in all |
+| One search | The first 20 records and how many there are, out of up to 20,000 that a key, an exact text or a link leaves to go through |
+
+Each time the model goes on after a search counts as a question for the workspace.
+
+### Functions that the model calls by itself
+
+```python
+def owed(mail: text) -> text:
+    return ask_model("What does this customer owe with the late fee? Name the invoice and the sum.", gives="text",
+                     reads={"Invoice": ["number", "amount", "due"]}, calls=[late_fee], mail=mail)
+```
+
+A model that calculates makes mistakes. With `calls` it hands the values to up to 5 functions of the workspace instead and gets back
+exactly what they work out.
+
+- **Only functions on values can be named**: numbers, texts, dates, yes or no, and lists of these. They read no record and change nothing.
+- The model sees the name, the inputs and the text at the top of the function, so write there what it is for.
+- **You see each call** with its values and what it gave, in the same list as the searches. The model still chooses the values, so look at them.
+- Searches and calls count together towards the 12. A call with a wrong value goes back to the model with the reason.
+- After a change to the function, an answer is used again only if the new version gives the same for the same values.
+
 It was tested with a stand-in for the model, not yet with a real key. How often the answers are right was not measured.
+
+## A function from steps, without code
+
+"New function without code" on the same page opens a form. Say what goes in, add the steps, and say what comes out:
+
+| | Steps |
+|---|---|
+| Read | Find records (of a type, linked to a record, or some of an earlier list), count or add up a list, use another function, ask another system, ask a model, which can look up records and use functions by itself |
+| Work out | Calculate, write a text with values in it, choose a value by conditions |
+| Go through | Steps for each of a list, steps only when a condition holds, and otherwise others |
+| Change | Change, create, link, unlink or delete a record |
+
+- **Each step gets a name**, and the later ones choose from the names before them and from the properties of those records. A name
+  that is changed is changed everywhere.
+- **Try it** runs the function before it is saved, with a record and values that you fill in. Below every step stands what it gave,
+  and at the end the answer or the list of changes. Nothing is changed. A step that asks a model or another system does ask it.
+- **It is the same function.** The steps are turned into the code on this page, which the form shows, so versions, examples, limits,
+  hidden properties and everything that can call it work alike. The form also opens an earlier version. An error names the step.
+- **It can go on as code**, with "Go on in code". Code does not turn back into steps, but the last version with steps can be put back.
+- A blank meets no condition except "is blank" and "is not", and a calculation with a blank is blank, unless "0 if blank" is ticked.
+- One function has up to 40 steps, three deep inside each other. The text that they make has to fit in the 4,000 characters of any function.
+
+In a step that asks a model, tick the types and properties that it may look up. It then searches by itself, and answers in a fixed form. It
+cannot call other functions or actions by itself, as it can in Foundry's AIP Logic: the steps after it do that.
 
 ## In the steps and checks of a table
 
@@ -337,6 +408,6 @@ never shown or handed to the code. But the values do leave DataGram: whoever may
 
 ## What it cannot do
 
-Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Use a library, or merge records. Foundry's functions can do these.
+Give a metric its number directly: a metric can use a formula with it, or be about the objects that it lists. Use a library, merge records, or let a model decide which function or action comes next. Foundry can do these.
 
 An older DataGram does not know the functions. A formula that calls one shows there that it needs attention.

@@ -197,10 +197,10 @@ type Shares = Record<string, Record<string, unknown>>;  // "linked:0" for the fi
 interface WorkedOut { items: { name: string; label: string; value: unknown; written: boolean }[]; refused: string | null; shares?: Shares; changes?: Change[]; code?: string }
 const PLAN = "code:";  // what the list of changes is called among the values that were worked out
 interface Named { id: string; title: string }
-type Change = ({ op: "create" | "change"; type: string; key?: unknown; values: { property: string; value: unknown; was?: unknown }[] } & Named) | ({ op: "delete"; type: string } & Named) | { op: "link" | "unlink"; link: string; source: Named; target: Named };
+export type Change = ({ op: "create" | "change"; type: string; key?: unknown; values: { property: string; value: unknown; was?: unknown }[] } & Named) | ({ op: "delete"; type: string } & Named) | { op: "link" | "unlink"; link: string; source: Named; target: Named };
 
 /** Everything that a function decided to change, before it happens. */
-function Planned({ ws, changes }: { ws: string; changes: Change[] }) {
+export function Planned({ ws, changes }: { ws: string; changes: Change[] }) {
   const name = (r: Named) => (r.id.startsWith("new:") ? r.title : <Link to={`/w/${ws}/objects/${r.id}`}>{r.title}</Link>);
   const kept = changes.flatMap((c) => (c.op === "create" || c.op === "change" ? [c] : []));
   const rest = changes.filter((c) => c.op !== "create" && c.op !== "change");

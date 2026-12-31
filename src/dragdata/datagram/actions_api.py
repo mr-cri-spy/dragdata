@@ -530,6 +530,13 @@ def build_actions_router(rt: Runtime) -> APIRouter:
             require_role(conn, ws, user, "owner")
             return CF.attempt(conn, ws, body)
 
+    @router.post("/workspaces/{ws}/functions/run")
+    def run_function(ws: str, body: ASK.RunBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
+        """What a function that is being written does with these inputs, line by line. It changes nothing."""
+        with ask_model.noted(rt.engine, user["id"]), DR.reading(rt.engine, ws, user, draft) if draft else one_moment() as conn:
+            role = require_role(conn, ws, user, "owner")
+            return ASK.run(conn, ws, body, View.load(conn, ws, role, user["id"]))
+
     @router.post("/workspaces/{ws}/functions/{name}/ask")
     def ask_function(ws: str, name: str, body: ASK.AskBody, user: dict = Depends(current_user), draft: P.Draft = None) -> dict:
         """What a function answers for these inputs, read as the person who asks. It changes nothing."""

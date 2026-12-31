@@ -1172,7 +1172,8 @@ def build_router(rt: Runtime) -> APIRouter:
             raise HTTPException(422, "Size or checksum mismatch")
         full = "The workspace's storage is full. Delete old files to go on"
         with engine.begin() as conn:
-            attached.in_turn(conn, ws)  # what was free when the upload was allowed can be taken since
+            folders.in_turn(conn, ws)  # what was free when the upload was allowed can be taken since
+            _to_change(conn, ws, fid, user)  # and the file can be moved to a folder that is not theirs, or be deleted
             conn.execute(T.files.update().where(T.files.c.id == fid).values(sha256=digest, status="STORED",
                                                                            updated_at=T.now()))
             fits = attached.stored(conn, ws) <= settings.workspace_quota_bytes

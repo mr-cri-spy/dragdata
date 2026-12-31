@@ -215,12 +215,28 @@ def test_one_that_decides_is_asked_also_where_little_speaks_for_the_pair():
 def test_an_owner_who_may_not_see_what_it_reads_cannot_swap_it(w):  # noqa: F811
     _save(w, PLACE, KNOWN)
     w.call("PUT", w.at, {"judge": {"function": "same_place"}})
+    _look(w)
     other = w.member("second@example.org", "owner")
     me = next(m["id"] for m in w.get("members")["items"] if m["role"] == "owner" and m["email"] != "second@example.org")
     w.call("PUT", "labels", {"id": None, "name": "Places", "properties": [{"object_type_id": w.outlet, "property": "address"}], "people": [me], "keepers": [me]})
     told = w.get(w.at, other)
     assert told["judge"] is None and told["judge_kept"] and told["functions"] == []
+    # How many pairs it suggests changes with the address of one record, so these counts would tell what is in it.
+    assert w.get(w.at)["looked"].keys() == {"at", "compared", "suggested", "added", "closed"} and told["looked"].keys() == {"at", "compared"}
     w.call("PUT", w.at, {"ask": "sure"}, 200, other)
     assert w.get(w.at)["judge"]["function"] == "same_place", "it stays when they change something else"
     _save(w, PLACE.replace("address", "phone").replace("same_place", "by_phone"), KNOWN)
     assert "may not see" in w.call("PUT", w.at, {"judge": {"function": "by_phone"}}, 403, other)["detail"]
+
+
+def test_why_it_stopped_is_told_only_to_who_may_see_what_it_reads(w, monkeypatch):  # noqa: F811
+    _save(w, PLACE, KNOWN)
+    monkeypatch.setattr(small_python, "STEPS_TOGETHER", 10)
+    monkeypatch.setattr(matching, "STEPS_FOR", 0)
+    w.call("PUT", w.at, {"judge": {"function": "same_place"}})
+    _look(w)
+    other = w.member("second@example.org", "owner")
+    me = next(m["id"] for m in w.get("members")["items"] if m["role"] == "owner" and m["email"] != "second@example.org")
+    w.call("PUT", "labels", {"id": None, "name": "Places", "properties": [{"object_type_id": w.outlet, "property": "address"}], "people": [me], "keepers": [me]})
+    assert "take too long" in w.get(w.at)["looked"]["problem"]
+    assert w.get(w.at, other)["looked"]["problem"] == matching.KEPT_REASON

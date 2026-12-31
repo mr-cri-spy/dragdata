@@ -614,6 +614,9 @@ fieldset.choices legend { padding: 0 0 6px; }
 .reading-step .field { min-width: 0; }
 .reading-step > .row > .input { flex: 1; min-width: 0; }
 @media (max-width: 600px) { .reading-step > .row.totals { flex-wrap: wrap; } .reading-step > .row.totals > .input { flex: 1 1 40%; } }
+.fn-step { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.fn-step .input { max-width: 100%; }
+@media (max-width: 600px) { .fn-step { padding: 8px; } }
 .flow-node { position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 4px 10px; text-align: left; font: inherit; font-size: var(--t-sm); color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px; cursor: pointer; }
 .flow-node .xs { font-size: var(--t-xs); }
 .flow-node:hover, .flow-node[aria-pressed="true"] { border-color: var(--accent); }

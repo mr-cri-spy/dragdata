@@ -401,7 +401,7 @@ CLEARED = {
                                  "/action-runs", "/action-runs/{rid}/files/{aid}", "/notices", "/action-types", "/action-types/{name}/linked", "/measures", "/measures/suggestions", "/measures/{name}",
                                  "/measures/{name}/history", "/dashboards", "/dashboards/{board}", "/ontology/formats", "/explorations", "/drafts", "/drafts/{rid}", "/sql/tables", "/sql/saved")),
     *(("POST", _WS + p) for p in ("/ask", "/objects/{oid}/properties", "/objects/{oid}/properties/together", "/objects/{oid}/attachments", "/reviews/{rid}/resolve",
-                                  "/action-files", "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-types/{name}/fits", "/action-types/{name}/form", "/action-types/{name}/choices", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run", "/functions/{name}/ask",
+                                  "/action-files", "/action-types/{name}/runs", "/action-types/{name}/worked-out", "/action-types/{name}/fits", "/action-types/{name}/form", "/action-types/{name}/choices", "/action-runs/{rid}/undo", "/explore", "/explore/export.csv", "/sql", "/sql/export.csv", "/sql/saved/{qid}/run", "/functions/{name}/ask", "/functions/run",
                                   "/explore/actions/{name}/plan", "/explore/actions/{name}/runs", "/action-runs/undo",
                                   "/drafts", "/drafts/{rid}/finish", "/drafts/{rid}/share", "/drafts/{rid}/take-back")),
     ("DELETE", _WS + "/drafts/{rid}"),

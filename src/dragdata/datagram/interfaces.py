@@ -470,6 +470,12 @@ class Target:
         """The (type, stored property) pairs of linked records that ``prop`` is worked out from."""
         return self.calculated.pairs(prop) if self.calculated else set()
 
+    def linked_types(self, prop: str) -> set[str]:
+        """The types of linked records that ``prop`` is worked out from, also when it only counts them."""
+        if not self.calculated:
+            return set()
+        return {tid for s in self.calculated.linked_of([prop]).values() for x in s.reach() for tid, _, _ in x.by_type()}
+
     def way(self, type_id: str, link: str) -> Way | None:
         """The link type that ``link``, an id or on an interface a shared name, stands for on one type.
 

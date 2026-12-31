@@ -16,12 +16,13 @@ from . import code_functions as CF
 from . import db as T
 from . import small_python as P
 from .actions import ActionError, Scalar, _Strict
-from .by_function import Hidden, World
+from .by_function import Hidden, World, planned, shown
 from .pipeline import jsonable
 from .small_python import CodeError, Record
 from .visibility import View
 
 MAX_SHOWN = 100  # of the records that it looked at
+MAX_TURNS, MAX_NAMED, MAX_BRIEF = 5, 5, 200  # what is shown of a line that ran several times, of a list, and of a text
 
 
 class AskBody(_Strict):
@@ -83,13 +84,72 @@ def ask(conn: Connection, ws: str, name: str, given: dict[str, Any], view: View,
     world.model.name = f.name
     out, records = _work_out(conn, ws, f, ready, given, world)
 
-    def shown(r: Any) -> dict:
-        return {"id": r.id, "title": r.title, "type": world.types[r.object_type_id]["name"]}
     value = None if records is not None else jsonable(CF.plain(out))
     return {"use": f.use, "about": f.about, "gives": f.gives, "today": today.isoformat() if CF.dated(f, ready) else None,
             "value": [AX.exact(v) for v in value] if isinstance(value, list) else AX.exact(value),
-            "records": None if records is None else [shown(world.rows[r.id]) for r in records],
-            "looked_at": {"count": len(world.rows), "records": [shown(r) for r in list(world.rows.values())[:MAX_SHOWN]]}}
+            "records": None if records is None else [_named(world, r) for r in records], "model_looked": world.model.trail,
+            "looked_at": {"count": len(world.rows), "records": [_named(world, r) for r in list(world.rows.values())[:MAX_SHOWN]]}}
+
+
+class RunBody(CF.TryBody):
+    inputs: dict[str, Scalar | None | list[Scalar | None]] = Field(default_factory=dict, max_length=P.MAX_INPUTS)
+
+
+def run(conn: Connection, ws: str, body: RunBody, view: View) -> dict:
+    """What a function does that is not saved yet, for the owner who makes it: what each line works out, what comes out and what it would
+    change. Nothing is changed. It reads as the owner, or as a viewer where what comes out is for others to see, as it does once saved."""
+    ready = CF.ready(conn, ws)
+    with CF.by_step(body.steps):
+        f = P.read(body.code, ready)
+        if problem := CF._strange(conn, ws, f):
+            raise ActionError(problem)
+    if odd := body.inputs.keys() - {n for n, _, _ in f.inputs}:
+        raise ActionError(f"{f.use} has no input {min(odd)}")
+    everyone = f.gives == P.CHANGES or f.model
+    world = World(conn, ws, View.load(conn, ws) if everyone else view, "some members" if everyone else "you")
+    world.model.name = f.name
+    values = [_input(world, n, kind, blank or n in f.gaps, body.inputs.get(n)) for n, kind, blank in f.inputs]
+    seen: dict[int, dict] = {}
+
+    def note(line: int, v: Any) -> None:
+        at = seen.setdefault(line, {"times": 0, "values": []})
+        at["times"] += 1
+        if at["times"] <= MAX_TURNS:
+            at["values"].append(_brief(v))
+    today, out, plan, records, problem = T.now().date(), None, None, None, None
+    try:
+        with CF.by_step(body.steps):
+            out = f.call_on(world, values, today, ready, seen=note) if f.on_records else f.call(values, today, None, ready, seen=note)
+            if f.gives == P.CHANGES:
+                plan = shown(planned(world))
+            else:
+                records = _records(world, f, out)
+    except ActionError as exc:
+        problem = str(exc)
+    lines = body.code.splitlines()
+    given = plan is None and records is None and problem is None
+    value = jsonable(CF.plain(out)) if given else None
+    return {"use": f.use, "gives": f.gives, "problem": problem, "today": today.isoformat() if CF.dated(f, ready) else None,
+            "value": [AX.exact(v) for v in value] if isinstance(value, list) else AX.exact(value),
+            "records": None if records is None else [_named(world, r) for r in records[:MAX_SHOWN]], "changes": plan, "model_looked": world.model.trail,
+            "seen": [{"line": n, "step": body.steps.step_at(n) if body.steps else None, "name": lines[n - 1].split("=")[0].strip(" +-*/"), **at}
+                     for n, at in sorted(seen.items())],
+            "looked_at": {"count": len(world.rows), "records": [_named(world, r) for r in list(world.rows.values())[:MAX_SHOWN]]}}
+
+
+def _named(world: World, r: Any) -> dict:
+    row = world.rows[r.id]
+    return {"id": row.id, "title": row.title, "type": world.types[row.object_type_id]["name"]}
+
+
+def _brief(v: Any) -> str:
+    """A value in a few words, for the list of what each line worked out."""
+    if isinstance(v, list | tuple):
+        return f"{len(v)}: {', '.join(_brief(x) for x in v[:MAX_NAMED])}{', …' if len(v) > MAX_NAMED else ''}" if v else "an empty list"
+    if isinstance(v, dict):
+        return ", ".join(f"{_brief(k)}: {_brief(x)}" for k, x in list(v.items())[:P.MAX_INPUTS])
+    text = "blank" if v in (None, "") else P._say(v)
+    return text if len(text) <= MAX_BRIEF else text[:MAX_BRIEF] + "…"
 
 
 def _input(world: World, name: str, kind: str, blank: bool, v: Any) -> Any:

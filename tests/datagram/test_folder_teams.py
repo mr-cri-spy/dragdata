@@ -1,6 +1,8 @@
 """Dashboards in folders, the team of a folder, and a label on a folder that holds dashboards."""
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 import sqlalchemy as sa
 
@@ -55,6 +57,27 @@ def test_somebody_who_only_reads_works_in_the_folder_of_their_team(t):
     _folder(t, "New", top, status=403, client=t.viewer)  # folders are for editors
     t.team(top, status=200)
     t.board("Again", low, status=403, client=t.viewer)
+
+
+def test_an_upload_that_was_moved_away_while_it_was_checked_is_not_loaded(t, monkeypatch):
+    top, away = _folder(t, "Staff"), _folder(t, "Finance")
+    t.team(top, "viewer")
+    at, store = f"/api/dg/workspaces/{t.ws}", t.dg.rt.store
+    file = {"filename": "pay.csv", "size": len(PAY), "sha256": hashlib.sha256(PAY).hexdigest()}
+    [it] = t.viewer.post(f"{at}/uploads", json={"folder_id": top, "files": [file]}, headers=H).json()["items"]
+    t.viewer.put(it["upload"]["url"], content=PAY)
+    real = store.read
+
+    def read(*a, **kw):
+        monkeypatch.setattr(store, "read", real)
+        _move(t, "pay.csv", away)
+        return real(*a, **kw)
+    monkeypatch.setattr(store, "read", read)
+    assert t.viewer.post(f"{at}/files/{it['file_id']}/finalize", headers=H).status_code == 403
+    with t.dg.rt.engine.connect() as conn:
+        assert conn.execute(sa.select(sa.func.count()).select_from(T.jobs).where(T.jobs.c.file_id == it["file_id"])).scalar() == 0
+    _move(t, "pay.csv", top)
+    assert t.viewer.post(f"{at}/files/{it['file_id']}/finalize", headers=H).status_code == 200
 
 
 def test_the_team_uploads_to_its_folder_and_to_no_other(t):

@@ -6,18 +6,19 @@ import { del, post, put } from "../api";
 import { num, show, stamp } from "../format";
 import { PickObject } from "./actions";
 import type { Kind } from "./savedsql";
+import { EditSteps, type StepsOf } from "./steps";
 import { Async, Badge, Empty, Field, Modal, TypeChip, useAction, useApi } from "./ui";
 
 type Value = string | number | boolean | null;
-interface Input { name: string; kind: string; blank: boolean; object_type_id?: string | null }
-type Given = Value | Value[];
-interface Example { given: Given[]; gives: Given; today?: string | null }
+export interface FunctionInput { name: string; kind: string; blank: boolean; object_type_id?: string | null }
+export type Given = Value | Value[];
+export interface Example { given: Given[]; gives: Given; today?: string | null }
 export interface CodeFunction {
   on_records?: boolean;
-  name: string; version: number; code: string; examples: Example[]; by: string | null; at: string; used_by: string[]; use: string; about: string;
-  inputs: Input[]; gives: string | null; problem: string | null; earlier: { version: number; code: string; by: string | null; at: string }[];
+  name: string; version: number; code: string; steps: StepsOf | null; examples: Example[]; by: string | null; at: string; used_by: string[]; use: string; about: string;
+  inputs: FunctionInput[]; gives: string | null; problem: string | null; earlier: { version: number; code: string; steps: StepsOf | null; by: string | null; at: string }[];
 }
-interface Tried { on_records: boolean; use: string; inputs: Input[]; gives: string; examples: { gives: Given; problem: string | null; right: boolean }[] }
+interface Tried { on_records: boolean; use: string; inputs: FunctionInput[]; gives: string; examples: { gives: Given; problem: string | null; right: boolean }[] }
 
 const START = `def late_fee(amount: number, days: number) -> number:
     """What a late payer owes on top."""
@@ -36,8 +37,8 @@ const CHANGES = `def settle(customer: Customer, received: number) -> changes:
             received -= part
 `;
 const said = (v: Value | undefined) => (v === null || v === undefined ? "" : v === true ? "yes" : v === false ? "no" : String(v));
-export const isList = (i: Input) => i.kind.startsWith("list of ");
-const fits = (e: Example, inputs: Input[], gives = ""): Example => ({ ...e, gives: !gives ? e.gives : gives.startsWith("list of ") ? (Array.isArray(e.gives) || e.gives === null ? e.gives : [e.gives]) : Array.isArray(e.gives) ? e.gives[0] ?? null : e.gives, given: inputs.map((input, i) => {
+export const isList = (i: FunctionInput) => i.kind.startsWith("list of ");
+const fits = (e: Example, inputs: FunctionInput[], gives = ""): Example => ({ ...e, gives: !gives ? e.gives : gives.startsWith("list of ") ? (Array.isArray(e.gives) || e.gives === null ? e.gives : [e.gives]) : Array.isArray(e.gives) ? e.gives[0] ?? null : e.gives, given: inputs.map((input, i) => {
   const v = e.given[i] ?? null;
   return isList(input) ? (Array.isArray(v) ? v : v === null ? [] : [v]) : Array.isArray(v) ? v[0] ?? null : v;
 }) });
@@ -56,7 +57,12 @@ function ListInput({ label, value, onChange }: { label: string; value: Value[]; 
 }
 
 interface Seen { id: string; title: string; type: string }
-export interface Answer { gives: string; today: string | null; value: Given; records: Seen[] | null; looked_at: { count: number; records: Seen[] } }
+export interface Answer { gives: string; today: string | null; value: Given; records: Seen[] | null; looked_at: { count: number; records: Seen[] }; model_looked?: Looked[] }
+/** What a model did by itself for one question: its searches, and the functions it called, which say what they ``gave``. ``what`` is null for a search that could not be made. */
+export interface Looked { question: string; searches: { what: string | null; found: number; titles: string[]; problem: string | null; gave?: string | null }[] }
+
+export const ModelLooked = ({ of }: { of?: Looked[] }) => <>{(of ?? []).map((q, i) => <details key={i} className="more"><summary>{q.searches.length ? `The model took ${q.searches.length === 1 ? "one step" : `${q.searches.length} steps`}` : "The model answered at once"}: {q.question}</summary>
+  <ol className="small">{q.searches.map((s, n) => <li key={n}>{s.problem ? <>{s.what ?? "A search"} did not work: {s.problem}</> : s.gave != null ? <>{s.what} gave <b>{s.gave}</b></> : <>{s.what}: {s.found === 0 ? "nothing found" : <><b>{num(s.found)}</b> found{s.titles.length > 0 && <span className="muted"> ({s.titles.join(", ")}{s.found > s.titles.length ? ", …" : ""})</span>}</>}</>}</li>)}</ol></details>)}</>;
 
 /** What a function gives, in words: "list of Invoice record" is a list of Invoice records. */
 const givesText = (gives: string) => (gives.startsWith("list of ") ? `${gives.slice(0, 8)}${gives.endsWith(" record") ? `${gives.slice(8)}s` : gives.slice(8)}` : gives);
@@ -65,7 +71,7 @@ export const canAsk = (f: CodeFunction) => !f.problem && !!f.gives && f.gives !=
 
 const KIND: Record<string, Kind> = { text: "text", number: "number", date: "date", "yes or no": "yesno" };
 /** One value that is filled in by hand: not a record, and not a list. */
-export const isPlain = (i: Input) => i.kind in KIND;
+export const isPlain = (i: FunctionInput) => i.kind in KIND;
 export const plainInputs = (f?: CodeFunction) => (f?.inputs ?? []).filter(isPlain).map((i) => ({ name: i.name, type: KIND[i.kind], default: null, blank: i.blank }));
 
 const Records = ({ ws, items }: { ws: string; items: Seen[] }) => <table className="data"><tbody>{items.map((r) => (
@@ -80,9 +86,34 @@ export function Answered({ ws, answer, total = answer.records?.length ?? 0 }: { 
         {total > answer.records.length && <p className="xs muted">The first {answer.records.length} are shown.</p>}</>)
         : <p style={{ fontSize: 20, fontWeight: 600, margin: 0 }}>{plain || "Nothing: a value that it needs is blank"}</p>}
       {answer.today && <p className="xs muted">As of {show(answer.today)}. It can be different on another day.</p>}
+      <ModelLooked of={answer.model_looked} />
       {answer.looked_at.count > 0 && <details className="more"><summary>Looked at {num(answer.looked_at.count)} {answer.looked_at.count === 1 ? "record" : "records"}</summary>
         <div style={{ maxHeight: 260, overflow: "auto" }}><Records ws={ws} items={answer.looked_at.records} /></div>
         {answer.looked_at.count > answer.looked_at.records.length && <p className="xs muted">The first {answer.looked_at.records.length} are shown.</p>}</details>}
+    </>
+  );
+}
+
+const isRecord = (i: FunctionInput) => i.kind.endsWith(" record");
+type Named = { id: string; title: string } | null;
+export const missingInput = (inputs: FunctionInput[], given: Record<string, Given>, chosen: (i: FunctionInput) => Named) =>
+  inputs.some((i) => !i.blank && !isList(i) && (isRecord(i) ? !chosen(i) : !said((given[i.name] ?? null) as Value)));
+
+/** A field for each input of a function. */
+export function GivenInputs({ ws, inputs, given, setGiven, chosen, pick }: { ws: string; inputs: FunctionInput[]; given: Record<string, Given>; setGiven: (v: Record<string, Given>) => void; chosen: (i: FunctionInput) => Named; pick: (name: string, x: Named) => void }) {
+  const set = (key: string, v: Given) => setGiven({ ...given, [key]: v });
+  return (
+    <>
+      {inputs.map((i) => { const label = `${i.name}${i.blank && !isList(i) ? " (optional)" : ""}`, one = chosen(i); return isRecord(i) ? (
+        <div key={i.name} className="field"><span>{label}</span>
+          {one ? <div className="row"><b>{one.title}</b><button type="button" className="btn sm" onClick={() => pick(i.name, null)}>Choose another</button></div>
+            : <PickObject ws={ws} typeId={i.object_type_id ?? undefined} exclude="" label={`Find ${i.name}`} onPick={(n) => pick(i.name, { id: n.id, title: n.title })} />}
+        </div>
+      ) : <Field key={i.name} label={isList(i) ? `${label}, with ; between the values` : label}>
+        {isList(i) ? <ListInput label={label} value={(given[i.name] ?? []) as Value[]} onChange={(v) => set(i.name, v)} />
+          : i.kind === "yes or no" ? <select className="input" value={said((given[i.name] ?? null) as Value)} onChange={(e) => set(i.name, e.target.value || null)}><option value="" /><option value="yes">Yes</option><option value="no">No</option></select>
+            : <input className="input" type={i.kind === "date" ? "date" : "text"} inputMode={i.kind === "number" ? "decimal" : undefined} value={said((given[i.name] ?? null) as Value)} onChange={(e) => set(i.name, e.target.value || null)} />}
+      </Field>; })}
     </>
   );
 }
@@ -96,10 +127,8 @@ export function AskFunction({ ws, functions, about, onClose }: { ws: string; fun
   const [picked, setPicked] = useState<Record<string, { id: string; title: string } | null>>({});
   const [answer, setAnswer] = useState<Answer | null>(null);
   const { run, busy } = useAction();
-  const chosen = (i: Input) => (i.name in picked ? picked[i.name] : i.name === first ? about ?? null : null);
-  const isRecord = (i: Input) => i.kind.endsWith(" record");
-  const set = (key: string, v: Given) => { setGiven({ ...given, [key]: v }); setAnswer(null); };
-  const missing = f.inputs.some((i) => !i.blank && !isList(i) && (isRecord(i) ? !chosen(i) : !said((given[i.name] ?? null) as Value)));
+  const chosen = (i: FunctionInput) => (i.name in picked ? picked[i.name] : i.name === first ? about ?? null : null);
+  const missing = missingInput(f.inputs, given, chosen);
   // An answer that comes after the question was changed is not an answer to it.
   const question = JSON.stringify([f.name, given, picked]), now = useRef(question);
   now.current = question;
@@ -113,16 +142,7 @@ export function AskFunction({ ws, functions, about, onClose }: { ws: string; fun
       {functions.length > 1 && <Field label="Function"><select className="input" value={f.name} onChange={(e) => { setName(e.target.value); setGiven({}); setPicked({}); setAnswer(null); }}>
         {functions.map((x) => <option key={x.name} value={x.name}>{x.use}</option>)}</select></Field>}
       {f.about && <p className="small muted" style={{ margin: 0 }}>{f.about}</p>}
-      {f.inputs.map((i) => { const label = `${i.name}${i.blank && !isList(i) ? " (optional)" : ""}`, one = chosen(i); return isRecord(i) ? (
-        <div key={i.name} className="field"><span>{label}</span>
-          {one ? <div className="row"><b>{one.title}</b><button type="button" className="btn sm" onClick={() => { setPicked({ ...picked, [i.name]: null }); setAnswer(null); }}>Choose another</button></div>
-            : <PickObject ws={ws} typeId={i.object_type_id ?? undefined} exclude="" label={`Find ${i.name}`} onPick={(n) => { setPicked({ ...picked, [i.name]: { id: n.id, title: n.title } }); setAnswer(null); }} />}
-        </div>
-      ) : <Field key={i.name} label={isList(i) ? `${label}, with ; between the values` : label}>
-        {isList(i) ? <ListInput key={f.name} label={label} value={(given[i.name] ?? []) as Value[]} onChange={(v) => set(i.name, v)} />
-          : i.kind === "yes or no" ? <select className="input" value={said((given[i.name] ?? null) as Value)} onChange={(e) => set(i.name, e.target.value || null)}><option value="" /><option value="yes">Yes</option><option value="no">No</option></select>
-            : <input className="input" type={i.kind === "date" ? "date" : "text"} inputMode={i.kind === "number" ? "decimal" : undefined} value={said((given[i.name] ?? null) as Value)} onChange={(e) => set(i.name, e.target.value || null)} />}
-      </Field>; })}
+      <GivenInputs key={f.name} ws={ws} inputs={f.inputs} given={given} setGiven={(v) => { setGiven(v); setAnswer(null); }} chosen={chosen} pick={(input, x) => { setPicked({ ...picked, [input]: x }); setAnswer(null); }} />
       <div aria-live="polite" data-testid="answer">{answer && <div className="stack tight">
         <Answered ws={ws} answer={answer} />
       </div>}</div>
@@ -130,10 +150,10 @@ export function AskFunction({ ws, functions, about, onClose }: { ws: string; fun
   );
 }
 
-function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | null; onClose: () => void; onSaved: () => void }) {
-  const [code, setCode] = useState(old?.code ?? START);
-  const [examples, setExamples] = useState<Example[]>(old?.examples ?? [{ given: ["1000", "45"], gives: "10" }]);
-  const [inputs, setInputs] = useState<Input[]>(old?.inputs ?? []);
+function Edit({ ws, old, start, onClose, onSaved }: { ws: string; old: CodeFunction | null; start?: string; onClose: () => void; onSaved: () => void }) {
+  const [code, setCode] = useState(start ?? old?.code ?? START);
+  const [examples, setExamples] = useState<Example[]>(old?.examples ?? (start ? [] : [{ given: ["1000", "45"], gives: "10" }]));
+  const [inputs, setInputs] = useState<FunctionInput[]>(old?.inputs ?? []);
   const [gives, setGives] = useState(old?.gives ?? "");
   const [readsRecords, setReadsRecords] = useState(!!old?.on_records);
   const [result, setResult] = useState<{ of: string; d?: Tried; error?: string } | null>(null);
@@ -203,7 +223,7 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
           <p className="mono xs">change(invoice, paid=100) create(Booking, amount=100) link(booking, invoice) unlink(booking, invoice) delete(booking)</p>
           <p>One that gives a value can read, follow and search records too, and it can give records: <span className="mono">-&gt; list[Invoice]</span>. Members ask it on this page or on a record, and an action can look up a single value with it.</p>
           <p>It can ask another system that an owner added under Integrations, such as <span className="mono">ask_system("rates", currency="USD")</span>, and work on with the answer, as in <span className="mono">found["rate"]</span>. The answer is blank when that system knows nothing. A formula, metric or rule cannot use such a function.</p>
-          <p>If an owner allows it under Administration, it can ask a model: <span className="mono">ask_model("What does the customer want?", gives=["refund", "repair", "other"], message=note.text)</span>. The answer is one of these words, or <span className="mono">"number"</span>, <span className="mono">"text"</span>, <span className="mono">"date"</span>, <span className="mono">"yesno"</span> or a table of them, and blank when the values do not tell. A model can be wrong, so let a person approve what matters.</p>
+          <p>If an owner allows it under Administration, it can ask a model: <span className="mono">ask_model("What does the customer want?", gives=["refund", "repair", "other"], message=note.text)</span>. The answer is one of these words, or <span className="mono">"number"</span>, <span className="mono">"text"</span>, <span className="mono">"date"</span>, <span className="mono">"yesno"</span> or a table of them, and blank when the values do not tell. A model can be wrong, so let a person approve what matters. With <span className="mono">{'reads={"Invoice": ["number", "amount"]}'}</span> it can look up records of these types by itself, and sees only these properties.</p>
           <p>Nothing changes while it runs. The list of changes is shown first, and all of them are made together, or none is.</p>
         </div>
       </details>
@@ -219,15 +239,17 @@ function Edit({ ws, old, onClose, onSaved }: { ws: string; old: CodeFunction | n
 
 export function CodeFunctionsPanel({ ws, isOwner, onChanged }: { ws: string; isOwner: boolean; onChanged: () => void }) {
   const state = useApi<{ items: CodeFunction[] }>(`/workspaces/${ws}/functions`, [ws]);
-  const [editing, setEditing] = useState<CodeFunction | "new" | null>(null);
+  const [editing, setEditing] = useState<CodeFunction | "new" | "steps" | null>(null);
+  const [code, setCode] = useState<string | null>(null);  // steps that go on as code
   const [asking, setAsking] = useState<CodeFunction | null>(null);
   const { run, busy } = useAction();
   const changed = () => { state.reload(); onChanged(); };
   return (
     <div className="stack">
       <div className="row between wrap">
-        <p className="small muted" style={{ margin: 0, maxWidth: 640 }}>A function in code works out what a formula cannot say, such as a fee with several rates. A formula then calls it by its name, on an object type, in a metric or inside an action. One can also read records and answer a question about them. Owners write them.</p>
-        {isOwner && <button className="btn primary" onClick={() => setEditing("new")}><Plus size={14} /> New function</button>}
+        <p className="small muted" style={{ margin: 0, maxWidth: 640 }}>A function works out what a formula cannot say, such as a fee with several rates. It is put together from steps, or written in code. A formula then calls it by its name, on an object type, in a metric or inside an action. One can also read records and answer a question about them. Owners write them.</p>
+        {isOwner && <span className="row"><button className="btn primary" onClick={() => setEditing("steps")}><Plus size={14} /> New function without code</button>
+          <button className="btn" onClick={() => setEditing("new")}>Write one in code</button></span>}
       </div>
       <div className="panel"><Async state={state}>{(d) => d.items.length === 0 ? <Empty title="No functions yet" /> : (
         <div className="table-wrap"><table className="data" data-testid="code-functions">
@@ -248,7 +270,9 @@ export function CodeFunctionsPanel({ ws, isOwner, onChanged }: { ws: string; isO
             </tr>))}</tbody>
         </table></div>)}</Async></div>
       {asking && <AskFunction ws={ws} functions={[asking]} onClose={() => setAsking(null)} />}
-      {editing && <Edit ws={ws} old={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={changed} />}
+      {editing && (code === null && (editing === "steps" || editing !== "new" && editing.steps)
+        ? <EditSteps ws={ws} old={editing === "steps" ? null : editing} onClose={() => setEditing(null)} onSaved={changed} onCode={setCode} />
+        : <Edit ws={ws} old={typeof editing === "string" ? null : editing} start={code ?? undefined} onClose={() => { setEditing(null); setCode(null); }} onSaved={changed} />)}
     </div>
   );
 }
