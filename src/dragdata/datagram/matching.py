@@ -36,6 +36,7 @@ S = T.matching
 SURE: dict[str, float] = {"unsure": 0.3, "likely": 0.5, "sure": 0.9}
 ENOUGH, EACH = 10, 3       # decisions before anything is learned, and how many of each kind
 MORE = 5                   # further decisions after which it is learned again
+KEPT_REASON = "the function that judges could not go on, and only somebody who may see what it reads is told why"
 LAST = 500                  # decisions looked at, the newest
 PARTS = 5                  # each decision is tried with what the other four fifths teach
 LEASE = timedelta(minutes=30)  # and as much again for every
@@ -238,6 +239,14 @@ def _hidden(judge: Judging | None, tid: str, view: View) -> bool:
     return bool(judge and any(view.hides(tid, p) for p in (*judge.first.values(), *judge.second.values())))
 
 
+def _told(looked: dict | None, secret: bool) -> dict | None:
+    """What the last look found. How many pairs were suggested, or where the function stopped, changes with the values that it
+    reads, so who may not see these is told only that there was a look."""
+    if not looked or not secret:
+        return looked
+    return {**{k: looked[k] for k in ("at", "compared") if k in looked}, **({"problem": KEPT_REASON} if "problem" in looked else {})}
+
+
 def shown(conn: Connection, ws: str, tid: str, view: View) -> dict:
     """The settings, what the decisions teach, and what the last look found. Without what is hidden from this owner."""
     t, row = _type(conn, ws, tid), _row(conn, ws, tid)
@@ -259,7 +268,7 @@ def shown(conn: Connection, ws: str, tid: str, view: View) -> dict:
     return {**d.model_dump(exclude={"judge"}), "judge": {"function": d.judge.function, "how": d.judge.how} if d.judge and not secret else None,
             "judge_kept": secret, "functions": functions, "ignore": [p for p in d.ignore if not view.hides(tid, p)], "identify": [p for p in d.identify if not view.hides(tid, p)],
             "properties": [p for p in _choosable(t) if not view.hides(tid, p)], "lesson": {**taught, "weights": weights[:12], "needs": ENOUGH, "each": EACH},
-            "looking": bool(row and (row["look_at"] or row["lease_until"])), "looked": row["looked"] if row else None}
+            "looking": bool(row and (row["look_at"] or row["lease_until"])), "looked": _told(row["looked"], secret) if row else None}
 
 
 def save(conn: Connection, ws: str, tid: str, body: Matching, view: View, user: dict) -> None:
